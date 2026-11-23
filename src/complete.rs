@@ -64,6 +64,70 @@ pub fn smart_fix(text: &mut String, ci: usize, (quotes, dashes, replace): (bool,
     None
 }
 
+thread_local! {
+    /// the context menu entry picked this frame (an Edit/Format/Insert menu id)
+    static PICKED: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+    /// open the context menu on the next editor drawn (right-click on a line not yet edited)
+    static OPEN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The context menu entry picked since the last call.
+pub fn take_picked() -> Option<&'static str> {
+    PICKED.with(|p| p.borrow_mut().take())
+}
+
+/// Show the context menu on the editor of the next frame.
+pub fn open_menu_next() {
+    OPEN_MENU.with(|o| o.set(true));
+}
+
+/// The editor's right-click menu, laid out like the original: links, Format ▸, Paragraph ▸,
+/// Insert ▸, clipboard. Entries use the menu bar's ids.
+fn context_menu(ui: &mut egui::Ui) {
+    let tr = crate::i18n::tr;
+    let item = |ui: &mut egui::Ui, label: &str, id: &'static str| {
+        if ui.button(tr(label)).clicked() {
+            PICKED.with(|p| *p.borrow_mut() = Some(id));
+            ui.close();
+        }
+    };
+    ui.set_min_width(220.0);
+    item(ui, "Add link", "ctx_link");
+    item(ui, "Add external link", "ins_link");
+    ui.separator();
+    ui.menu_button(tr("Format"), |ui| {
+        for (l, id) in [("Bold", "bold"), ("Italic", "italic"), ("Strikethrough", "strike"), ("Highlight", "highlight"), ("Code", "code"), ("Math", "math"), ("Comment", "comment")] {
+            item(ui, l, id);
+        }
+        ui.separator();
+        item(ui, "Clear formatting", "clear");
+    });
+    ui.menu_button(tr("Paragraph"), |ui| {
+        for (l, id) in [("Bullet list", "bullet"), ("Numbered list", "number"), ("Task list", "task")] {
+            item(ui, l, id);
+        }
+        ui.separator();
+        for (l, id) in [("Heading 1", "h1"), ("Heading 2", "h2"), ("Heading 3", "h3"), ("Heading 4", "h4"), ("Heading 5", "h5"), ("Heading 6", "h6"), ("Body", "h0")] {
+            item(ui, l, id);
+        }
+        ui.separator();
+        item(ui, "Quote", "quote");
+    });
+    ui.menu_button(tr("Insert"), |ui| {
+        for (l, id) in [("Footnote", "ins_footnote"), ("Table", "ins_table"), ("Callout", "ins_callout"), ("Code block", "ins_code"), ("Math block", "ins_math"), ("Horizontal rule", "ins_hr")] {
+            item(ui, l, id);
+        }
+        ui.separator();
+        for (l, id) in [("Current date", "ins_date"), ("Current time", "ins_time"), ("Attachment…", "ins_attachment"), ("Template…", "ins_template")] {
+            item(ui, l, id);
+        }
+    });
+    ui.separator();
+    for (l, id) in [("Cut", "cut"), ("Copy", "copy"), ("Paste", "paste"), ("Paste as plain text", "paste_plain"), ("Select all", "select_all")] {
+        item(ui, l, id);
+    }
+}
+
 /// Show the editor. `focus`: take the focus now and put the cursor at `click` (or the end).
 /// Returns (response, changed).
 #[allow(clippy::too_many_arguments)]
@@ -86,6 +150,13 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     };
     let out = egui::TextEdit::multiline(text).id(id).frame(egui::Frame::NONE).margin(Vec2::ZERO).desired_width(f32::INFINITY).desired_rows(rows).lock_focus(true).layouter(&mut lay).show(ui);
     let resp = out.response.response.clone();
+    // right-click menu; the text keeps the focus (and its selection) while it is open
+    if OPEN_MENU.with(|o| o.take()) {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
+    }
+    if resp.context_menu(context_menu).is_some() || PICKED.with(|p| p.borrow().is_some()) {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
     let changed = resp.changed();
     // substitutions right after a typed character
     let subst = SUBST.with(|s| s.get());
@@ -405,6 +476,33 @@ mod tests {
             out.textures_delta.clear();
         }
         text
+    }
+    /// A right-click opens the menu and the editor keeps the focus (so the selection survives).
+    #[test]
+    fn right_click_menu() {
+        let ctx = egui::Context::default();
+        let p = md::pal(true);
+        let mut text = String::from("hello world");
+        let mut ac = Ac::default();
+        let pos = egui::pos2(20.0, 8.0);
+        let mut open = false;
+        let mut focused = false;
+        for frame in 0..6 {
+            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            input.events.push(egui::Event::PointerMoved(pos));
+            if frame == 2 || frame == 3 {
+                input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: frame == 2, modifiers: Modifiers::NONE });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                let (r, _) = editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
+                open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
+                focused = r.has_focus();
+            });
+            out.textures_delta.clear();
+        }
+        assert!(open, "menu open after right-click");
+        assert!(focused, "editor keeps the focus");
+        assert_eq!(text, "hello world");
     }
     #[test]
     fn substitutions() {

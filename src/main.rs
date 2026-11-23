@@ -595,6 +595,7 @@ impl App {
             "clear" => op(EditOp::Clear),
             "ins_wikilink" => op(EditOp::Insert("[[\u{0}]]".into())),
             "ins_link" => op(EditOp::Wrap("[", "]()")),
+            "ctx_link" => op(EditOp::Wrap("[[", "]]")),
             "ins_table" => op(EditOp::Insert("| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |".into())),
             "ins_callout" => op(EditOp::Insert("> [!note] \u{0}\n> ".into())),
             "ins_code" => op(EditOp::Insert("```\n\u{0}\n```".into())),
@@ -1882,6 +1883,12 @@ impl App {
             // an embedded base is interactive: its source opens on double-click only
             let is_base = lines[s].trim_start().starts_with("```base") || (lines[s].contains("![[") && lines[s].to_lowercase().contains(".base"));
             let hit = if is_base { ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) } else { click };
+            let right = ui.input(|i| i.pointer.secondary_clicked());
+            if right && !is_base && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
+                acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
+                self.edit_click = ui.input(|i| i.pointer.interact_pos());
+                complete::open_menu_next();
+            }
             if hit && clicks.len() == before && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos());

@@ -62,6 +62,11 @@ impl eframe::App for App {
             self.speech = None;
         }
 
+        // the editor's right-click menu uses the menu bar's commands
+        if let Some(id) = complete::take_picked() {
+            self.menu_command(id, &ctx, &mut acts);
+        }
+
         // keyboard shortcuts: custom ones first
         self.check_hotkeys(&ctx, &mut acts);
         let cmd = Modifiers::COMMAND;
