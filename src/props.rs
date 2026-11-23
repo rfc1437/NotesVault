@@ -418,6 +418,17 @@ mod tests {
         assert_eq!(tags(SRC), vec!["#reisen", "#wohnmobil"]);
     }
 
+    /// "Add file property" on a note without front matter creates the YAML block.
+    #[test]
+    fn first_property_creates_front_matter() {
+        let t = replace("# Plan\ntext", &[Prop { key: "status".into(), val: Val::Text(String::new(), false) }]);
+        assert!(t.starts_with("---\nstatus:"), "{t}");
+        assert!(t.ends_with("---\n# Plan\ntext"), "{t}");
+        let (ps, body) = parse(&t).unwrap();
+        assert_eq!(ps[0].key, "status");
+        assert_eq!(t.split('\n').nth(body), Some("# Plan"));
+    }
+
     #[test]
     fn write_round_trip() {
         let (mut props, _) = parse(SRC).unwrap();

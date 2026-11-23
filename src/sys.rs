@@ -17,6 +17,17 @@ pub fn open_external(p: &Path) {
     let _ = r;
 }
 
+/// Show a file selected in Finder / Explorer (its folder elsewhere).
+pub fn reveal(p: &Path) {
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg("-R").arg(p).spawn();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let r = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).spawn();
+    let _ = r;
+}
+
 /// Save an RGBA image as PNG.
 pub fn save_png(path: &Path, img: &eframe::egui::ColorImage) -> bool {
     let Ok(file) = std::fs::File::create(path) else { return false };

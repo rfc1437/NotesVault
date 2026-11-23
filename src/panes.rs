@@ -360,46 +360,78 @@ impl App {
                 ui.add_space(10.0);
                 if let Some(cur) = self.current() {
                     icon_menu(ui, "more", "More options", p, |ui| {
-                        if let Tab::Note(_) = tab {
-                            for (m, l) in [(Mode::Live, "Live Preview"), (Mode::Source, "Source mode"), (Mode::Reading, "Reading view")] {
-                                if ui.radio(mode == m, l).clicked() {
-                                    acts.push(Act::SetMode(m));
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            for (label, a) in [("Find…", Act::Find(false)), ("Insert template", Act::Palette(PKind::Templates)), ("Start presentation", Act::Slides)] {
-                                if ui.button(crate::i18n::tr(label)).clicked() {
-                                    acts.push(a);
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                        }
-                        for (label, a) in [("Split right", Act::Split(false)), ("Split down", Act::Split(true)), ("Open in new window", Act::PopOut)] {
-                            if ui.button(crate::i18n::tr(label)).clicked() {
+                        ui.set_min_width(250.0);
+                        // the original's ⋯ menu, top to bottom
+                        let tr = crate::i18n::tr;
+                        let item = |ui: &mut egui::Ui, acts: &mut Vec<Act>, label: &str, a: Act| {
+                            if ui.button(tr(label)).clicked() {
                                 acts.push(a);
                                 ui.close();
                             }
+                        };
+                        let note = matches!(tab, Tab::Note(_));
+                        if note {
+                            if ui.add(egui::Button::selectable(self.doc_backlinks, tr("Backlinks in document"))).clicked() {
+                                acts.push(Act::DocBacklinks);
+                                ui.close();
+                            }
+                            if ui.add(egui::Button::selectable(mode == Mode::Reading, tr("Reading view"))).clicked() {
+                                acts.push(Act::ToggleReading);
+                                ui.close();
+                            }
+                            if ui.add(egui::Button::selectable(mode == Mode::Source, tr("Source mode"))).clicked() {
+                                acts.push(Act::SetMode(if mode == Mode::Source { Mode::Live } else { Mode::Source }));
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
+                        item(ui, acts, "Split right", Act::Split(false));
+                        item(ui, acts, "Split down", Act::Split(true));
+                        item(ui, acts, "Open in new window", Act::PopOut);
+                        ui.separator();
+                        item(ui, acts, "Rename…", Act::StartRename(cur.clone()));
+                        item(ui, acts, "Move file to…", Act::Palette(PKind::MoveTo));
+                        item(ui, acts, if self.bookmarked(&cur) { "Remove bookmark" } else { "Bookmark…" }, Act::ToggleBookmark(cur.clone()));
+                        if note {
+                            item(ui, acts, "Merge entire file with…", Act::Palette(PKind::Merge));
+                            item(ui, acts, "Add file property", Act::AddProperty);
+                            item(ui, acts, "Export to PDF…", Act::Menu("export_pdf"));
+                            ui.separator();
+                            item(ui, acts, "Find…", Act::Find(false));
+                            item(ui, acts, "Replace…", Act::Find(true));
                         }
                         ui.separator();
-                        let bm = if self.bookmarked(&cur) { "Remove bookmark" } else { "Bookmark" };
-                        if ui.button(bm).clicked() {
-                            acts.push(Act::ToggleBookmark(cur.clone()));
-                            ui.close();
+                        ui.menu_button(tr("Copy path"), |ui| {
+                            let vault = self.vault.clone().unwrap_or_default();
+                            for (label, text) in [
+                                ("Copy NotesVault URL", self.uri_for(&cur)),
+                                ("Copy relative path", rel_str(&cur)),
+                                ("Copy absolute path", vault.join(&cur).display().to_string()),
+                            ] {
+                                if ui.button(tr(label)).clicked() {
+                                    ui.ctx().copy_text(text);
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if note {
+                            item(ui, acts, "Open version history", Act::Recovery);
                         }
-                        if ui.button(crate::i18n::tr("Copy NotesVault URL")).clicked() {
-                            acts.push(Act::CopyUri);
-                            ui.close();
-                        }
-                        if ui.button(crate::i18n::tr("Rename…")).clicked() {
-                            acts.push(Act::StartRename(cur.clone()));
-                            ui.close();
-                        }
-                        if ui.button(crate::i18n::tr("Delete")).clicked() {
-                            acts.push(Act::AskDelete(cur.clone()));
-                            ui.close();
-                        }
+                        ui.menu_button(tr("Open linked view"), |ui| {
+                            for (label, v) in [("Backlinks", RightView::Backlinks), ("Outgoing links", RightView::Outgoing), ("Outline", RightView::Outline)] {
+                                if ui.button(tr(label)).clicked() {
+                                    acts.push(Act::RightView(v));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.separator();
+                        item(ui, acts, "Open in default app", Act::Menu("open_default"));
+                        item(ui, acts, if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in system explorer" }, Act::Menu("reveal_os"));
+                        item(ui, acts, "Reveal file in navigation", Act::Reveal(cur.clone()));
+                        ui.separator();
+                        item(ui, acts, "Delete file", Act::AskDelete(cur.clone()));
                     });
                     if let Tab::Note(_) = tab {
                         let (icon, tip) = if mode == Mode::Reading { ("pencil", "Switch to editing view") } else { ("book", "Switch to reading view") };

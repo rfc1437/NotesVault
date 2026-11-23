@@ -195,6 +195,7 @@ enum PKind {
     Templates,
     CanvasNote,
     Merge,
+    MoveTo,
     SaveWorkspace,
     Workspaces,
 }
@@ -264,6 +265,12 @@ enum Act {
     PopOut,
     /// fold one more level (true) or one less
     FoldStep(bool),
+    /// run a menu bar command by id
+    Menu(&'static str),
+    DocBacklinks,
+    RightView(RightView),
+    /// show a file in the file list (open its folders, scroll to it)
+    Reveal(PathBuf),
     ToggleStacked,
     OpenWeb(String),
 }
@@ -434,6 +441,10 @@ struct App {
     release_notes: bool,
     debug_info: bool,
     speech: Option<std::process::Child>,
+    /// "Backlinks in document": linked mentions below the note
+    doc_backlinks: bool,
+    /// file to scroll to in the file list
+    reveal: Option<PathBuf>,
     /// recently opened files (absolute paths), newest first
     recent: Vec<PathBuf>,
 }
@@ -537,6 +548,8 @@ impl App {
             release_notes: false,
             debug_info: false,
             speech: None,
+            doc_backlinks: false,
+            reveal: None,
             recent: vec![],
         }
     }
@@ -808,6 +821,16 @@ impl App {
             "community" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/issues"))),
             "help_center" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/src/branch/main/README.md"))),
             "debug_info" => self.debug_info = true,
+            "open_default" | "reveal_os" => {
+                if let (Some(v), Some(c)) = (self.vault.clone(), self.current()) {
+                    self.flush();
+                    if id == "reveal_os" {
+                        sys::reveal(&v.join(c));
+                    } else {
+                        sys::open_external(&v.join(c));
+                    }
+                }
+            }
             "sandbox" => self.switch_vault(demo::vault()),
             "welcome" => acts.push(Act::OpenLink("Welcome".into())),
             _ => {}
@@ -1467,6 +1490,26 @@ impl App {
                 }
             }
             Act::Split(down) => self.split(down),
+            Act::Menu(id) => {
+                let mut more = vec![];
+                self.menu_command(id, ctx, &mut more);
+                for a in more {
+                    self.apply(a, ctx);
+                }
+            }
+            Act::DocBacklinks => self.doc_backlinks = !self.doc_backlinks,
+            Act::RightView(v) => {
+                self.right = true;
+                self.right_view = v;
+            }
+            Act::Reveal(rel) => {
+                for a in rel.ancestors().skip(1) {
+                    self.collapsed.remove(a);
+                }
+                self.left = true;
+                self.left_view = LeftView::Files;
+                self.reveal = Some(rel);
+            }
             Act::FoldStep(more) => {
                 if let Some(rel) = self.current() {
                     let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
@@ -1720,6 +1763,9 @@ impl App {
             }
             let sel = cur.as_ref() == Some(&rel);
             let r = tree_row(ui, depth, &name, &badge, None, sel, p);
+            if self.reveal.as_ref() == Some(&rel) {
+                r.scroll_to_me(Some(Align::Center));
+            }
             r.dnd_set_drag_payload(rel.clone());
             if let Some(src) = r.dnd_release_payload::<PathBuf>() {
                 acts.push(Act::Move((*src).clone(), folder.to_path_buf()));
@@ -1901,7 +1947,9 @@ impl App {
             }
         }
         // click below the text: continue writing at the end of the note
-        let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(160.0)), Sense::click());
+        // (shorter when the backlinks follow the note)
+        let rest_h = if self.doc_backlinks { 60.0 } else { ui.available_height().max(160.0) };
+        let rest = ui.allocate_response(Vec2::new(ui.available_width(), rest_h), Sense::click());
         if rest.clicked() {
             if lines.last().is_some_and(|l| l.trim().is_empty()) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), lines.len() - 1, 1));
@@ -2217,6 +2265,7 @@ fn main() -> eframe::Result {
                 app.snap_days = get("snap_days").and_then(|v| v.parse().ok()).unwrap_or(7);
                 app.workspaces = get("workspaces").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
                 app.web_links = get("web_links").is_some_and(|v| v == "true");
+                app.doc_backlinks = get("doc_backlinks").is_some_and(|v| v == "true");
                 app.smart_quotes = get("smart_quotes").is_some_and(|v| v == "true");
                 app.smart_dashes = get("smart_dashes").is_some_and(|v| v == "true");
                 app.text_replace = get("text_replace").is_some_and(|v| v == "true");
@@ -2279,6 +2328,7 @@ fn main() -> eframe::Result {
                         app.palette = Some((PKind::Commands, String::new(), 0));
                     }
                     "tasks" => app.open(PathBuf::from("Projects/Move 2027.md"), false),
+                    "docback" => app.doc_backlinks = true,
                     "hotkeys" => {
                         app.settings = true;
                         app.settings_page = 5;

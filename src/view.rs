@@ -232,6 +232,7 @@ impl eframe::App for App {
                         egui::ScrollArea::vertical().id_salt("tree").auto_shrink(false).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             self.file_tree(ui, Path::new(""), 0, &mut acts, &p);
+                            self.reveal = None;
                             let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
                             if let Some(src) = rest.dnd_release_payload::<PathBuf>() {
                                 acts.push(Act::Move((*src).clone(), PathBuf::new()));
@@ -562,6 +563,7 @@ impl eframe::App for App {
         storage.set_string("theme", self.theme.to_string());
         storage.set_string("lang", i18n::lang().to_string());
         storage.set_string("web_links", self.web_links.to_string());
+        storage.set_string("doc_backlinks", self.doc_backlinks.to_string());
         storage.set_string("smart_quotes", self.smart_quotes.to_string());
         storage.set_string("smart_dashes", self.smart_dashes.to_string());
         storage.set_string("text_replace", self.text_replace.to_string());
@@ -635,7 +637,7 @@ impl App {
                             let rx = Rx { base: Some(&embed), lines: &lines, folded: &folded, scroll_line: scroll_to, ..Rx::new(p, size, vault, &resolve) };
                             let body = props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
                             md::render(ui, &lines[body..], body, &rx, &mut clicks);
-                            ui.add_space(200.0);
+                            ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
                         }
                         Mode::Live => {
                             let notes = self.notes.clone();
@@ -665,6 +667,9 @@ impl App {
                             ui.add_space(200.0);
                         }
                     }
+                    if self.doc_backlinks && mode != Mode::Source {
+                        self.doc_backlinks_ui(ui, &rel, p, acts);
+                    }
                     for c in clicks {
                         acts.push(match c {
                             Click::Link(t) => Act::OpenLink(t),
@@ -677,6 +682,32 @@ impl App {
                 });
             });
         });
+    }
+
+    /// "Backlinks in document": the notes linking here, with the lines that link, below the note.
+    fn doc_backlinks_ui(&self, ui: &mut egui::Ui, rel: &Path, p: &Pal, acts: &mut Vec<Act>) {
+        let back = self.backlinks(rel);
+        ui.add_space(24.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(bold(RichText::new(format!("{}  {}", crate::i18n::tr("Linked mentions"), back.len())).size(15.0)));
+        ui.add_space(6.0);
+        if back.is_empty() {
+            ui.label(RichText::new(crate::i18n::tr("No backlinks found.")).color(p.muted));
+        }
+        for n in back {
+            if ui.add(egui::Label::new(RichText::new(&n.name).size(15.0).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                acts.push(Act::Open(n.rel.clone(), false));
+            }
+            for l in n.text.lines().filter(|l| md::wikilinks(l).iter().any(|(t, _)| self.resolve(t).as_deref() == Some(rel))).take(3) {
+                egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(l.trim()).size(13.5).color(p.muted)).wrap());
+                });
+            }
+            ui.add_space(8.0);
+        }
+        ui.add_space(120.0);
     }
 
     /// Quick switcher, command palette and the template / canvas pickers.
@@ -702,6 +733,20 @@ impl App {
                     v.push(("No saved layouts yet — use “Workspaces: Save layout…”".into(), String::new(), Act::Palette(PKind::SaveWorkspace)));
                 }
                 v
+            }
+            PKind::MoveTo => {
+                let cur = self.current().unwrap_or_default();
+                let here = cur.parent().map(Path::to_path_buf).unwrap_or_default();
+                let mut v: Vec<(usize, (String, String, Act))> = std::iter::once(PathBuf::new())
+                    .chain(self.folders.iter().cloned())
+                    .filter(|f| *f != here && !f.starts_with(&cur))
+                    .filter_map(|f| {
+                        let shown = if f.as_os_str().is_empty() { "/".to_string() } else { rel_str(&f) };
+                        md::fuzzy(&q, &shown).map(|s| (s, (shown, String::new(), Act::Move(cur.clone(), f))))
+                    })
+                    .collect();
+                v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.to_lowercase().cmp(&b.1.0.to_lowercase())));
+                v.into_iter().map(|(_, x)| x).collect()
             }
             PKind::Commands => {
                 let mut v: Vec<(usize, (&str, String, Act))> = commands().into_iter().filter_map(|c| md::fuzzy(&q, crate::i18n::tr(c.0)).or_else(|| md::fuzzy(&q, c.0)).map(|s| (s, c))).collect();
@@ -764,6 +809,7 @@ impl App {
             PKind::Templates => "Select a template…",
             PKind::CanvasNote => "Choose a file for the canvas…",
             PKind::Merge => "Merge the current file into…",
+            PKind::MoveTo => "Move the file to a folder…",
             PKind::SaveWorkspace => "Name of the layout to save…",
             PKind::Workspaces => "Load a saved layout…",
         };
