@@ -48,6 +48,62 @@ def main() -> None:
     # smaller copy built into the program: eframe sets it as the Dock / window icon at runtime
     canvas.resize((512, 512), Image.LANCZOS).save(HERE / "AppIcon-512.png", optimize=True)
     print("wrote", HERE / "AppIcon.png", "and AppIcon-512.png")
+    write_icon_composer()
+
+
+def write_icon_composer() -> None:
+    """AppIcon.icon: an Icon Composer document (macOS 26 Liquid Glass). The diamond, cut out
+    of its black background, is one glass layer over a dark fill; the system adds the glass
+    rim, lighting, tinting and dark/clear looks like for every other app. Compiled by
+    `xcrun actool` in release-macos.sh."""
+    import json
+
+    src = Image.open(HERE / "icon-source.png").convert("RGB")
+    # background = the black area connected to the corners
+    marked = src.copy()
+    for corner in [(0, 0), (src.width - 1, 0), (0, src.height - 1), (src.width - 1, src.height - 1)]:
+        ImageDraw.floodfill(marked, corner, (255, 0, 255), thresh=40)
+    mask = Image.new("L", src.size, 0)
+    mpx, spx = marked.load(), mask.load()
+    for y in range(src.height):
+        for x in range(src.width):
+            if mpx[x, y] != (255, 0, 255):
+                spx[x, y] = 255
+    mask = mask.filter(ImageFilter.GaussianBlur(1.2))
+    # the dark glow around the stone fades out instead of leaving a dark ring
+    diamond = Image.new("RGBA", src.size)
+    dpx, mpx2 = diamond.load(), mask.load()
+    spx2 = src.load()
+    for y in range(src.height):
+        for x in range(src.width):
+            r, g, b = spx2[x, y]
+            a = mpx2[x, y] / 255 * min(1.0, max(r, g, b) / 70)
+            if a <= 0.01:
+                dpx[x, y] = (0, 0, 0, 0)
+            else:
+                dpx[x, y] = (min(255, round(r / a)), min(255, round(g / a)), min(255, round(b / a)), round(a * 255))
+    diamond = diamond.crop(diamond.getchannel("A").getbbox())
+    # the diamond fills about 72% of the 1024 canvas, centred
+    scale = 740 / max(diamond.size)
+    diamond = diamond.resize((round(diamond.width * scale), round(diamond.height * scale)), Image.LANCZOS)
+    layer = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    layer.paste(diamond, ((SIZE - diamond.width) // 2, (SIZE - diamond.height) // 2), diamond)
+    doc = HERE / "AppIcon.icon"
+    (doc / "Assets").mkdir(parents=True, exist_ok=True)
+    layer.save(doc / "Assets" / "Diamond.png", optimize=True)
+    spec = {
+        "fill": {"solid": "srgb:0.06,0.06,0.08,1.00000"},
+        "groups": [
+            {
+                "layers": [{"image-name": "Diamond.png", "name": "Diamond", "glass": True}],
+                "shadow": {"kind": "neutral", "opacity": 0.5},
+                "translucency": {"enabled": True, "value": 0.3},
+            }
+        ],
+        "supported-platforms": {"squares": "shared"},
+    }
+    (doc / "icon.json").write_text(json.dumps(spec, indent=2) + "\n")
+    print("wrote", doc)
 
 
 if __name__ == "__main__":

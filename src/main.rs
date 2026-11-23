@@ -2133,8 +2133,13 @@ fn main() -> eframe::Result {
 
     let size = if shot.is_some() { [1500.0, 943.0] } else { [1280.0, 820.0] };
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([700.0, 420.0]).with_title(APP_TITLE).with_drag_and_drop(true);
-    // Our own icon: without it eframe puts its default egui logo into the Dock, over the bundle icon.
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/AppIcon-512.png")) {
+    // Inside the macOS app bundle the Dock shows the bundle's icon, which the system styles like
+    // every other app (Liquid Glass). An empty icon keeps eframe from replacing it with a picture.
+    // Elsewhere (cargo run, Windows, Linux) the window gets our icon instead of eframe's logo.
+    let in_bundle = cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if in_bundle {
+        viewport = viewport.with_icon(Arc::new(egui::IconData::default()));
+    } else if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/AppIcon-512.png")) {
         viewport = viewport.with_icon(Arc::new(icon));
     }
     #[cfg(target_os = "macos")]

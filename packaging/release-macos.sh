@@ -45,16 +45,25 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$EXE" "$APP/Contents/MacOS/$BIN"
 
-# icon: AppIcon.png (1024 px, made by packaging/make_icon.py) -> AppIcon.icns
-ICONSET="$WORK/AppIcon.iconset"
-rm -rf "$ICONSET"
-mkdir -p "$ICONSET"
-for s in 16 32 128 256 512; do
-    sips -z $s $s packaging/AppIcon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-    sips -z $((s * 2)) $((s * 2)) packaging/AppIcon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
-done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
-rm -rf "$ICONSET"
+# icon: the Icon Composer document AppIcon.icon (Liquid Glass on macOS 26) compiled by actool into
+# Assets.car plus a fallback AppIcon.icns; without Xcode, AppIcon.png -> AppIcon.icns via iconutil.
+# Both are made by packaging/make_icon.py.
+if xcrun --find actool >/dev/null 2>&1 && [[ -d packaging/AppIcon.icon ]]; then
+    xcrun actool packaging/AppIcon.icon --compile "$APP/Contents/Resources" \
+        --output-format human-readable-text --errors --output-partial-info-plist "$WORK/icon.plist" \
+        --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO \
+        --development-region en --target-device mac --minimum-deployment-target 11.0 --platform macosx >/dev/null
+else
+    ICONSET="$WORK/AppIcon.iconset"
+    rm -rf "$ICONSET"
+    mkdir -p "$ICONSET"
+    for s in 16 32 128 256 512; do
+        sips -z $s $s packaging/AppIcon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+        sips -z $((s * 2)) $((s * 2)) packaging/AppIcon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+    rm -rf "$ICONSET"
+fi
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,6 +76,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>$APP_NAME</string>
     <key>CFBundleDisplayName</key><string>$APP_TITLE</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD</string>

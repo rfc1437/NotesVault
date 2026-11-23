@@ -122,8 +122,14 @@ Options (environment variables):
   `rustup target add x86_64-apple-darwin aarch64-apple-darwin`).
 
 The icon artwork is `packaging/icon-source.png`. `python3 packaging/make_icon.py` (needs Pillow)
-turns it into the rounded macOS icon `packaging/AppIcon.png` and `AppIcon-512.png`, which is
-built into the program so the Dock shows it while the app runs.
+makes from it:
+
+- `packaging/AppIcon.icon`, an Icon Composer document: the diamond as a glass layer on a dark
+  fill. The release script compiles it with `xcrun actool` (Xcode 26), so macOS 26 draws it as a
+  Liquid Glass icon with the same shape, rim, lighting and tinting as other apps. The app bundle
+  leaves its Dock icon to the system.
+- `packaging/AppIcon.png`, the flat rounded icon used when Xcode is missing, and
+  `AppIcon-512.png`, the window icon when running outside the bundle (`cargo run`, Windows, Linux).
 
 ## Project layout
 
