@@ -13,7 +13,7 @@ pub struct Ac {
 /// Show the editor. `focus`: take the focus now and put the cursor at `click` (or the end).
 /// Returns (response, changed).
 #[allow(clippy::too_many_arguments)]
-pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<Pos2>) -> (egui::Response, bool) {
+pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<Pos2>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
     // while the popup is open, the arrow/enter/tab/escape keys belong to it
     let (mut up, mut down, mut pick, mut esc) = (false, false, false, false);
     if ac.active {
@@ -47,6 +47,21 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
         set_cursor(ui, at);
     }
 
+    // a pending Format/Insert menu action applies to the focused editor
+    if resp.has_focus() {
+        if let Some(o) = op.take() {
+            let (a, b) = out.cursor_range.map_or((text.chars().count(), text.chars().count()), |r| {
+                let (x, y) = (r.primary.index.0, r.secondary.index.0);
+                (x.min(y), x.max(y))
+            });
+            let (ca, cb) = apply(text, a, b, &o);
+            let mut st = out.state.clone();
+            st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(ca), CCursor::new(cb))));
+            st.store(ui.ctx(), id);
+            ui.ctx().request_repaint();
+            return (resp, true);
+        }
+    }
     ac.active = false;
     if !resp.has_focus() {
         return (resp, changed);
@@ -107,9 +122,123 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     (resp, changed)
 }
 
+/// A Format or Insert menu action.
+#[derive(Clone, Debug)]
+pub enum EditOp {
+    /// wrap the selection: prefix, suffix
+    Wrap(&'static str, &'static str),
+    /// line formatting for every selected line
+    Line(LineOp),
+    /// replace the selection; `\u{0}` marks where the cursor goes
+    Insert(String),
+    /// strip inline markers from the selection
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineOp {
+    Heading(usize),
+    Bullet,
+    Number,
+    Task,
+    Quote,
+}
+
+fn byte(text: &str, ci: usize) -> usize {
+    text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b)
+}
+
+/// Strip a heading/list/task/quote marker; returns (indent, marker, rest).
+fn split_marker(line: &str) -> (&str, &str, &str) {
+    let t = line.trim_start();
+    let indent = &line[..line.len() - t.len()];
+    let n = if let Some((lvl, _)) = md::heading(t) {
+        lvl + 1
+    } else if t.starts_with("- [ ] ") || t.starts_with("- [x] ") || t.starts_with("- [X] ") {
+        6
+    } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("> ") {
+        2
+    } else if let Some(d) = t.find(". ").filter(|d| *d > 0 && *d < 4 && t[..*d].bytes().all(|b| b.is_ascii_digit())) {
+        d + 2
+    } else {
+        0
+    };
+    (indent, &t[..n], &t[n..])
+}
+
+/// Apply `op` to the char range a..b of `text`; returns the new selection (chars).
+pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usize) {
+    let (ba, bb) = (byte(text, a), byte(text, b));
+    match op {
+        EditOp::Wrap(pre, post) => {
+            let sel = text[ba..bb].to_string();
+            text.replace_range(ba..bb, &format!("{pre}{sel}{post}"));
+            let s = a + pre.chars().count();
+            (s, s + sel.chars().count())
+        }
+        EditOp::Insert(ins) => {
+            let (before, after) = ins.split_once('\u{0}').unwrap_or((ins.as_str(), ""));
+            text.replace_range(ba..bb, &format!("{before}{after}"));
+            let c = a + before.chars().count();
+            (c, c)
+        }
+        EditOp::Clear => {
+            let mut sel = text[ba..bb].to_string();
+            for m in ["**", "__", "~~", "==", "*", "_", "`"] {
+                sel = sel.replace(m, "");
+            }
+            let n = sel.chars().count();
+            text.replace_range(ba..bb, &sel);
+            (a, a + n)
+        }
+        EditOp::Line(l) => {
+            let ls = text[..ba].rfind('\n').map_or(0, |i| i + 1);
+            let le = text[bb..].find('\n').map_or(text.len(), |i| bb + i);
+            let block = text[ls..le].to_string();
+            let mut lines: Vec<String> = Vec::new();
+            for (k, line) in block.split('\n').enumerate() {
+                let (indent, marker, rest) = split_marker(line);
+                let want = match l {
+                    LineOp::Heading(0) => String::new(),
+                    LineOp::Heading(n) => format!("{} ", "#".repeat(*n)),
+                    LineOp::Bullet => "- ".into(),
+                    LineOp::Number => format!("{}. ", k + 1),
+                    LineOp::Task => "- [ ] ".into(),
+                    LineOp::Quote => "> ".into(),
+                };
+                // same marker again toggles it off
+                let same = marker == want || (*l == LineOp::Number && !marker.is_empty() && marker.ends_with(". ")) || (*l == LineOp::Task && marker.starts_with("- ["));
+                lines.push(format!("{indent}{}{rest}", if same { "" } else { want.as_str() }));
+            }
+            let new = lines.join("\n");
+            let start = text[..ls].chars().count();
+            let n = new.chars().count();
+            text.replace_range(ls..le, &new);
+            (start + n, start + n)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn edit_ops() {
+        let mut t = String::from("hello world");
+        assert_eq!(apply(&mut t, 6, 11, &EditOp::Wrap("**", "**")), (8, 13));
+        assert_eq!(t, "hello **world**");
+        let mut t = String::from("## Title\nnext");
+        apply(&mut t, 3, 3, &EditOp::Line(LineOp::Heading(1)));
+        assert_eq!(t, "# Title\nnext");
+        apply(&mut t, 2, 2, &EditOp::Line(LineOp::Heading(1)));
+        assert_eq!(t, "Title\nnext");
+        let mut t = String::from("a\nb");
+        apply(&mut t, 0, 3, &EditOp::Line(LineOp::Task));
+        assert_eq!(t, "- [ ] a\n- [ ] b");
+        let mut t = String::from("x");
+        assert_eq!(apply(&mut t, 1, 1, &EditOp::Insert("[[\u{0}]]".into())), (3, 3));
+        assert_eq!(t, "x[[]]");
+    }
     #[test]
     fn enter_completes_link() {
         let ctx = egui::Context::default();
@@ -123,7 +252,7 @@ mod tests {
                 input.events.push(egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
             }
             let mut out = ctx.run_ui(input, |ui| {
-                editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &names, &mut ac, frame == 0, None);
+                editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &names, &mut ac, frame == 0, None, &mut None);
             });
             out.textures_delta.clear();
         }

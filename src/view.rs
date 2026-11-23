@@ -53,6 +53,12 @@ impl eframe::App for App {
             return;
         }
 
+        // menu bar clicks
+        let picked: Vec<String> = std::mem::take(&mut *self.menu_q.lock().unwrap());
+        for id in picked {
+            self.menu_command(&id, &ctx, &mut acts);
+        }
+
         // keyboard shortcuts
         let cmd = Modifiers::COMMAND;
         for (m, k, a) in [
@@ -113,6 +119,9 @@ impl eframe::App for App {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(lead);
+                if !mac {
+                    menu::egui_menu(ui, &self.menu_q);
+                }
                 if icon_btn(ui, "files", "Dateien", self.left && self.left_view == LeftView::Files, &p) {
                     self.left = true;
                     self.left_view = LeftView::Files;
@@ -609,6 +618,35 @@ impl eframe::App for App {
         if self.settings {
             self.settings_ui(&ctx, &p, &mut acts);
         }
+        // an Insert from the menu with no editor open: add it at the end of the note
+        if let Some(complete::EditOp::Insert(s)) = self.edit_op.take() {
+            if let Tab::Note(rel) = self.tab() {
+                self.insert_text(&rel, &s.replace('\u{0}', ""));
+            }
+        }
+        if self.help {
+            let m = egui::Modal::new(Id::new("help")).show(&ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(bold(RichText::new("Tastenkürzel").size(18.0)));
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    egui::Grid::new("keys").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+                        for (name, keys, _) in commands() {
+                            ui.label(name);
+                            ui.label(RichText::new(keys).color(p.muted));
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                if ui.button("Schließen").clicked() {
+                    self.help = false;
+                }
+            });
+            if m.should_close() {
+                self.help = false;
+            }
+        }
 
         for a in acts {
             self.apply(a, &ctx);
@@ -698,7 +736,9 @@ impl App {
                             let names = self.link_names();
                             let mut text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                             let mut ac = std::mem::take(&mut self.ac);
-                            let (_, ch) = complete::editor(ui, Id::new(("src", &rel)), &mut text, 30, size, p, &names, &mut ac, false, None);
+                            let mut op = self.edit_op.take();
+                            let (_, ch) = complete::editor(ui, Id::new(("src", &rel)), &mut text, 30, size, p, &names, &mut ac, false, None, &mut op);
+                            self.edit_op = op;
                             self.ac = ac;
                             if ch {
                                 self.set_text(&rel, text);

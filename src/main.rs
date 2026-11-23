@@ -5,6 +5,7 @@ mod complete;
 mod demo;
 mod icons;
 mod md;
+mod menu;
 mod sys;
 
 use eframe::egui::{
@@ -297,6 +298,9 @@ struct App {
     edit_click: Option<Pos2>,
     /// (vault path, file inside the vault)
     bookmarks: Vec<(String, String)>,
+    menu_q: menu::Queue,
+    edit_op: Option<complete::EditOp>,
+    help: bool,
 }
 
 impl App {
@@ -350,6 +354,9 @@ impl App {
             ac: complete::Ac::default(),
             edit_click: None,
             bookmarks: vec![],
+            menu_q: menu::Queue::default(),
+            edit_op: None,
+            help: false,
         }
     }
 
@@ -382,6 +389,102 @@ impl App {
         let rel = self.unique(&folder, &format!("Eingefügtes Bild {d} {}", t.replace(':', ".")), ".png");
         sys::save_png(&v.join(&rel), img).then_some(rel)
     }
+    /// Run a menu bar item (see menu.rs for the ids).
+    fn menu_command(&mut self, id: &str, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        use complete::{EditOp, LineOp};
+        let key = |k: Key, m: Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m };
+        let push = |e: egui::Event| ctx.input_mut(|i| i.events.push(e));
+        let (d, t) = now(self.tz);
+        let op = |o: EditOp| Some(o);
+        self.edit_op = match id {
+            "bold" => op(EditOp::Wrap("**", "**")),
+            "italic" => op(EditOp::Wrap("*", "*")),
+            "strike" => op(EditOp::Wrap("~~", "~~")),
+            "highlight" => op(EditOp::Wrap("==", "==")),
+            "code" => op(EditOp::Wrap("`", "`")),
+            "h0" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => op(EditOp::Line(LineOp::Heading(id[1..].parse().unwrap_or(0)))),
+            "bullet" => op(EditOp::Line(LineOp::Bullet)),
+            "number" => op(EditOp::Line(LineOp::Number)),
+            "task" | "ins_task" => op(EditOp::Line(LineOp::Task)),
+            "quote" => op(EditOp::Line(LineOp::Quote)),
+            "clear" => op(EditOp::Clear),
+            "ins_wikilink" => op(EditOp::Insert("[[\u{0}]]".into())),
+            "ins_link" => op(EditOp::Wrap("[", "]()")),
+            "ins_table" => op(EditOp::Insert("| Spalte 1 | Spalte 2 |\n| --- | --- |\n| \u{0} |  |".into())),
+            "ins_callout" => op(EditOp::Insert("> [!note] \u{0}\n> ".into())),
+            "ins_code" => op(EditOp::Insert("```\n\u{0}\n```".into())),
+            "ins_hr" => op(EditOp::Insert("---\n\u{0}".into())),
+            "ins_date" => op(EditOp::Insert(d)),
+            "ins_time" => op(EditOp::Insert(t)),
+            _ => self.edit_op.take(),
+        };
+        match id {
+            "settings" => acts.push(Act::Settings),
+            "new_tab" => acts.push(Act::NewTab),
+            "new_note" => acts.push(Act::NewNote(PathBuf::new())),
+            "new_canvas" => acts.push(Act::NewCanvas),
+            "new_folder" => acts.push(Act::NewFolder(PathBuf::new())),
+            "daily" => acts.push(Act::Daily),
+            "switcher" => acts.push(Act::Palette(PKind::Switcher)),
+            "open_vault" => acts.push(Act::OpenVault),
+            "bookmark" => acts.push(Act::ToggleBookmark(PathBuf::new())),
+            "rename" => acts.push(Act::RenameCurrent),
+            "delete" => acts.push(Act::DeleteCurrent),
+            "close_tab" => acts.push(Act::CloseTab(usize::MAX)),
+            "quit" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "undo" => push(key(Key::Z, Modifiers::COMMAND)),
+            "redo" => push(key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)),
+            "select_all" => push(key(Key::A, Modifiers::COMMAND)),
+            "cut" => push(egui::Event::Cut),
+            "copy" => push(egui::Event::Copy),
+            "paste" => {
+                // the menu takes ⌘V before the window sees it, so read the clipboard here
+                #[cfg(target_os = "macos")]
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    if let Ok(t) = cb.get_text().map(|t| t.replace("\r\n", "\n")).and_then(|t| if t.is_empty() { Err(arboard::Error::ContentNotAvailable) } else { Ok(t) }) {
+                        push(egui::Event::Paste(t));
+                    } else if let Ok(img) = cb.get_image() {
+                        let ci = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.bytes);
+                        push(egui::Event::PasteImage(Arc::new(ci)));
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            "search" => acts.push(Act::Search(String::new())),
+            "palette" => acts.push(Act::Palette(PKind::Commands)),
+            "ins_attachment" => {
+                if let Some(f) = rfd::FileDialog::new().set_title("Anhang einfügen").pick_file() {
+                    if let Some(rel) = self.import_file(&f) {
+                        self.rescan();
+                        let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        self.edit_op = Some(EditOp::Insert(format!("![[{name}]]\u{0}")));
+                    }
+                }
+            }
+            "ins_template" => acts.push(Act::Palette(PKind::Templates)),
+            "reading" => acts.push(Act::ToggleReading),
+            "live_source" => acts.push(Act::ToggleLiveSource),
+            "left" => acts.push(Act::ToggleLeft),
+            "right" => acts.push(Act::ToggleRight),
+            "graph" => acts.push(Act::Graph),
+            "back" => acts.push(Act::Back),
+            "forward" => acts.push(Act::Forward),
+            "zoom_in" => egui::gui_zoom::zoom_in(ctx),
+            "zoom_out" => egui::gui_zoom::zoom_out(ctx),
+            "zoom_reset" => ctx.set_zoom_factor(1.0),
+            "theme" => acts.push(Act::ToggleTheme),
+            "next_tab" | "prev_tab" => {
+                let n = self.tabs.len().max(1);
+                let i = if id == "next_tab" { (self.active + 1) % n } else { (self.active + n - 1) % n };
+                acts.push(Act::SelectTab(i));
+            }
+            "help" => self.help = true,
+            "welcome" => acts.push(Act::OpenLink("Willkommen".into())),
+            _ => {}
+        }
+    }
+
     fn tab(&self) -> Tab {
         self.tabs.get(self.active).map(|t| t.tab.clone()).unwrap_or(Tab::Empty)
     }
@@ -1140,8 +1243,9 @@ impl App {
         let names = self.link_names();
         let edit_click = self.edit_click.take();
         let mut ac = std::mem::take(&mut self.ac);
-        let editor = |ui: &mut egui::Ui, buf: &mut String, acts: &mut Vec<Act>, s: usize, ac: &mut complete::Ac| {
-            let (r, ch) = complete::editor(ui, Id::new(("live", rel)), buf, 1, size, p, &names, ac, focus, edit_click);
+        let mut op = self.edit_op.take();
+        let mut editor = |ui: &mut egui::Ui, buf: &mut String, acts: &mut Vec<Act>, s: usize, ac: &mut complete::Ac| {
+            let (r, ch) = complete::editor(ui, Id::new(("live", rel)), buf, 1, size, p, &names, ac, focus, edit_click, &mut op);
             if r.lost_focus() {
                 acts.push(Act::StopEdit(s));
             }
@@ -1200,6 +1304,7 @@ impl App {
         }
         self.edit_buf = buf;
         self.ac = ac;
+        self.edit_op = op;
     }
 
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
@@ -1338,18 +1443,24 @@ fn main() -> eframe::Result {
         viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     }
     let mut options = eframe::NativeOptions::default();
+    let quiet = shot.is_some();
+    #[cfg(target_os = "macos")]
+    {
+        // our own menu bar replaces winit's default one
+        options.event_loop_builder = Some(Box::new(move |b| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            b.with_default_menu(false);
+            if quiet {
+                b.with_activate_ignoring_other_apps(false);
+            }
+        }));
+    }
+    let _ = quiet;
     if shot.is_some() {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
         {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            options.event_loop_builder = Some(Box::new(|b| {
-                use winit::platform::macos::EventLoopBuilderExtMacOS;
-                b.with_activate_ignoring_other_apps(false);
-            }));
         }
         options.persist_window = false;
     }
@@ -1360,9 +1471,14 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            #[cfg(target_os = "macos")]
+            let menu_q = menu::install(cc.egui_ctx.clone());
+            #[cfg(not(target_os = "macos"))]
+            let menu_q = menu::Queue::default();
             install_fonts(&cc.egui_ctx);
             let get = |k: &str| cc.storage.and_then(|s| s.get_string(k));
             let mut app = App::new();
+            app.menu_q = menu_q;
             app.shot = shot.clone().map(|p| (p, 0));
             if shot.is_none() {
                 app.dark = get("dark").is_none_or(|v| v == "true");
@@ -1387,6 +1503,7 @@ fn main() -> eframe::Result {
                     "reading" => app.tabs[0].mode = Mode::Reading,
                     "source" => app.tabs[0].mode = Mode::Source,
                     "right" => app.right = true,
+                    "ideen" => app.open(PathBuf::from("Ideen.md"), false),
                     "complete" => {
                         app.open(PathBuf::from("Willkommen.md"), false);
                         let ctx = cc.egui_ctx.clone();

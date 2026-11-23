@@ -51,7 +51,7 @@ pub fn vault() -> PathBuf {
     let files: &[(&str, &str)] = &[
         ("Willkommen.md", WELCOME),
         ("Einkaufsliste.md", "- [ ] Brot\n- [ ] Äpfel\n- [x] Kaffee\n"),
-        ("Ideen.md", "# Ideen\n\nLose Gedanken. Siehe [[Willkommen]] und [[Leseliste]].\n\n- Gartenplaner #idee\n- Wochenende am See #reise\n"),
+        ("Ideen.md", "# Ideen\n\nLose Gedanken. Siehe [[Willkommen]] und [[Leseliste]].\n\n- Gartenplaner #idee\n- Wochenende am See #reise\n\n> [!tip] Merken\n> Gute Ideen sofort notieren.\n\n| Idee | Status |\n| --- | --- |\n| Garten | **läuft** |\n| See | geplant |\n"),
         ("Jahresziele.md", "# Jahresziele\n\n- Mehr lesen, siehe [[Leseliste]]\n- [[Umzug 2027]] planen\n"),
         ("Rezepte.md", "# Rezepte\n\nLieblingsgerichte für die Woche. #kochen\n"),
         ("Projekte/Gartenplaner.md", "# Gartenplaner\n\nBeete, Saatzeiten und Gießplan. Verknüpft mit [[Ideen]].\n"),

@@ -149,6 +149,17 @@ pub fn blocks(lines: &[&str]) -> Vec<(usize, usize)> {
                 i += 1;
             }
             i = (i + 1).min(lines.len());
+        } else if t.starts_with("> [!") {
+            // a callout stays together
+            i += 1;
+            while i < lines.len() && lines[i].trim_start().starts_with('>') {
+                i += 1;
+            }
+        } else if t.starts_with('|') {
+            // a table stays together
+            while i < lines.len() && lines[i].trim_start().starts_with('|') {
+                i += 1;
+            }
         } else {
             // every other line is its own block, so a click edits just that line
             i += 1;
@@ -481,6 +492,46 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     ui.label(RichText::new(format!("„{target}“ wurde nicht gefunden.")).size(size * 0.9).color(p.muted).italics());
                 }
             }
+        } else if t.starts_with('|') {
+            let mut rows: Vec<Vec<String>> = vec![];
+            while i < lines.len() && lines[i].trim_start().starts_with('|') {
+                let cells: Vec<String> = lines[i].trim().trim_matches('|').split('|').map(|c| c.trim().to_string()).collect();
+                if !cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':'))) {
+                    rows.push(cells);
+                }
+                i += 1;
+            }
+            i -= 1;
+            egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
+                let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
+                let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);
+                egui::Grid::new(("table", first + i)).spacing([18.0, 8.0]).min_col_width(colw).show(ui, |ui| {
+                    for (r, row) in rows.iter().enumerate() {
+                        for c in row {
+                            ui.scope(|ui| inline(ui, c, size * 0.95, r == 0, rx, out));
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        } else if let Some(q) = t.strip_prefix('>').map(|q| q.strip_prefix(' ').unwrap_or(q)).filter(|q| q.starts_with("[!")) {
+            // callout: > [!note] Title
+            let (kind, title) = q[2..].split_once(']').unwrap_or((&q[2..], ""));
+            let title = if title.trim().is_empty() { kind.to_string() } else { title.trim().to_string() };
+            let mut body = vec![];
+            while i + 1 < lines.len() && lines[i + 1].trim_start().starts_with('>') {
+                i += 1;
+                body.push(lines[i].trim_start()[1..].trim_start());
+            }
+            egui::Frame::new().fill(p.accent.gamma_multiply(0.12)).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(bold(RichText::new(title).size(size).color(p.accent)));
+                for b in body {
+                    inline(ui, b, size, false, rx, out);
+                }
+            });
+            ui.add_space(4.0);
         } else if let Some(q) = t.strip_prefix('>') {
             let q = q.strip_prefix(' ').unwrap_or(q);
             let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 4, top: 2, bottom: 2 }).show(ui, |ui| {
