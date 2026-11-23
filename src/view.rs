@@ -712,12 +712,17 @@ impl App {
                 items
             }
         };
+        // only a keyboard move (or a new search) brings the highlighted row into view,
+        // so scrolling the list with the mouse or trackpad stays where it is
+        let mut moved = false;
         ctx.input(|i| {
             if i.key_pressed(Key::ArrowDown) {
                 sel += 1;
+                moved = true;
             }
             if i.key_pressed(Key::ArrowUp) {
                 sel = sel.saturating_sub(1);
+                moved = true;
             }
             if i.key_pressed(Key::Escape) {
                 keep = false;
@@ -762,6 +767,7 @@ impl App {
             ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), Stroke::new(1.0, p.border));
             if q != before {
                 sel = 0;
+                moved = true;
             }
             egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 6, top: 8, bottom: 8 }).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
@@ -793,7 +799,7 @@ impl App {
                                 ui.painter().text(rr.right_center() - Vec2::new(14.0, 0.0), Align2::RIGHT_CENTER, extra, FontId::proportional(13.0), p.faint);
                             }
                         }
-                        if i == sel {
+                        if i == sel && moved {
                             resp.scroll_to_me(None);
                         }
                         if resp.clicked() || (enter && i == sel) {
