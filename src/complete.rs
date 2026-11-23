@@ -115,7 +115,7 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
                 }
                 ui.painter().text(r.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, n.as_str(), FontId::proportional(14.5), p.text);
             }
-            ui.label(RichText::new("↑↓ wählen · Enter einfügen · Esc schließen").size(11.5).color(p.faint));
+            ui.label(RichText::new("↑↓ to navigate · Enter to insert · Esc to dismiss").size(11.5).color(p.faint));
         });
     });
     changed |= false;

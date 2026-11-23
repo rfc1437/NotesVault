@@ -11,3 +11,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.swp
+
+# Release output (packaging/release-macos.sh)
+/dist/

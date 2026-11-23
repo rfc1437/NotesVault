@@ -1,0 +1,110 @@
+#!/bin/bash
+# Build the macOS release: dist/NotesVault.app and dist/NotesVault-<version>.dmg
+#
+#   packaging/release-macos.sh
+#
+# Optional environment:
+#   SIGN_IDENTITY  codesign identity, e.g. "Developer ID Application: Name (TEAMID)".
+#                  Default "-" = ad-hoc signature (runs on this Mac; Gatekeeper warns elsewhere).
+#   NOTARY_PROFILE keychain profile for `xcrun notarytool` (see `notarytool store-credentials`);
+#                  when set, the DMG is notarized and stapled.
+#   UNIVERSAL=1    build arm64 + x86_64 and merge them (needs rustup with both targets).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+APP_NAME="NotesVault"
+APP_TITLE="Notes Vault"
+BUNDLE_ID="de.rfc1437.notesvault"
+BIN="notes-vault"
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+DIST="dist"
+APP="$DIST/$APP_NAME.app"
+DMG="$DIST/$APP_NAME-$VERSION.dmg"
+
+echo "==> Building $APP_NAME $VERSION ($BUILD)"
+if [[ "${UNIVERSAL:-0}" == "1" ]]; then
+    cargo build --release --target aarch64-apple-darwin
+    cargo build --release --target x86_64-apple-darwin
+    mkdir -p target/universal
+    lipo -create -output "target/universal/$BIN" \
+        "target/aarch64-apple-darwin/release/$BIN" "target/x86_64-apple-darwin/release/$BIN"
+    EXE="target/universal/$BIN"
+else
+    cargo build --release
+    EXE="target/release/$BIN"
+fi
+
+echo "==> Assembling $APP"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$EXE" "$APP/Contents/MacOS/$BIN"
+
+# icon: AppIcon.png (1024 px, made by packaging/make_icon.py) -> AppIcon.icns
+ICONSET="$DIST/AppIcon.iconset"
+rm -rf "$ICONSET"
+mkdir -p "$ICONSET"
+for s in 16 32 128 256 512; do
+    sips -z $s $s packaging/AppIcon.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s * 2)) $((s * 2)) packaging/AppIcon.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+rm -rf "$ICONSET"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>$BIN</string>
+    <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
+    <key>CFBundleName</key><string>$APP_NAME</string>
+    <key>CFBundleDisplayName</key><string>$APP_TITLE</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$BUILD</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+plutil -lint "$APP/Contents/Info.plist" >/dev/null
+
+echo "==> Signing ($SIGN_IDENTITY)"
+# codesign refuses extended attributes (Finder info, provenance) on bundle files
+xattr -cr "$APP"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    codesign --force --sign - "$APP"
+else
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP"
+fi
+codesign --verify --strict "$APP"
+
+echo "==> Creating $DMG"
+STAGE="$DIST/dmg"
+rm -rf "$STAGE" "$DMG"
+mkdir -p "$STAGE"
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -quiet -volname "$APP_TITLE" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+rm -rf "$STAGE"
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    codesign --force --sign "$SIGN_IDENTITY" "$DMG"
+fi
+
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    echo "==> Notarizing"
+    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG"
+fi
+
+echo "==> Done"
+ls -lh "$DMG"
+du -sh "$APP"

@@ -32,7 +32,7 @@ pub type Queue = Arc<Mutex<Vec<String>>>;
 pub fn menus() -> Vec<(&'static str, Vec<M>)> {
     vec![
         (
-            "Notizen",
+            "Notes Vault",
             vec![Os(Os::About), Sep, I("settings", "Settings…", "CmdOrCtrl+,"), Sep, Os(Os::Services), Sep, Os(Os::Hide), Os(Os::HideOthers), Os(Os::ShowAll), Sep, Os(Os::Quit)],
         ),
         (
@@ -46,6 +46,7 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 Sep,
                 I("switcher", "Quick switcher…", "CmdOrCtrl+O"),
                 I("open_vault", "Open vault…", "CmdOrCtrl+Shift+O"),
+                I("manage_vaults", "Manage vaults…", ""),
                 Sep,
                 I("bookmark", "Bookmark current file", ""),
                 I("rename", "Rename file", ""),
@@ -159,7 +160,7 @@ pub fn install(ctx: egui::Context) -> Queue {
                 }
                 Sep => sub.append(&PredefinedMenuItem::separator()),
                 Os(o) => sub.append(&match o {
-                    Os::About => PredefinedMenuItem::about(Some("About Notizen"), None),
+                    Os::About => PredefinedMenuItem::about(Some("About Notes Vault"), None),
                     Os::Services => PredefinedMenuItem::services(None),
                     Os::Hide => PredefinedMenuItem::hide(None),
                     Os::HideOthers => PredefinedMenuItem::hide_others(None),

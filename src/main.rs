@@ -6,7 +6,9 @@ mod demo;
 mod icons;
 mod md;
 mod menu;
+mod props;
 mod sys;
+mod vaults;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Vec2,
@@ -40,10 +42,12 @@ impl Note {
     }
     fn reparse(&mut self) {
         self.links = md::wikilinks(&self.text).into_iter().map(|(t, _)| t).collect();
-        self.tags.clear();
+        // tags from the properties first, then #tags in the body
+        self.tags = props::tags(&self.text);
         self.headings.clear();
+        let body_start = props::parse(&self.text).map_or(0, |(_, s)| s);
         let mut fence = false;
-        for line in self.text.lines() {
+        for line in self.text.lines().skip(body_start) {
             if line.trim_start().starts_with("```") {
                 fence = !fence;
             } else if fence {
@@ -82,13 +86,13 @@ fn now(offset: i64) -> (String, String) {
     (format!("{y:04}-{m:02}-{d:02}"), format!("{:02}:{:02}", sod / 3600, sod % 3600 / 60))
 }
 
-/// 2568 -> "2.568"
-fn de(n: usize) -> String {
+/// 2568 -> "2,568"
+fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(',');
         }
         out.push(c);
     }
@@ -216,35 +220,42 @@ enum Act {
     RenameBuf(String),
     AppendLine,
     ToggleBookmark(PathBuf),
+    AddProperty,
+    SwitchVault(PathBuf),
+    ManageVaults(bool),
+    ForgetVault(PathBuf),
+    CreateVault,
 }
 
 fn key_hint(k: &str) -> String {
-    if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Strg+{k}") }
+    if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Ctrl+{k}") }
 }
 
 fn commands() -> Vec<(&'static str, String, Act)> {
     vec![
-        ("Neue Notiz erstellen", key_hint("N"), Act::NewNote(PathBuf::new())),
-        ("Neue Leinwand erstellen", String::new(), Act::NewCanvas),
-        ("Schnellwechsler öffnen", key_hint("O"), Act::Palette(PKind::Switcher)),
-        ("Lese- und Bearbeitungsansicht umschalten", key_hint("E"), Act::ToggleReading),
-        ("Live-Vorschau / Quelltextmodus umschalten", String::new(), Act::ToggleLiveSource),
-        ("Graphansicht öffnen", key_hint("G"), Act::Graph),
-        ("Heutige tägliche Notiz öffnen", String::new(), Act::Daily),
-        ("Vorlage einfügen", String::new(), Act::Palette(PKind::Templates)),
-        ("In allen Dateien suchen", key_hint("⇧F"), Act::Search(String::new())),
-        ("Linke Seitenleiste ein-/ausblenden", String::new(), Act::ToggleLeft),
-        ("Rechte Seitenleiste ein-/ausblenden", String::new(), Act::ToggleRight),
-        ("Neuer Tab", key_hint("T"), Act::NewTab),
-        ("Aktuellen Tab schließen", key_hint("W"), Act::CloseTab(usize::MAX)),
-        ("Zurück", String::new(), Act::Back),
-        ("Vorwärts", String::new(), Act::Forward),
-        ("Aktuelle Datei umbenennen", String::new(), Act::RenameCurrent),
-        ("Aktuelle Datei löschen", String::new(), Act::DeleteCurrent),
-        ("Lesezeichen für aktuelle Datei setzen/entfernen", String::new(), Act::ToggleBookmark(PathBuf::new())),
-        ("Anderen Tresor öffnen", String::new(), Act::OpenVault),
-        ("Einstellungen öffnen", key_hint(","), Act::Settings),
-        ("Hell-/Dunkelmodus umschalten", String::new(), Act::ToggleTheme),
+        ("Create new note", key_hint("N"), Act::NewNote(PathBuf::new())),
+        ("Create new canvas", String::new(), Act::NewCanvas),
+        ("Open quick switcher", key_hint("O"), Act::Palette(PKind::Switcher)),
+        ("Toggle reading view", key_hint("E"), Act::ToggleReading),
+        ("Toggle Live Preview/Source mode", String::new(), Act::ToggleLiveSource),
+        ("Open graph view", key_hint("G"), Act::Graph),
+        ("Open today's daily note", String::new(), Act::Daily),
+        ("Insert template", String::new(), Act::Palette(PKind::Templates)),
+        ("Search in all files", key_hint("⇧F"), Act::Search(String::new())),
+        ("Toggle left sidebar", String::new(), Act::ToggleLeft),
+        ("Toggle right sidebar", String::new(), Act::ToggleRight),
+        ("New tab", key_hint("T"), Act::NewTab),
+        ("Close current tab", key_hint("W"), Act::CloseTab(usize::MAX)),
+        ("Navigate back", String::new(), Act::Back),
+        ("Navigate forward", String::new(), Act::Forward),
+        ("Rename file", String::new(), Act::RenameCurrent),
+        ("Delete current file", String::new(), Act::DeleteCurrent),
+        ("Bookmark/unbookmark current file", String::new(), Act::ToggleBookmark(PathBuf::new())),
+        ("Add file property", String::new(), Act::AddProperty),
+        ("Open another vault", String::new(), Act::OpenVault),
+        ("Manage vaults", String::new(), Act::ManageVaults(true)),
+        ("Open settings", key_hint(","), Act::Settings),
+        ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
     ]
 }
 
@@ -301,6 +312,16 @@ struct App {
     menu_q: menu::Queue,
     edit_op: Option<complete::EditOp>,
     help: bool,
+    /// known vaults (shown in the vault switcher and manager)
+    vaults: Vec<PathBuf>,
+    /// saved tabs per vault path
+    sessions: HashMap<String, String>,
+    manage: bool,
+    /// "create vault" form: name and parent folder
+    new_vault: Option<(String, Option<PathBuf>)>,
+    /// open the vault dropdown once (test pictures only)
+    show_switcher: bool,
+    props: props::PropUi,
 }
 
 impl App {
@@ -336,7 +357,7 @@ impl App {
             readable: true,
             default_mode: Mode::Live,
             default_reading: false,
-            template_folder: "Vorlagen".into(),
+            template_folder: "Templates".into(),
             attach_folder: String::new(),
             scroll_to: None,
             focus_title: false,
@@ -357,6 +378,12 @@ impl App {
             menu_q: menu::Queue::default(),
             edit_op: None,
             help: false,
+            vaults: vec![],
+            sessions: HashMap::new(),
+            manage: false,
+            new_vault: None,
+            show_switcher: false,
+            props: props::PropUi::default(),
         }
     }
 
@@ -386,7 +413,7 @@ impl App {
         let (d, t) = now(self.tz);
         let folder = PathBuf::from(&self.attach_folder);
         let _ = fs::create_dir_all(v.join(&folder));
-        let rel = self.unique(&folder, &format!("Eingefügtes Bild {d} {}", t.replace(':', ".")), ".png");
+        let rel = self.unique(&folder, &format!("Pasted image {d} {}", t.replace(':', ".")), ".png");
         sys::save_png(&v.join(&rel), img).then_some(rel)
     }
     /// Run a menu bar item (see menu.rs for the ids).
@@ -410,7 +437,7 @@ impl App {
             "clear" => op(EditOp::Clear),
             "ins_wikilink" => op(EditOp::Insert("[[\u{0}]]".into())),
             "ins_link" => op(EditOp::Wrap("[", "]()")),
-            "ins_table" => op(EditOp::Insert("| Spalte 1 | Spalte 2 |\n| --- | --- |\n| \u{0} |  |".into())),
+            "ins_table" => op(EditOp::Insert("| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |".into())),
             "ins_callout" => op(EditOp::Insert("> [!note] \u{0}\n> ".into())),
             "ins_code" => op(EditOp::Insert("```\n\u{0}\n```".into())),
             "ins_hr" => op(EditOp::Insert("---\n\u{0}".into())),
@@ -427,6 +454,7 @@ impl App {
             "daily" => acts.push(Act::Daily),
             "switcher" => acts.push(Act::Palette(PKind::Switcher)),
             "open_vault" => acts.push(Act::OpenVault),
+            "manage_vaults" => acts.push(Act::ManageVaults(true)),
             "bookmark" => acts.push(Act::ToggleBookmark(PathBuf::new())),
             "rename" => acts.push(Act::RenameCurrent),
             "delete" => acts.push(Act::DeleteCurrent),
@@ -454,7 +482,7 @@ impl App {
             "search" => acts.push(Act::Search(String::new())),
             "palette" => acts.push(Act::Palette(PKind::Commands)),
             "ins_attachment" => {
-                if let Some(f) = rfd::FileDialog::new().set_title("Anhang einfügen").pick_file() {
+                if let Some(f) = rfd::FileDialog::new().set_title("Insert attachment").pick_file() {
                     if let Some(rel) = self.import_file(&f) {
                         self.rescan();
                         let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -480,7 +508,7 @@ impl App {
                 acts.push(Act::SelectTab(i));
             }
             "help" => self.help = true,
-            "welcome" => acts.push(Act::OpenLink("Willkommen".into())),
+            "welcome" => acts.push(Act::OpenLink("Welcome".into())),
             _ => {}
         }
     }
@@ -560,7 +588,7 @@ impl App {
     fn open_vault(&mut self, dir: PathBuf) {
         self.flush();
         if fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false) {
-            let _ = fs::write(dir.join("Willkommen.md"), demo::WELCOME);
+            let _ = fs::write(dir.join("Welcome.md"), demo::WELCOME);
         }
         self.vault = Some(dir);
         self.tabs.clear();
@@ -569,7 +597,7 @@ impl App {
         self.graph_pos.clear();
         self.live_edit = None;
         self.rescan();
-        let first = self.resolve("Willkommen").or_else(|| self.notes.first().map(|n| n.rel.clone()));
+        let first = self.resolve("Welcome").or_else(|| self.notes.first().map(|n| n.rel.clone()));
         match first {
             Some(rel) => self.open(rel, false),
             None => self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode }),
@@ -791,7 +819,7 @@ impl App {
                 }
             },
             Act::NewNote(folder) => {
-                let rel = self.unique(&folder, "Unbenannt", ".md");
+                let rel = self.unique(&folder, "Untitled", ".md");
                 self.create(rel, "");
                 let dm = self.default_mode;
                 if let Some(t) = self.tabs.get_mut(self.active) {
@@ -802,12 +830,12 @@ impl App {
                 self.focus_title = true;
             }
             Act::NewCanvas => {
-                let rel = self.unique(Path::new(""), "Unbenannt", ".canvas");
+                let rel = self.unique(Path::new(""), "Untitled", ".canvas");
                 self.create(rel, "{\"nodes\":[],\"edges\":[]}");
             }
             Act::NewFolder(parent) => {
                 if let Some(v) = self.vault.clone() {
-                    let rel = self.unique(&parent, "Unbenannter Ordner", "");
+                    let rel = self.unique(&parent, "Untitled folder", "");
                     let _ = fs::create_dir_all(v.join(&rel));
                     self.rescan();
                     let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -972,8 +1000,32 @@ impl App {
                 apply_theme(ctx, self.dark);
             }
             Act::OpenVault => {
-                if let Some(d) = rfd::FileDialog::new().set_title("Ordner für den Tresor wählen").pick_folder() {
-                    self.open_vault(d);
+                if let Some(d) = rfd::FileDialog::new().set_title("Choose a folder for the vault").pick_folder() {
+                    self.switch_vault(d);
+                }
+            }
+            Act::SwitchVault(d) => {
+                if d.is_dir() {
+                    self.switch_vault(d);
+                }
+            }
+            Act::ManageVaults(on) => {
+                self.manage = on;
+                self.new_vault = None;
+            }
+            Act::ForgetVault(d) => {
+                self.vaults.retain(|v| *v != d);
+                self.sessions.remove(&d.to_string_lossy().into_owned());
+            }
+            Act::CreateVault => self.create_vault(),
+            Act::AddProperty => {
+                if matches!(self.tab(), Tab::Note(_)) {
+                    self.props.new_key = Some(String::new());
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        if t.mode == Mode::Source {
+                            t.mode = Mode::Live;
+                        }
+                    }
                 }
             }
             Act::ScrollTo(i) => {
@@ -1153,15 +1205,15 @@ impl App {
                 acts.push(Act::ToggleFolder(f.clone()));
             }
             r.context_menu(|ui| {
-                if ui.button("Neue Notiz").clicked() {
+                if ui.button("New note").clicked() {
                     acts.push(Act::NewNote(f.clone()));
                     ui.close();
                 }
-                if ui.button("Neuer Ordner").clicked() {
+                if ui.button("New folder").clicked() {
                     acts.push(Act::NewFolder(f.clone()));
                     ui.close();
                 }
-                if ui.button("Umbenennen …").clicked() {
+                if ui.button("Rename…").clicked() {
                     acts.push(Act::StartRename(f.clone()));
                     ui.close();
                 }
@@ -1196,15 +1248,15 @@ impl App {
                 acts.push(Act::Open(rel.clone(), new_tab));
             }
             r.context_menu(|ui| {
-                if ui.button("In neuem Tab öffnen").clicked() {
+                if ui.button("Open in new tab").clicked() {
                     acts.push(Act::Open(rel.clone(), true));
                     ui.close();
                 }
-                if ui.button("Umbenennen …").clicked() {
+                if ui.button("Rename…").clicked() {
                     acts.push(Act::StartRename(rel.clone()));
                     ui.close();
                 }
-                if ui.button("Löschen").clicked() {
+                if ui.button("Delete").clicked() {
                     acts.push(Act::AskDelete(rel.clone()));
                     ui.close();
                 }
@@ -1319,7 +1371,9 @@ impl App {
             ch
         };
         let mut prev_end = 0;
-        for (s, e) in md::blocks(&lines) {
+        // the properties above the text are drawn by properties_ui
+        let body_start = props::parse(&text).map_or(0, |(_, s)| s);
+        for (s, e) in md::blocks(&lines).into_iter().filter(|(s, _)| *s >= body_start) {
             if let Some((es, ec)) = editing {
                 if s < es + ec && e > es {
                     if !placed {
@@ -1375,14 +1429,14 @@ impl App {
     }
 
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
-        const PAGES: [&str; 5] = ["Editor", "Darstellung", "Dateien & Links", "Vorlagen", "Tresor"];
+        const PAGES: [&str; 5] = ["Editor", "Appearance", "Files & links", "Templates", "Vault"];
         let m = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
             ui.set_width(720.0);
             ui.set_height(440.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);
-                    ui.label(RichText::new("Optionen").size(12.0).color(p.faint));
+                    ui.label(RichText::new("Options").size(12.0).color(p.faint));
                     for (i, n) in PAGES.iter().enumerate() {
                         if ui.add_sized([160.0, 28.0], egui::Button::selectable(self.settings_page == i, *n)).clicked() {
                             self.settings_page = i;
@@ -1394,7 +1448,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(bold(RichText::new(PAGES[self.settings_page]).size(18.0)));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if icon_btn(ui, "close", "Schließen", false, p) {
+                            if icon_btn(ui, "close", "Close", false, p) {
                                 self.settings = false;
                             }
                         });
@@ -1417,53 +1471,53 @@ impl App {
                     };
                     match self.settings_page {
                         0 => {
-                            row(ui, "Standardansicht für neue Tabs", "Neue Tabs öffnen in der Bearbeitungs- oder Leseansicht.", &mut |ui| {
-                                egui::ComboBox::from_id_salt("dv").selected_text(if self.default_reading { "Leseansicht" } else { "Bearbeitungsansicht" }).show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.default_reading, false, "Bearbeitungsansicht");
-                                    ui.selectable_value(&mut self.default_reading, true, "Leseansicht");
+                            row(ui, "Default view for new tabs", "New tabs open in editing or reading view.", &mut |ui| {
+                                egui::ComboBox::from_id_salt("dv").selected_text(if self.default_reading { "Reading view" } else { "Editing view" }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.default_reading, false, "Editing view");
+                                    ui.selectable_value(&mut self.default_reading, true, "Reading view");
                                 });
                             });
-                            row(ui, "Standard-Bearbeitungsmodus", "Live-Vorschau zeigt formatierten Text; Quelltext zeigt reines Markdown.", &mut |ui| {
-                                egui::ComboBox::from_id_salt("dm").selected_text(if self.default_mode == Mode::Source { "Quelltextmodus" } else { "Live-Vorschau" }).show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.default_mode, Mode::Live, "Live-Vorschau");
-                                    ui.selectable_value(&mut self.default_mode, Mode::Source, "Quelltextmodus");
+                            row(ui, "Default editing mode", "Live Preview shows formatted text; Source mode shows plain Markdown.", &mut |ui| {
+                                egui::ComboBox::from_id_salt("dm").selected_text(if self.default_mode == Mode::Source { "Source mode" } else { "Live Preview" }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.default_mode, Mode::Live, "Live Preview");
+                                    ui.selectable_value(&mut self.default_mode, Mode::Source, "Source mode");
                                 });
                             });
-                            row(ui, "Lesbare Zeilenlänge", "Begrenzt die Zeilenbreite für bessere Lesbarkeit.", &mut |ui| {
+                            row(ui, "Readable line length", "Limit the line length for easier reading.", &mut |ui| {
                                 ui.checkbox(&mut self.readable, "");
                             });
                         }
                         1 => {
                             let dark = self.dark;
-                            row(ui, "Farbschema", "Dunkles oder helles Erscheinungsbild.", &mut |ui| {
-                                if ui.selectable_label(!dark, "Hell").clicked() && dark {
+                            row(ui, "Base color scheme", "Choose a dark or light look.", &mut |ui| {
+                                if ui.selectable_label(!dark, "Light").clicked() && dark {
                                     acts.push(Act::ToggleTheme);
                                 }
-                                if ui.selectable_label(dark, "Dunkel").clicked() && !dark {
+                                if ui.selectable_label(dark, "Dark").clicked() && !dark {
                                     acts.push(Act::ToggleTheme);
                                 }
                             });
-                            row(ui, "Schriftgröße", "Schriftgröße des Notiztexts.", &mut |ui| {
+                            row(ui, "Font size", "Font size of the note text.", &mut |ui| {
                                 ui.add(egui::Slider::new(&mut self.font_size, 12.0..=26.0).step_by(1.0));
                             });
                         }
                         2 => {
-                            row(ui, "Ordner für neue Anhänge", "Hierhin werden ins Fenster gezogene Dateien kopiert. Leer = Hauptordner des Tresors.", &mut |ui| {
+                            row(ui, "Default location for new attachments", "Files dropped or pasted into a note are copied here. Empty = vault root folder.", &mut |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.attach_folder).desired_width(160.0));
                             });
-                            row(ui, "Interne Links automatisch aktualisieren", "Beim Umbenennen werden [[Links]] in allen Notizen angepasst.", &mut |ui| {
-                                ui.label(RichText::new("immer an").color(p.muted));
+                            row(ui, "Automatically update internal links", "Renaming a file updates [[links]] to it in all notes.", &mut |ui| {
+                                ui.label(RichText::new("always on").color(p.muted));
                             });
                         }
                         3 => {
-                            row(ui, "Ordner für Vorlagen", "Notizen in diesem Ordner erscheinen bei „Vorlage einfügen“. Platzhalter: {{title}}, {{date}}, {{time}}.", &mut |ui| {
+                            row(ui, "Template folder location", "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.", &mut |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.template_folder).desired_width(160.0));
                             });
                         }
                         _ => {
                             let v = self.vault.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
-                            row(ui, "Aktueller Tresor", &v, &mut |ui| {
-                                if ui.button("Anderen Tresor öffnen …").clicked() {
+                            row(ui, "Current vault", &v, &mut |ui| {
+                                if ui.button("Open another vault…").clicked() {
                                     acts.push(Act::OpenVault);
                                 }
                             });
@@ -1496,6 +1550,20 @@ fn rename_field(ui: &mut egui::Ui, depth: usize, rel: &Path, buf: &str, acts: &m
 
 mod view;
 
+/// Program name (settings folder) and the title people see.
+const APP_ID: &str = "NotesVault";
+const APP_TITLE: &str = "Notes Vault";
+
+/// Settings used to live under the old name "Notizen"; copy them over once.
+fn migrate_settings() {
+    if let (Some(new), Some(old)) = (eframe::storage_dir(APP_ID), eframe::storage_dir("Notizen")) {
+        let (from, to) = (old.join("app.ron"), new.join("app.ron"));
+        if from.is_file() && !to.exists() && fs::create_dir_all(&new).is_ok() {
+            let _ = fs::copy(from, to);
+        }
+    }
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
@@ -1503,7 +1571,11 @@ fn main() -> eframe::Result {
     let view = args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
 
     let size = if shot.is_some() { [1500.0, 943.0] } else { [1280.0, 820.0] };
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([700.0, 420.0]).with_title("Notizen").with_drag_and_drop(true);
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([700.0, 420.0]).with_title(APP_TITLE).with_drag_and_drop(true);
+    // Our own icon: without it eframe puts its default egui logo into the Dock, over the bundle icon.
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/AppIcon-512.png")) {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
     #[cfg(target_os = "macos")]
     {
         // content under the title bar; the window buttons stay
@@ -1533,8 +1605,9 @@ fn main() -> eframe::Result {
     }
     options.viewport = viewport;
 
+    migrate_settings();
     eframe::run_native(
-        "Notizen",
+        APP_ID,
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -1553,44 +1626,64 @@ fn main() -> eframe::Result {
                 app.readable = get("readable").is_none_or(|v| v == "true");
                 app.default_mode = if get("source").is_some_and(|v| v == "true") { Mode::Source } else { Mode::Live };
                 app.default_reading = get("reading").is_some_and(|v| v == "true");
-                app.template_folder = get("templates").unwrap_or_else(|| "Vorlagen".into());
+                app.template_folder = get("templates").unwrap_or_else(|| "Templates".into());
                 app.attach_folder = get("attach").unwrap_or_default();
                 app.bookmarks = get("bookmarks").unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(v, r)| (v.to_string(), r.to_string())).collect();
-                if let Some(v) = get("vault").map(PathBuf::from).filter(|v| v.is_dir()) {
-                    let session = get(&format!("session:{}", v.to_string_lossy()));
-                    app.open_vault(v);
-                    if let Some(s) = session {
-                        app.restore_session(&s);
+                app.vaults = get("vaults").unwrap_or_default().lines().map(PathBuf::from).filter(|v| v.is_dir()).collect();
+                let last = get("vault").map(PathBuf::from).filter(|v| v.is_dir());
+                if let Some(v) = &last {
+                    if !app.vaults.contains(v) {
+                        app.vaults.push(v.clone());
                     }
+                }
+                for v in &app.vaults {
+                    let k = v.to_string_lossy().into_owned();
+                    if let Some(s) = get(&format!("session:{k}")) {
+                        app.sessions.insert(k, s);
+                    }
+                }
+                if let Some(v) = last {
+                    app.switch_vault(v);
                 }
             } else {
                 app.open_vault(demo::vault());
-                app.collapsed = ["Archiv", "Notizen", "Reisen", "Vorlagen"].iter().map(PathBuf::from).collect();
+                app.collapsed = ["Archive", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
                 app.tabs.clear();
-                app.open(PathBuf::from("Projekte/Website-Relaunch.md"), true);
+                app.open(PathBuf::from("Projects/Website relaunch.md"), true);
                 match view.as_str() {
-                    "canvas" => app.open(PathBuf::from("Pinnwand.canvas"), false),
+                    "canvas" => app.open(PathBuf::from("Board.canvas"), false),
                     "graph" => app.show_tab(Tab::Graph, false, true),
                     "reading" => app.tabs[0].mode = Mode::Reading,
                     "source" => app.tabs[0].mode = Mode::Source,
                     "right" => app.right = true,
-                    "ideen" => app.open(PathBuf::from("Ideen.md"), false),
+                    "ideen" => app.open(PathBuf::from("Ideas.md"), false),
+                    "props" => app.open(PathBuf::from("Travel/Weekend at the lake.md"), false),
                     "settings" => app.settings = true,
+                    "vaults" => {
+                        let d = demo::vault();
+                        app.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                        app.manage = true;
+                    }
+                    "switcher" => {
+                        let d = demo::vault();
+                        app.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                        app.show_switcher = true;
+                    }
                     "complete" => {
-                        app.open(PathBuf::from("Willkommen.md"), false);
+                        app.open(PathBuf::from("Welcome.md"), false);
                         let ctx = cc.egui_ctx.clone();
-                        app.apply(Act::StartEdit(PathBuf::from("Willkommen.md"), 2, 1), &ctx);
-                        app.edit_buf = "Dieser Ordner ist jetzt dein Tresor, siehe [[Wo".into();
+                        app.apply(Act::StartEdit(PathBuf::from("Welcome.md"), 2, 1), &ctx);
+                        app.edit_buf = "This folder is now your vault, see [[We".into();
                     }
                     "bookmarks" => {
                         let vk = app.vault_key();
-                        app.bookmarks = vec![(vk.clone(), "Projekte/Website-Relaunch.md".into()), (vk, "Ideen.md".into())];
+                        app.bookmarks = vec![(vk.clone(), "Projects/Website relaunch.md".into()), (vk, "Ideas.md".into())];
                         app.left_view = LeftView::Bookmarks;
                     }
                     "edithead" => {
-                        app.open(PathBuf::from("Willkommen.md"), false);
+                        app.open(PathBuf::from("Welcome.md"), false);
                         let ctx = cc.egui_ctx.clone();
-                        app.apply(Act::StartEdit(PathBuf::from("Willkommen.md"), 0, 1), &ctx);
+                        app.apply(Act::StartEdit(PathBuf::from("Welcome.md"), 0, 1), &ctx);
                     }
                     _ => {}
                 }
@@ -1627,9 +1720,9 @@ mod tests {
 
     #[test]
     fn helpers() {
-        assert_eq!(de(2568), "2.568");
-        assert_eq!(de(454), "454");
-        assert_eq!(de(1234567), "1.234.567");
+        assert_eq!(thousands(2568), "2,568");
+        assert_eq!(thousands(454), "454");
+        assert_eq!(thousands(1234567), "1,234,567");
         assert_eq!(now(0).0.len(), 10);
     }
 }

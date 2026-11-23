@@ -421,7 +421,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             // front matter shown as properties
             egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Eigenschaften").size(size * 0.8).color(p.muted));
+                ui.label(RichText::new("Properties").size(size * 0.8).color(p.muted));
                 for l in &lines[1..e + 1] {
                     let (k, v) = l.split_once(':').unwrap_or((l, ""));
                     ui.horizontal(|ui| {
@@ -480,16 +480,17 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                             out.push(Click::Link(target.clone()));
                         }
                         let ls: Vec<&str> = text.split('\n').collect();
+                        let ls = &ls[crate::props::parse(&text).map_or(0, |(_, s)| s).min(ls.len())..];
                         let sub = Rx { depth: rx.depth + 1, ..*rx };
                         let mut ignore = vec![];
                         let mut h = 0;
-                        render(ui, &ls, 1, &sub, &mut ignore, &mut h, None);
+                        render(ui, ls, 1, &sub, &mut ignore, &mut h, None);
                     });
                     let r = r.response.rect;
                     ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
                 }
                 _ => {
-                    ui.label(RichText::new(format!("„{target}“ wurde nicht gefunden.")).size(size * 0.9).color(p.muted).italics());
+                    ui.label(RichText::new(format!("“{target}” could not be found.")).size(size * 0.9).color(p.muted).italics());
                 }
             }
         } else if t.starts_with('|') {

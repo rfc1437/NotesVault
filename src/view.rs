@@ -34,19 +34,9 @@ impl eframe::App for App {
             }
         }
 
-        if self.vault.is_none() {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.3);
-                    ui.label(RichText::new("◆").size(52.0).color(p.accent));
-                    ui.label(bold(RichText::new("Notizen").size(28.0)));
-                    ui.label(RichText::new("Deine Notizen sind einfache Markdown-Dateien in einem Ordner deiner Wahl.").color(p.muted));
-                    ui.add_space(20.0);
-                    if ui.add(egui::Button::new(RichText::new("Ordner als Tresor öffnen oder anlegen …").size(15.0).color(Color32::WHITE)).fill(p.accent).min_size(Vec2::new(0.0, 34.0))).clicked() {
-                        acts.push(Act::OpenVault);
-                    }
-                });
-            });
+        // no vault yet, or "manage vaults" chosen: the vault manager fills the window
+        if self.vault.is_none() || self.manage {
+            self.vault_manager(ui, &p, &mut acts);
             for a in acts {
                 self.apply(a, &ctx);
             }
@@ -122,20 +112,20 @@ impl eframe::App for App {
                 if !mac {
                     menu::egui_menu(ui, &self.menu_q);
                 }
-                if icon_btn(ui, "files", "Dateien", self.left && self.left_view == LeftView::Files, &p) {
+                if icon_btn(ui, "files", "Files", self.left && self.left_view == LeftView::Files, &p) {
                     self.left = true;
                     self.left_view = LeftView::Files;
                 }
-                if icon_btn(ui, "search", "Suche", self.left && self.left_view == LeftView::Search, &p) {
+                if icon_btn(ui, "search", "Search", self.left && self.left_view == LeftView::Search, &p) {
                     acts.push(Act::Search(String::new()));
                 }
-                if icon_btn(ui, "bookmark", "Lesezeichen", self.left && self.left_view == LeftView::Bookmarks, &p) {
+                if icon_btn(ui, "bookmark", "Bookmarks", self.left && self.left_view == LeftView::Bookmarks, &p) {
                     self.left = true;
                     self.left_view = LeftView::Bookmarks;
                 }
                 let x = ui.cursor().left() - full.left();
                 ui.add_space((split - 36.0 - x).max(0.0));
-                if icon_btn(ui, "sidebar-l", "Linke Seitenleiste ein-/ausblenden", false, &p) {
+                if icon_btn(ui, "sidebar-l", "Toggle left sidebar", false, &p) {
                     acts.push(Act::ToggleLeft);
                 }
                 ui.add_space(8.0);
@@ -145,8 +135,8 @@ impl eframe::App for App {
                 for (i, t) in self.tabs.iter().enumerate() {
                     let title = match &t.tab {
                         Tab::Note(r) | Tab::Canvas(r) | Tab::File(r) => r.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-                        Tab::Graph => "Graphansicht".into(),
-                        Tab::Empty => "Neuer Tab".into(),
+                        Tab::Graph => "Graph view".into(),
+                        Tab::Empty => "New tab".into(),
                     };
                     let on = i == self.active;
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, 38.0), Sense::click());
@@ -175,12 +165,12 @@ impl eframe::App for App {
                         acts.push(Act::SelectTab(i));
                     }
                 }
-                if icon_btn(ui, "plus", "Neuer Tab", false, &p) {
+                if icon_btn(ui, "plus", "New tab", false, &p) {
                     acts.push(Act::NewTab);
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    if icon_btn(ui, "sidebar-r", "Rechte Seitenleiste ein-/ausblenden", self.right, &p) {
+                    if icon_btn(ui, "sidebar-r", "Toggle right sidebar", self.right, &p) {
                         acts.push(Act::ToggleRight);
                     }
                 });
@@ -191,12 +181,12 @@ impl eframe::App for App {
         egui::Panel::left("ribbon").exact_size(37.0).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin { left: 4, right: 4, top: 10, bottom: 10 })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for (icon, tip, a) in [
-                ("switcher", "Schnellwechsler öffnen", Act::Palette(PKind::Switcher)),
-                ("graph", "Graphansicht öffnen", Act::Graph),
-                ("canvas", "Neue Leinwand erstellen", Act::NewCanvas),
-                ("calendar", "Heutige tägliche Notiz öffnen", Act::Daily),
-                ("template", "Vorlage einfügen", Act::Palette(PKind::Templates)),
-                ("terminal", "Befehlspalette öffnen", Act::Palette(PKind::Commands)),
+                ("switcher", "Open quick switcher", Act::Palette(PKind::Switcher)),
+                ("graph", "Open graph view", Act::Graph),
+                ("canvas", "Create new canvas", Act::NewCanvas),
+                ("calendar", "Open today's daily note", Act::Daily),
+                ("template", "Insert template", Act::Palette(PKind::Templates)),
+                ("terminal", "Open command palette", Act::Palette(PKind::Commands)),
             ] {
                 if icon_btn(ui, icon, tip, false, &p) {
                     acts.push(a);
@@ -209,17 +199,12 @@ impl eframe::App for App {
             let r = egui::Panel::left("left").default_size(290.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
                 egui::Panel::bottom("vaultbar").exact_size(44.0).show_separator_line(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        let vname = self.vault.as_ref().and_then(|v| v.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                        let r = ui.add(egui::Button::new(bold(RichText::new(format!("      {vname}")).size(14.5))).frame(false));
-                        icons::draw(ui.painter(), Rect::from_center_size(r.rect.left_center() + Vec2::new(6.0, 0.0), Vec2::splat(16.0)), "updown", p.muted);
-                        if r.on_hover_text("Anderen Tresor öffnen").clicked() {
-                            acts.push(Act::OpenVault);
-                        }
+                        self.vault_switcher(ui, &p, &mut acts);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if icon_btn(ui, "gear", "Einstellungen", false, &p) {
+                            if icon_btn(ui, "gear", "Settings", false, &p) {
                                 acts.push(Act::Settings);
                             }
-                            if icon_btn(ui, "help", "Befehle anzeigen", false, &p) {
+                            if icon_btn(ui, "help", "Show commands", false, &p) {
                                 acts.push(Act::Palette(PKind::Commands));
                             }
                         });
@@ -229,16 +214,16 @@ impl eframe::App for App {
                     LeftView::Files => {
                         ui.horizontal(|ui| {
                             ui.add_space(((ui.available_width() - 4.0 * 32.0) / 2.0).max(0.0));
-                            if icon_btn(ui, "new-note", "Neue Notiz", false, &p) {
+                            if icon_btn(ui, "new-note", "New note", false, &p) {
                                 acts.push(Act::NewNote(PathBuf::new()));
                             }
-                            if icon_btn(ui, "folder-plus", "Neuer Ordner", false, &p) {
+                            if icon_btn(ui, "folder-plus", "New folder", false, &p) {
                                 acts.push(Act::NewFolder(PathBuf::new()));
                             }
-                            if icon_btn(ui, "canvas", "Neue Leinwand", false, &p) {
+                            if icon_btn(ui, "canvas", "New canvas", false, &p) {
                                 acts.push(Act::NewCanvas);
                             }
-                            if icon_btn(ui, "collapse", "Alle ein-/ausklappen", false, &p) {
+                            if icon_btn(ui, "collapse", "Collapse/expand all", false, &p) {
                                 acts.push(Act::CollapseAll);
                             }
                         });
@@ -248,11 +233,11 @@ impl eframe::App for App {
                             self.file_tree(ui, Path::new(""), 0, &mut acts, &p);
                             let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
                             rest.context_menu(|ui| {
-                                if ui.button("Neue Notiz").clicked() {
+                                if ui.button("New note").clicked() {
                                     acts.push(Act::NewNote(PathBuf::new()));
                                     ui.close();
                                 }
-                                if ui.button("Neuer Ordner").clicked() {
+                                if ui.button("New folder").clicked() {
                                     acts.push(Act::NewFolder(PathBuf::new()));
                                     ui.close();
                                 }
@@ -265,7 +250,7 @@ impl eframe::App for App {
                         let marks: Vec<PathBuf> = self.bookmarks.iter().filter(|(bv, _)| *bv == vk).map(|(_, r)| PathBuf::from(r)).collect();
                         if marks.is_empty() {
                             ui.add_space(6.0);
-                            ui.label(RichText::new("Noch keine Lesezeichen. Über ⋯ oben rechts in einer Notiz setzt du eins.").color(p.faint));
+                            ui.label(RichText::new("No bookmarks yet. Use ⋯ at the top right of a note to add one.").color(p.faint));
                         }
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for rel in marks {
@@ -275,11 +260,11 @@ impl eframe::App for App {
                                 acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
                             }
                             r.context_menu(|ui| {
-                                if ui.button("In neuem Tab öffnen").clicked() {
+                                if ui.button("Open in new tab").clicked() {
                                     acts.push(Act::Open(rel.clone(), true));
                                     ui.close();
                                 }
-                                if ui.button("Lesezeichen entfernen").clicked() {
+                                if ui.button("Remove bookmark").clicked() {
                                     acts.push(Act::ToggleBookmark(rel.clone()));
                                     ui.close();
                                 }
@@ -287,7 +272,7 @@ impl eframe::App for App {
                         }
                     }
                     LeftView::Search => {
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Suchen …").desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search…").desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
                         if self.focus_search {
                             r.request_focus();
                             self.focus_search = false;
@@ -295,7 +280,7 @@ impl eframe::App for App {
                         ui.add_space(8.0);
                         let q = self.search.to_lowercase();
                         if q.is_empty() {
-                            ui.label(RichText::new("Tipp: #tag findet Notizen mit diesem Tag.").color(p.faint));
+                            ui.label(RichText::new("Tip: #tag finds notes with that tag.").color(p.faint));
                             return;
                         }
                         egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
@@ -321,7 +306,7 @@ impl eframe::App for App {
                                 ui.add_space(8.0);
                             }
                             if total == 0 {
-                                ui.label(RichText::new("Keine Treffer.").color(p.muted));
+                                ui.label(RichText::new("No matches.").color(p.muted));
                             }
                         });
                     }
@@ -334,7 +319,7 @@ impl eframe::App for App {
         if self.right {
             egui::Panel::right("right").default_size(280.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side).inner_margin(10.0)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Rückverweise"), (RightView::Outgoing, "outgoing", "Ausgehende Links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Gliederung")] {
+                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline")] {
                         if icon_btn(ui, icon, tip, self.right_view == v, &p) {
                             self.right_view = v;
                         }
@@ -349,7 +334,7 @@ impl eframe::App for App {
                     RightView::Backlinks => {
                         let Some(cur) = cur else { return };
                         let back = self.backlinks(&cur.rel);
-                        ui.label(bold(RichText::new(format!("Verlinkte Erwähnungen  {}", back.len()))));
+                        ui.label(bold(RichText::new(format!("Linked mentions  {}", back.len()))));
                         ui.add_space(4.0);
                         for n in &back {
                             if ui.add(egui::Label::new(RichText::new(&n.name).color(p.accent)).sense(Sense::click())).clicked() {
@@ -363,7 +348,7 @@ impl eframe::App for App {
                         ui.add_space(10.0);
                         let lname = cur.name.to_lowercase();
                         let unl: Vec<&Note> = self.notes.iter().filter(|o| o.rel != cur.rel && o.text.to_lowercase().contains(&lname) && !back.iter().any(|b| b.rel == o.rel)).collect();
-                        ui.label(bold(RichText::new(format!("Unverlinkte Erwähnungen  {}", unl.len()))));
+                        ui.label(bold(RichText::new(format!("Unlinked mentions  {}", unl.len()))));
                         for n in unl {
                             if ui.add(egui::Label::new(RichText::new(&n.name)).sense(Sense::click())).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
@@ -372,7 +357,7 @@ impl eframe::App for App {
                     }
                     RightView::Outgoing => {
                         let Some(cur) = cur else { return };
-                        ui.label(bold(RichText::new("Ausgehende Links")));
+                        ui.label(bold(RichText::new("Outgoing links")));
                         ui.add_space(4.0);
                         let mut seen = vec![];
                         for l in &cur.links {
@@ -381,7 +366,7 @@ impl eframe::App for App {
                             }
                             seen.push(l.clone());
                             let exists = self.resolve(l).is_some();
-                            let txt = RichText::new(if exists { l.clone() } else { format!("{l}  (noch nicht erstellt)") }).color(if exists { p.accent } else { p.muted });
+                            let txt = RichText::new(if exists { l.clone() } else { format!("{l}  (not created yet)") }).color(if exists { p.accent } else { p.muted });
                             if ui.add(egui::Label::new(txt).sense(Sense::click())).clicked() {
                                 acts.push(Act::OpenLink(l.clone()));
                             }
@@ -390,7 +375,7 @@ impl eframe::App for App {
                     RightView::Outline => {
                         let Some(cur) = cur else { return };
                         if cur.headings.is_empty() {
-                            ui.label(RichText::new("Keine Überschriften in dieser Notiz.").color(p.muted));
+                            ui.label(RichText::new("No headings in this note.").color(p.muted));
                         }
                         for (i, (lvl, h)) in cur.headings.iter().enumerate() {
                             ui.horizontal(|ui| {
@@ -409,7 +394,7 @@ impl eframe::App for App {
                             }
                         }
                         if counts.is_empty() {
-                            ui.label(RichText::new("Noch keine Tags. Schreibe #tag in eine Notiz.").color(p.muted));
+                            ui.label(RichText::new("No tags yet. Write #tag in a note.").color(p.muted));
                         }
                         for (t, c) in counts {
                             ui.horizontal(|ui| {
@@ -431,10 +416,10 @@ impl eframe::App for App {
                 ui.set_height(40.0);
                 ui.add_space(10.0);
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_btn(ui, "back", "Zurück", false, &p) {
+                if icon_btn(ui, "back", "Navigate back", false, &p) {
                     acts.push(Act::Back);
                 }
-                if icon_btn(ui, "forward", "Vorwärts", false, &p) {
+                if icon_btn(ui, "forward", "Navigate forward", false, &p) {
                     acts.push(Act::Forward);
                 }
                 ui.add_space(12.0);
@@ -448,36 +433,36 @@ impl eframe::App for App {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(10.0);
                     if let Some(cur) = self.current() {
-                        icon_menu(ui, "more", "Weitere Optionen", &p, |ui| {
+                        icon_menu(ui, "more", "More options", &p, |ui| {
                             if let Tab::Note(_) = tab {
-                                for (m, l) in [(Mode::Live, "Live-Vorschau"), (Mode::Source, "Quelltextmodus"), (Mode::Reading, "Leseansicht")] {
+                                for (m, l) in [(Mode::Live, "Live Preview"), (Mode::Source, "Source mode"), (Mode::Reading, "Reading view")] {
                                     if ui.radio(mode == m, l).clicked() {
                                         acts.push(Act::SetMode(m));
                                         ui.close();
                                     }
                                 }
                                 ui.separator();
-                                if ui.button("Vorlage einfügen").clicked() {
+                                if ui.button("Insert template").clicked() {
                                     acts.push(Act::Palette(PKind::Templates));
                                     ui.close();
                                 }
                             }
-                            let bm = if self.bookmarked(&cur) { "Lesezeichen entfernen" } else { "Lesezeichen setzen" };
+                            let bm = if self.bookmarked(&cur) { "Remove bookmark" } else { "Bookmark" };
                             if ui.button(bm).clicked() {
                                 acts.push(Act::ToggleBookmark(cur.clone()));
                                 ui.close();
                             }
-                            if ui.button("Umbenennen …").clicked() {
+                            if ui.button("Rename…").clicked() {
                                 acts.push(Act::StartRename(cur.clone()));
                                 ui.close();
                             }
-                            if ui.button("Löschen").clicked() {
+                            if ui.button("Delete").clicked() {
                                 acts.push(Act::AskDelete(cur.clone()));
                                 ui.close();
                             }
                         });
                         if let Tab::Note(_) = tab {
-                            let (icon, tip) = if mode == Mode::Reading { ("pencil", "Zur Bearbeitungsansicht wechseln") } else { ("book", "Zur Leseansicht wechseln") };
+                            let (icon, tip) = if mode == Mode::Reading { ("pencil", "Switch to editing view") } else { ("book", "Switch to reading view") };
                             if icon_btn(ui, icon, &format!("{tip} ({})", key_hint("E")), false, &p) {
                                 acts.push(Act::ToggleReading);
                             }
@@ -492,13 +477,13 @@ impl eframe::App for App {
                 Tab::Empty => {
                     ui.vertical_centered(|ui| {
                         ui.add_space(ui.available_height() * 0.3);
-                        ui.label(RichText::new("Keine Datei geöffnet").size(22.0).color(p.muted));
+                        ui.label(RichText::new("No file is open").size(22.0).color(p.muted));
                         ui.add_space(12.0);
                         for (t, a) in [
-                            (format!("Neue Notiz erstellen ({})", key_hint("N")), Act::NewNote(PathBuf::new())),
-                            (format!("Datei öffnen ({})", key_hint("O")), Act::Palette(PKind::Switcher)),
-                            ("Graphansicht öffnen".to_string(), Act::Graph),
-                            ("Schließen".to_string(), Act::CloseTab(usize::MAX)),
+                            (format!("Create new note ({})", key_hint("N")), Act::NewNote(PathBuf::new())),
+                            (format!("Go to file ({})", key_hint("O")), Act::Palette(PKind::Switcher)),
+                            ("Open graph view".to_string(), Act::Graph),
+                            ("Close".to_string(), Act::CloseTab(usize::MAX)),
                         ] {
                             if ui.add(egui::Label::new(RichText::new(t).size(15.0).color(p.accent)).sense(Sense::click())).clicked() {
                                 acts.push(a);
@@ -560,7 +545,7 @@ impl eframe::App for App {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
-                            if ui.add(egui::Label::new(s(format!("{back} Rückverweise"))).sense(Sense::click())).clicked() {
+                            if ui.add(egui::Label::new(s(format!("{back} backlinks"))).sense(Sense::click())).clicked() {
                                 acts.push(Act::ToggleRight);
                             }
                             ui.add_space(8.0);
@@ -569,7 +554,7 @@ impl eframe::App for App {
                                 Mode::Source => "terminal",
                                 Mode::Reading => "book",
                             };
-                            let tip = "Ansicht wechseln: Live-Vorschau → Quelltextmodus → Leseansicht";
+                            let tip = "Switch view: Live Preview → Source mode → Reading view";
                             if icon_btn(ui, icon, tip, false, &p) {
                                 acts.push(Act::SetMode(match mode {
                                     Mode::Live => Mode::Source,
@@ -578,9 +563,9 @@ impl eframe::App for App {
                                 }));
                             }
                             ui.add_space(8.0);
-                            ui.label(s(format!("{} Wörter", de(words))));
+                            ui.label(s(format!("{} words", thousands(words))));
                             ui.add_space(6.0);
-                            ui.label(s(format!("{} Zeichen", de(chars))));
+                            ui.label(s(format!("{} characters", thousands(chars))));
                         });
                     });
                 });
@@ -594,15 +579,15 @@ impl eframe::App for App {
             let mut go = false;
             let m = egui::Modal::new(Id::new("delete")).show(&ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(bold(RichText::new("Datei löschen").size(17.0)));
+                ui.label(bold(RichText::new("Delete file").size(17.0)));
                 ui.add_space(8.0);
-                ui.label(format!("„{}“ in den Papierkorb des Tresors verschieben?", rel_str(&rel)));
+                ui.label(format!("Move “{}” to the vault's trash?", rel_str(&rel)));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Löschen").color(Color32::WHITE)).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Delete").color(Color32::WHITE)).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
                         go = true;
                     }
-                    if ui.button("Abbrechen").clicked() {
+                    if ui.button("Cancel").clicked() {
                         self.confirm_delete = None;
                     }
                 });
@@ -627,7 +612,7 @@ impl eframe::App for App {
         if self.help {
             let m = egui::Modal::new(Id::new("help")).show(&ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(bold(RichText::new("Tastenkürzel").size(18.0)));
+                ui.label(bold(RichText::new("Keyboard shortcuts").size(18.0)));
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     egui::Grid::new("keys").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
@@ -639,7 +624,7 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(8.0);
-                if ui.button("Schließen").clicked() {
+                if ui.button("Close").clicked() {
                     self.help = false;
                 }
             });
@@ -661,7 +646,11 @@ impl eframe::App for App {
         if let Some(v) = &self.vault {
             storage.set_string("vault", v.to_string_lossy().into_owned());
             // open tabs of this vault, restored on the next start
-            storage.set_string(&format!("session:{}", v.to_string_lossy()), self.session());
+            self.sessions.insert(v.to_string_lossy().into_owned(), self.session());
+        }
+        storage.set_string("vaults", self.vaults.iter().map(|v| v.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
+        for (k, s) in &self.sessions {
+            storage.set_string(&format!("session:{k}"), s.clone());
         }
         storage.set_string("dark", self.dark.to_string());
         storage.set_string("font", self.font_size.to_string());
@@ -719,12 +708,14 @@ impl App {
                     let mut clicks = vec![];
                     match mode {
                         Mode::Reading => {
+                            self.properties_ui(ui, &rel, true, p, acts);
                             let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                             let lines: Vec<&str> = text.split('\n').collect();
                             let resolve = |t: &str| self.resolve(t);
                             let rx = Rx { p, size, vault, resolve: &resolve, depth: 0 };
                             let mut h = 0;
-                            md::render(ui, &lines, 0, &rx, &mut clicks, &mut h, scroll_to);
+                            let body = props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
+                            md::render(ui, &lines[body..], body, &rx, &mut clicks, &mut h, scroll_to);
                             ui.add_space(200.0);
                         }
                         Mode::Live => {
@@ -732,6 +723,7 @@ impl App {
                             let files = self.files.clone();
                             let resolve = |t: &str| resolve_in(&notes, &files, t);
                             let rx = Rx { p, size, vault, resolve: &resolve, depth: 0 };
+                            self.properties_ui(ui, &rel, true, p, acts);
                             self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
                         }
                         Mode::Source => {
@@ -793,10 +785,10 @@ impl App {
                     })
                     .collect();
                 if kind == PKind::Switcher && !q.trim().is_empty() && self.resolve(&q).is_none() {
-                    items.push((format!("„{}“ erstellen", q.trim()), "Enter".into(), Act::OpenLink(q.trim().to_string())));
+                    items.push((format!("Create “{}”", q.trim()), "Enter".into(), Act::OpenLink(q.trim().to_string())));
                 }
                 if kind == PKind::Templates && items.is_empty() && q.is_empty() {
-                    items.push((format!("Keine Vorlagen im Ordner „{}“ – lege dort Notizen an.", self.template_folder), String::new(), Act::Settings));
+                    items.push((format!("No templates in folder “{}” — add notes there.", self.template_folder), String::new(), Act::Settings));
                 }
                 items
             }
@@ -815,10 +807,10 @@ impl App {
         sel = sel.min(items.len().saturating_sub(1));
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let hint = match kind {
-            PKind::Switcher => "Datei suchen oder erstellen …",
-            PKind::Commands => "Befehl auswählen …",
-            PKind::Templates => "Vorlage auswählen …",
-            PKind::CanvasNote => "Datei für die Leinwand wählen …",
+            PKind::Switcher => "Find or create a note…",
+            PKind::Commands => "Select a command…",
+            PKind::Templates => "Select a template…",
+            PKind::CanvasNote => "Choose a file for the canvas…",
         };
         let resp = egui::Window::new("palette").title_bar(false).resizable(false).fixed_size([560.0, 0.0]).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
             let before = q.clone();
