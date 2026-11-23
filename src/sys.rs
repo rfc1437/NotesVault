@@ -123,4 +123,93 @@ mod tests {
         assert_eq!(super::pct_decode(&super::pct_encode(s)), s);
         assert_eq!(super::pct_decode("a%20b+c"), "a b c");
     }
+    #[test]
+    fn share_menu_lists_services() {
+        // the system decides which services exist; this must just not fail
+        let names = super::share_services();
+        println!("share services: {names:?}");
+        assert!(names.iter().all(|n| !n.is_empty()));
+    }
+}
+
+/// Names of the system's share services for a note (File ▸ Share), in a fixed order.
+#[cfg(target_os = "macos")]
+pub fn share_services() -> Vec<String> {
+    let probe = std::env::temp_dir().join("Notes Vault share.md");
+    let _ = std::fs::write(&probe, "");
+    let v = services_for(&probe).into_iter().map(|(t, _)| t).collect();
+    let _ = std::fs::remove_file(&probe);
+    v
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn share_services() -> Vec<String> {
+    vec![]
+}
+
+#[cfg(target_os = "macos")]
+fn file_items(path: &Path) -> objc2::rc::Retained<objc2_foundation::NSArray<objc2_foundation::NSURL>> {
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSArray::from_retained_slice(&[url])
+}
+
+/// (title, service) for every share service that accepts this file.
+#[cfg(target_os = "macos")]
+fn services_for(path: &Path) -> Vec<(String, objc2::rc::Retained<objc2::runtime::AnyObject>)> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+    let items = file_items(path);
+    let list: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSSharingService), sharingServicesForItems: &*items] };
+    let Some(list) = list else { return vec![] };
+    let n: usize = unsafe { msg_send![&*list, count] };
+    (0..n)
+        .filter_map(|i| {
+            let s: Retained<AnyObject> = unsafe { msg_send![&*list, objectAtIndex: i] };
+            let t: Option<Retained<NSString>> = unsafe { msg_send![&*s, title] };
+            Some((t?.to_string(), s))
+        })
+        .collect()
+}
+
+/// Share a file with the service of that name (AirDrop, Mail, Messages, Notes, …).
+#[cfg(target_os = "macos")]
+pub fn share(title: &str, path: &Path) {
+    use objc2::msg_send;
+    if let Some((_, s)) = services_for(path).into_iter().find(|(t, _)| t == title) {
+        let items = file_items(path);
+        let _: () = unsafe { msg_send![&*s, performWithItems: &*items] };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn share(_title: &str, _path: &Path) {}
+
+/// Read text aloud with the system voice; the returned process can be stopped.
+pub fn speak(text: &str) -> Option<std::process::Child> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("say");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak([Console]::In.ReadToEnd())"]);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = Command::new("espeak");
+        c.arg("--stdin");
+        c
+    };
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let text = text.to_string();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(text.as_bytes());
+    });
+    Some(child)
 }

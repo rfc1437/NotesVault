@@ -10,6 +10,60 @@ pub struct Ac {
     dismissed: Option<String>,
 }
 
+thread_local! {
+    /// Edit ▸ Substitutions: smart quotes, smart dashes, text replacement
+    static SUBST: std::cell::Cell<(bool, bool, bool)> = const { std::cell::Cell::new((false, false, false)) };
+}
+
+pub fn set_substitutions(quotes: bool, dashes: bool, replace: bool) {
+    SUBST.with(|s| s.set((quotes, dashes, replace)));
+}
+
+/// After a character was typed at char index `ci` (cursor after it): curly quotes, em dashes
+/// and replacements like (c) → ©. Returns the new cursor when the text changed.
+/// Code (inside backticks or a code block) and the front matter are left alone.
+pub fn smart_fix(text: &mut String, ci: usize, (quotes, dashes, replace): (bool, bool, bool)) -> Option<usize> {
+    let bi = text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
+    let before_owned = text[..bi].to_string();
+    let before = before_owned.as_str();
+    let typed = before.chars().last()?;
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line = &before[line_start..];
+    let fences = before.lines().filter(|l| l.trim_start().starts_with("```")).count();
+    let in_front = text.starts_with("---\n") && !before[4.min(before.len())..].contains("\n---");
+    if fences % 2 == 1 || line.matches('`').count() % 2 == 1 || in_front {
+        return None;
+    }
+    let prev = line[..line.len() - typed.len_utf8()].chars().last();
+    let swap = |text: &mut String, from_chars: usize, to: &str| -> Option<usize> {
+        let start = text[..bi].char_indices().rev().nth(from_chars - 1).map(|(b, _)| b)?;
+        text.replace_range(start..bi, to);
+        Some(ci - from_chars + to.chars().count())
+    };
+    if quotes && (typed == '"' || typed == '\'') {
+        let open = prev.is_none_or(|c| c.is_whitespace() || "([{“‘".contains(c));
+        let q = match (typed, open) {
+            ('"', true) => "“",
+            ('"', false) => "”",
+            (_, true) => "‘",
+            _ => "’",
+        };
+        return swap(text, 1, q);
+    }
+    // "--" becomes an em dash, but not at the start of a line (lists, rules, front matter)
+    if dashes && typed == '-' && prev == Some('-') && line.trim_start().len() > 2 {
+        return swap(text, 2, "—");
+    }
+    if replace {
+        for (from, to) in [("(c)", "©"), ("(r)", "®"), ("(tm)", "™"), ("->", "→"), ("<-", "←"), ("...", "…")] {
+            if line.ends_with(from) && !(from == "->" && line.trim_start() == "->") {
+                return swap(text, from.chars().count(), to);
+            }
+        }
+    }
+    None
+}
+
 /// Show the editor. `focus`: take the focus now and put the cursor at `click` (or the end).
 /// Returns (response, changed).
 #[allow(clippy::too_many_arguments)]
@@ -33,6 +87,17 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     let out = egui::TextEdit::multiline(text).id(id).frame(egui::Frame::NONE).margin(Vec2::ZERO).desired_width(f32::INFINITY).desired_rows(rows).lock_focus(true).layouter(&mut lay).show(ui);
     let resp = out.response.response.clone();
     let changed = resp.changed();
+    // substitutions right after a typed character
+    let subst = SUBST.with(|s| s.get());
+    if changed && (subst.0 || subst.1 || subst.2) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
+        if let Some(cr) = out.cursor_range {
+            if let Some(nc) = smart_fix(text, cr.primary.index.0, subst) {
+                let mut st = out.state.clone();
+                st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(nc))));
+                st.store(ui.ctx(), id);
+            }
+        }
+    }
     let set_cursor = |ui: &egui::Ui, at: CCursor| {
         let mut st = out.state.clone();
         st.cursor.set_char_range(Some(CCursorRange::one(at)));
@@ -340,6 +405,31 @@ mod tests {
             out.textures_delta.clear();
         }
         text
+    }
+    #[test]
+    fn substitutions() {
+        let all = (true, true, true);
+        let mut t = String::from("say \"");
+        assert_eq!(smart_fix(&mut t, 5, all), Some(5));
+        assert_eq!(t, "say “");
+        let mut t = String::from("“hi\"");
+        smart_fix(&mut t, 4, all);
+        assert_eq!(t, "“hi”");
+        let mut t = String::from("it'");
+        smart_fix(&mut t, 3, all);
+        assert_eq!(t, "it’");
+        let mut t = String::from("a --");
+        smart_fix(&mut t, 4, all);
+        assert_eq!(t, "a —");
+        let mut t = String::from("--");
+        assert_eq!(smart_fix(&mut t, 2, all), None);
+        let mut t = String::from("x (c)");
+        smart_fix(&mut t, 5, all);
+        assert_eq!(t, "x ©");
+        let mut t = String::from("`a \"");
+        assert_eq!(smart_fix(&mut t, 4, all), None);
+        let mut t = String::from("---\ntitle: \"");
+        assert_eq!(smart_fix(&mut t, 12, all), None);
     }
     #[test]
     fn slash_and_headings() {

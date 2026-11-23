@@ -168,6 +168,71 @@ impl App {
         }
     }
 
+    // ---------- Help and View windows ----------
+
+    /// Developer tools, release notes and debug info.
+    pub(crate) fn info_windows(&mut self, ctx: &egui::Context, p: &Pal) {
+        if self.devtools {
+            let mut open = true;
+            egui::Window::new(crate::i18n::tr("Developer Tools")).open(&mut open).default_size([520.0, 600.0]).vscroll(true).show(ctx, |ui| {
+                ui.collapsing("Memory", |ui| ctx.memory_ui(ui));
+                ui.collapsing("Inspection", |ui| ctx.inspection_ui(ui));
+                ui.collapsing("Style", |ui| ctx.style_ui(ui, ctx.theme()));
+            });
+            self.devtools = open;
+        }
+        if self.release_notes {
+            let m = egui::Modal::new(Id::new("release_notes")).show(ctx, |ui| {
+                ui.set_width(480.0);
+                ui.label(bold(RichText::new(crate::i18n::tr("Release Notes")).size(18.0)));
+                ui.add_space(8.0);
+                ui.label(RELEASE_NOTES);
+                ui.add_space(10.0);
+                if ui.button(crate::i18n::tr("Close")).clicked() {
+                    self.release_notes = false;
+                }
+            });
+            if m.should_close() {
+                self.release_notes = false;
+            }
+        }
+        if self.debug_info {
+            let info = format!(
+                "{APP_TITLE} {}\nSystem: {} {}\nVault: {}\nNotes: {}, other files: {}, folders: {}\nPanes: {}, windows: {}\nLanguage: {}\nTheme: {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                self.vault.as_ref().map(|v| v.display().to_string()).unwrap_or_default(),
+                self.notes.len(),
+                self.files.len(),
+                self.folders.len(),
+                self.panes.len(),
+                self.popouts.len() + 1,
+                crate::i18n::LANGUAGES[crate::i18n::lang()],
+                md::THEMES[self.theme],
+                if self.dark { "dark" } else { "light" },
+            );
+            let m = egui::Modal::new(Id::new("debug_info")).show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(bold(RichText::new(crate::i18n::tr("Debug info")).size(18.0)));
+                ui.add_space(8.0);
+                ui.label(RichText::new(&info).monospace().size(12.5).color(p.muted));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button(crate::i18n::tr("Copy to clipboard")).clicked() {
+                        ctx.copy_text(info.clone());
+                    }
+                    if ui.button(crate::i18n::tr("Close")).clicked() {
+                        self.debug_info = false;
+                    }
+                });
+            });
+            if m.should_close() {
+                self.debug_info = false;
+            }
+        }
+    }
+
     // ---------- slides ----------
 
     /// Presentation: each `---`-separated part of the note fills the window.
@@ -450,18 +515,7 @@ impl App {
     pub(crate) fn extract_selection(&mut self, ctx: &egui::Context) {
         let Some(rel) = self.current() else { return };
         let Some(text) = self.note(&rel).map(|n| n.text.clone()) else { return };
-        // selection in note coordinates (bytes)
-        let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
-        let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
-        let sel = match (&self.live_edit, self.mode()) {
-            (Some((r, s, _)), Mode::Live) if *r == rel => range(Id::new(("live", &rel))).map(|(a, b)| {
-                let off: usize = text.split('\n').take(*s).map(|l| l.len() + 1).sum();
-                (off + byte(&self.edit_buf, a), off + byte(&self.edit_buf, b))
-            }),
-            (_, Mode::Source) => range(Id::new(("src", &rel))).map(|(a, b)| (byte(&text, a), byte(&text, b))),
-            _ => None,
-        };
-        let Some((a, b)) = sel.filter(|(a, b)| b > a && *b <= text.len()) else { return };
+        let Some((a, b)) = self.selected_range(ctx) else { return };
         let chunk = text[a..b].to_string();
         let first = chunk.lines().find(|l| !l.trim().is_empty()).unwrap_or("Untitled");
         let name: String = first.trim_start_matches(['#', '-', '*', '>', ' ']).replace(['/', '\\', ':', '[', ']', '|', '#', '^'], "").chars().take(60).collect();

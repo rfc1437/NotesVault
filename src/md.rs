@@ -536,6 +536,11 @@ fn spans<'a>(s: &'a str) -> Vec<Span<'a>> {
                 };
                 took = Some((Span::Wiki(t, l), e + 2 + bang));
             }
+        } else if let Some(x) = r.strip_prefix("%%") {
+            // %%comment%% is only visible while editing
+            if let Some(e) = x.find("%%") {
+                took = Some((Span::Text(""), e + 4));
+            }
         } else if let Some(x) = r.strip_prefix("[^") {
             if let Some(e) = x.find(']').filter(|e| *e > 0 && !x[..*e].contains(' ')) {
                 took = Some((Span::Foot(x[..e].to_string()), e + 3));

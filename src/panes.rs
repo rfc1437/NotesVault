@@ -87,6 +87,12 @@ impl App {
         self.swap_pane(i);
     }
 
+    /// File ▸ New Window: an empty tab in a window of its own.
+    pub(crate) fn new_window(&mut self) {
+        self.popout_n += 1;
+        self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::single(Tab::Empty, self.default_mode) });
+    }
+
     /// Move the current tab into its own window.
     pub(crate) fn pop_out(&mut self) {
         let (tab, mode) = (self.tab(), self.mode());

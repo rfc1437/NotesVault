@@ -5,6 +5,7 @@ mod bases;
 mod canvas;
 mod complete;
 mod demo;
+mod export;
 mod extras;
 mod i18n;
 mod icons;
@@ -261,6 +262,8 @@ enum Act {
     Recovery,
     Split(bool),
     PopOut,
+    /// fold one more level (true) or one less
+    FoldStep(bool),
     ToggleStacked,
     OpenWeb(String),
 }
@@ -421,6 +424,18 @@ struct App {
     web_links: bool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     webviews: HashMap<u64, (wry::WebView, String, u32)>,
+    /// Edit ▸ Substitutions
+    smart_quotes: bool,
+    smart_dashes: bool,
+    text_replace: bool,
+    on_top: bool,
+    ribbon: bool,
+    devtools: bool,
+    release_notes: bool,
+    debug_info: bool,
+    speech: Option<std::process::Child>,
+    /// recently opened files (absolute paths), newest first
+    recent: Vec<PathBuf>,
 }
 
 impl App {
@@ -513,6 +528,16 @@ impl App {
             web_links: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             webviews: HashMap::new(),
+            smart_quotes: false,
+            smart_dashes: false,
+            text_replace: false,
+            on_top: false,
+            ribbon: true,
+            devtools: false,
+            release_notes: false,
+            debug_info: false,
+            speech: None,
+            recent: vec![],
         }
     }
 
@@ -574,6 +599,9 @@ impl App {
             "ins_callout" => op(EditOp::Insert("> [!note] \u{0}\n> ".into())),
             "ins_code" => op(EditOp::Insert("```\n\u{0}\n```".into())),
             "ins_hr" => op(EditOp::Insert("---\n\u{0}".into())),
+            "ins_math" => op(EditOp::Insert("$$\n\u{0}\n$$".into())),
+            "math" => op(EditOp::Wrap("$", "$")),
+            "comment" => op(EditOp::Wrap("%%", "%%")),
             "ins_date" => op(EditOp::Insert(d)),
             "ins_time" => op(EditOp::Insert(t)),
             _ => self.edit_op.take(),
@@ -656,6 +684,130 @@ impl App {
             "save_ws" => acts.push(Act::Palette(PKind::SaveWorkspace)),
             "load_ws" => acts.push(Act::Palette(PKind::Workspaces)),
             "help" => self.help = true,
+            "new_note_right" => {
+                acts.push(Act::Split(false));
+                acts.push(Act::NewNote(PathBuf::new()));
+            }
+            "new_window" => self.new_window(),
+            "open_file" => {
+                let start = self.vault.clone().unwrap_or_default();
+                if let Some(f) = rfd::FileDialog::new().set_title("Open file").set_directory(&start).pick_file() {
+                    match f.strip_prefix(&start) {
+                        Ok(rel) if !start.as_os_str().is_empty() => {
+                            self.rescan();
+                            acts.push(Act::Open(rel.to_path_buf(), true));
+                        }
+                        _ => {
+                            if let Some(rel) = self.import_file(&f) {
+                                self.rescan();
+                                acts.push(Act::Open(rel, true));
+                            }
+                        }
+                    }
+                }
+            }
+            "clear_recent" => {
+                self.recent.clear();
+                self.update_recent_menu();
+            }
+            r if r.starts_with("recent:") => {
+                let path = PathBuf::from(&r["recent:".len()..]);
+                let vault = self.vaults.iter().chain(self.vault.iter()).find(|v| path.starts_with(v)).cloned();
+                if let Some(v) = vault {
+                    if self.vault.as_ref() != Some(&v) {
+                        self.switch_vault(v.clone());
+                    }
+                    if let Ok(rel) = path.strip_prefix(&v) {
+                        acts.push(Act::Open(rel.to_path_buf(), false));
+                    }
+                }
+            }
+            "close_window" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            s if s.starts_with("share:") => {
+                if let (Some(v), Some(c)) = (self.vault.clone(), self.current()) {
+                    self.flush();
+                    let i: usize = s[6..].parse().unwrap_or(usize::MAX);
+                    if let Some(t) = sys::share_services().get(i) {
+                        sys::share(t, &v.join(c));
+                    }
+                }
+            }
+            "export_pdf" => {
+                if let (Tab::Note(rel), Some(v)) = (self.tab(), self.vault.clone()) {
+                    self.flush();
+                    let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let dir = v.join(&rel).parent().map(Path::to_path_buf).unwrap_or(v);
+                    if let Some(out) = rfd::FileDialog::new().set_title("Export To PDF").set_directory(dir).set_file_name(format!("{name}.pdf")).add_filter("PDF", &["pdf"]).save_file() {
+                        let _ = fs::write(out, export::pdf(&name, &text));
+                        self.rescan();
+                    }
+                }
+            }
+            "paste_plain" => self.menu_command("paste", ctx, acts),
+            "delete_sel" => push(key(Key::Delete, Modifiers::NONE)),
+            "show_subst" => {
+                self.settings = true;
+                self.settings_page = 0;
+            }
+            "smart_quotes" => self.smart_quotes = !self.smart_quotes,
+            "smart_dashes" => self.smart_dashes = !self.smart_dashes,
+            "text_replace" => self.text_replace = !self.text_replace,
+            "speak" => {
+                if let Some(mut c) = self.speech.take() {
+                    let _ = c.kill();
+                }
+                let text = match (self.selected_range(ctx), self.tab()) {
+                    (Some((a, b)), Tab::Note(rel)) => self.note(&rel).map(|n| n.text[a..b].to_string()),
+                    (None, Tab::Note(rel)) => self.note(&rel).map(|n| {
+                        let body = props::parse(&n.text).map_or(0, |(_, s)| s);
+                        n.text.split('\n').skip(body).collect::<Vec<_>>().join("\n")
+                    }),
+                    _ => None,
+                };
+                if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
+                    self.speech = sys::speak(&t);
+                }
+            }
+            "stop_speak" => {
+                if let Some(mut c) = self.speech.take() {
+                    let _ = c.kill();
+                }
+            }
+            "ins_footnote" => {
+                if let Tab::Note(rel) = self.tab() {
+                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let n = (1..).find(|i| !text.contains(&format!("[^{i}]"))).unwrap_or(1);
+                    let sep = if text.ends_with('\n') { "\n" } else { "\n\n" };
+                    self.set_text(&rel, format!("{text}{sep}[^{n}]: "));
+                    self.edit_op = Some(EditOp::Insert(format!("[^{n}]\u{0}")));
+                }
+            }
+            "fold_more" => acts.push(Act::FoldStep(true)),
+            "fold_less" => acts.push(Act::FoldStep(false)),
+            "ribbon" => self.ribbon = !self.ribbon,
+            "split_right" => acts.push(Act::Split(false)),
+            "split_down" => acts.push(Act::Split(true)),
+            "reload" => {
+                self.flush();
+                self.bases.clear();
+                self.canvases.clear();
+                self.rescan();
+                let t = self.tab();
+                self.show_tab(t, false, false);
+            }
+            "devtools" => self.devtools = !self.devtools,
+            "pop_out" => acts.push(Act::PopOut),
+            "on_top" => {
+                self.on_top = !self.on_top;
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+            }
+            "release_notes" => self.release_notes = true,
+            "homepage" => ctx.open_url(egui::OpenUrl::new_tab(HOMEPAGE)),
+            "community" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/issues"))),
+            "help_center" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/src/branch/main/README.md"))),
+            "debug_info" => self.debug_info = true,
+            "sandbox" => self.switch_vault(demo::vault()),
             "welcome" => acts.push(Act::OpenLink("Welcome".into())),
             _ => {}
         }
@@ -802,6 +954,15 @@ impl App {
 
     fn show_tab(&mut self, tab: Tab, new_tab: bool, record: bool) {
         self.flush();
+        if let (Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p), Some(v)) = (&tab, &self.vault) {
+            let abs = v.join(p);
+            if self.recent.first() != Some(&abs) {
+                self.recent.retain(|r| *r != abs);
+                self.recent.insert(0, abs);
+                self.recent.truncate(10);
+                self.update_recent_menu();
+            }
+        }
         self.live_edit = None;
         if let Tab::Base(p) = &tab {
             if !self.bases.contains_key(p) {
@@ -849,6 +1010,34 @@ impl App {
                 }
             }
         }
+    }
+
+    /// File ▸ Open Recent shows the files of `recent`.
+    fn update_recent_menu(&self) {
+        let items = self
+            .recent
+            .iter()
+            .filter(|p| p.exists())
+            .map(|p| (format!("recent:{}", p.display()), p.file_stem().unwrap_or_default().to_string_lossy().into_owned()))
+            .collect();
+        menu::set_recent(items);
+    }
+
+    /// The selected text of the open editor, as a byte range of the note.
+    pub(crate) fn selected_range(&self, ctx: &egui::Context) -> Option<(usize, usize)> {
+        let rel = self.current()?;
+        let text = &self.note(&rel)?.text;
+        let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
+        let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
+        let sel = match (&self.live_edit, self.mode()) {
+            (Some((r, s, _)), Mode::Live) if *r == rel => range(Id::new(("live", &rel))).map(|(a, b)| {
+                let off: usize = text.split('\n').take(*s).map(|l| l.len() + 1).sum();
+                (off + byte(&self.edit_buf, a), off + byte(&self.edit_buf, b))
+            }),
+            (_, Mode::Source) => range(Id::new(("src", &rel))).map(|(a, b)| (byte(text, a), byte(text, b))),
+            _ => None,
+        };
+        sel.filter(|(a, b)| b > a && *b <= text.len())
     }
 
     /// Write the pending edit to disk.
@@ -1260,6 +1449,25 @@ impl App {
                 }
             }
             Act::Split(down) => self.split(down),
+            Act::FoldStep(more) => {
+                if let Some(rel) = self.current() {
+                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let lines: Vec<&str> = text.split('\n').collect();
+                    // level: headings 1–6, list items 7 + indent
+                    let level = |i: usize| md::heading(lines[i]).map_or(7 + lines[i].len() - lines[i].trim_start().len(), |(l, _)| l);
+                    let foldable: Vec<usize> = (0..lines.len()).filter(|&i| md::fold_end(&lines, i) > i + 1).collect();
+                    let f = self.folds.entry(rel).or_default();
+                    if more {
+                        // fold the deepest level that is still open
+                        if let Some(lv) = foldable.iter().filter(|i| !f.contains(i)).map(|&i| level(i)).max() {
+                            let add: Vec<usize> = foldable.iter().copied().filter(|i| level(*i) == lv && !f.contains(i)).collect();
+                            f.extend(add);
+                        }
+                    } else if let Some(lv) = f.iter().filter(|&&i| i < lines.len()).map(|&i| level(i)).min() {
+                        f.retain(|&i| i >= lines.len() || level(i) != lv);
+                    }
+                }
+            }
             Act::PopOut => self.pop_out(),
             Act::ToggleStacked => self.stacked = !self.stacked,
             Act::OpenWeb(u) => self.show_tab(Tab::Web(panes::web_address(&u)), true, true),
@@ -1750,6 +1958,13 @@ impl App {
                                     ui.selectable_value(&mut self.default_reading, true, "Reading view");
                                 });
                             });
+                            row(ui, crate::i18n::tr("Smart quotes and dashes"), crate::i18n::tr("Typing \" or ' gives curly quotes; -- gives an em dash."), &mut |ui| {
+                                ui.checkbox(&mut self.smart_dashes, crate::i18n::tr("Dashes"));
+                                ui.checkbox(&mut self.smart_quotes, crate::i18n::tr("Quotes"));
+                            });
+                            row(ui, crate::i18n::tr("Text Replacement"), crate::i18n::tr("(c) → ©, (r) → ®, (tm) → ™, -> → →, <- → ←, ... → …"), &mut |ui| {
+                                ui.checkbox(&mut self.text_replace, "");
+                            });
                             row(ui, crate::i18n::tr("Default editing mode"), "Live Preview shows formatted text; Source mode shows plain Markdown.", &mut |ui| {
                                 egui::ComboBox::from_id_salt("dm").selected_text(if self.default_mode == Mode::Source { "Source mode" } else { "Live Preview" }).show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.default_mode, Mode::Live, "Live Preview");
@@ -1855,6 +2070,17 @@ fn rename_field(ui: &mut egui::Ui, depth: usize, rel: &Path, buf: &str, acts: &m
 
 mod view;
 
+/// Where the project lives (Help ▸ Homepage, Community, Help Center).
+const HOMEPAGE: &str = "https://git.rfc1437.de/hugo/NotesVault";
+
+const RELEASE_NOTES: &str = "Version 0.1\n\n\
+• Notes with Live Preview, Source mode and Reading view; properties, callouts, tables, footnotes, math and diagrams.\n\
+• Bases with table, cards, list, kanban and map views, filters, formulas and summaries.\n\
+• Canvas, graph view, daily notes, templates, bookmarks and search.\n\
+• Split panes, stacked tabs, extra windows, PDF viewer, audio player and web viewer.\n\
+• File recovery, note composer, slides, saved layouts, custom hotkeys, themes, German interface.\n\
+• notesvault:// links and a menu bar like the original app.";
+
 /// Program name (settings folder) and the title people see.
 const APP_ID: &str = "NotesVault";
 const APP_TITLE: &str = "Notes Vault";
@@ -1927,7 +2153,9 @@ fn main() -> eframe::Result {
                 // the menu bar is built once, so the language must be known first
                 i18n::set_lang(cc.storage.and_then(|s| s.get_string("lang")).and_then(|v| v.parse().ok()).unwrap_or(0));
             }
-            let menu_q = menu::install(cc.egui_ctx.clone());
+            let flag = |k: &str| shot.is_none() && cc.storage.and_then(|s| s.get_string(k)).is_some_and(|v| v == "true");
+            let checks = |id: &str| flag(id);
+            let menu_q = menu::install(cc.egui_ctx.clone(), &checks);
             #[cfg(not(target_os = "macos"))]
             let menu_q = menu::Queue::default();
             install_fonts(&cc.egui_ctx);
@@ -1954,6 +2182,12 @@ fn main() -> eframe::Result {
                 app.snap_days = get("snap_days").and_then(|v| v.parse().ok()).unwrap_or(7);
                 app.workspaces = get("workspaces").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
                 app.web_links = get("web_links").is_some_and(|v| v == "true");
+                app.smart_quotes = get("smart_quotes").is_some_and(|v| v == "true");
+                app.smart_dashes = get("smart_dashes").is_some_and(|v| v == "true");
+                app.text_replace = get("text_replace").is_some_and(|v| v == "true");
+                app.ribbon = get("ribbon").is_none_or(|v| v == "true");
+                app.recent = get("recent").unwrap_or_default().lines().map(PathBuf::from).filter(|p| p.exists()).collect();
+                app.update_recent_menu();
                 app.theme = get("theme").and_then(|v| v.parse().ok()).unwrap_or(0).min(md::THEMES.len() - 1);
                 app.accent = get("accent").and_then(|v| Color32::from_hex(&v).ok());
                 md::set_theme(app.theme, app.accent);

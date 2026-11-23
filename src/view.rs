@@ -56,6 +56,10 @@ impl eframe::App for App {
         }
         md::set_find(self.find.as_ref().map_or("", |f| f.q.as_str()));
         md::set_web_links(self.web_links);
+        complete::set_substitutions(self.smart_quotes, self.smart_dashes, self.text_replace);
+        if self.speech.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some()) {
+            self.speech = None;
+        }
 
         // keyboard shortcuts: custom ones first
         self.check_hotkeys(&ctx, &mut acts);
@@ -78,6 +82,13 @@ impl eframe::App for App {
         ] {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
                 acts.push(a);
+            }
+        }
+
+        // Ctrl+Tab / Ctrl+Shift+Tab: next and previous tab
+        for (m, id) in [(Modifiers::CTRL | Modifiers::SHIFT, "prev_tab"), (Modifiers::CTRL, "next_tab")] {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, Key::Tab))) {
+                self.menu_command(id, &ctx, &mut acts);
             }
         }
 
@@ -122,7 +133,15 @@ impl eframe::App for App {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(lead);
                 if !mac {
-                    menu::egui_menu(ui, &self.menu_q);
+                    let (q, d, r, t) = (self.smart_quotes, self.smart_dashes, self.text_replace, self.on_top);
+                    let checks = move |id: &str| match id {
+                        "smart_quotes" => q,
+                        "smart_dashes" => d,
+                        "text_replace" => r,
+                        "on_top" => t,
+                        _ => false,
+                    };
+                    menu::egui_menu(ui, &self.menu_q, &checks);
                 }
                 if icon_btn(ui, "files", crate::i18n::tr("Files"), self.left && self.left_view == LeftView::Files, &p) {
                     self.left = true;
@@ -156,6 +175,7 @@ impl eframe::App for App {
         });
 
         // ---- ribbon ----
+        if self.ribbon {
         egui::Panel::left("ribbon").exact_size(37.0).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin { left: 4, right: 4, top: 10, bottom: 10 })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for (icon, tip, a) in [
@@ -172,6 +192,8 @@ impl eframe::App for App {
                 }
             }
         });
+
+        }
 
         // ---- left sidebar ----
         if self.left {
@@ -480,6 +502,7 @@ impl eframe::App for App {
                 self.insert_text(&rel, &s.replace('\u{0}', ""));
             }
         }
+        self.info_windows(&ctx, &p);
         if self.help {
             let m = egui::Modal::new(Id::new("help")).show(&ctx, |ui| {
                 ui.set_width(460.0);
@@ -539,6 +562,11 @@ impl eframe::App for App {
         storage.set_string("theme", self.theme.to_string());
         storage.set_string("lang", i18n::lang().to_string());
         storage.set_string("web_links", self.web_links.to_string());
+        storage.set_string("smart_quotes", self.smart_quotes.to_string());
+        storage.set_string("smart_dashes", self.smart_dashes.to_string());
+        storage.set_string("text_replace", self.text_replace.to_string());
+        storage.set_string("ribbon", self.ribbon.to_string());
+        storage.set_string("recent", self.recent.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
         storage.set_string("accent", self.accent.map(|c| c.to_hex()).unwrap_or_default());
         storage.set_string("bookmarks", self.bookmarks.iter().map(|(v, r)| format!("{v}\t{r}")).collect::<Vec<_>>().join("\n"));
     }
