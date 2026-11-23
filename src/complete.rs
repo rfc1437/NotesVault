@@ -128,6 +128,122 @@ fn context_menu(ui: &mut egui::Ui) {
     }
 }
 
+/// The parts of a line that continue on the next one: (quote prefix like "> ", indent,
+/// list marker like "- " / "3. " / "- [ ] ", length of all that in bytes).
+fn line_parts(line: &str) -> (String, String, String, usize) {
+    let mut i = 0;
+    let b = line.as_bytes();
+    // quotes ("> ", "> > ")
+    let mut quote = String::new();
+    loop {
+        let ws = line[i..].len() - line[i..].trim_start_matches([' ', '\t']).len();
+        if b.get(i + ws) == Some(&b'>') {
+            i += ws + 1;
+            if b.get(i) == Some(&b' ') {
+                i += 1;
+            }
+            quote = line[..i].to_string();
+        } else {
+            break;
+        }
+    }
+    let rest = &line[i..];
+    let indent: String = rest.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let t = &rest[indent.len()..];
+    let marker = if let Some(m) = ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "+ [ ] "].iter().find(|m| t.starts_with(**m)) {
+        m.to_string()
+    } else if let Some(m) = ["- ", "* ", "+ "].iter().find(|m| t.starts_with(**m)) {
+        m.to_string()
+    } else if let Some(d) = t.find(['.', ')']).filter(|d| *d > 0 && *d < 10 && t[..*d].bytes().all(|c| c.is_ascii_digit()) && t[*d + 1..].starts_with(' ')) {
+        t[..d + 2].to_string()
+    } else {
+        String::new()
+    };
+    let n = i + indent.len() + marker.len();
+    (quote, indent, marker, n)
+}
+
+/// The marker for the next item: numbers count up, checked tasks start unchecked.
+fn next_marker(m: &str) -> String {
+    if m.contains('[') {
+        return format!("{}[ ] ", &m[..2]);
+    }
+    if let Some(d) = m.find(['.', ')']) {
+        if let Ok(n) = m[..d].parse::<u64>() {
+            return format!("{}{}", n + 1, &m[d..]);
+        }
+    }
+    m.to_string()
+}
+
+fn line_bounds(text: &str, bi: usize) -> (usize, usize) {
+    let s = text[..bi].rfind('\n').map_or(0, |i| i + 1);
+    let e = text[bi..].find('\n').map_or(text.len(), |i| bi + i);
+    (s, e)
+}
+
+fn char_at(text: &str, ci: usize) -> usize {
+    text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b)
+}
+
+/// Is the cursor's line a list item?
+fn list_line(text: &str, ci: usize) -> bool {
+    let (s, e) = line_bounds(text, char_at(text, ci));
+    !line_parts(&text[s..e]).2.is_empty()
+}
+
+/// Enter at char `ci`: a new line that keeps the quote, indent and list marker. On an empty
+/// item it ends the structure instead (an indented item moves out one level). Returns the
+/// new cursor.
+pub fn on_enter(text: &mut String, ci: usize) -> usize {
+    let bi = char_at(text, ci);
+    let (s, e) = line_bounds(text, bi);
+    let line = text[s..e].to_string();
+    let (quote, indent, marker, n) = line_parts(&line);
+    let content_empty = line[n.min(line.len())..].trim().is_empty();
+    let at = bi - s;
+    let is_callout = line[quote.len()..].trim_start().starts_with("[!");
+    if (quote.is_empty() && marker.is_empty()) || at < n {
+        // nothing to continue (or the cursor sits inside the marker): a plain line break
+        text.insert(bi, '\n');
+        return ci + 1;
+    }
+    if content_empty && !is_callout {
+        let new_line = if !marker.is_empty() && !indent.is_empty() {
+            // move out one level
+            let less = if indent.ends_with('\t') { &indent[..indent.len() - 1] } else { &indent[..indent.len().saturating_sub(4.min(indent.len()))] };
+            format!("{quote}{less}{marker}")
+        } else if !marker.is_empty() {
+            quote.clone()
+        } else {
+            // empty quote line: leave the quote
+            String::new()
+        };
+        text.replace_range(s..e, &new_line);
+        return text[..s].chars().count() + new_line.chars().count();
+    }
+    let next = format!("\n{quote}{indent}{}", next_marker(&marker));
+    text.insert_str(bi, &next);
+    ci + next.chars().count()
+}
+
+/// Tab / Shift+Tab on a list item: indent or outdent the whole line by one tab (or up to
+/// four spaces). Returns the new cursor.
+pub fn indent_line(text: &mut String, ci: usize, more: bool) -> usize {
+    let bi = char_at(text, ci);
+    let (s, e) = line_bounds(text, bi);
+    let line = text[s..e].to_string();
+    let (quote, indent, _, _) = line_parts(&line);
+    let at = s + quote.len();
+    if more {
+        text.insert(at, '\t');
+        return ci + 1;
+    }
+    let cut = if indent.starts_with('\t') { 1 } else { indent.chars().take(4).take_while(|c| *c == ' ').count() };
+    text.replace_range(at..at + cut, "");
+    ci.saturating_sub(cut).max(text[..s].chars().count())
+}
+
 /// Show the editor. `focus`: take the focus now and put the cursor at `click` (or the end).
 /// Returns (response, changed).
 #[allow(clippy::too_many_arguments)]
@@ -141,6 +257,32 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
             pick = i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Tab);
             esc = i.consume_key(Modifiers::NONE, Key::Escape);
         });
+    }
+    // Enter continues lists and quotes, Tab / Shift+Tab indent list items
+    let mut structured = false;
+    if ui.memory(|m| m.has_focus(id)) && !ac.active {
+        let range = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
+        if let Some(r) = range.filter(|r| r.primary.index == r.secondary.index) {
+            let ci = r.primary.index.0;
+            let (enter, tab, untab) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::Enter), i.key_pressed(Key::Tab) && list_line(text, ci), i.key_pressed(Key::Tab) && i.modifiers.shift && list_line(text, ci)));
+            let new = if enter {
+                Some(on_enter(text, ci))
+            } else if tab || untab {
+                ui.input_mut(|i| {
+                    i.consume_key(Modifiers::SHIFT, Key::Tab);
+                    i.consume_key(Modifiers::NONE, Key::Tab);
+                });
+                Some(indent_line(text, ci, !untab))
+            } else {
+                None
+            };
+            if let Some(nc) = new {
+                let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(nc))));
+                st.store(ui.ctx(), id);
+                structured = true;
+            }
+        }
     }
     // ponytail: re-highlights every frame; cache by text hash if huge notes get slow.
     let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
@@ -157,7 +299,7 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     if resp.context_menu(context_menu).is_some() || PICKED.with(|p| p.borrow().is_some()) {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    let changed = resp.changed();
+    let changed = resp.changed() || structured;
     // substitutions right after a typed character
     let subst = SUBST.with(|s| s.get());
     if changed && (subst.0 || subst.1 || subst.2) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
@@ -503,6 +645,42 @@ mod tests {
         assert!(open, "menu open after right-click");
         assert!(focused, "editor keeps the focus");
         assert_eq!(text, "hello world");
+    }
+    #[test]
+    fn enter_in_editor_continues_list() {
+        assert_eq!(type_and_enter("\t- item", &[]), "\t- item\n\t- ");
+        assert_eq!(type_and_enter("> quote", &[]), "> quote\n> ");
+    }
+    #[test]
+    fn enter_keeps_structure() {
+        let go = |t: &str| {
+            let mut s = t.to_string();
+            let c = on_enter(&mut s, t.chars().count());
+            (s, c)
+        };
+        assert_eq!(go("- one").0, "- one\n- ");
+        assert_eq!(go("\t- one").0, "\t- one\n\t- ");
+        assert_eq!(go("    * deep").0, "    * deep\n    * ");
+        assert_eq!(go("3. three").0, "3. three\n4. ");
+        assert_eq!(go("- [x] done").0, "- [x] done\n- [ ] ");
+        assert_eq!(go("> quoted").0, "> quoted\n> ");
+        assert_eq!(go("> - in quote").0, "> - in quote\n> - ");
+        assert_eq!(go("> [!note] Title").0, "> [!note] Title\n> ");
+        assert_eq!(go("plain").0, "plain\n");
+        // empty items end the structure, indented ones move out a level
+        assert_eq!(go("- one\n- ").0, "- one\n");
+        assert_eq!(go("- one\n\t- ").0, "- one\n- ");
+        assert_eq!(go("> a\n> ").0, "> a\n");
+        // splitting in the middle carries the rest onto the new item
+        let mut s = String::from("- abcd");
+        assert_eq!(on_enter(&mut s, 4), 7);
+        assert_eq!(s, "- ab\n- cd");
+        // tab / shift+tab
+        let mut s = String::from("- a");
+        assert_eq!(indent_line(&mut s, 3, true), 4);
+        assert_eq!(s, "\t- a");
+        indent_line(&mut s, 4, false);
+        assert_eq!(s, "- a");
     }
     #[test]
     fn substitutions() {
