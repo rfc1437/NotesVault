@@ -740,6 +740,25 @@ fn fold_arrow(ui: &mut egui::Ui, row: egui::Rect, line: usize, folded: bool, rx:
     }
 }
 
+/// Width of one list nesting level.
+const LIST_STEP: f32 = 26.0;
+
+/// Nesting level of a line: a tab or four spaces per level (two spaces count as one, too).
+pub fn list_level(line: &str) -> usize {
+    let cols: usize = line.chars().take_while(|c| *c == ' ' || *c == '\t').map(|c| if c == '\t' { 4 } else { 1 }).sum();
+    cols.div_ceil(4).max(if cols > 0 { 1 } else { 0 }).min(cols.div_ceil(2))
+}
+
+/// Thin vertical lines below the bullets of the parent levels, so nested items show
+/// where they belong. Drawn per row; consecutive rows join into one line.
+fn indent_guides(ui: &egui::Ui, row: egui::Rect, level: usize, p: &Pal) {
+    let gap = ui.spacing().item_spacing.y;
+    for k in 0..level {
+        let x = (row.left() + k as f32 * LIST_STEP + 11.0).round() + 0.5;
+        ui.painter().vline(x, (row.top() - gap)..=row.bottom(), Stroke::new(1.0, p.border));
+    }
+}
+
 /// Render `lines`; the first one has index `first` in the note.
 pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mut Vec<Click>) {
     let (p, size) = (rx.p, rx.size);
@@ -777,7 +796,8 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
         prev = Some((first + i, ui.cursor().top()));
         let line = lines[i];
         let t = line.trim_start();
-        let indent = (line.len() - t.len()) as f32 * 5.0;
+        let level = list_level(line);
+        let indent = level as f32 * LIST_STEP;
         let li = first + i;
         // folded: skip what the fold hides (needs the whole note)
         let folded = rx.folded.contains(&li);
@@ -994,6 +1014,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     inline(ui, body, size, false, rx, out);
                 }
             });
+            indent_guides(ui, r.response.rect, level, p);
             if foldable {
                 fold_arrow(ui, r.response.rect.with_min_x(r.response.rect.left() + indent), li, folded, rx, out);
             }
@@ -1008,6 +1029,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 ui.painter().circle_filled(r.left_center() + Vec2::new(3.0, 0.0), 2.5, if folded { p.accent } else { p.faint });
                 inline(ui, body, size, false, rx, out);
             });
+            indent_guides(ui, r.response.rect, level, p);
             if foldable {
                 fold_arrow(ui, r.response.rect.with_min_x(r.response.rect.left() + indent + 8.0), li, folded, rx, out);
             }
@@ -1021,6 +1043,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 ui.add_sized([20.0, size * 1.5], egui::Label::new(RichText::new(&t[..dot + 1]).size(size).color(p.muted)));
                 inline(ui, &t[dot + 2..], size, false, rx, out);
             });
+            indent_guides(ui, r.response.rect, level, p);
             if foldable {
                 fold_arrow(ui, r.response.rect.with_min_x(r.response.rect.left() + indent + 4.0), li, folded, rx, out);
             }
@@ -1069,5 +1092,6 @@ mod tests {
         assert_eq!(footnote_num(&f, "y"), 3);
         assert_eq!(footnote_def(&f, "x"), Some("first"));
         assert_eq!(find_ranges("Hello hello", "hello"), vec![(0, 5), (6, 11)]);
+        assert_eq!([list_level("- a"), list_level("\t- a"), list_level("  - a"), list_level("    - a"), list_level("\t\t- a"), list_level("        - a")], [0, 1, 1, 1, 2, 2]);
     }
 }
