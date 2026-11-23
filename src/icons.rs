@@ -1,0 +1,146 @@
+//! Thin line icons drawn with the painter (no icon font needed).
+use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2, epaint::PathShape, pos2, vec2};
+
+/// Draw icon `name` centred in `r`. Unknown names are drawn as text.
+pub fn draw(painter: &Painter, r: Rect, name: &str, c: Color32) {
+    let o = r.center();
+    let s = Stroke::new(1.5, c);
+    let p = |x: f32, y: f32| o + vec2(x, y);
+    let line = |pts: &[(f32, f32)]| {
+        painter.add(Shape::line(pts.iter().map(|(x, y)| p(*x, *y)).collect(), s));
+    };
+    let rrect = |x0: f32, y0: f32, x1: f32, y1: f32, rad: f32| {
+        painter.rect_stroke(Rect::from_min_max(p(x0, y0), p(x1, y1)), rad, s, eframe::egui::StrokeKind::Middle);
+    };
+    match name {
+        "files" | "folder" | "folder-plus" => {
+            line(&[(-7.0, -5.0), (-2.5, -5.0), (-1.0, -3.0), (7.0, -3.0), (7.0, 6.0), (-7.0, 6.0), (-7.0, -5.0)]);
+            if name == "folder-plus" {
+                line(&[(0.0, -0.5), (0.0, 4.0)]);
+                line(&[(-2.25, 1.75), (2.25, 1.75)]);
+            }
+        }
+        "bookmark" => line(&[(-5.0, -7.0), (5.0, -7.0), (5.0, 7.0), (0.0, 3.0), (-5.0, 7.0), (-5.0, -7.0)]),
+        "search" => {
+            painter.circle_stroke(p(-1.5, -1.5), 5.0, s);
+            line(&[(2.2, 2.2), (6.5, 6.5)]);
+        }
+        "sidebar-l" | "sidebar-r" => {
+            rrect(-7.5, -6.5, 7.5, 6.5, 2.0);
+            let x = if name == "sidebar-l" { -2.5 } else { 2.5 };
+            line(&[(x, -6.5), (x, 6.5)]);
+        }
+        "new-note" => {
+            line(&[(1.0, -6.5), (-6.5, -6.5), (-6.5, 6.5), (6.5, 6.5), (6.5, -1.0)]);
+            line(&[(-1.5, 2.0), (-1.0, -0.5), (5.5, -7.0), (7.5, -5.0), (1.0, 1.5), (-1.5, 2.0)]);
+        }
+        "pencil" => {
+            line(&[(-6.0, 6.0), (-5.0, 2.5), (3.5, -6.0), (6.0, -3.5), (-2.5, 5.0), (-6.0, 6.0)]);
+            line(&[(1.5, -4.0), (4.0, -1.5)]);
+        }
+        "canvas" => {
+            rrect(-7.0, -7.0, -1.0, 0.0, 1.5);
+            rrect(1.0, -7.0, 7.0, -3.0, 1.5);
+            rrect(1.0, -1.0, 7.0, 7.0, 1.5);
+            rrect(-7.0, 2.0, -1.0, 7.0, 1.5);
+        }
+        "collapse" => {
+            line(&[(-4.0, -7.0), (0.0, -3.0), (4.0, -7.0)]);
+            line(&[(-4.0, 7.0), (0.0, 3.0), (4.0, 7.0)]);
+        }
+        "updown" => {
+            line(&[(-3.5, -2.0), (0.0, -5.5), (3.5, -2.0)]);
+            line(&[(-3.5, 2.0), (0.0, 5.5), (3.5, 2.0)]);
+        }
+        "graph" => {
+            painter.circle_stroke(p(-4.5, -4.5), 2.2, s);
+            painter.circle_stroke(p(4.5, -4.5), 2.2, s);
+            painter.circle_stroke(p(0.0, 5.0), 2.2, s);
+            line(&[(-3.0, -2.8), (-0.8, 2.9)]);
+            line(&[(3.0, -2.8), (0.8, 2.9)]);
+        }
+        "calendar" => {
+            rrect(-6.5, -5.0, 6.5, 6.5, 2.0);
+            line(&[(-6.5, -1.0), (6.5, -1.0)]);
+            line(&[(-3.0, -7.0), (-3.0, -3.5)]);
+            line(&[(3.0, -7.0), (3.0, -3.5)]);
+        }
+        "template" => {
+            rrect(-4.0, -4.0, 7.0, 7.0, 1.5);
+            line(&[(-7.0, 3.5), (-7.0, -7.0), (3.5, -7.0)]);
+        }
+        "terminal" => {
+            line(&[(-6.5, -4.5), (-2.0, 0.0), (-6.5, 4.5)]);
+            line(&[(0.5, 5.0), (7.0, 5.0)]);
+        }
+        "switcher" => {
+            line(&[(-2.0, -7.0), (-6.5, -7.0), (-6.5, 7.0), (6.5, 7.0), (6.5, -2.5)]);
+            painter.circle_stroke(p(1.5, -2.0), 3.0, s);
+            line(&[(3.6, 0.1), (5.8, 2.3)]);
+        }
+        "book" => {
+            line(&[(0.0, -4.5), (-2.5, -6.0), (-7.0, -6.0), (-7.0, 5.0), (-2.5, 5.0), (0.0, 6.5), (2.5, 5.0), (7.0, 5.0), (7.0, -6.0), (2.5, -6.0), (0.0, -4.5), (0.0, 6.5)]);
+        }
+        "more" => {
+            for x in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(p(x, 0.0), 1.4, c);
+            }
+        }
+        "gear" => {
+            painter.circle_stroke(o, 2.5, s);
+            painter.circle_stroke(o, 5.5, s);
+            for i in 0..8 {
+                let d = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+                painter.line_segment([o + d * 5.5, o + d * 7.5], Stroke::new(2.0, c));
+            }
+        }
+        "help" => {
+            painter.circle_stroke(o, 7.0, s);
+            painter.text(o + vec2(0.0, 0.5), Align2::CENTER_CENTER, "?", FontId::proportional(11.0), c);
+        }
+        "back" | "forward" => {
+            let k = if name == "back" { 1.0 } else { -1.0 };
+            line(&[(6.0 * k, 0.0), (-6.0 * k, 0.0)]);
+            line(&[(-1.5 * k, -4.5), (-6.0 * k, 0.0), (-1.5 * k, 4.5)]);
+        }
+        "plus" => {
+            line(&[(0.0, -6.0), (0.0, 6.0)]);
+            line(&[(-6.0, 0.0), (6.0, 0.0)]);
+        }
+        "close" => {
+            line(&[(-4.5, -4.5), (4.5, 4.5)]);
+            line(&[(4.5, -4.5), (-4.5, 4.5)]);
+        }
+        "backlinks" | "outgoing" => {
+            // two chain links
+            painter.add(Shape::Path(PathShape::line(arc(p(-2.5, 2.5), 3.2, 135.0, 315.0), s)));
+            painter.add(Shape::Path(PathShape::line(arc(p(2.5, -2.5), 3.2, -45.0, 135.0), s)));
+            line(&[(-2.0, 2.0), (2.0, -2.0)]);
+            let (a, b) = if name == "backlinks" { ((7.0, 7.0), (3.5, 7.0)) } else { ((3.5, 7.0), (7.0, 7.0)) };
+            line(&[a, b]);
+        }
+        "tags" => {
+            line(&[(-2.0, -7.0), (-4.0, 7.0)]);
+            line(&[(4.0, -7.0), (2.0, 7.0)]);
+            line(&[(-6.5, -2.5), (6.5, -2.5)]);
+            line(&[(-7.0, 2.5), (6.0, 2.5)]);
+        }
+        "outline" => {
+            for (y, x) in [(-5.0, -7.0), (0.0, -3.5), (5.0, -3.5)] {
+                line(&[(x, y), (7.0, y)]);
+            }
+        }
+        "chev-right" => line(&[(-1.5, -4.0), (2.5, 0.0), (-1.5, 4.0)]),
+        "chev-down" => line(&[(-4.0, -1.5), (0.0, 2.5), (4.0, -1.5)]),
+        _ => {
+            painter.text(o, Align2::CENTER_CENTER, name, FontId::proportional(15.0), c);
+        }
+    }
+}
+
+fn arc(c: Pos2, r: f32, a0: f32, a1: f32) -> Vec<Pos2> {
+    (0..=12).map(|i| {
+        let a = (a0 + (a1 - a0) * i as f32 / 12.0).to_radians();
+        pos2(c.x + r * a.cos(), c.y + r * a.sin())
+    }).collect()
+}

@@ -1,0 +1,13 @@
+# Rust build output
+/target/
+
+# Test screenshots made with --screenshot
+/shots/
+*.png.tmp
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,1425 @@
+// A fast, local-first Markdown notes app: a vault is a plain folder of .md files.
+#![allow(deprecated)]
+mod canvas;
+mod complete;
+mod demo;
+mod icons;
+mod md;
+mod sys;
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Vec2,
+    text::LayoutJob,
+};
+use md::{Click, Pal, Rx, bold, pal};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+// ---------- notes ----------
+
+#[derive(Clone)]
+struct Note {
+    rel: PathBuf,
+    name: String,
+    text: String,
+    links: Vec<String>,
+    tags: Vec<String>,
+    headings: Vec<(usize, String)>,
+}
+
+impl Note {
+    fn new(rel: PathBuf, text: String) -> Self {
+        let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut n = Note { rel, name, text, links: vec![], tags: vec![], headings: vec![] };
+        n.reparse();
+        n
+    }
+    fn reparse(&mut self) {
+        self.links = md::wikilinks(&self.text).into_iter().map(|(t, _)| t).collect();
+        self.tags.clear();
+        self.headings.clear();
+        let mut fence = false;
+        for line in self.text.lines() {
+            if line.trim_start().starts_with("```") {
+                fence = !fence;
+            } else if fence {
+            } else if let Some((lvl, h)) = md::heading(line) {
+                self.headings.push((lvl, h.to_string()));
+            } else {
+                for t in md::tags_in(line) {
+                    if !self.tags.contains(&t) {
+                        self.tags.push(t);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rel_str(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// (YYYY-MM-DD, HH:MM) for "now" in the given offset.
+fn now(offset: i64) -> (String, String) {
+    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64 + offset;
+    let days = secs.div_euclid(86400);
+    let sod = secs.rem_euclid(86400);
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (format!("{y:04}-{m:02}-{d:02}"), format!("{:02}:{:02}", sod / 3600, sod % 3600 / 60))
+}
+
+/// 2568 -> "2.568"
+fn de(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push('.');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn scan(root: &Path, dir: &Path, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if e.file_name().to_string_lossy().starts_with('.') {
+            continue; // .trash, .git, app settings
+        }
+        let rel = p.strip_prefix(root).unwrap().to_path_buf();
+        if p.is_dir() {
+            folders.push(rel);
+            scan(root, &p, notes, files, folders);
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
+            notes.push(Note::new(rel, fs::read_to_string(&p).unwrap_or_default()));
+        } else {
+            files.push(rel);
+        }
+    }
+}
+
+/// Link target -> note or attachment path.
+fn resolve_in(notes: &[Note], files: &[PathBuf], target: &str) -> Option<PathBuf> {
+    let t = target.trim().to_lowercase();
+    let t_md = t.trim_end_matches(".md");
+    notes
+        .iter()
+        .find(|n| rel_str(&n.rel.with_extension("")).to_lowercase() == t_md)
+        .or_else(|| notes.iter().find(|n| n.name.to_lowercase() == t_md))
+        .map(|n| n.rel.clone())
+        .or_else(|| files.iter().find(|f| rel_str(f).to_lowercase() == t || f.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == t)).cloned())
+}
+
+/// Rank a file for the switcher by its name, then by its path.
+fn fuzzy_rank(q: &str, name: &str, rel: &Path) -> Option<usize> {
+    md::fuzzy(q, name).or_else(|| md::fuzzy(q, &rel_str(rel)).map(|s| s + 50))
+}
+
+// ---------- app state ----------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Live,
+    Source,
+    Reading,
+}
+
+#[derive(Clone, PartialEq)]
+enum Tab {
+    Empty,
+    Note(PathBuf),
+    Canvas(PathBuf),
+    File(PathBuf),
+    Graph,
+}
+
+struct TabS {
+    tab: Tab,
+    mode: Mode,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LeftView {
+    Files,
+    Search,
+    Bookmarks,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum RightView {
+    Backlinks,
+    Outgoing,
+    Outline,
+    Tags,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum PKind {
+    Switcher,
+    Commands,
+    Templates,
+    CanvasNote,
+}
+
+#[derive(Clone)]
+enum Act {
+    Open(PathBuf, bool),
+    OpenLink(String),
+    NewNote(PathBuf),
+    NewCanvas,
+    NewFolder(PathBuf),
+    NewTab,
+    Rename(PathBuf, String),
+    AskDelete(PathBuf),
+    ToggleTask(usize),
+    Search(String),
+    Graph,
+    Daily,
+    Palette(PKind),
+    InsertTemplate(PathBuf),
+    CanvasAddNote(PathBuf),
+    ToggleReading,
+    ToggleLiveSource,
+    SetMode(Mode),
+    ToggleLeft,
+    ToggleRight,
+    CloseTab(usize),
+    Settings,
+    ToggleTheme,
+    OpenVault,
+    ScrollTo(usize),
+    RenameCurrent,
+    DeleteCurrent,
+    Back,
+    Forward,
+    StartEdit(PathBuf, usize, usize),
+    StopEdit(usize),
+    CollapseAll,
+    // UI helpers
+    ToggleFolder(PathBuf),
+    SelectTab(usize),
+    StartRename(PathBuf),
+    RenameBuf(String),
+    AppendLine,
+    ToggleBookmark(PathBuf),
+}
+
+fn key_hint(k: &str) -> String {
+    if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Strg+{k}") }
+}
+
+fn commands() -> Vec<(&'static str, String, Act)> {
+    vec![
+        ("Neue Notiz erstellen", key_hint("N"), Act::NewNote(PathBuf::new())),
+        ("Neue Leinwand erstellen", String::new(), Act::NewCanvas),
+        ("Schnellwechsler öffnen", key_hint("O"), Act::Palette(PKind::Switcher)),
+        ("Lese- und Bearbeitungsansicht umschalten", key_hint("E"), Act::ToggleReading),
+        ("Live-Vorschau / Quelltextmodus umschalten", String::new(), Act::ToggleLiveSource),
+        ("Graphansicht öffnen", key_hint("G"), Act::Graph),
+        ("Heutige tägliche Notiz öffnen", String::new(), Act::Daily),
+        ("Vorlage einfügen", String::new(), Act::Palette(PKind::Templates)),
+        ("In allen Dateien suchen", key_hint("⇧F"), Act::Search(String::new())),
+        ("Linke Seitenleiste ein-/ausblenden", String::new(), Act::ToggleLeft),
+        ("Rechte Seitenleiste ein-/ausblenden", String::new(), Act::ToggleRight),
+        ("Neuer Tab", key_hint("T"), Act::NewTab),
+        ("Aktuellen Tab schließen", key_hint("W"), Act::CloseTab(usize::MAX)),
+        ("Zurück", String::new(), Act::Back),
+        ("Vorwärts", String::new(), Act::Forward),
+        ("Aktuelle Datei umbenennen", String::new(), Act::RenameCurrent),
+        ("Aktuelle Datei löschen", String::new(), Act::DeleteCurrent),
+        ("Lesezeichen für aktuelle Datei setzen/entfernen", String::new(), Act::ToggleBookmark(PathBuf::new())),
+        ("Anderen Tresor öffnen", String::new(), Act::OpenVault),
+        ("Einstellungen öffnen", key_hint(","), Act::Settings),
+        ("Hell-/Dunkelmodus umschalten", String::new(), Act::ToggleTheme),
+    ]
+}
+
+struct App {
+    vault: Option<PathBuf>,
+    notes: Vec<Note>,
+    files: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+    collapsed: HashSet<PathBuf>,
+    tabs: Vec<TabS>,
+    active: usize,
+    hist: Vec<Tab>,
+    hist_pos: usize,
+    dirty: Option<(PathBuf, Instant)>,
+    title_buf: String,
+    title_for: Option<PathBuf>,
+    left: bool,
+    right: bool,
+    left_w: f32,
+    left_view: LeftView,
+    right_view: RightView,
+    search: String,
+    focus_search: bool,
+    palette: Option<(PKind, String, usize)>,
+    canvas_pos: Vec2,
+    confirm_delete: Option<PathBuf>,
+    renaming: Option<(PathBuf, String)>,
+    settings: bool,
+    settings_page: usize,
+    dark: bool,
+    font_size: f32,
+    readable: bool,
+    default_mode: Mode,
+    default_reading: bool,
+    template_folder: String,
+    attach_folder: String,
+    scroll_to: Option<usize>,
+    focus_title: bool,
+    live_edit: Option<(PathBuf, usize, usize)>,
+    edit_buf: String,
+    edit_focus: bool,
+    canvases: HashMap<PathBuf, canvas::View>,
+    graph_pos: HashMap<PathBuf, Vec2>,
+    graph_vel: HashMap<PathBuf, Vec2>,
+    graph_pan: Vec2,
+    graph_zoom: f32,
+    tz: i64,
+    shot: Option<(PathBuf, usize)>,
+    shot_done: Arc<Mutex<bool>>,
+    ac: complete::Ac,
+    edit_click: Option<Pos2>,
+    /// (vault path, file inside the vault)
+    bookmarks: Vec<(String, String)>,
+}
+
+impl App {
+    fn new() -> Self {
+        App {
+            vault: None,
+            notes: vec![],
+            files: vec![],
+            folders: vec![],
+            collapsed: HashSet::new(),
+            tabs: vec![],
+            active: 0,
+            hist: vec![],
+            hist_pos: 0,
+            dirty: None,
+            title_buf: String::new(),
+            title_for: None,
+            left: true,
+            right: false,
+            left_w: 290.0,
+            left_view: LeftView::Files,
+            right_view: RightView::Backlinks,
+            search: String::new(),
+            focus_search: false,
+            palette: None,
+            canvas_pos: Vec2::ZERO,
+            confirm_delete: None,
+            renaming: None,
+            settings: false,
+            settings_page: 0,
+            dark: true,
+            font_size: 16.0,
+            readable: true,
+            default_mode: Mode::Live,
+            default_reading: false,
+            template_folder: "Vorlagen".into(),
+            attach_folder: String::new(),
+            scroll_to: None,
+            focus_title: false,
+            live_edit: None,
+            edit_buf: String::new(),
+            edit_focus: false,
+            canvases: HashMap::new(),
+            graph_pos: HashMap::new(),
+            graph_vel: HashMap::new(),
+            graph_pan: Vec2::ZERO,
+            graph_zoom: 1.0,
+            tz: sys::tz_offset(),
+            shot: None,
+            shot_done: Arc::new(Mutex::new(false)),
+            ac: complete::Ac::default(),
+            edit_click: None,
+            bookmarks: vec![],
+        }
+    }
+
+    fn note(&self, rel: &Path) -> Option<&Note> {
+        self.notes.iter().find(|n| n.rel == rel)
+    }
+    fn note_mut(&mut self, rel: &Path) -> Option<&mut Note> {
+        self.notes.iter_mut().find(|n| n.rel == rel)
+    }
+    fn resolve(&self, target: &str) -> Option<PathBuf> {
+        resolve_in(&self.notes, &self.files, target)
+    }
+    /// Names offered by `[[` completion: notes by name, attachments by file name.
+    fn link_names(&self) -> Vec<String> {
+        self.notes.iter().map(|n| n.name.clone()).chain(self.files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned())).collect()
+    }
+    fn vault_key(&self) -> String {
+        self.vault.as_ref().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+    fn bookmarked(&self, rel: &Path) -> bool {
+        let (v, r) = (self.vault_key(), rel_str(rel));
+        self.bookmarks.iter().any(|(bv, br)| *bv == v && *br == r)
+    }
+    /// Save a pasted picture as an attachment.
+    fn save_pasted(&mut self, img: &egui::ColorImage) -> Option<PathBuf> {
+        let v = self.vault.clone()?;
+        let (d, t) = now(self.tz);
+        let folder = PathBuf::from(&self.attach_folder);
+        let _ = fs::create_dir_all(v.join(&folder));
+        let rel = self.unique(&folder, &format!("Eingefügtes Bild {d} {}", t.replace(':', ".")), ".png");
+        sys::save_png(&v.join(&rel), img).then_some(rel)
+    }
+    fn tab(&self) -> Tab {
+        self.tabs.get(self.active).map(|t| t.tab.clone()).unwrap_or(Tab::Empty)
+    }
+    fn mode(&self) -> Mode {
+        self.tabs.get(self.active).map(|t| t.mode).unwrap_or(self.default_mode)
+    }
+    fn current(&self) -> Option<PathBuf> {
+        match self.tab() {
+            Tab::Note(p) | Tab::Canvas(p) | Tab::File(p) => Some(p),
+            _ => None,
+        }
+    }
+    fn backlinks(&self, rel: &Path) -> Vec<&Note> {
+        self.notes.iter().filter(|o| o.rel != rel && o.links.iter().any(|l| self.resolve(l).as_deref() == Some(rel))).collect()
+    }
+
+    fn open_vault(&mut self, dir: PathBuf) {
+        self.flush();
+        if fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false) {
+            let _ = fs::write(dir.join("Willkommen.md"), demo::WELCOME);
+        }
+        self.vault = Some(dir);
+        self.tabs.clear();
+        self.hist.clear();
+        self.canvases.clear();
+        self.graph_pos.clear();
+        self.live_edit = None;
+        self.rescan();
+        let first = self.resolve("Willkommen").or_else(|| self.notes.first().map(|n| n.rel.clone()));
+        match first {
+            Some(rel) => self.open(rel, false),
+            None => self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode }),
+        }
+    }
+
+    fn rescan(&mut self) {
+        let Some(v) = self.vault.clone() else { return };
+        self.notes.clear();
+        self.files.clear();
+        self.folders.clear();
+        scan(&v, &v, &mut self.notes, &mut self.files, &mut self.folders);
+        self.notes.sort_by_key(|n| rel_str(&n.rel).to_lowercase());
+        self.files.sort();
+        self.folders.sort();
+        for t in &mut self.tabs {
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::File(p) = &t.tab {
+                if !v.join(p).exists() {
+                    t.tab = Tab::Empty;
+                }
+            }
+        }
+    }
+
+    fn tab_for(&self, rel: PathBuf) -> Tab {
+        let s = rel_str(&rel).to_lowercase();
+        if s.ends_with(".md") {
+            Tab::Note(rel)
+        } else if s.ends_with(".canvas") {
+            Tab::Canvas(rel)
+        } else {
+            Tab::File(rel)
+        }
+    }
+
+    /// Open a file in the current tab (or a new one).
+    fn open(&mut self, rel: PathBuf, new_tab: bool) {
+        let tab = self.tab_for(rel.clone());
+        if let Tab::File(_) = tab {
+            if !md::is_image(&rel_str(&rel)) {
+                if let Some(v) = &self.vault {
+                    sys::open_external(&v.join(&rel));
+                }
+                return;
+            }
+        }
+        self.show_tab(tab, new_tab, true);
+    }
+
+    fn show_tab(&mut self, tab: Tab, new_tab: bool, record: bool) {
+        self.flush();
+        self.live_edit = None;
+        if let Tab::Canvas(p) = &tab {
+            if !self.canvases.contains_key(p) {
+                let txt = self.vault.as_ref().and_then(|v| fs::read_to_string(v.join(p)).ok()).unwrap_or_default();
+                let doc = serde_json::from_str(&txt).unwrap_or_default();
+                self.canvases.insert(p.clone(), canvas::View::new(doc));
+            }
+        }
+        if let Some(i) = self.tabs.iter().position(|t| t.tab == tab) {
+            self.active = i;
+        } else if new_tab || self.tabs.is_empty() {
+            let mode = if self.default_reading { Mode::Reading } else { self.default_mode };
+            self.tabs.push(TabS { tab: tab.clone(), mode });
+            self.active = self.tabs.len() - 1;
+        } else {
+            self.tabs[self.active].tab = tab.clone();
+        }
+        if record {
+            self.hist.truncate(self.hist_pos + 1);
+            if self.hist.last() != Some(&tab) {
+                self.hist.push(tab);
+            }
+            self.hist_pos = self.hist.len() - 1;
+        }
+    }
+
+    /// Write the pending edit to disk.
+    fn flush(&mut self) {
+        if let (Some((rel, _)), Some(v)) = (self.dirty.take(), self.vault.clone()) {
+            if let Some(n) = self.note(&rel) {
+                let _ = fs::write(v.join(&rel), &n.text);
+            }
+        }
+    }
+
+    fn unique(&self, folder: &Path, base: &str, ext: &str) -> PathBuf {
+        let v = self.vault.clone().unwrap_or_default();
+        (0..).map(|i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") })).find(|p| !v.join(p).exists()).unwrap()
+    }
+
+    fn create(&mut self, rel: PathBuf, body: &str) {
+        let Some(v) = self.vault.clone() else { return };
+        if let Some(parent) = v.join(&rel).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(v.join(&rel), body);
+        self.rescan();
+        let new_tab = !matches!(self.tab(), Tab::Empty);
+        self.open(rel, new_tab);
+    }
+
+    fn set_text(&mut self, rel: &Path, text: String) {
+        if let Some(n) = self.note_mut(rel) {
+            n.text = text;
+            n.reparse();
+            self.dirty = Some((rel.to_path_buf(), Instant::now()));
+        }
+    }
+
+    /// Insert text after the block being edited, or at the end of the note.
+    fn insert_text(&mut self, rel: &Path, ins: &str) {
+        let Some(n) = self.note(rel) else { return };
+        let mut lines: Vec<String> = n.text.split('\n').map(String::from).collect();
+        let at = match &self.live_edit {
+            Some((r, s, c)) if r == rel => s + c,
+            _ => lines.len(),
+        };
+        let at = at.min(lines.len());
+        lines.splice(at..at, ins.split('\n').map(String::from));
+        self.live_edit = None;
+        self.set_text(rel, lines.join("\n"));
+        self.flush();
+    }
+
+    fn rename(&mut self, rel: PathBuf, new_name: String) {
+        let new_name = new_name.trim().replace(['/', '\\', ':'], "-");
+        let Some(v) = self.vault.clone() else { return };
+        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let old = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        self.title_for = None;
+        if new_name.is_empty() || new_name == old {
+            return;
+        }
+        let new_rel = rel.with_file_name(format!("{new_name}{ext}"));
+        if v.join(&new_rel).exists() {
+            return;
+        }
+        self.flush();
+        if fs::rename(v.join(&rel), v.join(&new_rel)).is_err() {
+            return;
+        }
+        // keep links working: rewrite [[Old]], [[Old|..]], [[Old#..]] everywhere
+        let old_link = if ext == ".md" { old.clone() } else { format!("{old}{ext}") };
+        let new_link = if ext == ".md" { new_name.clone() } else { format!("{new_name}{ext}") };
+        for n in &self.notes {
+            let mut t = n.text.clone();
+            for end in ["]]", "|", "#"] {
+                t = t.replace(&format!("[[{old_link}{end}"), &format!("[[{new_link}{end}"));
+            }
+            if t != n.text {
+                let p = if n.rel == rel { &new_rel } else { &n.rel };
+                let _ = fs::write(v.join(p), &t);
+            }
+        }
+        let renamed = self.tab_for(new_rel.clone());
+        let old_tab = self.tab_for(rel.clone());
+        for t in &mut self.tabs {
+            if t.tab == old_tab {
+                t.tab = renamed.clone();
+            }
+        }
+        let (vk, old_s, new_s) = (self.vault_key(), rel_str(&rel), rel_str(&new_rel));
+        for b in &mut self.bookmarks {
+            if b.0 == vk && b.1 == old_s {
+                b.1 = new_s.clone();
+            }
+        }
+        if let Some(c) = self.canvases.remove(&rel) {
+            self.canvases.insert(new_rel.clone(), c);
+        }
+        if let Some(p) = self.graph_pos.remove(&rel) {
+            self.graph_pos.insert(new_rel.clone(), p);
+        }
+        self.rescan();
+    }
+
+    /// Move a file into the vault's own `.trash` folder (recoverable).
+    fn trash(&mut self, rel: PathBuf) {
+        let Some(v) = self.vault.clone() else { return };
+        self.flush();
+        let bin = v.join(".trash");
+        let _ = fs::create_dir_all(&bin);
+        let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let mut dest = bin.join(&name);
+        let mut i = 1;
+        while dest.exists() {
+            dest = bin.join(format!("{i} {name}"));
+            i += 1;
+        }
+        let _ = fs::rename(v.join(&rel), dest);
+        self.live_edit = None;
+        self.rescan();
+    }
+
+    fn import_file(&mut self, src: &Path) -> Option<PathBuf> {
+        let v = self.vault.clone()?;
+        let name = src.file_name()?.to_string_lossy().into_owned();
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) => (s.to_string(), format!(".{e}")),
+            None => (name.clone(), String::new()),
+        };
+        let folder = PathBuf::from(&self.attach_folder);
+        let _ = fs::create_dir_all(v.join(&folder));
+        let rel = self.unique(&folder, &stem, &ext);
+        fs::copy(src, v.join(&rel)).ok()?;
+        Some(rel)
+    }
+
+    fn apply(&mut self, act: Act, ctx: &egui::Context) {
+        match act {
+            Act::Open(p, new_tab) => self.open(p, new_tab),
+            Act::OpenLink(t) => match self.resolve(&t) {
+                Some(p) => self.open(p, false),
+                None => {
+                    let name = t.trim().replace(['\\', ':'], "-");
+                    let rel = if name.to_lowercase().ends_with(".md") { PathBuf::from(name) } else { PathBuf::from(format!("{name}.md")) };
+                    self.create(rel, "");
+                }
+            },
+            Act::NewNote(folder) => {
+                let rel = self.unique(&folder, "Unbenannt", ".md");
+                self.create(rel, "");
+                let dm = self.default_mode;
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    if t.mode == Mode::Reading {
+                        t.mode = dm;
+                    }
+                }
+                self.focus_title = true;
+            }
+            Act::NewCanvas => {
+                let rel = self.unique(Path::new(""), "Unbenannt", ".canvas");
+                self.create(rel, "{\"nodes\":[],\"edges\":[]}");
+            }
+            Act::NewFolder(parent) => {
+                if let Some(v) = self.vault.clone() {
+                    let rel = self.unique(&parent, "Unbenannter Ordner", "");
+                    let _ = fs::create_dir_all(v.join(&rel));
+                    self.rescan();
+                    let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.renaming = Some((rel, name));
+                }
+            }
+            Act::NewTab => {
+                self.flush();
+                self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode });
+                self.active = self.tabs.len() - 1;
+            }
+            Act::Rename(p, n) => {
+                self.renaming = None;
+                if self.folders.contains(&p) {
+                    if let Some(v) = self.vault.clone() {
+                        let n = n.trim().replace(['/', '\\', ':'], "-");
+                        if !n.is_empty() {
+                            let _ = fs::rename(v.join(&p), v.join(p.with_file_name(n)));
+                            self.rescan();
+                        }
+                    }
+                } else {
+                    self.rename(p, n)
+                }
+            }
+            Act::StartRename(rel) => {
+                let name = if self.folders.contains(&rel) { rel.file_name() } else { rel.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
+                self.renaming = Some((rel, name));
+                self.left = true;
+                self.left_view = LeftView::Files;
+            }
+            Act::RenameBuf(b) => {
+                if let Some((_, buf)) = &mut self.renaming {
+                    *buf = b;
+                }
+            }
+            Act::ToggleFolder(f) => {
+                if !self.collapsed.remove(&f) {
+                    self.collapsed.insert(f);
+                }
+            }
+            Act::SelectTab(i) => {
+                self.flush();
+                self.live_edit = None;
+                self.active = i.min(self.tabs.len().saturating_sub(1));
+            }
+            Act::AppendLine => {
+                if let Tab::Note(rel) = self.tab() {
+                    let mut t = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    if !t.is_empty() {
+                        t.push('\n');
+                    }
+                    let n = t.split('\n').count();
+                    self.set_text(&rel, t);
+                    self.apply(Act::StartEdit(rel, n - 1, 1), ctx);
+                }
+            }
+            Act::AskDelete(p) => self.confirm_delete = Some(p),
+            Act::ToggleBookmark(p) => {
+                let p = if p.as_os_str().is_empty() { self.current().unwrap_or_default() } else { p };
+                if p.as_os_str().is_empty() {
+                    return;
+                }
+                let (v, r) = (self.vault_key(), rel_str(&p));
+                if self.bookmarked(&p) {
+                    self.bookmarks.retain(|(bv, br)| !(*bv == v && *br == r));
+                } else {
+                    self.bookmarks.push((v, r));
+                }
+            }
+            Act::ToggleTask(line) => {
+                if let Some(rel) = self.current() {
+                    if let Some(n) = self.note(&rel) {
+                        let mut lines: Vec<String> = n.text.split('\n').map(String::from).collect();
+                        if let Some(l) = lines.get_mut(line) {
+                            *l = if l.contains("[ ]") { l.replacen("[ ]", "[x]", 1) } else { l.replacen("[x]", "[ ]", 1).replacen("[X]", "[ ]", 1) };
+                        }
+                        self.set_text(&rel, lines.join("\n"));
+                        self.flush();
+                    }
+                }
+            }
+            Act::Search(q) => {
+                self.left = true;
+                self.left_view = LeftView::Search;
+                if !q.is_empty() {
+                    self.search = q;
+                }
+                self.focus_search = true;
+            }
+            Act::Graph => self.show_tab(Tab::Graph, true, true),
+            Act::Daily => {
+                let (d, _) = now(self.tz);
+                match self.resolve(&d) {
+                    Some(p) => self.open(p, true),
+                    None => self.create(PathBuf::from(format!("{d}.md")), ""),
+                }
+            }
+            Act::Palette(k) => {
+                if k == PKind::Templates && !matches!(self.tab(), Tab::Note(_)) {
+                    return;
+                }
+                self.palette = Some((k, String::new(), 0));
+            }
+            Act::InsertTemplate(t) => {
+                if let (Some(rel), Some(tpl)) = (self.current(), self.note(&t).map(|n| n.text.clone())) {
+                    let (d, time) = now(self.tz);
+                    let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let body = tpl.replace("{{title}}", &title).replace("{{date}}", &d).replace("{{time}}", &time);
+                    self.insert_text(&rel, &body);
+                }
+            }
+            Act::CanvasAddNote(note) => {
+                if let Tab::Canvas(c) = self.tab() {
+                    if let Some(view) = self.canvases.get_mut(&c) {
+                        let n = canvas::Node { file: Some(rel_str(&note)), ..canvas::Node::new("file", self.canvas_pos - Vec2::new(200.0, 200.0), Vec2::new(400.0, 400.0)) };
+                        view.sel = Some(n.id.clone());
+                        view.doc.nodes.push(n);
+                        view.dirty = true;
+                    }
+                }
+            }
+            Act::ToggleReading => {
+                let dm = self.default_mode;
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.mode = if t.mode == Mode::Reading { dm } else { Mode::Reading };
+                }
+                self.live_edit = None;
+            }
+            Act::ToggleLiveSource => {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.mode = if t.mode == Mode::Live { Mode::Source } else { Mode::Live };
+                }
+                self.live_edit = None;
+            }
+            Act::SetMode(m) => {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.mode = m;
+                }
+                self.live_edit = None;
+            }
+            Act::ToggleLeft => self.left = !self.left,
+            Act::ToggleRight => self.right = !self.right,
+            Act::CloseTab(i) => {
+                self.flush();
+                self.live_edit = None;
+                let i = if i == usize::MAX { self.active } else { i };
+                if i < self.tabs.len() {
+                    self.tabs.remove(i);
+                    if self.tabs.is_empty() {
+                        self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode });
+                    }
+                    if self.active >= i && self.active > 0 {
+                        self.active -= 1;
+                    }
+                    self.active = self.active.min(self.tabs.len() - 1);
+                }
+            }
+            Act::Settings => self.settings = true,
+            Act::ToggleTheme => {
+                self.dark = !self.dark;
+                apply_theme(ctx, self.dark);
+            }
+            Act::OpenVault => {
+                if let Some(d) = rfd::FileDialog::new().set_title("Ordner für den Tresor wählen").pick_folder() {
+                    self.open_vault(d);
+                }
+            }
+            Act::ScrollTo(i) => {
+                self.scroll_to = Some(i);
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    if t.mode == Mode::Source {
+                        t.mode = Mode::Live;
+                    }
+                }
+            }
+            Act::RenameCurrent => self.focus_title = true,
+            Act::DeleteCurrent => self.confirm_delete = self.current(),
+            Act::Back | Act::Forward => {
+                let to = if matches!(act, Act::Back) { self.hist_pos.checked_sub(1) } else { Some(self.hist_pos + 1).filter(|i| *i < self.hist.len()) };
+                if let Some(i) = to {
+                    self.hist_pos = i;
+                    let t = self.hist[i].clone();
+                    self.show_tab(t, false, false);
+                }
+            }
+            Act::StartEdit(rel, s, c) => {
+                if let Some(n) = self.note(&rel) {
+                    let lines: Vec<&str> = n.text.split('\n').collect();
+                    self.edit_buf = lines[s.min(lines.len())..(s + c).min(lines.len())].join("\n");
+                    self.live_edit = Some((rel, s, c));
+                    self.edit_focus = true;
+                }
+            }
+            Act::StopEdit(s) => {
+                if self.live_edit.as_ref().is_some_and(|(_, es, _)| *es == s) {
+                    self.live_edit = None;
+                }
+            }
+            Act::CollapseAll => {
+                if self.collapsed.is_empty() {
+                    self.collapsed = self.folders.iter().cloned().collect();
+                } else {
+                    self.collapsed.clear();
+                }
+            }
+        }
+    }
+}
+
+// ---------- theme & fonts ----------
+
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    let p = pal(dark);
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = p.side;
+    v.window_fill = p.side;
+    v.extreme_bg_color = p.bg;
+    v.faint_bg_color = p.code_bg;
+    v.hyperlink_color = p.accent;
+    v.selection.bg_fill = p.accent.gamma_multiply(0.4);
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.override_text_color = Some(p.text);
+    v.window_stroke = Stroke::new(1.0, p.border);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.inactive.bg_fill = p.border;
+    v.widgets.inactive.bg_stroke = Stroke::NONE;
+    v.widgets.hovered.weak_bg_fill = p.hover;
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    v.widgets.active.weak_bg_fill = p.hover;
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+        w.corner_radius = CornerRadius::same(5);
+    }
+    ctx.set_visuals(v);
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let read = |c: &[&str]| c.iter().find_map(|p| fs::read(p).ok());
+    let mut defs = egui::FontDefinitions::default();
+    // system UI font first (variable on macOS/Windows 11, so bold works); egui's fonts stay as fallback for symbols
+    if let Some(b) = read(&[
+        "/System/Library/Fonts/SFNS.ttf",
+        "C:\\Windows\\Fonts\\SegUIVar.ttf",
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    ]) {
+        defs.font_data.insert("sys".into(), Arc::new(egui::FontData::from_owned(b)));
+        defs.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "sys".into());
+    }
+    if let Some(b) = read(&["/System/Library/Fonts/SFNSMono.ttf", "C:\\Windows\\Fonts\\consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/usr/share/fonts/TTF/DejaVuSansMono.ttf"]) {
+        defs.font_data.insert("sysmono".into(), Arc::new(egui::FontData::from_owned(b)));
+        defs.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "sysmono".into());
+    }
+    ctx.set_fonts(defs);
+    ctx.global_style_mut(|s| {
+        use egui::TextStyle::*;
+        s.text_styles.insert(Body, FontId::proportional(14.0));
+        s.text_styles.insert(Button, FontId::proportional(14.0));
+        s.text_styles.insert(Small, FontId::proportional(12.0));
+        s.text_styles.insert(Heading, FontId::proportional(20.0));
+        s.text_styles.insert(Monospace, FontId::monospace(13.0));
+        s.spacing.button_padding = Vec2::new(8.0, 4.0);
+    });
+}
+
+// ---------- small widgets ----------
+
+fn icon_btn(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> bool {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    if resp.hovered() || on {
+        ui.painter().rect_filled(r, 5.0, p.hover);
+    }
+    let c = if on || resp.hovered() { p.text } else { p.muted };
+    icons::draw(ui.painter(), r, icon, c);
+    resp.on_hover_text(tip).clicked()
+}
+
+/// One row of the file tree.
+fn tree_row(ui: &mut egui::Ui, depth: usize, label: &str, badge: &str, folder: Option<bool>, selected: bool, p: &Pal) -> egui::Response {
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 27.0), Sense::click());
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(r, 6.0, p.hover);
+    } else if resp.hovered() {
+        painter.rect_filled(r, 6.0, p.hover.gamma_multiply(0.6));
+    }
+    for d in 1..=depth {
+        let x = r.left() + 18.0 * d as f32 - 4.0;
+        painter.vline(x, r.y_range(), Stroke::new(1.0, p.border));
+    }
+    let x0 = r.left() + 18.0 * depth as f32 + 12.0;
+    if let Some(open) = folder {
+        icons::draw(painter, Rect::from_center_size(Pos2::new(x0 + 4.0, r.center().y), Vec2::splat(16.0)), if open { "chev-down" } else { "chev-right" }, p.faint);
+    }
+    let tx = x0 + 18.0;
+    let color = if selected { p.text } else { p.text.gamma_multiply(0.88) };
+    let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(14.5), color);
+    let gw = galley.size().x;
+    painter.with_clip_rect(r).galley(Pos2::new(tx, r.center().y - galley.size().y / 2.0), galley, color);
+    if !badge.is_empty() {
+        let br = Rect::from_min_size(Pos2::new(tx + gw + 6.0, r.center().y - 8.0), Vec2::new(badge.len() as f32 * 6.5 + 8.0, 16.0));
+        painter.rect_filled(br, 3.0, p.border);
+        painter.text(br.center(), Align2::CENTER_CENTER, badge, FontId::proportional(10.0), p.muted);
+    }
+    resp
+}
+
+// ---------- app UI parts ----------
+
+impl App {
+    fn file_tree(&self, ui: &mut egui::Ui, folder: &Path, depth: usize, acts: &mut Vec<Act>, p: &Pal) {
+        let cur = self.current();
+        let mut subs: Vec<&PathBuf> = self.folders.iter().filter(|f| f.parent() == Some(folder)).collect();
+        subs.sort_by_key(|f| rel_str(f).to_lowercase());
+        for f in subs {
+            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if let Some((rel, buf)) = &self.renaming {
+                if rel == f {
+                    rename_field(ui, depth, rel, buf, acts);
+                    continue;
+                }
+            }
+            let open = !self.collapsed.contains(f);
+            let r = tree_row(ui, depth, &name, "", Some(open), false, p);
+            if r.clicked() {
+                acts.push(Act::ToggleFolder(f.clone()));
+            }
+            r.context_menu(|ui| {
+                if ui.button("Neue Notiz").clicked() {
+                    acts.push(Act::NewNote(f.clone()));
+                    ui.close();
+                }
+                if ui.button("Neuer Ordner").clicked() {
+                    acts.push(Act::NewFolder(f.clone()));
+                    ui.close();
+                }
+                if ui.button("Umbenennen …").clicked() {
+                    acts.push(Act::StartRename(f.clone()));
+                    ui.close();
+                }
+            });
+            if open {
+                self.file_tree(ui, f, depth + 1, acts, p);
+            }
+        }
+        let mut items: Vec<(String, PathBuf, String)> = self
+            .notes
+            .iter()
+            .filter(|n| n.rel.parent() == Some(folder))
+            .map(|n| (n.name.clone(), n.rel.clone(), String::new()))
+            .chain(self.files.iter().filter(|f| f.parent() == Some(folder)).map(|f| {
+                let stem = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let ext = f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+                (stem, f.clone(), ext)
+            }))
+            .collect();
+        items.sort_by_key(|(n, _, _)| n.to_lowercase());
+        for (name, rel, badge) in items {
+            if let Some((r, buf)) = &self.renaming {
+                if *r == rel {
+                    rename_field(ui, depth, r, buf, acts);
+                    continue;
+                }
+            }
+            let sel = cur.as_ref() == Some(&rel);
+            let r = tree_row(ui, depth, &name, &badge, None, sel, p);
+            if r.clicked() {
+                let new_tab = ui.input(|i| i.modifiers.command);
+                acts.push(Act::Open(rel.clone(), new_tab));
+            }
+            r.context_menu(|ui| {
+                if ui.button("In neuem Tab öffnen").clicked() {
+                    acts.push(Act::Open(rel.clone(), true));
+                    ui.close();
+                }
+                if ui.button("Umbenennen …").clicked() {
+                    acts.push(Act::StartRename(rel.clone()));
+                    ui.close();
+                }
+                if ui.button("Löschen").clicked() {
+                    acts.push(Act::AskDelete(rel.clone()));
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn graph(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let n = self.notes.len().max(1);
+        for (i, note) in self.notes.iter().enumerate() {
+            self.graph_pos.entry(note.rel.clone()).or_insert_with(|| Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * (60.0 + 8.0 * i as f32));
+        }
+        let idx: HashMap<&PathBuf, usize> = self.notes.iter().enumerate().map(|(i, n)| (&n.rel, i)).collect();
+        let edges: Vec<(usize, usize)> = self
+            .notes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, n)| n.links.iter().filter_map(|l| self.resolve(l)).filter_map(|r| idx.get(&r).copied()).map(move |j| (i, j)))
+            .filter(|(i, j)| i != j)
+            .collect();
+        let pos: Vec<Vec2> = self.notes.iter().map(|n| self.graph_pos[&n.rel]).collect();
+        // ponytail: O(n²) repulsion, fine to ~1–2k notes; use a Barnes–Hut grid beyond that.
+        let mut force = vec![Vec2::ZERO; pos.len()];
+        for i in 0..pos.len() {
+            for j in i + 1..pos.len() {
+                let d = pos[i] - pos[j];
+                let dist2 = d.length_sq().max(25.0);
+                let f = d / dist2.sqrt() * (2500.0 / dist2);
+                force[i] += f;
+                force[j] -= f;
+            }
+            force[i] -= pos[i] * 0.01;
+        }
+        for (a, b) in &edges {
+            let d = pos[*b] - pos[*a];
+            let f = d * 0.02 * (1.0 - 70.0 / d.length().max(1.0));
+            force[*a] += f;
+            force[*b] -= f;
+        }
+        let mut moving = false;
+        for (i, note) in self.notes.iter().enumerate() {
+            let v = self.graph_vel.entry(note.rel.clone()).or_default();
+            *v = (*v + force[i]) * 0.6;
+            moving |= v.length() > 0.05;
+            *self.graph_pos.get_mut(&note.rel).unwrap() += *v;
+        }
+        if moving {
+            ui.ctx().request_repaint();
+        }
+        if resp.dragged() {
+            self.graph_pan += resp.drag_delta();
+        }
+        if resp.hovered() {
+            let z = ui.input(|i| i.zoom_delta() * (1.0 + i.smooth_scroll_delta.y * 0.002));
+            self.graph_zoom = (self.graph_zoom * z).clamp(0.2, 5.0);
+        }
+        let center = rect.center().to_vec2() + self.graph_pan;
+        let zoom = self.graph_zoom;
+        let to_screen = |v: Vec2| (center + v * zoom).to_pos2();
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, p.bg);
+        let hover = resp.hover_pos().and_then(|m| self.notes.iter().position(|n| (to_screen(self.graph_pos[&n.rel]) - m).length() < 8.0 * zoom.max(0.7)));
+        let near = |i: usize| hover.is_none_or(|h| h == i || edges.iter().any(|&(a, b)| (a == h && b == i) || (b == h && a == i)));
+        for &(a, b) in &edges {
+            let hl = hover.is_some_and(|h| h == a || h == b);
+            let c = if hl { p.accent } else { p.muted.gamma_multiply(if hover.is_some() { 0.15 } else { 0.4 }) };
+            painter.line_segment([to_screen(self.graph_pos[&self.notes[a].rel]), to_screen(self.graph_pos[&self.notes[b].rel])], Stroke::new(1.0, c));
+        }
+        let cur = self.current();
+        for (i, note) in self.notes.iter().enumerate() {
+            let deg = edges.iter().filter(|(a, b)| *a == i || *b == i).count() as f32;
+            let r = (4.0 + deg.sqrt() * 1.5) * zoom.sqrt();
+            let pt = to_screen(self.graph_pos[&note.rel]);
+            let fade = if near(i) { 1.0 } else { 0.25 };
+            let c = if hover == Some(i) || cur.as_ref() == Some(&note.rel) { p.accent } else { p.muted };
+            painter.circle_filled(pt, r, c.gamma_multiply(fade));
+            if zoom > 0.6 || hover == Some(i) {
+                painter.text(pt + Vec2::new(0.0, r + 3.0), Align2::CENTER_TOP, &note.name, FontId::proportional(12.0), p.text.gamma_multiply(fade * 0.85));
+            }
+        }
+        if let Some(h) = hover {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                acts.push(Act::Open(self.notes[h].rel.clone(), false));
+            }
+        }
+    }
+
+    /// Note body in Live Preview: rendered blocks; the clicked block turns into raw Markdown.
+    fn live_preview(&mut self, ui: &mut egui::Ui, rel: &Path, rx: &Rx, acts: &mut Vec<Act>, clicks: &mut Vec<Click>, scroll_to: Option<usize>) {
+        let text = self.note(rel).map(|n| n.text.clone()).unwrap_or_default();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let editing = self.live_edit.as_ref().filter(|(r, _, _)| r == rel).map(|(_, s, c)| (*s, *c));
+        let mut buf = std::mem::take(&mut self.edit_buf);
+        let mut changed = false;
+        let mut placed = false;
+        let mut hidx = 0;
+        let size = rx.size;
+        let p = rx.p;
+        let focus = std::mem::take(&mut self.edit_focus);
+        let click = ui.input(|i| i.pointer.primary_clicked());
+        let names = self.link_names();
+        let edit_click = self.edit_click.take();
+        let mut ac = std::mem::take(&mut self.ac);
+        let editor = |ui: &mut egui::Ui, buf: &mut String, acts: &mut Vec<Act>, s: usize, ac: &mut complete::Ac| {
+            let (r, ch) = complete::editor(ui, Id::new(("live", rel)), buf, 1, size, p, &names, ac, focus, edit_click);
+            if r.lost_focus() {
+                acts.push(Act::StopEdit(s));
+            }
+            ch
+        };
+        let mut prev_end = 0;
+        for (s, e) in md::blocks(&lines) {
+            if let Some((es, ec)) = editing {
+                if s < es + ec && e > es {
+                    if !placed {
+                        changed |= editor(ui, &mut buf, acts, es, &mut ac);
+                        placed = true;
+                    }
+                    prev_end = e;
+                    continue;
+                }
+                if s >= es + ec && !placed {
+                    changed |= editor(ui, &mut buf, acts, es, &mut ac);
+                    placed = true;
+                }
+            }
+            if s > prev_end && prev_end > 0 {
+                ui.add_space(size * 0.55);
+            }
+            let before = clicks.len();
+            let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks, &mut hidx, scroll_to)).response;
+            if click && clicks.len() == before && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
+                acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
+                self.edit_click = ui.input(|i| i.pointer.interact_pos());
+            }
+            prev_end = e;
+        }
+        if let Some((es, _)) = editing {
+            if !placed {
+                changed |= editor(ui, &mut buf, acts, es, &mut ac);
+            }
+        }
+        // click below the text: continue writing at the end of the note
+        let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(160.0)), Sense::click());
+        if rest.clicked() {
+            if lines.last().is_some_and(|l| l.trim().is_empty()) {
+                acts.push(Act::StartEdit(rel.to_path_buf(), lines.len() - 1, 1));
+            } else {
+                acts.push(Act::AppendLine);
+            }
+        }
+        if changed {
+            if let Some((es, ec)) = editing {
+                let mut all: Vec<&str> = lines.clone();
+                let new: Vec<&str> = buf.split('\n').collect();
+                let nc = new.len();
+                all.splice(es.min(all.len())..(es + ec).min(all.len()), new);
+                self.set_text(rel, all.join("\n"));
+                self.live_edit = Some((rel.to_path_buf(), es, nc));
+            }
+        }
+        self.edit_buf = buf;
+        self.ac = ac;
+    }
+
+    fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
+        const PAGES: [&str; 5] = ["Editor", "Darstellung", "Dateien & Links", "Vorlagen", "Tresor"];
+        let m = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
+            ui.set_width(720.0);
+            ui.set_height(440.0);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(170.0);
+                    ui.label(RichText::new("Optionen").size(12.0).color(p.faint));
+                    for (i, n) in PAGES.iter().enumerate() {
+                        if ui.add_sized([160.0, 28.0], egui::Button::selectable(self.settings_page == i, *n)).clicked() {
+                            self.settings_page = i;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold(RichText::new(PAGES[self.settings_page]).size(18.0)));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("✕").clicked() {
+                                self.settings = false;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    let row = |ui: &mut egui::Ui, title: &str, desc: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(330.0);
+                                ui.label(RichText::new(title).size(14.5));
+                                if !desc.is_empty() {
+                                    ui.label(RichText::new(desc).size(12.5).color(p.muted));
+                                }
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| add(ui));
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                    };
+                    match self.settings_page {
+                        0 => {
+                            row(ui, "Standardansicht für neue Tabs", "Neue Tabs öffnen in der Bearbeitungs- oder Leseansicht.", &mut |ui| {
+                                egui::ComboBox::from_id_salt("dv").selected_text(if self.default_reading { "Leseansicht" } else { "Bearbeitungsansicht" }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.default_reading, false, "Bearbeitungsansicht");
+                                    ui.selectable_value(&mut self.default_reading, true, "Leseansicht");
+                                });
+                            });
+                            row(ui, "Standard-Bearbeitungsmodus", "Live-Vorschau zeigt formatierten Text; Quelltext zeigt reines Markdown.", &mut |ui| {
+                                egui::ComboBox::from_id_salt("dm").selected_text(if self.default_mode == Mode::Source { "Quelltextmodus" } else { "Live-Vorschau" }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.default_mode, Mode::Live, "Live-Vorschau");
+                                    ui.selectable_value(&mut self.default_mode, Mode::Source, "Quelltextmodus");
+                                });
+                            });
+                            row(ui, "Lesbare Zeilenlänge", "Begrenzt die Zeilenbreite für bessere Lesbarkeit.", &mut |ui| {
+                                ui.checkbox(&mut self.readable, "");
+                            });
+                        }
+                        1 => {
+                            let dark = self.dark;
+                            row(ui, "Farbschema", "Dunkles oder helles Erscheinungsbild.", &mut |ui| {
+                                if ui.selectable_label(!dark, "Hell").clicked() && dark {
+                                    acts.push(Act::ToggleTheme);
+                                }
+                                if ui.selectable_label(dark, "Dunkel").clicked() && !dark {
+                                    acts.push(Act::ToggleTheme);
+                                }
+                            });
+                            row(ui, "Schriftgröße", "Schriftgröße des Notiztexts.", &mut |ui| {
+                                ui.add(egui::Slider::new(&mut self.font_size, 12.0..=26.0).step_by(1.0));
+                            });
+                        }
+                        2 => {
+                            row(ui, "Ordner für neue Anhänge", "Hierhin werden ins Fenster gezogene Dateien kopiert. Leer = Hauptordner des Tresors.", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.attach_folder).desired_width(160.0));
+                            });
+                            row(ui, "Interne Links automatisch aktualisieren", "Beim Umbenennen werden [[Links]] in allen Notizen angepasst.", &mut |ui| {
+                                ui.label(RichText::new("immer an").color(p.muted));
+                            });
+                        }
+                        3 => {
+                            row(ui, "Ordner für Vorlagen", "Notizen in diesem Ordner erscheinen bei „Vorlage einfügen“. Platzhalter: {{title}}, {{date}}, {{time}}.", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.template_folder).desired_width(160.0));
+                            });
+                        }
+                        _ => {
+                            let v = self.vault.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
+                            row(ui, "Aktueller Tresor", &v, &mut |ui| {
+                                if ui.button("Anderen Tresor öffnen …").clicked() {
+                                    acts.push(Act::OpenVault);
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+        });
+        if m.should_close() {
+            self.settings = false;
+        }
+    }
+}
+
+fn rename_field(ui: &mut egui::Ui, depth: usize, rel: &Path, buf: &str, acts: &mut Vec<Act>) {
+    let mut b = buf.to_string();
+    let r = ui
+        .horizontal(|ui| {
+            ui.add_space(18.0 * depth as f32 + 28.0);
+            ui.add(egui::TextEdit::singleline(&mut b).desired_width(f32::INFINITY))
+        })
+        .inner;
+    if r.lost_focus() {
+        acts.push(Act::Rename(rel.to_path_buf(), b));
+    } else {
+        r.request_focus();
+        acts.push(Act::RenameBuf(b));
+    }
+}
+
+mod view;
+
+fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    // optional for checks: --view canvas|graph|reading|source
+    let view = args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+
+    let size = if shot.is_some() { [1500.0, 943.0] } else { [1280.0, 820.0] };
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([700.0, 420.0]).with_title("Notizen").with_drag_and_drop(true);
+    #[cfg(target_os = "macos")]
+    {
+        // content under the title bar; the window buttons stay
+        viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
+    }
+    let mut options = eframe::NativeOptions::default();
+    if shot.is_some() {
+        viewport = viewport.with_active(false);
+        #[cfg(target_os = "windows")]
+        {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            options.event_loop_builder = Some(Box::new(|b| {
+                use winit::platform::macos::EventLoopBuilderExtMacOS;
+                b.with_activate_ignoring_other_apps(false);
+            }));
+        }
+        options.persist_window = false;
+    }
+    options.viewport = viewport;
+
+    eframe::run_native(
+        "Notizen",
+        options,
+        Box::new(move |cc| {
+            egui_extras::install_image_loaders(&cc.egui_ctx);
+            install_fonts(&cc.egui_ctx);
+            let get = |k: &str| cc.storage.and_then(|s| s.get_string(k));
+            let mut app = App::new();
+            app.shot = shot.clone().map(|p| (p, 0));
+            if shot.is_none() {
+                app.dark = get("dark").is_none_or(|v| v == "true");
+                app.font_size = get("font").and_then(|v| v.parse().ok()).unwrap_or(16.0);
+                app.readable = get("readable").is_none_or(|v| v == "true");
+                app.default_mode = if get("source").is_some_and(|v| v == "true") { Mode::Source } else { Mode::Live };
+                app.default_reading = get("reading").is_some_and(|v| v == "true");
+                app.template_folder = get("templates").unwrap_or_else(|| "Vorlagen".into());
+                app.attach_folder = get("attach").unwrap_or_default();
+                app.bookmarks = get("bookmarks").unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(v, r)| (v.to_string(), r.to_string())).collect();
+                if let Some(v) = get("vault").map(PathBuf::from).filter(|v| v.is_dir()) {
+                    app.open_vault(v);
+                }
+            } else {
+                app.open_vault(demo::vault());
+                app.collapsed = ["Archiv", "Notizen", "Reisen", "Vorlagen"].iter().map(PathBuf::from).collect();
+                app.tabs.clear();
+                app.open(PathBuf::from("Projekte/Website-Relaunch.md"), true);
+                match view.as_str() {
+                    "canvas" => app.open(PathBuf::from("Pinnwand.canvas"), false),
+                    "graph" => app.show_tab(Tab::Graph, false, true),
+                    "reading" => app.tabs[0].mode = Mode::Reading,
+                    "source" => app.tabs[0].mode = Mode::Source,
+                    "right" => app.right = true,
+                    "complete" => {
+                        app.open(PathBuf::from("Willkommen.md"), false);
+                        let ctx = cc.egui_ctx.clone();
+                        app.apply(Act::StartEdit(PathBuf::from("Willkommen.md"), 2, 1), &ctx);
+                        app.edit_buf = "Dieser Ordner ist jetzt dein Tresor, siehe [[Wo".into();
+                    }
+                    "bookmarks" => {
+                        let vk = app.vault_key();
+                        app.bookmarks = vec![(vk.clone(), "Projekte/Website-Relaunch.md".into()), (vk, "Ideen.md".into())];
+                        app.left_view = LeftView::Bookmarks;
+                    }
+                    "edithead" => {
+                        app.open(PathBuf::from("Willkommen.md"), false);
+                        let ctx = cc.egui_ctx.clone();
+                        app.apply(Act::StartEdit(PathBuf::from("Willkommen.md"), 0, 1), &ctx);
+                    }
+                    _ => {}
+                }
+            }
+            apply_theme(&cc.egui_ctx, app.dark);
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn helpers() {
+        assert_eq!(de(2568), "2.568");
+        assert_eq!(de(454), "454");
+        assert_eq!(de(1234567), "1.234.567");
+        assert_eq!(now(0).0.len(), 10);
+    }
+}
