@@ -1012,6 +1012,23 @@ impl App {
         }
     }
 
+    /// What the check-mark menu items show: (id, checked, enabled).
+    fn menu_states(&self) -> Vec<(&'static str, bool, bool)> {
+        let note = matches!(self.tab(), Tab::Note(_));
+        let mode = self.mode();
+        vec![
+            ("reading", note && mode == Mode::Reading, note),
+            ("live_source", note && mode == Mode::Source, note),
+            ("left", self.left, true),
+            ("right", self.right, true),
+            ("ribbon", self.ribbon, true),
+            ("smart_quotes", self.smart_quotes, true),
+            ("smart_dashes", self.smart_dashes, true),
+            ("text_replace", self.text_replace, true),
+            ("on_top", self.on_top, true),
+        ]
+    }
+
     /// File ▸ Open Recent shows the files of `recent`.
     fn update_recent_menu(&self) {
         let items = self
@@ -2154,7 +2171,8 @@ fn main() -> eframe::Result {
                 i18n::set_lang(cc.storage.and_then(|s| s.get_string("lang")).and_then(|v| v.parse().ok()).unwrap_or(0));
             }
             let flag = |k: &str| shot.is_none() && cc.storage.and_then(|s| s.get_string(k)).is_some_and(|v| v == "true");
-            let checks = |id: &str| flag(id);
+            // sidebars and ribbon start shown; the first frame's sync corrects everything
+            let checks = |id: &str| matches!(id, "left" | "ribbon") || flag(id);
             let menu_q = menu::install(cc.egui_ctx.clone(), &checks);
             #[cfg(not(target_os = "macos"))]
             let menu_q = menu::Queue::default();

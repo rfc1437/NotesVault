@@ -56,6 +56,7 @@ impl eframe::App for App {
         }
         md::set_find(self.find.as_ref().map_or("", |f| f.q.as_str()));
         md::set_web_links(self.web_links);
+        menu::sync(&self.menu_states());
         complete::set_substitutions(self.smart_quotes, self.smart_dashes, self.text_replace);
         if self.speech.as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_some()) {
             self.speech = None;
@@ -133,14 +134,8 @@ impl eframe::App for App {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.add_space(lead);
                 if !mac {
-                    let (q, d, r, t) = (self.smart_quotes, self.smart_dashes, self.text_replace, self.on_top);
-                    let checks = move |id: &str| match id {
-                        "smart_quotes" => q,
-                        "smart_dashes" => d,
-                        "text_replace" => r,
-                        "on_top" => t,
-                        _ => false,
-                    };
+                    let states = self.menu_states();
+                    let checks = move |id: &str| states.iter().any(|(k, on, _)| *k == id && *on);
                     menu::egui_menu(ui, &self.menu_q, &checks);
                 }
                 if icon_btn(ui, "files", crate::i18n::tr("Files"), self.left && self.left_view == LeftView::Files, &p) {

@@ -22,8 +22,8 @@ pub enum Os {
 pub enum M {
     /// id, label, shortcut ("CmdOrCtrl+Shift+F" style, "" for none)
     I(&'static str, &'static str, &'static str),
-    /// an item with a check mark: id, label (the check state comes from `install`)
-    Check(&'static str, &'static str),
+    /// an item with a check mark: id, label, shortcut (the state is kept in step by `sync`)
+    Check(&'static str, &'static str, &'static str),
     /// a submenu
     Sub(&'static str, Vec<M>),
     /// recently opened files (filled at run time)
@@ -81,7 +81,7 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 I("find", "Find", "CmdOrCtrl+F"),
                 I("replace", "Replace", "CmdOrCtrl+Alt+F"),
                 Sep,
-                Sub("Substitutions", vec![I("show_subst", "Show Substitutions", ""), Sep, Check("smart_quotes", "Smart Quotes"), Check("smart_dashes", "Smart Dashes"), Check("text_replace", "Text Replacement")]),
+                Sub("Substitutions", vec![I("show_subst", "Show Substitutions", ""), Sep, Check("smart_quotes", "Smart Quotes", ""), Check("smart_dashes", "Smart Dashes", ""), Check("text_replace", "Text Replacement", "")]),
                 Sub("Speech", vec![I("speak", "Start Speaking", ""), I("stop_speak", "Stop Speaking", "")]),
             ],
         ),
@@ -131,13 +131,13 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
         (
             "View",
             vec![
-                I("reading", "Reading View", "CmdOrCtrl+E"),
-                I("live_source", "Source Mode", ""),
+                Check("reading", "Reading View", "CmdOrCtrl+E"),
+                Check("live_source", "Source Mode", ""),
                 Sep,
-                I("left", "Left Sidebar", ""),
-                I("right", "Right Sidebar", ""),
+                Check("left", "Left Sidebar", ""),
+                Check("right", "Right Sidebar", ""),
                 Sep,
-                I("ribbon", "Ribbon", ""),
+                Check("ribbon", "Ribbon", ""),
                 Sep,
                 I("split_right", "Split Right", ""),
                 I("split_down", "Split Down", ""),
@@ -155,7 +155,7 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 Os(Os::Fullscreen),
             ],
         ),
-        ("Window", vec![Os(Os::Minimize), Os(Os::Zoom), Sep, I("pop_out", "Move To New Window", ""), Sep, Check("on_top", "Always on Top"), Os(Os::Front)]),
+        ("Window", vec![Os(Os::Minimize), Os(Os::Zoom), Sep, I("pop_out", "Move To New Window", ""), Sep, Check("on_top", "Always on Top", ""), Os(Os::Front)]),
         (
             "Help",
             vec![
@@ -178,6 +178,28 @@ thread_local! {
     static RECENT: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     #[cfg(target_os = "macos")]
     static RECENT_MENU: RefCell<Option<muda::Submenu>> = const { RefCell::new(None) };
+    /// check-mark items with the (checked, enabled) state last shown
+    #[cfg(target_os = "macos")]
+    static CHECKS: RefCell<Vec<(&'static str, muda::CheckMenuItem, (bool, bool))>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Show the app's current state in the check-mark items: (id, checked, enabled).
+/// Called every frame; only changed items are touched.
+pub fn sync(states: &[(&str, bool, bool)]) {
+    #[cfg(target_os = "macos")]
+    CHECKS.with(|c| {
+        for (id, item, shown) in c.borrow_mut().iter_mut() {
+            if let Some(&(_, on, en)) = states.iter().find(|s| s.0 == *id) {
+                if *shown != (on, en) {
+                    item.set_checked(on);
+                    item.set_enabled(en);
+                    *shown = (on, en);
+                }
+            }
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = states;
 }
 
 /// Fill File ▸ Open Recent: (id, label) pairs, newest first.
@@ -216,7 +238,12 @@ pub fn install(ctx: egui::Context, checked: &dyn Fn(&str) -> bool) -> Queue {
                     let acc: Option<Accelerator> = if acc.is_empty() { None } else { acc.parse().ok() };
                     sub.append(&MenuItem::with_id(id, crate::i18n::tr(label), true, acc))
                 }
-                Check(id, label) => sub.append(&CheckMenuItem::with_id(id, crate::i18n::tr(label), true, checked(id), None)),
+                Check(id, label, acc) => {
+                    let acc: Option<Accelerator> = if acc.is_empty() { None } else { acc.parse().ok() };
+                    let item = CheckMenuItem::with_id(id, crate::i18n::tr(label), true, checked(id), acc);
+                    CHECKS.with(|c| c.borrow_mut().push((id, item.clone(), (checked(id), true))));
+                    sub.append(&item)
+                }
                 Sub(title, items) => {
                     let s = Submenu::new(crate::i18n::tr(title), true);
                     fill(&s, items, checked);
@@ -288,8 +315,8 @@ fn egui_items(ui: &mut egui::Ui, items: Vec<M>, queue: &Queue, checked: &dyn Fn(
                     push(ui, id);
                 }
             }
-            Check(id, label) => {
-                if ui.add(egui::Button::selectable(checked(id), crate::i18n::tr(label))).clicked() {
+            Check(id, label, acc) => {
+                if ui.add(egui::Button::selectable(checked(id), crate::i18n::tr(label)).shortcut_text(shortcut_text(acc))).clicked() {
                     push(ui, id);
                 }
             }
@@ -349,7 +376,7 @@ mod tests {
         fn walk(items: &[M], out: &mut Vec<&'static str>) {
             for m in items {
                 match m {
-                    I(_, _, a) if !a.is_empty() => out.push(a),
+                    I(_, _, a) | Check(_, _, a) if !a.is_empty() => out.push(a),
                     Sub(_, s) => walk(s, out),
                     _ => {}
                 }
