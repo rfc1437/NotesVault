@@ -485,6 +485,62 @@ impl App {
         }
     }
 
+    /// Open tabs as text: first line the active index, then "mode<TAB>file" per tab.
+    fn session(&self) -> String {
+        let mut out = vec![self.active.to_string()];
+        for t in &self.tabs {
+            let mode = match t.mode {
+                Mode::Live => "live",
+                Mode::Source => "source",
+                Mode::Reading => "reading",
+            };
+            let what = match &t.tab {
+                Tab::Note(p) | Tab::Canvas(p) | Tab::File(p) => rel_str(p),
+                Tab::Graph => "\u{1}graph".into(),
+                Tab::Empty => "\u{1}empty".into(),
+            };
+            out.push(format!("{mode}\t{what}"));
+        }
+        out.join("\n")
+    }
+
+    /// Reopen the tabs saved by `session`; files that no longer exist are skipped.
+    fn restore_session(&mut self, s: &str) {
+        let Some(v) = self.vault.clone() else { return };
+        let mut lines = s.lines();
+        let active: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
+        let mut tabs = vec![];
+        for l in lines {
+            let Some((mode, what)) = l.split_once('\t') else { continue };
+            let mode = match mode {
+                "source" => Mode::Source,
+                "reading" => Mode::Reading,
+                _ => Mode::Live,
+            };
+            let tab = match what {
+                "\u{1}graph" => Tab::Graph,
+                "\u{1}empty" => Tab::Empty,
+                f if v.join(f).is_file() => self.tab_for(PathBuf::from(f)),
+                _ => continue,
+            };
+            tabs.push((tab, mode));
+        }
+        if tabs.is_empty() {
+            return;
+        }
+        self.tabs.clear();
+        self.hist.clear();
+        for (tab, mode) in tabs {
+            self.tabs.push(TabS { tab: Tab::Empty, mode });
+            self.active = self.tabs.len() - 1;
+            self.show_tab(tab, false, true);
+            self.tabs[self.active].mode = mode;
+        }
+        self.active = active.min(self.tabs.len() - 1);
+        let t = self.tab();
+        self.show_tab(t, false, true);
+    }
+
     fn tab(&self) -> Tab {
         self.tabs.get(self.active).map(|t| t.tab.clone()).unwrap_or(Tab::Empty)
     }
@@ -1025,13 +1081,24 @@ fn install_fonts(ctx: &egui::Context) {
 // ---------- small widgets ----------
 
 fn icon_btn(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> bool {
+    icon_resp(ui, icon, tip, on, p).clicked()
+}
+
+/// A drawn line icon that reacts to hover; all icon buttons use this, never a font glyph.
+fn icon_resp(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
     if resp.hovered() || on {
         ui.painter().rect_filled(r, 5.0, p.hover);
     }
     let c = if on || resp.hovered() { p.text } else { p.muted };
     icons::draw(ui.painter(), r, icon, c);
-    resp.on_hover_text(tip).clicked()
+    resp.on_hover_text(tip)
+}
+
+/// Icon button that opens a menu.
+fn icon_menu(ui: &mut egui::Ui, icon: &str, tip: &str, p: &Pal, add: impl FnOnce(&mut egui::Ui)) {
+    let resp = icon_resp(ui, icon, tip, false, p);
+    egui::Popup::menu(&resp).show(add);
 }
 
 /// One row of the file tree.
@@ -1327,7 +1394,7 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(bold(RichText::new(PAGES[self.settings_page]).size(18.0)));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("✕").clicked() {
+                            if icon_btn(ui, "close", "Schließen", false, p) {
                                 self.settings = false;
                             }
                         });
@@ -1490,7 +1557,11 @@ fn main() -> eframe::Result {
                 app.attach_folder = get("attach").unwrap_or_default();
                 app.bookmarks = get("bookmarks").unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(v, r)| (v.to_string(), r.to_string())).collect();
                 if let Some(v) = get("vault").map(PathBuf::from).filter(|v| v.is_dir()) {
+                    let session = get(&format!("session:{}", v.to_string_lossy()));
                     app.open_vault(v);
+                    if let Some(s) = session {
+                        app.restore_session(&s);
+                    }
                 }
             } else {
                 app.open_vault(demo::vault());
@@ -1504,6 +1575,7 @@ fn main() -> eframe::Result {
                     "source" => app.tabs[0].mode = Mode::Source,
                     "right" => app.right = true,
                     "ideen" => app.open(PathBuf::from("Ideen.md"), false),
+                    "settings" => app.settings = true,
                     "complete" => {
                         app.open(PathBuf::from("Willkommen.md"), false);
                         let ctx = cc.egui_ctx.clone();
@@ -1532,6 +1604,27 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn session_roundtrip() {
+        let dir = std::env::temp_dir().join("notizen-session-test");
+        let _ = fs::create_dir_all(dir.join("sub"));
+        for f in ["a.md", "sub/b.md"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.open(PathBuf::from("sub/b.md"), true);
+        app.tabs[app.active].mode = Mode::Reading;
+        app.show_tab(Tab::Graph, true, true);
+        app.active = 1;
+        let s = app.session();
+        let mut fresh = App::new();
+        fresh.open_vault(dir);
+        fresh.restore_session(&(s + "\nlive\tgone.md"));
+        assert_eq!(fresh.tabs.len(), 3);
+        assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
+    }
+
     #[test]
     fn helpers() {
         assert_eq!(de(2568), "2.568");

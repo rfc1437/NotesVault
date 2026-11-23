@@ -193,7 +193,9 @@ fn shortcut_text(acc: &str) -> String {
 
 /// The same menus as a button inside the window (Windows / Linux).
 pub fn egui_menu(ui: &mut egui::Ui, queue: &Queue) {
-    ui.menu_button(egui::RichText::new("☰").size(16.0), |ui| {
+    let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
+    crate::icons::draw(ui.painter(), r, "outline", ui.visuals().text_color());
+    egui::Popup::menu(&resp).show(|ui| {
         for (title, items) in menus().into_iter().skip(1) {
             ui.menu_button(title, |ui| {
                 for m in items {

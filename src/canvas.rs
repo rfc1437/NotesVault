@@ -359,7 +359,9 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                         ui.close();
                     }
                 }
-                if ui.button("✕").on_hover_text("Farbe entfernen").clicked() {
+                let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                crate::icons::draw(ui.painter(), xr, "close", if xresp.hovered() { p.text } else { p.muted });
+                if xresp.on_hover_text("Farbe entfernen").clicked() {
                     v.doc.nodes[i].color = None;
                     v.dirty = true;
                     ui.close();

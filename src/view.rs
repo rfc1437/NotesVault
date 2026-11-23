@@ -448,7 +448,7 @@ impl eframe::App for App {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(10.0);
                     if let Some(cur) = self.current() {
-                        ui.menu_button(RichText::new("⋯").size(18.0).color(p.muted), |ui| {
+                        icon_menu(ui, "more", "Weitere Optionen", &p, |ui| {
                             if let Tab::Note(_) = tab {
                                 for (m, l) in [(Mode::Live, "Live-Vorschau"), (Mode::Source, "Quelltextmodus"), (Mode::Reading, "Leseansicht")] {
                                     if ui.radio(mode == m, l).clicked() {
@@ -660,6 +660,8 @@ impl eframe::App for App {
         }
         if let Some(v) = &self.vault {
             storage.set_string("vault", v.to_string_lossy().into_owned());
+            // open tabs of this vault, restored on the next start
+            storage.set_string(&format!("session:{}", v.to_string_lossy()), self.session());
         }
         storage.set_string("dark", self.dark.to_string());
         storage.set_string("font", self.font_size.to_string());
