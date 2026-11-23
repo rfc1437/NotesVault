@@ -32,7 +32,7 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     };
     let out = egui::TextEdit::multiline(text).id(id).frame(egui::Frame::NONE).margin(Vec2::ZERO).desired_width(f32::INFINITY).desired_rows(rows).lock_focus(true).layouter(&mut lay).show(ui);
     let resp = out.response.response.clone();
-    let mut changed = resp.changed();
+    let changed = resp.changed();
     let set_cursor = |ui: &egui::Ui, at: CCursor| {
         let mut st = out.state.clone();
         st.cursor.set_char_range(Some(CCursorRange::one(at)));
@@ -70,19 +70,43 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     let ci = cr.primary.index.0;
     let bi = text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
     let line_start = text[..bi].rfind('\n').map_or(0, |i| i + 1);
-    let Some(open) = text[line_start..bi].rfind("[[") else { return (resp, changed) };
-    let q_start = line_start + open + 2;
-    let q = text[q_start..bi].to_string();
-    if q.contains("]]") || q.contains('|') || q.contains('#') || ac.dismissed.as_deref() == Some(q.as_str()) {
+    let before = &text[line_start..bi];
+    // what is being completed: a link after "[[" or a slash command after "/"
+    let (q_start, q, slash) = if let Some(open) = before.rfind("[[") {
+        (line_start + open + 2, before[open + 2..].to_string(), false)
+    } else if let Some(sl) = before.rfind('/').filter(|i| (*i == 0 || before[..*i].ends_with(' ')) && !before[i + 1..].contains(' ') && before[i + 1..].len() < 24) {
+        (line_start + sl + 1, before[sl + 1..].to_string(), true)
+    } else {
+        return (resp, changed);
+    };
+    if (!slash && (q.contains("]]") || q.contains('|'))) || ac.dismissed.as_deref() == Some(q.as_str()) {
         return (resp, changed);
     }
     if esc {
         ac.dismissed = Some(q);
         return (resp, changed);
     }
-    let mut cands: Vec<(usize, &String)> = names.iter().filter_map(|n| md::fuzzy(&q, n).map(|s| (s, n))).collect();
-    cands.sort_by_key(|(s, n)| (*s, n.len()));
-    cands.truncate(8);
+    let cands: Vec<(String, Option<EditOp>)> = if slash {
+        let mut v: Vec<(usize, (String, EditOp))> = slash_commands().into_iter().filter_map(|(n, o)| md::fuzzy(&q, n).map(|s| (s, (n.to_string(), o)))).collect();
+        v.sort_by_key(|(s, _)| *s);
+        v.into_iter().take(10).map(|(_, (n, o))| (n, Some(o))).collect()
+    } else {
+        // "Note#Hea" completes headings of that note, plain text completes note names
+        let (note_q, head_q) = match q.split_once('#') {
+            Some((n, h)) => (n.to_lowercase(), Some(h)),
+            None => (q.to_lowercase(), None),
+        };
+        let mut v: Vec<(usize, &String)> = names
+            .iter()
+            .filter_map(|n| match (head_q, n.split_once('#')) {
+                (None, None) => md::fuzzy(&q, n).map(|s| (s, n)),
+                (Some(h), Some((nn, nh))) if nn.to_lowercase() == note_q => md::fuzzy(h, nh).map(|s| (s, n)),
+                _ => None,
+            })
+            .collect();
+        v.sort_by_key(|(s, n)| (*s, n.len()));
+        v.into_iter().take(8).map(|(_, n)| (n.clone(), None)).collect()
+    };
     if cands.is_empty() {
         return (resp, changed);
     }
@@ -94,12 +118,25 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     }
     ac.sel = ac.sel.min(cands.len() - 1);
     if pick {
-        let name = cands[ac.sel].1.clone();
-        let close = if text[bi..].starts_with("]]") { "" } else { "]]" };
-        text.replace_range(q_start..bi, &format!("{name}{close}"));
-        let at = text[..q_start].chars().count() + name.chars().count() + 2;
-        set_cursor(ui, CCursor::new(at));
+        let (name, op) = cands[ac.sel].clone();
         ac.sel = 0;
+        match op {
+            Some(op) => {
+                // drop the typed "/query", then run the command there
+                text.replace_range(q_start - 1..bi, "");
+                let at = text[..q_start - 1].chars().count();
+                let (ca, cb) = apply(text, at, at, &op);
+                let mut st = out.state.clone();
+                st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(ca), CCursor::new(cb))));
+                st.store(ui.ctx(), id);
+            }
+            None => {
+                let close = if text[bi..].starts_with("]]") { "" } else { "]]" };
+                text.replace_range(q_start..bi, &format!("{name}{close}"));
+                let at = text[..q_start].chars().count() + name.chars().count() + 2;
+                set_cursor(ui, CCursor::new(at));
+            }
+        }
         return (resp, true);
     }
     ac.active = true;
@@ -108,18 +145,47 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     egui::Area::new(id.with("ac")).order(egui::Order::Foreground).fixed_pos(cpos.left_bottom() + Vec2::new(0.0, 4.0)).show(ui.ctx(), |ui| {
         egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(6.0).show(ui, |ui| {
             ui.set_width(300.0);
-            for (i, (_, n)) in cands.iter().enumerate() {
+            for (i, (n, _)) in cands.iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(300.0, 28.0), egui::Sense::hover());
                 if i == ac.sel {
                     ui.painter().rect_filled(r, 5.0, p.hover);
                 }
-                ui.painter().text(r.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, n.as_str(), FontId::proportional(14.5), p.text);
+                let shown = n.split_once('#').map_or(n.clone(), |(a, b)| format!("{a} › {b}"));
+                ui.painter().text(r.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, shown, FontId::proportional(14.5), p.text);
             }
-            ui.label(RichText::new("↑↓ to navigate · Enter to insert · Esc to dismiss").size(11.5).color(p.faint));
+            ui.label(RichText::new(crate::i18n::tr("↑↓ to navigate · Enter to insert · Esc to dismiss")).size(11.5).color(p.faint));
         });
     });
-    changed |= false;
     (resp, changed)
+}
+
+/// Commands offered after typing "/" in the editor.
+pub fn slash_commands() -> Vec<(&'static str, EditOp)> {
+    let now = jiff::Zoned::now();
+    vec![
+        ("Heading 1", EditOp::Line(LineOp::Heading(1))),
+        ("Heading 2", EditOp::Line(LineOp::Heading(2))),
+        ("Heading 3", EditOp::Line(LineOp::Heading(3))),
+        ("Bullet list", EditOp::Line(LineOp::Bullet)),
+        ("Numbered list", EditOp::Line(LineOp::Number)),
+        ("Task", EditOp::Line(LineOp::Task)),
+        ("Quote", EditOp::Line(LineOp::Quote)),
+        ("Callout", EditOp::Insert("> [!note] \u{0}\n> ".into())),
+        ("Code block", EditOp::Insert("```\n\u{0}\n```".into())),
+        ("Table", EditOp::Insert("| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |".into())),
+        ("Divider", EditOp::Insert("---\n\u{0}".into())),
+        ("Math block", EditOp::Insert("$$\n\u{0}\n$$".into())),
+        ("Mermaid diagram", EditOp::Insert("```mermaid\ngraph TD\n  A[Start\u{0}] --> B[End]\n```".into())),
+        ("Footnote", EditOp::Insert("[^1]\u{0}".into())),
+        ("Internal link", EditOp::Insert("[[\u{0}]]".into())),
+        ("Embed file", EditOp::Insert("![[\u{0}]]".into())),
+        ("Bold", EditOp::Wrap("**", "**")),
+        ("Italic", EditOp::Wrap("*", "*")),
+        ("Highlight", EditOp::Wrap("==", "==")),
+        ("Base", EditOp::Insert(format!("```base\n{}```\n\u{0}", crate::bases::NEW_BASE))),
+        ("Today's date", EditOp::Insert(now.strftime("%Y-%m-%d").to_string())),
+        ("Current time", EditOp::Insert(now.strftime("%H:%M").to_string())),
+    ]
 }
 
 /// A Format or Insert menu action.
@@ -257,5 +323,28 @@ mod tests {
             out.textures_delta.clear();
         }
         assert_eq!(text, "siehe [[Wochenplanung]]");
+    }
+    fn type_and_enter(start: &str, names: &[String]) -> String {
+        let ctx = egui::Context::default();
+        let p = md::pal(true);
+        let mut text = String::from(start);
+        let mut ac = Ac::default();
+        for frame in 0..5 {
+            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            if frame == 4 {
+                input.events.push(egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            }
+            let mut out = ctx.run_ui(input, |ui| {
+                editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, names, &mut ac, frame == 0, None, &mut None);
+            });
+            out.textures_delta.clear();
+        }
+        text
+    }
+    #[test]
+    fn slash_and_headings() {
+        assert_eq!(type_and_enter("Title /head", &[]), "# Title ");
+        let names = vec!["Plan".to_string(), "Plan#Goals".to_string(), "Plan#Budget".to_string()];
+        assert_eq!(type_and_enter("see [[Plan#bud", &names), "see [[Plan#Budget]]");
     }
 }

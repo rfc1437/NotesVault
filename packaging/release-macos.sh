@@ -20,7 +20,11 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 DIST="dist"
-APP="$DIST/$APP_NAME.app"
+# Assemble and sign outside the project: synced folders (iCloud Drive "Documents") keep adding
+# Finder attributes to bundles there, and codesign rejects those.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+APP="$WORK/$APP_NAME.app"
 DMG="$DIST/$APP_NAME-$VERSION.dmg"
 
 echo "==> Building $APP_NAME $VERSION ($BUILD)"
@@ -36,13 +40,13 @@ else
     EXE="target/release/$BIN"
 fi
 
-echo "==> Assembling $APP"
+echo "==> Assembling $APP_NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$EXE" "$APP/Contents/MacOS/$BIN"
 
 # icon: AppIcon.png (1024 px, made by packaging/make_icon.py) -> AppIcon.icns
-ICONSET="$DIST/AppIcon.iconset"
+ICONSET="$WORK/AppIcon.iconset"
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
@@ -72,6 +76,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>$BUNDLE_ID</string>
+            <key>CFBundleURLSchemes</key><array><string>notesvault</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
@@ -88,7 +99,7 @@ fi
 codesign --verify --strict "$APP"
 
 echo "==> Creating $DMG"
-STAGE="$DIST/dmg"
+STAGE="$WORK/dmg"
 rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
@@ -105,6 +116,10 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     xcrun stapler staple "$DMG"
 fi
 
+# hand the finished app over to dist/ (ditto keeps the signature intact)
+mkdir -p "$DIST"
+rm -rf "$DIST/$APP_NAME.app"
+ditto "$APP" "$DIST/$APP_NAME.app"
 echo "==> Done"
 ls -lh "$DMG"
-du -sh "$APP"
+du -sh "$DIST/$APP_NAME.app"

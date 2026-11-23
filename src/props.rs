@@ -242,7 +242,7 @@ impl App {
         let mut changed = false;
         let mut remove: Option<usize> = None;
         let key_w = 160.0;
-        ui.label(bold(RichText::new("Properties").size(15.0)));
+        ui.label(bold(RichText::new(crate::i18n::tr("Properties")).size(15.0)));
         ui.add_space(6.0);
         for (i, prop) in props.iter_mut().enumerate() {
             if prop.key.is_empty() {
@@ -256,7 +256,7 @@ impl App {
                 icons::draw(ui.painter(), ir, if k == Kind::Raw { "outline" } else { icon_of(k) }, if iresp.hovered() { p.text } else { p.muted });
                 if editable {
                     egui::Popup::menu(&iresp).show(|ui| {
-                        ui.label(RichText::new("Property type").size(12.0).color(p.faint));
+                        ui.label(RichText::new(crate::i18n::tr("Property type")).size(12.0).color(p.faint));
                         for (kk, label, _) in KINDS {
                             if ui.radio(k == kk, label).clicked() && k != kk {
                                 prop.val = convert(&prop.val, kk);
@@ -265,7 +265,7 @@ impl App {
                             }
                         }
                         ui.separator();
-                        if ui.button("Remove property").clicked() {
+                        if ui.button(crate::i18n::tr("Remove property")).clicked() {
                             remove = Some(i);
                             ui.close();
                         }
@@ -295,7 +295,7 @@ impl App {
                                     if editable {
                                         let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
                                         icons::draw(ui.painter(), xr.shrink(2.0), "close", if xresp.hovered() { p.text } else { col.gamma_multiply(0.8) });
-                                        if xresp.on_hover_text("Remove").clicked() {
+                                        if xresp.on_hover_text(crate::i18n::tr("Remove")).clicked() {
                                             del = Some(j);
                                         }
                                     }
@@ -338,7 +338,7 @@ impl App {
                             }
                             let (lr, lresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                             icons::draw(ui.painter(), lr.shrink(2.0), "backlinks", if lresp.hovered() { p.text } else { p.faint });
-                            if lresp.on_hover_text("Open the daily note for this date").clicked() {
+                            if lresp.on_hover_text(crate::i18n::tr("Open the daily note for this date")).clicked() {
                                 acts.push(Act::OpenLink(s.clone()));
                             }
                         }
@@ -348,7 +348,7 @@ impl App {
                     }
                     (_, Val::Text(s, q)) => {
                         // text, number and date-time edit as plain text
-                        let r = ui.add(egui::TextEdit::singleline(s).hint_text("Empty").frame(egui::Frame::NONE).desired_width(f32::INFINITY).font(FontId::proportional(15.0)));
+                        let r = ui.add(egui::TextEdit::singleline(s).hint_text(crate::i18n::tr("Empty")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).font(FontId::proportional(15.0)));
                         if r.changed() {
                             *q = false;
                             changed = true;
@@ -371,7 +371,7 @@ impl App {
                 let mut done = None;
                 ui.horizontal(|ui| {
                     ui.add_space(30.0);
-                    let r = ui.add(egui::TextEdit::singleline(key).hint_text("Property name").desired_width(key_w));
+                    let r = ui.add(egui::TextEdit::singleline(key).hint_text(crate::i18n::tr("Property name")).desired_width(key_w));
                     if !r.has_focus() && !r.lost_focus() {
                         r.request_focus();
                     }
@@ -388,7 +388,7 @@ impl App {
                     }
                 }
             } else {
-                let r = ui.add(egui::Label::new(RichText::new("+  Add property").size(14.5).color(p.muted)).sense(Sense::click()));
+                let r = ui.add(egui::Label::new(RichText::new(crate::i18n::tr("+  Add property")).size(14.5).color(p.muted)).sense(Sense::click()));
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.props.new_key = Some(String::new());
                 }

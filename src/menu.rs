@@ -42,6 +42,9 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 I("new_note", "New note", "CmdOrCtrl+N"),
                 I("new_canvas", "New canvas", ""),
                 I("new_folder", "New folder", ""),
+                I("new_base", "New base", ""),
+                I("unique_note", "New unique note", ""),
+                I("random_note", "Open random note", ""),
                 I("daily", "Open today's daily note", ""),
                 Sep,
                 I("switcher", "Quick switcher…", "CmdOrCtrl+O"),
@@ -49,6 +52,10 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 I("manage_vaults", "Manage vaults…", ""),
                 Sep,
                 I("bookmark", "Bookmark current file", ""),
+                I("copy_uri", "Copy NotesVault URL", ""),
+                I("merge", "Merge with another file…", ""),
+                I("extract", "Extract selection to new note", ""),
+                I("recovery", "File recovery…", ""),
                 I("rename", "Rename file", ""),
                 I("delete", "Delete file", ""),
                 Sep,
@@ -68,6 +75,8 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 I("paste", "Paste", "CmdOrCtrl+V"),
                 I("select_all", "Select all", "CmdOrCtrl+A"),
                 Sep,
+                I("find", "Find…", "CmdOrCtrl+F"),
+                I("replace", "Find and replace…", "CmdOrCtrl+Alt+F"),
                 I("search", "Search in all files", "CmdOrCtrl+Shift+F"),
                 I("palette", "Command palette…", "CmdOrCtrl+P"),
             ],
@@ -79,6 +88,7 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 I("ins_link", "Markdown link", "CmdOrCtrl+K"),
                 I("ins_attachment", "Attachment…", ""),
                 I("ins_template", "Template…", ""),
+                I("ins_base", "Base", ""),
                 Sep,
                 I("ins_table", "Table", ""),
                 I("ins_callout", "Callout", ""),
@@ -124,6 +134,13 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
                 I("left", "Toggle left sidebar", ""),
                 I("right", "Toggle right sidebar", ""),
                 I("graph", "Open graph view", "CmdOrCtrl+G"),
+                I("slides", "Start presentation", ""),
+                Sep,
+                I("fold_all", "Fold all", ""),
+                I("unfold_all", "Unfold all", ""),
+                Sep,
+                I("save_ws", "Save layout…", ""),
+                I("load_ws", "Load layout…", ""),
                 Sep,
                 I("back", "Navigate back", "CmdOrCtrl+Alt+Left"),
                 I("forward", "Navigate forward", "CmdOrCtrl+Alt+Right"),
@@ -151,12 +168,12 @@ pub fn install(ctx: egui::Context) -> Queue {
     let queue: Queue = Arc::default();
     let bar = Menu::new();
     for (title, items) in menus() {
-        let sub = Submenu::new(title, true);
+        let sub = Submenu::new(crate::i18n::tr(title), true);
         for m in items {
             let _ = match m {
                 I(id, label, acc) => {
                     let acc: Option<Accelerator> = if acc.is_empty() { None } else { acc.parse().ok() };
-                    sub.append(&MenuItem::with_id(id, label, true, acc))
+                    sub.append(&MenuItem::with_id(id, crate::i18n::tr(label), true, acc))
                 }
                 Sep => sub.append(&PredefinedMenuItem::separator()),
                 Os(o) => sub.append(&match o {
@@ -198,11 +215,11 @@ pub fn egui_menu(ui: &mut egui::Ui, queue: &Queue) {
     crate::icons::draw(ui.painter(), r, "outline", ui.visuals().text_color());
     egui::Popup::menu(&resp).show(|ui| {
         for (title, items) in menus().into_iter().skip(1) {
-            ui.menu_button(title, |ui| {
+            ui.menu_button(crate::i18n::tr(title), |ui| {
                 for m in items {
                     match m {
                         I(id, label, acc) => {
-                            if ui.add(egui::Button::new(label).shortcut_text(shortcut_text(acc))).clicked() {
+                            if ui.add(egui::Button::new(crate::i18n::tr(label)).shortcut_text(shortcut_text(acc))).clicked() {
                                 queue.lock().unwrap().push(id.to_string());
                                 ui.close();
                             }
@@ -216,7 +233,7 @@ pub fn egui_menu(ui: &mut egui::Ui, queue: &Queue) {
             });
         }
         ui.separator();
-        if ui.button("Settings…").clicked() {
+        if ui.button(crate::i18n::tr("Settings…")).clicked() {
             queue.lock().unwrap().push("settings".into());
             ui.close();
         }

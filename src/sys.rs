@@ -35,3 +35,92 @@ pub fn save_png(path: &Path, img: &eframe::egui::ColorImage) -> bool {
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
     enc.write_header().and_then(|mut w| w.write_image_data(&bytes)).is_ok()
 }
+
+/// `notesvault://…` links handed to the app while it runs (or at launch).
+pub static URLS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static WAKE: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+
+/// Wake the window when a link arrives.
+pub fn set_wake(ctx: eframe::egui::Context) {
+    let _ = WAKE.set(ctx);
+}
+
+fn push_url(u: String) {
+    URLS.lock().unwrap().push(u);
+    if let Some(c) = WAKE.get() {
+        c.request_repaint();
+    }
+}
+
+/// macOS delivers clicked URLs as an Apple Event ("GURL"), not as a program argument.
+#[cfg(target_os = "macos")]
+pub fn install_url_handler() {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{AllocAnyThread, define_class, msg_send, sel};
+    use objc2_foundation::NSString;
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "NotesVaultUrlHandler"]
+        struct Handler;
+
+        impl Handler {
+            #[unsafe(method(handleGetURL:withReplyEvent:))]
+            fn handle(&self, event: &AnyObject, _reply: &AnyObject) {
+                // keyDirectObject = '----'
+                let d: Option<Retained<AnyObject>> = unsafe { msg_send![event, paramDescriptorForKeyword: 0x2d2d_2d2du32] };
+                if let Some(d) = d {
+                    let s: Option<Retained<NSString>> = unsafe { msg_send![&*d, stringValue] };
+                    if let Some(s) = s {
+                        push_url(s.to_string());
+                    }
+                }
+            }
+        }
+    );
+
+    const GURL: u32 = u32::from_be_bytes(*b"GURL");
+    let h: Retained<Handler> = unsafe { msg_send![Handler::alloc(), init] };
+    let cls = objc2::class!(NSAppleEventManager);
+    let mgr: Retained<AnyObject> = unsafe { msg_send![cls, sharedAppleEventManager] };
+    let _: () = unsafe { msg_send![&*mgr, setEventHandler: &*h, andSelector: sel!(handleGetURL:withReplyEvent:), forEventClass: GURL, andEventID: GURL] };
+    // the manager keeps a weak reference; the handler lives as long as the app
+    std::mem::forget(h);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn install_url_handler() {}
+
+/// Percent-encode a URL query value.
+pub fn pct_encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+pub fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn percent() {
+        let s = "Notes/Café plan & more.md";
+        assert_eq!(super::pct_decode(&super::pct_encode(s)), s);
+        assert_eq!(super::pct_decode("a%20b+c"), "a b c");
+    }
+}

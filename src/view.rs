@@ -2,7 +2,7 @@
 use super::*;
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let p = pal(self.dark);
         let mut acts: Vec<Act> = vec![];
@@ -49,7 +49,16 @@ impl eframe::App for App {
             self.menu_command(&id, &ctx, &mut acts);
         }
 
-        // keyboard shortcuts
+        // notesvault:// links from the system
+        let urls: Vec<String> = std::mem::take(&mut *sys::URLS.lock().unwrap());
+        for u in urls {
+            self.handle_uri(&u, &ctx);
+        }
+        md::set_find(self.find.as_ref().map_or("", |f| f.q.as_str()));
+        md::set_web_links(self.web_links);
+
+        // keyboard shortcuts: custom ones first
+        self.check_hotkeys(&ctx, &mut acts);
         let cmd = Modifiers::COMMAND;
         for (m, k, a) in [
             (cmd, Key::O, Act::Palette(PKind::Switcher)),
@@ -61,6 +70,9 @@ impl eframe::App for App {
             (cmd, Key::W, Act::CloseTab(usize::MAX)),
             (cmd, Key::Comma, Act::Settings),
             (cmd | Modifiers::SHIFT, Key::F, Act::Search(String::new())),
+            (cmd | Modifiers::ALT, Key::F, Act::Find(true)),
+            (Modifiers::CTRL, Key::H, Act::Find(true)),
+            (cmd, Key::F, Act::Find(false)),
             (cmd | Modifiers::ALT, Key::ArrowLeft, Act::Back),
             (cmd | Modifiers::ALT, Key::ArrowRight, Act::Forward),
         ] {
@@ -112,65 +124,31 @@ impl eframe::App for App {
                 if !mac {
                     menu::egui_menu(ui, &self.menu_q);
                 }
-                if icon_btn(ui, "files", "Files", self.left && self.left_view == LeftView::Files, &p) {
+                if icon_btn(ui, "files", crate::i18n::tr("Files"), self.left && self.left_view == LeftView::Files, &p) {
                     self.left = true;
                     self.left_view = LeftView::Files;
                 }
-                if icon_btn(ui, "search", "Search", self.left && self.left_view == LeftView::Search, &p) {
+                if icon_btn(ui, "search", crate::i18n::tr("Search"), self.left && self.left_view == LeftView::Search, &p) {
                     acts.push(Act::Search(String::new()));
                 }
-                if icon_btn(ui, "bookmark", "Bookmarks", self.left && self.left_view == LeftView::Bookmarks, &p) {
+                if icon_btn(ui, "bookmark", crate::i18n::tr("Bookmarks"), self.left && self.left_view == LeftView::Bookmarks, &p) {
                     self.left = true;
                     self.left_view = LeftView::Bookmarks;
                 }
                 let x = ui.cursor().left() - full.left();
                 ui.add_space((split - 36.0 - x).max(0.0));
-                if icon_btn(ui, "sidebar-l", "Toggle left sidebar", false, &p) {
+                if icon_btn(ui, "sidebar-l", crate::i18n::tr("Toggle left sidebar"), false, &p) {
                     acts.push(Act::ToggleLeft);
                 }
                 ui.add_space(8.0);
-                // tabs
-                let tabs_w = (full.right() - ui.cursor().left() - 80.0).max(100.0);
-                let tw = (tabs_w / self.tabs.len().max(1) as f32).clamp(60.0, 230.0);
-                for (i, t) in self.tabs.iter().enumerate() {
-                    let title = match &t.tab {
-                        Tab::Note(r) | Tab::Canvas(r) | Tab::File(r) => r.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-                        Tab::Graph => "Graph view".into(),
-                        Tab::Empty => "New tab".into(),
-                    };
-                    let on = i == self.active;
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, 38.0), Sense::click());
-                    let tr = Rect::from_min_max(Pos2::new(r.left(), r.top() + 4.0), r.max);
-                    if on {
-                        ui.painter().rect(tr, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, p.bg, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                        ui.painter().hline(tr.x_range().shrink(1.0), tr.bottom() - 0.5, Stroke::new(2.0, p.bg));
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(tr.shrink(3.0), 6.0, p.hover);
-                    }
-                    let mut job = LayoutJob::simple_singleline(title, FontId::proportional(13.5), if on { p.text } else { p.muted });
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(tw - 44.0);
-                    let g = ui.painter().layout_job(job);
-                    ui.painter().galley(Pos2::new(tr.left() + 14.0, tr.center().y - g.size().y / 2.0), g, p.text);
-                    let xr = Rect::from_center_size(Pos2::new(tr.right() - 16.0, tr.center().y), Vec2::splat(18.0));
-                    let xresp = ui.interact(xr, Id::new(("tabclose", i)), Sense::click());
-                    if on || resp.hovered() || xresp.hovered() {
-                        if xresp.hovered() {
-                            ui.painter().rect_filled(xr, 4.0, p.hover);
-                        }
-                        ui.painter().text(xr.center(), Align2::CENTER_CENTER, "×", FontId::proportional(16.0), p.muted);
-                    }
-                    if xresp.clicked() || resp.middle_clicked() {
-                        acts.push(Act::CloseTab(i));
-                    } else if resp.clicked() {
-                        acts.push(Act::SelectTab(i));
-                    }
-                }
-                if icon_btn(ui, "plus", "New tab", false, &p) {
-                    acts.push(Act::NewTab);
+                // tabs (with split panes every pane shows its own)
+                if self.panes.len() == 1 {
+                    let avail = full.right() - ui.cursor().left() - 80.0;
+                    self.tab_strip(ui, &p, &mut acts, avail, 38.0, 0);
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(6.0);
-                    if icon_btn(ui, "sidebar-r", "Toggle right sidebar", self.right, &p) {
+                    if icon_btn(ui, "sidebar-r", crate::i18n::tr("Toggle right sidebar"), self.right, &p) {
                         acts.push(Act::ToggleRight);
                     }
                 });
@@ -187,8 +165,9 @@ impl eframe::App for App {
                 ("calendar", "Open today's daily note", Act::Daily),
                 ("template", "Insert template", Act::Palette(PKind::Templates)),
                 ("terminal", "Open command palette", Act::Palette(PKind::Commands)),
+                ("base", "Create new base", Act::NewBase(PathBuf::from("\u{1}here"))),
             ] {
-                if icon_btn(ui, icon, tip, false, &p) {
+                if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
                     acts.push(a);
                 }
             }
@@ -201,10 +180,10 @@ impl eframe::App for App {
                     ui.horizontal_centered(|ui| {
                         self.vault_switcher(ui, &p, &mut acts);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if icon_btn(ui, "gear", "Settings", false, &p) {
+                            if icon_btn(ui, "gear", crate::i18n::tr("Settings"), false, &p) {
                                 acts.push(Act::Settings);
                             }
-                            if icon_btn(ui, "help", "Show commands", false, &p) {
+                            if icon_btn(ui, "help", crate::i18n::tr("Show commands"), false, &p) {
                                 acts.push(Act::Palette(PKind::Commands));
                             }
                         });
@@ -214,16 +193,16 @@ impl eframe::App for App {
                     LeftView::Files => {
                         ui.horizontal(|ui| {
                             ui.add_space(((ui.available_width() - 4.0 * 32.0) / 2.0).max(0.0));
-                            if icon_btn(ui, "new-note", "New note", false, &p) {
+                            if icon_btn(ui, "new-note", crate::i18n::tr("New note"), false, &p) {
                                 acts.push(Act::NewNote(PathBuf::new()));
                             }
-                            if icon_btn(ui, "folder-plus", "New folder", false, &p) {
+                            if icon_btn(ui, "folder-plus", crate::i18n::tr("New folder"), false, &p) {
                                 acts.push(Act::NewFolder(PathBuf::new()));
                             }
-                            if icon_btn(ui, "canvas", "New canvas", false, &p) {
+                            if icon_btn(ui, "canvas", crate::i18n::tr("New canvas"), false, &p) {
                                 acts.push(Act::NewCanvas);
                             }
-                            if icon_btn(ui, "collapse", "Collapse/expand all", false, &p) {
+                            if icon_btn(ui, "collapse", crate::i18n::tr("Collapse/expand all"), false, &p) {
                                 acts.push(Act::CollapseAll);
                             }
                         });
@@ -232,12 +211,15 @@ impl eframe::App for App {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             self.file_tree(ui, Path::new(""), 0, &mut acts, &p);
                             let rest = ui.allocate_response(Vec2::new(ui.available_width(), ui.available_height().max(40.0)), Sense::click());
+                            if let Some(src) = rest.dnd_release_payload::<PathBuf>() {
+                                acts.push(Act::Move((*src).clone(), PathBuf::new()));
+                            }
                             rest.context_menu(|ui| {
-                                if ui.button("New note").clicked() {
+                                if ui.button(crate::i18n::tr("New note")).clicked() {
                                     acts.push(Act::NewNote(PathBuf::new()));
                                     ui.close();
                                 }
-                                if ui.button("New folder").clicked() {
+                                if ui.button(crate::i18n::tr("New folder")).clicked() {
                                     acts.push(Act::NewFolder(PathBuf::new()));
                                     ui.close();
                                 }
@@ -250,7 +232,7 @@ impl eframe::App for App {
                         let marks: Vec<PathBuf> = self.bookmarks.iter().filter(|(bv, _)| *bv == vk).map(|(_, r)| PathBuf::from(r)).collect();
                         if marks.is_empty() {
                             ui.add_space(6.0);
-                            ui.label(RichText::new("No bookmarks yet. Use ⋯ at the top right of a note to add one.").color(p.faint));
+                            ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
                         }
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for rel in marks {
@@ -260,11 +242,11 @@ impl eframe::App for App {
                                 acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
                             }
                             r.context_menu(|ui| {
-                                if ui.button("Open in new tab").clicked() {
+                                if ui.button(crate::i18n::tr("Open in new tab")).clicked() {
                                     acts.push(Act::Open(rel.clone(), true));
                                     ui.close();
                                 }
-                                if ui.button("Remove bookmark").clicked() {
+                                if ui.button(crate::i18n::tr("Remove bookmark")).clicked() {
                                     acts.push(Act::ToggleBookmark(rel.clone()));
                                     ui.close();
                                 }
@@ -272,7 +254,7 @@ impl eframe::App for App {
                         }
                     }
                     LeftView::Search => {
-                        let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search…").desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(crate::i18n::tr("Search…")).desired_width(f32::INFINITY).margin(Vec2::new(8.0, 6.0)));
                         if self.focus_search {
                             r.request_focus();
                             self.focus_search = false;
@@ -280,7 +262,7 @@ impl eframe::App for App {
                         ui.add_space(8.0);
                         let q = self.search.to_lowercase();
                         if q.is_empty() {
-                            ui.label(RichText::new("Tip: #tag finds notes with that tag.").color(p.faint));
+                            ui.label(RichText::new(crate::i18n::tr("Tip: #tag finds notes with that tag.")).color(p.faint));
                             return;
                         }
                         egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
@@ -306,7 +288,7 @@ impl eframe::App for App {
                                 ui.add_space(8.0);
                             }
                             if total == 0 {
-                                ui.label(RichText::new("No matches.").color(p.muted));
+                                ui.label(RichText::new(crate::i18n::tr("No matches.")).color(p.muted));
                             }
                         });
                     }
@@ -320,7 +302,7 @@ impl eframe::App for App {
             egui::Panel::right("right").default_size(280.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side).inner_margin(10.0)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline")] {
-                        if icon_btn(ui, icon, tip, self.right_view == v, &p) {
+                        if icon_btn(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p) {
                             self.right_view = v;
                         }
                     }
@@ -357,7 +339,7 @@ impl eframe::App for App {
                     }
                     RightView::Outgoing => {
                         let Some(cur) = cur else { return };
-                        ui.label(bold(RichText::new("Outgoing links")));
+                        ui.label(bold(RichText::new(crate::i18n::tr("Outgoing links"))));
                         ui.add_space(4.0);
                         let mut seen = vec![];
                         for l in &cur.links {
@@ -375,13 +357,13 @@ impl eframe::App for App {
                     RightView::Outline => {
                         let Some(cur) = cur else { return };
                         if cur.headings.is_empty() {
-                            ui.label(RichText::new("No headings in this note.").color(p.muted));
+                            ui.label(RichText::new(crate::i18n::tr("No headings in this note.")).color(p.muted));
                         }
-                        for (i, (lvl, h)) in cur.headings.iter().enumerate() {
+                        for (lvl, h, line) in &cur.headings {
                             ui.horizontal(|ui| {
                                 ui.add_space((*lvl as f32 - 1.0) * 14.0);
                                 if ui.add(egui::Label::new(RichText::new(h)).sense(Sense::click())).clicked() {
-                                    acts.push(Act::ScrollTo(i));
+                                    acts.push(Act::ScrollTo(*line));
                                 }
                             });
                         }
@@ -394,7 +376,7 @@ impl eframe::App for App {
                             }
                         }
                         if counts.is_empty() {
-                            ui.label(RichText::new("No tags yet. Write #tag in a note.").color(p.muted));
+                            ui.label(RichText::new(crate::i18n::tr("No tags yet. Write #tag in a note.")).color(p.muted));
                         }
                         for (t, c) in counts {
                             ui.horizontal(|ui| {
@@ -411,129 +393,9 @@ impl eframe::App for App {
 
         // ---- main area ----
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
-            // navigation row: back / forward, breadcrumb, view toggle, more
-            ui.horizontal(|ui| {
-                ui.set_height(40.0);
-                ui.add_space(10.0);
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_btn(ui, "back", "Navigate back", false, &p) {
-                    acts.push(Act::Back);
-                }
-                if icon_btn(ui, "forward", "Navigate forward", false, &p) {
-                    acts.push(Act::Forward);
-                }
-                ui.add_space(12.0);
-                if let Some(cur) = self.current() {
-                    for f in cur.parent().into_iter().flat_map(|p| p.components()) {
-                        ui.label(RichText::new(f.as_os_str().to_string_lossy()).size(14.5).color(p.muted));
-                        ui.label(RichText::new(" / ").size(14.5).color(p.faint));
-                    }
-                    ui.label(RichText::new(cur.file_stem().unwrap_or_default().to_string_lossy()).size(14.5));
-                }
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(10.0);
-                    if let Some(cur) = self.current() {
-                        icon_menu(ui, "more", "More options", &p, |ui| {
-                            if let Tab::Note(_) = tab {
-                                for (m, l) in [(Mode::Live, "Live Preview"), (Mode::Source, "Source mode"), (Mode::Reading, "Reading view")] {
-                                    if ui.radio(mode == m, l).clicked() {
-                                        acts.push(Act::SetMode(m));
-                                        ui.close();
-                                    }
-                                }
-                                ui.separator();
-                                if ui.button("Insert template").clicked() {
-                                    acts.push(Act::Palette(PKind::Templates));
-                                    ui.close();
-                                }
-                            }
-                            let bm = if self.bookmarked(&cur) { "Remove bookmark" } else { "Bookmark" };
-                            if ui.button(bm).clicked() {
-                                acts.push(Act::ToggleBookmark(cur.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Rename…").clicked() {
-                                acts.push(Act::StartRename(cur.clone()));
-                                ui.close();
-                            }
-                            if ui.button("Delete").clicked() {
-                                acts.push(Act::AskDelete(cur.clone()));
-                                ui.close();
-                            }
-                        });
-                        if let Tab::Note(_) = tab {
-                            let (icon, tip) = if mode == Mode::Reading { ("pencil", "Switch to editing view") } else { ("book", "Switch to reading view") };
-                            if icon_btn(ui, icon, &format!("{tip} ({})", key_hint("E")), false, &p) {
-                                acts.push(Act::ToggleReading);
-                            }
-                        }
-                    }
-                });
-            });
-
-            let vault = self.vault.clone().unwrap_or_default();
-            let size = self.font_size;
-            match tab.clone() {
-                Tab::Empty => {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(ui.available_height() * 0.3);
-                        ui.label(RichText::new("No file is open").size(22.0).color(p.muted));
-                        ui.add_space(12.0);
-                        for (t, a) in [
-                            (format!("Create new note ({})", key_hint("N")), Act::NewNote(PathBuf::new())),
-                            (format!("Go to file ({})", key_hint("O")), Act::Palette(PKind::Switcher)),
-                            ("Open graph view".to_string(), Act::Graph),
-                            ("Close".to_string(), Act::CloseTab(usize::MAX)),
-                        ] {
-                            if ui.add(egui::Label::new(RichText::new(t).size(15.0).color(p.accent)).sense(Sense::click())).clicked() {
-                                acts.push(a);
-                            }
-                            ui.add_space(4.0);
-                        }
-                    });
-                }
-                Tab::Graph => self.graph(ui, &mut acts, &p),
-                Tab::File(rel) => {
-                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(20.0);
-                            ui.add(egui::Image::new(format!("file://{}", vault.join(&rel).display())).max_width(ui.available_width() - 40.0));
-                        });
-                    });
-                }
-                Tab::Canvas(rel) => {
-                    let notes = std::mem::take(&mut self.notes);
-                    let files = std::mem::take(&mut self.files);
-                    let mut outs = vec![];
-                    {
-                        let resolve = |t: &str| resolve_in(&notes, &files, t);
-                        let rx = Rx { p: &p, size, vault: &vault, resolve: &resolve, depth: 0 };
-                        let note_text = |f: &str| notes.iter().find(|n| rel_str(&n.rel) == f).map(|n| n.text.clone());
-                        if let Some(view) = self.canvases.get_mut(&rel) {
-                            outs = canvas::show(ui, view, &rx, &note_text);
-                            if view.dirty && !ui.input(|i| i.pointer.any_down()) {
-                                view.dirty = false;
-                                if let Ok(s) = serde_json::to_string_pretty(&view.doc) {
-                                    let _ = fs::write(vault.join(&rel), s);
-                                }
-                            }
-                        }
-                    }
-                    self.notes = notes;
-                    self.files = files;
-                    for o in outs {
-                        match o {
-                            canvas::Out::OpenFile(f) => acts.push(Act::Open(PathBuf::from(f), true)),
-                            canvas::Out::AddNote(pos) => {
-                                self.canvas_pos = pos;
-                                acts.push(Act::Palette(PKind::CanvasNote));
-                            }
-                        }
-                    }
-                }
-                Tab::Note(rel) => self.note_view(ui, &rel, mode, &vault, &p, &mut acts),
-            }
+            self.panes_ui(ui, &mut acts, &p);
         });
+        self.popouts_ui(&ctx, &p);
 
         // ---- floating status bar ----
         if let Tab::Note(rel) = &tab {
@@ -555,7 +417,7 @@ impl eframe::App for App {
                                 Mode::Reading => "book",
                             };
                             let tip = "Switch view: Live Preview → Source mode → Reading view";
-                            if icon_btn(ui, icon, tip, false, &p) {
+                            if icon_btn(ui, icon, crate::i18n::tr(tip), false, &p) {
                                 acts.push(Act::SetMode(match mode {
                                     Mode::Live => Mode::Source,
                                     Mode::Source => Mode::Reading,
@@ -572,22 +434,31 @@ impl eframe::App for App {
             }
         }
 
+        // the file being dragged in the tree follows the pointer
+        if let (Some(src), Some(pos)) = (egui::DragAndDrop::payload::<PathBuf>(&ctx), ctx.pointer_hover_pos()) {
+            egui::Area::new(Id::new("dragging")).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(&ctx, |ui| {
+                egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                    ui.label(src.file_name().unwrap_or_default().to_string_lossy());
+                });
+            });
+        }
         self.palette_ui(&ctx, &p, &mut acts);
+        self.slides_ui(&ctx, &p);
 
         // ---- delete confirmation ----
         if let Some(rel) = self.confirm_delete.clone() {
             let mut go = false;
             let m = egui::Modal::new(Id::new("delete")).show(&ctx, |ui| {
                 ui.set_width(340.0);
-                ui.label(bold(RichText::new("Delete file").size(17.0)));
+                ui.label(bold(RichText::new(crate::i18n::tr("Delete file")).size(17.0)));
                 ui.add_space(8.0);
                 ui.label(format!("Move “{}” to the vault's trash?", rel_str(&rel)));
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(RichText::new("Delete").color(Color32::WHITE)).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(crate::i18n::tr("Delete")).color(Color32::WHITE)).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
                         go = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(crate::i18n::tr("Cancel")).clicked() {
                         self.confirm_delete = None;
                     }
                 });
@@ -612,19 +483,19 @@ impl eframe::App for App {
         if self.help {
             let m = egui::Modal::new(Id::new("help")).show(&ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(bold(RichText::new("Keyboard shortcuts").size(18.0)));
+                ui.label(bold(RichText::new(crate::i18n::tr("Keyboard shortcuts")).size(18.0)));
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                     egui::Grid::new("keys").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
                         for (name, keys, _) in commands() {
-                            ui.label(name);
+                            ui.label(crate::i18n::tr(name));
                             ui.label(RichText::new(keys).color(p.muted));
                             ui.end_row();
                         }
                     });
                 });
                 ui.add_space(8.0);
-                if ui.button("Close").clicked() {
+                if ui.button(crate::i18n::tr("Close")).clicked() {
                     self.help = false;
                 }
             });
@@ -636,6 +507,7 @@ impl eframe::App for App {
         for a in acts {
             self.apply(a, &ctx);
         }
+        self.sync_webviews(frame, &ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -659,6 +531,15 @@ impl eframe::App for App {
         storage.set_string("reading", self.default_reading.to_string());
         storage.set_string("templates", self.template_folder.clone());
         storage.set_string("attach", self.attach_folder.clone());
+        storage.set_string("hotkeys", extras::hotkeys_to_text(&self.hotkeys));
+        storage.set_string("unique", self.unique_folder.clone());
+        storage.set_string("snap_minutes", self.snap_minutes.to_string());
+        storage.set_string("snap_days", self.snap_days.to_string());
+        storage.set_string("workspaces", serde_json::to_string(&self.workspaces).unwrap_or_default());
+        storage.set_string("theme", self.theme.to_string());
+        storage.set_string("lang", i18n::lang().to_string());
+        storage.set_string("web_links", self.web_links.to_string());
+        storage.set_string("accent", self.accent.map(|c| c.to_hex()).unwrap_or_default());
         storage.set_string("bookmarks", self.bookmarks.iter().map(|(v, r)| format!("{v}\t{r}")).collect::<Vec<_>>().join("\n"));
     }
 
@@ -668,7 +549,7 @@ impl eframe::App for App {
 }
 
 impl App {
-    fn note_view(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
+    pub(crate) fn note_view(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
         let rel = rel.to_path_buf();
         if self.title_for.as_ref() != Some(&rel) {
             self.title_for = Some(rel.clone());
@@ -678,6 +559,15 @@ impl App {
         let avail = ui.available_width();
         let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
         let side = ((avail - width) / 2.0).max(16.0);
+        if self.find.is_some() {
+            ui.horizontal(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    self.find_bar(ui, &rel, mode, p);
+                });
+            });
+        }
         let scroll_to = self.scroll_to.take();
         egui::ScrollArea::vertical().id_salt(("doc", &rel)).auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -709,20 +599,22 @@ impl App {
                     match mode {
                         Mode::Reading => {
                             self.properties_ui(ui, &rel, true, p, acts);
+                            let embed = self.embed_base_fn(&rel, vault, p);
                             let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                             let lines: Vec<&str> = text.split('\n').collect();
                             let resolve = |t: &str| self.resolve(t);
-                            let rx = Rx { p, size, vault, resolve: &resolve, depth: 0 };
-                            let mut h = 0;
+                            let folded = self.folds.get(&rel).cloned().unwrap_or_default();
+                            let rx = Rx { base: Some(&embed), lines: &lines, folded: &folded, scroll_line: scroll_to, ..Rx::new(p, size, vault, &resolve) };
                             let body = props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
-                            md::render(ui, &lines[body..], body, &rx, &mut clicks, &mut h, scroll_to);
+                            md::render(ui, &lines[body..], body, &rx, &mut clicks);
                             ui.add_space(200.0);
                         }
                         Mode::Live => {
                             let notes = self.notes.clone();
                             let files = self.files.clone();
                             let resolve = |t: &str| resolve_in(&notes, &files, t);
-                            let rx = Rx { p, size, vault, resolve: &resolve, depth: 0 };
+                            let embed = self.embed_base_fn(&rel, vault, p);
+                            let rx = Rx { base: Some(&embed), ..Rx::new(p, size, vault, &resolve) };
                             self.properties_ui(ui, &rel, true, p, acts);
                             self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
                         }
@@ -731,7 +623,12 @@ impl App {
                             let mut text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                             let mut ac = std::mem::take(&mut self.ac);
                             let mut op = self.edit_op.take();
-                            let (_, ch) = complete::editor(ui, Id::new(("src", &rel)), &mut text, 30, size, p, &names, &mut ac, false, None, &mut op);
+                            let (r, ch) = complete::editor(ui, Id::new(("src", &rel)), &mut text, 30, size, p, &names, &mut ac, false, None, &mut op);
+                            if let Some(l) = scroll_to {
+                                // ponytail: ignores wrapped lines; good enough to bring a match into view
+                                let y = r.rect.top() + l as f32 * size * 1.5;
+                                ui.scroll_to_rect(Rect::from_min_size(Pos2::new(r.rect.left(), y), Vec2::new(1.0, size * 1.5)), Some(Align::Center));
+                            }
                             self.edit_op = op;
                             self.ac = ac;
                             if ch {
@@ -745,6 +642,8 @@ impl App {
                             Click::Link(t) => Act::OpenLink(t),
                             Click::Tag(t) => Act::Search(t),
                             Click::Task(l) => Act::ToggleTask(l),
+                            Click::Fold(l) => Act::Fold(l),
+                            Click::Url(u) => Act::OpenWeb(u),
                         });
                     }
                 });
@@ -758,10 +657,29 @@ impl App {
         let mut keep = true;
         let tf = self.template_folder.trim_matches('/').to_lowercase();
         let items: Vec<(String, String, Act)> = match kind {
+            PKind::SaveWorkspace | PKind::Workspaces => {
+                let mut v: Vec<(String, String, Act)> = self
+                    .workspaces
+                    .keys()
+                    .filter(|n| md::fuzzy(&q, n).is_some())
+                    .map(|n| {
+                        let act = if kind == PKind::Workspaces { Act::LoadWorkspace(n.clone()) } else { Act::SaveWorkspace(n.clone()) };
+                        (n.clone(), if *n == self.workspace { "current".into() } else { String::new() }, act)
+                    })
+                    .collect();
+                if kind == PKind::SaveWorkspace && !q.trim().is_empty() && !self.workspaces.contains_key(q.trim()) {
+                    v.insert(0, (format!("Save as “{}”", q.trim()), "Enter".into(), Act::SaveWorkspace(q.trim().to_string())));
+                }
+                if v.is_empty() {
+                    v.push(("No saved layouts yet — use “Workspaces: Save layout…”".into(), String::new(), Act::Palette(PKind::SaveWorkspace)));
+                }
+                v
+            }
             PKind::Commands => {
-                let mut v: Vec<(usize, (&str, String, Act))> = commands().into_iter().filter_map(|c| md::fuzzy(&q, c.0).map(|s| (s, c))).collect();
-                v.sort_by_key(|(s, _)| *s);
-                v.into_iter().map(|(_, (n, k, a))| (n.to_string(), k, a)).collect()
+                let mut v: Vec<(usize, (&str, String, Act))> = commands().into_iter().filter_map(|c| md::fuzzy(&q, crate::i18n::tr(c.0)).or_else(|| md::fuzzy(&q, c.0)).map(|s| (s, c))).collect();
+                // best match first; equal matches (and an empty search) in alphabetical order
+                v.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then_with(|| crate::i18n::tr(a.0).to_lowercase().cmp(&crate::i18n::tr(b.0).to_lowercase())));
+                v.into_iter().map(|(_, (n, k, a))| (crate::i18n::tr(n).to_string(), k, a)).collect()
             }
             _ => {
                 let pool: Vec<(String, PathBuf)> = match kind {
@@ -779,6 +697,7 @@ impl App {
                         let act = match kind {
                             PKind::Templates => Act::InsertTemplate(r.clone()),
                             PKind::CanvasNote => Act::CanvasAddNote(r.clone()),
+                            PKind::Merge => Act::MergeInto(r.clone()),
                             _ => Act::Open(r.clone(), false),
                         };
                         (n, folder, act)
@@ -811,31 +730,78 @@ impl App {
             PKind::Commands => "Select a command…",
             PKind::Templates => "Select a template…",
             PKind::CanvasNote => "Choose a file for the canvas…",
+            PKind::Merge => "Merge the current file into…",
+            PKind::SaveWorkspace => "Name of the layout to save…",
+            PKind::Workspaces => "Load a saved layout…",
         };
-        let resp = egui::Window::new("palette").title_bar(false).resizable(false).fixed_size([560.0, 0.0]).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
+        // a large panel like the original: wide, most of the window high, roomy rows
+        let screen = ctx.content_rect();
+        let w = (screen.width() * 0.62).clamp(420.0, 720.0);
+        let list_h = (screen.height() - 90.0 - 120.0).max(200.0);
+        let frame = egui::Frame::new().fill(p.bg).stroke(Stroke::new(1.0, p.border)).corner_radius(12.0).shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(110) });
+        let resp = egui::Window::new("palette").title_bar(false).resizable(false).frame(frame).fixed_size([w, 0.0]).anchor(Align2::CENTER_TOP, [0.0, 90.0]).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
             let before = q.clone();
-            let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text(hint).desired_width(f32::INFINITY).font(FontId::proportional(16.0)).frame(egui::Frame::NONE).margin(Vec2::new(6.0, 8.0)));
-            r.request_focus();
+            egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 14, top: 14, bottom: 14 }).show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text(crate::i18n::tr(hint)).desired_width(ui.available_width() - 34.0).font(FontId::proportional(18.0)).frame(egui::Frame::NONE).margin(Vec2::new(0.0, 4.0)));
+                    r.request_focus();
+                    // clear button: empties the field, or closes when it is already empty
+                    let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                    let c = xr.center();
+                    ui.painter().circle_filled(c, 11.0, if xresp.hovered() { p.text } else { p.muted });
+                    icons::draw(ui.painter(), Rect::from_center_size(c, Vec2::splat(12.0)), "close", p.bg);
+                    if xresp.on_hover_text(crate::i18n::tr("Clear")).clicked() {
+                        if q.is_empty() {
+                            keep = false;
+                        }
+                        q.clear();
+                    }
+                });
+            });
+            ui.painter().hline(ui.min_rect().x_range(), ui.min_rect().bottom(), Stroke::new(1.0, p.border));
             if q != before {
                 sel = 0;
             }
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for (i, (name, extra, act)) in items.iter().enumerate() {
-                    let (rr, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-                    if i == sel || resp.hovered() {
-                        ui.painter().rect_filled(rr, 5.0, p.hover);
+            egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 6, top: 8, bottom: 8 }).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(list_h).min_scrolled_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.set_width(w - 16.0);
+                    if items.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(crate::i18n::tr("No matches.")).size(15.0).color(p.muted));
+                        ui.add_space(10.0);
                     }
-                    ui.painter().text(rr.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, name, FontId::proportional(14.5), p.text);
-                    ui.painter().text(rr.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, extra, FontId::proportional(12.5), p.faint);
-                    if i == sel {
-                        resp.scroll_to_me(None);
+                    for (i, (name, extra, act)) in items.iter().enumerate() {
+                        let (rr, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, 34.0), Sense::click());
+                        if i == sel || resp.hovered() {
+                            ui.painter().rect_filled(rr, 6.0, p.hover);
+                        }
+                        let mut job = LayoutJob::simple_singleline(name.clone(), FontId::proportional(16.0), p.text);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(rr.width() - 140.0);
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(Pos2::new(rr.left() + 14.0, rr.center().y - g.size().y / 2.0), g, p.text);
+                        if !extra.is_empty() {
+                            if kind == PKind::Commands {
+                                // shortcut as a small key pill: "⌘ N"
+                                let keys: String = extra.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+                                let keys = if keys.contains('+') { extra.clone() } else { keys };
+                                let kg = ui.painter().layout_no_wrap(keys, FontId::proportional(13.0), p.muted);
+                                let pill = Rect::from_center_size(Pos2::new(rr.right() - 14.0 - kg.size().x / 2.0 - 8.0, rr.center().y), kg.size() + Vec2::new(16.0, 8.0));
+                                ui.painter().rect_filled(pill, 8.0, if i == sel { p.border } else { p.hover });
+                                ui.painter().galley(pill.center() - kg.size() / 2.0, kg, p.muted);
+                            } else {
+                                ui.painter().text(rr.right_center() - Vec2::new(14.0, 0.0), Align2::RIGHT_CENTER, extra, FontId::proportional(13.0), p.faint);
+                            }
+                        }
+                        if i == sel {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() || (enter && i == sel) {
+                            acts.push(act.clone());
+                            keep = false;
+                        }
                     }
-                    if resp.clicked() || (enter && i == sel) {
-                        acts.push(act.clone());
-                        keep = false;
-                    }
-                }
+                });
             });
         });
         if let Some(r) = resp {

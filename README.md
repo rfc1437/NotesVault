@@ -18,7 +18,14 @@ base you can browse, search and see as a graph.
   Switch with ⌘E / Ctrl+E or the button in the note header.
 - Markdown with headings, bold/italic/strikethrough/highlight, lists, task checkboxes,
   quotes, callouts, code blocks, tables, links and `#tags`.
-- `[[` opens link suggestions for notes and attachments.
+- `[[` opens link suggestions for notes and attachments; `[[Note#` suggests its headings.
+  Links and embeds can point at a heading (`[[Note#Heading]]`) or a block (`[[Note#^id]]`).
+- `/` at the start of a word opens slash commands (headings, lists, callouts, tables, math,
+  diagrams, footnotes, a base, today's date …).
+- Footnotes (`[^1]` and inline `^[…]`), math (`$…$`, `$$…$$`, shown as readable symbols),
+  Mermaid flowcharts, and folding of headings, lists and callouts.
+- Find and replace in the open note (⌘F, ⌥⌘F / Ctrl+H) with highlighted matches.
+- Hovering a link shows a preview of the note.
 - **Format** and **Insert** menus: headings, lists, checkboxes, links, tables, callouts,
   code blocks, the current date and time, templates, attachments.
 - **Properties**: YAML front matter is shown as a typed editor (text, list, tags, number,
@@ -26,7 +33,11 @@ base you can browse, search and see as a graph.
   at a time. Parts the editor doesn't understand are kept as they are.
 - Pictures and files dragged into the window or pasted from the clipboard are copied into
   the vault and embedded with `![[…]]`. Embedded notes are shown inline.
-- Notes save automatically as you type.
+- PDFs open in a page viewer and audio files in a player, as tabs or embedded in notes.
+- Notes save automatically as you type. File recovery keeps snapshots of edited notes
+  (every few minutes, kept for a week by default) that you can look at and restore.
+- Note composer: merge a note into another one, or move the selected text into a new note.
+- Slides: a note split at `---` lines becomes a full-window presentation.
 
 **Organizing and finding**
 - A file list with folders; create, rename, delete (into the vault's `.trash` folder) and
@@ -38,14 +49,38 @@ base you can browse, search and see as a graph.
 - **Graph view** of how notes link to each other.
 - **Canvas**: an infinite board with text cards, note cards, pictures and arrows, stored in the
   open [JSON Canvas](https://jsoncanvas.org) format (`.canvas`).
-- Daily notes (one note per day) and templates with `{{title}}`, `{{date}}` and `{{time}}`.
+- Daily notes (one note per day), unique notes named by date and time, a random note, and
+  templates with `{{title}}`, `{{date}}` and `{{time}}`.
+- Aliases from the `aliases` property work in links and the quick switcher.
+- Drag files and folders in the file list to move them; links with folder paths follow.
+
+**Bases**
+- `.base` files (and ```` ```base ```` blocks in notes) show notes as a **table**, **cards**,
+  **list**, **kanban** board or **map**, with filters, formulas, sorting, grouping and summaries,
+  in the same YAML format as the original app.
+- Filters are built by pointing and clicking (property, operator, value), in nested
+  all / any / none groups, or written as formulas.
+- Tables: click and Shift-click to select cells; arrows, Tab, Enter, Esc, Backspace, ⌘A,
+  ⌘C/⌘V (as tab-separated text) and ⌘Z for property changes. Row height, column summaries
+  and your own summary formulas.
+- Cards with size, image fit and aspect ratio; lists with bullets or numbers; a manual group
+  order; maps with coloured pins from a coordinates property (map tiles are loaded from the web).
 
 **App**
 - Several vaults: switch from the button at the bottom left, or manage, create and open vaults
   on the vault screen.
+- Split panes (right or down), stacked tabs, and tabs in their own window.
 - A native macOS menu bar (File, Edit, Insert, Format, View, Window, Help); on other systems
   the same menus are in the window.
-- Dark and light theme, font size, readable line length and default views in the settings.
+- Settings: dark and light mode, theme presets and accent colour, font size, readable line
+  length, default views, English or German, your own keyboard shortcuts for every command.
+- Saved layouts (workspaces) with sidebars and tabs.
+- A web viewer tab (macOS and Windows) that can also open links from notes.
+- `notesvault://` links open notes from other apps, for example
+  `notesvault://open?vault=My%20Notes&file=Projects/Plan`. Also `new` (with `name` and
+  `content`), `search` (`query`) and `daily`; `path=` takes an absolute file path. The macOS
+  app registers the scheme; on Windows and Linux pass the link to the program as an argument.
+  “Copy NotesVault URL” puts the link of the current file on the clipboard.
 
 ![Typed properties editor](docs/properties.png)
 
@@ -97,7 +132,13 @@ built into the program so the Dock shows it while the app runs.
 | `src/main.rs` | app state, actions, settings, start-up |
 | `src/view.rs` | window layout: title bar, tabs, sidebars, note area, pickers |
 | `src/md.rs` | Markdown parsing, highlighting and rendering |
-| `src/complete.rs` | Markdown editor, `[[` completion, Format/Insert actions |
+| `src/complete.rs` | Markdown editor, `[[` and slash completion, Format/Insert actions |
+| `src/mathtext.rs`, `src/mermaid.rs` | math as Unicode text, flowchart diagrams |
+| `src/extras.rs` | find & replace, slides, file recovery, hotkeys, note composer, workspaces, links |
+| `src/panes.rs` | split panes, stacked tabs, pop-out windows, web viewer |
+| `src/media.rs` | PDF viewer and audio player |
+| `src/i18n.rs` | interface language |
+| `src/bases/` | Bases: file format, formulas, views, filter editor, map |
 | `src/props.rs` | properties (front matter) parsing, writing and editor |
 | `src/canvas.rs` | JSON Canvas board |
 | `src/vaults.rs` | vault switcher and vault manager |

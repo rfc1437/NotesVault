@@ -1,11 +1,19 @@
 // A fast, local-first Markdown notes app: a vault is a plain folder of .md files.
 #![allow(deprecated)]
+mod base_glue;
+mod bases;
 mod canvas;
 mod complete;
 mod demo;
+mod extras;
+mod i18n;
 mod icons;
+mod mathtext;
 mod md;
+mod media;
 mod menu;
+mod mermaid;
+mod panes;
 mod props;
 mod sys;
 mod vaults;
@@ -30,13 +38,15 @@ struct Note {
     text: String,
     links: Vec<String>,
     tags: Vec<String>,
-    headings: Vec<(usize, String)>,
+    /// (level, text, line)
+    headings: Vec<(usize, String, usize)>,
+    aliases: Vec<String>,
 }
 
 impl Note {
     fn new(rel: PathBuf, text: String) -> Self {
         let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut n = Note { rel, name, text, links: vec![], tags: vec![], headings: vec![] };
+        let mut n = Note { rel, name, text, links: vec![], tags: vec![], headings: vec![], aliases: vec![] };
         n.reparse();
         n
     }
@@ -45,14 +55,16 @@ impl Note {
         // tags from the properties first, then #tags in the body
         self.tags = props::tags(&self.text);
         self.headings.clear();
-        let body_start = props::parse(&self.text).map_or(0, |(_, s)| s);
+        let parsed = props::parse(&self.text);
+        let body_start = parsed.as_ref().map_or(0, |(_, s)| *s);
+        self.aliases = parsed.iter().flat_map(|(ps, _)| ps.iter()).filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias")).flat_map(|p| props::items(&p.val)).filter(|a| !a.is_empty()).collect();
         let mut fence = false;
-        for line in self.text.lines().skip(body_start) {
+        for (ln, line) in self.text.split('\n').enumerate().skip(body_start) {
             if line.trim_start().starts_with("```") {
                 fence = !fence;
             } else if fence {
             } else if let Some((lvl, h)) = md::heading(line) {
-                self.headings.push((lvl, h.to_string()));
+                self.headings.push((lvl, h.to_string(), ln));
             } else {
                 for t in md::tags_in(line) {
                     if !self.tags.contains(&t) {
@@ -126,6 +138,7 @@ fn resolve_in(notes: &[Note], files: &[PathBuf], target: &str) -> Option<PathBuf
         .iter()
         .find(|n| rel_str(&n.rel.with_extension("")).to_lowercase() == t_md)
         .or_else(|| notes.iter().find(|n| n.name.to_lowercase() == t_md))
+        .or_else(|| notes.iter().find(|n| n.aliases.iter().any(|a| a.to_lowercase() == t_md)))
         .map(|n| n.rel.clone())
         .or_else(|| files.iter().find(|f| rel_str(f).to_lowercase() == t || f.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == t)).cloned())
 }
@@ -144,13 +157,16 @@ enum Mode {
     Reading,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 enum Tab {
     Empty,
     Note(PathBuf),
     Canvas(PathBuf),
+    Base(PathBuf),
     File(PathBuf),
     Graph,
+    /// web viewer with its address
+    Web(String),
 }
 
 struct TabS {
@@ -177,6 +193,9 @@ enum PKind {
     Commands,
     Templates,
     CanvasNote,
+    Merge,
+    SaveWorkspace,
+    Workspaces,
 }
 
 #[derive(Clone)]
@@ -220,11 +239,30 @@ enum Act {
     RenameBuf(String),
     AppendLine,
     ToggleBookmark(PathBuf),
+    NewBase(PathBuf),
+    InsertBase,
     AddProperty,
     SwitchVault(PathBuf),
     ManageVaults(bool),
     ForgetVault(PathBuf),
     CreateVault,
+    Fold(usize),
+    FoldAll(bool),
+    Find(bool),
+    Slides,
+    RandomNote,
+    UniqueNote,
+    MergeInto(PathBuf),
+    Extract,
+    SaveWorkspace(String),
+    LoadWorkspace(String),
+    Move(PathBuf, PathBuf),
+    CopyUri,
+    Recovery,
+    Split(bool),
+    PopOut,
+    ToggleStacked,
+    OpenWeb(String),
 }
 
 fn key_hint(k: &str) -> String {
@@ -252,6 +290,26 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Delete current file", String::new(), Act::DeleteCurrent),
         ("Bookmark/unbookmark current file", String::new(), Act::ToggleBookmark(PathBuf::new())),
         ("Add file property", String::new(), Act::AddProperty),
+        ("Bases: Create new base", String::new(), Act::NewBase(PathBuf::from("\u{1}here"))),
+        ("Bases: Insert new base", String::new(), Act::InsertBase),
+        ("Search current file", key_hint("F"), Act::Find(false)),
+        ("Search and replace in current file", if cfg!(target_os = "macos") { "⌥⌘F".into() } else { "Ctrl+H".into() }, Act::Find(true)),
+        ("Fold all headings and lists", String::new(), Act::FoldAll(true)),
+        ("Unfold all headings and lists", String::new(), Act::FoldAll(false)),
+        ("Slides: Start presentation", String::new(), Act::Slides),
+        ("Open random note", String::new(), Act::RandomNote),
+        ("Create new unique note", String::new(), Act::UniqueNote),
+        ("Note composer: Merge current file with another file…", String::new(), Act::Palette(PKind::Merge)),
+        ("Note composer: Extract current selection", String::new(), Act::Extract),
+        ("Workspaces: Save layout…", String::new(), Act::Palette(PKind::SaveWorkspace)),
+        ("Workspaces: Load layout…", String::new(), Act::Palette(PKind::Workspaces)),
+        ("Copy NotesVault URL", String::new(), Act::CopyUri),
+        ("Split right", String::new(), Act::Split(false)),
+        ("Split down", String::new(), Act::Split(true)),
+        ("Toggle stacked tabs", String::new(), Act::ToggleStacked),
+        ("Open current tab in new window", String::new(), Act::PopOut),
+        ("Open web viewer", String::new(), Act::OpenWeb(String::new())),
+        ("File recovery: Open saved snapshots", String::new(), Act::Recovery),
         ("Open another vault", String::new(), Act::OpenVault),
         ("Manage vaults", String::new(), Act::ManageVaults(true)),
         ("Open settings", key_hint(","), Act::Settings),
@@ -322,6 +380,47 @@ struct App {
     /// open the vault dropdown once (test pictures only)
     show_switcher: bool,
     props: props::PropUi,
+    /// open .base files with their view state
+    bases: HashMap<PathBuf, (bases::Base, bases::ui::BaseUi)>,
+    /// bumped whenever note contents or the file list change
+    data_gen: u64,
+    index_cache: Option<(u64, std::rc::Rc<bases::expr::Index>)>,
+    /// view state of bases embedded in notes
+    embed_states: std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>,
+    /// folded lines per note
+    // ponytail: folds are kept by line number; edits above a fold can shift it.
+    folds: HashMap<PathBuf, Vec<usize>>,
+    find: Option<extras::FindBar>,
+    /// presentation: note and slide number
+    slides: Option<(PathBuf, usize)>,
+    snap_minutes: u32,
+    snap_days: u32,
+    recovery_sel: Option<(String, Option<i64>)>,
+    /// custom hotkeys: command name, keys
+    hotkeys: Vec<(String, Modifiers, Key)>,
+    recording: Option<String>,
+    hotkey_filter: String,
+    unique_folder: String,
+    /// saved layouts by name
+    workspaces: BTreeMap<String, String>,
+    workspace: String,
+    theme: usize,
+    accent: Option<Color32>,
+    /// all panes; the focused one's tabs are in `tabs` (see panes.rs)
+    panes: Vec<panes::Pane>,
+    focus: usize,
+    split_down: bool,
+    stacked: bool,
+    popouts: Vec<panes::PopOut>,
+    popout_n: u64,
+    /// pane being drawn (web views are tied to it)
+    pane_key: usize,
+    web_bufs: HashMap<u64, String>,
+    web_want: Vec<(u64, String, Rect)>,
+    /// open http links in the web viewer instead of the browser
+    web_links: bool,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    webviews: HashMap<u64, (wry::WebView, String, u32)>,
 }
 
 impl App {
@@ -384,6 +483,36 @@ impl App {
             new_vault: None,
             show_switcher: false,
             props: props::PropUi::default(),
+            bases: HashMap::new(),
+            data_gen: 0,
+            index_cache: None,
+            embed_states: Default::default(),
+            folds: HashMap::new(),
+            find: None,
+            slides: None,
+            snap_minutes: 5,
+            snap_days: 7,
+            recovery_sel: None,
+            hotkeys: vec![],
+            recording: None,
+            hotkey_filter: String::new(),
+            unique_folder: String::new(),
+            workspaces: BTreeMap::new(),
+            workspace: String::new(),
+            theme: 0,
+            accent: None,
+            panes: vec![panes::Pane::default()],
+            focus: 0,
+            split_down: false,
+            stacked: false,
+            popouts: vec![],
+            popout_n: 0,
+            pane_key: 0,
+            web_bufs: HashMap::new(),
+            web_want: vec![],
+            web_links: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            webviews: HashMap::new(),
         }
     }
 
@@ -398,7 +527,11 @@ impl App {
     }
     /// Names offered by `[[` completion: notes by name, attachments by file name.
     fn link_names(&self) -> Vec<String> {
-        self.notes.iter().map(|n| n.name.clone()).chain(self.files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned())).collect()
+        self.notes
+            .iter()
+            .flat_map(|n| std::iter::once(n.name.clone()).chain(n.aliases.iter().cloned()).chain(n.headings.iter().map(move |(_, h, _)| format!("{}#{h}", n.name))))
+            .chain(self.files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+            .collect()
     }
     fn vault_key(&self) -> String {
         self.vault.as_ref().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default()
@@ -451,6 +584,8 @@ impl App {
             "new_note" => acts.push(Act::NewNote(PathBuf::new())),
             "new_canvas" => acts.push(Act::NewCanvas),
             "new_folder" => acts.push(Act::NewFolder(PathBuf::new())),
+            "new_base" => acts.push(Act::NewBase(PathBuf::from("\u{1}here"))),
+            "ins_base" => acts.push(Act::InsertBase),
             "daily" => acts.push(Act::Daily),
             "switcher" => acts.push(Act::Palette(PKind::Switcher)),
             "open_vault" => acts.push(Act::OpenVault),
@@ -507,6 +642,19 @@ impl App {
                 let i = if id == "next_tab" { (self.active + 1) % n } else { (self.active + n - 1) % n };
                 acts.push(Act::SelectTab(i));
             }
+            "find" => acts.push(Act::Find(false)),
+            "replace" => acts.push(Act::Find(true)),
+            "unique_note" => acts.push(Act::UniqueNote),
+            "random_note" => acts.push(Act::RandomNote),
+            "copy_uri" => acts.push(Act::CopyUri),
+            "merge" => acts.push(Act::Palette(PKind::Merge)),
+            "extract" => acts.push(Act::Extract),
+            "recovery" => acts.push(Act::Recovery),
+            "slides" => acts.push(Act::Slides),
+            "fold_all" => acts.push(Act::FoldAll(true)),
+            "unfold_all" => acts.push(Act::FoldAll(false)),
+            "save_ws" => acts.push(Act::Palette(PKind::SaveWorkspace)),
+            "load_ws" => acts.push(Act::Palette(PKind::Workspaces)),
             "help" => self.help = true,
             "welcome" => acts.push(Act::OpenLink("Welcome".into())),
             _ => {}
@@ -523,8 +671,9 @@ impl App {
                 Mode::Reading => "reading",
             };
             let what = match &t.tab {
-                Tab::Note(p) | Tab::Canvas(p) | Tab::File(p) => rel_str(p),
+                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => rel_str(p),
                 Tab::Graph => "\u{1}graph".into(),
+                Tab::Web(u) => format!("\u{1}web:{u}"),
                 Tab::Empty => "\u{1}empty".into(),
             };
             out.push(format!("{mode}\t{what}"));
@@ -547,6 +696,7 @@ impl App {
             };
             let tab = match what {
                 "\u{1}graph" => Tab::Graph,
+                w if w.starts_with("\u{1}web:") => Tab::Web(w["\u{1}web:".len()..].to_string()),
                 "\u{1}empty" => Tab::Empty,
                 f if v.join(f).is_file() => self.tab_for(PathBuf::from(f)),
                 _ => continue,
@@ -577,7 +727,7 @@ impl App {
     }
     fn current(&self) -> Option<PathBuf> {
         match self.tab() {
-            Tab::Note(p) | Tab::Canvas(p) | Tab::File(p) => Some(p),
+            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p),
             _ => None,
         }
     }
@@ -610,11 +760,12 @@ impl App {
         self.files.clear();
         self.folders.clear();
         scan(&v, &v, &mut self.notes, &mut self.files, &mut self.folders);
+        self.data_gen += 1;
         self.notes.sort_by_key(|n| rel_str(&n.rel).to_lowercase());
         self.files.sort();
         self.folders.sort();
         for t in &mut self.tabs {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::File(p) = &t.tab {
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = &t.tab {
                 if !v.join(p).exists() {
                     t.tab = Tab::Empty;
                 }
@@ -628,6 +779,8 @@ impl App {
             Tab::Note(rel)
         } else if s.ends_with(".canvas") {
             Tab::Canvas(rel)
+        } else if s.ends_with(".base") {
+            Tab::Base(rel)
         } else {
             Tab::File(rel)
         }
@@ -637,7 +790,7 @@ impl App {
     fn open(&mut self, rel: PathBuf, new_tab: bool) {
         let tab = self.tab_for(rel.clone());
         if let Tab::File(_) = tab {
-            if !md::is_image(&rel_str(&rel)) {
+            if !md::is_image(&rel_str(&rel)) && !md::is_media(&rel_str(&rel)) {
                 if let Some(v) = &self.vault {
                     sys::open_external(&v.join(&rel));
                 }
@@ -650,6 +803,12 @@ impl App {
     fn show_tab(&mut self, tab: Tab, new_tab: bool, record: bool) {
         self.flush();
         self.live_edit = None;
+        if let Tab::Base(p) = &tab {
+            if !self.bases.contains_key(p) {
+                let txt = self.vault.as_ref().and_then(|v| fs::read_to_string(v.join(p)).ok()).unwrap_or_default();
+                self.bases.insert(p.clone(), (bases::Base::parse(&txt), bases::ui::BaseUi::default()));
+            }
+        }
         if let Tab::Canvas(p) = &tab {
             if !self.canvases.contains_key(p) {
                 let txt = self.vault.as_ref().and_then(|v| fs::read_to_string(v.join(p)).ok()).unwrap_or_default();
@@ -675,11 +834,29 @@ impl App {
         }
     }
 
+    /// Scroll to a heading or block of a note (unfolding what hides it).
+    fn goto_section(&mut self, rel: &Path, frag: &str) {
+        let Some(text) = self.note(rel).map(|n| n.text.clone()) else { return };
+        let lines: Vec<&str> = text.split('\n').collect();
+        if let Some((s, _)) = md::section(&lines, frag) {
+            if let Some(f) = self.folds.get_mut(rel) {
+                f.retain(|l| !(*l < s && s < md::fold_end(&lines, *l)));
+            }
+            self.scroll_to = Some(s);
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                if t.mode == Mode::Source {
+                    t.mode = Mode::Live;
+                }
+            }
+        }
+    }
+
     /// Write the pending edit to disk.
     fn flush(&mut self) {
         if let (Some((rel, _)), Some(v)) = (self.dirty.take(), self.vault.clone()) {
             if let Some(n) = self.note(&rel) {
                 let _ = fs::write(v.join(&rel), &n.text);
+                self.snapshot(&rel, &n.text);
             }
         }
     }
@@ -701,6 +878,7 @@ impl App {
     }
 
     fn set_text(&mut self, rel: &Path, text: String) {
+        self.data_gen += 1;
         if let Some(n) = self.note_mut(rel) {
             n.text = text;
             n.reparse();
@@ -810,6 +988,18 @@ impl App {
     fn apply(&mut self, act: Act, ctx: &egui::Context) {
         match act {
             Act::Open(p, new_tab) => self.open(p, new_tab),
+            Act::OpenLink(t) if t.contains('#') => {
+                // [[Note#Heading]], [[Note#^block]], [[#Heading]]
+                let (file, frag) = t.split_once('#').unwrap_or((&t, ""));
+                let rel = if file.trim().is_empty() { self.current() } else { self.resolve(file) };
+                match rel {
+                    Some(rel) => {
+                        self.open(rel.clone(), false);
+                        self.goto_section(&rel, frag);
+                    }
+                    None => self.apply(Act::OpenLink(file.to_string()), ctx),
+                }
+            }
             Act::OpenLink(t) => match self.resolve(&t) {
                 Some(p) => self.open(p, false),
                 None => {
@@ -979,21 +1169,7 @@ impl App {
             }
             Act::ToggleLeft => self.left = !self.left,
             Act::ToggleRight => self.right = !self.right,
-            Act::CloseTab(i) => {
-                self.flush();
-                self.live_edit = None;
-                let i = if i == usize::MAX { self.active } else { i };
-                if i < self.tabs.len() {
-                    self.tabs.remove(i);
-                    if self.tabs.is_empty() {
-                        self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode });
-                    }
-                    if self.active >= i && self.active > 0 {
-                        self.active -= 1;
-                    }
-                    self.active = self.active.min(self.tabs.len() - 1);
-                }
-            }
+            Act::CloseTab(i) => self.close_tab(i),
             Act::Settings => self.settings = true,
             Act::ToggleTheme => {
                 self.dark = !self.dark;
@@ -1018,6 +1194,17 @@ impl App {
                 self.sessions.remove(&d.to_string_lossy().into_owned());
             }
             Act::CreateVault => self.create_vault(),
+            Act::NewBase(folder) => {
+                let folder = if folder.as_os_str() == "\u{1}here" { self.current().and_then(|c| c.parent().map(Path::to_path_buf)).unwrap_or_default() } else { folder };
+                let rel = self.unique(&folder, "Untitled", ".base");
+                self.create(rel, bases::NEW_BASE);
+            }
+            Act::InsertBase => {
+                if let Tab::Note(rel) = self.tab() {
+                    let body = format!("```base\n{}```", bases::NEW_BASE);
+                    self.insert_text(&rel, &body);
+                }
+            }
             Act::AddProperty => {
                 if matches!(self.tab(), Tab::Note(_)) {
                     self.props.new_key = Some(String::new());
@@ -1027,6 +1214,59 @@ impl App {
                         }
                     }
                 }
+            }
+            Act::Fold(line) => {
+                if let Some(rel) = self.current() {
+                    let f = self.folds.entry(rel).or_default();
+                    match f.iter().position(|l| *l == line) {
+                        Some(i) => {
+                            f.remove(i);
+                        }
+                        None => f.push(line),
+                    }
+                }
+            }
+            Act::FoldAll(on) => {
+                if let Some(rel) = self.current() {
+                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let lines: Vec<&str> = text.split('\n').collect();
+                    let all: Vec<usize> = if on { (0..lines.len()).filter(|&i| md::fold_end(&lines, i) > i + 1).collect() } else { vec![] };
+                    self.folds.insert(rel, all);
+                }
+            }
+            Act::Find(replace) => {
+                if matches!(self.tab(), Tab::Note(_)) {
+                    let fb = self.find.get_or_insert_with(Default::default);
+                    fb.focus = true;
+                    fb.replace |= replace;
+                }
+            }
+            Act::Slides => {
+                if let Tab::Note(rel) = self.tab() {
+                    self.flush();
+                    self.slides = Some((rel, 0));
+                }
+            }
+            Act::RandomNote => self.random_note(),
+            Act::UniqueNote => self.unique_note(),
+            Act::MergeInto(t) => self.merge_into(t),
+            Act::Extract => self.extract_selection(ctx),
+            Act::SaveWorkspace(n) => self.save_workspace(&n),
+            Act::LoadWorkspace(n) => self.load_workspace(&n),
+            Act::Move(from, to) => self.move_path(from, to),
+            Act::CopyUri => {
+                if let Some(c) = self.current() {
+                    ctx.copy_text(self.uri_for(&c));
+                }
+            }
+            Act::Split(down) => self.split(down),
+            Act::PopOut => self.pop_out(),
+            Act::ToggleStacked => self.stacked = !self.stacked,
+            Act::OpenWeb(u) => self.show_tab(Tab::Web(panes::web_address(&u)), true, true),
+            Act::Recovery => {
+                self.settings = true;
+                self.settings_page = 6;
+                self.recovery_sel = None;
             }
             Act::ScrollTo(i) => {
                 self.scroll_to = Some(i);
@@ -1156,9 +1396,11 @@ fn icon_menu(ui: &mut egui::Ui, icon: &str, tip: &str, p: &Pal, add: impl FnOnce
 /// One row of the file tree.
 fn tree_row(ui: &mut egui::Ui, depth: usize, label: &str, badge: &str, folder: Option<bool>, selected: bool, p: &Pal) -> egui::Response {
     let w = ui.available_width();
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 27.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 27.0), Sense::click_and_drag());
     let painter = ui.painter();
-    if selected {
+    if resp.dnd_hover_payload::<PathBuf>().is_some() && folder.is_some() {
+        painter.rect(r, 6.0, p.accent.gamma_multiply(0.15), Stroke::new(1.0, p.accent), egui::StrokeKind::Inside);
+    } else if selected {
         painter.rect_filled(r, 6.0, p.hover);
     } else if resp.hovered() {
         painter.rect_filled(r, 6.0, p.hover.gamma_multiply(0.6));
@@ -1204,16 +1446,25 @@ impl App {
             if r.clicked() {
                 acts.push(Act::ToggleFolder(f.clone()));
             }
+            // drag files and folders onto a folder to move them
+            r.dnd_set_drag_payload(f.clone());
+            if let Some(src) = r.dnd_release_payload::<PathBuf>() {
+                acts.push(Act::Move((*src).clone(), f.clone()));
+            }
             r.context_menu(|ui| {
-                if ui.button("New note").clicked() {
+                if ui.button(crate::i18n::tr("New note")).clicked() {
                     acts.push(Act::NewNote(f.clone()));
                     ui.close();
                 }
-                if ui.button("New folder").clicked() {
+                if ui.button(crate::i18n::tr("New folder")).clicked() {
                     acts.push(Act::NewFolder(f.clone()));
                     ui.close();
                 }
-                if ui.button("Rename…").clicked() {
+                if ui.button(crate::i18n::tr("New base")).clicked() {
+                    acts.push(Act::NewBase(f.clone()));
+                    ui.close();
+                }
+                if ui.button(crate::i18n::tr("Rename…")).clicked() {
                     acts.push(Act::StartRename(f.clone()));
                     ui.close();
                 }
@@ -1243,20 +1494,28 @@ impl App {
             }
             let sel = cur.as_ref() == Some(&rel);
             let r = tree_row(ui, depth, &name, &badge, None, sel, p);
+            r.dnd_set_drag_payload(rel.clone());
+            if let Some(src) = r.dnd_release_payload::<PathBuf>() {
+                acts.push(Act::Move((*src).clone(), folder.to_path_buf()));
+            }
             if r.clicked() {
                 let new_tab = ui.input(|i| i.modifiers.command);
                 acts.push(Act::Open(rel.clone(), new_tab));
             }
             r.context_menu(|ui| {
-                if ui.button("Open in new tab").clicked() {
+                if ui.button(crate::i18n::tr("Open in new tab")).clicked() {
                     acts.push(Act::Open(rel.clone(), true));
                     ui.close();
                 }
-                if ui.button("Rename…").clicked() {
+                if ui.button(crate::i18n::tr("Rename…")).clicked() {
                     acts.push(Act::StartRename(rel.clone()));
                     ui.close();
                 }
-                if ui.button("Delete").clicked() {
+                if ui.button(crate::i18n::tr("Copy NotesVault URL")).clicked() {
+                    ui.ctx().copy_text(self.uri_for(&rel));
+                    ui.close();
+                }
+                if ui.button(crate::i18n::tr("Delete")).clicked() {
                     acts.push(Act::AskDelete(rel.clone()));
                     ui.close();
                 }
@@ -1350,11 +1609,13 @@ impl App {
     fn live_preview(&mut self, ui: &mut egui::Ui, rel: &Path, rx: &Rx, acts: &mut Vec<Act>, clicks: &mut Vec<Click>, scroll_to: Option<usize>) {
         let text = self.note(rel).map(|n| n.text.clone()).unwrap_or_default();
         let lines: Vec<&str> = text.split('\n').collect();
+        let folded = self.folds.get(rel).cloned().unwrap_or_default();
+        let rx = &Rx { lines: &lines, folded: &folded, scroll_line: scroll_to, ..*rx };
+        let hidden = |s: usize| folded.iter().any(|&f| s > f && s < md::fold_end(&lines, f));
         let editing = self.live_edit.as_ref().filter(|(r, _, _)| r == rel).map(|(_, s, c)| (*s, *c));
         let mut buf = std::mem::take(&mut self.edit_buf);
         let mut changed = false;
         let mut placed = false;
-        let mut hidx = 0;
         let size = rx.size;
         let p = rx.p;
         let focus = std::mem::take(&mut self.edit_focus);
@@ -1373,7 +1634,7 @@ impl App {
         let mut prev_end = 0;
         // the properties above the text are drawn by properties_ui
         let body_start = props::parse(&text).map_or(0, |(_, s)| s);
-        for (s, e) in md::blocks(&lines).into_iter().filter(|(s, _)| *s >= body_start) {
+        for (s, e) in md::blocks(&lines).into_iter().filter(|(s, _)| *s >= body_start && !hidden(*s)) {
             if let Some((es, ec)) = editing {
                 if s < es + ec && e > es {
                     if !placed {
@@ -1392,8 +1653,11 @@ impl App {
                 ui.add_space(size * 0.55);
             }
             let before = clicks.len();
-            let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks, &mut hidx, scroll_to)).response;
-            if click && clicks.len() == before && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
+            let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks)).response;
+            // an embedded base is interactive: its source opens on double-click only
+            let is_base = lines[s].trim_start().starts_with("```base") || (lines[s].contains("![[") && lines[s].to_lowercase().contains(".base"));
+            let hit = if is_base { ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) } else { click };
+            if hit && clicks.len() == before && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos());
             }
@@ -1429,16 +1693,16 @@ impl App {
     }
 
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
-        const PAGES: [&str; 5] = ["Editor", "Appearance", "Files & links", "Templates", "Vault"];
+        const PAGES: [&str; 7] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery"];
         let m = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
             ui.set_width(720.0);
             ui.set_height(440.0);
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);
-                    ui.label(RichText::new("Options").size(12.0).color(p.faint));
+                    ui.label(RichText::new(crate::i18n::tr("Options")).size(12.0).color(p.faint));
                     for (i, n) in PAGES.iter().enumerate() {
-                        if ui.add_sized([160.0, 28.0], egui::Button::selectable(self.settings_page == i, *n)).clicked() {
+                        if ui.add_sized([160.0, 28.0], egui::Button::selectable(self.settings_page == i, crate::i18n::tr(n))).clicked() {
                             self.settings_page = i;
                         }
                     }
@@ -1446,9 +1710,9 @@ impl App {
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
-                        ui.label(bold(RichText::new(PAGES[self.settings_page]).size(18.0)));
+                        ui.label(bold(RichText::new(crate::i18n::tr(PAGES[self.settings_page])).size(18.0)));
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if icon_btn(ui, "close", "Close", false, p) {
+                            if icon_btn(ui, "close", crate::i18n::tr("Close"), false, p) {
                                 self.settings = false;
                             }
                         });
@@ -1471,53 +1735,94 @@ impl App {
                     };
                     match self.settings_page {
                         0 => {
-                            row(ui, "Default view for new tabs", "New tabs open in editing or reading view.", &mut |ui| {
+                            let mut lang = i18n::lang();
+                            row(ui, crate::i18n::tr("Language"), crate::i18n::tr("Language of the app. The menu bar changes after a restart."), &mut |ui| {
+                                egui::ComboBox::from_id_salt("lang").selected_text(i18n::LANGUAGES[lang]).show_ui(ui, |ui| {
+                                    for (i, l) in i18n::LANGUAGES.iter().enumerate() {
+                                        ui.selectable_value(&mut lang, i, *l);
+                                    }
+                                });
+                            });
+                            i18n::set_lang(lang);
+                            row(ui, crate::i18n::tr("Default view for new tabs"), "New tabs open in editing or reading view.", &mut |ui| {
                                 egui::ComboBox::from_id_salt("dv").selected_text(if self.default_reading { "Reading view" } else { "Editing view" }).show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.default_reading, false, "Editing view");
                                     ui.selectable_value(&mut self.default_reading, true, "Reading view");
                                 });
                             });
-                            row(ui, "Default editing mode", "Live Preview shows formatted text; Source mode shows plain Markdown.", &mut |ui| {
+                            row(ui, crate::i18n::tr("Default editing mode"), "Live Preview shows formatted text; Source mode shows plain Markdown.", &mut |ui| {
                                 egui::ComboBox::from_id_salt("dm").selected_text(if self.default_mode == Mode::Source { "Source mode" } else { "Live Preview" }).show_ui(ui, |ui| {
                                     ui.selectable_value(&mut self.default_mode, Mode::Live, "Live Preview");
                                     ui.selectable_value(&mut self.default_mode, Mode::Source, "Source mode");
                                 });
                             });
-                            row(ui, "Readable line length", "Limit the line length for easier reading.", &mut |ui| {
+                            row(ui, crate::i18n::tr("Readable line length"), "Limit the line length for easier reading.", &mut |ui| {
                                 ui.checkbox(&mut self.readable, "");
                             });
                         }
                         1 => {
                             let dark = self.dark;
-                            row(ui, "Base color scheme", "Choose a dark or light look.", &mut |ui| {
-                                if ui.selectable_label(!dark, "Light").clicked() && dark {
+                            row(ui, crate::i18n::tr("Base color scheme"), "Choose a dark or light look.", &mut |ui| {
+                                if ui.selectable_label(!dark, crate::i18n::tr("Light")).clicked() && dark {
                                     acts.push(Act::ToggleTheme);
                                 }
-                                if ui.selectable_label(dark, "Dark").clicked() && !dark {
+                                if ui.selectable_label(dark, crate::i18n::tr("Dark")).clicked() && !dark {
                                     acts.push(Act::ToggleTheme);
                                 }
                             });
-                            row(ui, "Font size", "Font size of the note text.", &mut |ui| {
+                            row(ui, crate::i18n::tr("Font size"), "Font size of the note text.", &mut |ui| {
                                 ui.add(egui::Slider::new(&mut self.font_size, 12.0..=26.0).step_by(1.0));
                             });
+                            let mut theme = self.theme;
+                            let mut accent = self.accent;
+                            row(ui, crate::i18n::tr("Theme"), "Color theme of the whole app.", &mut |ui| {
+                                egui::ComboBox::from_id_salt("theme").selected_text(md::THEMES[theme]).show_ui(ui, |ui| {
+                                    for (i, t) in md::THEMES.iter().enumerate() {
+                                        ui.selectable_value(&mut theme, i, *t);
+                                    }
+                                });
+                            });
+                            row(ui, crate::i18n::tr("Accent color"), "Color of links, selections and highlights.", &mut |ui| {
+                                if accent.is_some() && ui.button(crate::i18n::tr("Reset")).clicked() {
+                                    accent = None;
+                                }
+                                let mut c = accent.unwrap_or(p.accent);
+                                if ui.color_edit_button_srgba(&mut c).changed() {
+                                    accent = Some(c);
+                                }
+                            });
+                            if theme != self.theme || accent != self.accent {
+                                self.theme = theme;
+                                self.accent = accent;
+                                md::set_theme(theme, accent);
+                                apply_theme(ctx, self.dark);
+                            }
                         }
                         2 => {
-                            row(ui, "Default location for new attachments", "Files dropped or pasted into a note are copied here. Empty = vault root folder.", &mut |ui| {
+                            row(ui, crate::i18n::tr("Default location for new attachments"), "Files dropped or pasted into a note are copied here. Empty = vault root folder.", &mut |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.attach_folder).desired_width(160.0));
                             });
-                            row(ui, "Automatically update internal links", "Renaming a file updates [[links]] to it in all notes.", &mut |ui| {
-                                ui.label(RichText::new("always on").color(p.muted));
+                            row(ui, crate::i18n::tr("Automatically update internal links"), "Renaming a file updates [[links]] to it in all notes.", &mut |ui| {
+                                ui.label(RichText::new(crate::i18n::tr("always on")).color(p.muted));
+                            });
+                            row(ui, crate::i18n::tr("Open web links in the app"), "Links to web pages open in a web viewer tab instead of your browser.", &mut |ui| {
+                                ui.checkbox(&mut self.web_links, "");
+                            });
+                            row(ui, crate::i18n::tr("Folder for unique notes"), "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.unique_folder).desired_width(160.0));
                             });
                         }
                         3 => {
-                            row(ui, "Template folder location", "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.", &mut |ui| {
+                            row(ui, crate::i18n::tr("Template folder location"), "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.", &mut |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.template_folder).desired_width(160.0));
                             });
                         }
+                        5 => self.hotkeys_ui(ui, p),
+                        6 => self.recovery_ui(ui, p),
                         _ => {
                             let v = self.vault.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
-                            row(ui, "Current vault", &v, &mut |ui| {
-                                if ui.button("Open another vault…").clicked() {
+                            row(ui, crate::i18n::tr("Current vault"), &v, &mut |ui| {
+                                if ui.button(crate::i18n::tr("Open another vault…")).clicked() {
                                     acts.push(Act::OpenVault);
                                 }
                             });
@@ -1569,6 +1874,12 @@ fn main() -> eframe::Result {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // optional for checks: --view canvas|graph|reading|source
     let view = args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    for a in args.iter().filter(|a| a.starts_with("notesvault:")) {
+        sys::URLS.lock().unwrap().push(a.clone());
+    }
+    if shot.is_none() {
+        sys::install_url_handler();
+    }
 
     let size = if shot.is_some() { [1500.0, 943.0] } else { [1280.0, 820.0] };
     let mut viewport = egui::ViewportBuilder::default().with_inner_size(size).with_min_inner_size([700.0, 420.0]).with_title(APP_TITLE).with_drag_and_drop(true);
@@ -1612,10 +1923,19 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             #[cfg(target_os = "macos")]
+            if shot.is_none() {
+                // the menu bar is built once, so the language must be known first
+                i18n::set_lang(cc.storage.and_then(|s| s.get_string("lang")).and_then(|v| v.parse().ok()).unwrap_or(0));
+            }
             let menu_q = menu::install(cc.egui_ctx.clone());
             #[cfg(not(target_os = "macos"))]
             let menu_q = menu::Queue::default();
             install_fonts(&cc.egui_ctx);
+            sys::set_wake(cc.egui_ctx.clone());
+            if shot.is_none() {
+                // again, in case the app framework replaced the handler while starting up
+                sys::install_url_handler();
+            }
             let get = |k: &str| cc.storage.and_then(|s| s.get_string(k));
             let mut app = App::new();
             app.menu_q = menu_q;
@@ -1628,6 +1948,15 @@ fn main() -> eframe::Result {
                 app.default_reading = get("reading").is_some_and(|v| v == "true");
                 app.template_folder = get("templates").unwrap_or_else(|| "Templates".into());
                 app.attach_folder = get("attach").unwrap_or_default();
+                app.hotkeys = extras::hotkeys_from_text(&get("hotkeys").unwrap_or_default());
+                app.unique_folder = get("unique").unwrap_or_default();
+                app.snap_minutes = get("snap_minutes").and_then(|v| v.parse().ok()).unwrap_or(5);
+                app.snap_days = get("snap_days").and_then(|v| v.parse().ok()).unwrap_or(7);
+                app.workspaces = get("workspaces").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+                app.web_links = get("web_links").is_some_and(|v| v == "true");
+                app.theme = get("theme").and_then(|v| v.parse().ok()).unwrap_or(0).min(md::THEMES.len() - 1);
+                app.accent = get("accent").and_then(|v| Color32::from_hex(&v).ok());
+                md::set_theme(app.theme, app.accent);
                 app.bookmarks = get("bookmarks").unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(v, r)| (v.to_string(), r.to_string())).collect();
                 app.vaults = get("vaults").unwrap_or_default().lines().map(PathBuf::from).filter(|v| v.is_dir()).collect();
                 let last = get("vault").map(PathBuf::from).filter(|v| v.is_dir());
@@ -1647,7 +1976,7 @@ fn main() -> eframe::Result {
                 }
             } else {
                 app.open_vault(demo::vault());
-                app.collapsed = ["Archive", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
+                app.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
                 app.tabs.clear();
                 app.open(PathBuf::from("Projects/Website relaunch.md"), true);
                 match view.as_str() {
@@ -1657,8 +1986,52 @@ fn main() -> eframe::Result {
                     "source" => app.tabs[0].mode = Mode::Source,
                     "right" => app.right = true,
                     "ideen" => app.open(PathBuf::from("Ideas.md"), false),
+                    "study" => app.open(PathBuf::from("Study notes.md"), false),
+                    "study-read" => {
+                        app.open(PathBuf::from("Study notes.md"), false);
+                        app.tabs[0].mode = Mode::Reading;
+                    }
+                    "split" => {
+                        app.split(false);
+                        app.open(PathBuf::from("Study notes.md"), false);
+                        app.left = false;
+                    }
+                    "stacked" => {
+                        app.open(PathBuf::from("Ideas.md"), true);
+                        app.open(PathBuf::from("Goals.md"), true);
+                        app.stacked = true;
+                        app.left = false;
+                    }
+                    "find" => {
+                        app.find = Some(extras::FindBar { q: "launch".into(), replace: true, ..Default::default() });
+                    }
+                    "german" => {
+                        i18n::set_lang(1);
+                        app.palette = Some((PKind::Commands, String::new(), 0));
+                    }
+                    "hotkeys" => {
+                        app.settings = true;
+                        app.settings_page = 5;
+                    }
+                    "base" | "base-kanban" | "base-cards" => {
+                        app.open(PathBuf::from("Library.base"), false);
+                        if let Some((_, st)) = app.bases.get_mut(&PathBuf::from("Library.base")) {
+                            st.view = match view.as_str() { "base-kanban" => 1, "base-cards" => 2, _ => 0 };
+                        }
+                    }
+                    "base-map" | "base-list" => {
+                        app.open(PathBuf::from("Places.base"), false);
+                        if let Some((_, st)) = app.bases.get_mut(&PathBuf::from("Places.base")) {
+                            st.view = if view == "base-list" { 1 } else { 0 };
+                        }
+                    }
+                    "base-embed" => {
+                        app.open(PathBuf::from("Projects/Reading list.md"), false);
+                        app.tabs[0].mode = Mode::Reading;
+                    }
                     "props" => app.open(PathBuf::from("Travel/Weekend at the lake.md"), false),
                     "settings" => app.settings = true,
+                    "palette" => app.palette = Some((PKind::Commands, String::new(), 6)),
                     "vaults" => {
                         let d = demo::vault();
                         app.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];

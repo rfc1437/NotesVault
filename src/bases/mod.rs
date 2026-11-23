@@ -1,0 +1,534 @@
+//! Bases: database-like views of the notes in a vault, stored as `.base` YAML files
+//! (or embedded in a note as a ```base code block). Same file format as the original app.
+pub mod expr;
+pub mod filter_ui;
+pub mod map;
+pub mod ui;
+
+use expr::{Env, Expr, Index, Value, display};
+use yaml_rust2::yaml::Hash;
+use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
+
+pub const NEW_BASE: &str = "views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - file.mtime\n";
+
+fn ystr(s: &str) -> Yaml {
+    Yaml::String(s.to_string())
+}
+
+fn yget<'a>(h: &'a Hash, k: &str) -> Option<&'a Yaml> {
+    h.get(&ystr(k))
+}
+
+fn ytext(y: &Yaml) -> Option<String> {
+    match y {
+        Yaml::String(s) | Yaml::Real(s) => Some(s.clone()),
+        Yaml::Integer(i) => Some(i.to_string()),
+        Yaml::Boolean(b) => Some(b.to_string()),
+        Yaml::Null => Some("null".into()),
+        _ => None,
+    }
+}
+
+// ---------------- filters ----------------
+
+#[derive(Clone, Debug)]
+pub enum Filter {
+    Expr(String, Result<Expr, String>),
+    And(Vec<Filter>),
+    Or(Vec<Filter>),
+    Not(Vec<Filter>),
+}
+
+impl Filter {
+    pub fn from_yaml(y: &Yaml) -> Option<Filter> {
+        if let Some(s) = ytext(y) {
+            return Some(Filter::Expr(s.clone(), expr::parse(&s)));
+        }
+        let h = y.as_hash()?;
+        let list = |k: &str| yget(h, k).and_then(|v| v.as_vec()).map(|v| v.iter().filter_map(Filter::from_yaml).collect::<Vec<_>>());
+        if let Some(l) = list("and") {
+            Some(Filter::And(l))
+        } else if let Some(l) = list("or") {
+            Some(Filter::Or(l))
+        } else {
+            list("not").map(Filter::Not)
+        }
+    }
+    pub fn to_yaml(&self) -> Yaml {
+        let group = |k: &str, l: &[Filter]| {
+            let mut h = Hash::new();
+            h.insert(ystr(k), Yaml::Array(l.iter().map(|f| f.to_yaml()).collect()));
+            Yaml::Hash(h)
+        };
+        match self {
+            Filter::Expr(s, _) => ystr(s),
+            Filter::And(l) => group("and", l),
+            Filter::Or(l) => group("or", l),
+            Filter::Not(l) => group("not", l),
+        }
+    }
+    pub fn eval(&self, env: &mut Env) -> bool {
+        match self {
+            Filter::Expr(_, Ok(e)) => env.eval(e).map(|v| v.truthy()).unwrap_or(false),
+            Filter::Expr(_, Err(_)) => false,
+            Filter::And(l) => l.iter().all(|f| f.eval(env)),
+            Filter::Or(l) => l.is_empty() || l.iter().any(|f| f.eval(env)),
+            Filter::Not(l) => !l.iter().any(|f| f.eval(env)),
+        }
+    }
+    pub fn errors(&self) -> Vec<String> {
+        match self {
+            Filter::Expr(s, Err(e)) => vec![format!("{s}: {e}")],
+            Filter::Expr(..) => vec![],
+            Filter::And(l) | Filter::Or(l) | Filter::Not(l) => l.iter().flat_map(|f| f.errors()).collect(),
+        }
+    }
+}
+
+// ---------------- base file ----------------
+
+#[derive(Clone, Debug, Default)]
+pub struct View {
+    pub kind: String,
+    pub name: String,
+    pub limit: Option<usize>,
+    pub filters: Option<Filter>,
+    pub order: Vec<String>,
+    /// property, descending
+    pub sort: Vec<(String, bool)>,
+    pub group: Option<(String, bool)>,
+    pub group_order: Option<Vec<String>>,
+    /// property -> summary name
+    pub summaries: Vec<(String, String)>,
+    pub image: Option<String>,
+    /// the view's YAML, for layout options (rowHeight, cardSize, markers, coordinates, ...)
+    pub raw: Hash,
+}
+
+impl View {
+    pub fn opt(&self, k: &str) -> Option<String> {
+        yget(&self.raw, k).and_then(ytext)
+    }
+    pub fn opt_f(&self, k: &str) -> Option<f32> {
+        self.opt(k).and_then(|v| v.trim().parse().ok())
+    }
+    pub fn opt_bool(&self, k: &str) -> bool {
+        self.opt(k).is_some_and(|v| v == "true")
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Base {
+    pub doc: Yaml,
+    pub filters: Option<Filter>,
+    pub formulas: Vec<(String, Result<Expr, String>)>,
+    pub formula_src: Vec<(String, String)>,
+    pub display: Vec<(String, String)>,
+    pub custom_summaries: Vec<(String, String)>,
+    pub views: Vec<View>,
+    pub error: Option<String>,
+}
+
+impl Base {
+    pub fn parse(text: &str) -> Base {
+        match YamlLoader::load_from_str(text) {
+            Ok(docs) => Base::from_doc(docs.into_iter().next().unwrap_or(Yaml::Hash(Hash::new()))),
+            Err(e) => {
+                let mut b = Base::from_doc(Yaml::Hash(Hash::new()));
+                b.error = Some(format!("This base could not be read: {e}"));
+                b
+            }
+        }
+    }
+
+    pub fn from_doc(doc: Yaml) -> Base {
+        let doc = if doc.as_hash().is_some() { doc } else { Yaml::Hash(Hash::new()) };
+        let h = doc.as_hash().unwrap();
+        let pairs = |k: &str| -> Vec<(String, Yaml)> { yget(h, k).and_then(|v| v.as_hash()).map(|m| m.iter().filter_map(|(k, v)| Some((ytext(k)?, v.clone()))).collect()).unwrap_or_default() };
+        let formula_src: Vec<(String, String)> = pairs("formulas").into_iter().filter_map(|(k, v)| Some((k, ytext(&v)?))).collect();
+        let display = pairs("properties").into_iter().filter_map(|(k, v)| Some((k, v.as_hash().and_then(|m| yget(m, "displayName")).and_then(ytext)?))).collect();
+        let custom_summaries = pairs("summaries").into_iter().filter_map(|(k, v)| Some((k, ytext(&v)?))).collect();
+        let mut views: Vec<View> = yget(h, "views").and_then(|v| v.as_vec()).map(|vs| vs.iter().filter_map(|v| v.as_hash()).map(view_from).collect()).unwrap_or_default();
+        if views.is_empty() {
+            views.push(View { kind: "table".into(), name: "Table".into(), order: vec!["file.name".into()], ..Default::default() });
+        }
+        Base {
+            filters: yget(h, "filters").and_then(Filter::from_yaml),
+            formulas: formula_src.iter().map(|(k, v)| (k.clone(), expr::parse(v))).collect(),
+            formula_src,
+            display,
+            custom_summaries,
+            views,
+            error: None,
+            doc,
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        if YamlEmitter::new(&mut out).dump(&self.doc).is_err() {
+            return String::new();
+        }
+        let out = out.strip_prefix("---\n").unwrap_or(&out).to_string();
+        if out.trim() == "{}" { String::new() } else { out + "\n" }
+    }
+
+    /// Change the YAML, then re-read everything from it.
+    pub fn edit(&mut self, f: impl FnOnce(&mut Hash)) {
+        let mut doc = std::mem::replace(&mut self.doc, Yaml::Null);
+        if doc.as_hash().is_none() {
+            doc = Yaml::Hash(Hash::new());
+        }
+        if let Yaml::Hash(h) = &mut doc {
+            f(h);
+        }
+        *self = Base::from_doc(doc);
+    }
+
+    /// Change one view's YAML (views are created when missing).
+    pub fn edit_view(&mut self, vi: usize, f: impl FnOnce(&mut Hash)) {
+        let fallback = self.views.first().cloned().unwrap_or_default();
+        self.edit(|h| {
+            let views = h.entry(ystr("views")).or_insert_with(|| Yaml::Array(vec![]));
+            if !matches!(views, Yaml::Array(_)) {
+                *views = Yaml::Array(vec![]);
+            }
+            let Yaml::Array(vs) = views else { return };
+            if vs.is_empty() {
+                vs.push(view_to_yaml(&fallback));
+            }
+            if let Some(Yaml::Hash(v)) = vs.get_mut(vi) {
+                f(v);
+            }
+        });
+    }
+
+    pub fn label(&self, prop: &str) -> String {
+        if let Some((_, d)) = self.display.iter().find(|(k, _)| k == prop || k.strip_prefix("note.") == Some(prop) || prop.strip_prefix("note.") == Some(k)) {
+            return d.clone();
+        }
+        match prop {
+            "file.name" => "file name".into(),
+            "file.basename" => "file name".into(),
+            _ => prop.strip_prefix("note.").or_else(|| prop.strip_prefix("formula.")).unwrap_or(prop).replace("file.", "file "),
+        }
+    }
+
+    pub fn errors(&self) -> Vec<String> {
+        let mut e: Vec<String> = self.error.iter().cloned().collect();
+        e.extend(self.filters.iter().flat_map(|f| f.errors()));
+        e.extend(self.formulas.iter().filter_map(|(k, r)| r.as_ref().err().map(|x| format!("formula {k}: {x}"))));
+        e
+    }
+}
+
+fn view_from(h: &Hash) -> View {
+    let s = |k: &str| yget(h, k).and_then(ytext);
+    let list = |k: &str| yget(h, k).and_then(|v| v.as_vec()).map(|v| v.iter().filter_map(ytext).collect::<Vec<_>>());
+    let dir_desc = |m: &Hash| yget(m, "direction").and_then(ytext).is_some_and(|d| d.eq_ignore_ascii_case("desc"));
+    View {
+        kind: s("type").unwrap_or_else(|| "table".into()),
+        name: s("name").unwrap_or_else(|| "View".into()),
+        limit: yget(h, "limit").and_then(|v| v.as_i64()).filter(|n| *n > 0).map(|n| n as usize),
+        filters: yget(h, "filters").and_then(Filter::from_yaml),
+        order: list("order").unwrap_or_default(),
+        sort: yget(h, "sort").and_then(|v| v.as_vec()).map(|v| v.iter().filter_map(|x| x.as_hash()).filter_map(|m| Some((yget(m, "property").and_then(ytext)?, dir_desc(m)))).collect()).unwrap_or_default(),
+        group: yget(h, "groupBy").and_then(|g| match g {
+            Yaml::Hash(m) => Some((yget(m, "property").and_then(ytext)?, dir_desc(m))),
+            other => ytext(other).map(|p| (p, false)),
+        }),
+        group_order: list("groupOrder"),
+        summaries: yget(h, "summaries").and_then(|v| v.as_hash()).map(|m| m.iter().filter_map(|(k, v)| Some((ytext(k)?, ytext(v)?))).collect()).unwrap_or_default(),
+        image: s("image"),
+        raw: h.clone(),
+    }
+}
+
+fn view_to_yaml(v: &View) -> Yaml {
+    let mut h = Hash::new();
+    h.insert(ystr("type"), ystr(&v.kind));
+    h.insert(ystr("name"), ystr(&v.name));
+    if !v.order.is_empty() {
+        h.insert(ystr("order"), Yaml::Array(v.order.iter().map(|o| ystr(o)).collect()));
+    }
+    Yaml::Hash(h)
+}
+
+/// Build a new view's YAML.
+pub fn new_view(kind: &str, name: &str, order: &[String]) -> Yaml {
+    view_to_yaml(&View { kind: kind.into(), name: name.into(), order: order.to_vec(), ..Default::default() })
+}
+
+pub fn set_key(h: &mut Hash, k: &str, v: Option<Yaml>) {
+    match v {
+        Some(v) => {
+            h.insert(ystr(k), v);
+        }
+        None => {
+            h.remove(&ystr(k));
+        }
+    }
+}
+
+pub fn sort_yaml(sort: &[(String, bool)]) -> Option<Yaml> {
+    (!sort.is_empty()).then(|| {
+        Yaml::Array(
+            sort.iter()
+                .map(|(p, d)| {
+                    let mut m = Hash::new();
+                    m.insert(ystr("property"), ystr(p));
+                    m.insert(ystr("direction"), ystr(if *d { "DESC" } else { "ASC" }));
+                    Yaml::Hash(m)
+                })
+                .collect(),
+        )
+    })
+}
+
+pub fn group_yaml(g: &Option<(String, bool)>) -> Option<Yaml> {
+    g.as_ref().map(|(p, d)| {
+        let mut m = Hash::new();
+        m.insert(ystr("property"), ystr(p));
+        m.insert(ystr("direction"), ystr(if *d { "DESC" } else { "ASC" }));
+        Yaml::Hash(m)
+    })
+}
+
+pub fn list_yaml(items: &[String]) -> Option<Yaml> {
+    (!items.is_empty()).then(|| Yaml::Array(items.iter().map(|s| ystr(s)).collect()))
+}
+
+pub fn ystring(s: &str) -> Yaml {
+    ystr(s)
+}
+
+// ---------------- running a view ----------------
+
+/// Expression for a property id: `file.x`, `formula.x`, `note.x` or a bare note property.
+pub fn prop_expr(id: &str) -> Expr {
+    match expr::parse(id) {
+        Ok(e) => e,
+        Err(_) => Expr::Member(Box::new(Expr::Ident("note".into())), id.strip_prefix("note.").unwrap_or(id).to_string()),
+    }
+}
+
+pub struct OutRow {
+    pub row: usize,
+    pub cells: Vec<Value>,
+}
+
+pub struct Group {
+    /// None when not grouped
+    pub key: Option<Value>,
+    pub label: String,
+    pub rows: Vec<OutRow>,
+    pub summaries: Vec<Option<String>>,
+}
+
+pub struct Results {
+    pub cols: Vec<String>,
+    pub groups: Vec<Group>,
+    pub total: usize,
+    pub errors: Vec<String>,
+}
+
+pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str) -> Results {
+    let view = base.views.get(vi).or(base.views.first()).cloned().unwrap_or_default();
+    let cols = if view.order.is_empty() { vec!["file.name".to_string()] } else { view.order.clone() };
+    let col_exprs: Vec<Expr> = cols.iter().map(|c| prop_expr(c)).collect();
+    let sort_exprs: Vec<(Expr, bool)> = view.sort.iter().map(|(p, d)| (prop_expr(p), *d)).collect();
+    let group_expr = view.group.as_ref().map(|(p, _)| prop_expr(p));
+    let q = search.trim().to_lowercase();
+    let mut errors = base.errors();
+    errors.extend(view.filters.iter().flat_map(|f| f.errors()));
+    // (row, cells, sort keys, group key)
+    let mut hits: Vec<(usize, Vec<Value>, Vec<Value>, Value)> = vec![];
+    for i in 0..ix.rows.len() {
+        let mut env = Env { ix, row: i, this, formulas: &base.formulas, vars: vec![], depth: 0 };
+        if base.filters.as_ref().is_some_and(|f| !f.eval(&mut env)) || view.filters.as_ref().is_some_and(|f| !f.eval(&mut env)) {
+            continue;
+        }
+        let cells: Vec<Value> = col_exprs.iter().map(|e| env.eval(e).unwrap_or(Value::Null)).collect();
+        if !q.is_empty() && !ix.rows[i].basename.to_lowercase().contains(&q) && !cells.iter().any(|c| display(ix, c).to_lowercase().contains(&q)) {
+            continue;
+        }
+        let keys = sort_exprs.iter().map(|(e, _)| env.eval(e).unwrap_or(Value::Null)).collect();
+        let gk = group_expr.as_ref().map(|e| env.eval(e).unwrap_or(Value::Null)).unwrap_or(Value::Null);
+        hits.push((i, cells, keys, gk));
+    }
+    let cmp_env = Env { ix, row: 0, this, formulas: &base.formulas, vars: vec![], depth: 0 };
+    let cmp = |a: &Value, b: &Value| match (a.is_empty(), b.is_empty()) {
+        (true, true) => std::cmp::Ordering::Equal,
+        (true, false) => std::cmp::Ordering::Greater, // empty values go last
+        (false, true) => std::cmp::Ordering::Less,
+        _ => cmp_env.compare(a, b).unwrap_or_else(|| display(ix, a).to_lowercase().cmp(&display(ix, b).to_lowercase())),
+    };
+    if !sort_exprs.is_empty() {
+        hits.sort_by(|a, b| {
+            for (k, (_, desc)) in sort_exprs.iter().enumerate() {
+                let o = cmp(&a.2[k], &b.2[k]);
+                let o = if *desc && !(a.2[k].is_empty() || b.2[k].is_empty()) { o.reverse() } else { o };
+                if o != std::cmp::Ordering::Equal {
+                    return o;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+    }
+    if let Some(l) = view.limit {
+        hits.truncate(l);
+    }
+    let total = hits.len();
+    // group
+    let mut groups: Vec<Group> = vec![];
+    if let Some((_, desc)) = &view.group {
+        for (row, cells, _, gk) in hits {
+            let gks = if let Value::List(l) = &gk { if l.is_empty() { vec![Value::Null] } else { l.clone() } } else { vec![gk] };
+            for k in gks {
+                let label = display(ix, &k);
+                match groups.iter_mut().find(|g| g.label == label) {
+                    Some(g) => g.rows.push(OutRow { row, cells: cells.clone() }),
+                    None => groups.push(Group { key: Some(k), label, rows: vec![OutRow { row, cells: cells.clone() }], summaries: vec![] }),
+                }
+            }
+        }
+        groups.sort_by(|a, b| {
+            let o = cmp(a.key.as_ref().unwrap(), b.key.as_ref().unwrap());
+            if *desc { o.reverse() } else { o }
+        });
+        if let Some(order) = &view.group_order {
+            // listed groups first, in that order; the rest keep their sorted place after them
+            let want = |l: &str| order.iter().position(|o| o == l || (o == "null" && l.is_empty())).unwrap_or(usize::MAX);
+            groups.sort_by_key(|g| want(&g.label));
+        }
+    } else {
+        groups.push(Group { key: None, label: String::new(), rows: hits.into_iter().map(|(row, cells, _, _)| OutRow { row, cells }).collect(), summaries: vec![] });
+    }
+    // summaries
+    let summarize = |rows: &[&OutRow]| -> Vec<Option<String>> {
+        cols.iter()
+            .enumerate()
+            .map(|(ci, c)| {
+                let name = view.summaries.iter().find(|(p, _)| p == c || p.strip_prefix("note.") == Some(c) || c.strip_prefix("note.") == Some(p))?.1.clone();
+                let vals: Vec<Value> = rows.iter().map(|r| r.cells[ci].clone()).collect();
+                Some(summary(&name, &vals, base, ix))
+            })
+            .collect()
+    };
+    for g in &mut groups {
+        let refs: Vec<&OutRow> = g.rows.iter().collect();
+        g.summaries = summarize(&refs);
+    }
+    Results { cols, groups, total, errors }
+}
+
+pub const SUMMARIES: [&str; 14] = ["Average", "Min", "Max", "Sum", "Range", "Median", "Stddev", "Earliest", "Latest", "Checked", "Unchecked", "Empty", "Filled", "Unique"];
+
+/// One summary over the values of a column.
+pub fn summary(name: &str, vals: &[Value], base: &Base, ix: &Index) -> String {
+    let nums: Vec<f64> = vals.iter().filter_map(|v| if let Value::Num(n) = v { Some(*n) } else { v.num().filter(|_| matches!(v, Value::Str(_))) }).collect();
+    let dates: Vec<jiff::civil::DateTime> = vals.iter().filter_map(|v| if let Value::Date(d, _) = v { Some(*d) } else { None }).collect();
+    let f = expr::fmt_num;
+    let mean = || nums.iter().sum::<f64>() / nums.len() as f64;
+    let none = || "—".to_string();
+    match name {
+        "Average" if !nums.is_empty() => f((mean() * 1000.0).round() / 1000.0),
+        "Min" if !nums.is_empty() => f(nums.iter().cloned().fold(f64::MAX, f64::min)),
+        "Max" if !nums.is_empty() => f(nums.iter().cloned().fold(f64::MIN, f64::max)),
+        "Sum" => f(nums.iter().sum()),
+        "Range" if !dates.is_empty() => {
+            let (a, b) = (dates.iter().min().unwrap(), dates.iter().max().unwrap());
+            b.since(*a).map(|s| expr::fmt_dur(&s)).unwrap_or_default()
+        }
+        "Range" if !nums.is_empty() => f(nums.iter().cloned().fold(f64::MIN, f64::max) - nums.iter().cloned().fold(f64::MAX, f64::min)),
+        "Median" if !nums.is_empty() => {
+            let mut v = nums.clone();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let m = v.len() / 2;
+            f(if v.len() % 2 == 0 { (v[m - 1] + v[m]) / 2.0 } else { v[m] })
+        }
+        "Stddev" if !nums.is_empty() => {
+            let m = mean();
+            f(((nums.iter().map(|x| (x - m).powi(2)).sum::<f64>() / nums.len() as f64).sqrt() * 1000.0).round() / 1000.0)
+        }
+        "Earliest" if !dates.is_empty() => expr::fmt_date(dates.iter().min().unwrap(), false),
+        "Latest" if !dates.is_empty() => expr::fmt_date(dates.iter().max().unwrap(), false),
+        "Checked" => vals.iter().filter(|v| matches!(v, Value::Bool(true))).count().to_string(),
+        "Unchecked" => vals.iter().filter(|v| !matches!(v, Value::Bool(true))).count().to_string(),
+        "Empty" => vals.iter().filter(|v| v.is_empty()).count().to_string(),
+        "Filled" => vals.iter().filter(|v| !v.is_empty()).count().to_string(),
+        "Unique" => {
+            let mut seen: Vec<String> = vals.iter().filter(|v| !v.is_empty()).map(|v| display(ix, v)).collect();
+            seen.sort();
+            seen.dedup();
+            seen.len().to_string()
+        }
+        custom => match base.custom_summaries.iter().find(|(k, _)| k == custom) {
+            Some((_, src)) => match expr::parse(src) {
+                Ok(e) => {
+                    let mut env = Env { ix, row: 0, this: None, formulas: &base.formulas, vars: vec![("values".into(), Value::List(vals.to_vec()))], depth: 0 };
+                    env.eval(&e).map(|v| display(ix, &v)).unwrap_or_else(|e| e)
+                }
+                Err(e) => e,
+            },
+            None => none(),
+        },
+    }
+}
+
+/// Property ids offered in the menus: file properties, note properties seen in the vault, formulas.
+pub fn known_props(base: &Base, ix: &Index) -> Vec<String> {
+    let mut out: Vec<String> = ["file.name", "file.path", "file.folder", "file.ext", "file.size", "file.ctime", "file.mtime", "file.tags", "file.links", "file.backlinks"].iter().map(|s| s.to_string()).collect();
+    let mut notes: Vec<String> = ix.rows.iter().flat_map(|r| r.props.iter().map(|(k, _)| k.clone())).collect();
+    notes.sort_by_key(|k| k.to_lowercase());
+    notes.dedup();
+    out.extend(notes.into_iter().map(|k| format!("note.{k}")));
+    out.extend(base.formula_src.iter().map(|(k, _)| format!("formula.{k}")));
+    out
+}
+
+/// The note property a column edits, if it is a plain note property.
+pub fn note_key(prop: &str) -> Option<String> {
+    if prop.starts_with("file.") || prop.starts_with("formula.") || prop.starts_with("this.") || prop.contains('(') {
+        return None;
+    }
+    Some(prop.strip_prefix("note.").unwrap_or(prop).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use expr::Row;
+
+    #[test]
+    fn parse_run_and_write_back() {
+        let src = "filters:\n  and:\n    - file.hasTag(\"book\")\nformulas:\n  ppp: \"price / pages\"\nproperties:\n  status:\n    displayName: Status\nviews:\n  - type: table\n    name: Books\n    order:\n      - file.name\n      - status\n      - formula.ppp\n    sort:\n      - property: price\n        direction: DESC\n    summaries:\n      price: Sum\n  - type: cards\n    name: Gallery\n";
+        let b = Base::parse(src);
+        assert_eq!(b.views.len(), 2);
+        assert_eq!(b.views[0].sort, vec![("price".into(), true)]);
+        assert_eq!(b.label("status"), "Status");
+        let mk = |n: &str, tag: &str, price: f64| Row {
+            path: format!("{n}.md"),
+            name: format!("{n}.md"),
+            basename: n.into(),
+            ext: "md".into(),
+            tags: vec![tag.into()],
+            props: vec![("price".into(), Value::Num(price)), ("pages".into(), Value::Num(100.0)), ("status".into(), Value::Str("open".into()))],
+            ..Default::default()
+        };
+        let ix = Index::new(vec![mk("A", "#book", 5.0), mk("B", "#book", 9.0), mk("C", "#other", 1.0)]);
+        let r = run(&b, 0, &ix, None, "");
+        let names: Vec<String> = r.groups[0].rows.iter().map(|o| ix.rows[o.row].basename.clone()).collect();
+        assert_eq!(names, vec!["B", "A"]);
+        assert_eq!(r.total, 2);
+        // write back keeps the structure
+        let mut b2 = b.clone();
+        b2.edit_view(0, |v| set_key(v, "limit", Some(Yaml::Integer(1))));
+        let again = Base::parse(&b2.to_text());
+        assert_eq!(again.views[0].limit, Some(1));
+        assert_eq!(again.views.len(), 2);
+        assert_eq!(again.formula_src, b.formula_src);
+        assert_eq!(run(&again, 0, &ix, None, "").total, 1);
+        assert_eq!(summary("Sum", &[Value::Num(1.0), Value::Num(2.5)], &b, &ix), "3.5");
+    }
+}

@@ -292,12 +292,11 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                 cui.set_clip_rect(inner.intersect(rect));
                 let sub = Rx { size: 15.0 * z, depth: 1, ..*rx };
                 let mut ignore = vec![];
-                let mut h = 0;
                 match n.kind.as_str() {
                     "text" => {
                         let t = n.text.clone().unwrap_or_default();
                         let ls: Vec<&str> = t.split('\n').collect();
-                        md::render(&mut cui, &ls, 1, &sub, &mut ignore, &mut h, None);
+                        md::render(&mut cui, &ls, 1, &sub, &mut ignore);
                     }
                     "file" => {
                         let f = n.file.clone().unwrap_or_default();
@@ -310,10 +309,10 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                             match note_text(&f) {
                                 Some(t) => {
                                     let ls: Vec<&str> = t.split('\n').collect();
-                                    md::render(&mut cui, &ls, 1, &sub, &mut ignore, &mut h, None);
+                                    md::render(&mut cui, &ls, 1, &sub, &mut ignore);
                                 }
                                 None => {
-                                    cui.label(RichText::new("File not found").color(p.muted).size(14.0 * z));
+                                    cui.label(RichText::new(crate::i18n::tr("File not found")).color(p.muted).size(14.0 * z));
                                 }
                             }
                         }
@@ -361,22 +360,22 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                 }
                 let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                 crate::icons::draw(ui.painter(), xr, "close", if xresp.hovered() { p.text } else { p.muted });
-                if xresp.on_hover_text("Remove color").clicked() {
+                if xresp.on_hover_text(crate::i18n::tr("Remove color")).clicked() {
                     v.doc.nodes[i].color = None;
                     v.dirty = true;
                     ui.close();
                 }
             });
-            if n.kind == "text" && ui.button("Edit").clicked() {
+            if n.kind == "text" && ui.button(crate::i18n::tr("Edit")).clicked() {
                 v.editing = Some(n.id.clone());
                 ui.close();
             }
-            if ui.button("Remove connections").clicked() {
+            if ui.button(crate::i18n::tr("Remove connections")).clicked() {
                 v.doc.edges.retain(|e| e.from_node != n.id && e.to_node != n.id);
                 v.dirty = true;
                 ui.close();
             }
-            if ui.button("Delete").clicked() {
+            if ui.button(crate::i18n::tr("Delete")).clicked() {
                 remove = Some(n.id.clone());
                 ui.close();
             }
@@ -476,14 +475,14 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
     let bar = Rect::from_center_size(Pos2::new(rect.center().x, rect.bottom() - 34.0), Vec2::new(360.0, 40.0));
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)));
     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(6.0).show(&mut bui, |ui| {
-        if ui.button("+ Card").on_hover_text("Add a text card (or double-click the canvas)").clicked() {
+        if ui.button(crate::i18n::tr("+ Card")).on_hover_text(crate::i18n::tr("Add a text card (or double-click the canvas)")).clicked() {
             let n = Node { text: Some(String::new()), ..Node::new("text", center_w - Vec2::new(125.0, 30.0), Vec2::new(250.0, 60.0)) };
             v.sel = Some(n.id.clone());
             v.editing = Some(n.id.clone());
             v.doc.nodes.push(n);
             v.dirty = true;
         }
-        if ui.button("+ Note").on_hover_text("Add a note from the vault as a card").clicked() {
+        if ui.button(crate::i18n::tr("+ Note")).on_hover_text(crate::i18n::tr("Add a note from the vault as a card")).clicked() {
             out.push(Out::AddNote(center_w));
         }
         ui.separator();
@@ -494,7 +493,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
         if ui.button("+").clicked() {
             v.zoom = (v.zoom * 1.25).min(4.0);
         }
-        if ui.button("Zoom to fit").clicked() {
+        if ui.button(crate::i18n::tr("Zoom to fit")).clicked() {
             v.fit_to(rect);
         }
     });

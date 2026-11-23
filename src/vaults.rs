@@ -23,7 +23,7 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width(w - 36.0);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(Pos2::new(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, p.text);
-        let resp = resp.on_hover_text("Switch vault");
+        let resp = resp.on_hover_text(crate::i18n::tr("Switch vault"));
         if std::mem::take(&mut self.show_switcher) {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
         }
@@ -65,7 +65,7 @@ impl App {
         let mac = cfg!(target_os = "macos");
         egui::Panel::left("vaultlist").exact_size(340.0).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin { left: 12, right: 12, top: if mac { 52 } else { 16 }, bottom: 12 })).show(ui, |ui| {
             if self.vaults.is_empty() {
-                ui.label(RichText::new("No vaults yet. Create one or open a folder on the right.").color(p.faint));
+                ui.label(RichText::new(crate::i18n::tr("No vaults yet. Create one or open a folder on the right.")).color(p.faint));
             }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for v in self.vaults.clone() {
@@ -83,7 +83,7 @@ impl App {
                                     sys::open_external(&v);
                                     ui.close();
                                 }
-                                if ui.add_enabled(!current, egui::Button::new("Remove from list")).on_disabled_hover_text("The open vault stays in the list.").clicked() {
+                                if ui.add_enabled(!current, egui::Button::new(crate::i18n::tr("Remove from list"))).on_disabled_hover_text("The open vault stays in the list.").clicked() {
                                     acts.push(Act::ForgetVault(v.clone()));
                                     ui.close();
                                 }
@@ -106,7 +106,7 @@ impl App {
                 // close button in the top-right corner
                 let full = ui.max_rect();
                 let r = Rect::from_min_size(Pos2::new(full.right() - 44.0, full.top() + 12.0), Vec2::splat(28.0));
-                let resp = ui.interact(r, Id::new("closemanager"), Sense::click()).on_hover_text("Back to vault");
+                let resp = ui.interact(r, Id::new("closemanager"), Sense::click()).on_hover_text(crate::i18n::tr("Back to vault"));
                 if resp.hovered() {
                     ui.painter().rect_filled(r, 5.0, p.hover);
                 }
@@ -139,21 +139,21 @@ impl App {
                         });
                         clicked
                     };
-                    if row(ui, "Create new vault", "Create a new vault in a folder.", "Create", true) {
+                    if row(ui, crate::i18n::tr("Create new vault"), "Create a new vault in a folder.", "Create", true) {
                         let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"));
                         self.new_vault = Some((String::new(), home));
                     }
                     if let Some((name, parent)) = &mut self.new_vault {
                         ui.add_space(10.0);
                         egui::Grid::new("newvault").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                            ui.label("Name");
-                            ui.add(egui::TextEdit::singleline(name).hint_text("My vault").desired_width(w - 120.0));
+                            ui.label(crate::i18n::tr("Name"));
+                            ui.add(egui::TextEdit::singleline(name).hint_text(crate::i18n::tr("My vault")).desired_width(w - 120.0));
                             ui.end_row();
-                            ui.label("Location");
+                            ui.label(crate::i18n::tr("Location"));
                             ui.horizontal(|ui| {
                                 let shown = parent.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "–".into());
                                 ui.label(RichText::new(shown).size(12.5).color(p.muted));
-                                if ui.button("Browse…").clicked() {
+                                if ui.button(crate::i18n::tr("Browse…")).clicked() {
                                     if let Some(d) = rfd::FileDialog::new().set_title("Location for the new vault").pick_folder() {
                                         *parent = Some(d);
                                     }
@@ -163,10 +163,10 @@ impl App {
                         });
                         ui.horizontal(|ui| {
                             let ok = !name.trim().is_empty() && parent.is_some();
-                            if ui.add_enabled(ok, egui::Button::new(RichText::new("Create").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                            if ui.add_enabled(ok, egui::Button::new(RichText::new(crate::i18n::tr("Create")).color(Color32::WHITE)).fill(p.accent)).clicked() {
                                 acts.push(Act::CreateVault);
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(crate::i18n::tr("Cancel")).clicked() {
                                 acts.push(Act::ManageVaults(true));
                             }
                         });
@@ -174,7 +174,7 @@ impl App {
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(10.0);
-                    if row(ui, "Open folder as vault", "Choose an existing folder of Markdown files.", "Open", false) {
+                    if row(ui, crate::i18n::tr("Open folder as vault"), "Choose an existing folder of Markdown files.", "Open", false) {
                         acts.push(Act::OpenVault);
                     }
                 });
