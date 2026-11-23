@@ -2,6 +2,9 @@
 name = "notes-vault"
 version = "0.1.0"
 edition = "2024"
+description = "A fast, local-first Markdown notes app with wiki links, graph view and canvas"
+license = "MIT"
+readme = "README.md"
 
 [dependencies]
 eframe = { version = "0.37.0", features = ["persistence"] }
