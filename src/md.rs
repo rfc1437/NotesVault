@@ -624,6 +624,12 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
 }
 
 pub fn inline(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, rx: &Rx, out: &mut Vec<Click>) {
+    inline_styled(ui, s, size, strong, false, rx, out);
+}
+
+/// Inline Markdown that wraps at the available width; `done` draws it struck through and
+/// muted (checked tasks).
+pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: bool, rx: &Rx, out: &mut Vec<Click>) {
     let p = rx.p;
     let s = strip_block_id(s);
     let q = find_q();
@@ -633,6 +639,7 @@ pub fn inline(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, rx: &Rx, out:
         for sp in spans(s) {
             let rt = |t: &str| {
                 let r = RichText::new(t).size(size).line_height(Some(size * 1.5));
+                let r = if done { r.strikethrough().color(p.muted) } else { r };
                 if strong { bold(r) } else { r }
             };
             match sp {
@@ -773,7 +780,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     let (k, v) = l.split_once(':').unwrap_or((l, ""));
                     ui.horizontal(|ui| {
                         ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new(k.trim()).size(size * 0.85).color(p.muted)));
-                        ui.label(RichText::new(v.trim()).size(size * 0.85));
+                        ui.add(egui::Label::new(RichText::new(v.trim()).size(size * 0.85)).wrap());
                     });
                 }
             });
@@ -1009,7 +1016,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     out.push(Click::Task(li));
                 }
                 if done {
-                    ui.label(RichText::new(strip_block_id(body)).size(size).strikethrough().color(p.muted));
+                    inline_styled(ui, body, size, false, true, rx, out);
                 } else {
                     inline(ui, body, size, false, rx, out);
                 }
@@ -1076,6 +1083,46 @@ mod tests {
         let l = ["# H", "a", "b", "", "```", "x", "", "```", "c"];
         assert_eq!(blocks(&l), vec![(0, 1), (1, 2), (2, 3), (4, 8), (8, 9)]);
         assert_eq!(embed("![[pic.png|200]]"), Some(("pic.png".into(), Some(200.0))));
+    }
+    /// Nothing may be wider than the column: every element wraps long text.
+    #[test]
+    fn long_lines_wrap() {
+        let long = "word ".repeat(80);
+        let samples = [
+            format!("{long}"),
+            format!("- [x] {long}"),
+            format!("- [ ] {long}"),
+            format!("- {long}"),
+            format!("\t\t- {long}"),
+            format!("12. {long}"),
+            format!("> {long}"),
+            format!("> [!note] {long}\n> {long}"),
+            format!("# {long}"),
+            format!("[^1]: {long}"),
+            format!("text[^1] **{long}** ==mark== `code` [[A link|{long}]]"),
+            format!("```\n{long}\n```"),
+            format!("$$\n{long}\n$$"),
+            format!("---\ntitle: {long}\n---\nbody"),
+        ];
+        let p = pal(true);
+        let vault = std::path::PathBuf::new();
+        let resolve = |_: &str| None;
+        for sample in samples {
+            let ctx = egui::Context::default();
+            let lines: Vec<&str> = sample.split('\n').collect();
+            let mut width = 0.0;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.allocate_ui(Vec2::new(300.0, 10_000.0), |ui| {
+                    ui.set_width(300.0);
+                    let rx = Rx { lines: &lines, ..Rx::new(&p, 16.0, &vault, &resolve) };
+                    let start = ui.min_rect().left();
+                    render(ui, &lines, 0, &rx, &mut vec![]);
+                    width = ui.min_rect().right() - start;
+                });
+            });
+            out.textures_delta.clear();
+            assert!(width <= 301.0, "{width} wide: {}", &sample[..30.min(sample.len())]);
+        }
     }
     #[test]
     fn sections_and_folds() {

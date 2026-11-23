@@ -2273,6 +2273,7 @@ fn main() -> eframe::Result {
                         i18n::set_lang(1);
                         app.palette = Some((PKind::Commands, String::new(), 0));
                     }
+                    "tasks" => app.open(PathBuf::from("Projects/Move 2027.md"), false),
                     "hotkeys" => {
                         app.settings = true;
                         app.settings_page = 5;

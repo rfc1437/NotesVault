@@ -58,7 +58,7 @@ pub fn vault() -> PathBuf {
         ("Projects/Garden planner.md", "# Garden planner\n\nBeds, sowing times and a watering plan. Linked from [[Ideas]].\n"),
         ("Projects/Household budget.md", "# Household budget\n\nMonthly expenses at a glance. #finance\n"),
         ("Projects/Reading list.md", "# Reading list\n\nWhat I am reading right now:\n\n```base\nfilters:\n  and:\n    - file.hasTag(\"book\")\n    - status != \"done\"\nviews:\n  - type: table\n    name: Up next\n    order:\n      - file.name\n      - author\n      - status\n      - pages\n```\n\nRelated: [[Ideas]] and ![[Library.base#Gallery]] #books\n"),
-        ("Projects/Move 2027.md", "# Move 2027\n\n- [ ] Get boxes\n- [ ] Change address\n"),
+        ("Projects/Move 2027.md", "# Move 2027\n\n- [x] Compare the offers of three moving companies, ask each for a written quote with insurance, and pick the one that can also take the piano up the narrow staircase in the new house\n- [ ] Get boxes, tape and blankets from the hardware store, and collect the spare boxes the neighbours offered last week\n- [ ] Change address\n"),
         ("Projects/Website relaunch.md", RELAUNCH),
         ("Projects/Weekly planning.md", "# Weekly planning\n\nDates and priorities of the week. See [[Website relaunch]].\n"),
         ("Templates/Daily note.md", "# {{title}}\n\nCreated on {{date}} at {{time}}\n\n## Tasks\n- [ ] \n"),
