@@ -31,7 +31,7 @@ pub enum M {
     /// the system's share services (filled at start-up)
     Share,
     Sep,
-    Os(Os),
+    Os(#[cfg_attr(not(target_os = "macos"), allow(dead_code))] Os),
 }
 use M::*;
 

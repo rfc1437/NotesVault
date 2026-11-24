@@ -2,17 +2,8 @@
 use std::path::Path;
 
 /// Local time zone offset in seconds.
-// ponytail: asks `date +%z` once on macOS/Linux; Windows falls back to UTC. Use a tz crate if that matters.
 pub fn tz_offset() -> i64 {
-    let s = std::process::Command::new("date").arg("+%z").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    if s.len() == 5 {
-        let sign = if s.starts_with('-') { -1 } else { 1 };
-        let h: i64 = s[1..3].parse().unwrap_or(0);
-        let m: i64 = s[3..5].parse().unwrap_or(0);
-        sign * (h * 3600 + m * 60)
-    } else {
-        0
-    }
+    jiff::Zoned::now().offset().seconds() as i64
 }
 
 /// Open an attachment (PDF, audio, …) in the system's default app.
@@ -45,6 +36,7 @@ pub fn set_wake(ctx: eframe::egui::Context) {
     let _ = WAKE.set(ctx);
 }
 
+#[cfg(target_os = "macos")]
 fn push_url(u: String) {
     URLS.lock().unwrap().push(u);
     if let Some(c) = WAKE.get() {

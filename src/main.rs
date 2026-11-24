@@ -2185,9 +2185,14 @@ fn main() -> eframe::Result {
             let flag = |k: &str| shot.is_none() && cc.storage.and_then(|s| s.get_string(k)).is_some_and(|v| v == "true");
             // sidebars and ribbon start shown; the first frame's sync corrects everything
             let checks = |id: &str| matches!(id, "left" | "ribbon") || flag(id);
+            #[cfg(target_os = "macos")]
             let menu_q = menu::install(cc.egui_ctx.clone(), &checks);
+            // elsewhere the menu is drawn inside the window (`menu::egui_menu`)
             #[cfg(not(target_os = "macos"))]
-            let menu_q = menu::Queue::default();
+            let menu_q = {
+                let _ = &checks;
+                menu::Queue::default()
+            };
             install_fonts(&cc.egui_ctx);
             sys::set_wake(cc.egui_ctx.clone());
             if shot.is_none() {

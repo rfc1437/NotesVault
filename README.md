@@ -100,6 +100,10 @@ cargo test                 # unit tests
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 ```
 
+On Windows the web viewer uses WebView2. With the GNU toolchain (`x86_64-pc-windows-gnu`)
+the build script copies `WebView2Loader.dll` next to the executable; ship that DLL together
+with `notes-vault.exe`. The MSVC toolchain links the loader statically and needs no DLL.
+
 ## Release (macOS)
 
 ```sh
