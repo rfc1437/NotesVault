@@ -1,4 +1,5 @@
-"""Turn the square artwork (icon-source.png) into a macOS-style icon (AppIcon.png, AppIcon-512.png).
+"""Turn the square artwork (icon-source.png) into a macOS-style icon (AppIcon.png, AppIcon-512.png)
+and the Windows icon file AppIcon.ico that build.rs embeds in the executable.
 
 macOS icons are a rounded square ("squircle") of 824x824 inside a 1024x1024 canvas
 with a transparent margin and a soft shadow. Needs Pillow: python3 -m pip install pillow
@@ -48,7 +49,18 @@ def main() -> None:
     # smaller copy built into the program: eframe sets it as the Dock / window icon at runtime
     canvas.resize((512, 512), Image.LANCZOS).save(HERE / "AppIcon-512.png", optimize=True)
     print("wrote", HERE / "AppIcon.png", "and AppIcon-512.png")
+    write_ico()
     write_icon_composer()
+
+
+def write_ico() -> None:
+    """AppIcon.ico: the same picture at the sizes Windows uses for the taskbar, Start menu and
+    Explorer. Pinned shortcuts and Explorer read it from the executable, where build.rs puts it;
+    the running window gets AppIcon-512.png from eframe, so both look the same."""
+    art = Image.open(HERE / "AppIcon.png").convert("RGBA")
+    sizes = [(s, s) for s in (256, 128, 64, 48, 32, 24, 16)]
+    art.save(HERE / "AppIcon.ico", format="ICO", sizes=sizes)
+    print("wrote", HERE / "AppIcon.ico")
 
 
 def write_icon_composer() -> None:

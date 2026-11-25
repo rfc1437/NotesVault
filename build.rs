@@ -1,6 +1,12 @@
-//! On Windows with the GNU toolchain (`x86_64-pc-windows-gnu`) the `webview2-com-sys` crate
-//! links the WebView2 loader dynamically, so the program needs `WebView2Loader.dll` next to
-//! the executable or it refuses to start. This script copies the DLL from the crate into the
+//! Windows build steps.
+//!
+//! The executable gets `packaging/AppIcon.ico` as its icon resource. The running window sets
+//! its icon through eframe, but a shortcut pinned to the taskbar, the Start menu and Explorer
+//! read the icon from the executable itself and show a generic one when it has none.
+//!
+//! With the GNU toolchain (`x86_64-pc-windows-gnu`) the `webview2-com-sys` crate links the
+//! WebView2 loader dynamically, so the program needs `WebView2Loader.dll` next to the
+//! executable or it refuses to start. This script copies the DLL from the crate into the
 //! target directory. With the MSVC toolchain the loader is linked statically and nothing is
 //! needed.
 
@@ -8,10 +14,26 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
-        && env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
-    {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    embed_icon();
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         copy_webview2_loader();
+    }
+}
+
+/// Icon and version resource of the executable (needs `rc.exe` with MSVC, `windres` with GNU).
+fn embed_icon() {
+    let ico = "packaging/AppIcon.ico";
+    println!("cargo:rerun-if-changed={ico}");
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon(ico);
+    // shown by the taskbar tooltip, Task Manager and the file's Details tab
+    res.set("ProductName", "Notes Vault");
+    res.set("FileDescription", "Notes Vault");
+    if let Err(e) = res.compile() {
+        println!("cargo:warning=could not embed the icon resource: {e}");
     }
 }
 
