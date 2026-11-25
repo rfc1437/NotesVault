@@ -67,8 +67,25 @@ fn tool_btn(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> egui
     resp.on_hover_text(tip)
 }
 
+/// Toolbar dropdown. Its open state lives in `ui.data`, not in egui's popup memory: that
+/// memory holds one popup per viewport, so a combo box opened inside the menu would evict
+/// the menu and, with its button gone, never get drawn itself.
 fn menu<R>(resp: &egui::Response, add: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-    egui::Popup::menu(resp).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(add).map(|r| r.inner)
+    let ctx = resp.ctx.clone();
+    let key = resp.id.with("menu_open");
+    let mut open = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if resp.clicked() {
+        open = !open;
+    }
+    // a popup opened from inside the menu (a combo box) handles the clicks itself
+    let inner_popup = egui::Popup::is_any_open(&ctx);
+    let r = egui::Popup::menu(resp)
+        .open_bool(&mut open)
+        .close_behavior(if inner_popup { PopupCloseBehavior::IgnoreClicks } else { PopupCloseBehavior::CloseOnClickOutside })
+        .show(add)
+        .map(|r| r.inner);
+    ctx.data_mut(|d| d.insert_temp(key, open));
+    r
 }
 
 fn fmt_value(v: &Value, ix: &Index) -> String {
