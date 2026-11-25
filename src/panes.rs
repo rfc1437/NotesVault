@@ -128,13 +128,44 @@ impl App {
         self.apply_close(i);
     }
 
+    /// Put the tab at `from` into slot `to` of the current order (0 = first, `tabs.len()` = last).
+    /// The active tab stays active.
+    pub(crate) fn move_tab(&mut self, from: usize, to: usize) {
+        let n = self.tabs.len();
+        if from >= n || to > n {
+            return;
+        }
+        let to = if to > from { to - 1 } else { to };
+        if to == from {
+            return;
+        }
+        let t = self.tabs.remove(from);
+        self.tabs.insert(to, t);
+        self.active = if self.active == from {
+            to
+        } else if from < self.active && self.active <= to {
+            self.active - 1
+        } else if to <= self.active && self.active < from {
+            self.active + 1
+        } else {
+            self.active
+        };
+    }
+
     /// Tab headers of the pane whose tabs are in `self.tabs`.
     pub(crate) fn tab_strip(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>, avail: f32, h: f32, salt: usize) {
         let tw = (avail.max(100.0) / self.tabs.len().max(1) as f32).clamp(60.0, 230.0);
+        let mut rects = Vec::with_capacity(self.tabs.len());
+        // the tab being dragged along the strip, and whether it was dropped this frame
+        let mut drag: Option<(usize, bool)> = None;
         for (i, t) in self.tabs.iter().enumerate() {
             let title = tab_title(&t.tab);
             let on = i == self.active;
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, h), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, h), Sense::click_and_drag());
+            rects.push(r);
+            if resp.dragged() || resp.drag_stopped() {
+                drag = Some((i, resp.drag_stopped()));
+            }
             let tr = Rect::from_min_max(Pos2::new(r.left(), r.top() + 4.0), r.max);
             if on {
                 ui.painter().rect(tr, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, p.bg, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
@@ -174,6 +205,26 @@ impl App {
                     }
                 }
             });
+        }
+        // dragging a tab: an insertion cue at the slot under the pointer, dropping reorders
+        if let (Some((from, dropped)), Some(pos)) = (drag, ui.input(|i| i.pointer.interact_pos())) {
+            let slot = rects.iter().filter(|r| r.center().x < pos.x).count();
+            if slot != from && slot != from + 1 {
+                let x = rects.get(slot).map_or(rects[rects.len() - 1].right() + 2.0, |r| r.left() - 2.0);
+                let y = rects[from].y_range();
+                ui.painter().vline(x, (y.min + 6.0)..=(y.max - 2.0), Stroke::new(2.0, p.accent));
+                if dropped {
+                    acts.push(Act::MoveTab(from, slot));
+                }
+            }
+            if !dropped {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                egui::Area::new(Id::new(("tabdrag", salt))).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(ui.ctx(), |ui| {
+                    egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                        ui.label(tab_title(&self.tabs[from].tab));
+                    });
+                });
+            }
         }
         if icon_btn(ui, "plus", crate::i18n::tr("New tab"), false, p) {
             acts.push(Act::NewTab);
@@ -652,5 +703,39 @@ mod tests {
         assert_eq!(app.tab(), Tab::Note(PathBuf::from("a.md")));
         assert_eq!(web_address("example.org"), "https://example.org");
         assert!(web_address("rust egui").starts_with("https://duckduckgo.com/?q=rust"));
+    }
+
+    #[test]
+    fn move_tab_keeps_active() {
+        let dir = std::env::temp_dir().join("notesvault-movetab-test");
+        let _ = fs::create_dir_all(&dir);
+        for f in ["a.md", "b.md", "c.md"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
+        let mut app = App::new();
+        app.open_vault(dir);
+        app.open(PathBuf::from("a.md"), false);
+        app.open(PathBuf::from("b.md"), true);
+        app.open(PathBuf::from("c.md"), true);
+        let order = |app: &App| app.tabs.iter().map(|t| tab_title(&t.tab)).collect::<Vec<_>>();
+        assert_eq!((order(&app), app.active), (vec!["a".to_string(), "b".into(), "c".into()], 2));
+        // the active tab moves to the front and stays active
+        app.move_tab(2, 0);
+        assert_eq!((order(&app), app.active), (vec!["c".to_string(), "a".into(), "b".into()], 0));
+        // another tab moves past the active one, which keeps its identity
+        app.move_tab(1, 3);
+        assert_eq!((order(&app), app.tab()), (vec!["c".to_string(), "b".into(), "a".into()], Tab::Note(PathBuf::from("c.md"))));
+        app.active = 2;
+        app.move_tab(0, 2);
+        assert_eq!((order(&app), app.tab()), (vec!["b".to_string(), "c".into(), "a".into()], Tab::Note(PathBuf::from("a.md"))));
+        // dropping on its own slot or out of range changes nothing
+        app.move_tab(1, 1);
+        app.move_tab(1, 2);
+        app.move_tab(7, 0);
+        assert_eq!((order(&app), app.active), (vec!["b".to_string(), "c".into(), "a".into()], 2));
+        // the saved session carries the new order
+        let session = app.session();
+        let lines: Vec<&str> = session.lines().map(|l| l.split('\t').last().unwrap_or("")).collect();
+        assert_eq!(lines, ["2", "b.md", "c.md", "a.md"]);
     }
 }

@@ -237,6 +237,8 @@ enum Act {
     // UI helpers
     ToggleFolder(PathBuf),
     SelectTab(usize),
+    /// put the tab at .0 into slot .1 of the strip (before the tab now at that index)
+    MoveTab(usize, usize),
     StartRename(PathBuf),
     RenameBuf(String),
     AppendLine,
@@ -1302,6 +1304,7 @@ impl App {
                 self.live_edit = None;
                 self.active = i.min(self.tabs.len().saturating_sub(1));
             }
+            Act::MoveTab(from, to) => self.move_tab(from, to),
             Act::AppendLine => {
                 if let Tab::Note(rel) = self.tab() {
                     let mut t = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();

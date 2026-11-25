@@ -42,7 +42,7 @@ base you can browse, search and see as a graph.
 **Organizing and finding**
 - A file list with folders; create, rename, delete (into the vault's `.trash` folder) and
   bookmark files. Renaming a note updates the links that point to it.
-- Tabs with back/forward history. The open tabs of each vault come back on the next start.
+- Tabs with back/forward history; drag a tab along the strip to reorder it. The open tabs of each vault come back on the next start.
 - Full-text search, a quick switcher (⌘O / Ctrl+O) and a command palette (⌘P / Ctrl+P).
 - Right sidebar with backlinks (linked and unlinked mentions), outgoing links, all tags and
   the outline of the current note.
