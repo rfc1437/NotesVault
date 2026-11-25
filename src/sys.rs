@@ -221,3 +221,105 @@ pub fn speak(text: &str) -> Option<std::process::Child> {
     });
     Some(child)
 }
+
+/// Let the window be dragged onto a monitor with another scale.
+///
+/// When Windows reports a new DPI for a window being dragged, winit 0.30 moves and resizes the
+/// window itself, and on Windows 11 its arithmetic lands the window back on the monitor it came
+/// from, so it snaps back (rust-windowing/winit#4041, fixed only in winit 0.31). A subclass on
+/// each of our windows makes that move use the rectangle Windows suggested instead, which is what
+/// the fixed winit does. Safe to call every frame: windows already handled are skipped.
+#[cfg(target_os = "windows")]
+pub fn fix_dpi_drag() {
+    dpi_drag::subclass_all();
+}
+
+#[cfg(target_os = "windows")]
+mod dpi_drag {
+    use std::cell::{Cell, RefCell};
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS, WM_DPICHANGED, WM_NCDESTROY, WM_WINDOWPOSCHANGING};
+
+    const ID: usize = 0x4e56;
+
+    thread_local! {
+        /// The rectangle Windows suggested in the `WM_DPICHANGED` being handled right now.
+        static SUGGESTED: Cell<Option<RECT>> = const { Cell::new(None) };
+        /// Windows already subclassed. (comctl32's `GetWindowSubclass` would tell, but the
+        /// system32 copy loaded without a common-controls manifest does not export it by name.)
+        static DONE: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Subclass every top-level window of this thread (the main window and the pop-outs).
+    pub fn subclass_all() {
+        if !windows_11() {
+            return;
+        }
+        unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(add), 0) };
+    }
+
+    unsafe extern "system" fn add(hwnd: HWND, _: LPARAM) -> BOOL {
+        let new = DONE.with_borrow(|d| !d.contains(&hwnd));
+        if new && unsafe { SetWindowSubclass(hwnd, Some(hook), ID, 0) } != 0 {
+            DONE.with_borrow_mut(|d| d.push(hwnd));
+        }
+        1
+    }
+
+    /// winit's own handling of older Windows 10 builds is kept there, as upstream does.
+    fn windows_11() -> bool {
+        #[repr(C)]
+        struct OsVersionInfoW {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            csd: [u16; 128],
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn RtlGetVersion(v: *mut OsVersionInfoW) -> i32;
+        }
+        static WIN11: OnceLock<bool> = OnceLock::new();
+        *WIN11.get_or_init(|| {
+            let mut v: OsVersionInfoW = unsafe { std::mem::zeroed() };
+            v.size = std::mem::size_of::<OsVersionInfoW>() as u32;
+            let ok = unsafe { RtlGetVersion(&mut v) } >= 0;
+            ok && v.major >= 10 && v.build >= 22000
+        })
+    }
+
+    unsafe extern "system" fn hook(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        match msg {
+            WM_DPICHANGED => {
+                SUGGESTED.set(Some(unsafe { *(lp as *const RECT) }));
+                let r = unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+                SUGGESTED.set(None);
+                r
+            }
+            WM_WINDOWPOSCHANGING => {
+                // winit's SetWindowPos from inside its WM_DPICHANGED handler arrives here first
+                let p = unsafe { &mut *(lp as *mut WINDOWPOS) };
+                if p.flags & (SWP_NOMOVE | SWP_NOSIZE) == 0
+                    && let Some(s) = SUGGESTED.take()
+                {
+                    p.x = s.left;
+                    p.y = s.top;
+                    p.cx = s.right - s.left;
+                    p.cy = s.bottom - s.top;
+                }
+                unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+            }
+            WM_NCDESTROY => {
+                // the handle may be reused by a later window
+                DONE.with_borrow_mut(|d| d.retain(|h| *h != hwnd));
+                unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+            }
+            _ => unsafe { DefSubclassProc(hwnd, msg, wp, lp) },
+        }
+    }
+}

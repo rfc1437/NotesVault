@@ -1,5 +1,8 @@
 // A fast, local-first Markdown notes app: a vault is a plain folder of .md files.
 #![allow(deprecated)]
+// A GUI program on Windows: no console window next to the app window. Debug builds keep the
+// console so panics and prints stay visible while developing.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod base_glue;
 mod bases;
 mod canvas;

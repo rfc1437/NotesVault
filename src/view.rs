@@ -4,6 +4,8 @@ use super::*;
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "windows")]
+        sys::fix_dpi_drag();
         let p = pal(self.dark);
         let mut acts: Vec<Act> = vec![];
         let mac = cfg!(target_os = "macos");
