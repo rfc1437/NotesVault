@@ -154,10 +154,8 @@ impl App {
                     self.focus_title = true;
                 }
                 Out::Save => {
-                    if let (Some(rel), Some(v)) = (base_rel, self.vault.clone()) {
-                        if let Some((b, _)) = self.bases.get(rel) {
-                            let _ = fs::write(v.join(rel), b.to_text());
-                        }
+                    if let Some(text) = base_rel.and_then(|r| self.bases.get(r)).map(|(b, _)| b.to_text()) {
+                        self.write_vault(base_rel.unwrap(), &text);
                     }
                 }
                 Out::ExportCsv(csv) => {

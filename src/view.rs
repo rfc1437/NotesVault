@@ -25,8 +25,11 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        // autosave shortly after the last keystroke
-        if let Some((_, t)) = &self.dirty {
+        // changes other programs made to the vault (the watcher thread wakes us for them)
+        self.take_fs_events(&ctx);
+
+        // autosave shortly after the last keystroke (not while a conflict waits for a choice)
+        if let Some((_, t)) = self.dirty.as_ref().filter(|_| self.conflict.is_none()) {
             if t.elapsed() > Duration::from_millis(400) {
                 self.flush();
             } else {
@@ -493,6 +496,8 @@ impl eframe::App for App {
                 self.confirm_delete = None;
             }
         }
+
+        self.conflict_ui(&ctx, &p);
 
         if self.settings {
             self.settings_ui(&ctx, &p, &mut acts);

@@ -546,6 +546,7 @@ impl App {
                 let notes = std::mem::take(&mut self.notes);
                 let files = std::mem::take(&mut self.files);
                 let mut outs = vec![];
+                let mut save = None;
                 {
                     let resolve = |t: &str| resolve_in(&notes, &files, t);
                     let rx = Rx::new(p, size, &vault, &resolve);
@@ -554,14 +555,15 @@ impl App {
                         outs = canvas::show(ui, view, &rx, &note_text);
                         if view.dirty && !ui.input(|i| i.pointer.any_down()) {
                             view.dirty = false;
-                            if let Ok(s) = serde_json::to_string_pretty(&view.doc) {
-                                let _ = fs::write(vault.join(&rel), s);
-                            }
+                            save = serde_json::to_string_pretty(&view.doc).ok();
                         }
                     }
                 }
                 self.notes = notes;
                 self.files = files;
+                if let Some(s) = save {
+                    self.write_vault(&rel, &s);
+                }
                 for o in outs {
                     match o {
                         canvas::Out::OpenFile(f) => acts.push(Act::Open(PathBuf::from(f), true)),

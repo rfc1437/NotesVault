@@ -18,6 +18,7 @@ mod panes;
 mod props;
 mod sys;
 mod vaults;
+mod watch;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Vec2,
@@ -449,6 +450,14 @@ struct App {
     reveal: Option<PathBuf>,
     /// recently opened files (absolute paths), newest first
     recent: Vec<PathBuf>,
+    /// system change notifications for the vault folder (see watch.rs)
+    watch: Option<watch::Watch>,
+    /// the text last written per file, and when: our own changes are not outside changes
+    written: HashMap<PathBuf, (String, Instant)>,
+    /// open canvases and bases as last read from or written to disk
+    known: HashMap<PathBuf, String>,
+    /// a file changed on disk and here at the same time: ask which version to keep
+    conflict: Option<PathBuf>,
 }
 
 impl App {
@@ -553,6 +562,10 @@ impl App {
             doc_backlinks: false,
             reveal: None,
             recent: vec![],
+            watch: None,
+            written: HashMap::new(),
+            known: HashMap::new(),
+            conflict: None,
         }
     }
 
@@ -918,6 +931,10 @@ impl App {
         if fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false) {
             let _ = fs::write(dir.join("Welcome.md"), demo::WELCOME);
         }
+        self.watch = watch::Watch::new(&dir);
+        self.written.clear();
+        self.known.clear();
+        self.conflict = None;
         self.vault = Some(dir);
         self.tabs.clear();
         self.hist.clear();
@@ -994,6 +1011,7 @@ impl App {
             if !self.bases.contains_key(p) {
                 let txt = self.vault.as_ref().and_then(|v| fs::read_to_string(v.join(p)).ok()).unwrap_or_default();
                 self.bases.insert(p.clone(), (bases::Base::parse(&txt), bases::ui::BaseUi::default()));
+                self.known.insert(p.clone(), txt);
             }
         }
         if let Tab::Canvas(p) = &tab {
@@ -1001,6 +1019,7 @@ impl App {
                 let txt = self.vault.as_ref().and_then(|v| fs::read_to_string(v.join(p)).ok()).unwrap_or_default();
                 let doc = serde_json::from_str(&txt).unwrap_or_default();
                 self.canvases.insert(p.clone(), canvas::View::new(doc));
+                self.known.insert(p.clone(), txt);
             }
         }
         if let Some(i) = self.tabs.iter().position(|t| t.tab == tab) {
@@ -1085,10 +1104,10 @@ impl App {
 
     /// Write the pending edit to disk.
     fn flush(&mut self) {
-        if let (Some((rel, _)), Some(v)) = (self.dirty.take(), self.vault.clone()) {
-            if let Some(n) = self.note(&rel) {
-                let _ = fs::write(v.join(&rel), &n.text);
-                self.snapshot(&rel, &n.text);
+        if let Some((rel, _)) = self.dirty.take() {
+            if let Some(t) = self.note(&rel).map(|n| n.text.clone()) {
+                self.write_vault(&rel, &t);
+                self.snapshot(&rel, &t);
             }
         }
     }

@@ -47,12 +47,17 @@ pub fn set_wake(ctx: eframe::egui::Context) {
     let _ = WAKE.set(ctx);
 }
 
-#[cfg(target_os = "macos")]
-fn push_url(u: String) {
-    URLS.lock().unwrap().push(u);
+/// Repaint the window from another thread (a link arrived, a file changed).
+pub fn wake() {
     if let Some(c) = WAKE.get() {
         c.request_repaint();
     }
+}
+
+#[cfg(target_os = "macos")]
+fn push_url(u: String) {
+    URLS.lock().unwrap().push(u);
+    wake();
 }
 
 /// macOS delivers clicked URLs as an Apple Event ("GURL"), not as a program argument.

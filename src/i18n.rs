@@ -153,6 +153,7 @@ static DE: &[(&str, &str)] = &[
     ("Extra tall", "Sehr hoch"),
     ("Extract selection to new note", "Auswahl in neue Notiz verschieben"),
     ("File", "Ablage"),
+    ("File changed on disk", "Datei auf der Festplatte geändert"),
     ("File not found", "Datei nicht gefunden"),
     ("File recovery", "Dateiwiederherstellung"),
     ("File recovery: Open saved snapshots", "Dateiwiederherstellung: Gespeicherte Stände öffnen"),
@@ -320,6 +321,7 @@ static DE: &[(&str, &str)] = &[
     ("Options", "Optionen"),
     ("Outgoing links", "Ausgehende Links"),
     ("Outline", "Gliederung"),
+    ("Overwrite", "Überschreiben"),
     ("Paragraph", "Absatz"),
     ("Paste", "Einfügen"),
     ("Paste and Match Style", "Einfügen und Stil anpassen"),
@@ -342,6 +344,8 @@ static DE: &[(&str, &str)] = &[
     ("Reading view", "Leseansicht"),
     ("Redo", "Wiederholen"),
     ("Release Notes", "Versionshinweise"),
+    ("Reload", "Neu laden"),
+    ("Reload takes the version on disk and drops the changes made here. Overwrite keeps the version shown here and drops the outside changes.", "Neu laden übernimmt die Version auf der Festplatte und verwirft die hier gemachten Änderungen. Überschreiben behält die hier gezeigte Version und verwirft die Änderungen von außen."),
     ("Remove", "Entfernen"),
     ("Remove bookmark", "Lesezeichen entfernen"),
     ("Remove color", "Farbe entfernen"),
@@ -468,6 +472,7 @@ static DE: &[(&str, &str)] = &[
     ("“Create new unique note” puts notes named by date and time here. Empty = vault root folder.", "„Neue eindeutige Notiz“ legt nach Datum und Uhrzeit benannte Notizen hier ab. Leer = oberster Ordner des Tresors."),
     ("“Formula…” adds a condition in the formula syntax, e.g. price / pages > 0.05.", "„Formel…“ fügt eine Bedingung in Formelschreibweise hinzu, z. B. price / pages > 0.05."),
     ("“{target}” could not be found.", "„{target}“ wurde nicht gefunden."),
+    ("“{}” was changed by another program while it was being edited here.", "„{}“ wurde von einem anderen Programm geändert, während sie hier bearbeitet wurde."),
     ("↑↓ to navigate · Enter to insert · Esc to dismiss", "↑↓ wählen · Enter einfügen · Esc schließen"),
 ];
 

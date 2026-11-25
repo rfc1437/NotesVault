@@ -36,6 +36,10 @@ base you can browse, search and see as a graph.
 - PDFs open in a page viewer and audio files in a player, as tabs or embedded in notes.
 - Notes save automatically as you type. File recovery keeps snapshots of edited notes
   (every few minutes, kept for a week by default) that you can look at and restore.
+- Changes that other programs (an editor, a sync tool) make to the vault show up at once: the
+  system reports them, and open notes are reloaded in place with the cursor, selection and
+  scroll position kept. If a note was edited here at the same time, a dialog asks whether to
+  reload it or to overwrite the outside changes.
 - Note composer: merge a note into another one, or move the selected text into a new note.
 - Slides: a note split at `---` lines becomes a full-window presentation.
 
