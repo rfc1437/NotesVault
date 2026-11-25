@@ -2206,10 +2206,13 @@ fn main() -> eframe::Result {
     // Inside the macOS app bundle the Dock shows the bundle's icon, which the system styles like
     // every other app (Liquid Glass). An empty icon keeps eframe from replacing it with a picture.
     // Elsewhere (cargo run, Windows, Linux) the window gets our icon instead of eframe's logo.
+    // Windows icons fill their square, so the taskbar gets the picture without the Dock margin
+    // (packaging/make_icon.py), the same one build.rs embeds in the executable.
+    const WINDOW_ICON: &[u8] = if cfg!(target_os = "windows") { include_bytes!("../packaging/AppIcon-windows.png") } else { include_bytes!("../packaging/AppIcon-512.png") };
     let in_bundle = cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
     if in_bundle {
         viewport = viewport.with_icon(Arc::new(egui::IconData::default()));
-    } else if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/AppIcon-512.png")) {
+    } else if let Ok(icon) = eframe::icon_data::from_png_bytes(WINDOW_ICON) {
         viewport = viewport.with_icon(Arc::new(icon));
     }
     #[cfg(target_os = "macos")]

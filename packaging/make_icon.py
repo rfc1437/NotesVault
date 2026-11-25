@@ -1,5 +1,6 @@
 """Turn the square artwork (icon-source.png) into a macOS-style icon (AppIcon.png, AppIcon-512.png)
-and the Windows icon file AppIcon.ico that build.rs embeds in the executable.
+and the Windows pictures: AppIcon.ico that build.rs embeds in the executable and AppIcon-windows.png
+that the running window uses.
 
 macOS icons are a rounded square ("squircle") of 824x824 inside a 1024x1024 canvas
 with a transparent margin and a soft shadow. Needs Pillow: python3 -m pip install pillow
@@ -53,23 +54,39 @@ def main() -> None:
     write_icon_composer()
 
 
+def windows_picture() -> Image.Image:
+    """Windows icons are glyphs that fill their square (Chrome's ball, GitHub's cat), so the
+    taskbar gets the bare diamond cut out of its black surroundings and scaled to nearly the
+    whole canvas, with no tile. The macOS picture keeps the Dock's tile and margin, inside
+    which the stone was less than half the size of the neighbouring taskbar icons."""
+    diamond = cut_out_diamond()
+    scale = SIZE * 0.96 / max(diamond.size)
+    diamond = diamond.resize((round(diamond.width * scale), round(diamond.height * scale)), Image.LANCZOS)
+    out = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
+    out.paste(diamond, ((SIZE - diamond.width) // 2, (SIZE - diamond.height) // 2), diamond)
+    return out
+
+
 def write_ico() -> None:
-    """AppIcon.ico: the same picture at the sizes Windows uses for the taskbar, Start menu and
+    """AppIcon.ico: the Windows picture at the sizes Windows uses for the taskbar, Start menu and
     Explorer. Pinned shortcuts and Explorer read it from the executable, where build.rs puts it;
-    the running window gets AppIcon-512.png from eframe, so both look the same."""
-    art = Image.open(HERE / "AppIcon.png").convert("RGBA")
+    the running window gets AppIcon-windows.png from eframe, so both look the same."""
+    art = windows_picture()
+    art.resize((512, 512), Image.LANCZOS).save(HERE / "AppIcon-windows.png", optimize=True)
     sizes = [(s, s) for s in (256, 128, 64, 48, 32, 24, 16)]
     art.save(HERE / "AppIcon.ico", format="ICO", sizes=sizes)
-    print("wrote", HERE / "AppIcon.ico")
+    print("wrote", HERE / "AppIcon.ico", "and AppIcon-windows.png")
 
 
-def write_icon_composer() -> None:
-    """AppIcon.icon: an Icon Composer document (macOS 26 Liquid Glass). The diamond, cut out
-    of its black background, is one glass layer over a dark fill; the system adds the glass
-    rim, lighting, tinting and dark/clear looks like for every other app. Compiled by
-    `xcrun actool` in release-macos.sh."""
-    import json
+_DIAMOND: Image.Image | None = None
 
+
+def cut_out_diamond() -> Image.Image:
+    """The diamond from icon-source.png with its black background removed and the dark glow
+    around the stone faded to transparent, cropped to its bounds."""
+    global _DIAMOND
+    if _DIAMOND is not None:
+        return _DIAMOND
     src = Image.open(HERE / "icon-source.png").convert("RGB")
     # background = the black area connected to the corners
     marked = src.copy()
@@ -95,6 +112,18 @@ def write_icon_composer() -> None:
             else:
                 dpx[x, y] = (min(255, round(r / a)), min(255, round(g / a)), min(255, round(b / a)), round(a * 255))
     diamond = diamond.crop(diamond.getchannel("A").getbbox())
+    _DIAMOND = diamond
+    return diamond
+
+
+def write_icon_composer() -> None:
+    """AppIcon.icon: an Icon Composer document (macOS 26 Liquid Glass). The diamond, cut out
+    of its black background, is one glass layer over a dark fill; the system adds the glass
+    rim, lighting, tinting and dark/clear looks like for every other app. Compiled by
+    `xcrun actool` in release-macos.sh."""
+    import json
+
+    diamond = cut_out_diamond()
     # the diamond fills about 72% of the 1024 canvas, centred
     scale = 740 / max(diamond.size)
     diamond = diamond.resize((round(diamond.width * scale), round(diamond.height * scale)), Image.LANCZOS)
