@@ -2212,6 +2212,16 @@ fn main() -> eframe::Result {
         }));
     }
     let _ = quiet;
+    #[cfg(target_os = "windows")]
+    {
+        // wgpu picks Vulkan first, whose swapchain flickers under the Windows compositor on some
+        // drivers (Intel graphics among them) whenever the window repaints continuously, such as
+        // while the mouse moves. DirectX 12 is the native path. WGPU_BACKEND still overrides.
+        use eframe::{egui_wgpu::WgpuSetup, wgpu::Backends};
+        if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+            setup.instance_descriptor.backends = Backends::from_env().unwrap_or(Backends::DX12 | Backends::GL);
+        }
+    }
     if shot.is_some() {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
