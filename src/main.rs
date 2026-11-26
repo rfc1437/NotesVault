@@ -1584,6 +1584,12 @@ impl App {
                 if let Some(n) = self.note(&rel) {
                     let lines: Vec<&str> = n.text.split('\n').collect();
                     self.edit_buf = lines[s.min(lines.len())..(s + c).min(lines.len())].join("\n");
+                    // the undo history of the block edited before must not be replayed into this one
+                    let id = Id::new(("live", &rel));
+                    if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
+                        st.clear_undoer();
+                        st.store(ctx, id);
+                    }
                     self.live_edit = Some((rel, s, c));
                     self.edit_focus = true;
                 }
@@ -1921,8 +1927,38 @@ impl App {
         let edit_click = self.edit_click.take();
         let mut ac = std::mem::take(&mut self.ac);
         let mut op = self.edit_op.take();
+        let live_id = Id::new(("live", rel));
+        // rendered text is not selectable here: dragging over a block opens it and selects in the editor
+        ui.style_mut().interaction.selectable_labels = false;
+        let drag_from = ui
+            .input(|i| if i.pointer.primary_down() && i.pointer.is_decidedly_dragging() { i.pointer.press_origin() } else { None })
+            .filter(|o| !focus && ui.ctx().dragged_id() != Some(live_id) && ui.ctx().layer_id_at(*o) == Some(ui.layer_id()) && ui.clip_rect().contains(*o));
+        // the selection runs on into the neighbouring blocks: the editor grows over them,
+        // so the selected text is always one continuous piece of Markdown
+        use egui::text::{CCursor, CCursorRange};
+        let chars = |n: usize| CCursorRange::two(CCursor::new(0), CCursor::new(n));
+        let cursor = egui::TextEdit::load_state(ui.ctx(), live_id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index.0);
+        let drag_y = ui.input(|i| i.pointer.latest_pos()).filter(|_| ui.ctx().dragged_id() == Some(live_id)).map(|p| p.y);
+        let (mut grow_up, mut grow_down, mut grow_all) = (false, false, false);
+        if let Some(c) = cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))) {
+            let (top, end) = (!buf.chars().take(c).any(|ch| ch == '\n'), buf.chars().count());
+            let bottom = !buf.chars().skip(c).any(|ch| ch == '\n');
+            ui.input(|i| {
+                // the modifiers of the event itself: a menu command sends the key without holding them
+                let hit = |k: Key, shift: bool, cmd: bool| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.shift == shift && modifiers.command == cmd));
+                grow_up = (top && hit(Key::ArrowUp, true, false)) || (c == 0 && hit(Key::ArrowLeft, true, false));
+                grow_down = (bottom && hit(Key::ArrowDown, true, false)) || (c == end && hit(Key::ArrowRight, true, false));
+                grow_all = hit(Key::A, false, true);
+            });
+        }
+        let mut grow = editing.map(|(s, c)| (s, s + c));
+        let (mut prev_blk, mut next_blk) = (None, None);
         let mut editor = |ui: &mut egui::Ui, buf: &mut String, acts: &mut Vec<Act>, s: usize, ac: &mut complete::Ac| {
-            let (r, ch) = complete::editor(ui, Id::new(("live", rel)), buf, 1, size, p, &names, ac, focus, edit_click, &mut op);
+            let (r, ch) = complete::editor(ui, live_id, buf, 1, size, p, &names, ac, focus, edit_click, &mut op);
+            // opened by a drag: the editor takes the drag over, so it goes on selecting
+            if focus && ui.input(|i| i.pointer.primary_down()) {
+                ui.ctx().set_dragged_id(live_id);
+            }
             if r.lost_focus() {
                 acts.push(Act::StopEdit(s));
             }
@@ -1951,6 +1987,19 @@ impl App {
             }
             let before = clicks.len();
             let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks)).response;
+            if let (Some(g), Some((es, ec))) = (&mut grow, editing) {
+                if e <= es {
+                    prev_blk = Some(s);
+                    if drag_y.is_some_and(|y| y < r.rect.bottom()) {
+                        g.0 = g.0.min(s);
+                    }
+                } else if s >= es + ec {
+                    next_blk = next_blk.or(Some(e));
+                    if drag_y.is_some_and(|y| y > r.rect.top()) {
+                        g.1 = g.1.max(e);
+                    }
+                }
+            }
             // an embedded base is interactive: its source opens on double-click only
             let is_base = lines[s].trim_start().starts_with("```base") || (lines[s].contains("![[") && lines[s].to_lowercase().contains(".base"));
             let hit = if is_base { ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) } else { click };
@@ -1963,6 +2012,10 @@ impl App {
             if hit && clicks.len() == before && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
                 self.edit_click = ui.input(|i| i.pointer.interact_pos());
+            }
+            if let Some(o) = drag_from.filter(|o| !is_base && r.rect.expand2(Vec2::new(0.0, 3.0)).contains(*o)) {
+                acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
+                self.edit_click = Some(o);
             }
             prev_end = e;
         }
@@ -1990,6 +2043,34 @@ impl App {
                 all.splice(es.min(all.len())..(es + ec).min(all.len()), new);
                 self.set_text(rel, all.join("\n"));
                 self.live_edit = Some((rel.to_path_buf(), es, nc));
+            }
+        }
+        if let (Some((mut ns, mut ne)), Some((es, ec)), false) = (grow, editing, changed) {
+            if grow_up {
+                ns = prev_blk.unwrap_or(ns).min(ns);
+            }
+            if grow_down {
+                ne = next_blk.unwrap_or(ne).max(ne);
+            }
+            if grow_all {
+                (ns, ne) = (body_start.min(ns), lines.len());
+            }
+            let (es, ne) = (es.min(lines.len()), ne.min(lines.len()));
+            if ns < es || ne > es + ec {
+                let shift: usize = lines[ns..es].iter().map(|l| l.chars().count() + 1).sum();
+                buf = lines[ns..ne].join("\n");
+                self.live_edit = Some((rel.to_path_buf(), ns, ne - ns));
+                let mut st = egui::TextEdit::load_state(ui.ctx(), live_id).unwrap_or_default();
+                let range = if grow_all {
+                    Some(chars(buf.chars().count()))
+                } else {
+                    st.cursor.char_range().map(|r| CCursorRange { primary: CCursor::new(r.primary.index.0 + shift), secondary: CCursor::new(r.secondary.index.0 + shift), ..r })
+                };
+                st.cursor.set_char_range(range);
+                // the undo history belongs to the old, shorter text
+                st.clear_undoer();
+                st.store(ui.ctx(), live_id);
+                ui.ctx().request_repaint();
             }
         }
         self.edit_buf = buf;
@@ -2447,6 +2528,95 @@ mod tests {
         fresh.restore_session(&(s + "\nlive\tgone.md"));
         assert_eq!(fresh.tabs.len(), 3);
         assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
+    }
+
+    /// Live Preview: dragging over a rendered block selects in its editor, Backspace deletes that.
+    #[test]
+    fn drag_selects_and_deletes() {
+        let first = drag_delete("hello world\n\nsecond", egui::pos2(75.0, 12.0));
+        assert!(first.len() < "hello world\n\nsecond".len() - 1 && first.ends_with("\n\nsecond"), "{first:?}");
+        // from the middle of one paragraph into the middle of a later one
+        let text = "hello world\n\n- one\n- two\n\nlast paragraph here";
+        let ys: Vec<String> = (2..12).map(|k| drag_delete(text, egui::pos2(75.0, k as f32 * 12.0))).collect();
+        assert!(ys.iter().any(|t| !t.contains('\n') && t.starts_with("hel") && t.ends_with("here") && t.len() < 30), "{ys:?}");
+    }
+    /// Shift+Up grows the editor over the block above, Select All takes the whole note.
+    #[test]
+    fn keys_select_across_blocks() {
+        let dir = std::env::temp_dir().join("notizen-keysel-test");
+        let _ = fs::create_dir_all(&dir);
+        fs::write(dir.join("a.md"), "first\n\nsecond").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        let rel = PathBuf::from("a.md");
+        app.open(rel.clone(), false);
+        let ctx = egui::Context::default();
+        let p = pal(true);
+        app.apply(Act::StartEdit(rel.clone(), 2, 1), &ctx);
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        for frame in 0..10 {
+            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            match frame {
+                3 => {
+                    input.events.push(key(Key::ArrowUp, Modifiers::SHIFT));
+                }
+                5 => assert_eq!(app.live_edit, Some((rel.clone(), 0, 3))),
+                6 => {
+                    input.events.push(key(Key::A, Modifiers::COMMAND));
+                }
+                8 => input.events.push(key(Key::Backspace, Modifiers::NONE)),
+                _ => {}
+            }
+            let mut acts = vec![];
+            let mut out = ctx.run_ui(input, |ui| {
+                let resolve = |_: &str| None;
+                let rx = Rx::new(&p, 14.0, &dir, &resolve);
+                app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
+            });
+            out.textures_delta.clear();
+            for a in acts {
+                app.apply(a, &ctx);
+            }
+        }
+        assert_eq!(app.note(&rel).unwrap().text, "");
+    }
+    #[cfg(test)]
+    fn drag_delete(start: &str, to: egui::Pos2) -> String {
+        let dir = std::env::temp_dir().join(format!("notizen-drag-test-{}-{}", start.len(), to.y));
+        let _ = fs::create_dir_all(&dir);
+        fs::write(dir.join("a.md"), start).unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        let rel = PathBuf::from("a.md");
+        app.open(rel.clone(), false);
+        let ctx = egui::Context::default();
+        let p = pal(true);
+        let from = egui::pos2(30.0, 12.0);
+        for frame in 0..12 {
+            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            let ev = &mut input.events;
+            match frame {
+                2 => {
+                    ev.push(egui::Event::PointerMoved(from));
+                    ev.push(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                }
+                3..=7 => ev.push(egui::Event::PointerMoved(to)),
+                8 => ev.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }),
+                10 => ev.push(egui::Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
+                _ => {}
+            }
+            let mut acts = vec![];
+            let mut out = ctx.run_ui(input, |ui| {
+                let resolve = |_: &str| None;
+                let rx = Rx::new(&p, 14.0, &dir, &resolve);
+                app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
+            });
+            out.textures_delta.clear();
+            for a in acts {
+                app.apply(a, &ctx);
+            }
+        }
+        app.note(&rel).unwrap().text.clone()
     }
 
     #[test]

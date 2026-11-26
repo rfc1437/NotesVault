@@ -510,15 +510,66 @@ fn split_marker(line: &str) -> (&str, &str, &str) {
     (indent, &t[..n], &t[n..])
 }
 
+/// Lines a selection over several lines leaves alone: blank lines, table rows, rules.
+fn keep_line(t: &str) -> bool {
+    t.is_empty() || t.starts_with('|') || (t.len() >= 3 && ["-", "*", "_"].iter().any(|c| t.replace(' ', "").trim_matches(c.chars().next().unwrap()).is_empty()))
+}
+
+fn is_fence(t: &str) -> bool {
+    t.starts_with("```") || t.starts_with("~~~")
+}
+
+/// Rewrite the selected text (bytes ba..bb) line by line, so the structure survives:
+/// heading/list/quote markers stay in front, and a selection over several lines
+/// skips blank lines, table rows, rules and code blocks. Returns the new selection (chars).
+fn map_lines(text: &mut String, ba: usize, bb: usize, f: impl Fn(&str) -> String) -> (usize, usize) {
+    let multi = text[ba..bb].contains('\n');
+    let mut out = String::with_capacity(text.len() + 16);
+    let (mut fence, mut pos) = (false, 0);
+    let (mut first, mut last) = (None, 0);
+    for line in text.split('\n') {
+        let (ls, le) = (pos, pos + line.len());
+        pos = le + 1;
+        if ls > 0 {
+            out.push('\n');
+        }
+        let t = line.trim_start();
+        let skip = multi && (fence || is_fence(t) || keep_line(t));
+        fence ^= is_fence(t);
+        let (indent, marker, _) = split_marker(line);
+        let (s, e) = (ba.max(ls + indent.len() + marker.len()), bb.min(le));
+        let core = if skip || s >= e { "" } else { text[s..e].trim() };
+        if core.is_empty() {
+            out.push_str(line);
+            continue;
+        }
+        let cs = s + text[s..e].len() - text[s..e].trim_start().len();
+        out.push_str(&text[ls..cs]);
+        first.get_or_insert(out.len());
+        out.push_str(&f(core));
+        last = out.len();
+        out.push_str(&text[cs + core.len()..le]);
+    }
+    let Some(first) = first else { return (text[..ba].chars().count(), text[..bb].chars().count()) };
+    let sel = (out[..first].chars().count(), out[..last].chars().count());
+    *text = out;
+    sel
+}
+
 /// Apply `op` to the char range a..b of `text`; returns the new selection (chars).
 pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usize) {
     let (ba, bb) = (byte(text, a), byte(text, b));
     match op {
-        EditOp::Wrap(pre, post) => {
-            let sel = text[ba..bb].to_string();
-            text.replace_range(ba..bb, &format!("{pre}{sel}{post}"));
+        // nothing selected: an empty pair with the cursor inside
+        EditOp::Wrap(pre, post) if ba == bb => {
+            text.insert_str(ba, &format!("{pre}{post}"));
             let s = a + pre.chars().count();
-            (s, s + sel.chars().count())
+            (s, s)
+        }
+        EditOp::Wrap(pre, post) => {
+            let (s, e) = map_lines(text, ba, bb, |t| format!("{pre}{t}{post}"));
+            // one line: select the text inside the markers
+            if text.chars().skip(s).take(e - s).any(|c| c == '\n') { (s, e) } else { (s + pre.chars().count(), e - post.chars().count()) }
         }
         EditOp::Insert(ins) => {
             let (before, after) = ins.split_once('\u{0}').unwrap_or((ins.as_str(), ""));
@@ -526,27 +577,31 @@ pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usiz
             let c = a + before.chars().count();
             (c, c)
         }
-        EditOp::Clear => {
-            let mut sel = text[ba..bb].to_string();
-            for m in ["**", "__", "~~", "==", "*", "_", "`"] {
-                sel = sel.replace(m, "");
-            }
-            let n = sel.chars().count();
-            text.replace_range(ba..bb, &sel);
-            (a, a + n)
-        }
+        EditOp::Clear => map_lines(text, ba, bb, |t| ["**", "__", "~~", "==", "*", "_", "`"].iter().fold(t.to_string(), |t, m| t.replace(m, ""))),
         EditOp::Line(l) => {
             let ls = text[..ba].rfind('\n').map_or(0, |i| i + 1);
             let le = text[bb..].find('\n').map_or(text.len(), |i| bb + i);
             let block = text[ls..le].to_string();
             let mut lines: Vec<String> = Vec::new();
-            for (k, line) in block.split('\n').enumerate() {
+            // several lines: blank lines, tables, rules and code blocks keep out of it
+            let multi = block.contains('\n');
+            let mut fence = text[..ls].split('\n').filter(|l| is_fence(l.trim_start())).count() % 2 == 1;
+            let mut k = 0;
+            for line in block.split('\n') {
+                let t = line.trim_start();
+                let skip = multi && (fence || is_fence(t) || keep_line(t));
+                fence ^= is_fence(t);
+                if skip {
+                    lines.push(line.to_string());
+                    continue;
+                }
+                k += 1;
                 let (indent, marker, rest) = split_marker(line);
                 let want = match l {
                     LineOp::Heading(0) => String::new(),
                     LineOp::Heading(n) => format!("{} ", "#".repeat(*n)),
                     LineOp::Bullet => "- ".into(),
-                    LineOp::Number => format!("{}. ", k + 1),
+                    LineOp::Number => format!("{k}. "),
                     LineOp::Task => "- [ ] ".into(),
                     LineOp::Quote => "> ".into(),
                 };
@@ -579,6 +634,22 @@ mod tests {
         let mut t = String::from("a\nb");
         apply(&mut t, 0, 3, &EditOp::Line(LineOp::Task));
         assert_eq!(t, "- [ ] a\n- [ ] b");
+        // over several lines the structure stays: markers, blank lines, code
+        let src = "# Title\n\n- one\n- two\n\n```\ncode\n```\nend";
+        let mut t = String::from(src);
+        let n = t.chars().count();
+        apply(&mut t, 0, n, &EditOp::Wrap("**", "**"));
+        assert_eq!(t, "# **Title**\n\n- **one**\n- **two**\n\n```\ncode\n```\n**end**");
+        let n = t.chars().count();
+        apply(&mut t, 0, n, &EditOp::Clear);
+        assert_eq!(t, src);
+        // from the middle of one line to the middle of another
+        let mut t = String::from("- alpha beta\n- gamma delta");
+        apply(&mut t, 8, 20, &EditOp::Wrap("*", "*"));
+        assert_eq!(t, "- alpha *beta*\n- *gamma* delta");
+        let mut t = String::from("a\n\nb");
+        apply(&mut t, 0, 4, &EditOp::Line(LineOp::Number));
+        assert_eq!(t, "1. a\n\n2. b");
         let mut t = String::from("x");
         assert_eq!(apply(&mut t, 1, 1, &EditOp::Insert("[[\u{0}]]".into())), (3, 3));
         assert_eq!(t, "x[[]]");
@@ -645,6 +716,34 @@ mod tests {
         assert!(open, "menu open after right-click");
         assert!(focused, "editor keeps the focus");
         assert_eq!(text, "hello world");
+    }
+    /// Backspace / Delete remove the selection, typing replaces it.
+    #[test]
+    fn selection_is_deleted_or_replaced() {
+        let run = |ev: egui::Event| {
+            let ctx = egui::Context::default();
+            let p = md::pal(true);
+            let mut text = String::from("hello world");
+            let mut ac = Ac::default();
+            for frame in 0..5 {
+                let mut input = egui::RawInput { focused: true, ..Default::default() };
+                if frame == 2 {
+                    input.events.push(egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND });
+                }
+                if frame == 4 {
+                    input.events.push(ev.clone());
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
+                });
+                out.textures_delta.clear();
+            }
+            text
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        assert_eq!(run(key(Key::Backspace)), "");
+        assert_eq!(run(key(Key::Delete)), "");
+        assert_eq!(run(egui::Event::Text("x".into())), "x");
     }
     #[test]
     fn enter_in_editor_continues_list() {
