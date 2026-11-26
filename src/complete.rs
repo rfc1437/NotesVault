@@ -6,8 +6,17 @@ use eframe::egui::{self, Align2, FontId, Id, Key, Modifiers, Pos2, RichText, Str
 #[derive(Default)]
 pub struct Ac {
     sel: usize,
-    active: bool,
+    pub(crate) active: bool,
     dismissed: Option<String>,
+    /// where the cursor was after the last frame: on the first / last row, and its screen x.
+    /// Live Preview moves on into the neighbouring block from there.
+    pub(crate) top_row: bool,
+    pub(crate) bottom_row: bool,
+    pub(crate) cursor_x: f32,
+    /// Page Up / Down wanted to go to this screen position, outside the editor's text
+    pub(crate) page_to: Option<Pos2>,
+    /// Delete line / cut line removed all of the editor's text: its lines are to go too
+    pub(crate) gone: bool,
 }
 
 thread_local! {
@@ -244,6 +253,24 @@ pub fn indent_line(text: &mut String, ci: usize, more: bool) -> usize {
     ci.saturating_sub(cut).max(text[..s].chars().count())
 }
 
+/// Bytes of the whole lines the char range a..b touches (without the last line break).
+fn line_span(text: &str, a: usize, b: usize) -> (usize, usize) {
+    let (ba, bb) = (byte(text, a), byte(text, b));
+    (text[..ba].rfind('\n').map_or(0, |i| i + 1), text[bb..].find('\n').map_or(text.len(), |i| bb + i))
+}
+
+/// Remove the lines ls..le with their line break; returns the cursor (chars): the start of the
+/// line that moved up, or of the last line when the end was removed.
+fn remove_lines(text: &mut String, ls: usize, le: usize) -> usize {
+    if le < text.len() {
+        text.replace_range(ls..le + 1, "");
+        text[..ls].chars().count()
+    } else {
+        text.truncate(ls.saturating_sub(1));
+        text[..text.rfind('\n').map_or(0, |i| i + 1)].chars().count()
+    }
+}
+
 /// Show the editor. `focus`: take the focus now and put the cursor at `click` (or the end).
 /// Returns (response, changed).
 #[allow(clippy::too_many_arguments)]
@@ -260,7 +287,36 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     }
     // Enter continues lists and quotes, Tab / Shift+Tab indent list items
     let mut structured = false;
+    (ac.gone, ac.page_to) = (false, None);
     if ui.memory(|m| m.has_focus(id)) && !ac.active {
+        let range = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
+        if let Some(r) = range {
+            let (a, b) = (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0));
+            let mut cursor = None;
+            // Escape drops the selection and keeps the cursor
+            if a != b && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                cursor = Some(r.primary.index.0);
+            }
+            // Cmd+Shift+K deletes the line(s); copy and cut without a selection take the whole line
+            let del = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K));
+            let (copy, cut) = ui.input(|i| (a == b && i.events.contains(&egui::Event::Copy), a == b && i.events.contains(&egui::Event::Cut)));
+            if del || copy || cut {
+                let (ls, le) = line_span(text, a, b);
+                if copy || cut {
+                    ui.ctx().copy_text(format!("{}\n", &text[ls..le]));
+                }
+                if del || cut {
+                    ac.gone = ls == 0 && le == text.len();
+                    cursor = Some(remove_lines(text, ls, le));
+                    structured = true;
+                }
+            }
+            if let Some(c) = cursor {
+                let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(c))));
+                st.store(ui.ctx(), id);
+            }
+        }
         let range = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
         if let Some(r) = range.filter(|r| r.primary.index == r.secondary.index) {
             let ci = r.primary.index.0;
@@ -292,6 +348,33 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     };
     let out = egui::TextEdit::multiline(text).id(id).frame(egui::Frame::NONE).margin(Vec2::ZERO).desired_width(f32::INFINITY).desired_rows(rows).lock_focus(true).layouter(&mut lay).show(ui);
     let resp = out.response.response.clone();
+    if let Some(cr) = out.cursor_range {
+        let row = out.galley.layout_from_cursor(cr.primary).row;
+        (ac.top_row, ac.bottom_row) = (row == 0, row + 1 >= out.galley.rows.len());
+        ac.cursor_x = out.galley_pos.x + out.galley.pos_from_cursor(cr.primary).min.x;
+        if resp.has_focus() && !ac.active {
+            // with a selection Escape must reach us (above) instead of taking the focus away
+            if cr.primary != cr.secondary {
+                ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true }));
+            }
+            // Page Up / Down: the cursor moves by most of the visible height
+            let page = ui.input(|i| i.key_pressed(Key::PageDown) as i32 - i.key_pressed(Key::PageUp) as i32) as f32;
+            if page != 0.0 {
+                let cur = out.galley.pos_from_cursor(cr.primary);
+                let v = Vec2::new(cur.min.x, cur.center().y + page * ui.clip_rect().height() * 0.9);
+                let h = out.galley.rect.height();
+                if v.y < 0.0 || v.y > h {
+                    ac.page_to = Some(out.galley_pos + v);
+                }
+                let at = out.galley.cursor_from_pos(Vec2::new(v.x, v.y.clamp(0.0, (h - 1.0).max(0.0))));
+                let secondary = if ui.input(|i| i.modifiers.shift) { cr.secondary } else { at };
+                let mut st = out.state.clone();
+                st.cursor.set_char_range(Some(CCursorRange { primary: at, secondary, ..cr }));
+                st.store(ui.ctx(), id);
+                ui.scroll_to_rect(out.galley.pos_from_cursor(at).translate(out.galley_pos.to_vec2()), None);
+            }
+        }
+    }
     // right-click menu; the text keeps the focus (and its selection) while it is open
     if OPEN_MENU.with(|o| o.take()) {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -319,10 +402,16 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     if focus {
         resp.request_focus();
         let at = match click {
-            Some(pos) => out.galley.cursor_from_pos(pos - out.galley_pos),
+            // clamped into the text: a position far above / below means its first / last row
+            Some(pos) => {
+                let v = pos - out.galley_pos;
+                out.galley.cursor_from_pos(Vec2::new(v.x.clamp(-1e5, 1e5), v.y.clamp(0.0, (out.galley.rect.height() - 1.0).max(0.0))))
+            }
             None => CCursor::new(text.chars().count()),
         };
         set_cursor(ui, at);
+        // opened from the keyboard, the line may be outside the view
+        ui.scroll_to_rect(out.galley.pos_from_cursor(at).translate(out.galley_pos.to_vec2()), None);
     }
 
     // a pending Format/Insert menu action applies to the focused editor
@@ -744,6 +833,42 @@ mod tests {
         assert_eq!(run(key(Key::Backspace)), "");
         assert_eq!(run(key(Key::Delete)), "");
         assert_eq!(run(egui::Event::Text("x".into())), "x");
+    }
+    /// Escape drops a selection, Cmd+Shift+K deletes the line, cut without a selection takes the line.
+    #[test]
+    fn line_shortcuts() {
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let run = |evs: &[egui::Event]| {
+            let ctx = egui::Context::default();
+            let p = md::pal(true);
+            let mut text = String::from("one\ntwo\nthree");
+            let mut ac = Ac::default();
+            let mut copied = String::new();
+            for frame in 0..(4 + evs.len() * 2) {
+                let mut input = egui::RawInput { focused: true, ..Default::default() };
+                // the cursor starts at the end, in "three"
+                if frame >= 4 && frame % 2 == 0 {
+                    input.events.push(evs[(frame - 4) / 2].clone());
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
+                });
+                for c in &out.platform_output.commands {
+                    if let egui::OutputCommand::CopyText(t) = c {
+                        copied = t.clone();
+                    }
+                }
+                out.textures_delta.clear();
+            }
+            (text, copied)
+        };
+        let up = key(Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(run(&[key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT)]).0, "one\ntwo");
+        assert_eq!(run(&[up.clone(), key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT), egui::Event::Text("x".into())]).0, "one\nxthree");
+        assert_eq!(run(&[up.clone(), egui::Event::Cut]), ("one\nthree".into(), "two\n".into()));
+        assert_eq!(run(&[egui::Event::Copy]), ("one\ntwo\nthree".into(), "three\n".into()));
+        // select all, Escape, type: nothing is replaced and the editor still has the focus
+        assert_eq!(run(&[key(Key::A, Modifiers::COMMAND), key(Key::Escape, Modifiers::NONE), egui::Event::Text("x".into())]).0, "one\ntwo\nthreex");
     }
     #[test]
     fn enter_in_editor_continues_list() {

@@ -1952,6 +1952,9 @@ impl App {
             });
         }
         let mut grow = editing.map(|(s, c)| (s, s + c));
+        // Page Up / Down left the editor: the block at that position opens
+        let page_to = ac.page_to.take();
+        let mut page_blk = None;
         let (mut prev_blk, mut next_blk) = (None, None);
         let mut editor = |ui: &mut egui::Ui, buf: &mut String, acts: &mut Vec<Act>, s: usize, ac: &mut complete::Ac| {
             let (r, ch) = complete::editor(ui, live_id, buf, 1, size, p, &names, ac, focus, edit_click, &mut op);
@@ -1967,7 +1970,41 @@ impl App {
         let mut prev_end = 0;
         // the properties above the text are drawn by properties_ui
         let body_start = props::parse(&text).map_or(0, |(_, s)| s);
-        for (s, e) in md::blocks(&lines).into_iter().filter(|(s, _)| *s >= body_start && !hidden(*s)) {
+        let blocks = md::blocks(&lines);
+        // cursor keys leave the editor at its edges: the neighbouring line opens for editing
+        // (as in Obsidian, where the whole note is one text the cursor walks through)
+        if let (Some((es, ec)), Some(c), false) = (editing, cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))), ac.active) {
+            let visible = |l: &usize| !hidden(*l);
+            let above = (body_start..es.min(lines.len())).rev().find(visible);
+            let below = (es + ec..lines.len()).find(visible);
+            let (first, last) = ((body_start..lines.len()).find(visible), (body_start..lines.len()).rev().find(visible));
+            let (inf, end) = (f32::INFINITY, buf.chars().count());
+            let nav = ui.input(|i| {
+                let key = |k: Key, cmd: bool| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.command == cmd && !modifiers.shift && !modifiers.alt));
+                if key(Key::ArrowUp, true) || key(Key::Home, true) {
+                    first.map(|l| (l, Pos2::new(-inf, -inf)))
+                } else if key(Key::ArrowDown, true) || key(Key::End, true) {
+                    last.map(|l| (l, Pos2::new(inf, inf)))
+                } else if key(Key::ArrowUp, false) && ac.top_row {
+                    above.map(|l| (l, Pos2::new(ac.cursor_x, inf)))
+                } else if key(Key::ArrowDown, false) && ac.bottom_row {
+                    below.map(|l| (l, Pos2::new(ac.cursor_x, -inf)))
+                } else if key(Key::ArrowLeft, false) && c == 0 {
+                    above.map(|l| (l, Pos2::new(inf, inf)))
+                } else if key(Key::ArrowRight, false) && c == end {
+                    below.map(|l| (l, Pos2::new(-inf, -inf)))
+                } else {
+                    None
+                }
+            });
+            if let Some((l, at)) = nav.filter(|(l, _)| *l < es || *l >= es + ec) {
+                // a blank line between blocks is a line of its own
+                let (s, e) = blocks.iter().copied().find(|(s, e)| l >= *s && l < *e).unwrap_or((l, l + 1));
+                acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
+                self.edit_click = Some(at);
+            }
+        }
+        for (s, e) in blocks.into_iter().filter(|(s, _)| *s >= body_start && !hidden(*s)) {
             if let Some((es, ec)) = editing {
                 if s < es + ec && e > es {
                     if !placed {
@@ -1988,6 +2025,13 @@ impl App {
             let before = clicks.len();
             let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks)).response;
             if let (Some(g), Some((es, ec))) = (&mut grow, editing) {
+                if let Some(pg) = page_to {
+                    if e <= es && page_blk.is_none() && pg.y <= r.rect.bottom() {
+                        page_blk = Some((s, e));
+                    } else if s >= es + ec && pg.y >= r.rect.top() {
+                        page_blk = Some((s, e));
+                    }
+                }
                 if e <= es {
                     prev_blk = Some(s);
                     if drag_y.is_some_and(|y| y < r.rect.bottom()) {
@@ -2035,14 +2079,24 @@ impl App {
                 acts.push(Act::AppendLine);
             }
         }
+        if let (Some((s, e)), Some(pg)) = (page_blk, page_to) {
+            acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
+            self.edit_click = Some(pg);
+        }
         if changed {
             if let Some((es, ec)) = editing {
                 let mut all: Vec<&str> = lines.clone();
-                let new: Vec<&str> = buf.split('\n').collect();
+                // delete line / cut line took the whole editor: its lines go, the next line opens
+                let gone = ac.gone && all.len() > ec;
+                let new: Vec<&str> = if gone { vec![] } else { buf.split('\n').collect() };
                 let nc = new.len();
                 all.splice(es.min(all.len())..(es + ec).min(all.len()), new);
                 self.set_text(rel, all.join("\n"));
                 self.live_edit = Some((rel.to_path_buf(), es, nc));
+                if gone {
+                    acts.push(Act::StartEdit(rel.to_path_buf(), es.min(all.len() - 1), 1));
+                    self.edit_click = Some(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY));
+                }
             }
         }
         if let (Some((mut ns, mut ne)), Some((es, ec)), false) = (grow, editing, changed) {
@@ -2579,6 +2633,68 @@ mod tests {
             }
         }
         assert_eq!(app.note(&rel).unwrap().text, "");
+    }
+    /// Cursor keys walk out of the editor into the lines above and below it.
+    #[test]
+    fn arrows_move_between_blocks() {
+        let dir = std::env::temp_dir().join("notizen-arrows-test");
+        let _ = fs::create_dir_all(&dir);
+        fs::write(dir.join("a.md"), "first\n\nsecond\nline\n\nthird").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        let rel = PathBuf::from("a.md");
+        app.open(rel.clone(), false);
+        let ctx = egui::Context::default();
+        let p = pal(true);
+        app.apply(Act::StartEdit(rel.clone(), 2, 2), &ctx);
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let at = |app: &App| app.live_edit.as_ref().map(|(_, s, c)| (*s, *c));
+        for frame in 0..52 {
+            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            match frame {
+                // the cursor starts at the end of "second\nline": down leaves into the blank line, then "third"
+                3 => input.events.push(key(Key::ArrowDown, Modifiers::NONE)),
+                6 => assert_eq!(at(&app), Some((4, 1))),
+                7 => input.events.push(key(Key::ArrowDown, Modifiers::NONE)),
+                10 => assert_eq!(at(&app), Some((5, 1))),
+                // the last line: nowhere to go
+                11 => input.events.push(key(Key::ArrowDown, Modifiers::NONE)),
+                14 => assert_eq!(at(&app), Some((5, 1))),
+                // back up, line by line: the blank line, "line", "second", the blank line
+                15 | 18 | 21 | 24 => input.events.push(key(Key::ArrowUp, Modifiers::NONE)),
+                17 => assert_eq!(at(&app), Some((4, 1))),
+                20 => assert_eq!(at(&app), Some((3, 1))),
+                23 => assert_eq!(at(&app), Some((2, 1))),
+                27 => assert_eq!(at(&app), Some((1, 1))),
+                // left at the start of a line goes to the end of the one before; typing lands there
+                28 => input.events.push(key(Key::ArrowLeft, Modifiers::NONE)),
+                31 => assert_eq!(at(&app), Some((0, 1))),
+                32 => input.events.push(egui::Event::Text("!".into())),
+                // end of the note
+                34 => input.events.push(key(Key::ArrowDown, Modifiers::COMMAND)),
+                37 => assert_eq!(at(&app), Some((5, 1))),
+                38 => input.events.push(egui::Event::Text("?".into())),
+                // Page Up from the last line: the page is taller than the note, so the first line
+                40 => input.events.push(key(Key::PageUp, Modifiers::NONE)),
+                44 => assert_eq!(at(&app), Some((0, 1))),
+                // delete that line: it is gone from the note and the next one is open
+                45 => input.events.push(key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT)),
+                48 => assert_eq!(at(&app), Some((0, 1))),
+                49 => input.events.push(egui::Event::Text("+".into())),
+                _ => {}
+            }
+            let mut acts = vec![];
+            let mut out = ctx.run_ui(input, |ui| {
+                let resolve = |_: &str| None;
+                let rx = Rx::new(&p, 14.0, &dir, &resolve);
+                app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
+            });
+            out.textures_delta.clear();
+            for a in acts {
+                app.apply(a, &ctx);
+            }
+        }
+        assert_eq!(app.note(&rel).unwrap().text, "+\nsecond\nline\n\nthird?");
     }
     #[cfg(test)]
     fn drag_delete(start: &str, to: egui::Pos2) -> String {
