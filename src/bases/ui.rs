@@ -28,12 +28,44 @@ pub struct BaseUi {
     pub map: Option<super::map::MapState>,
 }
 
-type Change = (String, String, Option<String>, Option<String>);
+/// One edit of a cell, as undo and redo keep it: the note, the property, what the property
+/// was before (`None`: it was not there; its type and spelling otherwise), and the text the
+/// edit set (`None`: it removed the property). Undo puts the old value back as it was; redo
+/// makes the edit again.
+type Change = (String, String, Option<crate::props::Val>, Option<String>);
+
+/// The property of a note as its front matter has it. Looked at where it is: only an undo
+/// record takes a copy.
+fn source_of<'a>(row: &'a expr::Row, key: &str) -> Option<&'a crate::props::Val> {
+    row.source.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+/// The property a cell edits: of notes only, and none that the editor has no form for.
+fn cell_key(row: &expr::Row, col: &str, embedded: bool) -> Option<String> {
+    let key = if row.ext == "md" && !embedded { note_key(col)? } else { return None };
+    (!matches!(source_of(row, &key), Some(crate::props::Val::Raw(_)))).then_some(key)
+}
+
+/// The text a cell is edited as, copied as, and compared with what is typed or pasted. For
+/// a property of a note that is the property as the note spells it (`1.0`, not 1; a time
+/// with its seconds): an editor that is left untouched then changes nothing, and what is
+/// typed differently is a change, also where it shows the same. Other cells have only their
+/// value to show.
+fn editable_text(row: &expr::Row, key: Option<&str>, v: &Value, ix: &Index) -> String {
+    use crate::props::Val;
+    match key.and_then(|k| source_of(row, k)) {
+        Some(Val::List(items)) => items.iter().map(|(s, q)| crate::props::flow_item(s, *q)).collect::<Vec<_>>().join(", "),
+        Some(Val::Text(s, _)) => s.clone(),
+        _ => edit_text(v, ix),
+    }
+}
 
 pub enum Out {
     Open(String, bool),
-    /// note path, property, new value (None removes it)
+    /// note path, property, new value as typed (None removes it)
     SetProp(String, String, Option<String>),
+    /// note path, property, the exact value to put back (None removes it)
+    PutProp(String, String, Option<crate::props::Val>),
     NewNote(String),
     /// the base definition changed and must be written back
     Save,
@@ -47,10 +79,53 @@ const ROW_HEIGHTS: [(&str, &str, f32); 4] = [("short", "Short", 30.0), ("medium"
 /// Text for editing a value (lists comma-separated, links in brackets).
 fn edit_text(v: &Value, ix: &Index) -> String {
     match v {
-        Value::List(l) => l.iter().map(|x| display(ix, x)).collect::<Vec<_>>().join(", "),
+        Value::List(l) => l.iter().map(list_item).collect::<Vec<_>>().join(", "),
         Value::Link(t, _) => format!("[[{t}]]"),
         Value::Null => String::new(),
         _ => display(ix, v),
+    }
+}
+
+/// An item of a list as it is edited: as YAML writes it in a list on one line, so that a
+/// comma inside it, an empty text and a text like "7" or "true" come back as what they are.
+/// It needs no index: saving a cell must not read the vault again.
+pub(crate) fn list_item(v: &Value) -> String {
+    match v {
+        Value::Str(s) => {
+            let t = s.trim();
+            let other = ["true", "false", "null"].iter().any(|w| t.eq_ignore_ascii_case(w)) || t == "~" || t.parse::<f64>().is_ok() || expr::parse_date(t).is_some();
+            crate::props::flow_item(s, other)
+        }
+        Value::Link(t, d) => crate::props::flow_item(&format!("[[{t}{}]]", d.as_ref().map(|d| format!("|{d}")).unwrap_or_default()), true),
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        // Written from the value: `1.0` shows as 1, and a time without seconds without its
+        // "T". An item that is not edited keeps its spelling all the same (`set_note_prop`).
+        Value::Num(n) => n.to_string(),
+        Value::Date(d, true) if d.second() != 0 => d.to_string(),
+        Value::Date(d, time) => expr::fmt_date(d, *time),
+        Value::Dur(s) => expr::fmt_dur(s),
+        Value::List(_) | Value::File(_) | Value::Obj(_) => String::new(), // no item of a property is one
+    }
+}
+
+#[test]
+fn editing_a_base_cell_preserves_commas_inside_list_items() {
+    let (vault, mut app) = crate::extras::review_tests::Vault::open("base-list-edit", &[("Trip.md", b"---\ncities: [\"Berlin, Germany\", Paris]\n---\nbody")]);
+    let ix = app.base_index();
+    let (key, value) = &ix.rows[0].props[0];
+    assert_eq!(key, "cities");
+    let original = edit_text(value, &ix);
+    let edited = original.replace("Paris", "Rome");
+    assert_ne!(edited, original);
+    // Undo sends the original editor text back through the same SetProp action.
+    for (input, last) in [(edited, "Rome"), (original, "Paris")] {
+        app.base_outs(vec![Out::SetProp("Trip.md".into(), key.clone(), Some(input))], None, &mut vec![]);
+        let disk = std::fs::read_to_string(vault.0.join("Trip.md")).unwrap();
+        let yaml = disk.strip_prefix("---\n").unwrap().split_once("\n---").unwrap().0;
+        let doc = yaml_rust2::YamlLoader::load_from_str(yaml).unwrap();
+        let cities = doc[0]["cities"].as_vec().unwrap();
+        assert_eq!(cities.iter().map(|v| v.as_str()).collect::<Vec<_>>(), [Some("Berlin, Germany"), Some(last)]);
     }
 }
 
@@ -720,7 +795,7 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                             }
                             return;
                         }
-                        let key = if row.ext == "md" && !embedded { note_key(c) } else { None };
+                        let key = cell_key(row, c, embedded);
                         // editing this cell?
                         if let (Some((er, ec, buf)), Some(k)) = (&mut st.edit, &key) {
                             if *er == orow.row && *ec == ci {
@@ -731,9 +806,9 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                                 if te.lost_focus() {
                                     let val = buf.trim().to_string();
                                     let new = (!val.is_empty()).then_some(val);
-                                    let old = Some(edit_text(v, ix)).filter(|s| !s.is_empty());
+                                    let old = Some(editable_text(row, Some(k), v, ix)).filter(|s| !s.is_empty());
                                     if new != old {
-                                        st.undo.push(vec![(row.path.clone(), k.clone(), old, new.clone())]);
+                                        st.undo.push(vec![(row.path.clone(), k.clone(), source_of(row, k).cloned(), new.clone())]);
                                         st.redo.clear();
                                         out.push(Out::SetProp(row.path.clone(), k.clone(), new));
                                     }
@@ -751,7 +826,7 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         }
                         let cell = ui.scope(|ui| value_ui(ui, v, ix, p, out)).response;
                         if key.is_some() && (hit.double_clicked() || cell.double_clicked()) {
-                            st.edit = Some((orow.row, ci, edit_text(v, ix)));
+                            st.edit = Some((orow.row, ci, editable_text(row, key.as_deref(), v, ix)));
                         }
                     });
                 }
@@ -893,9 +968,12 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
     // editable target for a cell: (note path, property)
     let target = |r: usize, ci: usize| -> Option<(String, String)> {
         let row = &ix.rows[g.rows.get(r)?.row];
-        (row.ext == "md" && !embedded).then_some(())?;
-        Some((row.path.clone(), note_key(&cols[ci])?))
+        Some((row.path.clone(), cell_key(row, &cols[ci], embedded)?))
     };
+    // what the property of a cell is now, for undo
+    let before = |r: usize, key: &str| source_of(&ix.rows[g.rows[r].row], key).cloned();
+    // a cell as it is edited and copied (see `editable_text`)
+    let text = |r: usize, ci: usize, key: Option<&str>| editable_text(&ix.rows[g.rows[r].row], key, &g.rows[r].cells[ci], ix);
     let rect = |a: (usize, usize), c: (usize, usize)| ((a.0.min(c.0), a.1.min(c.1)), (a.0.max(c.0), a.1.max(c.1)));
     let apply = |st: &mut BaseUi, changes: Vec<Change>, out: &mut Vec<Out>| {
         if changes.is_empty() {
@@ -912,7 +990,7 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
             Event::Copy => {
                 let ((r0, c0), (r1, c1)) = rect(a, c);
                 let tsv: Vec<String> = (r0..=r1)
-                    .map(|r| (c0..=c1).map(|ci| if cols[ci] == "file.name" { ix.rows[g.rows[r].row].basename.clone() } else { edit_text(&g.rows[r].cells[ci], ix) }).collect::<Vec<_>>().join("\t"))
+                    .map(|r| (c0..=c1).map(|ci| if cols[ci] == "file.name" { ix.rows[g.rows[r].row].basename.clone() } else { text(r, ci, target(r, ci).as_ref().map(|(_, k)| k.as_str())) }).collect::<Vec<_>>().join("\t"))
                     .collect();
                 ui.ctx().copy_text(tsv.join("\n"));
             }
@@ -926,10 +1004,11 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                             continue;
                         }
                         if let Some((path, key)) = target(r, ci) {
-                            let old = Some(edit_text(&g.rows[r].cells[ci], ix)).filter(|s| !s.is_empty());
+                            let old = Some(text(r, ci, Some(&key))).filter(|s| !s.is_empty());
                             let new = Some(val.trim().to_string()).filter(|s| !s.is_empty());
                             if old != new {
-                                changes.push((path, key, old, new));
+                                let was = before(r, &key);
+                                changes.push((path, key, was, new));
                             }
                         }
                     }
@@ -978,8 +1057,11 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                     Key::Enter => {
                         let v = &g.rows[c.0].cells[c.1];
                         match (v, target(c.0, c.1)) {
-                            (Value::Bool(b), Some((path, k))) => apply(st, vec![(path, k, Some(b.to_string()), Some((!b).to_string()))], out),
-                            (_, Some(_)) => st.edit = Some((g.rows[c.0].row, c.1, edit_text(v, ix))),
+                            (Value::Bool(b), Some((path, k))) => {
+                                let was = before(c.0, &k);
+                                apply(st, vec![(path, k, was, Some((!b).to_string()))], out)
+                            }
+                            (_, Some((_, k))) => st.edit = Some((g.rows[c.0].row, c.1, text(c.0, c.1, Some(&k)))),
                             _ if cols[c.1] == "file.name" => out.push(Out::Open(ix.rows[g.rows[c.0].row].path.clone(), false)),
                             _ => {}
                         }
@@ -990,7 +1072,8 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                         for r in r0..=r1 {
                             for ci in c0..=c1 {
                                 if let Some((path, k)) = target(r, ci) {
-                                    let old = Some(edit_text(&g.rows[r].cells[ci], ix)).filter(|s| !s.is_empty());
+                                    // whatever is there goes, also an empty list or text
+                                    let old = before(r, &k);
                                     if old.is_some() {
                                         changes.push((path, k, old, None));
                                     }
@@ -1010,7 +1093,7 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                         let (from, to) = if m.shift { (&mut st.redo, true) } else { (&mut st.undo, false) };
                         if let Some(batch) = from.pop() {
                             for (path, k, old, new) in &batch {
-                                out.push(Out::SetProp(path.clone(), k.clone(), if to { new.clone() } else { old.clone() }));
+                                out.push(if to { Out::SetProp(path.clone(), k.clone(), new.clone()) } else { Out::PutProp(path.clone(), k.clone(), old.clone()) });
                             }
                             if to {
                                 st.undo.push(batch);
@@ -1274,3 +1357,6 @@ pub fn csv(base: &Base, res: &Results, ix: &Index) -> String {
     }
     s
 }
+
+#[cfg(test)]
+pub(crate) mod list_regressions;

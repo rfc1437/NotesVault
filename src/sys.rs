@@ -323,3 +323,135 @@ mod dpi_drag {
         }
     }
 }
+
+/// Give the file at `to` what the one at `from` has besides its bytes, as far as the system
+/// lets a program do that: the creation time (macOS, Windows), extended attributes such as
+/// Finder tags and the access list (macOS), and the permissions. A file that takes the place
+/// of another stays the same note to the eye that way.
+pub fn keep_meta(from: &Path, to: &Path) {
+    let Ok(meta) = std::fs::metadata(from) else { return };
+    #[cfg(any(target_os = "macos", windows))]
+    if let (Ok(created), Ok(file)) = (meta.created(), std::fs::OpenOptions::new().write(true).open(to)) {
+        #[cfg(target_os = "macos")]
+        use std::os::macos::fs::FileTimesExt as _;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt as _;
+        let _ = file.set_times(std::fs::FileTimes::new().set_created(created));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        // copyfile(3), <copyfile.h>: COPYFILE_ACL (1 << 0) | COPYFILE_XATTR (1 << 2), no data
+        unsafe extern "C" {
+            fn copyfile(from: *const std::ffi::c_char, to: *const std::ffi::c_char, state: *mut std::ffi::c_void, flags: u32) -> std::ffi::c_int;
+        }
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
+        if let (Ok(from), Ok(to)) = (c(from), c(to)) {
+            // SAFETY: both are NUL-terminated paths that live through the call; a null state is allowed
+            unsafe { copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), 1 | 4) };
+        }
+    }
+    let _ = std::fs::set_permissions(to, meta.permissions()); // last: it may take the right to write
+}
+
+/// True when both paths name the same file: one file under two names (a hard link), not two
+/// files with the same bytes. Told by what the file system says the file is (device and file
+/// number; on Windows volume and file index), never by comparing contents: two files that
+/// were made independently can hold the same bytes. False where that cannot be asked, so a
+/// file whose identity is unknown is never taken for ours.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else { return false };
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        // BY_HANDLE_FILE_INFORMATION, <fileapi.h>: thirteen DWORDs, of which the eighth is
+        // dwVolumeSerialNumber and the last two are nFileIndexHigh and nFileIndexLow
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut [u32; 13]) -> i32;
+        }
+        let id = |p: &Path| {
+            let file = std::fs::File::open(p).ok()?;
+            let mut info = [0u32; 13];
+            // SAFETY: the handle is open for the call, and `info` has the size of the structure
+            (unsafe { GetFileInformationByHandle(file.as_raw_handle() as *mut _, &mut info) } != 0).then_some((info[7], info[11], info[12]))
+        };
+        matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+/// Whether `path` names the file that is open as `file`: the very file, as `same_file` tells
+/// it. `None` where that cannot be asked.
+pub fn is_open_file(file: &std::fs::File, path: &Path) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let (open, there) = (file.metadata().ok()?, std::fs::symlink_metadata(path).ok()?);
+        Some(open.dev() == there.dev() && open.ino() == there.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        // ponytail: by file index on Windows, as in `same_file`, if this is ever needed there
+        let _ = (file, path);
+        None
+    }
+}
+
+/// Move a file or folder to a place that must be free, in one step of the file system: there
+/// is no moment with two names or with none, the thing moved is the one that stood at
+/// `from` (not a later one of that name), and what stands at `to` is never replaced. An
+/// error of the kind `AlreadyExists` where the place is taken; another error where the
+/// system or the file system has no such step, or the move fails for a reason of its own.
+pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        let (from, to) = (c(from)?, c(to)?);
+        #[cfg(target_os = "macos")]
+        let done = {
+            // renamex_np(2), <sys/stdio.h>: RENAME_EXCL is 0x4
+            unsafe extern "C" {
+                fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
+            }
+            // SAFETY: both are NUL-terminated paths that live through the call
+            unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x4) }
+        };
+        #[cfg(target_os = "linux")]
+        let done = {
+            // renameat2(2): AT_FDCWD is -100, RENAME_NOREPLACE is 1
+            unsafe extern "C" {
+                fn renameat2(from_dir: std::ffi::c_int, from: *const std::ffi::c_char, to_dir: std::ffi::c_int, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
+            }
+            // SAFETY: both are NUL-terminated paths that live through the call
+            unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) }
+        };
+        if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        // MoveFileExW without MOVEFILE_REPLACE_EXISTING and without MOVEFILE_COPY_ALLOWED
+        unsafe extern "system" {
+            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+        }
+        let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (from, to) = (w(from), w(to));
+        // SAFETY: both are NUL-terminated wide strings that live through the call
+        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"), windows)))]
+    {
+        let _ = (from, to);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}

@@ -76,6 +76,31 @@ pub fn wikilinks(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Rewrite the targets of the `[[target#heading|label]]` links in `text`: `f` gives the new
+/// target, or `None` to keep one. `None` when nothing changed.
+pub fn retarget(text: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let (mut out, mut rest, mut changed) = (String::new(), text, false);
+    while let Some(s) = rest.find("[[") {
+        let after = &rest[s + 2..];
+        out.push_str(&rest[..s + 2]);
+        rest = after;
+        let Some(e) = after.find("]]") else { break };
+        let inner = &after[..e];
+        if inner.contains('\n') || inner.contains("[[") {
+            continue; // not a link: look again behind these brackets
+        }
+        let t = &inner[..inner.find(['|', '#']).unwrap_or(inner.len())];
+        let t = t.strip_suffix('\\').unwrap_or(t); // "\|" inside a table
+        if let Some(new) = f(t) {
+            out.push_str(&new);
+            changed = true;
+            rest = &after[t.len()..];
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
 pub fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '-' | '/')
 }
@@ -330,11 +355,17 @@ pub fn find_ranges(t: &str, q: &str) -> Vec<(usize, usize)> {
     if q.is_empty() {
         return vec![];
     }
-    let lt = t.to_lowercase();
-    if lt.len() != t.len() {
-        return vec![];
+    // Lower case can be longer or shorter than the text ("İ" becomes "i̇"), so each byte of
+    // the folded text remembers the character of `t` it came from.
+    let fold = |c: char| c.to_lowercase().map(|l| if l == 'ς' { 'σ' } else { l });
+    let q: String = q.chars().flat_map(fold).collect();
+    let mut lt = String::with_capacity(t.len());
+    let mut from: Vec<(usize, usize)> = Vec::with_capacity(t.len());
+    for (i, c) in t.char_indices() {
+        lt.extend(fold(c));
+        from.resize(lt.len(), (i, i + c.len_utf8()));
     }
-    lt.match_indices(q).map(|(i, m)| (i, i + m.len())).collect()
+    lt.match_indices(&q).map(|(i, m)| (from[i].0, from[i + m.len() - 1].1)).collect()
 }
 
 /// Give find matches a background in a laid-out text.
@@ -365,8 +396,7 @@ fn mark_find(job: &mut LayoutJob) {
 }
 
 pub fn is_media(name: &str) -> bool {
-    let l = name.to_lowercase();
-    [".pdf", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".3gp"].iter().any(|e| l.ends_with(e))
+    name.to_lowercase().ends_with(".pdf") || crate::media::is_audio(std::path::Path::new(name))
 }
 
 /// `text ^block-id` -> `text`
@@ -1073,6 +1103,19 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// FIXES 13: matches are found in the text as it is written, whatever lower case does to it.
+    #[test]
+    fn find_in_text_that_changes_length_in_lower_case() {
+        let t = "İstanbul Budget, ΟΔΟΣ";
+        let r = find_ranges(t, "budget");
+        assert_eq!(r.len(), 1);
+        assert_eq!(&t[r[0].0..r[0].1], "Budget");
+        let r = find_ranges(t, "i");
+        assert_eq!(&t[r[0].0..r[0].1], "İ");
+        assert_eq!(find_ranges(t, "οδος").len(), 1);
+        assert_eq!(retarget("a [[x [[Old#h|l]] [[Old\\|l]] [[Other]] [[", &|t| (t == "Old").then(|| "New/Name".into())).unwrap(), "a [[x [[New/Name#h|l]] [[New/Name\\|l]] [[Other]] [[");
+    }
+
     #[test]
     fn parsing() {
         assert_eq!(wikilinks("see [[A|x]] and ![[B#h]]"), vec![("A".into(), "x".into()), ("B".into(), "B#h".into())]);

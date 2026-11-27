@@ -1,11 +1,14 @@
 //! Note properties (YAML front matter): parsing, writing back, and the typed property editor.
 use super::*;
+use yaml_rust2::parser::{Event, EventReceiver, Parser};
+use yaml_rust2::scanner::TScalarStyle;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
     /// scalar value; the bool says it was quoted in the file
     Text(String, bool),
-    List(Vec<String>),
+    /// the items, each with its own "was quoted": `"true"` and `""` stay the strings they are
+    List(Vec<(String, bool)>),
     /// anything we don't understand (nested maps, block scalars) is kept verbatim
     Raw(Vec<String>),
 }
@@ -28,37 +31,148 @@ pub enum Kind {
     Raw,
 }
 
-fn unquote(s: &str) -> (String, bool) {
-    let s = s.trim();
-    if s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))) {
-        let inner = &s[1..s.len() - 1];
-        let v = if s.starts_with('"') { inner.replace("\\\"", "\"").replace("\\\\", "\\") } else { inner.replace("''", "'") };
-        (v, true)
-    } else {
-        (s.to_string(), false)
-    }
+/// Characters YAML does not allow as they are (control characters, line and paragraph
+/// separators, the byte order mark): in double quotes they are written as escapes.
+fn unprintable(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}')
 }
 
+/// True when `s` written plain would not be read back as the string it is.
 fn needs_quote(s: &str) -> bool {
-    s != s.trim()
+    s.is_empty()
+        || s != s.trim()
         || s.contains(": ")
         || s.contains(" #")
         || s.ends_with(':')
-        || s.starts_with(['-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`'])
+        || s.starts_with(['?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`'])
+        || s.starts_with('-') && s.parse::<f64>().is_err() // "- item", "---"; a negative number stays one
+        || s.chars().any(unprintable)
 }
 
+/// A value as YAML: plain where that reads back as the same text, else in double quotes
+/// with everything escaped that YAML wants escaped there.
 fn scalar(s: &str, quoted: bool) -> String {
-    if quoted || needs_quote(s) { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")) } else { s.to_string() }
+    if !quoted && !needs_quote(s) {
+        return s.to_string();
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\0' => out.push_str("\\0"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if unprintable(c) && (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if unprintable(c) => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// An item of a list written on one line, `a, "b, c"`: as `scalar`, and quoted as well where
+/// a comma or bracket would end it. `quoted` for a string that would read as another type.
+pub fn flow_item(s: &str, quoted: bool) -> String {
+    scalar(s, quoted || s.contains([',', '[', ']', '{', '}']))
+}
+
+/// The items of a list written on one line, as YAML reads them. `None` where it reads no
+/// list of plain values there.
+pub fn flow_items(s: &str) -> Option<Vec<(String, bool)>> {
+    match yaml_value(&format!("k: [{s}]"), "k", false) {
+        Some(Val::List(items)) => Some(items),
+        _ => None,
+    }
+}
+
+/// How many keys YAML reads in the front matter of `text` and whether `key` is one of them
+/// (none without front matter). `None` where the block is no mapping, or not YAML at all.
+pub fn mapping(text: &str, key: &str) -> Option<(usize, bool)> {
+    // the block alone: what its entries are is not asked here
+    let mut lines = text.split('\n');
+    if lines.next().map(|l| l.trim_end()) != Some("---") {
+        return Some((0, false));
+    }
+    let mut block = String::new();
+    let mut closed = false;
+    for l in lines {
+        if l.trim_end() == "---" {
+            closed = true;
+            break;
+        }
+        block.push_str(l);
+        block.push('\n');
+    }
+    if !closed {
+        return Some((0, false));
+    }
+    match yaml_rust2::YamlLoader::load_from_str(&block).as_deref() {
+        Ok([]) | Ok([yaml_rust2::Yaml::Null]) => Some((0, false)),
+        Ok([yaml_rust2::Yaml::Hash(h)]) => Some((h.len(), h.contains_key(&yaml_rust2::Yaml::String(key.into())))),
+        _ => None,
+    }
+}
+
+/// A key as it is written: as it is where YAML reads that as this very key, else quoted.
+fn key_out(k: &str) -> String {
+    if needs_quote(k) || k.contains(':') { scalar(k, true) } else { k.to_string() }
+}
+
+struct Events(Vec<Event>);
+
+impl EventReceiver for Events {
+    fn on_event(&mut self, ev: Event) {
+        self.0.push(ev);
+    }
+}
+
+/// The value of one front matter entry (`key: value` with the lines that belong to it), as
+/// the YAML parser reads it: quotes, escapes and commas inside items are YAML's business.
+/// Scalars keep their spelling (`007`, `yes`). `None` for what the editor has no form for
+/// (maps, nested lists, block scalars, anchors, tags), for what is not YAML, and for an entry
+/// whose key YAML reads differently from `key`, the text before the colon (a quoted key, a
+/// colon inside it): that stays verbatim.
+fn yaml_value(entry: &str, key: &str, one_line: bool) -> Option<Val> {
+    use Event::*;
+    let mut evs = Events(vec![]);
+    Parser::new_from_str(entry).load(&mut evs, false).ok()?;
+    let text = |e: &Event| match e {
+        Scalar(v, style, 0, None) if !matches!(style, TScalarStyle::Literal | TScalarStyle::Folded) && !v.contains('\n') => Some((v.clone(), *style != TScalarStyle::Plain)),
+        _ => None,
+    };
+    let [StreamStart, DocumentStart, MappingStart(0, None), Scalar(k, TScalarStyle::Plain, 0, None), value @ .., MappingEnd, DocumentEnd] = evs.0.as_slice() else { return None };
+    if k != key {
+        return None;
+    }
+    match value {
+        [v] if one_line => text(v).map(|(v, q)| Val::Text(v, q)),
+        [SequenceStart(0, None), items @ .., SequenceEnd] => {
+            // an item without a value ("- ") is no item; a quoted empty one is
+            let items: Option<Vec<(String, bool)>> = items.iter().map(text).collect();
+            Some(Val::List(items?.into_iter().filter(|(s, q)| *q || !s.is_empty()).collect()))
+        }
+        _ => None,
+    }
 }
 
 /// Split a note into its properties and the line index where the body starts.
 pub fn parse(text: &str) -> Option<(Vec<Prop>, usize)> {
     let lines: Vec<&str> = text.split('\n').collect();
+    let (entries, body) = entries(&lines)?;
+    Some((entries.into_iter().map(|(p, _)| p).collect(), body))
+}
+
+/// The entries of the front matter, each with the lines it was read from, and the line index
+/// where the body starts. The lines between the entries are comments and blank lines.
+fn entries(lines: &[&str]) -> Option<(Vec<(Prop, std::ops::Range<usize>)>, usize)> {
     if lines.first().map(|l| l.trim_end()) != Some("---") {
         return None;
     }
     let end = lines[1..].iter().position(|l| l.trim_end() == "---")? + 1;
-    let mut props: Vec<Prop> = vec![];
+    let mut props: Vec<(Prop, std::ops::Range<usize>)> = vec![];
     let mut i = 1;
     while i < end {
         let line = lines[i];
@@ -66,40 +180,152 @@ pub fn parse(text: &str) -> Option<(Vec<Prop>, usize)> {
             i += 1;
             continue;
         }
-        // a line that doesn't start a key belongs to the previous raw entry
-        let Some((key, rest)) = line.split_once(':').filter(|_| !line.starts_with([' ', '\t', '-'])) else {
+        // a line that doesn't start a key belongs to the raw entry right above it
+        let Some((key, _)) = line.split_once(':').filter(|_| !line.starts_with([' ', '\t', '-'])) else {
             match props.last_mut() {
-                Some(Prop { val: Val::Raw(r), .. }) => r.push(line.to_string()),
-                _ => props.push(Prop { key: String::new(), val: Val::Raw(vec![line.to_string()]) }),
+                Some((Prop { val: Val::Raw(r), .. }, span)) if span.end == i => {
+                    r.push(line.to_string());
+                    span.end = i + 1;
+                }
+                _ => props.push((Prop { key: String::new(), val: Val::Raw(vec![line.to_string()]) }, i..i + 1)),
             }
             i += 1;
             continue;
         };
         let key = key.trim().to_string();
-        let rest = rest.trim();
         // following indented lines (list items or nested content)
         let mut j = i + 1;
-        while j < end && (lines[j].starts_with([' ', '\t']) || lines[j].starts_with("- ") || lines[j].trim() == "-") {
-            j += 1;
+        loop {
+            // a comment or blank line between the lines of an entry belongs to it
+            let k = j + lines[j..end].iter().take_while(|l| l.starts_with('#') || l.trim().is_empty()).count();
+            if k < end && (lines[k].starts_with([' ', '\t']) || lines[k].starts_with("- ") || lines[k].trim() == "-") {
+                j = k + 1;
+            } else {
+                break;
+            }
         }
         let follow = &lines[i + 1..j];
-        let val = if rest.is_empty() && !follow.is_empty() && follow.iter().all(|l| l.trim_start().starts_with('-')) {
-            Val::List(follow.iter().map(|l| unquote(l.trim_start().trim_start_matches('-')).0).filter(|s| !s.is_empty()).collect())
-        } else if rest.is_empty() && follow.is_empty() {
-            Val::Text(String::new(), false)
-        } else if rest.starts_with('[') && rest.ends_with(']') && follow.is_empty() {
-            let inner = &rest[1..rest.len() - 1];
-            Val::List(inner.split(',').map(|s| unquote(s).0).filter(|s| !s.is_empty()).collect())
-        } else if follow.is_empty() && !rest.starts_with(['|', '>', '{', '&', '*']) {
-            let (v, q) = unquote(rest);
-            Val::Text(v, q)
-        } else {
-            Val::Raw(lines[i..j].iter().map(|s| s.to_string()).collect())
-        };
-        props.push(Prop { key, val });
+        // YAML reads every entry, also one without a value ("key:", "key: # comment"): what it
+        // does not read as this key with a scalar or a list of scalars stays verbatim
+        let val = yaml_value(&lines[i..j].join("\n"), &key, follow.is_empty()).unwrap_or_else(|| Val::Raw(lines[i..j].iter().map(|s| s.to_string()).collect()));
+        props.push((Prop { key, val }, i..j));
         i = j;
     }
+    // The lines were split into entries by hand, so that each keeps its spelling when another
+    // one is edited. YAML has the last word on the block as a whole: where it is not YAML, or
+    // YAML reads it as something else than these entries, it stays as it is, all of it.
+    let keyed = props.iter().filter(|(p, _)| !p.key.is_empty()).count();
+    let agrees = match yaml_rust2::YamlLoader::load_from_str(&lines[1..end].join("\n")).as_deref() {
+        Ok([]) | Ok([yaml_rust2::Yaml::Null]) => keyed == 0,
+        Ok([doc]) => doc.as_hash().is_some_and(|h| h.len() == keyed),
+        _ => false,
+    };
+    if !agrees && end > 1 {
+        props = vec![(Prop { key: String::new(), val: Val::Raw(lines[1..end].iter().map(|s| s.to_string()).collect()) }, 1..end)];
+    }
     Some((props, end + 1))
+}
+
+/// The lines of one entry as they are written anew. `comment` goes behind a one-line value.
+fn entry_lines(p: &Prop, comment: &str) -> Vec<String> {
+    let key = key_out(&p.key);
+    match &p.val {
+        Val::Text(s, false) if s.is_empty() && comment.is_empty() => vec![format!("{key}:")],
+        // an empty value in front of a comment is written out, so that it reads as the text it is
+        Val::Text(s, q) => vec![format!("{key}: {}{comment}", scalar(s, *q || s.is_empty()))],
+        Val::List(items) if items.is_empty() => vec![format!("{key}: []")],
+        Val::List(items) => std::iter::once(format!("{key}:")).chain(items.iter().map(|(it, q)| format!("  - {}", scalar(it, *q)))).collect(),
+        Val::Raw(r) => r.clone(),
+    }
+}
+
+/// The comment behind the value of a `key: value # comment` line, with the blanks before it.
+/// `None` when there is none, or when the line does not read as `was` without it.
+fn trailing_comment<'a>(line: &'a str, key: &str, was: &Val) -> Option<&'a str> {
+    let rest = line.split_once(':')?.1;
+    let value = rest.trim_start();
+    let skipped = rest.len() - value.len();
+    // where the value ends: at its closing quote, or before the first " #"
+    let len = match value.chars().next()? {
+        // no value, only the comment: it is kept with the blanks in front of it
+        '#' => {
+            let (head, comment) = line.split_at(line.len() - rest.len());
+            return (yaml_value(head, key, true).as_ref() == Some(was)).then_some(comment);
+        }
+        '"' => {
+            let mut esc = false;
+            1 + value[1..].char_indices().find(|(_, c)| {
+                let end = *c == '"' && !esc;
+                esc = *c == '\\' && !esc;
+                end
+            })?.0 + 1
+        }
+        '\'' => {
+            let b = value.as_bytes();
+            let mut i = 1;
+            loop {
+                match (b.get(i)?, b.get(i + 1)) {
+                    (b'\'', Some(b'\'')) => i += 2,
+                    (b'\'', _) => break i + 1,
+                    _ => i += 1,
+                }
+            }
+        }
+        _ => value.find(" #").or_else(|| value.find("\t#"))?,
+    };
+    let (head, comment) = line.split_at(line.len() - rest.len() + skipped + len);
+    (comment.trim_start().starts_with('#') && yaml_value(head, key, true).as_ref() == Some(was)).then_some(comment)
+}
+
+/// A list item as the key it is looked up by. The tests count every comparison of two items,
+/// also those a lookup makes, and can put all items into one bucket.
+struct Item<'a>(&'a (String, bool));
+
+impl PartialEq for Item<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        comment_regressions::ITEM_VISITS.with(|visits| visits.set(visits.get() + 1));
+        self.0 == other.0
+    }
+}
+
+impl Eq for Item<'_> {}
+
+impl std::hash::Hash for Item<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        #[cfg(test)]
+        comment_regressions::ListKey(self.0).hash(state);
+        #[cfg(not(test))]
+        self.0.hash(state);
+    }
+}
+
+/// A block list (`entry`: its lines, read as `was`) with the items of `now`: an item that
+/// stays keeps its line as it is, with the comment behind it. `None` where the lines are
+/// not one item each, or no list is left: the entry is written anew then.
+fn list_lines(entry: &[&str], was: &Val, now: &Val, cr: &str) -> Option<Vec<String>> {
+    let (Val::List(was), Val::List(now)) = (was, now) else { return None };
+    let at: Vec<usize> = (1..entry.len()).filter(|i| entry[*i].trim_start().starts_with('-')).collect();
+    // each line holds the item YAML read from it
+    let reads = |i: usize, item: &(String, bool)| yaml_value(&format!("k:\n{}", entry[i]), "k", false) == Some(Val::List(vec![item.clone()]));
+    // (a list without item lines, `[]`, has none to keep: it is written anew)
+    if now.is_empty() || at.is_empty() || at.len() != was.len() || !at.iter().zip(was).all(|(i, item)| reads(*i, item)) {
+        return None;
+    }
+    let indent = &entry[at[0]][..entry[at[0]].len() - entry[at[0]].trim_start().len()];
+    // where each item stands, looked up once; equal items are taken in the order they stand in
+    let mut lines_of: HashMap<Item, std::collections::VecDeque<usize>> = HashMap::new();
+    for (j, item) in was.iter().enumerate() {
+        lines_of.entry(Item(item)).or_default().push_back(at[j]);
+    }
+    let mut out = vec![entry[0].to_string()];
+    for item in now {
+        match lines_of.get_mut(&Item(item)).and_then(|l| l.pop_front()) {
+            Some(i) => out.push(entry[i].to_string()),
+            None => out.push(format!("{indent}- {}{cr}", scalar(&item.0, item.1))),
+        }
+    }
+    Some(out)
 }
 
 /// Front matter block for `props` (empty string when there are none).
@@ -108,35 +334,130 @@ pub fn write(props: &[Prop]) -> String {
         return String::new();
     }
     let mut out = vec!["---".to_string()];
-    for p in props {
-        match &p.val {
-            Val::Text(s, q) if s.is_empty() => out.push(format!("{}:", p.key)),
-            Val::Text(s, q) => out.push(format!("{}: {}", p.key, scalar(s, *q))),
-            Val::List(items) if items.is_empty() => out.push(format!("{}: []", p.key)),
-            Val::List(items) => {
-                out.push(format!("{}:", p.key));
-                out.extend(items.iter().map(|it| format!("  - {}", scalar(it, false))));
-            }
-            Val::Raw(r) => out.extend(r.iter().cloned()),
-        }
-    }
+    out.extend(props.iter().flat_map(|p| entry_lines(p, "")));
     out.push("---".into());
     out.join("\n")
 }
 
-/// Replace the front matter of `text` with `props`.
-pub fn replace(text: &str, props: &[Prop]) -> String {
+/// `text` with one property changed. `change` is given what the property is now and says what
+/// it is to be: `Some(None)` removes it, `None` leaves the note alone. `None` also where the
+/// edit cannot be made as asked, by the rules of the property editor: front matter that is
+/// no mapping stays as it is, so does a value the editor has no form for, and a key that
+/// YAML reads under another spelling is not written a second time. The front matter is read
+/// once here, and what comes out of it once more by YAML, which has the last word.
+pub fn edit(text: &str, key: &str, change: impl FnOnce(Option<&Val>) -> Option<Option<Val>>) -> Option<String> {
     let lines: Vec<&str> = text.split('\n').collect();
-    let body_start = parse(text).map_or(0, |(_, s)| s);
-    let body = lines[body_start.min(lines.len())..].join("\n");
+    let read = entries(&lines);
+    let old: &[(Prop, std::ops::Range<usize>)] = read.as_ref().map_or(&[], |(old, _)| old);
+    if old.iter().any(|(p, _)| p.key.is_empty()) {
+        return None; // lines that are no entries: no mapping, or none the editor reads
+    }
+    let pos = old.iter().position(|(p, _)| p.key == key);
+    if pos.is_some_and(|i| matches!(old[i].0.val, Val::Raw(_))) {
+        return None;
+    }
+    let new = change(pos.map(|i| &old[i].0.val))?;
+    if matches!(new, Some(Val::Raw(_))) {
+        return None;
+    }
+    let (given, keys) = (new.is_some(), old.len() + (new.is_some() && pos.is_none()) as usize - (new.is_none() && pos.is_some()) as usize);
+    let mut props: Vec<Prop> = old.iter().map(|(p, _)| p.clone()).collect();
+    match (new, pos) {
+        (None, Some(i)) => drop(props.remove(i)),
+        (None, None) => return None,
+        (Some(val), Some(i)) => props[i].val = val,
+        (Some(val), None) => props.push(Prop { key: key.to_string(), val }),
+    }
+    let out = match &read {
+        Some((old, body)) => replace_in(&lines, old, *body, &props),
+        None => prepend(text, &props),
+    };
+    (out != text && mapping(&out, key) == Some((keys, given))).then_some(out)
+}
+
+/// `text`, which has no front matter, with `props` in front of it.
+fn prepend(text: &str, props: &[Prop]) -> String {
     let fm = write(props);
     if fm.is_empty() {
-        body.trim_start_matches('\n').to_string()
-    } else if body.is_empty() {
+        text.trim_start_matches('\n').to_string()
+    } else if text.is_empty() {
         format!("{fm}\n")
     } else {
-        format!("{fm}\n{body}")
+        format!("{fm}\n{text}")
     }
+}
+
+/// Replace the front matter of `text` with `props`. Only what changed is written anew: an
+/// entry whose value is the one read from `text` keeps its lines exactly as they are
+/// (spelling, quotes, escapes, comments), and so do the comments and blank lines between the
+/// entries. A changed one-line value keeps the comment behind it.
+pub fn replace(text: &str, props: &[Prop]) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    match entries(&lines) {
+        Some((old, body)) => replace_in(&lines, &old, body, props),
+        None => prepend(text, props),
+    }
+}
+
+/// `replace` for a note whose front matter is read already: `old`, its entries, and `body`,
+/// the line its body starts at.
+fn replace_in(lines: &[&str], old: &[(Prop, std::ops::Range<usize>)], body: usize, props: &[Prop]) -> String {
+    use std::collections::VecDeque;
+    let end = body - 1; // the closing "---"
+    let cr = if lines[0].ends_with('\r') { "\r" } else { "" };
+    // which lines belong to an entry, marked once: the others are comments and blank lines
+    let mut in_entry = vec![false; end];
+    for (_, span) in old {
+        in_entry[span.clone()].fill(true);
+    }
+    let between = |i: usize| !in_entry[i];
+    // a block without entries goes away, unless comments still stand in it
+    if props.is_empty() && !(1..end).any(|i| between(i) && lines[i].trim_start().starts_with('#')) {
+        return lines[body..].join("\n").trim_start_matches('\n').to_string();
+    }
+    // The entry each property was read from, looked up: by its key, and stray lines without
+    // a key by their text. Equal ones are taken in the order they stand in.
+    let mut keyed: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    let mut stray: HashMap<&[String], VecDeque<usize>> = HashMap::new();
+    for (j, (p, _)) in old.iter().enumerate() {
+        match &p.val {
+            Val::Raw(r) if p.key.is_empty() => stray.entry(r).or_default().push_back(j),
+            _ => keyed.entry(&p.key).or_default().push_back(j),
+        }
+    }
+    let mut out: Vec<String> = vec![lines[0].to_string()];
+    let mut copied = 1; // the comments and blank lines above this line are written
+    for p in props {
+        let from = match &p.val {
+            Val::Raw(r) if p.key.is_empty() => stray.get_mut(&r[..]),
+            _ => keyed.get_mut(p.key.as_str()),
+        };
+        let Some(j) = from.and_then(|q| q.pop_front()) else {
+            out.extend(entry_lines(p, "").into_iter().map(|l| l + cr));
+            continue;
+        };
+        let (was, span) = (&old[j].0.val, old[j].1.clone());
+        // what stands above the entry stays above it
+        out.extend((copied..span.start.max(copied)).filter(|i| between(*i)).map(|i| lines[i].to_string()));
+        copied = copied.max(span.start);
+        if *was == p.val {
+            out.extend(lines[span].iter().map(|l| l.to_string()));
+        } else {
+            let line = lines[span.start].trim_end_matches('\r');
+            let comment = if span.len() == 1 && matches!((was, &p.val), (Val::Text(..), Val::Text(..))) { trailing_comment(line, &p.key, was) } else { None };
+            match list_lines(&lines[span.clone()], was, &p.val, cr) {
+                Some(kept) => out.extend(kept),
+                None => out.extend(entry_lines(p, comment.unwrap_or("")).into_iter().map(|l| l + cr)),
+            }
+            // the comment lines between the items of a list that is written anew stay, below it
+            if matches!(was, Val::List(_)) {
+                out.extend(lines[span].iter().filter(|l| l.trim_start().starts_with('#')).map(|l| l.to_string()));
+            }
+        }
+    }
+    out.extend((copied..end).filter(|i| between(*i)).map(|i| lines[i].to_string()));
+    out.extend(lines[end..].iter().map(|l| l.to_string()));
+    out.join("\n")
 }
 
 fn is_date(s: &str) -> bool {
@@ -157,7 +478,7 @@ pub fn kind(p: &Prop) -> Kind {
                 Kind::Text
             } else if is_date(s) {
                 Kind::Date
-            } else if s.len() >= 16 && is_date(&s[..10]) && s.as_bytes()[10] == b'T' {
+            } else if s.len() >= 16 && s.get(..10).is_some_and(is_date) && s.as_bytes()[10] == b'T' {
                 Kind::DateTime
             } else if s == "true" || s == "false" {
                 Kind::Bool
@@ -170,19 +491,36 @@ pub fn kind(p: &Prop) -> Kind {
     }
 }
 
-/// Items of a list-like value (tags may also be written as "a, b" or "a b").
+/// Items of a list-like value, as YAML reads it: a scalar is one item.
 pub fn items(v: &Val) -> Vec<String> {
     match v {
-        Val::List(l) => l.clone(),
-        Val::Text(s, _) => s.split([',', ' ']).map(|t| t.trim().trim_start_matches('#').to_string()).filter(|t| !t.is_empty()).collect(),
-        Val::Raw(_) => vec![],
+        Val::List(l) => l.iter().map(|(s, _)| s.clone()).collect(),
+        Val::Text(s, _) if !s.is_empty() => vec![s.clone()],
+        _ => vec![],
+    }
+}
+
+/// The tags of a `tags` value. YAML reads "tags: a, b" as the one string it is; that it means
+/// two tags is Obsidian's older spelling of the property, and holds for tags only (a tag has
+/// no blank and no comma in it).
+pub fn tag_items(v: &Val) -> Vec<String> {
+    items(v).iter().flat_map(|s| s.split([',', ' '])).map(|t| t.trim_start_matches('#').to_string()).filter(|t| !t.is_empty()).collect()
+}
+
+/// The items as the list row edits them: those of a list keep their quotes.
+fn listed(v: &Val, tags: bool) -> Vec<(String, bool)> {
+    match v {
+        Val::List(l) if !tags => l.clone(),
+        Val::Text(s, q) if !tags && !s.is_empty() => vec![(s.clone(), *q)],
+        _ if tags => tag_items(v).into_iter().map(|s| (s, false)).collect(),
+        _ => vec![],
     }
 }
 
 /// Tags declared in the properties, as "#tag".
 pub fn tags(text: &str) -> Vec<String> {
     parse(text)
-        .map(|(props, _)| props.iter().filter(|p| kind(p) == Kind::Tags).flat_map(|p| items(&p.val)).map(|t| format!("#{}", t.trim_start_matches('#'))).collect())
+        .map(|(props, _)| props.iter().filter(|p| kind(p) == Kind::Tags).flat_map(|p| tag_items(&p.val)).map(|t| format!("#{t}")).collect())
         .unwrap_or_default()
 }
 
@@ -204,11 +542,11 @@ fn icon_of(k: Kind) -> &'static str {
 fn convert(v: &Val, to: Kind) -> Val {
     let text = match v {
         Val::Text(s, _) => s.clone(),
-        Val::List(l) => l.join(", "),
+        Val::List(_) => items(v).join(", "),
         Val::Raw(r) => r.join(" "),
     };
     match to {
-        Kind::List | Kind::Tags => Val::List(items(v)),
+        Kind::List | Kind::Tags => Val::List(listed(v, to == Kind::Tags)),
         Kind::Bool => Val::Text(if text == "true" { "true".into() } else { "false".into() }, false),
         Kind::Date if !is_date(&text) => Val::Text(now(0).0, false),
         Kind::DateTime if !(text.len() >= 16 && is_date(&text[..10])) => Val::Text(format!("{}T{}", now(0).0, now(0).1), false),
@@ -237,6 +575,12 @@ impl App {
         let mut props = parse(&text).map(|(pr, _)| pr).unwrap_or_default();
         let adding_new = self.props.new_key.is_some() && editable;
         if props.is_empty() && !adding_new {
+            return;
+        }
+        // not YAML, or not a plain list of properties (see `entries`): the text is left to the editor
+        if !props.is_empty() && props.iter().all(|p| p.key.is_empty()) {
+            ui.label(RichText::new(crate::i18n::tr("The properties of this note are not valid YAML. They are kept as they are.")).color(p.muted));
+            ui.add_space(14.0);
             return;
         }
         let mut changed = false;
@@ -279,12 +623,13 @@ impl App {
                 ui.painter().galley(Pos2::new(kr.left(), kr.center().y - kg.size().y / 2.0), kg, p.muted);
                 ui.add_enabled_ui(editable, |ui| match (k, &mut prop.val) {
                     (Kind::Tags | Kind::List, val) => {
-                        let mut list = items(val);
                         let tag = k == Kind::Tags;
+                        let mut list = listed(val, tag);
                         let mut del = None;
+                        let mut added = false;
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                            for (j, it) in list.iter().enumerate() {
+                            for (j, (it, _)) in list.iter().enumerate() {
                                 let (fill, col) = if tag { (p.accent.gamma_multiply(0.18), p.accent) } else { (p.hover, p.text) };
                                 egui::Frame::new().fill(fill).corner_radius(12.0).inner_margin(egui::Margin { left: 10, right: 6, top: 3, bottom: 3 }).show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -305,18 +650,19 @@ impl App {
                                 let buf = self.props.adding.entry(prop.key.clone()).or_default();
                                 let r = ui.add(egui::TextEdit::singleline(buf).hint_text(if tag { "Add tag" } else { "Add item" }).frame(egui::Frame::NONE).desired_width(130.0));
                                 if r.lost_focus() && !buf.trim().is_empty() {
-                                    list.push(buf.trim().trim_start_matches('#').to_string());
+                                    list.push((buf.trim().trim_start_matches('#').to_string(), false));
                                     buf.clear();
-                                    changed = true;
+                                    added = true;
                                 }
                             }
                         });
                         if let Some(j) = del {
                             list.remove(j);
-                            changed = true;
                         }
-                        if changed || !matches!(val, Val::List(_)) && del.is_some() {
+                        // only an edit of this very row rewrites it: one elsewhere leaves a scalar as it is
+                        if added || del.is_some() {
                             *val = Val::List(list);
+                            changed = true;
                         }
                     }
                     (Kind::Bool, Val::Text(s, _)) => {
@@ -407,6 +753,160 @@ mod tests {
     use super::*;
     const SRC: &str = "---\ntitle: Wohnmobilurlaub Frankreich – September 2026\nreisebeginn: 2026-09-16\ntags:\n  - reisen\n  - wohnmobil\nstatus: geplant\nflag: true\nn: 3\nalias: [a, \"b c\"]\nnested:\n  x: 1\n---\n# Body\ntext";
 
+    /// FIXES 10: editing one property leaves the items of a quoted flow list whole.
+    #[test]
+    fn flow_list_keeps_quoted_commas() {
+        let cities = vec!["Berlin, Germany", "Paris"];
+        for list in ["cities: [\"Berlin, Germany\", 'Paris']", "cities:\n  - \"Berlin, Germany\"\n  - Paris"] {
+            let src = format!("---\n{list}\nstatus: open\n---\nbody, with a comma");
+            let (mut ps, _) = parse(&src).unwrap();
+            assert_eq!(items(&ps[0].val), cities);
+            ps[1].val = Val::Text("done".into(), false);
+            let out = replace(&src, &ps);
+            assert!(out.ends_with("---\nbody, with a comma"));
+            // what a YAML parser reads from the saved note
+            let fm = out.strip_prefix("---\n").unwrap().split("\n---\n").next().unwrap();
+            let doc = &yaml_rust2::YamlLoader::load_from_str(fm).unwrap()[0];
+            let read: Vec<&str> = doc["cities"].as_vec().unwrap().iter().filter_map(|y| y.as_str()).collect();
+            assert_eq!(read, cities);
+            assert_eq!(doc["status"].as_str(), Some("done"));
+        }
+        // spelling is kept; what the editor has no form for stays verbatim
+        let odd = "---\nm: [[1, 2], [3]]\nq: ['it''s, here', 007, \"a\\tb\"]\nt: \"x: y\" # note\n---\n";
+        let (ps, _) = parse(odd).unwrap();
+        assert_eq!(ps[0].val, Val::Raw(vec!["m: [[1, 2], [3]]".into()]));
+        assert_eq!(ps[1].val, Val::List(vec![("it's, here".into(), true), ("007".into(), false), ("a\tb".into(), true)]));
+        assert_eq!(ps[2].val, Val::Text("x: y".into(), true));
+        assert_eq!(replace(odd, &ps), odd);
+    }
+
+    /// What a YAML parser reads from the front matter of `note`.
+    fn yaml(note: &str) -> yaml_rust2::Yaml {
+        let fm = note.strip_prefix("---").unwrap().split("\n---").next().unwrap();
+        yaml_rust2::YamlLoader::load_from_str(fm).unwrap().remove(0)
+    }
+
+    #[test]
+    fn comment_between_list_items_survives_property_edit() {
+        let src = "---\ncities:\n- Berlin\n# destinations\n- Paris\nstatus: open\n---\nbody";
+        let (mut props, _) = parse(src).unwrap();
+        let mut expected = yaml(src);
+        if let Some(Prop { val: Val::List(items), .. }) = props.iter_mut().find(|p| p.key == "cities") {
+            assert_eq!(items.remove(0).0, "Berlin");
+            expected["cities"].as_mut_vec().unwrap().remove(0);
+        }
+        if let Some(status) = props.iter_mut().find(|p| p.key == "status") {
+            status.val = Val::Text("done".into(), false);
+            expected["status"] = yaml_rust2::Yaml::String("done".into());
+        }
+        let out = replace(src, &props);
+        assert_eq!(yaml(&out), expected, "{out}");
+        assert!(out.lines().any(|line| line == "# destinations"));
+        assert!(out.ends_with("---\nbody"));
+    }
+
+    /// Editing one property leaves every other line of the front matter exactly as it is:
+    /// escapes, quotes, comments behind values, comment lines, blank lines, odd spacing.
+    #[test]
+    fn untouched_entries_stay_verbatim() {
+        let src = "---\n# kept on top\nlabel: \"a\\0b\" # keep this\nbell:   'it''s'   # and this\n\nstatus: open # state\nn: -3\ntags: [a, \"b, c\"] # flow\nwhen: 2026-01-02\n# kept at the end\n---\nbody # not a comment\n";
+        let (mut ps, _) = parse(src).unwrap();
+        assert_eq!(replace(src, &ps), src);
+        assert_eq!(ps[0].val, Val::Text("a\0b".into(), true));
+        let i = ps.iter().position(|p| p.key == "status").unwrap();
+        ps[i].val = Val::Text("done".into(), false);
+        let out = replace(src, &ps);
+        assert_eq!(out, src.replace("status: open # state", "status: done # state"));
+        let doc = yaml(&out);
+        assert_eq!(doc["label"].as_str(), Some("a\0b"));
+        assert_eq!(doc["status"].as_str(), Some("done"));
+        assert_eq!(doc["n"].as_i64(), Some(-3));
+
+        // removing and adding entries moves nothing else
+        ps.retain(|p| p.key != "n");
+        ps.push(Prop { key: "new".into(), val: Val::List(vec![("x".into(), false)]) });
+        let out2 = replace(&out, &ps);
+        assert_eq!(out2, out.replace("n: -3\n", "").replace("# kept at the end\n", "new:\n  - x\n# kept at the end\n"));
+
+        // Windows line ends stay on the lines that are kept, and the new ones get them
+        let crlf = src.replace('\n', "\r\n");
+        let (mut ps, _) = parse(&crlf).unwrap();
+        assert_eq!(replace(&crlf, &ps), crlf);
+        ps[i].val = Val::Text("done".into(), false);
+        assert_eq!(replace(&crlf, &ps), crlf.replace("status: open # state", "status: done # state"));
+    }
+
+    /// An edited value is written so that YAML reads back exactly that text, whatever is in it.
+    #[test]
+    fn edited_values_are_valid_yaml() {
+        let src = "---\na: x # note\nb: y\n---\n";
+        for v in ["a\0b", "tab\there", "bell\u{7}", "nel\u{85}x", "ls\u{2028}x", "say \"hi\" \\ there", "x: y", "a #b", "- item", "---", "#tag", " padded ", "", "it's", "[a]", "ünï – ©", "\u{feff}bom", "line\nbreak", "?", "@me", "100%", "%x"] {
+            let (mut ps, _) = parse(src).unwrap();
+            ps[0].val = Val::Text(v.into(), false);
+            ps[1].val = Val::List(vec![(v.into(), false), ("plain".into(), false)]);
+            let out = replace(src, &ps);
+            assert!(!out.chars().any(|c| c != '\n' && unprintable(c)), "written as it is: {out:?}");
+            let doc = yaml(&out);
+            assert_eq!(doc["a"].as_str(), Some(v), "{out:?}");
+            assert_eq!(doc["b"][0].as_str(), Some(v), "{out:?}");
+            assert_eq!(doc["b"][1].as_str(), Some("plain"), "{out:?}");
+            assert!(out.contains(" # note\n"), "the comment behind the value is gone: {out:?}");
+            // and the editor reads it the same way (a value with a line break it shows as it is, read-only)
+            if v.contains('\n') {
+                continue;
+            }
+            let (back, _) = parse(&out).unwrap();
+            assert_eq!(items(&back[1].val), [v, "plain"], "{out:?}");
+            match &back[0].val {
+                Val::Text(s, _) => assert_eq!(s, v, "{out:?}"),
+                other => panic!("{other:?} from {out:?}"),
+            }
+        }
+        // numbers stay numbers, also negative ones; booleans stay booleans
+        let (mut ps, _) = parse(src).unwrap();
+        ps[0].val = Val::Text("-4.5".into(), false);
+        ps[1].val = Val::Text("true".into(), false);
+        let doc = yaml(&replace(src, &ps));
+        assert_eq!((doc["a"].as_f64(), doc["b"].as_bool()), (Some(-4.5), Some(true)));
+    }
+
+    /// A key that YAML reads differently from its spelling is not taken apart: the entry is
+    /// kept as it is. A new key that would not be one as typed is quoted.
+    #[test]
+    fn odd_keys_are_left_alone() {
+        let src = "---\n\"a: b\": 1\n'q': 2\nplain key: 3\n---\n";
+        let (mut ps, _) = parse(src).unwrap();
+        assert!(matches!((&ps[0].val, &ps[1].val), (Val::Raw(_), Val::Raw(_))));
+        assert_eq!(ps[2], Prop { key: "plain key".into(), val: Val::Text("3".into(), false) });
+        ps[2].val = Val::Text("4".into(), false);
+        ps.push(Prop { key: "new: key".into(), val: Val::Text("v".into(), false) });
+        let out = replace(src, &ps);
+        assert!(out.starts_with("---\n\"a: b\": 1\n'q': 2\nplain key: 4\n"), "{out}");
+        let doc = yaml(&out);
+        assert_eq!((doc["a: b"].as_i64(), doc["q"].as_i64(), doc["plain key"].as_i64(), doc["new: key"].as_str()), (Some(1), Some(2), Some(4), Some("v")));
+    }
+
+    /// YAML decides what the front matter says: a scalar is one item, a comment is no value,
+    /// and where the block reads as something else than the entries found, nothing is editable.
+    #[test]
+    fn yaml_has_the_last_word() {
+        let src = "---\naliases: \"New York\"\ntags: a, b\nold: #x, #y\nnote: # why\n---\n";
+        let (mut ps, _) = parse(src).unwrap();
+        assert_eq!(items(&ps[0].val), ["New York"]);
+        assert_eq!(listed(&ps[0].val, false), [("New York".to_string(), true)]);
+        assert_eq!(tags(src), ["#a", "#b"]); // Obsidian's one-line spelling, for tags only
+        assert_eq!((&ps[2].val, &ps[3].val), (&Val::Text(String::new(), false), &Val::Text(String::new(), false)));
+        ps[3].val = Val::Text("because".into(), false);
+        assert!(replace(src, &ps).contains("\nnote: because # why\n"));
+
+        // not YAML (a quote left open, a text running into the next line), or not these entries
+        for src in ["---\nok: 1\nbad: [a, \"b\n---\n", "---\na: \"x\nb: y\"\n---\n", "---\n- a\n- b\n---\n", "---\na: 1\na: 2\n---\n"] {
+            let (ps, _) = parse(src).unwrap();
+            assert!(ps.iter().all(|p| matches!(p.val, Val::Raw(_))), "{ps:?}");
+            assert_eq!(replace(src, &ps), src);
+        }
+    }
+
     #[test]
     fn parse_and_kinds() {
         let (props, body) = parse(SRC).unwrap();
@@ -429,6 +929,26 @@ mod tests {
         assert_eq!(t.split('\n').nth(body), Some("# Plan"));
     }
 
+    /// Editing one property leaves the strings of a list strings: the empty one, and those
+    /// that would read as a boolean, a null or a number without their quotes.
+    #[test]
+    fn list_items_keep_their_quotes() {
+        for list in ["values: [\"\", \"true\", 'null', \"12\", plain, 7]", "values:\n  - \"\"\n  - \"true\"\n  - 'null'\n  - \"12\"\n  - plain\n  - 7"] {
+            let src = format!("---\n{list}\nstatus: open\nempty: \"\"\n---\nbody");
+            let (mut ps, _) = parse(&src).unwrap();
+            ps[1].val = Val::Text("done".into(), false);
+            let out = replace(&src, &ps);
+            let fm = out.strip_prefix("---\n").unwrap().split("\n---\n").next().unwrap();
+            let doc = &yaml_rust2::YamlLoader::load_from_str(fm).unwrap()[0];
+            let read = doc["values"].as_vec().unwrap();
+            assert_eq!(read.len(), 6, "{out}");
+            assert_eq!(read[..5].iter().map(|y| y.as_str()).collect::<Vec<_>>(), [Some(""), Some("true"), Some("null"), Some("12"), Some("plain")], "{out}");
+            assert_eq!(read[5].as_i64(), Some(7), "{out}");
+            assert_eq!(doc["empty"].as_str(), Some(""), "{out}");
+            assert_eq!(doc["status"].as_str(), Some("done"));
+        }
+    }
+
     #[test]
     fn write_round_trip() {
         let (mut props, _) = parse(SRC).unwrap();
@@ -440,5 +960,106 @@ mod tests {
         let t = replace(SRC, &props);
         assert!(t.contains("status: \"a: b\""));
         assert_eq!(replace(SRC, &[]), "# Body\ntext");
+    }
+}
+
+#[cfg(test)]
+mod comment_regressions {
+    thread_local! { pub(super) static ITEM_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    use super::*;
+
+    // Force unequal keys into one bucket only for the counter calibration below.
+    thread_local! { static COLLIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+    #[derive(PartialEq, Eq)]
+    pub(super) struct ListKey<'a>(pub(super) &'a (String, bool));
+
+    impl std::hash::Hash for ListKey<'_> {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            if COLLIDE.get() {
+                state.write_u8(0);
+            } else {
+                self.0.hash(state);
+            }
+        }
+    }
+
+    #[test]
+    fn block_list_counter_observes_candidates_inside_a_lookup() {
+        let measure = |n: usize| {
+            let mut source = String::from("---\nitems:\n");
+            let mut expected = source.clone();
+            for i in 0..n {
+                source.push_str(&format!("  - old-{i} # removed\n"));
+                expected.push_str(&format!("  - new-{i}\n"));
+            }
+            source.push_str("---\nbody");
+            expected.push_str("---\nbody");
+            let (mut props, _) = parse(&source).unwrap();
+            props[0].val = Val::List((0..n).map(|i| (format!("new-{i}"), false)).collect());
+            ITEM_VISITS.set(0);
+            COLLIDE.set(true);
+            let saved = replace(&source, &props);
+            COLLIDE.set(false);
+            assert_eq!(saved, expected);
+            // Each of the n misses must inspect all n unequal keys with the same hash.
+            (ITEM_VISITS.get(), n * n)
+        };
+        let counts = [measure(8), measure(32)];
+        assert!(counts.iter().all(|(actual, minimum)| actual >= minimum), "(reported visits, known minimum): {counts:?}");
+    }
+
+    #[test]
+    fn block_list_matching_scales_with_original_and_edited_lengths() {
+        let measure = |n: usize, reorder: bool| {
+            // Each value occurs twice, with distinct comments on the two occurrences.
+            let mut src = String::from("---\nitems:\n");
+            for i in 0..n {
+                src.push_str(&format!("  - value-{} # occurrence {i}\n", i / 2));
+            }
+            src.push_str("---\nbody");
+            let (mut props, _) = parse(&src).unwrap();
+            let Val::List(items) = &mut props[0].val else { panic!("expected a block list") };
+            if reorder { items.reverse(); }
+            items.push(("added".into(), false));
+            let bound = 4 * (n + items.len());
+            ITEM_VISITS.set(0);
+            let actual = replace(&src, &props);
+            let visits = ITEM_VISITS.get();
+            let mut expected = String::from("---\nitems:\n");
+            for i in 0..n / 2 {
+                let pair = if reorder { n / 2 - 1 - i } else { i };
+                for occurrence in [2 * pair, 2 * pair + 1] {
+                    expected.push_str(&format!("  - value-{pair} # occurrence {occurrence}\n"));
+                }
+            }
+            expected.push_str("  - added\n---\nbody");
+            assert_eq!(actual, expected);
+            (visits, bound)
+        };
+        let results = [measure(32, false), measure(128, false), measure(32, true), measure(128, true)];
+        assert!(results.iter().all(|(actual, bound)| actual <= bound), "(candidate visits, budget): {results:?}");
+    }
+
+    #[test]
+    fn changing_list_members_preserves_comments_on_surviving_items() {
+        let source = "---\ncities:\n  - Berlin # outbound\n  - Paris # return\nstatus: open\n---\nbody";
+        let (mut properties, _) = parse(source).unwrap();
+        let Val::List(items) = &mut properties[0].val else { panic!("expected a list") };
+        items.remove(0);
+        items.push(("Rome".into(), false));
+        let saved = replace(source, &properties);
+        assert!(saved.contains("# return"), "{saved}");
+        let (again, _) = parse(&saved).unwrap();
+        assert_eq!(again, properties);
+        assert!(saved.ends_with("status: open\n---\nbody"));
+    }
+
+    #[test]
+    fn removing_the_last_key_preserves_independent_comments_and_body() {
+        let source = "---\n# units are seconds\ntimeout: 30\n# for the next editor\n---\n\nbody\n";
+        let saved = replace(source, &[]);
+        assert_eq!(saved, "---\n# units are seconds\n# for the next editor\n---\n\nbody\n");
+        assert!(parse(&saved).unwrap().0.is_empty());
     }
 }

@@ -1,0 +1,253 @@
+use super::*;
+
+#[test]
+fn live_editor_preserves_external_text_through_rescan_typing_and_save() {
+    live_rescan("old paragraph", "outside paragraph", 0, 0);
+}
+
+#[test]
+fn live_editor_follows_a_moved_block_through_rescan_typing_and_save() {
+    live_rescan("first\n\nactive", "inserted\n\nfirst\n\nactive", 2, 4);
+}
+
+fn live_rescan(before: &str, after: &str, start: usize, edited_line: usize) {
+    let (vault, mut app) = Vault::open(&format!("live-rescan-{start}"), &[("A.md", before.as_bytes())]);
+    let rel = PathBuf::from("A.md");
+    let ctx = egui::Context::default();
+    let palette = pal(true);
+    app.apply(Act::StartEdit(rel.clone(), start, 1), &ctx);
+    for frame in 0..6 {
+        if frame == 3 {
+            fs::write(vault.0.join(&rel), after).unwrap();
+            fs::write(vault.0.join("sibling.md"), "new file").unwrap();
+            app.rescan();
+        }
+        let mut input = egui::RawInput {
+            focused: true,
+            ..Default::default()
+        };
+        if frame == 4 {
+            input.events.push(egui::Event::Text("!".into()));
+        }
+        let mut acts = vec![];
+        ctx.run_ui(input, |ui| {
+            let rx = Rx::new(&palette, 14.0, &vault.0, &|_| None);
+            app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
+        })
+        .textures_delta
+        .clear();
+        for act in acts {
+            app.apply(act, &ctx);
+        }
+    }
+    app.flush();
+    let disk = fs::read_to_string(vault.0.join(&rel)).unwrap();
+    assert_eq!(disk.replace('!', ""), after);
+    assert!(disk.lines().nth(edited_line).unwrap().contains('!'), "{disk}");
+    assert_eq!(disk.matches('!').count(), 1);
+    assert_eq!(app.note(&rel).unwrap().text, disk);
+    assert!(app.conflicts.is_empty());
+}
+
+#[test]
+fn vault_scan_accepts_unicode_text_alongside_dates() {
+    let source = "---\ncity: 日本語日本語\nemoji: 123456789😀 across the boundary\nwhen: 2026-11-27T12:34\n---\nbody";
+    let (vault, mut app) = Vault::open("unicode-scan", &[("A.md", b"first"), ("Z.md", source.as_bytes())]);
+    app.rescan();
+    let rel = Path::new("Z.md");
+    app.open(rel.into(), false);
+    let text = &app.note(rel).unwrap().text;
+    let (properties, _) = props::parse(text).unwrap();
+    let kinds: Vec<_> = properties.iter().map(props::kind).collect();
+    assert!(kinds == [props::Kind::Text, props::Kind::Text, props::Kind::DateTime]);
+    assert_eq!(fs::read_to_string(vault.0.join(rel)).unwrap(), source);
+}
+
+fn base_edit(app: &mut App, value: &str) {
+    app.base_outs(
+        vec![bases::ui::Out::SetProp("A.md".into(), "status".into(), Some(value.into()))],
+        None,
+        &mut vec![],
+    );
+}
+
+#[test]
+fn base_edit_of_quoted_key_never_duplicates_the_key() {
+    for key in ["\"status\"", "'status'"] {
+        let source = format!("---\n{key}: open\nother: keep\n---\nbody");
+        let (vault, mut app) = Vault::open("quoted-base-key", &[("A.md", source.as_bytes())]);
+        base_edit(&mut app, "done");
+        let disk = fs::read_to_string(vault.0.join("A.md")).unwrap();
+        if disk == source {
+            continue;
+        } // A read-only key may also decline the edit.
+        let yaml = disk.strip_prefix("---\n").unwrap().strip_suffix("\n---\nbody").unwrap();
+        let doc = yaml_rust2::YamlLoader::load_from_str(yaml).unwrap();
+        assert_eq!(doc[0].as_hash().unwrap().len(), 2);
+        assert_eq!(doc[0]["status"].as_str(), Some("done"));
+        assert_eq!(doc[0]["other"].as_str(), Some("keep"));
+    }
+}
+
+#[test]
+fn base_edits_preserve_unsupported_front_matter_verbatim() {
+    for front in ["[one, two]", "not a mapping", "broken: [unclosed"] {
+        let source = format!("---\n{front}\n---\nbody\n");
+        let (vault, mut app) = Vault::open("raw-base", &[("A.md", source.as_bytes())]);
+        base_edit(&mut app, "done");
+        app.rescan();
+        assert_eq!(app.note(Path::new("A.md")).unwrap().text, source);
+        assert_eq!(fs::read(vault.0.join("A.md")).unwrap(), source.as_bytes());
+    }
+}
+
+#[test]
+fn failed_merge_can_be_retried_exactly_once() {
+    let (vault, mut app) = Vault::open(
+        "merge-retry",
+        &[
+            ("Source.md", b"unique body"),
+            ("Target.md", b"original"),
+            ("Links.md", b"see [[Source]]"),
+            (".trash", b"obstruction"),
+        ],
+    );
+    let read = |name: &str| fs::read_to_string(vault.0.join(name)).unwrap();
+    let merge = |app: &mut App| {
+        app.open("Source.md".into(), false);
+        app.merge_into("Target.md".into());
+    };
+    merge(&mut app);
+    let after_failure = (read("Target.md"), read("Links.md"));
+    assert_eq!(read("Source.md"), "unique body");
+    assert!(app.error.is_some());
+    fs::remove_file(vault.0.join(".trash")).unwrap();
+    merge(&mut app);
+    assert_eq!(read("Target.md"), "original\n\nunique body");
+    assert_eq!(read(".trash/Source.md"), "unique body");
+    assert!(!vault.0.join("Source.md").exists());
+    assert_eq!(app.resolve(&md::wikilinks(&read("Links.md"))[0].0), Some("Target.md".into()));
+    assert_eq!(after_failure, ("original".into(), "see [[Source]]".into()));
+}
+
+#[test]
+fn source_alias_links_follow_a_merge_after_reopen() {
+    let (vault, mut app) = Vault::open(
+        "alias-merge",
+        &[
+            ("Source.md", b"---\naliases: [Former]\n---\n# Heading"),
+            ("Target.md", b"---\naliases: [Current]\n---\ndestination"),
+            ("Links.md", b"[[Former#Heading|shown]] and [[Current]] and [[Other]]"),
+            ("Other.md", b"unrelated"),
+        ],
+    );
+    app.open("Source.md".into(), false);
+    app.merge_into("Target.md".into());
+    let mut fresh = App::new();
+    assert!(fresh.open_vault(vault.0.clone()));
+    let text = &fresh.note(Path::new("Links.md")).unwrap().text;
+    assert!(text.contains("#Heading|shown]]"));
+    let targets: Vec<_> = md::wikilinks(text).iter().map(|(t, _)| fresh.resolve(t)).collect();
+    assert_eq!(targets, [Some("Target.md".into()), Some("Target.md".into()), Some("Other.md".into())]);
+    assert!(fresh.note(Path::new("Target.md")).unwrap().text.contains("# Heading"));
+}
+
+#[test]
+fn extracted_selection_links_to_the_new_file_even_with_a_name_collision() {
+    use egui::text::{CCursor, CCursorRange};
+    let (vault, mut app) = Vault::open("extract-path", &[("Heading.md", b"unrelated")]);
+    fs::create_dir(vault.0.join("Sub")).unwrap();
+    let rel = PathBuf::from("Sub/Source.md");
+    fs::write(vault.0.join(&rel), "before Heading after").unwrap();
+    app.rescan();
+    app.open(rel.clone(), false);
+    app.tabs[app.active].mode = Mode::Source;
+    let ctx = egui::Context::default();
+    let mut state = egui::text_edit::TextEditState::default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(7), CCursor::new(14))));
+    state.store(&ctx, Id::new(("src", &rel)));
+    app.extract_selection(&ctx);
+    let source = fs::read_to_string(vault.0.join(rel)).unwrap();
+    assert!(source.starts_with("before [[") && source.ends_with("]] after"));
+    assert_eq!(fs::read_to_string(vault.0.join("Sub/Heading.md")).unwrap(), "Heading");
+    assert_eq!(fs::read_to_string(vault.0.join("Heading.md")).unwrap(), "unrelated");
+    assert_eq!(app.resolve(&md::wikilinks(&source)[0].0), Some("Sub/Heading.md".into()));
+}
+
+#[test]
+fn canvas_file_cards_follow_moves_in_open_and_closed_boards() {
+    let board = br#"{"extra":"keep","nodes":[{"id":"n","type":"file","file":"Old/Note.md","x":0,"y":0,"width":80,"height":80},{"id":"u","type":"file","file":"Note.md","x":0,"y":0,"width":80,"height":80}]}"#;
+    let (vault, mut app) = Vault::open(
+        "canvas-cards",
+        &[("Open.canvas", board), ("Closed.canvas", board), ("Note.md", b"unrelated")],
+    );
+    fs::create_dir(vault.0.join("Old")).unwrap();
+    fs::write(vault.0.join("Old/Note.md"), "moved").unwrap();
+    app.rescan();
+    app.open("Open.canvas".into(), false);
+    app.relocate(Path::new("Old"), Path::new("New"));
+    app.rename("New/Note.md".into(), "Final".into());
+    let check = |doc: &canvas::Doc| {
+        assert_eq!(
+            doc.nodes.iter().map(|n| n.file.as_deref()).collect::<Vec<_>>(),
+            [Some("New/Final.md"), Some("Note.md")]
+        );
+        assert_eq!(doc.extra["extra"], "keep");
+    };
+    assert_eq!(fs::read_to_string(vault.0.join("New/Final.md")).unwrap(), "moved");
+    for file in ["Open.canvas", "Closed.canvas"] {
+        check(&serde_json::from_slice(&fs::read(vault.0.join(file)).unwrap()).unwrap());
+    }
+    check(&app.canvases[Path::new("Open.canvas")].doc);
+}
+
+#[test]
+fn switching_vaults_isolates_panes_windows_and_navigation() {
+    let (first, mut app) = Vault::open("layout-first", &[("Shared.md", b"old vault"), ("Private.md", b"private")]);
+    let (next, _) = Vault::open("layout-next", &[("Dashboard.md", b"start here"), ("Shared.md", b"other vault")]);
+    app.open("Private.md".into(), false);
+    app.open("Shared.md".into(), true);
+    app.pop_out();
+    app.open("Shared.md".into(), false);
+    app.split(false);
+    assert!(app.switch_vault(next.0.clone()));
+    app.focus_pane(0);
+    if let Some(rel) = app.current() {
+        app.set_text(&rel, "typed after switching".into());
+        app.flush();
+    }
+    assert_eq!(fs::read(next.0.join("Shared.md")).unwrap(), b"other vault");
+    assert_eq!(fs::read(first.0.join("Shared.md")).unwrap(), b"old vault");
+    let mut inherited = vec![];
+    app.each_tab(&mut |tab| {
+        if let Tab::Note(p) = tab {
+            if p == Path::new("Private.md") || p == Path::new("Shared.md") {
+                inherited.push(p.clone());
+            }
+        }
+    });
+    assert!(inherited.is_empty(), "old vault tabs or history in the new session: {inherited:?}");
+}
+
+#[test]
+fn merge_retry_after_final_trash_move_fails_preserves_preexisting_identical_text() {
+    let (vault, mut app) = Vault::open("merge-late-retry", &[("S.md", b"same"), ("T.md", b"same"), ("Refs.md", b"[[S|source]]")]);
+    fs::create_dir(vault.0.join(".trash")).unwrap();
+    app.open("S.md".into(), false);
+    // Occupy the selected destination after its availability check. The real rename now fails.
+    BEFORE_TRASH_MOVE.set(Some(|dest| fs::create_dir(dest).unwrap()));
+    app.merge_into("T.md".into());
+    assert!(vault.0.join(".trash/S.md").is_dir());
+    if vault.0.join("S.md").is_file() {
+        assert!(app.error.is_some());
+        assert_eq!(fs::read(vault.0.join("T.md")).unwrap(), b"same");
+        app.open("S.md".into(), false);
+        app.merge_into("T.md".into());
+    }
+    assert_eq!(fs::read_to_string(vault.0.join("T.md")).unwrap(), "same\n\nsame");
+    assert!(vault.0.join(".trash/S.md").is_dir());
+    assert_eq!(fs::read(vault.0.join(".trash/1 S.md")).unwrap(), b"same");
+    let refs = fs::read_to_string(vault.0.join("Refs.md")).unwrap();
+    assert!(refs.ends_with("|source]]"));
+    assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+}

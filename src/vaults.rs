@@ -183,11 +183,14 @@ impl App {
     }
 
     /// Remember the open vault's tabs, then open `dir` and bring back its own tabs.
-    pub(crate) fn switch_vault(&mut self, dir: PathBuf) {
+    /// False when the open vault could not be left (see `open_vault`).
+    pub(crate) fn switch_vault(&mut self, dir: PathBuf) -> bool {
         if let Some(cur) = &self.vault {
             self.sessions.insert(cur.to_string_lossy().into_owned(), self.session());
         }
-        self.open_vault(dir.clone());
+        if !self.open_vault(dir.clone()) {
+            return false;
+        }
         if let Some(s) = self.sessions.get(&dir.to_string_lossy().into_owned()).cloned() {
             self.restore_session(&s);
         }
@@ -197,6 +200,7 @@ impl App {
         }
         self.manage = false;
         self.new_vault = None;
+        true
     }
 
     pub(crate) fn create_vault(&mut self) {

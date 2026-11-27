@@ -22,7 +22,7 @@ fn prop_value(s: &str, quoted: bool) -> Value {
     match t {
         "true" => return Value::Bool(true),
         "false" => return Value::Bool(false),
-        "" | "null" => return Value::Null,
+        "" | "null" | "~" => return Value::Null,
         _ => {}
     }
     if let Ok(n) = t.parse::<f64>() {
@@ -47,48 +47,69 @@ fn embeds_in(text: &str) -> Vec<String> {
 }
 
 impl App {
-    /// Index of all files for Bases (rebuilt only after notes or files changed).
+    /// The row of a note in the index for Bases.
+    fn note_row(&self, n: &Note) -> Row {
+        #[cfg(test)]
+        crate::extras::review_tests::BASE_INDEX_ROWS.with(|v| v.set(v.get() + 1));
+        let m = self.vault.as_ref().and_then(|v| fs::metadata(v.join(&n.rel)).ok());
+        let source: Vec<(String, props::Val)> = props::parse(&n.text).map(|(ps, _)| ps.into_iter().filter(|p| !p.key.is_empty()).map(|p| (p.key, p.val)).collect()).unwrap_or_default();
+        let props = source
+            .iter()
+            .map(|(key, val)| {
+                let val = match val {
+                    props::Val::Text(s, q) => prop_value(s, *q),
+                    props::Val::List(l) => Value::List(l.iter().map(|(x, q)| prop_value(x, *q)).collect()),
+                    props::Val::Raw(r) => Value::Str(r.iter().skip(1).map(|l| l.trim()).collect::<Vec<_>>().join(" ")),
+                };
+                (key.clone(), val)
+            })
+            .collect();
+        Row {
+            path: rel_str(&n.rel),
+            name: n.rel.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            basename: n.name.clone(),
+            folder: n.rel.parent().map(rel_str).unwrap_or_default(),
+            ext: "md".into(),
+            size: m.as_ref().map_or(n.text.len() as f64, |m| m.len() as f64),
+            ctime: m.as_ref().and_then(|m| to_datetime(m.created())),
+            mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),
+            tags: n.tags.clone(),
+            links: n.links.clone(),
+            embeds: embeds_in(&n.text),
+            props,
+            source,
+        }
+    }
+
+    /// Index of all files for Bases. It is read from the whole vault only after the lists of
+    /// notes and files changed. After an edit of single notes (every keystroke is one) only
+    /// their rows are read anew: the rows stand as the notes do, notes first.
     pub(crate) fn base_index(&mut self) -> Rc<Index> {
-        if let Some((g, ix)) = &self.index_cache {
-            if *g == self.data_gen {
+        let made = self.made_from();
+        if let Some((m, ix)) = &self.index_cache {
+            if *m == made {
                 return ix.clone();
+            }
+            if let Some(mut touched) = self.index_touched.take().filter(|_| (m.1, m.2) == (made.1, made.2)) {
+                touched.sort();
+                touched.dedup();
+                let rows: Option<Vec<(usize, Row)>> = touched.iter().map(|rel| self.note_at(rel).map(|i| (i, self.note_row(&self.notes[i])))).collect();
+                if let Some(rows) = rows.filter(|rows| rows.iter().all(|(i, row)| ix.rows.get(*i).is_some_and(|old| old.path == row.path))) {
+                    let mut ix = ix.clone();
+                    self.index_cache = None; // the only holder, if no view kept it: no copy is made
+                    let patched = Rc::make_mut(&mut ix);
+                    for (i, row) in rows {
+                        patched.rows[i] = row;
+                    }
+                    self.index_cache = Some((made, ix.clone()));
+                    self.index_touched = Some(vec![]);
+                    return ix;
+                }
             }
         }
         let v = self.vault.clone().unwrap_or_default();
-        let mut rows = vec![];
         let meta = |rel: &Path| fs::metadata(v.join(rel)).ok();
-        for n in &self.notes {
-            let m = meta(&n.rel);
-            let props = props::parse(&n.text)
-                .map(|(ps, _)| {
-                    ps.into_iter()
-                        .filter(|p| !p.key.is_empty())
-                        .map(|p| {
-                            let val = match p.val {
-                                props::Val::Text(s, q) => prop_value(&s, q),
-                                props::Val::List(l) => Value::List(l.iter().map(|x| prop_value(x, false)).collect()),
-                                props::Val::Raw(r) => Value::Str(r.iter().skip(1).map(|l| l.trim()).collect::<Vec<_>>().join(" ")),
-                            };
-                            (p.key, val)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            rows.push(Row {
-                path: rel_str(&n.rel),
-                name: n.rel.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                basename: n.name.clone(),
-                folder: n.rel.parent().map(rel_str).unwrap_or_default(),
-                ext: "md".into(),
-                size: m.as_ref().map_or(n.text.len() as f64, |m| m.len() as f64),
-                ctime: m.as_ref().and_then(|m| to_datetime(m.created())),
-                mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),
-                tags: n.tags.clone(),
-                links: n.links.clone(),
-                embeds: embeds_in(&n.text),
-                props,
-            });
-        }
+        let mut rows: Vec<Row> = self.notes.iter().map(|n| self.note_row(n)).collect();
         for f in &self.files {
             let m = meta(f);
             rows.push(Row {
@@ -104,32 +125,41 @@ impl App {
             });
         }
         let ix = Rc::new(Index::new(rows));
-        self.index_cache = Some((self.data_gen, ix.clone()));
+        self.index_cache = Some((made, ix.clone()));
+        self.index_touched = Some(vec![]);
         ix
     }
 
-    /// Set (or remove) one property of a note, as an edit from a base view.
+    /// Set (or remove) one property of a note, as an edit typed into a base view. What is
+    /// typed is taken as it is typed: the cell shows the property as the note spells it
+    /// (`editable_text`), so what was not touched comes back unchanged, and `1` over `1.0` is a
+    /// change.
     pub(crate) fn set_note_prop(&mut self, path: &str, key: &str, value: Option<String>) {
+        self.edit_note_prop(path, key, |old| {
+            let Some(v) = value else { return Some(None) };
+            if !matches!(old, Some(props::Val::List(_))) && !(old.is_none() && (key == "tags" || key == "aliases")) {
+                return Some(Some(props::Val::Text(v, false)));
+            }
+            // a list is edited as the items of a YAML list on one line; what YAML does not
+            // read as one is taken item by item between the commas
+            let mut items = props::flow_items(&v).unwrap_or_else(|| v.split(',').map(|s| (s.trim().to_string(), false)).collect());
+            if key == "tags" {
+                items.iter_mut().for_each(|(s, _)| *s = s.trim_start_matches('#').to_string());
+            }
+            Some(Some(props::Val::List(items.into_iter().filter(|(s, q)| *q || !s.is_empty()).collect())))
+        });
+    }
+
+    /// Give one property of a note exactly this value, or remove it (`None`). Undo in a
+    /// base view puts back what was there like this, with its type and spelling.
+    pub(crate) fn put_note_prop(&mut self, path: &str, key: &str, val: Option<props::Val>) {
+        self.edit_note_prop(path, key, |_| Some(val));
+    }
+
+    /// One edit of one property, by the rules of `props::edit`, saved at once.
+    fn edit_note_prop(&mut self, path: &str, key: &str, change: impl FnOnce(Option<&props::Val>) -> Option<Option<props::Val>>) {
         let rel = PathBuf::from(path);
-        let Some(text) = self.note(&rel).map(|n| n.text.clone()) else { return };
-        let mut ps = props::parse(&text).map(|(p, _)| p).unwrap_or_default();
-        let pos = ps.iter().position(|p| p.key == key);
-        match value {
-            None => {
-                if let Some(i) = pos {
-                    ps.remove(i);
-                }
-            }
-            Some(v) => {
-                let was_list = pos.is_some_and(|i| matches!(ps[i].val, props::Val::List(_))) || key == "tags" || key == "aliases";
-                let val = if was_list { props::Val::List(v.split(',').map(|s| s.trim().trim_start_matches('#').to_string()).filter(|s| !s.is_empty()).collect()) } else { props::Val::Text(v, false) };
-                match pos {
-                    Some(i) => ps[i].val = val,
-                    None => ps.push(props::Prop { key: key.to_string(), val }),
-                }
-            }
-        }
-        let new = props::replace(&text, &ps);
+        let Some(new) = self.note(&rel).and_then(|n| props::edit(&n.text, key, change)) else { return };
         self.set_text(&rel, new);
         self.flush();
     }
@@ -141,6 +171,7 @@ impl App {
             match o {
                 Out::Open(path, new_tab) => acts.push(Act::Open(PathBuf::from(path), new_tab)),
                 Out::SetProp(path, key, value) => self.set_note_prop(&path, &key, value),
+                Out::PutProp(path, key, value) => self.put_note_prop(&path, &key, value),
                 Out::NewNote(spec) => {
                     // "folder" or "folder\u{1}property\u{1}value" (new card in a kanban column)
                     let mut parts = spec.split('\u{1}');
@@ -154,8 +185,10 @@ impl App {
                     self.focus_title = true;
                 }
                 Out::Save => {
-                    if let Some(text) = base_rel.and_then(|r| self.bases.get(r)).map(|(b, _)| b.to_text()) {
-                        self.write_vault(base_rel.unwrap(), &text);
+                    // as a pending edit: held back by a conflict, and kept and tried again when the write fails
+                    if let Some(rel) = base_rel.filter(|r| self.bases.contains_key(*r)) {
+                        self.dirty.insert(rel.to_path_buf(), Instant::now());
+                        self.flush();
                     }
                 }
                 Out::ExportCsv(csv) => {

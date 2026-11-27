@@ -4,10 +4,6 @@ use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Id, Layou
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-fn int<S: serde::Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_i64(v.round() as i64)
-}
-
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Doc {
     #[serde(default)]
@@ -18,31 +14,67 @@ pub struct Doc {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 pub struct Node {
     pub id: String,
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(serialize_with = "int")]
     pub x: f32,
-    #[serde(serialize_with = "int")]
     pub y: f32,
-    #[serde(serialize_with = "int")]
     pub width: f32,
-    #[serde(serialize_with = "int")]
     pub height: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub file: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub color: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+    /// x, y, width and height as the file spells them (see `Doc::parse`): drawing works with
+    /// less precision, and a card that was not moved or resized is saved as it was read
+    #[serde(skip)]
+    pub(crate) disk: [Option<serde_json::Number>; 4],
+}
+
+impl Serialize for Node {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry("id", &self.id)?;
+        m.serialize_entry("type", &self.kind)?;
+        for (i, (key, v)) in [("x", self.x), ("y", self.y), ("width", self.width), ("height", self.height)].into_iter().enumerate() {
+            match self.disk[i].as_ref().filter(|n| n.as_f64().map(|f| f as f32) == Some(v)) {
+                Some(n) => m.serialize_entry(key, n)?,
+                None => m.serialize_entry(key, &(v.round() as i64))?, // set here: whole numbers
+            }
+        }
+        for (key, v) in [("text", &self.text), ("file", &self.file), ("url", &self.url), ("label", &self.label), ("color", &self.color)] {
+            if let Some(v) = v {
+                m.serialize_entry(key, v)?;
+            }
+        }
+        for (key, v) in &self.extra {
+            m.serialize_entry(key, v)?;
+        }
+        m.end()
+    }
+}
+
+impl Doc {
+    /// Read a canvas. `None` for what is no canvas.
+    pub fn parse(text: &str) -> Option<Doc> {
+        let raw: Value = serde_json::from_str(text).ok()?;
+        let mut doc: Doc = serde_json::from_value(raw.clone()).ok()?;
+        for (n, r) in doc.nodes.iter_mut().zip(raw["nodes"].as_array().into_iter().flatten()) {
+            n.disk = ["x", "y", "width", "height"].map(|k| r[k].as_number().cloned());
+        }
+        Some(doc)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -72,7 +104,7 @@ pub fn new_id() -> String {
 
 impl Node {
     pub fn new(kind: &str, pos: Vec2, size: Vec2) -> Self {
-        Node { id: new_id(), kind: kind.into(), x: pos.x, y: pos.y, width: size.x, height: size.y, text: None, file: None, url: None, label: None, color: None, extra: Map::new() }
+        Node { id: new_id(), kind: kind.into(), x: pos.x, y: pos.y, width: size.x, height: size.y, text: None, file: None, url: None, label: None, color: None, extra: Map::new(), disk: Default::default() }
     }
 }
 

@@ -50,6 +50,19 @@ impl App {
         self.panes[i] = p;
     }
 
+    /// Every tab that is shown: in all panes and windows.
+    pub(crate) fn each_shown_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
+        let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
+        self.tabs.iter_mut().chain(panes.flat_map(|p| p.tabs.iter_mut())).map(|t| &mut t.tab).for_each(f);
+    }
+
+    /// Every tab there is: in all panes and windows, shown or in a history.
+    pub(crate) fn each_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
+        let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
+        let tabs = panes.flat_map(|p| p.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut p.hist));
+        self.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.hist).chain(tabs).for_each(f);
+    }
+
     /// Make pane `i` the one that menus, shortcuts and commands work on.
     pub(crate) fn focus_pane(&mut self, i: usize) {
         if i == self.focus || i >= self.panes.len() {
@@ -126,6 +139,13 @@ impl App {
         self.live_edit = None;
         let i = if i == usize::MAX { self.active } else { i };
         self.apply_close(i);
+        // the copy of a saved file is kept for the watcher only while a tab shows the file
+        let tabs = self.tabs.iter().chain(self.panes.iter().chain(self.popouts.iter().map(|w| &w.pane)).flat_map(|p| &p.tabs));
+        let shown: HashSet<&Path> = tabs.filter_map(|t| match &t.tab {
+            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p.as_path()),
+            _ => None,
+        }).collect();
+        self.written.retain(|rel, _| shown.contains(rel.as_path()));
     }
 
     /// Put the tab at `from` into slot `to` of the current order (0 = first, `tabs.len()` = last).
@@ -516,6 +536,10 @@ impl App {
                     }
                 });
             }
+            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Base(rel) if self.unreadable.contains(&rel) => {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("“{}” could not be read. It is not shown and stays untouched.").replace("{}", &rel_str(&rel))).color(p.muted)));
+            }
             Tab::Graph => self.graph(ui, acts, p),
             Tab::Web(url) => self.web_view(ui, &url, p),
             Tab::File(rel) if md::is_media(&rel_str(&rel)) => media::view(ui, &vault.join(&rel), p),
@@ -543,26 +567,23 @@ impl App {
                 self.base_outs(outs, Some(&rel), acts);
             }
             Tab::Canvas(rel) => {
-                let notes = std::mem::take(&mut self.notes);
-                let files = std::mem::take(&mut self.files);
                 let mut outs = vec![];
-                let mut save = None;
+                let mut save = false;
                 {
-                    let resolve = |t: &str| resolve_in(&notes, &files, t);
+                    let ix = self.link_index();
+                    let resolve = |t: &str| ix.resolve(t);
                     let rx = Rx::new(p, size, &vault, &resolve);
-                    let note_text = |f: &str| notes.iter().find(|n| rel_str(&n.rel) == f).map(|n| n.text.clone());
+                    let (notes, note_ix) = (&self.notes, &self.note_ix);
+                    let note_text = |f: &str| find_note(notes, note_ix, Path::new(f)).map(|i| notes[i].text.clone());
                     if let Some(view) = self.canvases.get_mut(&rel) {
                         outs = canvas::show(ui, view, &rx, &note_text);
-                        if view.dirty && !ui.input(|i| i.pointer.any_down()) {
-                            view.dirty = false;
-                            save = serde_json::to_string_pretty(&view.doc).ok();
-                        }
+                        // a change is saved once the pointer lets go, not in the middle of a drag
+                        save = view.dirty && !ui.input(|i| i.pointer.any_down());
                     }
                 }
-                self.notes = notes;
-                self.files = files;
-                if let Some(s) = save {
-                    self.write_vault(&rel, &s);
+                if save {
+                    // as a pending edit: held back by a conflict, and kept and tried again when the write fails
+                    self.flush();
                 }
                 for o in outs {
                     match o {
@@ -683,6 +704,36 @@ pub fn web_address(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_follows_the_note_across_panes_popouts_and_history() {
+        let dir = std::env::temp_dir().join(format!("nv-pane-rename-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Old.md"), "note").unwrap();
+        fs::write(dir.join("Other.md"), "other").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.open("Old.md".into(), false);
+        app.pop_out();
+        app.open("Old.md".into(), false);
+        app.split(false);
+        app.rename("Old.md".into(), "New".into());
+
+        let focused = app.tab();
+        let popout = &app.popouts[0].pane;
+        let popped = popout.tabs[popout.active].tab.clone();
+        app.focus_pane(0);
+        let unfocused = app.tab();
+        app.open("Other.md".into(), false);
+        app.apply(Act::Back, &egui::Context::default());
+        let back = app.tab();
+        drop(app);
+        fs::remove_dir_all(dir).unwrap();
+
+        let renamed = Tab::Note("New.md".into());
+        assert_eq!([focused, unfocused, popped, back], [renamed.clone(), renamed.clone(), renamed.clone(), renamed]);
+    }
+
     #[test]
     fn split_and_close() {
         let dir = std::env::temp_dir().join("notesvault-pane-test");

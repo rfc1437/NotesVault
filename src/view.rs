@@ -30,13 +30,25 @@ impl eframe::App for App {
         // changes other programs made to the vault (the watcher thread wakes us for them)
         self.take_fs_events(&ctx);
 
-        // autosave shortly after the last keystroke (not while a conflict waits for a choice)
-        if let Some((_, t)) = self.dirty.as_ref().filter(|_| self.conflict.is_none()) {
-            if t.elapsed() > Duration::from_millis(400) {
-                self.flush();
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(400));
-            }
+        // autosave shortly after the last keystroke. An edit whose conflict waits for a choice
+        // is held back; the others are saved meanwhile.
+        #[cfg(not(test))]
+        let elapsed = Instant::elapsed;
+        #[cfg(test)]
+        let elapsed = |t: &Instant| crate::extras::review_tests::AUTOSAVE_NOW.get().unwrap_or_else(Instant::now).saturating_duration_since(*t);
+        let waiting = |app: &App| app.dirty.iter().filter(|(r, _)| !app.conflicts.contains(r)).map(|(_, t)| elapsed(t)).max();
+        if waiting(self).is_some_and(|t| t > Duration::from_millis(400)) {
+            self.flush();
+        }
+        if waiting(self).is_some() {
+            ctx.request_repaint_after(Duration::from_millis(400));
+        }
+
+        // quitting: an edit that cannot be saved goes into a draft; when even that fails the
+        // window stays open, so the text is still there to copy
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway && !self.stash_draft() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_ask = true;
         }
 
         // no vault yet, or "manage vaults" chosen: the vault manager fills the window
@@ -45,6 +57,11 @@ impl eframe::App for App {
             for a in acts {
                 self.apply(a, &ctx);
             }
+            // what must not go unseen is shown on this screen, too: a file changed elsewhere,
+            // a failed save, and the question before quitting with changes that are saved nowhere
+            self.conflict_ui(&ctx, &p);
+            self.error_ui(&ctx, &p);
+            self.quit_ui(&ctx, &p);
             return;
         }
 
@@ -302,18 +319,13 @@ impl eframe::App for App {
                             return;
                         }
                         egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
-                            let mut total = 0;
-                            for n in &self.notes {
-                                let hits: Vec<&str> = n.text.lines().filter(|l| l.to_lowercase().contains(&q)).collect();
-                                if hits.is_empty() && !n.name.to_lowercase().contains(&q) {
-                                    continue;
-                                }
-                                total += 1;
+                            let found = self.search_hits(&q);
+                            for (i, hits) in found.iter() {
+                                let n = &self.notes[*i];
                                 if ui.add(egui::Label::new(bold(RichText::new(&n.name).size(14.0))).sense(Sense::click())).clicked() {
                                     acts.push(Act::Open(n.rel.clone(), false));
                                 }
-                                for h in hits.iter().take(3) {
-                                    let h: String = h.trim().chars().take(140).collect();
+                                for h in hits {
                                     egui::Frame::new().fill(p.bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         if ui.add(egui::Label::new(RichText::new(h).size(12.5).color(p.muted)).sense(Sense::click())).clicked() {
@@ -323,7 +335,7 @@ impl eframe::App for App {
                                 }
                                 ui.add_space(8.0);
                             }
-                            if total == 0 {
+                            if found.is_empty() {
                                 ui.label(RichText::new(crate::i18n::tr("No matches.")).color(p.muted));
                             }
                         });
@@ -364,10 +376,9 @@ impl eframe::App for App {
                             ui.add_space(6.0);
                         }
                         ui.add_space(10.0);
-                        let lname = cur.name.to_lowercase();
-                        let unl: Vec<&Note> = self.notes.iter().filter(|o| o.rel != cur.rel && o.text.to_lowercase().contains(&lname) && !back.iter().any(|b| b.rel == o.rel)).collect();
+                        let unl = self.unlinked_mentions(&cur.rel, &cur.name);
                         ui.label(bold(RichText::new(format!("Unlinked mentions  {}", unl.len()))));
-                        for n in unl {
+                        for n in unl.iter().map(|i| &self.notes[*i]) {
                             if ui.add(egui::Label::new(RichText::new(&n.name)).sense(Sense::click())).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
                             }
@@ -508,6 +519,8 @@ impl eframe::App for App {
         }
 
         self.conflict_ui(&ctx, &p);
+        self.error_ui(&ctx, &p);
+        self.quit_ui(&ctx, &p);
 
         if self.settings {
             self.settings_ui(&ctx, &p, &mut acts);
@@ -547,6 +560,7 @@ impl eframe::App for App {
             self.apply(a, &ctx);
         }
         self.sync_webviews(frame, &ctx);
+        media::gc(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -589,11 +603,51 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        self.flush();
+        self.stash_draft();
     }
 }
 
 impl App {
+    /// The notes a search for `q` (lower case) finds, each with its first three matching
+    /// lines as they are shown. Worked out once for a query and a state of the vault: the
+    /// search panel is drawn on every frame.
+    fn search_hits(&self, q: &str) -> std::rc::Rc<Vec<(usize, Vec<String>)>> {
+        let mut cache = self.search_cache.borrow_mut();
+        if let Some((made, query, found)) = &*cache {
+            if *made == self.made_from() && query == q {
+                return found.clone();
+            }
+        }
+        let mut found = vec![];
+        for (i, n) in self.notes.iter().enumerate() {
+            let hits: Vec<String> = n.text.lines().filter(|l| l.to_lowercase().contains(q)).take(3).map(|l| l.trim().chars().take(140).collect()).collect();
+            if !hits.is_empty() || n.name.to_lowercase().contains(q) {
+                found.push((i, hits));
+            }
+        }
+        let found = std::rc::Rc::new(found);
+        *cache = Some((self.made_from(), q.to_string(), found.clone()));
+        found
+    }
+
+    /// The notes that name the note at `rel` without linking to it (where they stand in
+    /// `notes`). Worked out once for a note and a state of the vault, like `search_hits`.
+    fn unlinked_mentions(&self, rel: &Path, name: &str) -> std::rc::Rc<Vec<usize>> {
+        let mut cache = self.mention_cache.borrow_mut();
+        if let Some((made, of, found)) = &*cache {
+            if *made == self.made_from() && of == rel {
+                return found.clone();
+            }
+        }
+        let name = name.to_lowercase();
+        let back = self.back_index();
+        let linked: HashSet<usize> = back.get(rel).into_iter().flatten().copied().collect();
+        let found: Vec<usize> = self.notes.iter().enumerate().filter(|(i, o)| o.rel != rel && !linked.contains(i) && o.text.to_lowercase().contains(&name)).map(|(i, _)| i).collect();
+        let found = std::rc::Rc::new(found);
+        *cache = Some((self.made_from(), rel.to_path_buf(), found.clone()));
+        found
+    }
+
     pub(crate) fn note_view(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
         let rel = rel.to_path_buf();
         if self.title_for.as_ref() != Some(&rel) {
@@ -655,9 +709,8 @@ impl App {
                             ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
                         }
                         Mode::Live => {
-                            let notes = self.notes.clone();
-                            let files = self.files.clone();
-                            let resolve = |t: &str| resolve_in(&notes, &files, t);
+                            let ix = self.link_index(); // not a copy of every note on each frame
+                            let resolve = |t: &str| ix.resolve(t);
                             let embed = self.embed_base_fn(&rel, vault, p);
                             let rx = Rx { base: Some(&embed), ..Rx::new(p, size, vault, &resolve) };
                             self.properties_ui(ui, &rel, true, p, acts);
@@ -772,6 +825,7 @@ impl App {
             _ => {
                 let pool: Vec<(String, PathBuf)> = match kind {
                     PKind::Templates => self.notes.iter().filter(|n| rel_str(&n.rel).to_lowercase().starts_with(&format!("{tf}/"))).map(|n| (n.name.clone(), n.rel.clone())).collect(),
+                    PKind::Merge => self.notes.iter().map(|n| (n.name.clone(), n.rel.clone())).collect(),
                     PKind::CanvasNote => self.notes.iter().map(|n| (n.name.clone(), n.rel.clone())).chain(self.files.iter().filter(|f| md::is_image(&rel_str(f))).map(|f| (rel_str(f), f.clone()))).collect(),
                     _ => self.notes.iter().map(|n| (n.name.clone(), n.rel.clone())).chain(self.files.iter().map(|f| (f.file_name().unwrap_or_default().to_string_lossy().into_owned(), f.clone()))).collect(),
                 };

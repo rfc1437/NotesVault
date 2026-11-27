@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub fn is_audio(p: &Path) -> bool {
     p.extension().is_some_and(|e| ["mp3", "wav", "m4a", "ogg", "flac", "webm", "3gp", "aac"].iter().any(|x| e.eq_ignore_ascii_case(x)))
@@ -28,6 +28,8 @@ struct PdfView {
     tex: HashMap<usize, TextureHandle>,
     req: Sender<usize>,
     zoom: f32,
+    /// when it was last drawn
+    seen: Instant,
 }
 
 const SCALE: f32 = 2.0;
@@ -53,6 +55,9 @@ impl PdfView {
             let rsettings = hayro::RenderSettings::default();
             let px = hayro::PixmapSettings { x_scale: SCALE, y_scale: SCALE, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
             while let Ok(i) = rx.recv() {
+                if Arc::strong_count(&sh) == 1 {
+                    break; // the viewer was closed: what it still asked for is not rendered
+                }
                 let Some(page) = pages.get(i) else { continue };
                 let pm = hayro::render(page, &cache, &isettings, &rsettings, &px);
                 let img = ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data_as_u8_slice());
@@ -60,10 +65,25 @@ impl PdfView {
                 ctx.request_repaint();
             }
         });
-        PdfView { shared, asked: vec![], tex: HashMap::new(), req, zoom: 1.0 }
+        PdfView { shared, asked: vec![], tex: HashMap::new(), req, zoom: 1.0, seen: Instant::now() }
+    }
+
+    /// Ask for the picture of a page that is `near` the visible ones, once. Only the pages
+    /// `around` them keep their picture: one that is dropped is asked for again when it comes
+    /// back, one that is still being rendered is not asked for twice.
+    fn page_seen(&mut self, i: usize, near: bool, around: bool) {
+        if near {
+            if !self.asked[i] {
+                self.asked[i] = true;
+                let _ = self.req.send(i);
+            }
+        } else if !around && self.tex.remove(&i).is_some() {
+            self.asked[i] = false;
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, id: &Path, p: &Pal, max_h: Option<f32>) {
+        self.seen = Instant::now();
         let (sizes, err) = {
             let mut sh = self.shared.lock().unwrap();
             for (i, img) in sh.done.drain() {
@@ -101,9 +121,13 @@ impl PdfView {
                     let pw = (full.min(w * 1.4) * self.zoom).max(80.0);
                     let size = Vec2::new(pw, pw * h / w.max(1.0));
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                    if ui.is_rect_visible(r.expand(size.y)) && !self.asked[i] {
-                        self.asked[i] = true;
-                        let _ = self.req.send(i);
+                    // Two panes can show the same PDF at different places: which pictures go is
+                    // decided in `gc`, once every view of this frame has said what it keeps.
+                    if ui.is_rect_visible(r.expand(size.y)) {
+                        self.page_seen(i, true, true);
+                    }
+                    if ui.is_rect_visible(r.expand(4.0 * size.y)) {
+                        AROUND.with(|a| a.borrow_mut().entry(id.to_path_buf()).or_default().insert(i));
                     }
                     match self.tex.get(&i) {
                         Some(t) => {
@@ -138,6 +162,35 @@ struct Audio {
 thread_local! {
     static PDFS: RefCell<HashMap<PathBuf, PdfView>> = RefCell::new(HashMap::new());
     static AUDIO: RefCell<Audio> = RefCell::new(Audio::default());
+    /// per PDF drawn in this frame: the pages around what any of its views shows
+    static AROUND: RefCell<HashMap<PathBuf, std::collections::HashSet<usize>>> = RefCell::new(HashMap::new());
+}
+
+/// A viewer that was not drawn for this long is closed.
+const KEEP: Duration = Duration::from_secs(10);
+
+/// Close the PDF viewers that are no longer shown: the worker thread ends, the file and the
+/// page pictures are freed. Call after drawing a frame.
+pub fn gc(ctx: &egui::Context) {
+    PDFS.with(|m| {
+        let mut m = m.borrow_mut();
+        // the pages that left every view of this frame give up their pictures
+        for (path, around) in AROUND.with(|a| a.take()) {
+            if let Some(v) = m.get_mut(&path) {
+                let gone: Vec<usize> = v.tex.keys().filter(|i| !around.contains(i)).copied().collect();
+                gone.into_iter().for_each(|i| v.page_seen(i, false, false));
+            }
+        }
+        m.retain(|_, v| v.seen.elapsed() < KEEP);
+        if !m.is_empty() {
+            ctx.request_repaint_after(KEEP);
+        }
+    });
+}
+
+/// The file changed on disk: open it anew the next time it is shown.
+pub fn forget(path: &Path) {
+    PDFS.with(|m| m.borrow_mut().remove(path));
 }
 
 fn mmss(d: Duration) -> String {
@@ -251,9 +304,85 @@ pub fn embed(ui: &mut egui::Ui, path: &Path, p: &Pal) {
 
 #[cfg(test)]
 mod tests {
+    /// Scrolling away from a page that is still being rendered and back asks for it once;
+    /// a page whose picture was dropped is asked for again.
+    #[test]
+    fn page_is_asked_for_once_while_it_renders() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let (req, rx) = channel::<usize>();
+        let mut v = PdfView { shared: Default::default(), asked: vec![false; 3], tex: HashMap::new(), req, zoom: 1.0, seen: Instant::now() };
+        for _ in 0..3 {
+            v.page_seen(1, true, true);
+            v.page_seen(1, false, false); // far away, the picture has not arrived
+        }
+        v.page_seen(1, true, true);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1]);
+        let img = ColorImage::from_rgba_premultiplied([1, 1], &[255; 4]);
+        v.tex.insert(1, ctx.load_texture("t", img, egui::TextureOptions::LINEAR));
+        v.page_seen(1, false, true); // near enough to keep
+        assert!(v.tex.contains_key(&1));
+        v.page_seen(1, false, false);
+        assert!(v.tex.is_empty());
+        v.page_seen(1, true, true);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1]);
+    }
+
     #[test]
     fn kinds() {
         use std::path::Path;
         assert!(super::is_audio(Path::new("rec.m4a")) && !super::is_audio(Path::new("x.md")));
+        // FIXES 14: every audio format is shown here, as a tab and as an embed
+        assert!(crate::md::is_media("a.AAC") && crate::md::is_media("a.pdf") && !crate::md::is_media("a.png"));
+    }
+}
+
+#[cfg(test)]
+mod shared_pdf_regressions {
+    use super::*;
+
+    #[test]
+    fn distant_visible_pages_are_rendered_once_across_views_and_evicted_after_leaving() {
+        let ctx = egui::Context::default();
+        let path = Path::new("two-views.pdf");
+        let (req, worker) = channel();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        shared.lock().unwrap().sizes = vec![(100.0, 100.0); 100];
+        let view = PdfView { shared: shared.clone(), asked: vec![], tex: HashMap::new(), req, zoom: 1.0, seen: Instant::now() };
+        PDFS.with(|pdfs| pdfs.borrow_mut().insert(path.into(), view));
+        let mut requests = [0; 100];
+        for frame in 0..10 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 600.0))),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                let panes: &[usize] = if frame >= 7 { &[0] } else if frame % 2 == 0 { &[0, 1] } else { &[1, 0] };
+                for &pane in panes {
+                    ui.push_id(pane, |ui| {
+                        if frame == 0 {
+                            // Set the second pane's initial scroll position at the bottom.
+                            let offset = if pane == 0 { 0.0 } else { 100_000.0 };
+                            egui::ScrollArea::both().id_salt(("pdf", path)).max_height(160.0).vertical_scroll_offset(offset).show(ui, |ui| {
+                                ui.allocate_space(Vec2::new(100.0, 15_000.0));
+                            });
+                        } else {
+                            PDFS.with(|pdfs| pdfs.borrow_mut().get_mut(path).unwrap().ui(ui, path, &crate::md::pal(false), Some(160.0)));
+                        }
+                    });
+                }
+                gc(&ctx);
+            }).textures_delta.clear();
+            // Deterministic worker: each real render request finishes before the next frame.
+            for i in worker.try_iter() {
+                requests[i] += 1;
+                shared.lock().unwrap().done.insert(i, ColorImage::from_rgba_premultiplied([1, 1], &[255; 4]));
+            }
+        }
+        let view = PDFS.with(|pdfs| pdfs.borrow_mut().remove(path).unwrap());
+        assert!(requests[0] > 0 && requests[50..].iter().any(|&n| n > 0), "both page ranges must have been visible");
+        let repeated: Vec<_> = requests.iter().enumerate().filter(|(_, n)| **n > 1).collect();
+        assert!(repeated.is_empty(), "stationary panes repeated render requests: {repeated:?}");
+        assert!(view.tex.contains_key(&0) && view.tex.keys().all(|&page| page < 50));
     }
 }

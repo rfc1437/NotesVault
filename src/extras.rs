@@ -21,7 +21,105 @@ fn fmt_ts(ts: i64) -> String {
     jiff::Timestamp::from_second(ts).map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
+/// Give the entries of moved files their new paths.
+/// A path as a record holds it: with `/` between its parts, byte for byte where the system
+/// has bytes for names.
+fn path_bytes(p: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        p.as_os_str().as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        rel_str(p).into_bytes()
+    }
+}
+
+fn bytes_path(b: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(b)))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(b).ok().map(PathBuf::from)
+    }
+}
+
+/// The name of the folder that holds the snapshots of the note at `rel`: its whole path as
+/// one name, written so that it can be read back (`/` as `%2F`, `%` as `%25`). A path that
+/// is longer than a name may be (and so never had a folder) keeps its beginning and gets a
+/// number made from all of it; `true` then: the path cannot be read back from that name,
+/// and is written into the folder (`SNAP_PATH`).
+fn snap_key(rel: &Path) -> (String, bool) {
+    let name = rel_str(rel).replace('%', "%25").replace('/', "%2F");
+    if name.len() <= 255 {
+        return (name, false);
+    }
+    // FNV-1a: the same number for the same path in every version of the app
+    let number = name.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let mut end = 230;
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    (format!("{}~{number:016x}", &name[..end]), true)
+}
+
+/// In the snapshot folder of a note with a long path: that path.
+const SNAP_PATH: &str = "path";
+
+const MERGE_RECORD: &[u8] = b"notesvault merge 1\n";
+
+/// What a merge writes down before it moves anything: the note that is merged, the note it
+/// is merged into, and where the first one goes in the trash, all relative to the vault.
+/// Each path is written with its length, so no name can run into the next one.
+pub(crate) fn merge_record(source: &Path, target: &Path, bin: &Path) -> Vec<u8> {
+    let mut record = MERGE_RECORD.to_vec();
+    for p in [source, target, bin] {
+        watch::put_field(&mut record, &path_bytes(p));
+    }
+    record
+}
+
+/// Read what `merge_record` wrote, for the stage of the note at `target`. `None` unless all
+/// of it is there and all of it fits together: nothing is done on the strength of a record
+/// that is cut off, or that names anything but two different notes of the vault, this very
+/// target, and a trash entry with the name of the source. No file is touched to find out.
+pub(crate) fn decode_merge_record(record: &[u8], target: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    use std::path::Component;
+    let mut rest = record.strip_prefix(MERGE_RECORD)?;
+    let mut field = || watch::take_field(&mut rest).and_then(bytes_path);
+    let (source, to, bin) = (field()?, field()?, field()?);
+    if !rest.is_empty() {
+        return None;
+    }
+    // inside the vault as it is written: no way up, no other root
+    let within = |p: &Path| p.components().next().is_some() && p.components().all(|c| matches!(c, Component::Normal(_)));
+    let note = |p: &Path| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"));
+    if ![&source, &to, &bin].into_iter().all(|p| within(p)) || to != target || source == to || !note(&source) || !note(&to) {
+        return None;
+    }
+    // the trash entry: `.trash/Name.md`, or `.trash/3 Name.md` where that name was taken
+    // (as `trash_name` makes it, which shortens a very long name for the number)
+    let (name, entry) = (source.file_name()?.to_str()?, bin.file_name()?.to_str()?);
+    let number = if entry == name { 0 } else { entry.split_once(' ')?.0.parse::<usize>().ok().filter(|n| *n > 0)? };
+    (bin.parent() == Some(Path::new(".trash")) && entry == trash_name(name, number)).then_some((source, to, bin))
+}
+
+fn rekey<V>(m: &mut HashMap<PathBuf, V>, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
+    let moved: Vec<(PathBuf, PathBuf)> = m.keys().filter_map(|k| Some((k.clone(), remap(k)?))).collect();
+    for (old, new) in moved {
+        if let Some(x) = m.remove(&old) {
+            m.insert(new, x);
+        }
+    }
+}
+
 fn unix_now() -> i64 {
+    #[cfg(test)]
+    if let Some(second) = review_tests::SNAP_SECOND.get() { return second; }
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
@@ -291,7 +389,38 @@ impl App {
     }
 
     fn snap_dir(&self, rel: &Path) -> Option<PathBuf> {
-        Some(self.recovery_dir()?.join(rel_str(rel).replace('%', "%25").replace('/', "%2F")))
+        Some(self.recovery_dir()?.join(snap_key(rel).0))
+    }
+
+    /// Keep `text` with the snapshots of the note, under a time of its own: the current
+    /// second, or the next one that no snapshot has yet. So no snapshot is ever replaced,
+    /// also where several are kept within one second, and each is written whole. Where it
+    /// is now; `None` when it could not be kept.
+    pub(crate) fn snap_new(&self, rel: &Path, text: &[u8]) -> Option<PathBuf> {
+        let (key, shortened) = snap_key(rel);
+        let dir = self.recovery_dir()?.join(key);
+        fs::create_dir_all(&dir).ok()?;
+        if shortened {
+            // which note this folder is for stands in it: its name no longer says
+            match write_new(&dir.join(SNAP_PATH), &path_bytes(rel)) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return None,
+                _ => {}
+            }
+        }
+        *self.snap_list.borrow_mut() = None;
+        *self.snap_shown.borrow_mut() = None;
+        let mut second = unix_now();
+        loop {
+            let path = dir.join(format!("{second}.md"));
+            match write_new(&path, text) {
+                Ok(()) => {
+                    self.snapped.borrow_mut().insert(rel.to_path_buf(), second);
+                    return Some(path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => second += 1,
+                Err(_) => return None,
+            }
+        }
     }
 
     /// Keep a copy of the note every few minutes while it is edited.
@@ -299,17 +428,20 @@ impl App {
         if self.shot.is_some() {
             return;
         }
-        let Some(dir) = self.snap_dir(rel) else { return };
+        // Asked after every save: when the last snapshot of a note was made is remembered,
+        // and its folder is listed only once another one may be due.
+        let (now, wait) = (unix_now(), self.snap_minutes as i64 * 60);
+        if self.snapped.borrow().get(rel).is_some_and(|last| now - last < wait) {
+            return;
+        }
         let snaps = self.snapshots(rel);
-        let now = unix_now();
-        if snaps.first().is_some_and(|s| now - s.ts < self.snap_minutes as i64 * 60) {
-            return;
+        if let Some(last) = snaps.first() {
+            self.snapped.borrow_mut().insert(rel.to_path_buf(), last.ts);
+            if now - last.ts < wait || fs::read_to_string(&last.path).is_ok_and(|t| t == text) {
+                return;
+            }
         }
-        if snaps.first().is_some_and(|s| fs::read_to_string(&s.path).is_ok_and(|t| t == text)) {
-            return;
-        }
-        let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(dir.join(format!("{now}.md")), text);
+        self.snap_new(rel, text.as_bytes());
         for s in snaps.iter().filter(|s| now - s.ts > self.snap_days as i64 * 86400) {
             let _ = fs::remove_file(&s.path);
         }
@@ -331,6 +463,65 @@ impl App {
         v
     }
 
+    /// Put a snapshot back in place of the note. It replaces what is being typed, too, but
+    /// only once it is on disk: when the write fails, the unsaved edit stays as it was.
+    pub(crate) fn restore_snapshot(&mut self, rel: &Path, text: &str) {
+        if self.vault.is_none() {
+            return;
+        }
+        self.flush();
+        // Written like every save: the whole text takes the place of the file, or the file
+        // stays as it is. The user chose this version, so it replaces whatever is there,
+        // also a version another program wrote, and a file that could not be read.
+        if !self.write_over(rel, text, false, true) {
+            return; // told why; the edit made here, and its conflict, are as they were
+        }
+        // the snapshot is the user's answer, also to a conflict that was still open
+        self.dirty.remove(rel);
+        self.conflicts.retain(|c| c != rel);
+        // what is on disk now is what was last saved and seen: no notification about this
+        // write, and no save after the next edit, may take it for an outside change
+        self.written.remove(rel);
+        if self.known.contains_key(rel) {
+            self.reload_file(rel, text.to_string()); // an open canvas or base shows it
+        }
+        self.rescan();
+        self.live_edit = None;
+    }
+
+    /// The notes that have snapshots, by their paths in the vault, as the picker lists them
+    /// and as `snapshots` and `restore_snapshot` take them. The path is read back from the
+    /// folder's name, or from the folder where the name is a shortened one. A shortened
+    /// folder that does not say which note it is for is left out, and left alone: nothing
+    /// is guessed about where its snapshots belong. (Listed anew at most once a second: the
+    /// page that shows it is drawn on every frame.)
+    fn snapshot_files(&self) -> Vec<String> {
+        if let Some((at, files)) = &*self.snap_list.borrow() {
+            if at.elapsed() < Duration::from_secs(1) {
+                return files.clone();
+            }
+        }
+        let shortened = |name: &str| name.len() > 200 && name.rsplit_once('~').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()));
+        let files: Vec<String> = self
+            .recovery_dir()
+            .and_then(|d| fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !shortened(&name) {
+                    return Some(name.replace("%2F", "/").replace("%25", "%"));
+                }
+                // only a path that leads to this very folder is taken for its note
+                let rel = fs::read(e.path().join(SNAP_PATH)).ok().and_then(|b| bytes_path(&b))?;
+                (snap_key(&rel).0 == name).then(|| rel_str(&rel))
+            })
+            .collect();
+        *self.snap_list.borrow_mut() = Some((Instant::now(), files.clone()));
+        files
+    }
+
     /// Settings page: pick a file, a snapshot, look at it and restore it.
     pub(crate) fn recovery_ui(&mut self, ui: &mut egui::Ui, p: &Pal) {
         ui.horizontal(|ui| {
@@ -341,14 +532,7 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.snap_days).range(1..=365));
         });
         ui.add_space(8.0);
-        let files: Vec<String> = self
-            .recovery_dir()
-            .and_then(|d| fs::read_dir(d).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().replace("%2F", "/").replace("%25", "%"))
-            .collect();
+        let files = self.snapshot_files();
         if files.is_empty() {
             ui.label(RichText::new(crate::i18n::tr("No snapshots yet. They are taken while you edit notes.")).color(p.muted));
             return;
@@ -365,40 +549,67 @@ impl App {
                 }
             });
         });
-        let snaps = self.snapshots(Path::new(&file));
+        // (this page is drawn on every frame: the folder is listed at most once a second, and
+        // the snapshot that is shown is read again only when its file has changed)
+        let snaps = match &*self.snap_shown.borrow() {
+            Some((of, at, snaps, _)) if *of == file && at.elapsed() < Duration::from_secs(1) => Some(snaps.clone()),
+            _ => None,
+        };
+        let snaps = snaps.unwrap_or_else(|| {
+            let snaps: Vec<(i64, PathBuf)> = self.snapshots(Path::new(&file)).into_iter().map(|s| (s.ts, s.path)).collect();
+            let read = self.snap_shown.borrow_mut().take().and_then(|(_, _, _, read)| read);
+            *self.snap_shown.borrow_mut() = Some((file.clone(), Instant::now(), snaps.clone(), read));
+            snaps
+        });
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
             egui::ScrollArea::vertical().id_salt("snaps").max_height(250.0).max_width(170.0).show(ui, |ui| {
                 ui.set_width(160.0);
-                for s in &snaps {
-                    if ui.selectable_label(snap == Some(s.ts), fmt_ts(s.ts)).clicked() {
-                        snap = Some(s.ts);
+                for (ts, _) in &snaps {
+                    if ui.selectable_label(snap == Some(*ts), fmt_ts(*ts)).clicked() {
+                        snap = Some(*ts);
                     }
                 }
             });
             ui.vertical(|ui| {
-                if let Some(s) = snaps.iter().find(|s| Some(s.ts) == snap) {
-                    let t = fs::read_to_string(&s.path).unwrap_or_default();
-                    egui::ScrollArea::vertical().id_salt("snapview").max_height(210.0).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(&t).monospace().size(12.0));
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button(crate::i18n::tr("Restore")).clicked() {
-                            if let Some(v) = &self.vault {
-                                let rel = PathBuf::from(&file);
-                                let _ = fs::write(v.join(&rel), &t);
-                                self.rescan();
-                                self.live_edit = None;
-                            }
-                        }
-                        if ui.button(crate::i18n::tr("Copy to clipboard")).clicked() {
-                            ui.ctx().copy_text(t.clone());
-                        }
-                    });
-                } else {
+                let Some((ts, path)) = snaps.iter().find(|(ts, _)| Some(*ts) == snap) else {
                     ui.label(RichText::new(crate::i18n::tr("Choose a snapshot on the left.")).color(p.muted));
-                }
+                    return;
+                };
+                // what its file holds, as it stands now: asked by its time and length
+                let stamp = fs::metadata(path).ok().and_then(|m| Some((path.clone(), m.modified().ok()?, m.len())));
+                let kept = match &*self.snap_shown.borrow() {
+                    Some((_, _, _, Some((of, read)))) if stamp.as_ref() == Some(of) => Some(read.clone()),
+                    _ => None,
+                };
+                let read = kept.unwrap_or_else(|| {
+                    let read = fs::read_to_string(path).map_err(|e| e.to_string());
+                    if let (Some(shown), Some(stamp)) = (self.snap_shown.borrow_mut().as_mut(), stamp) {
+                        shown.3 = Some((stamp, read.clone()));
+                    }
+                    read
+                });
+                // a snapshot that cannot be read restores nothing: an empty text would take the note's place
+                let t = match read {
+                    Ok(t) => t,
+                    Err(e) => {
+                        let msg = crate::i18n::tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(*ts));
+                        ui.label(RichText::new(format!("{msg} ({e})")).color(p.muted));
+                        return;
+                    }
+                };
+                egui::ScrollArea::vertical().id_salt("snapview").max_height(210.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(&t).monospace().size(12.0));
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(crate::i18n::tr("Restore")).clicked() {
+                        self.restore_snapshot(Path::new(&file), &t);
+                    }
+                    if ui.button(crate::i18n::tr("Copy to clipboard")).clicked() {
+                        ui.ctx().copy_text(t.clone());
+                    }
+                });
             });
         });
         self.recovery_sel = Some((file, snap));
@@ -481,10 +692,28 @@ impl App {
     /// Append the current note to `target`, point links at the target and trash the current note.
     pub(crate) fn merge_into(&mut self, target: PathBuf) {
         let (Some(cur), Some(v)) = (self.current(), self.vault.clone()) else { return };
-        if cur == target {
+        if cur == target || self.unreadable.contains(&cur) || self.unreadable.contains(&target) {
+            return;
+        }
+        // only notes merge: an attachment has no text to take, and none to be replaced by
+        if self.note(&cur).is_none() || self.note(&target).is_none() {
             return;
         }
         self.flush();
+        // an edit of either note that still waits (failed save, open conflict) is not on disk:
+        // merging would write around it, or over the version it conflicts with
+        if let Some(d) = [&cur, &target].into_iter().find(|r| self.dirty.contains_key(*r)) {
+            self.fail("“{}” could not be written, so nothing was changed.", &target, crate::i18n::tr("“{}” has changes that are not saved yet").replace("{}", &rel_str(d)));
+            return;
+        }
+        // what another program wrote in the meantime is shown first: nothing is merged into,
+        // or out of, a text that was never seen
+        if let Some(r) = [&cur, &target].into_iter().find(|r| fs::read_to_string(v.join(r)).ok() != self.note(r).map(|n| n.text.clone())) {
+            let why = crate::i18n::tr("“{}” was changed by another program").replace("{}", &rel_str(r));
+            self.rescan();
+            self.fail("“{}” could not be written, so nothing was changed.", &target, why);
+            return;
+        }
         let src = self.note(&cur).map(|n| n.text.clone()).unwrap_or_default();
         let body = &src[props::parse(&src).map_or(0, |(_, s)| src.split('\n').take(s).map(|l| l.len() + 1).sum::<usize>().min(src.len()))..];
         let mut t = self.note(&target).map(|n| n.text.clone()).unwrap_or_default();
@@ -493,22 +722,297 @@ impl App {
         }
         t.push('\n');
         t.push_str(body.trim_start_matches('\n'));
-        let _ = fs::write(v.join(&target), &t);
-        let (old, new) = (cur.file_stem().unwrap_or_default().to_string_lossy().into_owned(), target.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-        for n in &self.notes {
-            if n.rel == cur {
+        // The links that open the source open the target from now on, and only those: also
+        // the ones in the merged text itself, in what the target held and in what the source
+        // brings. They are rewritten before the result is written down and published, so
+        // that the text recorded as the result is the text the target ends up with.
+        let remap = |p: &Path| (p == cur).then(|| target.clone());
+        let relink = self.retargeter(&remap);
+        if let Some(linked) = md::retarget(&t, &*relink) {
+            t = linked;
+        }
+        drop(relink);
+        // The whole result is staged before anything moves, and what the merge is about is
+        // written down next to it. A merge that is cut short (the app is quit, the machine
+        // goes down) is finished or undone from that when the vault is opened again: see
+        // `recover`.
+        let tr = crate::i18n::tr;
+        let at = v.join(&target);
+        let old_target = self.note(&target).map(|n| n.text.clone());
+        let changed = |rel: &Path| tr("“{}” was changed by another program").replace("{}", &rel_str(rel));
+        let kept_in = |rel: &Path| tr("a version is kept in “{}”").replace("{}", &rel_str(rel));
+        // A target that is a link is merged into the file the link leads to, and the links
+        // of other notes are pointed at the link, as they would open it. That file must be in
+        // the vault: what is staged next to it is looked for there when the vault is opened.
+        let linked_target = fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink());
+        let outside = linked_target && !fs::canonicalize(&at).is_ok_and(|real| fs::canonicalize(&v).is_ok_and(|root| real.starts_with(root)));
+        let stage = match if outside { Err(std::io::Error::other(tr("it is a link that leads out of the vault"))) } else { watch::Stage::for_merge(&at, &t) } {
+            Ok(stage) => stage,
+            Err(e) => {
+                self.fail("“{}” could not be written, so nothing was changed.", &target, e);
+                return;
+            }
+        };
+        let [journal, journal_new, base, held, result, logical] = ["journal", "journal.new", "base", "source", "result", "logical"].map(|f| stage.dir.join(f));
+        let clear = || [&journal, &journal_new, &base, &held, &result, &logical].into_iter().for_each(|f| drop(fs::remove_file(f)));
+        // What must be known exactly afterwards: the text that is merged into, the text that
+        // comes out (a file standing at the target later proves nothing; this very text
+        // does), and the source itself, under a second name of the same file (a copy of it
+        // where the file system has no second names). Whatever happens, the source is found
+        // again there.
+        // Of a target that is a link, also the name of the link: the stage stands next to
+        // the file the link leads to, and while that file is out of its place the link leads
+        // nowhere and could not be asked.
+        let named = if linked_target { fs::write(&logical, path_bytes(&target)) } else { Ok(()) };
+        let prepared = named
+            .and_then(|_| fs::write(&base, old_target.as_deref().unwrap_or_default()))
+            .and_then(|_| fs::write(&result, &t))
+            .and_then(|_| fs::hard_link(v.join(&cur), &held).or_else(|_| fs::write(&held, &src)));
+        if let Err(e) = prepared {
+            clear();
+            self.fail("“{}” could not be written, so nothing was changed.", &target, e);
+            return;
+        }
+        // The record is there, whole, before the source moves, and names the trash entry the
+        // move is about to make: told again when that name was taken in between.
+        let noted = |bin: &Path| {
+            fs::write(&journal_new, merge_record(&cur, &target, bin.strip_prefix(&v).unwrap_or(bin)))?;
+            fs::rename(&journal_new, &journal)
+        };
+        // The source goes to the trash first: where that fails nothing has changed yet, and
+        // the merge can be asked for again. Where its text then cannot arrive, it comes back.
+        let Some(binned) = self.to_trash(&cur, Some(&noted)) else {
+            clear();
+            return;
+        };
+        // Both notes must still be what was read: another program may have written either
+        // one meanwhile (see `Stage::publish_with` for the target, which must also still be
+        // there: one that was moved away is not made anew).
+        let (published, kept) = if fs::read_to_string(&binned).ok().as_deref() != Some(src.as_str()) {
+            (watch::Published::Failed(changed(&cur)), None)
+        } else {
+            #[cfg(test)]
+            if let Some(sync) = review_tests::BEFORE_MERGE_REPLACE.take() {
+                sync(&at);
+            }
+            stage.publish_with(Some(&|disk: &str| Some(disk) == old_target.as_deref()), true)
+        };
+        // a version of the target that must not be lost goes where it is seen
+        let kept = kept.map(|k| kept_in(&self.keep_version(&target, &k)));
+        let undone = match published {
+            watch::Published::Done => None,
+            watch::Published::Changed => Some(changed(&target)),
+            watch::Published::Failed(e) => Some(e),
+        };
+        if let Some(mut why) = undone {
+            if let Some(kept) = &kept {
+                why = format!("{why}; {kept}");
+            }
+            // The source comes back, but never over a file that took its place meanwhile:
+            // then it stays in the trash, and the user is told where.
+            if let Some(still) = watch::put_back(&binned, &v.join(&cur)) {
+                why = format!("{why}; {}", kept_in(still.strip_prefix(&v).unwrap_or(&still)));
+            }
+            clear();
+            drop(stage);
+            self.rescan();
+            self.fail("“{}” could not be written, so nothing was changed.", &target, why);
+            return;
+        }
+        self.reload_note(&target, t);
+        // the same for the links in the other notes
+        let edits: Vec<(PathBuf, String)> = self.relinked(&remap).into_iter().filter(|(rel, _)| *rel != cur).collect();
+        // the new links are edits like any other: a note waiting in a conflict is not written
+        // over, and a write that fails is kept and tried again (the rescan saves them)
+        let linked: Vec<PathBuf> = edits.iter().map(|(rel, _)| rel.clone()).collect();
+        for (rel, x) in edits {
+            self.set_text(&rel, x);
+        }
+        self.live_edit = None;
+        self.rescan();
+        // The merge is whole once the links are on disk. Until then what was written down
+        // stays (the stage folder with it), and the links are made again from it.
+        if !linked.iter().any(|rel| self.dirty.contains_key(rel)) {
+            clear();
+        }
+        drop(stage);
+        if let Some(kept) = kept {
+            // merged, and what another program wrote into the target at that moment is not lost
+            self.error = Some((format!("{}; {kept}", changed(&target)), None));
+        }
+        self.open(target, false);
+    }
+
+    /// Finish or undo what was cut short when the app last ran in this vault: a save or a
+    /// merge whose stage folder (`watch::Stage`) the scan found. Nothing is lost on either
+    /// way: a file that was moved out of its place goes back, a text that did not arrive
+    /// becomes a draft, and a merge is either whole (target, source in the trash, links) or
+    /// as if it had not been asked for.
+    ///
+    /// Only a folder that is provably ours and provably left behind is touched (`watch::claim`),
+    /// and it is emptied only as far as each file in it has got a safe place. Whatever is
+    /// unclear stays exactly as it is, and the user is told where: a record that is cut off
+    /// or does not fit, paths that lead out of the vault through a link, a draft that could
+    /// be put nowhere.
+    pub(crate) fn recover(&mut self) {
+        let Some(v) = self.vault.clone() else { return };
+        let stages = std::mem::take(&mut self.stages);
+        if stages.is_empty() {
+            return;
+        }
+        let real = fs::canonicalize(&v).unwrap_or_else(|_| v.clone());
+        // inside the vault for the file system as well: no linked folder leads out of it
+        let inside = |rel: &Path| fs::canonicalize(v.join(rel).parent().unwrap_or(&v)).is_ok_and(|p| p.starts_with(&real));
+        let bytes = |p: &Path| fs::read(p).ok();
+        let gone = |p: &Path| fs::symlink_metadata(p).is_err();
+        let mut left: Vec<PathBuf> = vec![]; // folders that stay as they are
+        let mut merged = vec![]; // merges whose result is in place: their links are made below
+        let mut touched = false;
+        for dir in stages {
+            let claim = watch::claim(&dir);
+            #[cfg(test)]
+            if let Some(observe) = review_tests::OBSERVE_CLAIM.take() { observe(&dir, &claim); }
+            let (lock, merge, name) = match claim {
+                watch::Claim::NotOurs | watch::Claim::Live => continue,
+                watch::Claim::Unsure => {
+                    left.push(dir);
+                    continue;
+                }
+                watch::Claim::Ours(lock, merge, name) => (lock, merge, name),
+            };
+            // the file the stage is for (its record says which), where it really stands
+            let at = dir.with_file_name(&name);
+            let rel = at.strip_prefix(&v).unwrap_or(&at).to_path_buf();
+            let [new, old, journal, journal_new, base, held, result] = ["new", "old", "journal", "journal.new", "base", "source", "result"].map(|f| dir.join(f));
+            // What a merge wrote down. All of it must be right; a save has none. The note it
+            // merges into is this file, under its own name or under the name of a link in
+            // the vault that leads to it: the links of other notes go to that name.
+            let record: Result<Option<(PathBuf, PathBuf, PathBuf)>, ()> = match fs::read(&journal) {
+                Ok(j) => {
+                    // (the name of the link was written into the stage before anything moved)
+                    let target = match fs::read(dir.join("logical")) {
+                        Ok(b) => bytes_path(&b).filter(|to| *to != rel),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(rel.clone()),
+                        Err(_) => None,
+                    };
+                    let read = target.and_then(|to| decode_merge_record(&j, &to));
+                    // (the result must be written down, too: without it nothing shows whether the merge arrived)
+                    read.filter(|(source, to, bin)| merge && inside(source) && inside(to) && inside(bin) && !gone(&result)).map(Some).ok_or(())
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(()),
+            };
+            let Ok(record) = record else {
+                left.push(dir);
+                continue;
+            };
+            touched = true;
+            if merge && record.is_none() {
+                // a merge that had moved nothing yet: what it had prepared goes
+                [&new, &journal_new, &base, &held, &result, &dir.join("logical")].into_iter().for_each(|f| drop(fs::remove_file(f)));
+                if !watch::release(&dir, Some(lock)) {
+                    left.push(dir);
+                }
                 continue;
             }
-            let mut x = if n.rel == target { t.clone() } else { n.text.clone() };
-            for end in ["]]", "|", "#"] {
-                x = x.replace(&format!("[[{old}{end}"), &format!("[[{new}{end}"));
+            // Is the new text in its place? Of a merge only if the target holds, byte for
+            // byte, the result that was written down: a file that merely stands there may be
+            // one a sync put back, or another one of the same length, and then the merge did
+            // not last. Of a save, the staged text was moved there out of the folder.
+            let placed = match &record {
+                Some(_) => bytes(&at).is_some_and(|now| Some(now) == bytes(&result)),
+                None => at.is_file() && (gone(&new) || bytes(&new) == bytes(&at)),
+            };
+            let mut safe = true; // every file of the folder has a place by now
+            if !gone(&old) {
+                // What stood there before goes back where the place is empty. Where
+                // something stands there, it is done with only if it is, byte for byte, the
+                // text the merge started from; anything else may be what another program
+                // wrote at that moment, and is kept where it is seen.
+                let back = if gone(&at) { watch::put_back(&old, &at) } else { Some(old.clone()) };
+                if let Some(still) = back {
+                    if record.is_some() && bytes(&still).is_some_and(|o| Some(o) == bytes(&base)) {
+                        let _ = fs::remove_file(&still);
+                    } else {
+                        self.keep_version(&rel, &still);
+                        safe &= gone(&still);
+                    }
+                }
             }
-            if x != n.text {
-                let _ = fs::write(v.join(&n.rel), &x);
+            match record {
+                Some((source, target, _)) if placed => {
+                    if safe {
+                        merged.push((source, target, dir, lock));
+                    } else {
+                        left.push(dir);
+                    }
+                    continue;
+                }
+                Some((source, _, bin)) => {
+                    // Undone: the source returns from its second name, where its place is
+                    // free. The trash entry goes only if it is that very file.
+                    let (source, bin) = (v.join(source), v.join(bin));
+                    if gone(&source) {
+                        safe &= !gone(&held) && move_new(&held, &source).is_ok();
+                    }
+                    if safe {
+                        if sys::same_file(&bin, &source) {
+                            let _ = fs::remove_file(&bin);
+                        }
+                        [&held, &journal, &journal_new, &base, &result, &dir.join("logical")].into_iter().for_each(|f| drop(fs::remove_file(f)));
+                    }
+                }
+                // a save: the text that did not arrive is kept as a draft next to the file,
+                // else with the snapshots, and leaves the folder only then
+                None if !placed && !gone(&new) && bytes(&new) != bytes(&at) => {
+                    let beside = move_new(&new, &v.join(self.spare(&rel, "unsaved draft"))).is_ok();
+                    safe &= beside || bytes(&new).is_some_and(|text| self.snap_new(&rel, &text).is_some());
+                }
+                None => {}
+            }
+            if safe {
+                let _ = fs::remove_file(&new);
+            }
+            if !safe || !watch::release(&dir, Some(lock)) {
+                left.push(dir);
             }
         }
-        self.trash(cur);
-        self.open(target, false);
+        if touched {
+            self.rescan();
+        }
+        for (source, target, dir, lock) in merged {
+            // The links that opened the source are found as they were before the merge: with
+            // the source in the list of notes for a moment, where it stood. (A note that has
+            // its name by now has those links.)
+            let held = dir.join("source");
+            let mut linked = vec![];
+            if self.note(&source).is_none() {
+                let key = |rel: &Path| rel_str(rel).to_lowercase();
+                let i = self.notes.partition_point(|n| key(&n.rel) < key(&source));
+                self.notes.insert(i, Note::new(source.clone(), fs::read_to_string(&held).unwrap_or_default()));
+                self.changed_all();
+                let remap = |p: &Path| (p == source).then(|| target.clone());
+                let edits: Vec<(PathBuf, String)> = self.relinked(&remap).into_iter().filter(|(rel, _)| *rel != source).collect();
+                self.notes.remove(i);
+                self.changed_all();
+                for (rel, text) in edits {
+                    self.set_text(&rel, text);
+                    linked.push(rel);
+                }
+                self.flush();
+            }
+            // whole once the links are on disk; until then the folder waits for the next time
+            if !linked.iter().any(|rel| self.dirty.contains_key(rel)) {
+                ["source", "journal", "journal.new", "base", "result", "logical"].into_iter().for_each(|f| drop(fs::remove_file(dir.join(f))));
+                if !watch::release(&dir, Some(lock)) {
+                    left.push(dir);
+                }
+            }
+        }
+        if !left.is_empty() {
+            let places: Vec<String> = left.iter().map(|d| rel_str(d.strip_prefix(&v).unwrap_or(d))).collect();
+            self.error = Some((crate::i18n::tr("An interrupted save was left as it is in “{}”.").replace("{}", &places.join("”, “")), None));
+        }
     }
 
     /// Move the selected text of the open editor into a new note and link to it.
@@ -518,13 +1022,20 @@ impl App {
         let Some((a, b)) = self.selected_range(ctx) else { return };
         let chunk = text[a..b].to_string();
         let first = chunk.lines().find(|l| !l.trim().is_empty()).unwrap_or("Untitled");
-        let name: String = first.trim_start_matches(['#', '-', '*', '>', ' ']).replace(['/', '\\', ':', '[', ']', '|', '#', '^'], "").chars().take(60).collect();
+        let name: String = first.trim_start_matches(['#', '-', '*', '>', ' ']).replace(['/', '\\', ':', '[', ']', '|', '#', '^', '?', '*', '"', '<', '>'], "").chars().take(60).collect();
         let name = if name.trim().is_empty() { "Untitled".to_string() } else { name.trim().to_string() };
         let folder = rel.parent().map(Path::to_path_buf).unwrap_or_default();
         let new_rel = self.unique(&folder, &name, ".md");
-        let link = new_rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut link = new_rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if self.resolve(&link).is_some() {
+            link = rel_str(&new_rel.with_extension("")); // the bare name means another file
+        }
         let Some(v) = self.vault.clone() else { return };
-        let _ = fs::write(v.join(&new_rel), chunk.trim_matches('\n'));
+        // the selection only leaves the note once the new note holds it
+        if let Err(e) = write_new(&v.join(&new_rel), chunk.trim_matches('\n').as_bytes()) {
+            self.fail("“{}” could not be written, so nothing was changed.", &new_rel, e);
+            return;
+        }
         let mut t = text.clone();
         t.replace_range(a..b, &format!("[[{link}]]"));
         self.live_edit = None;
@@ -581,39 +1092,41 @@ impl App {
 
     /// Move a file or folder into another folder (drag and drop in the file tree).
     pub(crate) fn move_path(&mut self, from: PathBuf, to_folder: PathBuf) {
-        let Some(v) = self.vault.clone() else { return };
         let Some(name) = from.file_name() else { return };
-        let dest = to_folder.join(name);
-        if dest == from || to_folder.starts_with(&from) || v.join(&dest).exists() {
+        self.relocate(&from, &to_folder.join(name));
+    }
+
+    /// Rename or move a file or folder. Links to it and to what is inside it are resolved
+    /// first and then rewritten to the new place; tabs, bookmarks and open files follow.
+    pub(crate) fn relocate(&mut self, from: &Path, dest: &Path) {
+        let Some(v) = self.vault.clone() else { return };
+        if dest == from || dest.starts_with(from) || v.join(dest).exists() {
             return;
         }
         self.flush();
-        if fs::rename(v.join(&from), v.join(&dest)).is_err() {
+        // a note whose edit is still not on disk (failed save, open conflict) stays where it is:
+        // the edit is kept by the note's path
+        if let Some(d) = self.dirty.keys().find(|d| d.starts_with(from)).cloned() {
+            self.fail("“{}” could not be moved.", from, crate::i18n::tr("“{}” has changes that are not saved yet").replace("{}", &rel_str(&d)));
             return;
         }
-        // links written with a folder path ("[[Old/Note]]") follow the move
-        let strip = |p: &Path| rel_str(&p.with_extension(""));
-        if from.extension().is_some_and(|e| e == "md") {
-            let (old, new) = (strip(&from), strip(&dest));
-            for n in &self.notes {
-                if n.text.contains(&format!("[[{old}")) {
-                    let mut t = n.text.clone();
-                    for end in ["]]", "|", "#"] {
-                        t = t.replace(&format!("[[{old}{end}"), &format!("[[{new}{end}"));
-                    }
-                    let p = if n.rel == from { &dest } else { &n.rel };
-                    let _ = fs::write(v.join(p), t);
-                }
-            }
+        let remap = |p: &Path| -> Option<PathBuf> { p.strip_prefix(from).ok().map(|r| if r.as_os_str().is_empty() { dest.to_path_buf() } else { dest.join(r) }) };
+        let target = self.retargeter(&remap);
+        if let Err(e) = fs::rename(v.join(from), v.join(dest)) {
+            self.fail("“{}” could not be moved.", from, e);
+            return;
         }
-        let remap = |p: &Path| -> Option<PathBuf> { p.strip_prefix(&from).ok().map(|r| if r.as_os_str().is_empty() { dest.clone() } else { dest.join(r) }) };
-        for t in &mut self.tabs {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = &mut t.tab {
+        #[cfg(test)]
+        if let Some(write) = review_tests::AFTER_RENAME.take() {
+            write(&v);
+        }
+        self.each_tab(&mut |t| {
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = t {
                 if let Some(n) = remap(p) {
                     *p = n;
                 }
             }
-        }
+        });
         let vk = self.vault_key();
         for b in &mut self.bookmarks {
             if b.0 == vk {
@@ -622,8 +1135,165 @@ impl App {
                 }
             }
         }
+        rekey(&mut self.canvases, &remap);
+        // the dots of the graph stay where they are under their new names
+        for rel in self.graph.iter_mut().flat_map(|g| &mut g.rels) {
+            if let Some(n) = remap(rel) {
+                *rel = n;
+            }
+        }
+        rekey(&mut self.bases, &remap);
+        rekey(&mut self.known, &remap);
+        rekey(&mut self.written, &remap);
+        self.held = std::mem::take(&mut self.held).into_iter().map(|p| remap(&p).unwrap_or(p)).collect();
+        // a file that could not be read is as unreadable in its new place, and as untouchable
+        for p in &mut self.unreadable {
+            if let Some(n) = remap(p) {
+                *p = n;
+            }
+        }
         self.title_for = None;
         self.rescan();
+        // The file cards of the canvases follow: an edit like any other.
+        let recard = |doc: &mut canvas::Doc| {
+            let mut changed = false;
+            for n in &mut doc.nodes {
+                if let Some(to) = n.file.as_deref().and_then(|f| remap(Path::new(f))) {
+                    n.file = Some(rel_str(&to));
+                    changed = true;
+                }
+            }
+            changed
+        };
+        for view in self.canvases.values_mut() {
+            view.dirty |= recard(&mut view.doc);
+        }
+        // A canvas without a tab is held like an open one for that. Its new cards are then
+        // saved with the other edits, tried again when that fails, asked about when another
+        // program changed the file meanwhile, and kept as a draft when the app or the vault
+        // is left before they are on disk. Once they are, it is let go again (`flush`).
+        let closed: Vec<PathBuf> = self.files.iter().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) && !self.canvases.contains_key(*f)).cloned().collect();
+        for rel in closed {
+            let Ok(text) = fs::read_to_string(v.join(&rel)) else { continue };
+            let Some(mut doc) = Some(&text).filter(|t| !t.trim().is_empty()).and_then(|t| canvas_doc(t)) else { continue };
+            if recard(&mut doc) {
+                let mut view = canvas::View::new(doc);
+                view.dirty = true;
+                self.canvases.insert(rel.clone(), view);
+                self.known.insert(rel.clone(), text);
+                self.held.insert(rel);
+            }
+        }
+        // The links are rewritten in what the files hold now, also what another program wrote
+        // meanwhile. They are edits like any other: a note waiting in a conflict is not
+        // written over (its links follow with the answer), and a write that fails is kept and
+        // tried again.
+        let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| !n.links.is_empty()).filter_map(|n| Some((n.rel.clone(), md::retarget(&n.text, &*target)?))).collect();
+        for (note, text) in edits {
+            self.set_text(&note, text);
+        }
+        self.flush();
+    }
+
+    /// The notes whose links point at files about to move (`remap`: old path -> new path),
+    /// each with its text after the move.
+    fn relinked(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<(PathBuf, String)> {
+        let target = self.retargeter(remap);
+        self.notes.iter().filter(|n| !n.links.is_empty()).filter_map(|n| Some((n.rel.clone(), md::retarget(&n.text, &*target)?))).collect()
+    }
+
+    /// How a link is written once files have moved (`remap`: old path -> new path); `None`
+    /// for one that stays as it is. Links are resolved as they stand, so ask before moving;
+    /// the answer holds for whatever text the notes have afterwards.
+    fn retargeter<'a>(&mut self, remap: &'a dyn Fn(&Path) -> Option<PathBuf>) -> Box<dyn Fn(&str) -> Option<String> + 'a> {
+        let ix = self.link_index();
+        let low = |p: &Path| rel_str(p).to_lowercase();
+        let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        // names the moved notes will have: a bare link to another note of that name could change its meaning
+        let moved: HashSet<String> = self.notes.iter().filter_map(|n| remap(&n.rel)).map(|p| stem(&p).to_lowercase()).collect();
+        // the attachments as they will be listed: a bare file name means the first one of that name
+        let mut after: Vec<PathBuf> = self.files.iter().map(|f| remap(f).unwrap_or_else(|| f.clone())).collect();
+        after.sort();
+        // what links will mean once the move is done: the notes as they will be listed then
+        // (a note moved onto another one is merged into it: its name and aliases are gone)
+        let taken = |to: &Path| to.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) && ix.path.get(&low(&to.with_extension(""))).is_some_and(|p| p == to);
+        let mut notes_after: Vec<(PathBuf, &Vec<String>)> = self.notes.iter().filter_map(|n| match remap(&n.rel) {
+            Some(to) => (!taken(&to)).then_some((to, &n.aliases)),
+            None => Some((n.rel.clone(), &n.aliases)),
+        }).collect();
+        notes_after.sort_by_cached_key(|(r, _)| rel_str(r).to_lowercase());
+        let then = LinkIndex::build(notes_after.iter().map(|(r, a)| (r, *a)), &after);
+        let names = ix.clone();
+        let spelled = move |t: &str, old: &Path, new: &Path| -> Option<String> {
+            let stays = remap(old).is_none();
+            let key = t.trim().to_lowercase();
+            let s = if old.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
+                let k = key.trim_end_matches(".md");
+                let (old_name, new_name) = (stem(old).to_lowercase(), stem(new));
+                let by_path = k == low(&old.with_extension(""));
+                if !by_path && k != old_name {
+                    return None; // by an alias, which moves along (see below for a name that takes its place)
+                }
+                let pathy = by_path && k.contains('/');
+                if stays && (pathy || !moved.contains(k)) {
+                    return None;
+                }
+                // the bare name only where it still means this note
+                let others = names.names.get(&new_name.to_lowercase()).copied().unwrap_or(0).saturating_sub((old_name == new_name.to_lowercase()) as usize);
+                let s = if pathy || stays || others > 0 { rel_str(&new.with_extension("")) } else { new_name };
+                if key.ends_with(".md") { s + ".md" } else { s }
+            } else if key == low(old) && key.contains('/') {
+                rel_str(new)
+            } else {
+                // the bare name; where another attachment would take it, `target` writes the path
+                new.file_name().unwrap_or_default().to_string_lossy().into_owned()
+            };
+            Some(s)
+        };
+        Box::new(move |t: &str| -> Option<String> {
+            let old = ix.resolve(t)?;
+            let new = remap(&old).unwrap_or_else(|| old.clone());
+            let key = t.trim().to_lowercase();
+            // The spelling the rules below choose (`None`: as it is written). Whatever they
+            // choose, the link must open the same file after the move as before: where it
+            // would open another one, it is written with the full path. That is so for a link
+            // by an alias when a note is renamed to that very name, since names come first.
+            let s = match spelled(t, &old, &new) {
+                Some(s) if then.resolve(&s).as_ref() == Some(&new) => s,
+                None if then.resolve(t).as_ref() == Some(&new) => return None,
+                _ if old.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) => rel_str(&new.with_extension("")) + if key.ends_with(".md") { ".md" } else { "" },
+                _ => rel_str(&new),
+            };
+            (s.to_lowercase() != key).then_some(s)
+        })
+    }
+
+    /// Last resort for an edit that cannot be saved before its file goes away (the save fails,
+    /// or a conflict was left unanswered): it is kept next to the file, else with the snapshots.
+    /// That goes for notes, canvases and bases alike.
+    /// An edit stops being pending only once its draft is written. False when one could be
+    /// saved nowhere: the user is told, and the caller must not drop the notes.
+    pub(crate) fn stash_draft(&mut self) -> bool {
+        self.flush();
+        let Some(v) = self.vault.clone() else { return true };
+        let mut rels: Vec<PathBuf> = self.dirty.keys().cloned().collect();
+        rels.sort();
+        for rel in rels {
+            let Some(t) = self.pending_text(&rel) else {
+                self.dirty.remove(&rel);
+                continue;
+            };
+            // a draft of a canvas or base is a canvas or base, too
+            let dest = self.spare(&rel, "unsaved draft");
+            let saved = write_new(&v.join(dest), t.as_bytes()).or_else(|e| self.snap_new(&rel, t.as_bytes()).map(|_| ()).ok_or(e));
+            match saved {
+                Ok(()) => {
+                    self.dirty.remove(&rel);
+                }
+                Err(e) => self.fail("The changes to “{}” could not be saved anywhere. They are kept here.", &rel, e),
+            }
+        }
+        self.dirty.is_empty()
     }
 
     // ---------- notesvault:// links ----------
@@ -647,16 +1317,16 @@ impl App {
             let known = self.vaults.iter().chain(self.vault.iter()).find(|v| path.starts_with(v)).cloned();
             let dir = known.or_else(|| path.parent().map(Path::to_path_buf));
             if let Some(dir) = dir {
-                if self.vault.as_ref() != Some(&dir) && dir.is_dir() {
-                    self.switch_vault(dir.clone());
+                if self.vault.as_ref() != Some(&dir) && dir.is_dir() && !self.switch_vault(dir.clone()) {
+                    return; // the open vault could not be left: nothing is opened in the wrong one
                 }
                 file = path.strip_prefix(&dir).ok().map(rel_str);
             }
         } else if let Some(name) = params.get("vault") {
             let want = self.vaults.iter().find(|v| v.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) || v.to_string_lossy() == *name).cloned();
             if let Some(d) = want {
-                if self.vault.as_ref() != Some(&d) {
-                    self.switch_vault(d);
+                if self.vault.as_ref() != Some(&d) && !self.switch_vault(d) {
+                    return;
                 }
             }
         }
@@ -711,4 +1381,275 @@ mod tests {
         assert_eq!(app.current(), Some(PathBuf::from("B.md")));
         app.move_path(PathBuf::from("B.md"), PathBuf::from("Sub"));
     }
+
+    /// FIXES 9: links written with a path follow a moved folder and a renamed nested note;
+    /// a note of the same name elsewhere keeps its own links.
+    #[test]
+    fn links_follow_folders_and_nested_renames() {
+        let dir = std::env::temp_dir().join(format!("nv-relink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Projects")).unwrap();
+        fs::create_dir_all(dir.join("Other")).unwrap();
+        fs::write(dir.join("Projects/Plan.md"), "plan").unwrap();
+        fs::write(dir.join("Other/Plan.md"), "other").unwrap();
+        fs::write(dir.join("A.md"), "[[Projects/Plan]] [[Projects/Plan#Goals|the plan]] ![[Other/Plan]] [[Plan]]").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        let a = |dir: &Path| fs::read_to_string(dir.join("A.md")).unwrap();
+        // "[[Plan]]" meant Other/Plan, the first of that name; Archive/Plan would come before it
+        app.relocate(Path::new("Projects"), Path::new("Archive"));
+        assert_eq!(a(&dir), "[[Archive/Plan]] [[Archive/Plan#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]");
+        app.rename(PathBuf::from("Archive/Plan.md"), "Roadmap".into());
+        assert_eq!(a(&dir), "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Plan]] [[Other/Plan]]");
+        app.rename(PathBuf::from("Other/Plan.md"), "Roadmap".into());
+        assert_eq!(a(&dir), "[[Archive/Roadmap]] [[Archive/Roadmap#Goals|the plan]] ![[Other/Roadmap]] [[Other/Roadmap]]");
+        for l in ["Archive/Roadmap", "Other/Roadmap"] {
+            assert_eq!(app.resolve(l), Some(PathBuf::from(format!("{l}.md"))));
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A bare embed keeps meaning the attachment it meant: when another one of that name
+    /// would take the bare name after a move, the embed gets the path.
+    #[test]
+    fn bare_embed_follows_a_moved_attachment() {
+        let dir = std::env::temp_dir().join(format!("nv-attach-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for d in ["A", "B", "Z"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for f in ["A/photo.png", "B/photo.png", "A/doc.pdf"] {
+            fs::write(dir.join(f), f).unwrap();
+        }
+        fs::write(dir.join("N.md"), "![[photo.png]] ![[doc.pdf|the doc]] ![[B/photo.png]]").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        let n = |dir: &Path| fs::read_to_string(dir.join("N.md")).unwrap();
+        assert_eq!(app.resolve("photo.png"), Some(PathBuf::from("A/photo.png")));
+        app.move_path(PathBuf::from("A/photo.png"), PathBuf::from("Z"));
+        app.move_path(PathBuf::from("A/doc.pdf"), PathBuf::from("Z"));
+        assert_eq!(n(&dir), "![[Z/photo.png]] ![[doc.pdf|the doc]] ![[B/photo.png]]");
+        assert_eq!(app.resolve("Z/photo.png"), Some(PathBuf::from("Z/photo.png")));
+        assert_eq!(app.resolve("doc.pdf"), Some(PathBuf::from("Z/doc.pdf")));
+        // the other way round: a bare embed of a file that stays, when a moved one would take its name
+        fs::write(dir.join("N.md"), "![[photo.png]]").unwrap();
+        app.rescan();
+        assert_eq!(app.resolve("photo.png"), Some(PathBuf::from("B/photo.png")));
+        app.move_path(PathBuf::from("Z/photo.png"), PathBuf::from("A"));
+        assert_eq!(n(&dir), "![[B/photo.png]]");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// An edit that can be saved nowhere (not to its note, not as a draft, not with the
+    /// snapshots) stays pending, and the vault stays open.
+    #[test]
+    fn draft_that_cannot_be_written_keeps_the_edit() {
+        let dir = std::env::temp_dir().join(format!("nv-nodraft-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Sub")).unwrap();
+        fs::write(dir.join("Sub/N.md"), "n").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        let rel = Path::new("Sub/N.md");
+        app.set_text(rel, "typed".into());
+        // the folder is gone, and a file sits where the snapshots would go
+        fs::remove_dir_all(dir.join("Sub")).unwrap();
+        let snaps = app.snap_dir(rel).unwrap();
+        let _ = fs::remove_dir_all(&snaps);
+        fs::create_dir_all(snaps.parent().unwrap()).unwrap();
+        fs::write(&snaps, "in the way").unwrap();
+
+        assert!(!app.stash_draft());
+        assert!(app.error.take().is_some());
+        assert!(!app.switch_vault(std::env::temp_dir()));
+        assert_eq!(app.vault.as_deref(), Some(dir.as_path()));
+        assert_eq!(app.note(rel).unwrap().text, "typed");
+
+        fs::create_dir(dir.join("Sub")).unwrap();
+        assert!(app.stash_draft());
+        assert_eq!(fs::read_to_string(dir.join(rel)).unwrap(), "typed");
+        let _ = fs::remove_dir_all(app.recovery_dir().unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// An edit whose folder is removed before it could be saved stays in memory over every
+    /// rescan, and quitting puts it with the snapshots. When even that fails the app stays open.
+    #[test]
+    fn edit_outlives_its_folder() {
+        let dir = std::env::temp_dir().join(format!("nv-lost-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Sub")).unwrap();
+        fs::write(dir.join("Sub/N.md"), "n").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        let rel = Path::new("Sub/N.md");
+        let _ = fs::remove_dir_all(app.snap_dir(rel).unwrap());
+        app.open(rel.to_path_buf(), false);
+        app.set_text(rel, "typed".into());
+        fs::remove_dir_all(dir.join("Sub")).unwrap();
+        for _ in 0..2 {
+            app.rescan();
+            app.flush();
+        }
+        assert_eq!(app.note(rel).unwrap().text, "typed");
+        assert!(app.dirty.contains_key(rel) && app.error.take().is_some());
+        assert_eq!(app.tab(), Tab::Note(rel.to_path_buf()));
+        assert!(!dir.join("Sub").exists());
+
+        // no draft can be written: quitting is refused, and the text is still here afterwards
+        let snaps = app.snap_dir(rel).unwrap();
+        fs::create_dir_all(snaps.parent().unwrap()).unwrap();
+        fs::write(&snaps, "in the way").unwrap();
+        assert!(!app.stash_draft());
+        app.rescan();
+        assert_eq!(app.note(rel).unwrap().text, "typed");
+
+        // the snapshots can be written: quitting leaves the exact text there
+        fs::remove_file(&snaps).unwrap();
+        assert!(app.stash_draft());
+        let drafts = app.snapshots(rel);
+        assert_eq!(fs::read_to_string(&drafts[0].path).unwrap(), "typed");
+        let _ = fs::remove_dir_all(app.recovery_dir().unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A link by an alias keeps opening its note when another note is renamed to that alias
+    /// (a name comes before an alias): it gets the path. An alias that still means its note
+    /// keeps its spelling.
+    #[test]
+    fn alias_link_survives_a_note_taking_its_name() {
+        let dir = std::env::temp_dir().join(format!("nv-alias-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Projects")).unwrap();
+        fs::write(dir.join("Projects/Plan.md"), "---\naliases: [Roadmap, Big Plan]\n---\nplan").unwrap();
+        fs::write(dir.join("Other.md"), "other").unwrap();
+        fs::write(dir.join("Third.md"), "third").unwrap();
+        fs::write(dir.join("A.md"), "[[Roadmap]] [[Roadmap#Goals|the plan]] [[Big Plan]] [[Other]]").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        let plan = Some(PathBuf::from("Projects/Plan.md"));
+        let a = |dir: &Path| fs::read_to_string(dir.join("A.md")).unwrap();
+        assert_eq!(app.resolve("Roadmap"), plan);
+        // nothing takes the alias: it stays as written, also when its own note moves
+        app.rename(PathBuf::from("Third.md"), "Fourth".into());
+        app.rename(PathBuf::from("Projects/Plan.md"), "Plan 2".into());
+        app.rename(PathBuf::from("Projects/Plan 2.md"), "Plan".into());
+        assert_eq!(a(&dir), "[[Roadmap]] [[Roadmap#Goals|the plan]] [[Big Plan]] [[Other]]");
+        // another note takes the name
+        app.rename(PathBuf::from("Other.md"), "Roadmap".into());
+        assert_eq!(a(&dir), "[[Projects/Plan]] [[Projects/Plan#Goals|the plan]] [[Big Plan]] [[Roadmap]]");
+        assert_eq!(app.resolve("Projects/Plan"), plan);
+        assert_eq!(app.resolve("Big Plan"), plan);
+        assert_eq!(app.resolve("Roadmap"), Some(PathBuf::from("Roadmap.md")));
+        // two notes with one alias: the first in the list has it, and a move changes who is first
+        for (f, text) in [("A/One.md", "---\naliases: Shared\n---\n"), ("B/Two.md", "---\naliases: Shared\n---\n"), ("A.md", "[[Shared]] [[Roadmap]]")] {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::write(dir.join(f), text).unwrap();
+        }
+        app.rescan();
+        assert_eq!(app.resolve("Shared"), Some(PathBuf::from("A/One.md")));
+        app.relocate(Path::new("A"), Path::new("Z"));
+        assert_eq!(a(&dir), "[[Z/One]] [[Roadmap]]");
+        assert_eq!(app.resolve("Shared"), Some(PathBuf::from("B/Two.md")));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// With the vault manager open, a window that refuses to close says why and offers the
+    /// choice: the failed save and the question before quitting are drawn there as well.
+    #[test]
+    fn vault_manager_shows_why_the_window_stays_open() {
+        let dir = std::env::temp_dir().join(format!("nv-manager-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("Sub")).unwrap();
+        fs::write(dir.join("Sub/N.md"), "n").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        let rel = Path::new("Sub/N.md");
+        app.set_text(rel, "typed".into());
+        // the edit can be saved nowhere: its folder is gone, and a file sits where the snapshots go
+        fs::remove_dir_all(dir.join("Sub")).unwrap();
+        let snaps = app.snap_dir(rel).unwrap();
+        let _ = fs::remove_dir_all(&snaps);
+        fs::create_dir_all(snaps.parent().unwrap()).unwrap();
+        fs::write(&snaps, "in the way").unwrap();
+        app.manage = true;
+
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut App, events: Vec<egui::Event>, close: bool| {
+            let mut input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), events, ..Default::default() };
+            if close {
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            }
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+            out.viewport_output.values().flat_map(|v| v.commands.clone()).collect::<Vec<_>>()
+        };
+        let cmds = run(&mut app, vec![], true);
+        assert!(cmds.contains(&egui::ViewportCommand::CancelClose));
+        assert!(app.quit_ask && app.manage);
+        run(&mut app, vec![], false);
+        let area = |id: &str| ctx.memory(|m| m.area_rect(Id::new(id)));
+        assert!(area("error").is_some(), "the reason is not shown");
+        let quit = area("quit").expect("the question is not shown");
+
+        // both choices can be used: click along the row of buttons, from the left
+        let click = |app: &mut App, run: &mut dyn FnMut(&mut App, Vec<egui::Event>, bool) -> Vec<egui::ViewportCommand>, pos: Pos2| {
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            run(app, vec![egui::Event::PointerMoved(pos)], false);
+            run(app, vec![button(true)], false);
+            run(app, vec![button(false)], false)
+        };
+        let row: Vec<Pos2> = (0..40).map(|i| Pos2::new(quit.left() + 8.0 + i as f32 * 8.0, quit.bottom() - 20.0)).collect();
+        for pos in &row {
+            click(&mut app, &mut run, *pos);
+            if !app.quit_ask {
+                break;
+            }
+        }
+        assert!(!app.quit_ask && !app.quit_anyway, "“Stay” cannot be clicked");
+        assert_eq!(app.note(rel).unwrap().text, "typed");
+        run(&mut app, vec![], true);
+        run(&mut app, vec![], false);
+        let mut closing = false;
+        for pos in row.iter().rev() {
+            closing = click(&mut app, &mut run, *pos).contains(&egui::ViewportCommand::Close);
+            if app.quit_anyway {
+                break;
+            }
+        }
+        assert!(app.quit_anyway && closing, "“Quit anyway” cannot be clicked");
+        let _ = fs::remove_dir_all(app.recovery_dir().unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// FIXES 6: when the destination cannot be written, the source keeps its text.
+    #[test]
+    fn merge_keeps_the_source_when_the_target_fails() {
+        let dir = std::env::temp_dir().join(format!("nv-merge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("A.md"), "a").unwrap();
+        fs::write(dir.join("B.md"), "b").unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        app.open(PathBuf::from("A.md"), false);
+        // B cannot be written: a folder took its place
+        fs::remove_file(dir.join("B.md")).unwrap();
+        fs::create_dir(dir.join("B.md")).unwrap();
+        app.merge_into(PathBuf::from("B.md"));
+        assert!(app.error.is_some());
+        assert_eq!(fs::read_to_string(dir.join("A.md")).unwrap(), "a");
+        let _ = fs::remove_dir_all(dir);
+    }
 }
+
+#[cfg(test)]
+pub(crate) mod review_tests;

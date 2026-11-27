@@ -132,7 +132,15 @@ pub struct Base {
 impl Base {
     pub fn parse(text: &str) -> Base {
         match YamlLoader::load_from_str(text) {
-            Ok(docs) => Base::from_doc(docs.into_iter().next().unwrap_or(Yaml::Hash(Hash::new()))),
+            Ok(docs) => {
+                // a base is one YAML mapping (or nothing yet); anything else would be replaced by the first edit
+                let odd = docs.len() > 1 || docs.first().is_some_and(|d| !matches!(d, Yaml::Hash(_) | Yaml::Null));
+                let mut b = Base::from_doc(docs.into_iter().next().unwrap_or(Yaml::Hash(Hash::new())));
+                if odd {
+                    b.error = Some("This base could not be read: it is not a single list of settings".into());
+                }
+                b
+            }
             Err(e) => {
                 let mut b = Base::from_doc(Yaml::Hash(Hash::new()));
                 b.error = Some(format!("This base could not be read: {e}"));

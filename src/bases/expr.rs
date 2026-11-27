@@ -134,7 +134,7 @@ pub fn parse_duration(s: &str) -> Option<Span> {
 pub fn parse_date(s: &str) -> Option<(DateTime, bool)> {
     let s = s.trim();
     if s.len() >= 10 {
-        let d: Date = s[..10].parse().ok()?;
+        let d: Date = s.get(..10)?.parse().ok()?;
         let rest = s[10..].trim_start_matches(['T', ' ']);
         if rest.is_empty() {
             return Some((d.to_datetime(jiff::civil::Time::midnight()), false));
@@ -391,9 +391,13 @@ pub struct Row {
     pub links: Vec<String>,
     pub embeds: Vec<String>,
     pub props: Vec<(String, Value)>,
+    /// the same properties as the note's front matter has them: what an edit starts from,
+    /// and what undo puts back (`props` shows less: `1.0` is 1 there, `"~"` is ~)
+    pub source: Vec<(String, crate::props::Val)>,
 }
 
 /// Everything a formula can look at.
+#[derive(Clone)]
 pub struct Index {
     pub rows: Vec<Row>,
     by_path: HashMap<String, usize>,

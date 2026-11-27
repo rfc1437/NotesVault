@@ -46,16 +46,28 @@ struct Note {
     /// (level, text, line)
     headings: Vec<(usize, String, usize)>,
     aliases: Vec<String>,
+    /// When its file was last changed and how long it was, when the note was read from it:
+    /// a scan that finds both unchanged keeps the note as it is (see `scan`). `None` for
+    /// what must be read again in any case.
+    stamp: Option<(SystemTime, u64)>,
 }
 
 impl Note {
     fn new(rel: PathBuf, text: String) -> Self {
         let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut n = Note { rel, name, text, links: vec![], tags: vec![], headings: vec![], aliases: vec![] };
+        let mut n = Note { rel, name, text, links: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None };
         n.reparse();
         n
     }
-    fn reparse(&mut self) {
+    /// Read links, tags, headings and aliases from the text. What of them is another one
+    /// now: the aliases, the headings (their texts), the links. Most edits change none.
+    fn reparse(&mut self) -> [bool; 3] {
+        let was = (std::mem::take(&mut self.aliases), std::mem::take(&mut self.headings), std::mem::take(&mut self.links));
+        self.read();
+        let titles = |h: &[(usize, String, usize)]| h.iter().map(|(_, t, _)| t.clone()).collect::<Vec<_>>();
+        [was.0 != self.aliases, titles(&was.1) != titles(&self.headings), was.2 != self.links]
+    }
+    fn read(&mut self) {
         self.links = md::wikilinks(&self.text).into_iter().map(|(t, _)| t).collect();
         // tags from the properties first, then #tags in the body
         self.tags = props::tags(&self.text);
@@ -77,6 +89,287 @@ impl Note {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Move a file or folder to a place that must be free: what stands there by now is never
+/// replaced, and nothing half-written ever stands there. An error of the kind
+/// `AlreadyExists` where the place is taken.
+///
+/// Within one file system that is one step (`sys::rename_new`). Where there is no such step,
+/// `place_new` does the next best thing; across file systems the bytes are copied
+/// (`copy_new`), which is a write and a removal with something that can fail in between.
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if extras::review_tests::DENY_DRAFT_MOVE.get() && from.parent().and_then(Path::parent) == to.parent() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(test)]
+    if extras::review_tests::SHORT_COPY.get().is_some() {
+        return copy_new(from, to); // as on a file system that can only copy
+    }
+    match place_new(from, to) {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_new(from, to),
+        done => done,
+    }
+}
+
+#[cfg(not(test))]
+use std::fs::remove_file as remove_move_source;
+#[cfg(test)]
+use extras::review_tests::remove_move_source;
+
+/// `move_new` within one file system.
+fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::ErrorKind::{AlreadyExists, CrossesDevices};
+    #[cfg(test)]
+    let rename = extras::review_tests::MOVE_BACKEND.take().map_or_else(|| sys::rename_new(from, to), |error| Err(error.into()));
+    #[cfg(not(test))]
+    let rename = sys::rename_new(from, to);
+    match rename {
+        Ok(()) => return Ok(()),
+        Err(e) if matches!(e.kind(), AlreadyExists | CrossesDevices) => return Err(e),
+        Err(_) => {} // no such step here; or a failure the next try will report as well
+    }
+    // A second name for the same file, which fails where that name is taken. Then the first
+    // name goes: taken out of its place first (`retire`), so that what is removed is this
+    // file, and not one that another program put under the name meanwhile.
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            #[cfg(test)]
+            if let Some(sync) = extras::review_tests::BEFORE_MOVE_UNLINK.take() {
+                sync(from);
+            }
+            let retired = retire(from, |held| Ok(sys::same_file(held, to)));
+            #[cfg(test)]
+            if let Some(sync) = extras::review_tests::AFTER_MOVE_UNLINK.take() {
+                sync(from);
+            }
+            match retired {
+                // gone from its place; or another file stood there by then, which is back:
+                // the one that was asked for is at its new place either way
+                Ok(_) => Ok(()),
+                // it could not leave its place: the second name is given up, nothing moved
+                Err(e) => {
+                    if sys::same_file(from, to) {
+                        let _ = fs::remove_file(to);
+                    }
+                    Err(e)
+                }
+            }
+        }
+        Err(e) if matches!(e.kind(), AlreadyExists | CrossesDevices) => Err(e),
+        // ponytail: no second names either (or a folder): a look and a plain move, which are
+        // two steps; a file put there between them would be replaced
+        Err(_) if fs::symlink_metadata(to).is_ok() => Err(AlreadyExists.into()),
+        Err(_) => fs::rename(from, to),
+    }
+}
+
+/// Take the file at `from` out of its place for good, after it got its new place by other
+/// means. It is moved into a folder of our own first, in one step: from then on its old name
+/// is free, and whatever appears under that name is another file. Only then `ours` looks at
+/// what was taken out. If it is the file that was moved, it is removed (`true`). If it is
+/// another one, which a program put there in the meantime, it goes back to its place and
+/// stays (`false`). Looking first and removing by name afterwards could remove the wrong
+/// file, however short the time between the two.
+// ponytail: a crash between the two steps leaves the file in the hidden folder next to its
+// place; give that folder an ownership record like a stage's if this ever has to be recovered
+fn retire(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>) -> std::io::Result<bool> {
+    let (dir, held) = loop {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = from.with_file_name(format!(".nv-{}-{n}.out", std::process::id()));
+        match fs::create_dir(&dir) {
+            Ok(()) => break (dir.clone(), dir.join("retired")),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let out = fs::rename(from, &held).and_then(|_| match ours(&held) {
+        Ok(true) => {
+            // It has left its place and stands at its new one. If this last name of it
+            // cannot be removed, that is a spare name left in a hidden folder, not a move
+            // that failed.
+            let _ = remove_move_source(&held);
+            Ok(true)
+        }
+        // another file, or one that could not be looked at: back where it stood
+        other => place_new(&held, from).and(other),
+    });
+    let _ = fs::remove_dir(&dir);
+    out
+}
+
+/// A new, empty file of our own next to `beside`, under a name no one else has.
+fn temp_beside(beside: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = beside.with_file_name(format!(".nv-{}-{n}.tmp", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Write a new file, whole: the bytes go into a file of our own next to it, which takes the
+/// name only when all of them are written, and only if the name is still free. Whatever
+/// fails, nothing half-written stands under the name, and nothing was replaced.
+fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let (tmp, mut file) = temp_beside(to)?;
+    let written = (|| {
+        #[cfg(test)]
+        if let Some(count) = extras::review_tests::SHORT_COPY.take() {
+            file.write_all(&bytes[..count.min(bytes.len())])?;
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        file.write_all(bytes)
+    })();
+    drop(file);
+    let placed = written.and_then(|_| place_new(&tmp, to));
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed
+}
+
+/// Pass the bytes of one open file on to another: a piece at a time, however large the file
+/// is. (The tests count what is read from the source, and can cut the copy short.)
+fn stream(from: &fs::File, to: &mut fs::File) -> std::io::Result<u64> {
+    #[cfg(test)]
+    {
+        use std::io::Read as _;
+        let mut from = extras::review_tests::MeasuredRead(from.try_clone()?);
+        if let Some(count) = extras::review_tests::SHORT_COPY.take() {
+            std::io::copy(&mut from.take(count as u64), to)?;
+            return Err(std::io::ErrorKind::StorageFull.into());
+        }
+        std::io::copy(&mut from, to)
+    }
+    #[cfg(not(test))]
+    {
+        let mut from = from;
+        std::io::copy(&mut from, to)
+    }
+}
+
+/// Copy the open file `source` to the first of the places `names` gives that is free: whole
+/// and without replacing anything, as `write_new` writes a file. The copy is made once, out
+/// of sight; where a name is taken at the moment the copy is to get it, the same copy gets
+/// the next one. A name counts as taken whatever stands under it, also a link that leads
+/// nowhere. Where the copy is; `AlreadyExists` when no name was free.
+fn copy_to_free(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
+    let mut names = names.filter(|to| fs::symlink_metadata(to).is_err());
+    let Some(first) = names.next() else { return Err(std::io::ErrorKind::AlreadyExists.into()) };
+    let (tmp, mut file) = temp_beside(&first)?;
+    #[cfg(test)]
+    if let Some(observe) = extras::review_tests::COPY_ATTEMPT.get() {
+        observe(&first);
+    }
+    let copied = stream(source, &mut file);
+    drop(file);
+    let placed = copied.and_then(|_| {
+        for to in std::iter::once(first).chain(names) {
+            match place_new(&tmp, &to) {
+                Ok(()) => return Ok(to),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    });
+    if placed.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    placed
+}
+
+/// Copy a file to a new place, whole and without replacing anything (see `copy_to_free`).
+fn copy_in(src: &Path, to: &Path) -> std::io::Result<()> {
+    copy_to_free(&fs::File::open(src)?, std::iter::once(to.to_path_buf())).map(|_| ())
+}
+
+/// True when two files hold the same bytes, read a piece at a time. The first one is the
+/// source of a copy, as in `stream`.
+fn same_bytes(source: &Path, copy: &Path) -> std::io::Result<bool> {
+    let (a, mut b) = (fs::File::open(source)?, fs::File::open(copy)?);
+    #[cfg(test)]
+    let mut a = extras::review_tests::MeasuredRead(a);
+    #[cfg(not(test))]
+    let mut a = a;
+    // one piece of each: filled as far as the file goes, then compared
+    fn fill(from: &mut impl std::io::Read, piece: &mut [u8]) -> std::io::Result<usize> {
+        let mut got = 0;
+        while got < piece.len() {
+            match from.read(&mut piece[got..])? {
+                0 => break,
+                n => got += n,
+            }
+        }
+        Ok(got)
+    }
+    let (mut pa, mut pb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let (na, nb) = (fill(&mut a, &mut pa)?, fill(&mut b, &mut pb)?);
+        if na != nb || pa[..na] != pb[..nb] {
+            return Ok(false);
+        }
+        if na == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+/// `move_new` where the bytes must be copied (another file system). The copy is finished
+/// out of sight before it takes the name. Then the source is taken out of its place
+/// (`retire`) and goes if it is, byte for byte, what was copied. A file that another program
+/// put there meanwhile goes back and stays: the one that was asked for has been moved. A
+/// source that was written to while it was copied goes back as well, and the copy, which is
+/// not what the file holds any more, is given up: that move did not happen.
+fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    let source = fs::File::open(from)?;
+    copy_to_free(&source, std::iter::once(to.to_path_buf()))?;
+    let another = std::cell::Cell::new(false);
+    let retired = retire(from, |held| {
+        another.set(sys::is_open_file(&source, held) == Some(false));
+        Ok(!another.get() && same_bytes(held, to)?)
+    });
+    match retired {
+        Ok(true) => Ok(()),
+        Ok(false) if another.get() => Ok(()),
+        gone => {
+            let _ = fs::remove_file(to);
+            gone.and(Err(std::io::Error::other(i18n::tr("it was changed while it was being moved"))))
+        }
+    }
+}
+
+/// The name a file gets in the trash: its own, or with a number in front where that is
+/// taken. A name that is as long as a name may be is shortened for the number, keeping its
+/// ending.
+fn trash_name(name: &str, i: usize) -> String {
+    if i == 0 {
+        return name.to_string();
+    }
+    let front = format!("{i} ");
+    let (stem, ext) = name.rfind('.').filter(|at| *at > 0).map_or((name, ""), |at| name.split_at(at));
+    let mut end = stem.len().min(255usize.saturating_sub(front.len() + ext.len()));
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{front}{}{ext}", &stem[..end])
+}
+
+/// A saved version that differs from the rescan is no longer on disk.
+fn reconcile_saved_notes<'a>(written: &mut HashMap<PathBuf, (String, Instant)>, notes: impl Iterator<Item = &'a Note>) {
+    for n in notes {
+        if written.get(&n.rel).is_some_and(|(w, _)| *w != n.text) {
+            written.remove(&n.rel);
         }
     }
 }
@@ -116,41 +409,279 @@ fn thousands(n: usize) -> String {
     out
 }
 
-fn scan(root: &Path, dir: &Path, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+/// Read the folder `dir` of the vault at `root` into the lists. `had` holds the notes as they
+/// were read before: one whose file has the same time and length as then is taken from
+/// there, not read and worked through again. That is most of a large vault on most scans.
+fn scan(root: &Path, dir: &Path, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
-        if e.file_name().to_string_lossy().starts_with('.') {
-            continue; // .trash, .git, app settings
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        // what kind of entry it is comes with the listing; only a link must be followed
+        let linked = e.file_type().is_ok_and(|t| t.is_symlink());
+        let is_dir = if linked { p.is_dir() } else { e.file_type().is_ok_and(|t| t.is_dir()) };
+        if name.starts_with('.') {
+            // .trash, .git, app settings; and what a save left behind that was cut short
+            if is_dir && watch::stage_number(&name).is_some() {
+                stages.push(p);
+            }
+            continue;
         }
         let rel = p.strip_prefix(root).unwrap().to_path_buf();
-        if p.is_dir() {
+        if is_dir {
             folders.push(rel);
-            scan(root, &p, notes, files, folders);
+            scan(root, &p, notes, files, folders, unreadable, stages, had);
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
-            notes.push(Note::new(rel, fs::read_to_string(&p).unwrap_or_default()));
+            let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+            match had.remove(&rel) {
+                Some(n) if n.stamp.is_some() && n.stamp == stamp => notes.push(n),
+                _ => {
+                    // a note that cannot be read (not UTF-8, no permission) is listed, but never written
+                    let text = fs::read_to_string(&p);
+                    let readable = text.is_ok();
+                    if !readable {
+                        unreadable.push(rel.clone());
+                    }
+                    let mut n = Note::new(rel, text.unwrap_or_default());
+                    // Remembered only for a file that had been at rest for a while: one
+                    // written this very moment can be written again without its time
+                    // changing, where the file system keeps time in whole seconds.
+                    n.stamp = stamp.filter(|(at, _)| readable && at.elapsed().is_ok_and(|age| age > Duration::from_secs(2)));
+                    notes.push(n);
+                }
+            }
         } else {
             files.push(rel);
         }
     }
 }
 
-/// Link target -> note or attachment path.
-fn resolve_in(notes: &[Note], files: &[PathBuf], target: &str) -> Option<PathBuf> {
-    let t = target.trim().to_lowercase();
-    let t_md = t.trim_end_matches(".md");
-    notes
-        .iter()
-        .find(|n| rel_str(&n.rel.with_extension("")).to_lowercase() == t_md)
-        .or_else(|| notes.iter().find(|n| n.name.to_lowercase() == t_md))
-        .or_else(|| notes.iter().find(|n| n.aliases.iter().any(|a| a.to_lowercase() == t_md)))
-        .map(|n| n.rel.clone())
-        .or_else(|| files.iter().find(|f| rel_str(f).to_lowercase() == t || f.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase() == t)).cloned())
+/// What a folder holds, as the file tree shows it: its folders, and its notes and files with
+/// the name and the badge they are shown with, each in the order they are shown in.
+#[derive(Default)]
+struct Folder {
+    folders: Vec<PathBuf>,
+    items: Vec<(String, PathBuf, String)>,
+}
+
+/// The graph view: one dot per note, where it stands, and the links between them. Made once
+/// for a state of the notes and their links, then only moved: nothing is looked up by path
+/// or searched for while it is drawn.
+struct Graph {
+    made: Made,
+    /// the notes, in the order of the list: so a dot keeps its place when the list changes
+    rels: Vec<PathBuf>,
+    pos: Vec<Vec2>,
+    vel: Vec<Vec2>,
+    /// one per link, by the positions of its two notes
+    edges: Vec<(u32, u32)>,
+    /// how many links each note has
+    deg: Vec<f32>,
+    /// nothing moves any more: no forces are worked out until the graph is made anew
+    settled: bool,
+}
+
+/// How strongly the dot at `p` is pushed away by `mass` dots at `from`.
+fn push(p: Vec2, from: Vec2, mass: f32) -> Vec2 {
+    let d = p - from;
+    let dist2 = d.length_sq().max(25.0);
+    d / dist2.sqrt() * (2500.0 / dist2) * mass
+}
+
+/// The force that pushes each dot away from all the others. Up to a good thousand dots
+/// every pair is worked out. Beyond that the plane is divided into squares within squares
+/// (Barnes and Hut): a square that is far away, for its size, pushes as one dot of its
+/// weight, which makes n·log n of n².
+fn repulsion(pos: &[Vec2]) -> Vec<Vec2> {
+    let mut force = vec![Vec2::ZERO; pos.len()];
+    if pos.len() <= 1200 {
+        for i in 0..pos.len() {
+            for j in i + 1..pos.len() {
+                let f = push(pos[i], pos[j], 1.0);
+                force[i] += f;
+                force[j] -= f;
+            }
+        }
+        return force;
+    }
+    // a square: its middle and half its side, the dots in it (their sum, their number), its
+    // four quarters once it is divided (0: not there), and the dot that is alone in it
+    struct Cell {
+        mid: Vec2,
+        half: f32,
+        sum: Vec2,
+        mass: f32,
+        kids: [u32; 4],
+        dot: u32,
+    }
+    const NONE: u32 = u32::MAX;
+    fn cell(mid: Vec2, half: f32) -> Cell {
+        Cell { mid, half, sum: Vec2::ZERO, mass: 0.0, kids: [0; 4], dot: NONE }
+    }
+    /// The quarter of the square `at` that `q` lies in, made if it is not there yet.
+    fn quarter(cells: &mut Vec<Cell>, at: usize, q: Vec2) -> usize {
+        let (mid, half) = (cells[at].mid, cells[at].half / 2.0);
+        let (right, low) = (q.x > mid.x, q.y > mid.y);
+        let k = right as usize + 2 * low as usize;
+        if cells[at].kids[k] == 0 {
+            cells.push(cell(mid + Vec2::new(if right { half } else { -half }, if low { half } else { -half }), half));
+            cells[at].kids[k] = (cells.len() - 1) as u32;
+        }
+        cells[at].kids[k] as usize
+    }
+    let (lo, hi) = pos.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let mut cells = vec![cell((lo + hi) / 2.0, ((hi - lo).max_elem() / 2.0).max(1.0))];
+    for (i, p) in pos.iter().enumerate() {
+        let mut at = 0;
+        loop {
+            cells[at].sum += *p;
+            cells[at].mass += 1.0;
+            if cells[at].mass == 1.0 {
+                cells[at].dot = i as u32; // alone in this square
+                break;
+            }
+            if cells[at].half < 0.01 {
+                break; // dots on one spot: they stay one weight
+            }
+            // the square is divided: the dot that was alone in it goes one step down first
+            let alone = std::mem::replace(&mut cells[at].dot, NONE);
+            if alone != NONE {
+                let q = pos[alone as usize];
+                let k = quarter(&mut cells, at, q);
+                cells[k].sum += q;
+                cells[k].mass += 1.0;
+                cells[k].dot = alone;
+            }
+            at = quarter(&mut cells, at, *p);
+        }
+    }
+    let mut todo = vec![];
+    for (i, p) in pos.iter().enumerate() {
+        todo.push(0u32);
+        while let Some(at) = todo.pop() {
+            let c = &cells[at as usize];
+            let weight = c.sum / c.mass;
+            if c.dot == i as u32 {
+                // the dot itself
+            } else if c.dot != NONE || c.half * 2.0 < 0.8 * (*p - weight).length() {
+                force[i] += push(*p, weight, c.mass); // one other dot, or a square far away
+            } else if c.kids == [0; 4] {
+                // dots on one spot; this one may be among them
+                let among = (c.mid - *p).abs().max_elem() <= c.half;
+                force[i] += push(*p, weight, c.mass - among as u8 as f32);
+            } else {
+                todo.extend(c.kids.iter().filter(|k| **k != 0));
+            }
+        }
+    }
+    force
+}
+
+/// For `App::made_of`.
+const ALIASES: usize = 0;
+const NAMES: usize = 1;
+const LINKS: usize = 2;
+
+/// What a cache made from the notes and files was made from (see `App::made_from`).
+type Made = (u64, usize, usize);
+
+/// Where each note stands in a list of notes, and how long that list was when this was read
+/// (`usize::MAX`: to be read again).
+type NoteIndex = std::cell::RefCell<(usize, HashMap<PathBuf, usize>)>;
+
+/// Where the note at `rel` stands in `notes`. That is looked up, not searched for: the
+/// positions are read once, and again only when the list has another length or another
+/// order by now. (Whatever fills the list anew says so: see `rescan`.) The tests count every
+/// note that is looked at here.
+fn find_note(notes: &[Note], index: &NoteIndex, rel: &Path) -> Option<usize> {
+    let visit = || {
+        #[cfg(test)]
+        extras::review_tests::NOTE_VISITS.with(|visits| visits.set(visits.get() + 1));
+    };
+    let mut ix = index.borrow_mut();
+    let read = |ix: &mut (usize, HashMap<PathBuf, usize>)| {
+        ix.1.clear();
+        for (i, n) in notes.iter().enumerate() {
+            visit();
+            ix.1.entry(n.rel.clone()).or_insert(i); // the first one, as a search finds it
+        }
+        ix.0 = notes.len();
+    };
+    if ix.0 != notes.len() {
+        read(&mut ix);
+    }
+    let i = *ix.1.get(rel)?;
+    visit();
+    if notes[i].rel == rel {
+        return Some(i);
+    }
+    read(&mut ix); // the list was put into another order
+    ix.1.get(rel).copied()
+}
+
+/// The link targets of the vault without the note texts: resolves many links cheaply
+/// (every link drawn on every frame, rewriting links when files move). A link means the note
+/// of that path, else of that name, else of that alias, else the attachment of that path or
+/// name; of several, the first one in the list.
+#[derive(Default)]
+struct LinkIndex {
+    path: HashMap<String, PathBuf>,
+    name: HashMap<String, PathBuf>,
+    alias: HashMap<String, PathBuf>,
+    /// attachments by path and by file name
+    file: HashMap<String, PathBuf>,
+    /// how many notes share a name
+    names: HashMap<String, usize>,
+}
+
+impl LinkIndex {
+    fn new(notes: &[Note], files: &[PathBuf]) -> Self {
+        Self::build(notes.iter().map(|n| (&n.rel, &n.aliases)), files)
+    }
+    /// From the paths and aliases of the notes, in the order of the note list. This also
+    /// answers what links will mean in a vault that is not on disk yet (after a move).
+    fn build<'a>(notes: impl Iterator<Item = (&'a PathBuf, &'a Vec<String>)>, files: &[PathBuf]) -> Self {
+        let mut ix = LinkIndex::default();
+        // the first one in the list wins
+        for (rel, aliases) in notes {
+            ix.path.entry(rel_str(&rel.with_extension("")).to_lowercase()).or_insert_with(|| rel.clone());
+            let name = rel.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+            *ix.names.entry(name.clone()).or_default() += 1;
+            ix.name.entry(name).or_insert_with(|| rel.clone());
+            for a in aliases {
+                ix.alias.entry(a.to_lowercase()).or_insert_with(|| rel.clone());
+            }
+        }
+        for f in files {
+            ix.file.entry(rel_str(f).to_lowercase()).or_insert_with(|| f.clone());
+            if let Some(n) = f.file_name() {
+                ix.file.entry(n.to_string_lossy().to_lowercase()).or_insert_with(|| f.clone());
+            }
+        }
+        ix
+    }
+    fn resolve(&self, target: &str) -> Option<PathBuf> {
+        let t = target.trim().to_lowercase();
+        let t_md = t.trim_end_matches(".md");
+        self.path.get(t_md).or_else(|| self.name.get(t_md)).or_else(|| self.alias.get(t_md)).or_else(|| self.file.get(&t)).cloned()
+    }
 }
 
 /// Rank a file for the switcher by its name, then by its path.
 fn fuzzy_rank(q: &str, name: &str, rel: &Path) -> Option<usize> {
     md::fuzzy(q, name).or_else(|| md::fuzzy(q, &rel_str(rel)).map(|s| s + 50))
+}
+
+/// The document of a canvas file: an empty file is a new canvas, `None` is one that does not parse.
+fn canvas_doc(text: &str) -> Option<canvas::Doc> {
+    if text.trim().is_empty() { Some(Default::default()) } else { canvas::Doc::parse(text) }
+}
+
+/// Whether `text` is a canvas or a base the app can show and write back. What is not is left
+/// alone: saving the empty stand-in would replace it.
+fn file_reads(rel: &Path, text: &str) -> bool {
+    if rel.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) { canvas_doc(text).is_some() } else { bases::Base::parse(text).error.is_none() }
 }
 
 // ---------- app state ----------
@@ -343,7 +874,13 @@ struct App {
     active: usize,
     hist: Vec<Tab>,
     hist_pos: usize,
-    dirty: Option<(PathBuf, Instant)>,
+    /// notes, canvases and bases whose text is not on disk yet, each with the time its save is
+    /// due. An entry leaves only when the text is written, put into a draft, or given up by
+    /// the user (Reload in a conflict, a restored snapshot).
+    dirty: HashMap<PathBuf, Instant>,
+    /// the changes could be saved nowhere: quitting asks first
+    quit_ask: bool,
+    quit_anyway: bool,
     title_buf: String,
     title_for: Option<PathBuf>,
     left: bool,
@@ -372,8 +909,8 @@ struct App {
     edit_buf: String,
     edit_focus: bool,
     canvases: HashMap<PathBuf, canvas::View>,
-    graph_pos: HashMap<PathBuf, Vec2>,
-    graph_vel: HashMap<PathBuf, Vec2>,
+    /// the graph as it is laid out, for the notes and links it was made from
+    graph: Option<Graph>,
     graph_pan: Vec2,
     graph_zoom: f32,
     tz: i64,
@@ -400,7 +937,19 @@ struct App {
     bases: HashMap<PathBuf, (bases::Base, bases::ui::BaseUi)>,
     /// bumped whenever note contents or the file list change
     data_gen: u64,
-    index_cache: Option<(u64, std::rc::Rc<bases::expr::Index>)>,
+    index_cache: Option<(Made, std::rc::Rc<bases::expr::Index>)>,
+    /// the notes edited since `index_cache` was made, while nothing else changed (`None`:
+    /// something else did, and the index is read anew): see `base_index`
+    index_touched: Option<Vec<PathBuf>>,
+    /// counts the changes of the notes' aliases, of their headings or aliases, and of their
+    /// links or aliases (see `reshaped`)
+    shape_gen: [u64; 3],
+    /// counts the scans of the vault: what is made from the lists of files alone depends on it
+    lists_gen: u64,
+    /// what each folder holds, as the file tree shows it
+    tree_cache: std::cell::RefCell<Option<((u64, usize, usize, usize), std::rc::Rc<HashMap<PathBuf, Folder>>)>>,
+    /// the names `[[` completes to
+    names_cache: std::cell::RefCell<Option<(Made, std::rc::Rc<Vec<String>>)>>,
     /// view state of bases embedded in notes
     embed_states: std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>,
     /// folded lines per note
@@ -459,8 +1008,37 @@ struct App {
     written: HashMap<PathBuf, (String, Instant)>,
     /// open canvases and bases as last read from or written to disk
     known: HashMap<PathBuf, String>,
-    /// a file changed on disk and here at the same time: ask which version to keep
-    conflict: Option<PathBuf>,
+    /// notes with a pending edit: the text their file held before it (see `is_ours`)
+    seen: HashMap<PathBuf, String>,
+    /// files changed on disk and here at the same time, in the order they were noticed: the
+    /// user is asked about one after the other, and none is written before its answer
+    conflicts: Vec<PathBuf>,
+    /// files that could not be read (not UTF-8, a broken canvas): shown as such and never written
+    unreadable: Vec<PathBuf>,
+    /// something failed that the user must know about: the message, and the file whose save failed
+    error: Option<(String, Option<PathBuf>)>,
+    link_cache: std::cell::RefCell<Option<(Made, std::rc::Rc<LinkIndex>)>>,
+    back_cache: std::cell::RefCell<Option<(Made, std::rc::Rc<HashMap<PathBuf, Vec<usize>>>)>>,
+    /// the notes that name the given note without linking to it (where they stand in `notes`)
+    mention_cache: std::cell::RefCell<Option<(Made, PathBuf, std::rc::Rc<Vec<usize>>)>>,
+    /// the notes a search finds, each with its first matching lines
+    search_cache: std::cell::RefCell<Option<(Made, String, std::rc::Rc<Vec<(usize, Vec<String>)>>)>>,
+    /// where each note stands in `notes`, and how long that list was when this was read
+    /// (`usize::MAX`: to be read again; see `note_at`)
+    note_ix: NoteIndex,
+    /// the snapshot page as last drawn: the note, when its snapshots were listed, the list
+    /// (time and file), and the snapshot that is shown with the time and length of its file
+    #[allow(clippy::type_complexity)]
+    snap_shown: std::cell::RefCell<Option<(String, Instant, Vec<(i64, PathBuf)>, Option<((PathBuf, SystemTime, u64), Result<String, String>)>)>>,
+    /// the notes that have snapshots, as last listed (see `snapshot_files`)
+    snap_list: std::cell::RefCell<Option<(Instant, Vec<String>)>>,
+    /// when the last snapshot of a note was made, as far as that was asked (see `snapshot`)
+    snapped: std::cell::RefCell<HashMap<PathBuf, i64>>,
+    /// stage folders the last scan found: of a save or merge that was cut short (see `recover`)
+    stages: Vec<PathBuf>,
+    /// canvases held without a tab, for an edit made from outside them (their cards followed
+    /// a move): they go again once that edit is on disk
+    held: HashSet<PathBuf>,
 }
 
 impl App {
@@ -475,7 +1053,9 @@ impl App {
             active: 0,
             hist: vec![],
             hist_pos: 0,
-            dirty: None,
+            dirty: HashMap::new(),
+            quit_ask: false,
+            quit_anyway: false,
             title_buf: String::new(),
             title_for: None,
             left: true,
@@ -504,8 +1084,7 @@ impl App {
             edit_buf: String::new(),
             edit_focus: false,
             canvases: HashMap::new(),
-            graph_pos: HashMap::new(),
-            graph_vel: HashMap::new(),
+            graph: None,
             graph_pan: Vec2::ZERO,
             graph_zoom: 1.0,
             tz: sys::tz_offset(),
@@ -526,6 +1105,11 @@ impl App {
             bases: HashMap::new(),
             data_gen: 0,
             index_cache: None,
+            index_touched: None,
+            shape_gen: [0; 3],
+            lists_gen: 0,
+            tree_cache: Default::default(),
+            names_cache: Default::default(),
             embed_states: Default::default(),
             folds: HashMap::new(),
             find: None,
@@ -568,26 +1152,108 @@ impl App {
             watch: None,
             written: HashMap::new(),
             known: HashMap::new(),
-            conflict: None,
+            seen: HashMap::new(),
+            conflicts: vec![],
+            unreadable: vec![],
+            error: None,
+            link_cache: Default::default(),
+            back_cache: Default::default(),
+            mention_cache: Default::default(),
+            search_cache: Default::default(),
+            note_ix: std::cell::RefCell::new((usize::MAX, HashMap::new())),
+            snap_shown: Default::default(),
+            snap_list: Default::default(),
+            snapped: Default::default(),
+            stages: vec![],
+            held: HashSet::new(),
         }
     }
 
+    fn note_at(&self, rel: &Path) -> Option<usize> {
+        find_note(&self.notes, &self.note_ix, rel)
+    }
     fn note(&self, rel: &Path) -> Option<&Note> {
-        self.notes.iter().find(|n| n.rel == rel)
+        self.note_at(rel).map(|i| &self.notes[i])
     }
     fn note_mut(&mut self, rel: &Path) -> Option<&mut Note> {
-        self.notes.iter_mut().find(|n| n.rel == rel)
+        self.note_at(rel).map(|i| &mut self.notes[i])
     }
     fn resolve(&self, target: &str) -> Option<PathBuf> {
-        resolve_in(&self.notes, &self.files, target)
+        self.link_index().resolve(target)
+    }
+    /// What the caches made from the notes and files depend on: any edit, and the lists.
+    fn made_from(&self) -> Made {
+        (self.data_gen, self.notes.len(), self.files.len())
+    }
+    /// Link targets of the vault (rebuilt only after notes or files changed). Every link is
+    /// resolved through this: one lookup, where a search would go through all notes.
+    fn link_index(&self) -> std::rc::Rc<LinkIndex> {
+        let mut cache = self.link_cache.borrow_mut();
+        match &*cache {
+            Some((made, ix)) if *made == self.made_of(ALIASES) => ix.clone(),
+            _ => {
+                let ix = std::rc::Rc::new(LinkIndex::new(&self.notes, &self.files));
+                *cache = Some((self.made_of(ALIASES), ix.clone()));
+                ix
+            }
+        }
+    }
+    /// For each file the notes that link to it (where they stand in `notes`, in that order),
+    /// read from all links once after a change.
+    fn back_index(&self) -> std::rc::Rc<HashMap<PathBuf, Vec<usize>>> {
+        let mut cache = self.back_cache.borrow_mut();
+        if let Some((made, back)) = &*cache {
+            if *made == self.made_of(LINKS) {
+                return back.clone();
+            }
+        }
+        let ix = self.link_index();
+        let mut back: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+        for (i, n) in self.notes.iter().enumerate() {
+            for to in n.links.iter().filter_map(|l| ix.resolve(l)).filter(|to| *to != n.rel) {
+                let from = back.entry(to).or_default();
+                if from.last() != Some(&i) {
+                    from.push(i);
+                }
+            }
+        }
+        let back = std::rc::Rc::new(back);
+        *cache = Some((self.made_of(LINKS), back.clone()));
+        back
+    }
+    /// Tell the user that something failed: `msg` with “{}” for the file, and the system's reason.
+    fn fail(&mut self, msg: &str, rel: &Path, why: impl std::fmt::Display) {
+        self.error = Some((format!("{} ({why})", i18n::tr(msg).replace("{}", &rel_str(rel))), None));
+    }
+    /// Text of a canvas or base being opened. One that cannot be read is marked, so nothing overwrites it.
+    fn read_open(&mut self, rel: &Path) -> String {
+        self.unreadable.retain(|p| p != rel);
+        match self.vault.as_ref().map(|v| fs::read_to_string(v.join(rel))) {
+            Some(Ok(t)) => t,
+            _ => {
+                self.unreadable.push(rel.to_path_buf());
+                String::new()
+            }
+        }
     }
     /// Names offered by `[[` completion: notes by name, attachments by file name.
-    fn link_names(&self) -> Vec<String> {
-        self.notes
+    /// The names `[[` completes to. Collected once after a change: the editor asks on every frame.
+    fn link_names(&self) -> std::rc::Rc<Vec<String>> {
+        let mut cache = self.names_cache.borrow_mut();
+        if let Some((made, names)) = &*cache {
+            if *made == self.made_of(NAMES) {
+                return names.clone();
+            }
+        }
+        let names: Vec<String> = self
+            .notes
             .iter()
             .flat_map(|n| std::iter::once(n.name.clone()).chain(n.aliases.iter().cloned()).chain(n.headings.iter().map(move |(_, h, _)| format!("{}#{h}", n.name))))
             .chain(self.files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()))
-            .collect()
+            .collect();
+        let names = std::rc::Rc::new(names);
+        *cache = Some((self.made_of(NAMES), names.clone()));
+        names
     }
     fn vault_key(&self) -> String {
         self.vault.as_ref().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default()
@@ -746,11 +1412,10 @@ impl App {
                 let path = PathBuf::from(&r["recent:".len()..]);
                 let vault = self.vaults.iter().chain(self.vault.iter()).find(|v| path.starts_with(v)).cloned();
                 if let Some(v) = vault {
-                    if self.vault.as_ref() != Some(&v) {
-                        self.switch_vault(v.clone());
-                    }
-                    if let Ok(rel) = path.strip_prefix(&v) {
-                        acts.push(Act::Open(rel.to_path_buf(), false));
+                    if self.vault.as_ref() == Some(&v) || self.switch_vault(v.clone()) {
+                        if let Ok(rel) = path.strip_prefix(&v) {
+                            acts.push(Act::Open(rel.to_path_buf(), false));
+                        }
                     }
                 }
             }
@@ -822,8 +1487,11 @@ impl App {
             "split_down" => acts.push(Act::Split(true)),
             "reload" => {
                 self.flush();
-                self.bases.clear();
-                self.canvases.clear();
+                // read everything again, except what could not be saved: that is only here
+                self.bases.retain(|k, _| self.dirty.contains_key(k));
+                self.canvases.retain(|k, _| self.dirty.contains_key(k));
+                self.known.retain(|k, _| self.dirty.contains_key(k));
+                self.notes.iter_mut().for_each(|n| n.stamp = None); // every file, also one that looks unchanged
                 self.rescan();
                 let t = self.tab();
                 self.show_tab(t, false, false);
@@ -849,7 +1517,9 @@ impl App {
                     }
                 }
             }
-            "sandbox" => self.switch_vault(demo::vault()),
+            "sandbox" => {
+                self.switch_vault(demo::vault());
+            }
             "welcome" => acts.push(Act::OpenLink("Welcome".into())),
             _ => {}
         }
@@ -926,49 +1596,124 @@ impl App {
         }
     }
     fn backlinks(&self, rel: &Path) -> Vec<&Note> {
-        self.notes.iter().filter(|o| o.rel != rel && o.links.iter().any(|l| self.resolve(l).as_deref() == Some(rel))).collect()
+        self.back_index().get(rel).map(|from| from.iter().map(|i| &self.notes[*i]).collect()).unwrap_or_default()
     }
 
-    fn open_vault(&mut self, dir: PathBuf) {
-        self.flush();
+    /// False when the open vault still holds changes that could be saved nowhere: it stays open.
+    fn open_vault(&mut self, dir: PathBuf) -> bool {
+        if !self.stash_draft() {
+            return false;
+        }
         if fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false) {
             let _ = fs::write(dir.join("Welcome.md"), demo::WELCOME);
         }
         self.watch = watch::Watch::new(&dir);
         self.written.clear();
         self.known.clear();
-        self.conflict = None;
+        self.held.clear();
+        self.conflicts.clear();
         self.vault = Some(dir);
+        self.snapped.borrow_mut().clear();
+        *self.snap_list.borrow_mut() = None;
+        *self.snap_shown.borrow_mut() = None;
+        self.notes.clear(); // another vault's notes: none of them is this vault's, whatever its path
+        // nothing of the old vault's layout stays: a relative path means another file here
+        // ponytail: the session brings back the focused pane's tabs only; save the panes and windows with it if they should return
         self.tabs.clear();
         self.hist.clear();
+        (self.active, self.hist_pos, self.focus) = (0, 0, 0);
+        self.panes = vec![panes::Pane::default()];
+        self.popouts.clear();
         self.canvases.clear();
-        self.graph_pos.clear();
+        self.bases.clear(); // by relative path: another vault's "List.base" is another file
+        self.unreadable.clear();
+        self.graph = None;
         self.live_edit = None;
         self.rescan();
+        self.recover();
         let first = self.resolve("Welcome").or_else(|| self.notes.first().map(|n| n.rel.clone()));
         match first {
             Some(rel) => self.open(rel, false),
             None => self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode }),
         }
+        true
     }
 
     fn rescan(&mut self) {
         let Some(v) = self.vault.clone() else { return };
-        self.notes.clear();
+        // an edit that is not on disk yet (typed just now, or held back by a failed save or an
+        // unanswered conflict) must survive reading the vault again
+        self.flush();
+        let keep: Vec<(PathBuf, String)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone())).collect();
+        let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.rel.clone(), n)).collect();
         self.files.clear();
         self.folders.clear();
-        scan(&v, &v, &mut self.notes, &mut self.files, &mut self.folders);
-        self.data_gen += 1;
-        self.notes.sort_by_key(|n| rel_str(&n.rel).to_lowercase());
-        self.files.sort();
-        self.folders.sort();
-        for t in &mut self.tabs {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = &t.tab {
-                if !v.join(p).exists() {
-                    t.tab = Tab::Empty;
+        self.unreadable.retain(|p| !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
+        self.stages.clear();
+        scan(&v, &v, &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut had);
+        drop(had); // the notes whose files are gone
+        self.lists_gen += 1;
+        self.changed_all();
+        self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
+        self.note_ix.get_mut().0 = usize::MAX; // other notes now, whatever their number
+        reconcile_saved_notes(&mut self.written, self.notes.iter());
+        let mut added = false;
+        for (rel, text) in keep {
+            match self.note_mut(&rel) {
+                Some(n) if n.text != text => {
+                    n.text = text;
+                    n.reparse();
+                }
+                Some(_) => {}
+                // the file is gone (its folder was removed, say) and the edit could not be
+                // written: the note stays, with its text, until that is saved or put into a draft
+                None => {
+                    self.notes.push(Note::new(rel, text));
+                    added = true;
                 }
             }
         }
+        if added {
+            self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
+        }
+        // the block being edited follows what the note holds now
+        if let Some(text) = self.live_edit.as_ref().and_then(|(r, ..)| self.note(r)).map(|n| n.text.clone()) {
+            let rel = self.live_edit.as_ref().unwrap().0.clone();
+            self.follow_edit(&rel, &text);
+        }
+        self.files.sort();
+        self.folders.sort();
+        // open canvases and bases: what is held of them must still be what is on disk
+        let mut open: Vec<PathBuf> = self.known.keys().cloned().collect();
+        open.sort();
+        for rel in open {
+            if v.join(&rel).is_file() {
+                self.check_open_file(&rel);
+            } else if !self.dirty.contains_key(&rel) {
+                self.forget_under(&rel); // a file put there later is read anew
+            }
+        }
+        // a file that is gone leaves its tab, in every pane and window; it keeps it while an
+        // edit of it waits to be saved
+        let dirty = std::mem::take(&mut self.dirty);
+        self.each_shown_tab(&mut |tab| {
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = tab {
+                if !dirty.contains_key(p) && !v.join(&*p).exists() {
+                    *tab = Tab::Empty;
+                }
+            }
+        });
+        self.dirty = dirty;
+    }
+
+    /// Drop what is held in memory of the open canvases and bases at `rel` or inside it.
+    fn forget_under(&mut self, rel: &Path) {
+        self.canvases.retain(|k, _| !k.starts_with(rel));
+        self.held.retain(|k| !k.starts_with(rel));
+        self.bases.retain(|k, _| !k.starts_with(rel));
+        self.known.retain(|k, _| !k.starts_with(rel));
+        self.written.retain(|k, _| !k.starts_with(rel));
+        self.unreadable.retain(|k| !k.starts_with(rel));
     }
 
     fn tab_for(&self, rel: PathBuf) -> Tab {
@@ -1012,16 +1757,25 @@ impl App {
         self.live_edit = None;
         if let Tab::Base(p) = &tab {
             if !self.bases.contains_key(p) {
-                let txt = self.vault.as_ref().and_then(|v| fs::read_to_string(v.join(p)).ok()).unwrap_or_default();
-                self.bases.insert(p.clone(), (bases::Base::parse(&txt), bases::ui::BaseUi::default()));
+                let txt = self.read_open(p);
+                let base = bases::Base::parse(&txt);
+                if base.error.is_some() {
+                    self.mark_unreadable(p); // not YAML: editing the empty stand-in would replace it
+                }
+                self.bases.insert(p.clone(), (base, bases::ui::BaseUi::default()));
                 self.known.insert(p.clone(), txt);
             }
         }
         if let Tab::Canvas(p) = &tab {
+            self.held.remove(p); // shown in a tab from now on
             if !self.canvases.contains_key(p) {
-                let txt = self.vault.as_ref().and_then(|v| fs::read_to_string(v.join(p)).ok()).unwrap_or_default();
-                let doc = serde_json::from_str(&txt).unwrap_or_default();
-                self.canvases.insert(p.clone(), canvas::View::new(doc));
+                let txt = self.read_open(p);
+                // an empty file is a new canvas; anything else that does not parse is left alone
+                let doc = canvas_doc(&txt);
+                if doc.is_none() {
+                    self.mark_unreadable(p);
+                }
+                self.canvases.insert(p.clone(), canvas::View::new(doc.unwrap_or_default()));
                 self.known.insert(p.clone(), txt);
             }
         }
@@ -1105,38 +1859,157 @@ impl App {
         sel.filter(|(a, b)| b > a && *b <= text.len())
     }
 
-    /// Write the pending edit to disk.
+    /// The text a file with a pending edit is saved as: a note's text, or an open canvas or
+    /// base written out.
+    pub(crate) fn pending_text(&self, rel: &Path) -> Option<String> {
+        if let Some(n) = self.note(rel) {
+            return Some(n.text.clone());
+        }
+        if let Some(view) = self.canvases.get(rel) {
+            return serde_json::to_string_pretty(&view.doc).ok();
+        }
+        self.bases.get(rel).map(|(b, _)| b.to_text())
+    }
+
+    /// Write one pending edit to disk. When the write fails it stays pending (the user is
+    /// told, and the autosave tries again in a few seconds).
+    /// `guard`: not over a version another program wrote in the meantime (see `write_checked`).
+    pub(crate) fn save(&mut self, rel: &Path, guard: bool) -> bool {
+        let Some(t) = self.pending_text(rel) else {
+            self.dirty.remove(rel); // nothing is held of it any more
+            return true;
+        };
+        if self.write_checked(rel, &t, guard) {
+            self.dirty.remove(rel);
+            if self.note(rel).is_some() {
+                self.snapshot(rel, &t);
+            }
+            true
+        } else {
+            self.dirty.insert(rel.to_path_buf(), Instant::now() + Duration::from_secs(5));
+            false
+        }
+    }
+
+    /// Write the pending edits to disk: notes, canvases and bases alike. One stays pending
+    /// while a conflict about its file waits for an answer, and when the write fails. A file
+    /// that another program changed in the meantime is not written over: that is a conflict.
     fn flush(&mut self) {
-        if let Some((rel, _)) = self.dirty.take() {
-            if let Some(t) = self.note(&rel).map(|n| n.text.clone()) {
-                self.write_vault(&rel, &t);
-                self.snapshot(&rel, &t);
+        // a canvas marks its own changes; from here on they are pending edits like any other
+        for (rel, view) in &mut self.canvases {
+            if std::mem::take(&mut view.dirty) {
+                self.dirty.entry(rel.clone()).or_insert_with(Instant::now);
+            }
+        }
+        let mut rels: Vec<PathBuf> = self.dirty.keys().filter(|r| !self.conflicts.contains(r)).cloned().collect();
+        rels.sort(); // a fixed order: the message of the last failure stays the same one
+        for rel in rels {
+            // ponytail: one read of the file per save; compare mtime and size first if that ever shows
+            self.save(&rel, true);
+        }
+        // the text a file held before an edit is kept only while that edit is pending
+        self.seen.retain(|rel, _| self.dirty.contains_key(rel));
+        // a canvas held only for such an edit goes with it; one that still waits (a failed
+        // save, a conflict without an answer) stays
+        if !self.held.is_empty() {
+            let done: Vec<PathBuf> = self.held.iter().filter(|rel| !self.dirty.contains_key(*rel)).cloned().collect();
+            for rel in done {
+                self.held.remove(&rel);
+                self.canvases.remove(&rel);
+                self.known.remove(&rel);
+                self.written.remove(&rel);
             }
         }
     }
 
+    /// A free name next to the file at `rel` for another file of it: "Note (label).md". A
+    /// name that is long already is shortened for it, so that the label still fits what a
+    /// file system takes as a name.
+    fn spare(&self, rel: &Path, label: &str) -> PathBuf {
+        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
+        // 255 bytes for a name, with room for the number `unique` may add
+        let room = 255usize.saturating_sub(ext.len() + label.len() + " ()".len() + " 9999".len());
+        let mut end = stem.len().min(room);
+        while !stem.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.unique(rel.parent().unwrap_or(Path::new("")), &format!("{} ({label})", &stem[..end]), &ext)
+    }
+
     fn unique(&self, folder: &Path, base: &str, ext: &str) -> PathBuf {
         let v = self.vault.clone().unwrap_or_default();
-        (0..).map(|i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") })).find(|p| !v.join(p).exists()).unwrap()
+        (0..).map(|i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") })).find(|p| fs::symlink_metadata(v.join(p)).is_err()).unwrap()
     }
 
     fn create(&mut self, rel: PathBuf, body: &str) {
         let Some(v) = self.vault.clone() else { return };
-        if let Some(parent) = v.join(&rel).parent() {
-            let _ = fs::create_dir_all(parent);
+        use std::io::Write as _;
+        // The path can come from a link or a notesvault:// address: it stays inside the vault,
+        // and a file that is already there (a hidden one, say) is never replaced.
+        // ponytail: a folder the user symlinked into the vault counts as inside, as it does for the file list
+        let made = if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            if let Some(parent) = v.join(&rel).parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::OpenOptions::new().write(true).create_new(true).open(v.join(&rel)).and_then(|mut f| f.write_all(body.as_bytes())).map_err(|e| e.to_string())
+        } else {
+            Err(i18n::tr("the path leaves the vault").to_string())
+        };
+        if let Err(e) = made {
+            self.fail("“{}” could not be created.", &rel, e);
+            return;
         }
-        let _ = fs::write(v.join(&rel), body);
         self.rescan();
         let new_tab = !matches!(self.tab(), Tab::Empty);
         self.open(rel, new_tab);
     }
 
-    fn set_text(&mut self, rel: &Path, text: String) {
+    /// Everything may be another thing now (the vault was read again): all that is made from
+    /// the notes and files is made anew.
+    fn changed_all(&mut self) {
         self.data_gen += 1;
+        self.shape_gen.iter_mut().for_each(|g| *g += 1);
+        self.index_touched = None;
+    }
+
+    /// An edit changed the aliases, headings or links of a note (see `Note::reparse`): what
+    /// is made from those is made anew. An edit that changed none of them, as most do,
+    /// leaves the link index, the names for completion and the backlinks as they are.
+    fn reshaped(&mut self, [aliases, headings, links]: [bool; 3]) {
+        for (g, changed) in self.shape_gen.iter_mut().zip([aliases, aliases || headings, aliases || links]) {
+            *g += changed as u64;
+        }
+    }
+
+    /// What a cache was made from that reads only the aliases (`ALIASES`), also the headings
+    /// (`NAMES`), or the links (`LINKS`) of the notes.
+    fn made_of(&self, what: usize) -> Made {
+        (self.shape_gen[what], self.notes.len(), self.files.len())
+    }
+
+    /// The text of this one note changed, and nothing else: what is made from the notes is
+    /// made anew, and the index for Bases only as far as this note goes.
+    fn edited(&mut self, rel: &Path) {
+        self.data_gen += 1;
+        if let Some(touched) = &mut self.index_touched {
+            touched.push(rel.to_path_buf());
+        }
+    }
+
+    fn set_text(&mut self, rel: &Path, text: String) {
+        if self.unreadable.iter().any(|p| p == rel) {
+            return; // what is on disk was never seen: no edit may replace it
+        }
+        self.edited(rel);
         if let Some(n) = self.note_mut(rel) {
-            n.text = text;
-            n.reparse();
-            self.dirty = Some((rel.to_path_buf(), Instant::now()));
+            let old = std::mem::replace(&mut n.text, text);
+            let shape = n.reparse();
+            self.reshaped(shape);
+            if !self.dirty.contains_key(rel) {
+                self.seen.insert(rel.to_path_buf(), old); // what the file holds, until this is saved
+            }
+            self.dirty.insert(rel.to_path_buf(), Instant::now());
         }
     }
 
@@ -1157,72 +2030,76 @@ impl App {
 
     fn rename(&mut self, rel: PathBuf, new_name: String) {
         let new_name = new_name.trim().replace(['/', '\\', ':'], "-");
-        let Some(v) = self.vault.clone() else { return };
         let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let old = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         self.title_for = None;
         if new_name.is_empty() || new_name == old {
             return;
         }
-        let new_rel = rel.with_file_name(format!("{new_name}{ext}"));
-        if v.join(&new_rel).exists() {
-            return;
-        }
-        self.flush();
-        if fs::rename(v.join(&rel), v.join(&new_rel)).is_err() {
-            return;
-        }
-        // keep links working: rewrite [[Old]], [[Old|..]], [[Old#..]] everywhere
-        let old_link = if ext == ".md" { old.clone() } else { format!("{old}{ext}") };
-        let new_link = if ext == ".md" { new_name.clone() } else { format!("{new_name}{ext}") };
-        for n in &self.notes {
-            let mut t = n.text.clone();
-            for end in ["]]", "|", "#"] {
-                t = t.replace(&format!("[[{old_link}{end}"), &format!("[[{new_link}{end}"));
-            }
-            if t != n.text {
-                let p = if n.rel == rel { &new_rel } else { &n.rel };
-                let _ = fs::write(v.join(p), &t);
-            }
-        }
-        let renamed = self.tab_for(new_rel.clone());
-        let old_tab = self.tab_for(rel.clone());
-        for t in &mut self.tabs {
-            if t.tab == old_tab {
-                t.tab = renamed.clone();
-            }
-        }
-        let (vk, old_s, new_s) = (self.vault_key(), rel_str(&rel), rel_str(&new_rel));
-        for b in &mut self.bookmarks {
-            if b.0 == vk && b.1 == old_s {
-                b.1 = new_s.clone();
-            }
-        }
-        if let Some(c) = self.canvases.remove(&rel) {
-            self.canvases.insert(new_rel.clone(), c);
-        }
-        if let Some(p) = self.graph_pos.remove(&rel) {
-            self.graph_pos.insert(new_rel.clone(), p);
-        }
-        self.rescan();
+        self.relocate(&rel, &rel.with_file_name(format!("{new_name}{ext}")));
     }
 
     /// Move a file into the vault's own `.trash` folder (recoverable).
     fn trash(&mut self, rel: PathBuf) {
-        let Some(v) = self.vault.clone() else { return };
+        if self.to_trash(&rel, None).is_some() {
+            self.live_edit = None;
+            // the rescan also drops what was held of an open canvas or base that went along
+            self.rescan();
+        }
+    }
+
+    /// The move itself: where the file is now, or `None` when it stays (the user is told).
+    /// What is held of it in memory is still here; a rescan drops that. `note` is told where
+    /// the file goes before it goes there, and can still stop the move; it is told again when
+    /// that name was taken at the last moment and another one is tried.
+    fn to_trash(&mut self, rel: &Path, note: Option<&dyn Fn(&Path) -> std::io::Result<()>>) -> Option<PathBuf> {
+        let rel = rel.to_path_buf();
+        let v = self.vault.clone()?;
         self.flush();
+        // an edit still waiting for this file (failed save, open conflict) is not in the file:
+        // it would go to the trash as the older text. It stays where it is, like for a rename.
+        if let Some(d) = self.dirty.keys().filter(|d| d.starts_with(&rel)).min().cloned() {
+            self.fail("“{}” could not be moved to the trash.", &rel, i18n::tr("“{}” has changes that are not saved yet").replace("{}", &rel_str(&d)));
+            return None;
+        }
         let bin = v.join(".trash");
         let _ = fs::create_dir_all(&bin);
         let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let mut dest = bin.join(&name);
-        let mut i = 1;
-        while dest.exists() {
-            dest = bin.join(format!("{i} {name}"));
+        let from = v.join(&rel);
+        // A free name is looked for, and the file is moved there in one step that cannot
+        // replace what another program put there in between: then the next name is tried.
+        // What is moved is the file that stood at the source at that instant. A file that
+        // stands there afterwards is another one, made since, and none of our business.
+        let mut i = 0;
+        let dest = loop {
+            let dest = bin.join(trash_name(&name, i));
             i += 1;
+            if fs::symlink_metadata(&dest).is_ok() {
+                continue;
+            }
+            if let Some(Err(e)) = note.map(|note| note(&dest)) {
+                self.fail("“{}” could not be moved to the trash.", &rel, e);
+                return None;
+            }
+            // a file that stays where it is keeps its unsaved edit and its conflict
+            #[cfg(test)]
+            if let Some(interrupt) = extras::review_tests::BEFORE_TRASH_MOVE.take() {
+                interrupt(&dest);
+            }
+            match move_new(&from, &dest) {
+                Ok(()) => break dest,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    self.fail("“{}” could not be moved to the trash.", &rel, e);
+                    return None;
+                }
+            }
+        };
+        #[cfg(test)]
+        if let Some(interrupt) = extras::review_tests::AFTER_TRASH_MOVE.take() {
+            interrupt(&dest);
         }
-        let _ = fs::rename(v.join(&rel), dest);
-        self.live_edit = None;
-        self.rescan();
+        Some(dest)
     }
 
     fn import_file(&mut self, src: &Path) -> Option<PathBuf> {
@@ -1234,9 +2111,10 @@ impl App {
         };
         let folder = PathBuf::from(&self.attach_folder);
         let _ = fs::create_dir_all(v.join(&folder));
-        let rel = self.unique(&folder, &stem, &ext);
-        fs::copy(src, v.join(&rel)).ok()?;
-        Some(rel)
+        // one copy, under the first name that is free when the copy is done
+        let names = (0..).map(|i| v.join(&folder).join(if i == 0 { format!("{stem}{ext}") } else { format!("{stem} {i}{ext}") }));
+        let at = copy_to_free(&fs::File::open(src).ok()?, names).ok()?;
+        at.strip_prefix(&v).ok().map(Path::to_path_buf)
     }
 
     fn apply(&mut self, act: Act, ctx: &egui::Context) {
@@ -1257,7 +2135,7 @@ impl App {
             Act::OpenLink(t) => match self.resolve(&t) {
                 Some(p) => self.open(p, false),
                 None => {
-                    let name = t.trim().replace(['\\', ':'], "-");
+                    let name = t.trim().trim_start_matches('/').replace(['\\', ':'], "-");
                     let rel = if name.to_lowercase().ends_with(".md") { PathBuf::from(name) } else { PathBuf::from(format!("{name}.md")) };
                     self.create(rel, "");
                 }
@@ -1294,12 +2172,9 @@ impl App {
             Act::Rename(p, n) => {
                 self.renaming = None;
                 if self.folders.contains(&p) {
-                    if let Some(v) = self.vault.clone() {
-                        let n = n.trim().replace(['/', '\\', ':'], "-");
-                        if !n.is_empty() {
-                            let _ = fs::rename(v.join(&p), v.join(p.with_file_name(n)));
-                            self.rescan();
-                        }
+                    let n = n.trim().replace(['/', '\\', ':'], "-");
+                    if !n.is_empty() {
+                        self.relocate(&p, &p.with_file_name(n));
                     }
                 } else {
                     self.rename(p, n)
@@ -1395,6 +2270,9 @@ impl App {
             }
             Act::CanvasAddNote(note) => {
                 if let Tab::Canvas(c) = self.tab() {
+                    if self.unreadable.contains(&c) {
+                        return; // not shown, and never written
+                    }
                     if let Some(view) = self.canvases.get_mut(&c) {
                         let n = canvas::Node { file: Some(rel_str(&note)), ..canvas::Node::new("file", self.canvas_pos - Vec2::new(200.0, 200.0), Vec2::new(400.0, 400.0)) };
                         view.sel = Some(n.id.clone());
@@ -1729,11 +2607,43 @@ fn tree_row(ui: &mut egui::Ui, depth: usize, label: &str, badge: &str, folder: O
 // ---------- app UI parts ----------
 
 impl App {
+    /// What every folder holds (see `Folder`), sorted out once after a scan of the vault: the
+    /// file tree is drawn on every frame, folder by folder.
+    fn tree(&self) -> std::rc::Rc<HashMap<PathBuf, Folder>> {
+        let made = (self.lists_gen, self.notes.len(), self.files.len(), self.folders.len());
+        let mut cache = self.tree_cache.borrow_mut();
+        if let Some((m, tree)) = &*cache {
+            if *m == made {
+                return tree.clone();
+            }
+        }
+        let mut tree: HashMap<PathBuf, Folder> = HashMap::new();
+        let parent = |p: &Path| p.parent().unwrap_or(Path::new("")).to_path_buf();
+        for f in &self.folders {
+            tree.entry(parent(f)).or_default().folders.push(f.clone());
+        }
+        for n in &self.notes {
+            tree.entry(parent(&n.rel)).or_default().items.push((n.name.clone(), n.rel.clone(), String::new()));
+        }
+        for f in &self.files {
+            let stem = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let ext = f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+            tree.entry(parent(f)).or_default().items.push((stem, f.clone(), ext));
+        }
+        for held in tree.values_mut() {
+            held.folders.sort_by_cached_key(|f| rel_str(f).to_lowercase());
+            held.items.sort_by_cached_key(|(name, _, _)| name.to_lowercase());
+        }
+        let tree = std::rc::Rc::new(tree);
+        *cache = Some((made, tree.clone()));
+        tree
+    }
+
     fn file_tree(&self, ui: &mut egui::Ui, folder: &Path, depth: usize, acts: &mut Vec<Act>, p: &Pal) {
         let cur = self.current();
-        let mut subs: Vec<&PathBuf> = self.folders.iter().filter(|f| f.parent() == Some(folder)).collect();
-        subs.sort_by_key(|f| rel_str(f).to_lowercase());
-        for f in subs {
+        let tree = self.tree();
+        let Some(held) = tree.get(folder) else { return };
+        for f in &held.folders {
             let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if let Some((rel, buf)) = &self.renaming {
                 if rel == f {
@@ -1773,21 +2683,25 @@ impl App {
                 self.file_tree(ui, f, depth + 1, acts, p);
             }
         }
-        let mut items: Vec<(String, PathBuf, String)> = self
-            .notes
-            .iter()
-            .filter(|n| n.rel.parent() == Some(folder))
-            .map(|n| (n.name.clone(), n.rel.clone(), String::new()))
-            .chain(self.files.iter().filter(|f| f.parent() == Some(folder)).map(|f| {
-                let stem = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let ext = f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-                (stem, f.clone(), ext)
-            }))
-            .collect();
-        items.sort_by_key(|(n, _, _)| n.to_lowercase());
-        for (name, rel, badge) in items {
+        // The rows all have one height: those above and below what is in sight are passed
+        // over in one step each. (Not where a row of this folder is being renamed, or is
+        // to be scrolled to: then all of them are laid out.)
+        const ROW: f32 = 27.0;
+        let here = |p: &Option<PathBuf>| p.as_ref().is_some_and(|p| p.parent() == Some(folder));
+        let (first, last) = if here(&self.reveal) || here(&self.renaming.as_ref().map(|(r, _)| r.clone())) {
+            (0, held.items.len())
+        } else {
+            let (top, sight) = (ui.cursor().top(), ui.clip_rect());
+            let row = |y: f32| (((y - top) / ROW).max(0.0) as usize).min(held.items.len());
+            (row(sight.top()), row(sight.bottom() + ROW))
+        };
+        if first > 0 {
+            ui.allocate_space(Vec2::new(ui.available_width(), first as f32 * ROW));
+        }
+        let below = (held.items.len() - last.max(first)) as f32 * ROW;
+        for (name, rel, badge) in &held.items[first..last.max(first)] {
             if let Some((r, buf)) = &self.renaming {
-                if *r == rel {
+                if r == rel {
                     rename_field(ui, depth, r, buf, acts);
                     continue;
                 }
@@ -1824,50 +2738,53 @@ impl App {
                 }
             });
         }
+        if below > 0.0 {
+            ui.allocate_space(Vec2::new(ui.available_width(), below));
+        }
     }
 
     fn graph(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        let n = self.notes.len().max(1);
-        for (i, note) in self.notes.iter().enumerate() {
-            self.graph_pos.entry(note.rel.clone()).or_insert_with(|| Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * (60.0 + 8.0 * i as f32));
-        }
-        let idx: HashMap<&PathBuf, usize> = self.notes.iter().enumerate().map(|(i, n)| (&n.rel, i)).collect();
-        let edges: Vec<(usize, usize)> = self
-            .notes
-            .iter()
-            .enumerate()
-            .flat_map(|(i, n)| n.links.iter().filter_map(|l| self.resolve(l)).filter_map(|r| idx.get(&r).copied()).map(move |j| (i, j)))
-            .filter(|(i, j)| i != j)
-            .collect();
-        let pos: Vec<Vec2> = self.notes.iter().map(|n| self.graph_pos[&n.rel]).collect();
-        // ponytail: O(n²) repulsion, fine to ~1–2k notes; use a Barnes–Hut grid beyond that.
-        let mut force = vec![Vec2::ZERO; pos.len()];
-        for i in 0..pos.len() {
-            for j in i + 1..pos.len() {
-                let d = pos[i] - pos[j];
-                let dist2 = d.length_sq().max(25.0);
-                let f = d / dist2.sqrt() * (2500.0 / dist2);
-                force[i] += f;
-                force[j] -= f;
+        // made anew when the notes or their links changed; the dots stay where they stood
+        let made = self.made_of(LINKS);
+        if self.graph.as_ref().is_none_or(|g| g.made != made) {
+            let stood: HashMap<PathBuf, Vec2> = self.graph.take().map(|g| g.rels.into_iter().zip(g.pos).collect()).unwrap_or_default();
+            let n = self.notes.len().max(1);
+            let pos: Vec<Vec2> = self.notes.iter().enumerate().map(|(i, note)| stood.get(&note.rel).copied().unwrap_or_else(|| Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * (60.0 + 8.0 * i as f32))).collect();
+            let ix = self.link_index();
+            let (mut edges, mut deg) = (vec![], vec![0.0; pos.len()]);
+            for (i, note) in self.notes.iter().enumerate() {
+                for j in note.links.iter().filter_map(|l| ix.resolve(l)).filter_map(|to| self.note_at(&to)).filter(|j| *j != i) {
+                    edges.push((i as u32, j as u32));
+                    deg[i] += 1.0;
+                    deg[j] += 1.0;
+                }
             }
-            force[i] -= pos[i] * 0.01;
+            self.graph = Some(Graph { made, rels: self.notes.iter().map(|n| n.rel.clone()).collect(), vel: vec![Vec2::ZERO; pos.len()], pos, edges, deg, settled: false });
         }
-        for (a, b) in &edges {
-            let d = pos[*b] - pos[*a];
-            let f = d * 0.02 * (1.0 - 70.0 / d.length().max(1.0));
-            force[*a] += f;
-            force[*b] -= f;
-        }
-        let mut moving = false;
-        for (i, note) in self.notes.iter().enumerate() {
-            let v = self.graph_vel.entry(note.rel.clone()).or_default();
-            *v = (*v + force[i]) * 0.6;
-            moving |= v.length() > 0.05;
-            *self.graph_pos.get_mut(&note.rel).unwrap() += *v;
-        }
-        if moving {
-            ui.ctx().request_repaint();
+        let cur = self.current().and_then(|c| self.note_at(&c));
+        let g = self.graph.as_mut().unwrap();
+        if !g.settled {
+            let mut force = repulsion(&g.pos);
+            for (f, pos) in force.iter_mut().zip(&g.pos) {
+                *f -= *pos * 0.01; // towards the middle
+            }
+            for &(a, b) in &g.edges {
+                let d = g.pos[b as usize] - g.pos[a as usize];
+                let f = d * 0.02 * (1.0 - 70.0 / d.length().max(1.0));
+                force[a as usize] += f;
+                force[b as usize] -= f;
+            }
+            let mut moving = false;
+            for ((v, pos), f) in g.vel.iter_mut().zip(&mut g.pos).zip(force) {
+                *v = (*v + f) * 0.6;
+                moving |= v.length() > 0.05;
+                *pos += *v;
+            }
+            g.settled = !moving;
+            if moving {
+                ui.ctx().request_repaint();
+            }
         }
         if resp.dragged() {
             self.graph_pan += resp.drag_delta();
@@ -1878,23 +2795,41 @@ impl App {
         }
         let center = rect.center().to_vec2() + self.graph_pan;
         let zoom = self.graph_zoom;
-        let to_screen = |v: Vec2| (center + v * zoom).to_pos2();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bg);
-        let hover = resp.hover_pos().and_then(|m| self.notes.iter().position(|n| (to_screen(self.graph_pos[&n.rel]) - m).length() < 8.0 * zoom.max(0.7)));
-        let near = |i: usize| hover.is_none_or(|h| h == i || edges.iter().any(|&(a, b)| (a == h && b == i) || (b == h && a == i)));
-        for &(a, b) in &edges {
-            let hl = hover.is_some_and(|h| h == a || h == b);
-            let c = if hl { p.accent } else { p.muted.gamma_multiply(if hover.is_some() { 0.15 } else { 0.4 }) };
-            painter.line_segment([to_screen(self.graph_pos[&self.notes[a].rel]), to_screen(self.graph_pos[&self.notes[b].rel])], Stroke::new(1.0, c));
+        // where each dot is on the screen, worked out once; only what is in sight is drawn
+        let at: Vec<Pos2> = g.pos.iter().map(|v| (center + *v * zoom).to_pos2()).collect();
+        let sight = rect.expand(60.0);
+        let hover = resp.hover_pos().and_then(|m| at.iter().position(|pt| (*pt - m).length() < 8.0 * zoom.max(0.7)));
+        // the dots linked with the one under the pointer: marked in one pass over the links
+        let mut near = vec![hover.is_none(); at.len()];
+        if let Some(h) = hover {
+            near[h] = true;
+            for &(a, b) in &g.edges {
+                if a as usize == h {
+                    near[b as usize] = true;
+                } else if b as usize == h {
+                    near[a as usize] = true;
+                }
+            }
         }
-        let cur = self.current();
+        for &(a, b) in &g.edges {
+            let (from, to) = (at[a as usize], at[b as usize]);
+            if !Rect::from_two_pos(from, to).intersects(rect) {
+                continue;
+            }
+            let hl = hover.is_some_and(|h| h == a as usize || h == b as usize);
+            let c = if hl { p.accent } else { p.muted.gamma_multiply(if hover.is_some() { 0.15 } else { 0.4 }) };
+            painter.line_segment([from, to], Stroke::new(1.0, c));
+        }
         for (i, note) in self.notes.iter().enumerate() {
-            let deg = edges.iter().filter(|(a, b)| *a == i || *b == i).count() as f32;
-            let r = (4.0 + deg.sqrt() * 1.5) * zoom.sqrt();
-            let pt = to_screen(self.graph_pos[&note.rel]);
-            let fade = if near(i) { 1.0 } else { 0.25 };
-            let c = if hover == Some(i) || cur.as_ref() == Some(&note.rel) { p.accent } else { p.muted };
+            let pt = at[i];
+            if !sight.contains(pt) {
+                continue;
+            }
+            let r = (4.0 + g.deg[i].sqrt() * 1.5) * zoom.sqrt();
+            let fade = if near[i] { 1.0 } else { 0.25 };
+            let c = if hover == Some(i) || cur == Some(i) { p.accent } else { p.muted };
             painter.circle_filled(pt, r, c.gamma_multiply(fade));
             if zoom > 0.6 || hover == Some(i) {
                 painter.text(pt + Vec2::new(0.0, r + 3.0), Align2::CENTER_TOP, &note.name, FontId::proportional(12.0), p.text.gamma_multiply(fade * 0.85));
@@ -2322,7 +3257,7 @@ fn migrate_settings() {
     if let (Some(new), Some(old)) = (eframe::storage_dir(APP_ID), eframe::storage_dir("Notizen")) {
         let (from, to) = (old.join("app.ron"), new.join("app.ron"));
         if from.is_file() && !to.exists() && fs::create_dir_all(&new).is_ok() {
-            let _ = fs::copy(from, to);
+            let _ = copy_in(&from, &to);
         }
     }
 }
