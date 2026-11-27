@@ -129,6 +129,21 @@ Options (environment variables):
 - `UNIVERSAL=1`: build for Apple silicon and Intel and merge them (needs
   `rustup target add x86_64-apple-darwin aarch64-apple-darwin`).
 
+## Release (Windows)
+
+```powershell
+packagingelease-windows.ps1
+```
+
+This makes the release build and packs it with [7-Zip](https://www.7-zip.org) into
+`dist/NotesVault-<version>-windows-<arch>.7z`. The archive holds one folder with
+`notes-vault.exe`, `WebView2Loader.dll` (GNU toolchain only), `LICENSE` and `README.md`:
+unpack it anywhere on the other machine and start `notes-vault.exe`. Options:
+
+- `-Target <triple>`: build for another toolchain, e.g. `x86_64-pc-windows-msvc`.
+- `-KeepSymbols`: leave the debug symbols in the executable (they are stripped by default).
+- `-SevenZip <path>`: `7z.exe` when it is neither on the PATH nor in the usual folder.
+
 The icon artwork is `packaging/icon-source.png`. `python3 packaging/make_icon.py` (needs Pillow)
 makes from it:
 
@@ -159,7 +174,7 @@ makes from it:
 | `src/menu.rs` | menu bar |
 | `src/icons.rs` | line icons drawn in code |
 | `src/demo.rs` | sample vault for the screenshot check |
-| `packaging/` | icon and macOS release script |
+| `packaging/` | icon and the macOS and Windows release scripts |
 
 ## License
 

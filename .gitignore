@@ -12,5 +12,5 @@ Thumbs.db
 .vscode/
 *.swp
 
-# Release output (packaging/release-macos.sh)
+# Release output (packaging/release-macos.sh, packaging/release-windows.ps1)
 /dist/
