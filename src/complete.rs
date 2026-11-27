@@ -17,6 +17,8 @@ pub struct Ac {
     pub(crate) page_to: Option<Pos2>,
     /// Delete line / cut line removed all of the editor's text: its lines are to go too
     pub(crate) gone: bool,
+    /// the focused editor and its selection, kept alive while a menu is in use
+    keep: Option<(Id, CCursorRange)>,
 }
 
 thread_local! {
@@ -78,6 +80,14 @@ thread_local! {
     static PICKED: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
     /// open the context menu on the next editor drawn (right-click on a line not yet edited)
     static OPEN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// the window's menu (Windows / Linux) is hovered or open
+    static APP_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The window's menu is in use: the editor keeps its focus and selection meanwhile.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn set_app_menu(active: bool) {
+    APP_MENU.with(|m| m.set(active));
 }
 
 /// The context menu entry picked since the last call.
@@ -379,8 +389,35 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     if OPEN_MENU.with(|o| o.take()) {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
     }
-    if resp.context_menu(context_menu).is_some() || PICKED.with(|p| p.borrow().is_some()) {
+    let ctx_menu = resp.context_menu(context_menu).is_some() || PICKED.with(|p| p.borrow().is_some());
+    if ctx_menu {
         ui.memory_mut(|m| m.request_focus(id));
+    }
+    // egui drops the selection on any button press and when the focus leaves, so while a
+    // right-click or a menu is going on, the selection from before is put back every frame
+    let right = egui::PointerButton::Secondary;
+    let (rdown, rpress, ppos) = ui.input(|i| (i.pointer.button_down(right) || i.pointer.button_released(right), i.pointer.button_pressed(right), i.pointer.interact_pos()));
+    let hold = ctx_menu || (rdown && resp.contains_pointer()) || APP_MENU.with(|m| m.get());
+    let mut sel = out.cursor_range;
+    if !hold {
+        if resp.has_focus() {
+            ac.keep = out.cursor_range.map(|r| (id, r));
+        } else if ac.keep.is_some_and(|k| k.0 == id) {
+            ac.keep = None;
+        }
+    } else if let Some((_, k)) = ac.keep.filter(|k| k.0 == id) {
+        // a right-click outside the selection moves the cursor there, as usual
+        let at = ppos.filter(|_| rpress).map(|pos| out.galley.cursor_from_pos(pos - out.galley_pos).index.0);
+        let (a, b) = (k.primary.index.0.min(k.secondary.index.0), k.primary.index.0.max(k.secondary.index.0));
+        if let (Some(r), true) = (out.cursor_range, at.is_some_and(|c| c < a || c > b)) {
+            ac.keep = Some((id, r));
+        } else {
+            let mut st = out.state.clone();
+            st.cursor.set_char_range(Some(k));
+            st.store(ui.ctx(), id);
+            ui.memory_mut(|m| m.request_focus(id));
+            sel = Some(k);
+        }
     }
     let changed = resp.changed() || structured;
     // substitutions right after a typed character
@@ -417,7 +454,7 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     // a pending Format/Insert menu action applies to the focused editor
     if resp.has_focus() {
         if let Some(o) = op.take() {
-            let (a, b) = out.cursor_range.map_or((text.chars().count(), text.chars().count()), |r| {
+            let (a, b) = sel.map_or((text.chars().count(), text.chars().count()), |r| {
                 let (x, y) = (r.primary.index.0, r.secondary.index.0);
                 (x.min(y), x.max(y))
             });
@@ -789,14 +826,19 @@ mod tests {
         let pos = egui::pos2(20.0, 8.0);
         let mut open = false;
         let mut focused = false;
-        for frame in 0..6 {
+        for frame in 0..7 {
             let mut input = egui::RawInput { focused: true, ..Default::default() };
             input.events.push(egui::Event::PointerMoved(pos));
+            if frame == 1 {
+                input.events.push(egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND });
+            }
             if frame == 2 || frame == 3 {
                 input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed: frame == 2, modifiers: Modifiers::NONE });
             }
+            // a menu entry was picked: it applies to the text selected before the right-click
+            let mut op = (frame == 6).then_some(EditOp::Wrap("**", "**"));
             let mut out = ctx.run_ui(input, |ui| {
-                let (r, _) = editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
+                let (r, _) = editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut op);
                 open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
                 focused = r.has_focus();
             });
@@ -804,7 +846,34 @@ mod tests {
         }
         assert!(open, "menu open after right-click");
         assert!(focused, "editor keeps the focus");
-        assert_eq!(text, "hello world");
+        assert_eq!(text, "**hello world**");
+    }
+    /// The window's menu takes the focus on its press; the selection is still there for its command.
+    #[test]
+    fn app_menu_keeps_selection() {
+        let ctx = egui::Context::default();
+        let p = md::pal(true);
+        let mut text = String::from("hello world");
+        let mut ac = Ac::default();
+        let away = egui::pos2(300.0, 300.0);
+        for frame in 0..7 {
+            let mut input = egui::RawInput { focused: true, ..Default::default() };
+            input.events.push(egui::Event::PointerMoved(away));
+            if frame == 1 {
+                input.events.push(egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND });
+            }
+            set_app_menu((2..5).contains(&frame));
+            if frame == 3 || frame == 4 {
+                input.events.push(egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: frame == 3, modifiers: Modifiers::NONE });
+            }
+            let mut op = (frame == 5).then_some(EditOp::Wrap("**", "**"));
+            let mut out = ctx.run_ui(input, |ui| {
+                let (r, _) = editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut op);
+                assert!(!r.lost_focus(), "frame {frame}");
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(text, "**hello world**");
     }
     /// Backspace / Delete remove the selection, typing replaces it.
     #[test]

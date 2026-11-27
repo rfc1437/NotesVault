@@ -351,7 +351,8 @@ fn egui_items(ui: &mut egui::Ui, items: Vec<M>, queue: &Queue, checked: &dyn Fn(
 pub fn egui_menu(ui: &mut egui::Ui, queue: &Queue, checked: &dyn Fn(&str) -> bool) {
     let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::click());
     crate::icons::draw(ui.painter(), r, "outline", ui.visuals().text_color());
-    egui::Popup::menu(&resp).show(|ui| {
+    let hovered = resp.hovered();
+    let open = egui::Popup::menu(&resp).show(|ui| {
         for (title, items) in menus().into_iter().skip(1) {
             ui.menu_button(crate::i18n::tr(title), |ui| egui_items(ui, items, queue, checked));
         }
@@ -365,6 +366,41 @@ pub fn egui_menu(ui: &mut egui::Ui, queue: &Queue, checked: &dyn Fn(&str) -> boo
             ui.close();
         }
     });
+    // clicking here must not cost the editor its focus and selection
+    crate::complete::set_app_menu(hovered || open.is_some());
+}
+
+/// The menu shortcuts as (id, modifiers, key), the ones with more modifiers first. Off macOS
+/// nothing else handles them. Left out: what the text editor and egui do themselves.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn shortcuts() -> Vec<(&'static str, egui::Modifiers, egui::Key)> {
+    fn walk(items: Vec<M>, out: &mut Vec<(&'static str, egui::Modifiers, egui::Key)>) {
+        for m in items {
+            match m {
+                I(id, _, acc) | Check(id, _, acc) if !acc.is_empty() && !["undo", "redo", "cut", "copy", "paste", "select_all", "zoom_reset", "zoom_in", "zoom_out"].contains(&id) => {
+                    let mut mods = egui::Modifiers::NONE;
+                    let mut key = None;
+                    for part in acc.split('+') {
+                        match part {
+                            "CmdOrCtrl" => mods |= egui::Modifiers::COMMAND,
+                            "Shift" => mods |= egui::Modifiers::SHIFT,
+                            "Alt" => mods |= egui::Modifiers::ALT,
+                            k => key = egui::Key::from_name(k),
+                        }
+                    }
+                    out.extend(key.map(|k| (id, mods, k)));
+                }
+                Sub(_, s) => walk(s, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![];
+    for (_, items) in menus() {
+        walk(items, &mut out);
+    }
+    out.sort_by_key(|(_, m, _)| !(m.shift as u8 + m.alt as u8));
+    out
 }
 
 #[cfg(test)]
@@ -391,5 +427,10 @@ mod tests {
             assert!(a.parse::<muda::accelerator::Accelerator>().is_ok(), "{a}");
         }
         assert!(accs.contains(&"CmdOrCtrl+/"));
+        // ... and one the in-window menu understands (9 are left to the editor and egui)
+        let s = shortcuts();
+        assert_eq!(s.len(), accs.len() - 9);
+        assert!(s.contains(&("bold", egui::Modifiers::COMMAND, egui::Key::B)));
+        assert!(s.contains(&("comment", egui::Modifiers::COMMAND, egui::Key::Slash)));
     }
 }

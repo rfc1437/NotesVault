@@ -96,6 +96,14 @@ impl eframe::App for App {
             }
         }
 
+        // off macOS the menu is drawn in the window, so its shortcuts (bold, italic, …) are ours to handle
+        #[cfg(not(target_os = "macos"))]
+        for (id, m, k) in menu::shortcuts() {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
+                self.menu_command(id, &ctx, &mut acts);
+            }
+        }
+
         // Ctrl+Tab / Ctrl+Shift+Tab: next and previous tab
         for (m, id) in [(Modifiers::CTRL | Modifiers::SHIFT, "prev_tab"), (Modifiers::CTRL, "next_tab")] {
             if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, Key::Tab))) {
