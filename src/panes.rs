@@ -723,25 +723,41 @@ impl App {
         (all, main)
     }
 
+    /// Whether something of the app lies over the panes or stands in their place. A native
+    /// view is drawn above everything the app draws itself, so it is hidden for as long: the
+    /// vault manager, a dialog, a message with its button, the picker, a presentation, an
+    /// open menu.
+    // ponytail: hidden whole, wherever the thing on top stands; compare the rectangles if a
+    // page should stay visible beside a small menu
+    fn web_covered(&self, ctx: &egui::Context) -> bool {
+        (self.vault.is_none() || self.manage)
+            || (self.settings || self.help || self.release_notes || self.debug_info || self.devtools || self.quit_ask)
+            || (self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some() || self.error.is_some())
+            || !(self.conflicts.is_empty() && self.link_choices.is_empty())
+            || egui::Popup::is_any_open(ctx)
+    }
+
     /// Create, move, show and hide the native web views for this frame, and let go of what
-    /// was kept for web tabs that are closed (also all of them, with their vault).
+    /// was kept for web tabs that are closed (also all of them, with their vault). Called at
+    /// the end of every frame, whatever was drawn in it: a frame that drew no page hides them.
     pub(crate) fn sync_webviews(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
         let want = std::mem::take(&mut self.web_want);
         let (all, main) = self.web_tabs();
         self.web_bufs.retain(|k, _| all.contains(k));
+        let covered = self.web_covered(ctx);
+        self.web_shown = want.iter().map(|(k, _, _)| *k).filter(|k| !covered && main.contains(k)).collect();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let z = ctx.zoom_factor();
             let bounds = |r: Rect| wry::Rect { position: wry::dpi::LogicalPosition::new(r.left() * z, r.top() * z).into(), size: wry::dpi::LogicalSize::new(r.width() * z, r.height() * z).into() };
             // Closed tabs release their views immediately. Hidden pages retain the existing idle limit.
             self.webviews.retain(|k, _| main.contains(k));
-            let covered = self.settings || self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some();
             for (k, (wv, url, idle)) in self.webviews.iter_mut() {
                 match want.iter().find(|(wk, _, _)| wk == k) {
                     Some((_, u, r)) => {
                         *idle = 0;
                         let _ = wv.set_bounds(bounds(*r));
-                        let _ = wv.set_visible(!covered);
+                        let _ = wv.set_visible(self.web_shown.contains(k));
                         if u != url {
                             let _ = wv.load_url(u);
                             *url = u.clone();
@@ -1245,6 +1261,72 @@ mod tests {
         assert!(app.switch_vault(other.clone()));
         frame(&mut app, &ctx, vec![]);
         assert!(app.web_bufs.is_empty() && app.web_tabs().0.is_empty());
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(other);
+    }
+
+    /// The native view of a page is to be seen only while nothing of the app lies over the
+    /// panes: not under the vault manager, a dialog, a message, the picker or a menu, and not
+    /// once its vault is left.
+    #[test]
+    fn a_page_is_shown_only_while_nothing_covers_the_panes() {
+        let (dir, mut app) = docs("webcover");
+        let ctx = egui::Context::default();
+        app.apply(Act::OpenWeb("example.org".into()), &ctx);
+        let id = app.tabs[app.active].id;
+        let native = cfg!(any(target_os = "macos", target_os = "windows"));
+        let page = if native { HashSet::from([id]) } else { HashSet::new() };
+        let shown = |app: &mut App| {
+            frame(app, &ctx, vec![]);
+            app.web_shown.clone()
+        };
+        assert_eq!(shown(&mut app), page);
+
+        let covers: [(&str, fn(&mut App, bool)); 13] = [
+            ("vault manager", |a, on| a.manage = on),
+            ("settings", |a, on| a.settings = on),
+            ("shortcuts", |a, on| a.help = on),
+            ("release notes", |a, on| a.release_notes = on),
+            ("debug info", |a, on| a.debug_info = on),
+            ("developer tools", |a, on| a.devtools = on),
+            ("question before quitting", |a, on| a.quit_ask = on),
+            ("picker", |a, on| a.palette = on.then(|| (PKind::Commands, String::new(), 0))),
+            ("presentation", |a, on| a.slides = on.then(|| ("A.md".into(), 0))),
+            ("delete question", |a, on| a.confirm_delete = on.then(|| "B.md".into())),
+            ("message", |a, on| a.error = on.then(|| ("said".into(), None))),
+            ("changed elsewhere", |a, on| a.conflicts = if on { vec!["A.md".into()] } else { vec![] }),
+            ("which vault", |a, on| a.link_choices = if on { vec![("notesvault://open?vault=x".into(), vec![])] } else { vec![] }),
+        ];
+        for (what, set) in covers {
+            set(&mut app, true);
+            assert!(shown(&mut app).is_empty(), "the page stands over: {what}");
+            assert!(shown(&mut app).is_empty(), "the page stands over: {what}");
+            set(&mut app, false);
+            assert_eq!(shown(&mut app), page, "the page stays hidden after: {what}");
+        }
+        // an open menu
+        frame(&mut app, &ctx, vec![]);
+        egui::Popup::open_id(&ctx, Id::new("some menu"));
+        assert!(app.web_covered(&ctx));
+        egui::Popup::close_all(&ctx);
+        assert!(!app.web_covered(&ctx));
+
+        // another tab in its place, and back
+        app.apply(Act::SelectTab(0), &ctx);
+        assert!(shown(&mut app).is_empty());
+        app.apply(Act::SelectTab(1), &ctx);
+        assert_eq!(shown(&mut app), page);
+
+        // the vault is left for the manager, then for another vault: nothing of the page is left to see
+        app.manage = true;
+        let other = dir.with_extension("other");
+        let _ = fs::remove_dir_all(&other);
+        fs::create_dir_all(&other).unwrap();
+        assert!(shown(&mut app).is_empty());
+        assert!(app.switch_vault(other.clone()));
+        assert!(shown(&mut app).is_empty() && app.web_tabs().0.is_empty());
+        app.manage = false;
+        assert!(shown(&mut app).is_empty());
         let _ = fs::remove_dir_all(dir);
         let _ = fs::remove_dir_all(other);
     }

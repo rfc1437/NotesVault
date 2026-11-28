@@ -1241,6 +1241,8 @@ struct App {
     web_bufs: HashMap<u64, (String, String)>,
     /// the web pages drawn this frame: tab, address, place
     web_want: Vec<(u64, String, Rect)>,
+    /// The web tabs whose native view is to be seen after this frame (`sync_webviews`).
+    web_shown: HashSet<u64>,
     /// open http links in the web viewer instead of the browser
     web_links: bool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -1404,6 +1406,7 @@ impl App {
             keys_here: true,
             web_bufs: HashMap::new(),
             web_want: vec![],
+            web_shown: HashSet::new(),
             web_links: false,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             webviews: HashMap::new(),
@@ -1452,6 +1455,24 @@ impl App {
     }
     fn resolve(&self, target: &str) -> Option<PathBuf> {
         self.link_index().resolve(target)
+    }
+    /// What a link or an embed is given to mean the file `rel` and no other: its name, or its
+    /// path in the vault where the name alone leads to another file of that name.
+    /// A name that several files have means one of them only until the list changes.
+    // ponytail: two files whose paths differ only in upper and lower case cannot be told
+    // apart by a link at all; the path is written then
+    fn link_to(&self, rel: &Path) -> String {
+        let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let shared = self.files_named().get(&name.to_lowercase()).is_some_and(|n| *n > 1);
+        if !shared && self.resolve(&name).as_deref() == Some(rel) { name } else { rel_str(rel) }
+    }
+    /// How many files of the vault (notes aside) have each name, as links read names.
+    fn files_named(&self) -> HashMap<String, usize> {
+        let mut names = HashMap::new();
+        for n in self.files.iter().filter_map(|f| f.file_name()) {
+            *names.entry(n.to_string_lossy().to_lowercase()).or_default() += 1;
+        }
+        names
     }
     /// What the caches made from the notes and files depend on: any edit, and the lists.
     fn made_from(&self) -> Made {
@@ -1560,15 +1581,18 @@ impl App {
         Ok(folder)
     }
     /// Save a pasted picture as an attachment: the whole file, under the first name that is
-    /// free at the moment it gets the name. Nothing that is there is replaced, also not a
+    /// free at the moment it gets the name and that no other file of the vault is known to
+    /// have: the name is made up here, so it need not make an embed of that name in a note
+    /// mean another picture. Nothing that is there is replaced, also not a
     /// file that appeared meanwhile; the picture gets the next name then. When it cannot be
     /// saved the user is told, and no file of it is left.
     fn save_pasted(&mut self, img: &egui::ColorImage) -> Option<PathBuf> {
         let v = self.vault.clone()?;
         let (d, t) = date_time();
         let base = format!("Pasted image {d} {}", t.replace(':', "."));
+        let taken = self.files_named();
         let saved = self.attach_dir().and_then(|folder| Ok((folder, sys::png_bytes(img)?))).and_then(|(folder, png)| {
-            let mut names = (0..).map(|i| folder.join(if i == 0 { format!("{base}.png") } else { format!("{base} {i}.png") }));
+            let mut names = (0..).map(|i| if i == 0 { format!("{base}.png") } else { format!("{base} {i}.png") }).filter(|n| !taken.contains_key(&n.to_lowercase())).map(|n| folder.join(n));
             loop {
                 let rel = names.next().unwrap_or_default();
                 match write_new(&v.join(&rel), &png) {
@@ -1661,7 +1685,7 @@ impl App {
                 if let Some(f) = rfd::FileDialog::new().set_title("Insert attachment").pick_file() {
                     if let Some(rel) = self.import_file(&f) {
                         self.rescan();
-                        let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let name = self.link_to(&rel);
                         self.edit_op = Some(EditOp::Insert(format!("![[{name}]]\u{0}")));
                     }
                 }
@@ -1724,8 +1748,10 @@ impl App {
                 self.update_recent_menu();
             }
             r if r.starts_with("recent:") => {
-                let path = PathBuf::from(&r["recent:".len()..]);
-                let vault = self.vaults.iter().chain(self.vault.iter()).find(|v| path.starts_with(v)).cloned();
+                // the path as it is on disk, in the vault that holds it most closely: an inner
+                // vault before the one around it
+                let path = text_path(&r["recent:".len()..]).unwrap_or_default();
+                let vault = self.vaults.iter().chain(self.vault.iter()).filter(|v| path.starts_with(v)).max_by_key(|v| v.components().count()).cloned();
                 if let Some(v) = vault {
                     if self.vault.as_ref() == Some(&v) || self.switch_vault(v.clone()) {
                         if let Ok(rel) = path.strip_prefix(&v) {
@@ -1874,7 +1900,8 @@ impl App {
                 "\u{1}graph" => Tab::Graph,
                 w if w.starts_with("\u{1}web:") => Tab::Web(w["\u{1}web:".len()..].to_string()),
                 "\u{1}empty" => Tab::Empty,
-                f => match text_path(f).filter(|f| v.join(f).is_file()) {
+                // (a line that names a file outside the vault is no tab of the vault)
+                f => match text_path(f).filter(|f| extras::inside(f) && v.join(f).is_file()) {
                     Some(f) => self.tab_for(f),
                     None => continue,
                 },
@@ -2113,6 +2140,12 @@ impl App {
 
     /// Open a file in the current tab (or a new one).
     fn open(&mut self, rel: PathBuf, new_tab: bool) {
+        if !extras::inside(&rel) {
+            // a file card, a menu entry or a link that leads out of the vault (`/etc/hosts`,
+            // `../other/app`): nothing is read, shown or handed to the system
+            self.error = Some((i18n::tr("“{}” is not a file in the vault. It was not opened.").replace("{}", &rel.display().to_string()), None));
+            return;
+        }
         let tab = self.tab_for(rel.clone());
         if let Tab::File(_) = tab {
             if !md::is_image(&rel_str(&rel)) && !md::is_media(&rel_str(&rel)) {
@@ -2228,13 +2261,12 @@ impl App {
 
     /// File ▸ Open Recent shows the files of `recent`.
     fn update_recent_menu(&self) {
-        let items = self
-            .recent
-            .iter()
-            .filter(|p| p.exists())
-            .map(|p| (format!("recent:{}", p.display()), p.file_stem().unwrap_or_default().to_string_lossy().into_owned()))
-            .collect();
-        menu::set_recent(items);
+        menu::set_recent(self.recent_items());
+    }
+    /// The entries of that menu: what `menu_command` is given for one (the path as it is on
+    /// disk, `path_text`), and the name it is shown with.
+    fn recent_items(&self) -> Vec<(String, String)> {
+        self.recent.iter().filter(|p| p.exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
     }
 
     /// The pane or window that is drawn now, or, between frames, the one commands go to.

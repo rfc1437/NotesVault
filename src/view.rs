@@ -72,6 +72,7 @@ impl eframe::App for App {
             self.conflict_ui(&ctx, &p);
             self.error_ui(&ctx, &p);
             self.quit_ui(&ctx, &p);
+            self.sync_webviews(frame, &ctx); // no page was drawn: none is left standing over this screen
             return;
         }
 
@@ -138,7 +139,7 @@ impl eframe::App for App {
         for src in dropped {
             if let Some(rel) = self.import_file(&src) {
                 self.rescan();
-                let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = self.link_to(&rel);
                 match self.tab() {
                     Tab::Note(n) => self.insert_text(&n, &format!("![[{name}]]")),
                     Tab::Canvas(_) => acts.push(Act::CanvasAddNote(rel)),
@@ -152,7 +153,7 @@ impl eframe::App for App {
         for img in pasted {
             if let Some(rel) = self.save_pasted(&img) {
                 self.rescan();
-                let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let name = self.link_to(&rel);
                 match self.tab() {
                     Tab::Note(n) => self.insert_text(&n, &format!("![[{name}]]")),
                     Tab::Canvas(_) => acts.push(Act::CanvasAddNote(rel)),

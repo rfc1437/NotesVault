@@ -171,8 +171,11 @@ pub(crate) fn within(v: &Path, rel: &Path) -> bool {
     fs::canonicalize(v).is_ok_and(|real| fs::canonicalize(v.join(rel).parent().unwrap_or(v)).is_ok_and(|p| p.starts_with(real)))
 }
 
-/// A path that stays inside the vault as it is written: no way up, no other root.
-fn inside(rel: &Path) -> bool {
+/// A path that stays inside the vault as it is written: no way up, no other root. What a
+/// file card, a saved tab or a link names is opened, shown or handed to the system only when
+/// it is that. A folder the user linked into the vault is a folder of the vault, as it is in
+/// the file list: where such a path really leads is not asked here.
+pub(crate) fn inside(rel: &Path) -> bool {
     rel.components().next().is_some() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
@@ -1678,14 +1681,23 @@ impl App {
 
     /// Link that opens the current file from anywhere. The vault goes by its name; where
     /// several known vaults have that name, by its whole path, so the link means this one.
+    ///
+    ///
+    /// `file=` is what links always carried, the path as a wiki link has it; it is followed
+    /// as a wiki link is. Where that does not lead back to this file (`Plan#2.md` reads as a
+    /// heading, `Plan.md.md` and `Plan.MD` as `Plan`, a name that is no text), the link also
+    /// carries `exact=`, the path in the vault as it is on disk (`rel_text`): that file is
+    /// opened then and no other. A version that knows no `exact=` follows `file=` as before.
     pub(crate) fn uri_for(&self, rel: &Path) -> String {
         let name = self.vault.as_ref().and_then(|v| v.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let vault = match &self.vault {
-            Some(v) if self.vaults_named(&name).len() > 1 => v.to_string_lossy().into_owned(),
+            Some(v) if self.vaults_named(&name).len() > 1 => path_text(v),
             _ => name,
         };
         let file = if rel.extension().is_some_and(|e| e == "md") { rel_str(&rel.with_extension("")) } else { rel_str(rel) };
-        format!("notesvault://open?vault={}&file={}", sys::pct_encode(&vault), sys::pct_encode(&file))
+        let short = format!("notesvault://open?vault={}&file={}", sys::pct_encode(&vault), sys::pct_encode(&file));
+        // (as `follow_uri` reads `file=`)
+        if !file.contains('#') && self.resolve(file.trim_end_matches(".md")).as_deref() == Some(rel) { short } else { format!("{short}&exact={}", sys::pct_encode(&rel_text(rel))) }
     }
 
     /// `notesvault://open|new|search|daily?vault=…&file=…&path=…&name=…&content=…&query=…`
@@ -1712,7 +1724,8 @@ impl App {
             dir
         } else if let Some(name) = params.get("vault") {
             // by its whole path (as `uri_for` writes it where names are shared), else by its name
-            let whole = self.vaults.iter().chain(self.vault.iter()).find(|v| v.to_string_lossy() == *name).cloned();
+            // (as `path_text` has it; an earlier version wrote the text of the path)
+            let whole = self.vaults.iter().chain(self.vault.iter()).find(|v| text_path(name).as_ref() == Some(v) || v.to_string_lossy() == *name).cloned();
             let mut same = self.vaults_named(name);
             match (whole.or(chosen), same.len()) {
                 (Some(dir), _) => Some(dir),
@@ -1748,7 +1761,16 @@ impl App {
         self.new_vault = None;
         match action.as_str() {
             "open" => {
-                if let Some(f) = file {
+                if let Some(exact) = params.get("exact") {
+                    // the very file, or nothing: a name that is like it is not what was linked
+                    match text_path(exact).filter(|rel| inside(rel) && (self.note_at(rel).is_some() || self.files.contains(rel))) {
+                        Some(rel) => self.open(rel, false),
+                        None => {
+                            self.error = Some((crate::i18n::tr("The link leads to a file that is not in the vault: “{}”.").replace("{}", exact), None));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        }
+                    }
+                } else if let Some(f) = file {
                     let f = f.trim_end_matches(".md").to_string();
                     self.apply(Act::OpenLink(f), ctx);
                 }

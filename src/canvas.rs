@@ -358,7 +358,11 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                     }
                     "file" => {
                         let f = n.file.clone().unwrap_or_default();
-                        if md::is_image(&f) {
+                        // a card that names a file outside the vault shows nothing of it
+                        let within = crate::extras::inside(std::path::Path::new(&f));
+                        if !within {
+                            cui.label(RichText::new(crate::i18n::tr("File not found")).color(p.muted).size(14.0 * z));
+                        } else if md::is_image(&f) {
                             let uri = format!("file://{}", rx.vault.join(&f).display());
                             cui.add(egui::Image::new(uri).fit_to_exact_size(inner.size()).corner_radius(4.0));
                         } else {

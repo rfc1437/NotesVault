@@ -343,6 +343,8 @@ mod stage_recovery;
 
 mod settings_paths;
 
+mod open_boundaries;
+
 mod filesystem_contracts;
 
 mod recovery_identity;

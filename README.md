@@ -82,8 +82,10 @@ base you can browse, search and see as a graph.
 - A web viewer tab (macOS and Windows) that can also open links from notes.
 - `notesvault://` links open notes from other apps, for example
   `notesvault://open?vault=My%20Notes&file=Projects/Plan`. Also `new` (with `name` and
-  `content`), `search` (`query`) and `daily`; `path=` takes an absolute file path. The macOS
-  app registers the scheme; on Windows and Linux pass the link to the program as an argument.
+  `content`), `search` (`query`) and `daily`; `path=` takes an absolute file path, and
+  `exact=` the path of one file in the vault (`Projects/Plan.md`), which is opened and no
+  other. The macOS app registers the scheme; on Windows and Linux pass the link to the
+  program as an argument.
   “Copy NotesVault URL” puts the link of the current file on the clipboard.
 
 ![Typed properties editor](docs/properties.png)
@@ -132,7 +134,8 @@ Options (environment variables):
 ## Release (Windows)
 
 ```powershell
-packagingelease-windows.ps1
+packaging
+elease-windows.ps1
 ```
 
 This makes the release build and packs it with [7-Zip](https://www.7-zip.org) into
