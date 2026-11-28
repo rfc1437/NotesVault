@@ -1132,3 +1132,18 @@ fn file_embeds_are_the_embeds_markdown_draws_and_a_base_finds_notes_by_them() {
     let found: Vec<(&str, String)> = res.groups.iter().flat_map(|g| &g.rows).map(|r| (ix.rows[r.row].basename.as_str(), display(&ix, &r.cells[1]))).collect();
     assert_eq!(found, [("Real", "Real.png, After escape.png, Note, Cell.png".to_string())]);
 }
+
+#[test]
+fn a_selected_attachment_survives_a_rescan_until_removed() {
+    let (vault, mut app) = Vault::open("base-attachment-selection", &[("T.base", TABLE), ("map.png", b"png")]);
+    app.open("T.base".into(), false);
+    let st = ui_of(&mut app);
+    let cell = (PathBuf::from("map.png"), String::from("file.name"));
+    st.sel = Some((0, (0, 0), (0, 0)));
+    st.sel_ids = Some((String::new(), [cell.clone(), cell]));
+    app.rescan();
+    assert!(ui_of(&mut app).sel.is_some());
+    std::fs::remove_file(vault.0.join("map.png")).unwrap();
+    app.rescan();
+    assert!(ui_of(&mut app).sel.is_none());
+}

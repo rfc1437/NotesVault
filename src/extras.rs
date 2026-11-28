@@ -1279,10 +1279,9 @@ impl App {
     /// first and then rewritten to the new place; tabs, bookmarks and open files follow.
     pub(crate) fn relocate(&mut self, from: &Path, dest: &Path) {
         let Some(v) = self.vault.clone() else { return };
-        // A name that differs in case only names the file itself where the volume ignores
-        // case: that is no taken place. The move below is still the one that replaces
-        // nothing, so another name of the same file (a hard link) stays a taken place.
-        if dest == from || dest.starts_with(from) || (v.join(dest).exists() && !sys::same_file(&v.join(from), &v.join(dest))) {
+        // The exclusive move decides whether the destination is taken. Looking it up here
+        // cannot distinguish a case-only rename from a collision on every filesystem.
+        if dest == from || dest.starts_with(from) {
             return;
         }
         self.flush();

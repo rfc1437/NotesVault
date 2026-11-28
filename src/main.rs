@@ -1779,14 +1779,14 @@ impl App {
         }
         // a note that is gone takes along what the bases held of it (undo, an open cell, the
         // selection): a note made at its path later is another one
-        let (notes, note_ix) = (&self.notes, &self.note_ix);
-        self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| find_note(notes, note_ix, p).is_none()));
+        self.files.sort();
+        let (notes, note_ix, files) = (&self.notes, &self.note_ix, &self.files);
+        self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| find_note(notes, note_ix, p).is_none() && files.binary_search_by(|f| f.as_path().cmp(p)).is_err()));
         // the block being edited follows what the note holds now
         if let Some(text) = self.live_edit.as_ref().and_then(|(r, ..)| self.note(r)).map(|n| n.text.clone()) {
             let rel = self.live_edit.as_ref().unwrap().0.clone();
             self.follow_edit(&rel, &text);
         }
-        self.files.sort();
         self.folders.sort();
         // open canvases and bases: what is held of them must still be what is on disk
         let mut open: Vec<PathBuf> = self.known.keys().cloned().collect();
