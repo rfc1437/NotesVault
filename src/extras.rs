@@ -38,7 +38,7 @@ fn fmt_ts(ts: i64) -> String {
 /// Give the entries of moved files their new paths.
 /// A path as a record holds it: with `/` between its parts, byte for byte where the system
 /// has bytes for names.
-fn path_bytes(p: &Path) -> Vec<u8> {
+pub(crate) fn path_bytes(p: &Path) -> Vec<u8> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -50,7 +50,7 @@ fn path_bytes(p: &Path) -> Vec<u8> {
     }
 }
 
-fn bytes_path(b: &[u8]) -> Option<PathBuf> {
+pub(crate) fn bytes_path(b: &[u8]) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt as _;
@@ -1040,8 +1040,30 @@ impl App {
         let real = fs::canonicalize(&v).unwrap_or_else(|_| v.clone());
         // inside the vault for the file system as well: no linked folder leads out of it
         let inside = |rel: &Path| fs::canonicalize(v.join(rel).parent().unwrap_or(&v)).is_ok_and(|p| p.starts_with(&real));
-        let bytes = |p: &Path| fs::read(p).ok();
-        let gone = |p: &Path| fs::symlink_metadata(p).is_err();
+        // What a file holds, and whether anything stands at a path. `Err` where that cannot
+        // be told (no permission, a disk that does not answer): a file that could not be read
+        // is not an empty one, and two that could not be read are not the same. Only what is
+        // surely not there counts as gone, and what surely is no file as holding nothing.
+        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let bytes = |p: &Path| -> Result<Option<Vec<u8>>, ()> {
+            #[cfg(test)]
+            if review_tests::DENY_READ.with_borrow(|denied| denied.iter().any(|d| d == p)) {
+                return Err(());
+            }
+            match fs::read(p) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if missing(&e) => Ok(None),
+                Err(_) if fs::metadata(p).is_ok_and(|m| !m.is_file()) => Ok(None),
+                Err(_) => Err(()),
+            }
+        };
+        let gone = |p: &Path| -> Result<bool, ()> {
+            match fs::symlink_metadata(p) {
+                Ok(_) => Ok(false),
+                Err(e) if missing(&e) => Ok(true),
+                Err(_) => Err(()),
+            }
+        };
         let mut left: Vec<PathBuf> = vec![]; // folders that stay as they are
         let mut merged = vec![]; // merges whose result is in place: their links are made below
         let mut touched = false;
@@ -1074,12 +1096,34 @@ impl App {
                     };
                     let read = target.and_then(|to| decode_merge_record(&j, &to));
                     // (the result must be written down, too: without it nothing shows whether the merge arrived)
-                    read.filter(|(source, to, bin)| merge && inside(source) && inside(to) && inside(bin) && !gone(&result)).map(Some).ok_or(())
+                    read.filter(|(source, to, bin)| merge && inside(source) && inside(to) && inside(bin) && gone(&result) == Ok(false)).map(Some).ok_or(())
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(_) => Err(()),
             };
             let Ok(record) = record else {
+                left.push(dir);
+                continue;
+            };
+            // Everything the decision rests on is looked at before anything is changed. Where
+            // one of it cannot be told, the folder stays as it is, record and all, and is
+            // looked at again the next time the vault is opened.
+            let seen = (|| {
+                let (new_gone, old_gone, at_gone) = (gone(&new)?, gone(&old)?, gone(&at)?);
+                // (the file itself is read only where something is to be compared with it)
+                let at_now = if record.is_some() || !new_gone { bytes(&at)? } else { None };
+                let new_now = if new_gone { None } else { bytes(&new)? };
+                let (result_now, base_now, old_now) = match &record {
+                    Some(_) => (bytes(&result)?, bytes(&base)?, if old_gone { None } else { bytes(&old)? }),
+                    None => (None, None, None),
+                };
+                let source_gone = match &record {
+                    Some((source, _, _)) => gone(&v.join(source))?,
+                    None => false,
+                };
+                Ok::<_, ()>((new_gone, old_gone, at_gone, at_now, new_now, result_now, base_now, old_now, source_gone, gone(&held)?))
+            })();
+            let Ok((new_gone, old_gone, at_gone, at_now, new_now, result_now, base_now, old_now, source_gone, held_gone)) = seen else {
                 left.push(dir);
                 continue;
             };
@@ -1097,22 +1141,22 @@ impl App {
             // one a sync put back, or another one of the same length, and then the merge did
             // not last. Of a save, the staged text was moved there out of the folder.
             let placed = match &record {
-                Some(_) => bytes(&at).is_some_and(|now| Some(now) == bytes(&result)),
-                None => at.is_file() && (gone(&new) || bytes(&new) == bytes(&at)),
+                Some(_) => at_now.is_some() && at_now == result_now,
+                None => new_gone || (at_now.is_some() && new_now == at_now),
             };
             let mut safe = true; // every file of the folder has a place by now
-            if !gone(&old) {
+            if !old_gone {
                 // What stood there before goes back where the place is empty. Where
                 // something stands there, it is done with only if it is, byte for byte, the
                 // text the merge started from; anything else may be what another program
                 // wrote at that moment, and is kept where it is seen.
-                let back = if gone(&at) { watch::put_back(&old, &at) } else { Some(old.clone()) };
+                let back = if at_gone { watch::put_back(&old, &at) } else { Some(old.clone()) };
                 if let Some(still) = back {
-                    if record.is_some() && bytes(&still).is_some_and(|o| Some(o) == bytes(&base)) {
+                    if record.is_some() && old_now.is_some() && old_now == base_now {
                         let _ = fs::remove_file(&still);
                     } else {
                         self.keep_version(&rel, &still);
-                        safe &= gone(&still);
+                        safe &= gone(&still) == Ok(true);
                     }
                 }
             }
@@ -1129,8 +1173,8 @@ impl App {
                     // Undone: the source returns from its second name, where its place is
                     // free. The trash entry goes only if it is that very file.
                     let (source, bin) = (v.join(source), v.join(bin));
-                    if gone(&source) {
-                        safe &= !gone(&held) && move_new(&held, &source).is_ok();
+                    if source_gone {
+                        safe &= !held_gone && move_new(&held, &source).is_ok();
                     }
                     if safe {
                         if sys::same_file(&bin, &source) {
@@ -1141,9 +1185,9 @@ impl App {
                 }
                 // a save: the text that did not arrive is kept as a draft next to the file,
                 // else with the snapshots, and leaves the folder only then
-                None if !placed && !gone(&new) && bytes(&new) != bytes(&at) => {
+                None if !placed => {
                     let beside = move_new(&new, &v.join(self.spare(&rel, "unsaved draft"))).is_ok();
-                    safe &= beside || bytes(&new).is_some_and(|text| self.snap_new(&rel, &text).is_some());
+                    safe &= beside || new_now.is_some_and(|text| self.snap_new(&rel, &text).is_some());
                 }
                 None => {}
             }
@@ -1319,8 +1363,8 @@ impl App {
         let vk = self.vault_key();
         for b in &mut self.bookmarks {
             if b.0 == vk {
-                if let Some(n) = remap(Path::new(&b.1)) {
-                    b.1 = rel_str(&n);
+                if let Some(n) = remap(&b.1) {
+                    b.1 = n;
                 }
             }
         }

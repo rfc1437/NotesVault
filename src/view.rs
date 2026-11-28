@@ -286,7 +286,7 @@ impl eframe::App for App {
                     LeftView::Bookmarks => {
                         let vk = self.vault_key();
                         let cur = self.current();
-                        let marks: Vec<PathBuf> = self.bookmarks.iter().filter(|(bv, _)| *bv == vk).map(|(_, r)| PathBuf::from(r)).collect();
+                        let marks: Vec<PathBuf> = self.bookmarks.iter().filter(|(bv, _)| *bv == vk).map(|(_, r)| r.clone()).collect();
                         if marks.is_empty() {
                             ui.add_space(6.0);
                             ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
@@ -573,13 +573,13 @@ impl eframe::App for App {
             return;
         }
         if let Some(v) = &self.vault {
-            storage.set_string("vault", v.to_string_lossy().into_owned());
+            storage.set_string("vault", path_text(v));
             // open tabs of this vault, restored on the next start
-            self.sessions.insert(v.to_string_lossy().into_owned(), self.session());
+            self.sessions.insert(v.clone(), self.session());
         }
-        storage.set_string("vaults", self.vaults.iter().map(|v| v.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
+        storage.set_string("vaults", self.vaults.iter().map(|v| path_text(v)).collect::<Vec<_>>().join("\n"));
         for (k, s) in &self.sessions {
-            storage.set_string(&format!("session:{k}"), s.clone());
+            storage.set_string(&format!("session:{}", path_text(k)), s.clone());
         }
         storage.set_string("dark", self.dark.to_string());
         storage.set_string("font", self.font_size.to_string());
@@ -601,9 +601,9 @@ impl eframe::App for App {
         storage.set_string("smart_dashes", self.smart_dashes.to_string());
         storage.set_string("text_replace", self.text_replace.to_string());
         storage.set_string("ribbon", self.ribbon.to_string());
-        storage.set_string("recent", self.recent.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
+        storage.set_string("recent", self.recent.iter().map(|p| path_text(p)).collect::<Vec<_>>().join("\n"));
         storage.set_string("accent", self.accent.map(|c| c.to_hex()).unwrap_or_default());
-        storage.set_string("bookmarks", self.bookmarks.iter().map(|(v, r)| format!("{v}\t{r}")).collect::<Vec<_>>().join("\n"));
+        storage.set_string("bookmarks", bookmarks_text(&self.bookmarks));
     }
 
     fn on_exit(&mut self) {

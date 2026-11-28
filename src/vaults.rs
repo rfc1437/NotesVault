@@ -186,12 +186,12 @@ impl App {
     /// False when the open vault could not be left (see `open_vault`).
     pub(crate) fn switch_vault(&mut self, dir: PathBuf) -> bool {
         if let Some(cur) = &self.vault {
-            self.sessions.insert(cur.to_string_lossy().into_owned(), self.session());
+            self.sessions.insert(cur.clone(), self.session());
         }
         if !self.open_vault(dir.clone()) {
             return false;
         }
-        if let Some(s) = self.sessions.get(&dir.to_string_lossy().into_owned()).cloned() {
+        if let Some(s) = self.sessions.get(&dir).cloned() {
             self.restore_session(&s);
         }
         if !self.vaults.contains(&dir) {

@@ -420,6 +420,74 @@ fn rel_str(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+/// What stands before a path that is written out byte for byte (`coded`).
+const CODED: &str = "\u{1}path:";
+
+/// A path as one line of text for the settings, read back as exactly that path by
+/// `text_path`. Where the text of the path already is that (nearly every path), it is
+/// written as it always was, and an earlier version reads it as well. A path that its text
+/// does not give back, or whose text would not stay one field of one line (a `\` in a name
+/// where `/` parts the folders, bytes that are not UTF-8, a tab, a line break), is written
+/// byte for byte behind `CODED`: `%XX` for `%`, for every control character and for every
+/// byte that is no text.
+// ponytail: a Windows name that is not Unicode has U+FFFD in its bytes too (`path_bytes`)
+// and is not read back as itself; write its UTF-16 units out if such names must be kept
+fn coded(p: &Path, plain: String) -> String {
+    if !plain.contains(char::is_control) && Path::new(&plain) == p {
+        return plain;
+    }
+    let hex = |out: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| out.push_str(&format!("%{b:02X}")));
+    let mut out = CODED.to_string();
+    for chunk in extras::path_bytes(p).utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if c == '%' || c.is_control() {
+                hex(&mut out, c.encode_utf8(&mut [0; 4]).as_bytes());
+            } else {
+                out.push(c);
+            }
+        }
+        hex(&mut out, chunk.invalid());
+    }
+    out
+}
+
+/// `coded` for a vault or another place on the disk.
+fn path_text(p: &Path) -> String {
+    coded(p, p.to_string_lossy().into_owned())
+}
+
+/// `coded` for a file of the vault: with `/` between the folders on every system.
+fn rel_text(p: &Path) -> String {
+    coded(p, rel_str(p))
+}
+
+/// The path that `path_text` or `rel_text` wrote, or an earlier version wrote as plain
+/// text. `None` for what stands behind `CODED` and is not what `coded` writes.
+fn text_path(text: &str) -> Option<PathBuf> {
+    let Some(mut rest) = text.strip_prefix(CODED).map(str::as_bytes) else { return Some(PathBuf::from(text)) };
+    let mut bytes = Vec::new();
+    while let Some((&b, tail)) = rest.split_first() {
+        if b != b'%' {
+            bytes.push(b);
+            rest = tail;
+            continue;
+        }
+        let digits = tail.get(..2).filter(|d| d.iter().all(u8::is_ascii_hexdigit))?;
+        bytes.push(u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?);
+        rest = &tail[2..];
+    }
+    extras::bytes_path(&bytes)
+}
+
+/// The bookmarks as the settings hold them: a line each, the vault, a tab, the file.
+fn bookmarks_text(marks: &[(PathBuf, PathBuf)]) -> String {
+    marks.iter().map(|(v, r)| format!("{}\t{}", path_text(v), rel_text(r))).collect::<Vec<_>>().join("\n")
+}
+
+fn bookmarks_from(text: &str) -> Vec<(PathBuf, PathBuf)> {
+    text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(v, r)| Some((text_path(v)?, text_path(r)?))).collect()
+}
+
 #[cfg(test)]
 thread_local!(pub(crate) static TEST_NOW: std::cell::RefCell<Option<jiff::Zoned>> = const { std::cell::RefCell::new(None) });
 
@@ -976,14 +1044,16 @@ struct App {
     ac: complete::Ac,
     edit_click: Option<Pos2>,
     /// (vault path, file inside the vault)
-    bookmarks: Vec<(String, String)>,
+    /// (vault, file in it)
+    bookmarks: Vec<(PathBuf, PathBuf)>,
     menu_q: menu::Queue,
     edit_op: Option<complete::EditOp>,
     help: bool,
     /// known vaults (shown in the vault switcher and manager)
     vaults: Vec<PathBuf>,
     /// saved tabs per vault path
-    sessions: HashMap<String, String>,
+    /// the open tabs of each vault (`session`)
+    sessions: HashMap<PathBuf, String>,
     manage: bool,
     /// "create vault" form: name and parent folder
     new_vault: Option<(String, Option<PathBuf>)>,
@@ -1326,12 +1396,30 @@ impl App {
         *cache = Some((self.made_of(NAMES), names.clone()));
         names
     }
-    fn vault_key(&self) -> String {
-        self.vault.as_ref().map(|v| v.to_string_lossy().into_owned()).unwrap_or_default()
+    fn vault_key(&self) -> PathBuf {
+        self.vault.clone().unwrap_or_default()
     }
     fn bookmarked(&self, rel: &Path) -> bool {
-        let (v, r) = (self.vault_key(), rel_str(rel));
-        self.bookmarks.iter().any(|(bv, br)| *bv == v && *br == r)
+        let v = self.vault_key();
+        self.bookmarks.iter().any(|(bv, br)| *bv == v && br == rel)
+    }
+    /// The folder for new attachments as the settings name it, relative to the vault, and
+    /// there by now. It is looked at before anything is made or written: a setting that
+    /// names another root or a way up (`/tmp`, `../elsewhere`, `C:\\`) is an error, and nothing
+    /// is made for it anywhere. The vault itself (nothing set) and folders inside folders are
+    /// fine.
+    // ponytail: a folder the user symlinked into the vault counts as inside, as it does for
+    // the file list and for new notes (`create`)
+    fn attach_dir(&self) -> std::io::Result<PathBuf> {
+        use std::path::Component::{CurDir, Normal};
+        let v = self.vault.clone().ok_or(std::io::ErrorKind::NotFound)?;
+        let set = Path::new(&self.attach_folder);
+        if !set.components().all(|c| matches!(c, Normal(_) | CurDir)) {
+            return Err(std::io::Error::other(i18n::tr("the attachment folder “{}” is not a folder inside the vault").replace("{}", &self.attach_folder)));
+        }
+        let folder: PathBuf = set.components().filter(|c| matches!(c, Normal(_))).collect();
+        fs::create_dir_all(v.join(&folder))?;
+        Ok(folder)
     }
     /// Save a pasted picture as an attachment: the whole file, under the first name that is
     /// free at the moment it gets the name. Nothing that is there is replaced, also not a
@@ -1340,9 +1428,8 @@ impl App {
     fn save_pasted(&mut self, img: &egui::ColorImage) -> Option<PathBuf> {
         let v = self.vault.clone()?;
         let (d, t) = date_time();
-        let folder = PathBuf::from(&self.attach_folder);
         let base = format!("Pasted image {d} {}", t.replace(':', "."));
-        let saved = fs::create_dir_all(v.join(&folder)).and_then(|_| sys::png_bytes(img)).and_then(|png| {
+        let saved = self.attach_dir().and_then(|folder| Ok((folder, sys::png_bytes(img)?))).and_then(|(folder, png)| {
             let mut names = (0..).map(|i| folder.join(if i == 0 { format!("{base}.png") } else { format!("{base} {i}.png") }));
             loop {
                 let rel = names.next().unwrap_or_default();
@@ -1625,7 +1712,7 @@ impl App {
                 Mode::Reading => "reading",
             };
             let what = match &t.tab {
-                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => rel_str(p),
+                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => rel_text(p),
                 Tab::Graph => "\u{1}graph".into(),
                 Tab::Web(u) => format!("\u{1}web:{u}"),
                 Tab::Empty => "\u{1}empty".into(),
@@ -1653,8 +1740,10 @@ impl App {
                 "\u{1}graph" => Tab::Graph,
                 w if w.starts_with("\u{1}web:") => Tab::Web(w["\u{1}web:".len()..].to_string()),
                 "\u{1}empty" => Tab::Empty,
-                f if v.join(f).is_file() => self.tab_for(PathBuf::from(f)),
-                _ => continue,
+                f => match text_path(f).filter(|f| v.join(f).is_file()) {
+                    Some(f) => self.tab_for(f),
+                    None => continue,
+                },
             };
             if i <= saved {
                 active = tabs.len(); // the saved tab itself, or the nearest one before it that is left
@@ -2208,6 +2297,8 @@ impl App {
         Some(dest)
     }
 
+    /// Copy a file into the attachment folder (`attach_dir`), under the first name that is
+    /// free there. When it cannot be done the user is told, and nothing of it is left.
     fn import_file(&mut self, src: &Path) -> Option<PathBuf> {
         let v = self.vault.clone()?;
         let name = src.file_name()?.to_string_lossy().into_owned();
@@ -2215,12 +2306,18 @@ impl App {
             Some((s, e)) => (s.to_string(), format!(".{e}")),
             None => (name.clone(), String::new()),
         };
-        let folder = PathBuf::from(&self.attach_folder);
-        let _ = fs::create_dir_all(v.join(&folder));
-        // one copy, under the first name that is free when the copy is done
-        let names = (0..).map(|i| v.join(&folder).join(if i == 0 { format!("{stem}{ext}") } else { format!("{stem} {i}{ext}") }));
-        let at = copy_to_free(&fs::File::open(src).ok()?, names).ok()?;
-        at.strip_prefix(&v).ok().map(Path::to_path_buf)
+        let copied = self.attach_dir().and_then(|folder| {
+            // one copy, under the first name that is free when the copy is done
+            let names = (0..).map(|i| v.join(&folder).join(if i == 0 { format!("{stem}{ext}") } else { format!("{stem} {i}{ext}") }));
+            copy_to_free(&fs::File::open(src)?, names)
+        });
+        match copied {
+            Ok(at) => at.strip_prefix(&v).ok().map(Path::to_path_buf),
+            Err(e) => {
+                self.fail("“{}” could not be added as an attachment.", src, e);
+                None
+            }
+        }
     }
 
     fn apply(&mut self, act: Act, ctx: &egui::Context) {
@@ -2325,11 +2422,11 @@ impl App {
                 if p.as_os_str().is_empty() {
                     return;
                 }
-                let (v, r) = (self.vault_key(), rel_str(&p));
+                let v = self.vault_key();
                 if self.bookmarked(&p) {
-                    self.bookmarks.retain(|(bv, br)| !(*bv == v && *br == r));
+                    self.bookmarks.retain(|(bv, br)| !(*bv == v && *br == p));
                 } else {
-                    self.bookmarks.push((v, r));
+                    self.bookmarks.push((v, p));
                 }
             }
             Act::ToggleTask(line) => {
@@ -2430,7 +2527,7 @@ impl App {
             }
             Act::ForgetVault(d) => {
                 self.vaults.retain(|v| *v != d);
-                self.sessions.remove(&d.to_string_lossy().into_owned());
+                self.sessions.remove(&d);
             }
             Act::CreateVault => self.create_vault(),
             Act::NewBase(folder) => {
@@ -3485,23 +3582,24 @@ fn main() -> eframe::Result {
                 app.smart_dashes = get("smart_dashes").is_some_and(|v| v == "true");
                 app.text_replace = get("text_replace").is_some_and(|v| v == "true");
                 app.ribbon = get("ribbon").is_none_or(|v| v == "true");
-                app.recent = get("recent").unwrap_or_default().lines().map(PathBuf::from).filter(|p| p.exists()).collect();
+                let paths = |k: &str| -> Vec<PathBuf> { get(k).unwrap_or_default().lines().filter_map(text_path).collect() };
+                app.recent = paths("recent").into_iter().filter(|p| p.exists()).collect();
                 app.update_recent_menu();
                 app.theme = get("theme").and_then(|v| v.parse().ok()).unwrap_or(0).min(md::THEMES.len() - 1);
                 app.accent = get("accent").and_then(|v| Color32::from_hex(&v).ok());
                 md::set_theme(app.theme, app.accent);
-                app.bookmarks = get("bookmarks").unwrap_or_default().lines().filter_map(|l| l.split_once('\t')).map(|(v, r)| (v.to_string(), r.to_string())).collect();
-                app.vaults = get("vaults").unwrap_or_default().lines().map(PathBuf::from).filter(|v| v.is_dir()).collect();
-                let last = get("vault").map(PathBuf::from).filter(|v| v.is_dir());
+                app.bookmarks = bookmarks_from(&get("bookmarks").unwrap_or_default());
+                app.vaults = paths("vaults").into_iter().filter(|v| v.is_dir()).collect();
+                let last = get("vault").and_then(|v| text_path(&v)).filter(|v| v.is_dir());
                 if let Some(v) = &last {
                     if !app.vaults.contains(v) {
                         app.vaults.push(v.clone());
                     }
                 }
                 for v in &app.vaults {
-                    let k = v.to_string_lossy().into_owned();
-                    if let Some(s) = get(&format!("session:{k}")) {
-                        app.sessions.insert(k, s);
+                    // (an earlier version kept them under the text of the path, whatever the path)
+                    if let Some(s) = get(&format!("session:{}", path_text(v))).or_else(|| get(&format!("session:{}", v.to_string_lossy()))) {
+                        app.sessions.insert(v.clone(), s);
                     }
                 }
                 if let Some(v) = last {

@@ -12,6 +12,8 @@ thread_local! {
     pub(crate) static DENY_DRAFT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static SNAP_SECOND: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
     pub(crate) static OBSERVE_CLAIM: std::cell::Cell<Option<fn(&Path, &watch::Claim)>> = const { std::cell::Cell::new(None) };
+    // Files that recovery cannot read, as with a disk that does not answer.
+    pub(crate) static DENY_READ: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(crate) static DENY_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // One-shot external action after the last comparison, at the save or merge publication boundary.
     pub(crate) static AFTER_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
@@ -334,6 +336,8 @@ mod workflows;
 mod merge_and_move;
 
 mod stage_recovery;
+
+mod settings_paths;
 
 mod filesystem_contracts;
 

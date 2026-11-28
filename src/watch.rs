@@ -73,7 +73,11 @@ pub(crate) struct Stage {
 
 /// The record that a stage folder is ours.
 const OWNER: &str = "owner";
-const STAGE_RECORD: &[u8] = b"notesvault stage 1\n";
+/// It names the file the folder is for exactly as the system has the name, byte for byte
+/// where the system has bytes for names.
+const STAGE_RECORD: &[u8] = b"notesvault stage 2\n";
+/// The record of an earlier version: the name as text, U+FFFD for whatever was not UTF-8.
+const STAGE_RECORD_TEXT: &[u8] = b"notesvault stage 1\n";
 
 /// A field of a record as it is written: its length, then its bytes. No byte in it (a line
 /// break in a file name, say) can be taken for its end.
@@ -125,8 +129,8 @@ pub(crate) enum Claim {
     /// it says it is ours, but whether it was left behind cannot be told (no locks here)
     Unsure,
     /// ours and left behind; it is held through this lock from now on. `true`: of a merge.
-    /// The name is the file it is for, in the folder it stands in.
-    Ours(fs::File, bool, String),
+    /// The name is the file it is for, in the folder it stands in, as the system has it.
+    Ours(fs::File, bool, std::ffi::OsString),
 }
 
 /// See `Claim`. Nothing is changed by asking.
@@ -148,12 +152,23 @@ pub(crate) fn claim(dir: &Path) -> Claim {
     if (&mut file).take(4096).read_to_end(&mut record).is_err() {
         return Claim::Unsure;
     }
-    let Some((merge, name)) = stage_record_target(&record, dir_name, number) else { return Claim::NotOurs };
-    if locked { Claim::Ours(file, merge, name.to_string()) } else { Claim::Unsure }
+    match stage_record_target(&record, dir_name, number) {
+        None => Claim::NotOurs,
+        Some((merge, Some(name))) if locked => Claim::Ours(file, merge, name),
+        Some(_) => Claim::Unsure,
+    }
 }
 
-fn stage_record_target<'a>(record: &'a [u8], dir_name: &str, number: usize) -> Option<(bool, &'a str)> {
-    let mut rest = record.strip_prefix(STAGE_RECORD)?;
+/// What the record of a stage folder says: whether it is of a merge, and the file it is for.
+/// `None` for a record that is not ours or not of this folder. No name where the record is
+/// ours but does not say which file it means: one of an earlier version whose name has
+/// U+FFFD in it, which that version wrote for every byte that is no text as well as for the
+/// character itself. More than one file can have that name; none of them is touched for it.
+fn stage_record_target(record: &[u8], dir_name: &str, number: usize) -> Option<(bool, Option<std::ffi::OsString>)> {
+    let (mut rest, text) = match record.strip_prefix(STAGE_RECORD) {
+        Some(rest) => (rest, false),
+        None => (record.strip_prefix(STAGE_RECORD_TEXT)?, true),
+    };
     let (kind, of) = (take_field(&mut rest), take_field(&mut rest));
     let merge = match kind {
         Some(b"save") => false,
@@ -165,12 +180,19 @@ fn stage_record_target<'a>(record: &'a [u8], dir_name: &str, number: usize) -> O
     // And the file is named whole, as one name: not a path, nothing that leads elsewhere.
     // Only the beginning of a long name is in the folder's name, so the rest of it is
     // looked at here.
-    let one_name = |n: &&str| {
-        let mut parts = Path::new(n).components();
-        matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(part)), None) if part == std::ffi::OsStr::new(n))
+    let one_name = |n: &PathBuf| {
+        let mut parts = n.components();
+        matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(part)), None) if part == n.as_os_str())
     };
-    let name = of.and_then(|n| std::str::from_utf8(n).ok()).filter(one_name).filter(|n| rest.is_empty() && stage_name(n, number) == dir_name)?;
-    Some((merge, name))
+    // (the name of an earlier version is text; a new one is whatever the system takes, but
+    // no NUL: no file has that in its name)
+    let of = of.filter(|n| !n.contains(&0) && (!text || std::str::from_utf8(n).is_ok()))?;
+    let name = crate::extras::bytes_path(of).filter(one_name).filter(|n| rest.is_empty() && stage_name(&n.to_string_lossy(), number) == dir_name)?;
+    // ponytail: where names are not bytes (Windows) one that is not Unicode is still
+    // written with U+FFFD, and is as unclear in a new record; write its UTF-16 units out
+    // if such a folder ever has to be recovered by itself
+    let unclear = (text || cfg!(not(unix))) && of.utf8_chunks().any(|c| c.valid().contains('\u{FFFD}'));
+    Some((merge, (!unclear).then(|| name.into_os_string())))
 }
 
 /// Let go of a stage folder that is held: it goes when nothing but its record is left in it.
@@ -201,13 +223,15 @@ impl Stage {
         }
         // a link is followed: the file it points at is the one that is replaced
         let at = if fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) { fs::canonicalize(at)? } else { at.to_path_buf() };
-        let name = at.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // the folder is named after the name as text; the record holds the name itself
+        let native = at.file_name().unwrap_or_default().to_os_string();
+        let name = native.to_string_lossy().into_owned();
         let taken = |r: &std::io::Result<PathBuf>| matches!(r, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists);
         let dir = (0..).map(|i| at.with_file_name(stage_name(&name, i))).map(|d| fs::create_dir(&d).map(|_| d)).find(|r| !taken(r)).unwrap()?;
         let mut stage = Stage { dir, at, lock: None }; // on a failure below the folder goes with it
         let mut record = STAGE_RECORD.to_vec();
         put_field(&mut record, if merge { b"merge" } else { b"save" });
-        put_field(&mut record, name.as_bytes());
+        put_field(&mut record, &crate::extras::path_bytes(Path::new(&native)));
         let mut owner = fs::OpenOptions::new().read(true).write(true).create_new(true).open(stage.dir.join(OWNER))?;
         // (a file system without locks: the folder is then left alone and reported if it stays behind)
         let _ = owner.try_lock();
@@ -1407,15 +1431,176 @@ mod stage_owner_tests {
                     (format!("{prefix}/"), false),
                     (".".to_owned(), false),
                     ("..".to_owned(), false),
+                    ("a\0b.md".to_owned(), false),
                 ] {
-                    let mut record = STAGE_RECORD.to_vec();
-                    put_field(&mut record, kind);
-                    put_field(&mut record, name.as_bytes());
-                    let dir = stage_name(&name, number);
-                    let got = stage_record_target(&record, &dir, number);
-                    assert_eq!(got, valid.then_some((kind == b"merge", name.as_str())), "kind={kind:?}, sibling={number}, name={name}");
+                    for version in [STAGE_RECORD, STAGE_RECORD_TEXT] {
+                        let mut record = version.to_vec();
+                        put_field(&mut record, kind);
+                        put_field(&mut record, name.as_bytes());
+                        let dir = stage_name(&name, number);
+                        let got = stage_record_target(&record, &dir, number);
+                        assert_eq!(got, valid.then_some((kind == b"merge", Some(name.clone().into()))), "kind={kind:?}, sibling={number}, name={name}");
+                    }
                 }
             }
         }
+    }
+
+    /// Decoder only: the name of a record is the name of the file, not the text of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_no_text_is_read_from_a_new_record_only() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let record = |version: &[u8], name: &[u8]| {
+            let mut record = version.to_vec();
+            put_field(&mut record, b"save");
+            put_field(&mut record, name);
+            record
+        };
+        let dir = ".note-\u{FFFD}.md.saving";
+        let native = |bytes: &'static [u8]| Some((false, Some(std::ffi::OsStr::from_bytes(bytes).to_os_string())));
+        // each of the files that folder name can stand for is told by its own record
+        for name in [b"note-\xff.md".as_slice(), b"note-\xfe.md", "note-\u{FFFD}.md".as_bytes()] {
+            assert_eq!(stage_record_target(&record(STAGE_RECORD, name), dir, 0), native(name));
+        }
+        // an earlier version wrote text: bytes are not its record, and U+FFFD names no one file
+        assert_eq!(stage_record_target(&record(STAGE_RECORD_TEXT, b"note-\xff.md"), dir, 0), None);
+        assert_eq!(stage_record_target(&record(STAGE_RECORD_TEXT, "note-\u{FFFD}.md".as_bytes()), dir, 0), Some((false, None)));
+        // the folder must still be the one of that file, and the name one name
+        assert_eq!(stage_record_target(&record(STAGE_RECORD, b"other-\xff.md"), dir, 0), None);
+        assert_eq!(stage_record_target(&record(STAGE_RECORD, b"\xff/note.md"), ".\u{FFFD}/note.md.saving", 0), None);
+        assert_eq!(stage_record_target(&record(STAGE_RECORD, b"..\xff/.."), dir, 0), None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod native_stage_name_tests {
+    use super::*;
+    use crate::extras::review_tests::Vault;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    fn abandon(mut stage: Stage) -> PathBuf {
+        drop(stage.lock.take());
+        let dir = stage.dir.clone();
+        std::mem::forget(stage);
+        dir
+    }
+
+    #[test]
+    fn an_interrupted_save_of_a_name_that_is_no_text_recovers_beside_that_very_file() {
+        let (v, mut app) = Vault::open("native-stage", &[]);
+        // two files whose names are the same text, and a third that has that text as its name
+        let (raw, other, text) = (std::ffi::OsStr::from_bytes(b"note-\xff.md"), std::ffi::OsStr::from_bytes(b"note-\xfe.md"), "note-\u{FFFD}.md");
+        if fs::write(v.0.join(raw), "one").is_err() {
+            return; // a file system that takes only UTF-8 names
+        }
+        fs::write(v.0.join(other), "two").unwrap();
+        fs::write(v.0.join(text), "three").unwrap();
+        let dir = abandon(Stage::new(&v.0.join(raw), "draft").unwrap());
+        let Claim::Ours(lock, false, name) = claim(&dir) else { panic!("no claim") };
+        assert_eq!(name, raw);
+        drop(lock);
+        app.rescan();
+        app.recover();
+        assert!(!dir.exists(), "{:?}", app.error);
+        assert_eq!(fs::read(v.0.join(raw)).unwrap(), b"one");
+        assert_eq!(fs::read(v.0.join(other)).unwrap(), b"two");
+        assert_eq!(fs::read(v.0.join(text)).unwrap(), b"three");
+        assert_eq!(fs::read(v.0.join("note-\u{FFFD} (unsaved draft).md")).unwrap(), b"draft");
+    }
+
+    #[test]
+    fn a_record_of_an_earlier_version_is_recovered_unless_its_name_is_unclear() {
+        let (v, mut app) = Vault::open("legacy-stage", &[("Plan.md", b"old"), ("note-\u{FFFD}.md", b"kept")]);
+        let legacy = |name: &str, draft: &str| {
+            let dir = v.0.join(stage_name(name, 0));
+            fs::create_dir(&dir).unwrap();
+            let mut record = STAGE_RECORD_TEXT.to_vec();
+            put_field(&mut record, b"save");
+            put_field(&mut record, name.as_bytes());
+            fs::write(dir.join(OWNER), record).unwrap();
+            fs::write(dir.join("new"), draft).unwrap();
+            dir
+        };
+        let (clear, unclear) = (legacy("Plan.md", "draft"), legacy("note-\u{FFFD}.md", "whose?"));
+        assert!(matches!(claim(&unclear), Claim::Unsure));
+        app.rescan();
+        app.recover();
+        assert!(!clear.exists());
+        assert_eq!(fs::read(v.0.join("Plan (unsaved draft).md")).unwrap(), b"draft");
+        // the unclear one: nothing moved, nothing made, and the user is told where it is
+        assert_eq!(fs::read(unclear.join("new")).unwrap(), b"whose?");
+        assert!(unclear.join(OWNER).exists());
+        assert_eq!(fs::read(v.0.join("note-\u{FFFD}.md")).unwrap(), b"kept");
+        assert!(!v.0.join("note-\u{FFFD} (unsaved draft).md").exists());
+        assert!(app.error.as_ref().is_some_and(|(e, _)| e.contains(".note-\u{FFFD}.md.saving")), "{:?}", app.error);
+    }
+
+    #[test]
+    fn unreadable_staged_text_and_target_stay_until_they_can_be_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (v, mut app) = Vault::open("unread-stage", &[("Plan.md", b"original")]);
+        let at = v.0.join("Plan.md");
+        let dir = abandon(Stage::new(&at, "unpublished draft").unwrap());
+        let new = dir.join("new");
+        let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        let draft = v.0.join("Plan (unsaved draft).md");
+        // neither can be read, then only the staged text, then only the file: never is the
+        // staged text taken for what the file holds
+        for (deny_new, deny_at) in [(true, true), (true, false), (false, true)] {
+            mode(&new, if deny_new { 0 } else { 0o600 });
+            mode(&at, if deny_at { 0 } else { 0o600 });
+            if deny_new && fs::read(&new).is_ok() {
+                return; // (run by a user no permission stops)
+            }
+            app.rescan();
+            app.recover();
+            assert!(new.exists() && dir.join(OWNER).exists() && !draft.exists(), "new={deny_new} at={deny_at}");
+            assert!(app.error.as_ref().is_some_and(|(e, _)| e.contains(".Plan.md.saving")), "{:?}", app.error);
+        }
+        // readable again: the next time the vault is looked at the draft gets its place
+        mode(&new, 0o600);
+        mode(&at, 0o600);
+        app.error = None;
+        app.rescan();
+        app.recover();
+        assert_eq!(fs::read(&draft).unwrap(), b"unpublished draft");
+        assert_eq!(fs::read(&at).unwrap(), b"original");
+        assert!(!dir.exists() && app.error.is_none(), "{:?}", app.error);
+    }
+
+    #[test]
+    fn a_merge_whose_files_cannot_be_read_is_neither_finished_nor_undone() {
+        use crate::extras::review_tests::DENY_READ;
+        let (v, mut app) = Vault::open("unread-merge", &[("Source.md", b"source"), ("Target.md", b"target"), ("Links.md", b"[[Source]]")]);
+        // a merge that was cut short after its result arrived
+        crate::extras::review_tests::AFTER_PUBLICATION.set(Some(Box::new(|| std::panic::resume_unwind(Box::new(())))));
+        app.open("Source.md".into(), false);
+        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.merge_into("Target.md".into())));
+        assert!(cut.is_err());
+        let dir = v.0.join(".Target.md.saving");
+        let before = |p: &Path| fs::read_dir(p).unwrap().count();
+        let held = before(&dir);
+        // (opening the vault is the first time it is looked at)
+        DENY_READ.set(vec![dir.join("result")]);
+        let mut app = App::new();
+        app.open_vault(v.0.clone());
+        app.watch = None;
+        for unread in ["result", "base", "old"] {
+            DENY_READ.set(vec![dir.join(unread)]);
+            app.rescan();
+            app.recover();
+            assert_eq!(before(&dir), held, "{unread}");
+            assert_eq!(fs::read(v.0.join("Links.md")).unwrap(), b"[[Source]]");
+            assert!(app.error.as_ref().is_some_and(|(e, _)| e.contains(".Target.md.saving")), "{:?}", app.error);
+        }
+        DENY_READ.set(vec![]);
+        app.error = None;
+        app.rescan();
+        app.recover();
+        assert!(!dir.exists(), "{:?}", app.error);
+        assert_eq!(fs::read(v.0.join("Target.md")).unwrap(), b"target\n\nsource");
+        assert_eq!(fs::read(v.0.join("Links.md")).unwrap(), b"[[Target]]");
+        assert!(!v.0.join("Source.md").exists() && v.0.join(".trash/Source.md").exists());
     }
 }
