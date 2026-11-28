@@ -220,21 +220,46 @@ fn temp_beside(beside: &Path) -> std::io::Result<(PathBuf, fs::File)> {
 /// name only when all of them are written, and only if the name is still free. Whatever
 /// fails, nothing half-written stands under the name, and nothing was replaced.
 fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_whole(to, bytes, place_new)
+    write_whole(to, bytes, None, place_new)
 }
 
 /// Write a file the user chose to replace (an export), whole: as `write_new`, but the
 /// finished file takes the name over from what stands there. Whatever fails, what stood
-/// there stays as it was.
+/// there stays as it was. As a plain write would: a link is written through (it stays, the
+/// file it leads to is replaced), a file that may not be written is not, and the new file
+/// has the permissions of the old one from before the first byte is in it.
+// ponytail: owner, ACLs, extended attributes and other hard links of the old file do not
+// carry over; that would take writing in place, which cannot be whole-or-nothing
 fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_whole(to, bytes, |tmp, to| fs::rename(tmp, to))
+    let mut to = to.to_path_buf();
+    for hops in 0.. {
+        let Ok(target) = fs::read_link(&to) else { break };
+        if hops == 40 {
+            return Err(std::io::Error::other("too many levels of symbolic links"));
+        }
+        to = to.parent().unwrap_or(Path::new("")).join(target);
+    }
+    let old = match fs::metadata(&to) {
+        Ok(meta) => {
+            fs::OpenOptions::new().write(true).open(&to)?; // may it be written at all?
+            Some(meta.permissions())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    write_whole(&to, bytes, old, |tmp, to| fs::rename(tmp, to))
 }
 
-/// The bytes go into a file of our own next to `to`; `place` gives it the name once all of
-/// them are written.
-fn write_whole(to: &Path, bytes: &[u8], place: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+/// The bytes go into a file of our own next to `to`, which gets `permissions` while it is
+/// still empty; `place` gives it the name once all of the bytes are written.
+fn write_whole(to: &Path, bytes: &[u8], permissions: Option<fs::Permissions>, place: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::Write as _;
     let (tmp, mut file) = temp_beside(to)?;
+    if let Some(Err(e)) = permissions.map(|p| file.set_permissions(p)) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     let written = (|| {
         #[cfg(test)]
         if let Some(count) = extras::review_tests::SHORT_COPY.take() {

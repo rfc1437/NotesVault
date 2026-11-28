@@ -1118,8 +1118,11 @@ impl App {
         if let Some(write) = review_tests::BEFORE_RENAME.take() {
             write(&v);
         }
-        // a place taken since the look above is not replaced: the move fails instead
-        if let Err(e) = move_new(&v.join(from), &v.join(dest)) {
+        // One step of the file system, or no move: a place taken since the look above is
+        // not replaced, and nothing is copied (a link would not mean the same elsewhere).
+        // ponytail: fails where the file system has no such step; no fallback, as each one
+        // could replace what another program put there
+        if let Err(e) = sys::rename_new(&v.join(from), &v.join(dest)) {
             self.fail("“{}” could not be moved.", from, e);
             return;
         }

@@ -478,3 +478,61 @@ fn failed_export_keeps_the_file_that_was_there() {
     assert_eq!(fs::read(&out).unwrap(), b"a,b\n1,2\n");
     assert!(app.error.is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn export_writes_through_links_and_keeps_permissions_and_read_only_files() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    let (v, mut app) = Vault::open("export-existing", &[]);
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let (private, link, locked, dangling) = (v.0.join("private.csv"), v.0.join("link.csv"), v.0.join("locked.csv"), v.0.join("dangling.csv"));
+    fs::create_dir(v.0.join("real")).unwrap();
+    fs::write(&private, "old").unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink("private.csv", v.0.join("inner.csv")).unwrap();
+    symlink("inner.csv", &link).unwrap(); // a link to a link, both relative
+
+    app.export(&link, b"new");
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(fs::symlink_metadata(v.0.join("inner.csv")).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read(&private).unwrap(), b"new");
+    assert_eq!(mode(&private), 0o600);
+
+    // cut short: the private file is as it was, and no copy of the bytes is left behind
+    SHORT_COPY.set(Some(2));
+    app.export(&link, b"secret");
+    assert!(app.error.take().is_some());
+    assert_eq!((fs::read(&private).unwrap(), mode(&private)), (b"new".to_vec(), 0o600));
+    assert!(!fs::read_dir(&v.0).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".tmp")));
+
+    fs::write(&locked, "kept").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+    app.export(&locked, b"new");
+    assert!(app.error.take().is_some());
+    assert_eq!((fs::read(&locked).unwrap(), mode(&locked)), (b"kept".to_vec(), 0o444));
+
+    // a link that leads nowhere yet: the file appears where it points
+    symlink("real/made.csv", &dangling).unwrap();
+    app.export(&dangling, b"made");
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert!(fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read(v.0.join("real/made.csv")).unwrap(), b"made");
+
+    symlink("loop.csv", v.0.join("loop.csv")).unwrap();
+    app.export(&v.0.join("loop.csv"), b"x");
+    assert!(app.error.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_moves_a_link_as_a_link() {
+    let (v, mut app) = Vault::open("rename-link", &[("Target.md", b"target")]);
+    std::os::unix::fs::symlink("Target.md", v.0.join("Link.md")).unwrap();
+    app.rescan();
+    app.rename("Link.md".into(), "Moved".into());
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert_eq!(fs::read_link(v.0.join("Moved.md")).unwrap(), Path::new("Target.md"));
+    assert!(fs::symlink_metadata(v.0.join("Link.md")).is_err());
+    assert_eq!(fs::read(v.0.join("Target.md")).unwrap(), b"target");
+}
