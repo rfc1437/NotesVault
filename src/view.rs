@@ -754,7 +754,7 @@ impl App {
                             Click::Link(t) => Act::OpenLink(t),
                             Click::Open(p) => Act::Open(p, false),
                             Click::Tag(t) => Act::Search(t),
-                            Click::Task(l) => Act::ToggleTask(l),
+                            Click::Task(l) => Act::ToggleTask(rel.clone(), l),
                             Click::Fold(l) => Act::Fold(l),
                             Click::Url(u) => Act::OpenWeb(u),
                             Click::ExportCsv(_) => continue,

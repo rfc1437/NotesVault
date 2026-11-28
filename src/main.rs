@@ -863,7 +863,7 @@ enum Act {
     NewTab,
     Rename(PathBuf, String),
     AskDelete(PathBuf),
-    ToggleTask(usize),
+    ToggleTask(PathBuf, usize),
     Search(String),
     Graph,
     Daily,
@@ -2430,15 +2430,11 @@ impl App {
                     self.bookmarks.push((v, p));
                 }
             }
-            Act::ToggleTask(line) => {
-                if let Some(rel) = self.current() {
-                    if let Some(n) = self.note(&rel) {
-                        let mut lines: Vec<String> = n.text.split('\n').map(String::from).collect();
-                        if let Some(l) = lines.get_mut(line) {
-                            if let Some(t) = md::toggle_task(l) {
-                                *l = t;
-                            }
-                        }
+            Act::ToggleTask(rel, line) => {
+                if let Some(note) = self.note(&rel) {
+                    let mut lines: Vec<&str> = note.text.split('\n').collect();
+                    if let Some(updated) = lines.get(line).and_then(|l| md::toggle_task(l)) {
+                        lines[line] = &updated;
                         self.set_text(&rel, lines.join("\n"));
                         self.flush();
                     }

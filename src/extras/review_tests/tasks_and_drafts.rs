@@ -22,17 +22,19 @@ fn a_task_click_changes_the_box_of_the_task_only() {
 
     // the click itself, down to the file
     let src = "# List\n- [x] explain `[ ]`\n- [ ] plain\ntext [ ] stays\n";
-    let (vault, mut app) = Vault::open("task-box", &[("A.md", src.as_bytes())]);
+    let (vault, mut app) = Vault::open("task-box", &[("A.md", src.as_bytes()), ("Other.md", b"other\n- [x] untouched")]);
     app.open("A.md".into(), false);
     let ctx = egui::Context::default();
+    app.open("Other.md".into(), true); // the action identifies the note whose checkbox was clicked
     let read = || fs::read_to_string(vault.0.join("A.md")).unwrap();
-    app.apply(Act::ToggleTask(1), &ctx);
+    app.apply(Act::ToggleTask("A.md".into(), 1), &ctx);
     assert_eq!(read(), "# List\n- [ ] explain `[ ]`\n- [ ] plain\ntext [ ] stays\n");
-    app.apply(Act::ToggleTask(1), &ctx);
+    app.apply(Act::ToggleTask("A.md".into(), 1), &ctx);
     assert_eq!(read(), src);
-    app.apply(Act::ToggleTask(2), &ctx);
+    app.apply(Act::ToggleTask("A.md".into(), 2), &ctx);
     assert_eq!(read(), "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n");
-    app.apply(Act::ToggleTask(3), &ctx); // no task: nothing to tick
+    assert_eq!(fs::read(vault.0.join("Other.md")).unwrap(), b"other\n- [x] untouched");
+    app.apply(Act::ToggleTask("A.md".into(), 3), &ctx); // no task: nothing to tick
     assert_eq!(read(), "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n");
 }
 
