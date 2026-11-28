@@ -183,7 +183,7 @@ impl App {
                         _ => String::new(),
                     };
                     self.create(rel, &body);
-                    self.focus_title = true;
+                    self.focus_title = self.current();
                 }
                 Out::Save => {
                     // as a pending edit: held back by a conflict, and kept and tried again when the write fails

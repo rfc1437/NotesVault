@@ -338,3 +338,5 @@ mod filesystem_contracts;
 mod recovery_identity;
 
 mod code_and_cards;
+
+mod links_and_titles;

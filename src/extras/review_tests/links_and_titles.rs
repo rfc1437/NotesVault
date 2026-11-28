@@ -1,0 +1,392 @@
+//! Links between vaults of one name, links that arrive on the vault manager, and titles typed
+//! while several notes are on screen.
+use super::*;
+
+struct Window {
+    ctx: egui::Context,
+    frame: eframe::Frame,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self { ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest() }
+    }
+
+    /// One frame of the whole app; the texts it painted, with their place and height.
+    fn run(&mut self, app: &mut App, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+        let input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))), events, ..Default::default() };
+        let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut self.frame));
+        out.textures_delta.clear();
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn click(&mut self, app: &mut App, pos: Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        self.run(app, vec![egui::Event::PointerMoved(pos)]);
+        self.run(app, vec![button(true)]);
+        self.run(app, vec![button(false)]);
+        self.run(app, vec![]);
+    }
+
+    /// Click the largest painted text that reads `label`: a button, or a note's inline title
+    /// (larger than the note's name on its tab, in the file list or on the spine of a stack).
+    fn click_text(&mut self, app: &mut App, label: &str) {
+        self.run(app, vec![]);
+        let found = self.run(app, vec![]);
+        // the question about a link lies over the window: what it offers is what is clicked
+        let over = self.ctx.memory(|m| m.area_rect(Id::new("linkchoice"))).filter(|r| found.iter().any(|(t, at)| t == label && r.contains_rect(*at)));
+        let largest = found.iter().filter(|(t, at)| t == label && over.is_none_or(|r| r.contains_rect(*at))).max_by(|a, b| a.1.area().total_cmp(&b.1.area()));
+        let pos = largest.unwrap_or_else(|| panic!("“{label}” is not shown")).1.center();
+        self.click(app, pos);
+    }
+
+    /// Replace what the focused field holds, as select-all and typing does.
+    fn type_over(&mut self, app: &mut App, text: &str) {
+        let all = egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+        self.run(app, vec![all]);
+        self.run(app, vec![egui::Event::Text(text.into())]);
+        // the other notes are drawn again and again meanwhile
+        for _ in 0..3 {
+            self.run(app, vec![]);
+        }
+    }
+
+    fn enter(&mut self, app: &mut App) {
+        self.run(app, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        self.run(app, vec![]);
+    }
+
+    fn shows(&self, area: &str) -> bool {
+        self.ctx.memory(|m| m.area_rect(Id::new(area))).is_some()
+    }
+}
+
+struct Dirs(PathBuf);
+
+impl Dirs {
+    fn new(name: &str) -> Self {
+        let base = std::env::temp_dir().join(format!("nv-links-titles-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        // as the system names it, so a path in a link and the vault compare equal
+        Self(base.canonicalize().unwrap())
+    }
+
+    fn vault(&self, at: &str, notes: &[&str]) -> PathBuf {
+        let dir = self.0.join(at);
+        fs::create_dir_all(&dir).unwrap();
+        for n in notes {
+            fs::write(dir.join(format!("{n}.md")), format!("in {at}")).unwrap();
+        }
+        dir
+    }
+}
+
+impl Drop for Dirs {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn app_with(vaults: &[&PathBuf]) -> App {
+    let mut app = App::new();
+    app.vaults = vaults.iter().map(|v| (*v).clone()).collect();
+    app.sessions.clear();
+    app
+}
+
+fn path_link(action: &str, path: &Path) -> String {
+    format!("notesvault://{action}?path={}", sys::pct_encode(&path.to_string_lossy()))
+}
+
+/// “Copy NotesVault URL” in one of two vaults called alike leads back to that very vault.
+#[test]
+fn copied_link_returns_to_its_own_vault_among_vaults_of_one_name() {
+    let dirs = Dirs::new("round-trip");
+    let (one, two, lone) = (dirs.vault("One/Notes", &["A"]), dirs.vault("Two/Notes", &["A"]), dirs.vault("Lone", &["A"]));
+    let mut app = app_with(&[&one, &two, &lone]);
+    let ctx = egui::Context::default();
+    for (here, there) in [(&one, &two), (&two, &one)] {
+        assert!(app.switch_vault(here.clone()));
+        let link = app.uri_for(Path::new("A.md"));
+        assert!(app.switch_vault(there.clone()));
+        app.handle_uri(&link, &ctx);
+        assert_eq!((app.vault.as_ref(), app.current()), (Some(here), Some(PathBuf::from("A.md"))), "{link}");
+        assert!(app.link_choices.is_empty() && app.error.is_none(), "{link}");
+    }
+    // a name only one vault has stays the short, movable link it was
+    assert!(app.switch_vault(lone.clone()));
+    assert_eq!(app.uri_for(Path::new("A.md")), "notesvault://open?vault=Lone&file=A");
+    // the open vault shares its name with a known one though it is in no list itself
+    app.vaults.retain(|v| *v != two);
+    assert!(app.open_vault(two.clone()));
+    app.open("A.md".into(), false);
+    let link = app.uri_for(Path::new("A.md"));
+    app.handle_uri(&link, &ctx);
+    assert_eq!((app.vault.as_ref(), app.link_choices.len(), app.error.is_none()), (Some(&two), 0, true), "{link}");
+}
+
+/// An older link gives only the name two vaults have: the app asks which one, and until the
+/// answer nothing is opened, made or left. “Cancel” leaves everything as it was.
+#[test]
+fn link_by_a_shared_vault_name_asks_first_and_cancel_does_nothing() {
+    let dirs = Dirs::new("legacy");
+    let (one, two) = (dirs.vault("One/Notes", &["A", "B"]), dirs.vault("Two/Notes", &["A", "B"]));
+    let mut app = app_with(&[&one, &two]);
+    assert!(app.switch_vault(one.clone()));
+    app.open("A.md".into(), false);
+    let mut win = Window::new();
+    let untouched = |app: &App, why: &str| {
+        assert_eq!((app.vault.as_ref(), app.current()), (Some(&one), Some(PathBuf::from("A.md"))), "{why}");
+        for v in [&one, &two] {
+            assert_eq!(fs::read_dir(v).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "md")).count(), 2, "{why}");
+        }
+    };
+    for link in ["notesvault://new?vault=Notes&name=Made&content=x", "notesvault://open?vault=notes&file=B", "notesvault://search?vault=Notes&query=in", "notesvault://daily?vault=Notes"] {
+        app.links.push(link.into());
+        win.run(&mut app, vec![]);
+        win.run(&mut app, vec![]);
+        assert_eq!(app.link_choices.len(), 1, "{link}");
+        assert!(win.shows("linkchoice"), "{link}: the question is not shown");
+        untouched(&app, link);
+        win.click_text(&mut app, "Cancel");
+        assert!(app.link_choices.is_empty(), "{link}: “Cancel” cannot be clicked");
+        untouched(&app, link);
+        assert!(app.error.is_none(), "{link}");
+    }
+
+    // picking the other vault runs the link there, and only there
+    app.links.push("notesvault://new?vault=Notes&name=Made&content=x".into());
+    win.run(&mut app, vec![]);
+    untouched(&app, "before the choice");
+    win.click_text(&mut app, &two.display().to_string());
+    assert_eq!((app.vault.as_ref(), app.current()), (Some(&two), Some(PathBuf::from("Made.md"))));
+    assert_eq!(fs::read_to_string(two.join("Made.md")).unwrap(), "x");
+    assert!(!one.join("Made.md").exists() && app.link_choices.is_empty());
+
+    // and picking the open one opens the note in it
+    app.links.push("notesvault://open?vault=Notes&file=B".into());
+    win.run(&mut app, vec![]);
+    assert_eq!(app.current(), Some(PathBuf::from("Made.md")));
+    win.click_text(&mut app, &two.display().to_string());
+    assert_eq!((app.vault.as_ref(), app.current()), (Some(&two), Some(PathBuf::from("B.md"))));
+
+    // two such links at once are asked about one after the other
+    app.links.extend(["notesvault://open?vault=Notes&file=A".to_string(), "notesvault://open?vault=Notes&file=B".to_string()]);
+    win.run(&mut app, vec![]);
+    assert_eq!(app.link_choices.len(), 2);
+    win.click_text(&mut app, &one.display().to_string());
+    assert_eq!((app.vault.as_ref(), app.current(), app.link_choices.len()), (Some(&one), Some(PathBuf::from("A.md")), 1));
+    win.click_text(&mut app, "Cancel");
+    assert_eq!((app.vault.as_ref(), app.current(), app.link_choices.len()), (Some(&one), Some(PathBuf::from("A.md")), 0));
+}
+
+/// What led somewhere before still does: a name only one vault has, a whole path as the
+/// vault, and a file path inside a known vault that lies in another known vault.
+#[test]
+fn links_by_name_and_path_keep_their_vault() {
+    let dirs = Dirs::new("routing");
+    let (one, two) = (dirs.vault("One/Notes", &["A"]), dirs.vault("Two/Notes", &["A"]));
+    let (outer, inner) = (dirs.vault("Outer", &["O"]), dirs.vault("Outer/Inner", &["I"]));
+    fs::create_dir_all(outer.join("Sub")).unwrap();
+    fs::write(outer.join("Sub/S.md"), "s").unwrap();
+    let mut app = app_with(&[&one, &two, &outer, &inner]);
+    assert!(app.switch_vault(one.clone()));
+    let ctx = egui::Context::default();
+    let at = |app: &App| (app.vault.clone().unwrap(), app.current().unwrap(), app.link_choices.len(), app.error.is_none());
+    let note = |n: &str| PathBuf::from(n);
+
+    app.handle_uri("notesvault://open?vault=outer&file=Sub/S", &ctx);
+    assert_eq!(at(&app), (outer.clone(), note("Sub/S.md"), 0, true));
+    // the inner vault is known by its name and by a file in it; the outer one keeps its own files
+    app.handle_uri("notesvault://open?vault=Inner&file=I", &ctx);
+    assert_eq!(at(&app), (inner.clone(), note("I.md"), 0, true));
+    app.handle_uri(&path_link("open", &outer.join("O.md")), &ctx);
+    assert_eq!(at(&app), (outer.clone(), note("O.md"), 0, true));
+    app.handle_uri(&path_link("open", &inner.join("I.md")), &ctx);
+    assert_eq!(at(&app), (inner.clone(), note("I.md"), 0, true));
+    app.handle_uri(&path_link("open", &outer.join("Sub/S.md")), &ctx);
+    assert_eq!(at(&app), (outer.clone(), note("Sub/S.md"), 0, true));
+    // a file path says which of two vaults of one name it is in, and so does a whole vault path
+    app.handle_uri(&path_link("open", &two.join("A.md")), &ctx);
+    assert_eq!(at(&app), (two.clone(), note("A.md"), 0, true));
+    app.handle_uri(&format!("notesvault://new?vault={}&name=Made", sys::pct_encode(&one.to_string_lossy())), &ctx);
+    assert_eq!(at(&app), (one.clone(), note("Made.md"), 0, true));
+    assert!(!two.join("Made.md").exists());
+}
+
+/// Links given at launch (or by the system before a vault is picked) are followed on the
+/// vault manager: into the vault they name, or with a question or a reason that stays in view.
+#[test]
+fn links_queued_at_the_vault_manager_are_followed_there() {
+    let dirs = Dirs::new("manager");
+    let (one, two, lone) = (dirs.vault("One/Notes", &["A"]), dirs.vault("Two/Notes", &["A"]), dirs.vault("Lone", &["A", "B"]));
+    let mut app = app_with(&[&one, &two, &lone]);
+    assert!(app.vault.is_none());
+    let mut win = Window::new();
+    win.run(&mut app, vec![]);
+    assert!(app.vault.is_none() && !win.shows("error"));
+
+    // a link that names no vault cannot be followed yet, and says what to do
+    app.links.push("notesvault://new?name=Made&content=x".into());
+    win.run(&mut app, vec![]);
+    win.run(&mut app, vec![]);
+    assert!(app.links.is_empty() && app.vault.is_none());
+    assert!(app.error.as_ref().is_some_and(|(m, _)| m.contains("Open a vault")) && win.shows("error"), "the reason is not shown on the manager");
+    win.click_text(&mut app, "OK");
+    assert!(app.error.is_none(), "the reason cannot be put away");
+
+    // one that names a vault that is not there
+    app.links.push("notesvault://open?vault=Nowhere&file=A".into());
+    win.run(&mut app, vec![]);
+    win.run(&mut app, vec![]);
+    assert!(app.vault.is_none() && app.error.is_some() && win.shows("error"));
+    app.error = None;
+
+    // a name two vaults have: the question is asked on the manager, and can be cancelled
+    app.links.push("notesvault://new?vault=Notes&name=Made&content=x".into());
+    win.run(&mut app, vec![]);
+    win.run(&mut app, vec![]);
+    assert!(app.vault.is_none() && win.shows("linkchoice"), "the question is not shown on the manager");
+    win.click_text(&mut app, "Cancel");
+    assert!(app.vault.is_none() && app.link_choices.is_empty() && !one.join("Made.md").exists() && !two.join("Made.md").exists());
+    app.links.push("notesvault://new?vault=Notes&name=Made&content=x".into());
+    win.run(&mut app, vec![]);
+    win.click_text(&mut app, &two.display().to_string());
+    assert_eq!((app.vault.as_ref(), app.current(), app.manage), (Some(&two), Some(PathBuf::from("Made.md")), false));
+    assert!(!one.join("Made.md").exists());
+
+    // straight from the first screen into the vault the link names
+    let mut app = app_with(&[&one, &two, &lone]);
+    let mut win = Window::new();
+    app.links.push("notesvault://open?vault=Lone&file=B".into());
+    win.run(&mut app, vec![]);
+    assert_eq!((app.vault.as_ref(), app.current(), app.manage), (Some(&lone), Some(PathBuf::from("B.md")), false));
+
+    // with "Manage vaults" open over a vault, a link is followed and seen
+    app.manage = true;
+    app.links.push("notesvault://open?file=A".into());
+    win.run(&mut app, vec![]);
+    assert_eq!((app.vault.as_ref(), app.current(), app.manage), (Some(&lone), Some(PathBuf::from("A.md")), false));
+    // one that fails leaves the manager where it is, with the reason
+    app.manage = true;
+    app.links.push("notesvault://open?vault=Nowhere&file=B".into());
+    win.run(&mut app, vec![]);
+    win.run(&mut app, vec![]);
+    assert!(app.manage && win.shows("error"));
+    assert_eq!((app.vault.as_ref(), app.current()), (Some(&lone), Some(PathBuf::from("A.md"))));
+}
+
+/// Two notes on screen: the title typed in one stays what was typed while the other is drawn,
+/// and leaving the field renames that note and no other.
+fn titles_keep_their_own_text(name: &str, arrange: fn(&mut App), second_by_command: bool) {
+    let dirs = Dirs::new(name);
+    let dir = dirs.vault("Vault", &["Alpha", "Beta", "Gamma"]);
+    let mut app = app_with(&[&dir]);
+    assert!(app.open_vault(dir.clone()));
+    app.watch = None;
+    arrange(&mut app);
+    let mut win = Window::new();
+    let files = |dir: &Path| {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".md")).collect();
+        names.sort();
+        names
+    };
+
+    win.click_text(&mut app, "Beta");
+    win.type_over(&mut app, "Second");
+    assert_eq!(files(&dir), ["Alpha.md", "Beta.md", "Gamma.md"], "{name}: nothing is renamed while typing");
+    let shown: Vec<String> = win.run(&mut app, vec![]).into_iter().map(|(t, _)| t).collect();
+    assert!(shown.contains(&"Second".to_string()), "{name}: the typed title is gone");
+    assert!(shown.contains(&"Alpha".to_string()), "{name}: the other note lost its title");
+
+    // on to the other note's title: the first is renamed, the second takes the typing
+    if second_by_command {
+        win.enter(&mut app);
+        assert_eq!(files(&dir), ["Alpha.md", "Gamma.md", "Second.md"], "{name}");
+        let ctx = win.ctx.clone();
+        app.apply(Act::RenameCurrent, &ctx);
+        win.run(&mut app, vec![]);
+        win.run(&mut app, vec![]);
+    } else {
+        win.click_text(&mut app, "Alpha");
+        assert_eq!(files(&dir), ["Alpha.md", "Gamma.md", "Second.md"], "{name}: the click away renames the note that was edited");
+    }
+    win.type_over(&mut app, "First");
+    assert_eq!(files(&dir), ["Alpha.md", "Gamma.md", "Second.md"], "{name}");
+    let shown: Vec<String> = win.run(&mut app, vec![]).into_iter().map(|(t, _)| t).collect();
+    assert!(shown.contains(&"First".to_string()) && shown.contains(&"Second".to_string()), "{name}: {shown:?}");
+    win.enter(&mut app);
+    assert_eq!(files(&dir), ["First.md", "Gamma.md", "Second.md"], "{name}");
+    assert_eq!(fs::read_to_string(dir.join("First.md")).unwrap(), "in Vault");
+    assert!(app.error.is_none(), "{name}: {:?}", app.error);
+}
+
+#[test]
+fn titles_in_a_split_keep_their_own_text() {
+    for down in [false, true] {
+        let arrange: fn(&mut App) = if down { |app| split(app, true) } else { |app| split(app, false) };
+        titles_keep_their_own_text(if down { "split-down" } else { "split-right" }, arrange, false);
+    }
+    fn split(app: &mut App, down: bool) {
+        app.open("Alpha.md".into(), false);
+        app.split(down);
+        app.open("Beta.md".into(), false);
+    }
+}
+
+#[test]
+fn titles_in_stacked_tabs_keep_their_own_text() {
+    titles_keep_their_own_text(
+        "stacked",
+        |app| {
+            app.open("Alpha.md".into(), false);
+            app.open("Beta.md".into(), true);
+            app.stacked = true;
+        },
+        false,
+    );
+}
+
+/// The note in its own window is typed in while the main window draws another; “Rename” in
+/// the main window then goes to the note there.
+#[test]
+fn titles_in_a_popout_keep_their_own_text() {
+    titles_keep_their_own_text(
+        "popout",
+        |app| {
+            app.open("Beta.md".into(), false);
+            app.pop_out();
+            app.open("Alpha.md".into(), false);
+        },
+        true,
+    );
+}
+
+/// “Rename” puts the keyboard into the title of the note where the keys go, not into the
+/// first note that happens to be drawn.
+#[test]
+fn rename_command_focuses_the_title_of_the_focused_pane() {
+    let dirs = Dirs::new("rename-focus");
+    let dir = dirs.vault("Vault", &["Alpha", "Beta"]);
+    let mut app = app_with(&[&dir]);
+    assert!(app.open_vault(dir.clone()));
+    app.watch = None;
+    app.open("Alpha.md".into(), false);
+    app.split(false);
+    app.open("Beta.md".into(), false);
+    let mut win = Window::new();
+    win.run(&mut app, vec![]);
+    let ctx = win.ctx.clone();
+    app.apply(Act::RenameCurrent, &ctx);
+    win.run(&mut app, vec![]);
+    win.type_over(&mut app, "Second");
+    win.enter(&mut app);
+    assert!(dir.join("Alpha.md").is_file() && dir.join("Second.md").is_file() && !dir.join("Beta.md").exists());
+}

@@ -52,12 +52,20 @@ impl eframe::App for App {
             self.quit_ask = true;
         }
 
+        // notesvault:// links from the system or the command line. They are followed on the
+        // vault manager as well, also before any vault was picked: a link names its vault.
+        self.links.append(&mut sys::URLS.lock().unwrap());
+        for u in std::mem::take(&mut self.links) {
+            self.handle_uri(&u, &ctx);
+        }
+
         // no vault yet, or "manage vaults" chosen: the vault manager fills the window
         if self.vault.is_none() || self.manage {
             self.vault_manager(ui, &p, &mut acts);
             for a in acts {
                 self.apply(a, &ctx);
             }
+            self.link_choice_ui(&ctx, &p);
             // what must not go unseen is shown on this screen, too: a file changed elsewhere,
             // a failed save, and the question before quitting with changes that are saved nowhere
             self.conflict_ui(&ctx, &p);
@@ -72,11 +80,6 @@ impl eframe::App for App {
             self.menu_command(&id, &ctx, &mut acts);
         }
 
-        // notesvault:// links from the system
-        let urls: Vec<String> = std::mem::take(&mut *sys::URLS.lock().unwrap());
-        for u in urls {
-            self.handle_uri(&u, &ctx);
-        }
         md::set_find(self.find.as_ref().map_or("", |f| f.q.as_str()));
         md::set_web_links(self.web_links);
         menu::sync(&self.menu_states());
@@ -521,6 +524,7 @@ impl eframe::App for App {
 
         self.conflict_ui(&ctx, &p);
         self.error_ui(&ctx, &p);
+        self.link_choice_ui(&ctx, &p);
         self.quit_ui(&ctx, &p);
 
         if self.settings {
@@ -651,10 +655,6 @@ impl App {
 
     pub(crate) fn note_view(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
         let rel = rel.to_path_buf();
-        if self.title_for.as_ref() != Some(&rel) {
-            self.title_for = Some(rel.clone());
-            self.title_buf = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        }
         let size = self.font_size;
         let avail = ui.available_width();
         let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
@@ -686,13 +686,19 @@ impl App {
                         job.wrap.max_width = wrap;
                         ui.fonts_mut(|fo| fo.layout_job(job))
                     };
-                    let tr = ui.add(egui::TextEdit::singleline(&mut self.title_buf).frame(egui::Frame::NONE).margin(Vec2::ZERO).desired_width(f32::INFINITY).layouter(&mut lay));
-                    if self.focus_title {
+                    // Every title field has its own text while it is typed in: other notes drawn
+                    // in the same frame (split, stacked, another window) neither see nor reset it.
+                    let key = (ui.ctx().viewport_id(), ui.make_persistent_id(("title", &rel)));
+                    let mut title = self.titles.remove(&key).unwrap_or_else(|| rel.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+                    let tr = ui.add(egui::TextEdit::singleline(&mut title).id(key.1).frame(egui::Frame::NONE).margin(Vec2::ZERO).desired_width(f32::INFINITY).layouter(&mut lay));
+                    if self.keys_here && self.focus_title.as_ref() == Some(&rel) {
                         tr.request_focus();
-                        self.focus_title = false;
+                        self.focus_title = None;
                     }
                     if tr.lost_focus() {
-                        acts.push(Act::Rename(rel.clone(), self.title_buf.clone()));
+                        acts.push(Act::Rename(rel.clone(), title));
+                    } else if tr.has_focus() {
+                        self.titles.insert(key, title);
                     }
                     ui.add_space(12.0);
                     let mut clicks = vec![];

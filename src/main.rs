@@ -933,8 +933,13 @@ struct App {
     /// the changes could be saved nowhere: quitting asks first
     quit_ask: bool,
     quit_anyway: bool,
-    title_buf: String,
-    title_for: Option<PathBuf>,
+    /// The title being typed, per title field (window and place in it): two notes side by
+    /// side, or one note shown twice, each keep their own text until the field is left.
+    titles: HashMap<(egui::ViewportId, Id), String>,
+    /// `notesvault://` links taken from the system that are still to be followed.
+    pub(crate) links: Vec<String>,
+    /// Links that name a vault several known vaults are called: each waits for a choice.
+    pub(crate) link_choices: Vec<(String, Vec<PathBuf>)>,
     left: bool,
     right: bool,
     left_w: f32,
@@ -956,7 +961,8 @@ struct App {
     template_folder: String,
     attach_folder: String,
     scroll_to: Option<usize>,
-    focus_title: bool,
+    /// The note whose title field takes the keyboard next (where the keys go).
+    focus_title: Option<PathBuf>,
     live_edit: Option<(PathBuf, usize, usize)>,
     edit_buf: String,
     edit_focus: bool,
@@ -1112,8 +1118,9 @@ impl App {
             dirty: HashMap::new(),
             quit_ask: false,
             quit_anyway: false,
-            title_buf: String::new(),
-            title_for: None,
+            titles: HashMap::new(),
+            links: vec![],
+            link_choices: vec![],
             left: true,
             right: false,
             left_w: 290.0,
@@ -1135,7 +1142,7 @@ impl App {
             template_folder: "Templates".into(),
             attach_folder: String::new(),
             scroll_to: None,
-            focus_title: false,
+            focus_title: None,
             live_edit: None,
             edit_buf: String::new(),
             edit_focus: false,
@@ -2116,7 +2123,6 @@ impl App {
         let new_name = new_name.trim().replace(['/', '\\', ':'], "-");
         let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
         let old = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        self.title_for = None;
         if new_name.is_empty() || new_name == old {
             return;
         }
@@ -2233,7 +2239,7 @@ impl App {
                         t.mode = dm;
                     }
                 }
-                self.focus_title = true;
+                self.focus_title = self.current();
             }
             Act::NewCanvas => {
                 let rel = self.unique(Path::new(""), "Untitled", ".canvas");
@@ -2533,7 +2539,7 @@ impl App {
                     }
                 }
             }
-            Act::RenameCurrent => self.focus_title = true,
+            Act::RenameCurrent => self.focus_title = self.current(),
             Act::DeleteCurrent => self.confirm_delete = self.current(),
             Act::Back | Act::Forward => {
                 let to = if matches!(act, Act::Back) { self.hist_pos.checked_sub(1) } else { Some(self.hist_pos + 1).filter(|i| *i < self.hist.len()) };

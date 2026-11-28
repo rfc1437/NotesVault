@@ -1339,7 +1339,6 @@ impl App {
                 *p = n;
             }
         }
-        self.title_for = None;
         self.rescan();
         self.recard(&remap);
         // The links are rewritten in what the files hold now, also what another program wrote
@@ -1498,15 +1497,36 @@ impl App {
 
     // ---------- notesvault:// links ----------
 
-    /// Link that opens the current file from anywhere.
+    /// The known vaults (and the open one) that go by `name`, as a link's `vault=` means it.
+    fn vaults_named(&self, name: &str) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = vec![];
+        for v in self.vaults.iter().chain(self.vault.iter()) {
+            if v.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) && !found.contains(v) {
+                found.push(v.clone());
+            }
+        }
+        found
+    }
+
+    /// Link that opens the current file from anywhere. The vault goes by its name; where
+    /// several known vaults have that name, by its whole path, so the link means this one.
     pub(crate) fn uri_for(&self, rel: &Path) -> String {
-        let vault = self.vault.as_ref().and_then(|v| v.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = self.vault.as_ref().and_then(|v| v.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let vault = match &self.vault {
+            Some(v) if self.vaults_named(&name).len() > 1 => v.to_string_lossy().into_owned(),
+            _ => name,
+        };
         let file = if rel.extension().is_some_and(|e| e == "md") { rel_str(&rel.with_extension("")) } else { rel_str(rel) };
         format!("notesvault://open?vault={}&file={}", sys::pct_encode(&vault), sys::pct_encode(&file))
     }
 
     /// `notesvault://open|new|search|daily?vault=…&file=…&path=…&name=…&content=…&query=…`
     pub(crate) fn handle_uri(&mut self, uri: &str, ctx: &egui::Context) {
+        self.follow_uri(uri, None, ctx);
+    }
+
+    /// `chosen` is the vault picked for a link whose `vault=` name several vaults have.
+    fn follow_uri(&mut self, uri: &str, chosen: Option<PathBuf>, ctx: &egui::Context) {
         let Some(rest) = uri.strip_prefix("notesvault://").or_else(|| uri.strip_prefix("notesvault:")) else { return };
         let (action, query) = rest.split_once('?').unwrap_or((rest, ""));
         let action = action.trim_matches('/').to_lowercase();
@@ -1514,15 +1534,31 @@ impl App {
         let mut file = params.get("file").cloned();
         // A link that names a vault means that vault and no other: when it is not known or not
         // there, nothing is done in the open one.
-        let known = |app: &Self, is: &dyn Fn(&PathBuf) -> bool| app.vaults.iter().chain(app.vault.iter()).find(|v| is(v)).cloned();
         let named = params.get("path").or(params.get("vault"));
         let dir = if let Some(path) = params.get("path").map(PathBuf::from) {
-            // an absolute path picks the vault that contains it, or the folder it is in
-            let dir = path.is_absolute().then(|| known(self, &|v| path.starts_with(v)).or_else(|| path.parent().map(Path::to_path_buf))).flatten();
+            // an absolute path picks the vault that contains it (the innermost, where one known
+            // vault lies in another), or the folder it is in
+            let inner = self.vaults.iter().chain(self.vault.iter()).filter(|v| path.starts_with(v)).max_by_key(|v| v.components().count()).cloned();
+            let dir = path.is_absolute().then(|| inner.or_else(|| path.parent().map(Path::to_path_buf))).flatten();
             file = dir.as_ref().and_then(|d| path.strip_prefix(d).ok()).map(rel_str);
             dir
+        } else if let Some(name) = params.get("vault") {
+            // by its whole path (as `uri_for` writes it where names are shared), else by its name
+            let whole = self.vaults.iter().chain(self.vault.iter()).find(|v| v.to_string_lossy() == *name).cloned();
+            let mut same = self.vaults_named(name);
+            match (whole.or(chosen), same.len()) {
+                (Some(dir), _) => Some(dir),
+                (None, 0 | 1) => same.pop(),
+                (None, _) => {
+                    // An older link, or one written by hand: which vault it means is asked first,
+                    // and nothing is opened, made or left before the answer.
+                    self.link_choices.push((uri.to_string(), same));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    return;
+                }
+            }
         } else {
-            params.get("vault").and_then(|name| known(self, &|v| v.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) || v.to_string_lossy() == *name))
+            None
         };
         if let Some(named) = named {
             let Some(dir) = dir.filter(|d| d.is_dir()) else {
@@ -1534,6 +1570,14 @@ impl App {
                 return; // the open vault could not be left: nothing is opened in the wrong one
             }
         }
+        if self.vault.is_none() {
+            self.error = Some((crate::i18n::tr("The link names no vault, and none is open. Open a vault, then follow the link again.").to_string(), None));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            return;
+        }
+        // what the link does is seen: the vault manager gives way to the vault
+        self.manage = false;
+        self.new_vault = None;
         match action.as_str() {
             "open" => {
                 if let Some(f) = file {
@@ -1553,6 +1597,36 @@ impl App {
             _ => {}
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// The question which vault a link means, where several known vaults have the name it
+    /// gives. Until one is picked the link does nothing; "Cancel" drops it.
+    pub(crate) fn link_choice_ui(&mut self, ctx: &egui::Context, p: &Pal) {
+        let Some((uri, dirs)) = self.link_choices.first().cloned() else { return };
+        let mut picked = None;
+        egui::Area::new(Id::new("linkchoice")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.accent)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
+                ui.set_max_width(520.0);
+                ui.label(crate::i18n::tr("Several vaults have the name this link gives. Which one is meant?"));
+                ui.label(RichText::new(&uri).size(12.5).color(p.muted));
+                ui.add_space(6.0);
+                for d in &dirs {
+                    if ui.button(d.display().to_string()).clicked() {
+                        picked = Some(Some(d.clone()));
+                    }
+                }
+                ui.add_space(6.0);
+                if ui.button(crate::i18n::tr("Cancel")).clicked() {
+                    picked = Some(None);
+                }
+            });
+        });
+        if let Some(dir) = picked {
+            self.link_choices.remove(0);
+            if let Some(dir) = dir {
+                self.follow_uri(&uri, Some(dir), ctx);
+            }
+        }
     }
 }
 
