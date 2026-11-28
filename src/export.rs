@@ -11,6 +11,7 @@ const MARGIN: f32 = 56.0;
 fn win_ansi(c: char) -> u8 {
     match c {
         ' '..='~' => c as u8,
+        '\t' => b' ', // outside code a tab is a gap between words
         '\u{a0}'..='\u{ff}' => c as u32 as u8,
         '€' => 0x80,
         '…' => 0x85,
@@ -76,6 +77,7 @@ fn layout(title: &str, md: &str) -> Vec<(Font, f32, f32, String, f32)> {
     let body = crate::props::parse(md).map_or(0, |(_, s)| s);
     let mut code = false;
     for line in md.split('\n').skip(body) {
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let t = line.trim_start();
         let indent = (line.len() - t.len()) as f32 * 4.0;
         if t.starts_with("```") {
@@ -83,7 +85,7 @@ fn layout(title: &str, md: &str) -> Vec<(Font, f32, f32, String, f32)> {
             continue;
         }
         if code {
-            out.push((Font::Mono, 9.5, 12.0, line.to_string(), 0.0));
+            out.push((Font::Mono, 9.5, 12.0, untab(line), 0.0));
         } else if let Some((lvl, h)) = crate::md::heading(t) {
             out.push((Font::Bold, [0.0, 18.0, 15.5, 13.5, 12.0, 11.0, 11.0][lvl], 0.0, plain(h), 10.0));
         } else if let Some(r) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] ")) {
@@ -105,10 +107,27 @@ fn layout(title: &str, md: &str) -> Vec<(Font, f32, f32, String, f32)> {
     out
 }
 
+/// Tabs as spaces up to the next multiple of four columns (the base fonts have no tab).
+fn untab(s: &str) -> String {
+    let mut out = String::new();
+    let mut col = 0;
+    for c in s.chars() {
+        let n = if c == '\t' { 4 - col % 4 } else { 1 };
+        out.extend(std::iter::repeat_n(if c == '\t' { ' ' } else { c }, n));
+        col += n;
+    }
+    out
+}
+
 /// Word-wrap by an average glyph width (Helvetica ≈ 0.52 em, Courier 0.6 em).
+/// Code (`mono`) keeps every column and is cut at the edge like a terminal does.
 fn wrap(text: &str, size: f32, width: f32, mono: bool) -> Vec<String> {
     let per = size * if mono { 0.6 } else { 0.52 };
     let max = ((width / per) as usize).max(10);
+    if mono {
+        let cs: Vec<char> = text.chars().collect();
+        return if cs.is_empty() { vec![String::new()] } else { cs.chunks(max).map(|c| c.iter().collect()).collect() };
+    }
     let mut lines = vec![];
     let mut cur = String::new();
     for word in text.split(' ') {
@@ -190,5 +209,40 @@ mod tests {
         let pdf = hayro::hayro_syntax::Pdf::new(bytes).expect("parses");
         assert!(pdf.pages().len() >= 2);
         assert_eq!(super::plain("**b** [[X|y]] [t](u)"), "b y t");
+    }
+
+    /// The text of each line the PDF shows, with whether it is set in the code font.
+    fn shown(bytes: &[u8]) -> Vec<(bool, String)> {
+        let text = String::from_utf8_lossy(bytes);
+        let mut out = vec![];
+        for l in text.lines().filter(|l| l.starts_with("BT /")) {
+            let (a, e) = (l.find(" Td (").expect("text") + 5, l.rfind(") Tj ET").expect("text"));
+            out.push((l.starts_with("BT /F3 "), l[a..e].replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")));
+        }
+        out
+    }
+
+    #[test]
+    fn code_keeps_its_whitespace_and_prose_still_wraps() {
+        let wide = format!("    let table = [{}];  // end", (0..40).map(|i| format!("{i:>4},  ")).collect::<String>());
+        let prose = "Plain words wrap as before. ".repeat(12);
+        let md = format!("Two  spaces   stay\tapart.\n\n```rust\nfn main() {{\n    if a  ==  b {{\n\tx\t= (1);\n\t\tdeep();  \n  \n\n{wide}\n    }}\r\n}}\n```\n\n{}\n", prose.trim_end());
+        let bytes = super::pdf("Code", &md);
+        hayro::hayro_syntax::Pdf::new(bytes.clone()).expect("parses");
+        let lines = shown(&bytes);
+        let code: Vec<&str> = lines.iter().filter(|l| l.0).map(|l| l.1.as_str()).collect();
+        // indentation, repeated spaces, tabs to the next stop, trailing and blank-only lines
+        assert_eq!(code[..6], ["fn main() {", "    if a  ==  b {", "    x   = (1);", "        deep();  ", "  ", ""]);
+        assert_eq!(code[code.len() - 2..], ["    }", "}"], "a line ending of the file is not text");
+        // a line too long for the page is cut, with nothing dropped or added at the cuts
+        let cut = &code[6..code.len() - 2];
+        assert!(cut.len() > 1 && cut.iter().all(|l| l.chars().count() <= 82), "{cut:?}");
+        assert_eq!(cut.concat(), wide);
+
+        let text: Vec<&str> = lines.iter().filter(|l| !l.0).map(|l| l.1.as_str()).collect();
+        assert_eq!(text[1], "Two  spaces   stay apart.");
+        let wrapped: Vec<&str> = text.iter().copied().filter(|l| l.starts_with("Plain") || l.ends_with("before.") || l.contains(" wrap ")).collect();
+        assert!(wrapped.len() > 1 && wrapped.iter().all(|l| l.chars().count() <= 84 && *l == l.trim()), "{wrapped:?}");
+        assert_eq!(wrapped.join(" "), prose.trim_end());
     }
 }
