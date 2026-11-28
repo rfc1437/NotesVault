@@ -1060,7 +1060,8 @@ impl App {
         self.live_edit = None;
         self.rescan();
         // the cards of the source in the canvases show the target from now on, as after a rename
-        let (cards, unread) = self.recard(&remap);
+        let (cards, mut unread) = self.recard(&remap);
+        unread.extend(self.unread_referrer(&|_| None));
         self.flush();
         // The merge is whole once the links and the cards are on disk. Until then what was
         // written down stays (the stage folder with it), and they are made again from it:
@@ -1536,7 +1537,10 @@ impl App {
     /// A file whose bytes can be read but are no text is not among them: it holds no links
     /// the app could follow.
     fn unread_referrer(&self, links: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-        let v = self.vault.clone()?;
+        let v = self.vault.as_ref()?;
+        if let Some(folder) = self.blind.first() {
+            return Some(if folder.as_os_str().is_empty() { v.clone() } else { folder.clone() });
+        }
         let unread = |rel: &Path| matches!(fs::read_to_string(v.join(rel)), Err(e) if e.kind() != std::io::ErrorKind::InvalidData);
         let notes = self.notes.iter().filter(|n| self.unreadable.contains(&n.rel) || (!n.links.is_empty() && md::retarget(&n.text, links).is_some())).map(|n| &n.rel);
         let canvases = self.files.iter().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) && !self.canvases.contains_key(*f));
@@ -1546,7 +1550,7 @@ impl App {
     /// Notes that could not be read when the vault was last read are read again: one that
     /// can be read by now takes part in what follows with its links and aliases.
     fn reread_unread(&mut self) {
-        if self.unreadable.iter().any(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))) {
+        if !self.blind.is_empty() || self.unreadable.iter().any(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))) {
             self.rescan();
         }
     }

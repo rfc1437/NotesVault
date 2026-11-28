@@ -624,7 +624,7 @@ fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>
     let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
         Ok(entries) => entries,
         Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
+            if dir == root || e.kind() != std::io::ErrorKind::NotFound {
                 blind.push(dir.strip_prefix(root).unwrap().to_path_buf());
             }
             return;

@@ -172,3 +172,37 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
     app.rescan();
     assert!(app.note(plan).is_none() && app.current().is_none());
 }
+
+#[test]
+fn rename_waits_for_referrers_in_an_unlisted_folder() {
+    let (v, _) = Vault::open("unlisted-referrers", &[("Old.md", b"note")]);
+    let sub = v.0.join("Sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("Ref.md"), "[[Old]]").unwrap();
+    fs::write(sub.join("Board.canvas"), CARD).unwrap();
+    mode(&sub, 0o000);
+    let mut app = reopen(&v.0);
+    app.rename("Old.md".into(), "New".into());
+    mode(&sub, 0o700);
+    assert!(v.0.join("Old.md").is_file());
+    assert!(told(&mut app, "Sub"));
+    app.rename("Old.md".into(), "New".into());
+    assert!(v.0.join("New.md").is_file());
+    assert_eq!(fs::read_to_string(sub.join("Ref.md")).unwrap(), "[[New]]");
+    assert!(fs::read_to_string(sub.join("Board.canvas")).unwrap().contains("\"New.md\""));
+}
+
+#[test]
+fn an_unavailable_vault_root_keeps_the_current_note_until_it_returns() {
+    let (v, mut app) = Vault::open("missing-root", &[("Old.md", b"body")]);
+    let away = v.0.with_extension("offline");
+    fs::rename(&v.0, &away).unwrap();
+    app.rescan();
+    fs::rename(&away, &v.0).unwrap();
+    assert_eq!(app.current().as_deref(), Some(Path::new("Old.md")));
+    assert_eq!(app.note(Path::new("Old.md")).unwrap().text, "body");
+    assert!(!app.blind.is_empty());
+    app.rescan();
+    assert!(app.blind.is_empty());
+    assert_eq!(app.current().as_deref(), Some(Path::new("Old.md")));
+}
