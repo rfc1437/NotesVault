@@ -1062,7 +1062,7 @@ impl App {
 
     /// A note named by the current time (YYYYMMDDHHmm), like a Zettelkasten id.
     pub(crate) fn unique_note(&mut self) {
-        let id = jiff::Zoned::now().strftime("%Y%m%d%H%M").to_string();
+        let id = now().strftime("%Y%m%d%H%M").to_string();
         let rel = self.unique(Path::new(&self.unique_folder), &id, ".md");
         self.create(rel, "");
     }

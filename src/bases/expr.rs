@@ -188,7 +188,7 @@ pub fn format_date(d: &DateTime, fmt: &str) -> String {
 }
 
 pub fn now_local() -> DateTime {
-    jiff::Zoned::now().datetime()
+    crate::now().datetime()
 }
 
 // ---------------- parser ----------------

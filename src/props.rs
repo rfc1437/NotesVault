@@ -474,20 +474,27 @@ pub fn kind(p: &Prop) -> Kind {
         Val::Text(s, quoted) => {
             if k == "aliases" || k == "cssclasses" {
                 Kind::List
-            } else if *quoted || s.is_empty() {
+            } else if *quoted {
                 Kind::Text
-            } else if is_date(s) {
-                Kind::Date
-            } else if s.len() >= 16 && s.get(..10).is_some_and(is_date) && s.as_bytes()[10] == b'T' {
-                Kind::DateTime
-            } else if s == "true" || s == "false" {
-                Kind::Bool
-            } else if s.parse::<f64>().is_ok() {
-                Kind::Number
             } else {
-                Kind::Text
+                plain_kind(s)
             }
         }
+    }
+}
+
+/// The type an unquoted scalar reads as.
+fn plain_kind(s: &str) -> Kind {
+    if is_date(s) {
+        Kind::Date
+    } else if s.len() >= 16 && s.get(..10).is_some_and(is_date) && s.as_bytes()[10] == b'T' {
+        Kind::DateTime
+    } else if s == "true" || s == "false" {
+        Kind::Bool
+    } else if s.parse::<f64>().is_ok() {
+        Kind::Number
+    } else {
+        Kind::Text
     }
 }
 
@@ -545,14 +552,27 @@ fn convert(v: &Val, to: Kind) -> Val {
         Val::List(_) => items(v).join(", "),
         Val::Raw(r) => r.join(" "),
     };
+    let (date, time) = date_time();
     match to {
+        // quoted where it would read as another type: "5" and "true" stay the text they are
+        Kind::Text => Val::Text(text.clone(), plain_kind(&text) != Kind::Text),
         Kind::List | Kind::Tags => Val::List(listed(v, to == Kind::Tags)),
         Kind::Bool => Val::Text(if text == "true" { "true".into() } else { "false".into() }, false),
-        Kind::Date if !is_date(&text) => Val::Text(now(0).0, false),
-        Kind::DateTime if !(text.len() >= 16 && is_date(&text[..10])) => Val::Text(format!("{}T{}", now(0).0, now(0).1), false),
+        Kind::Date if !is_date(&text) => Val::Text(date, false),
+        Kind::DateTime if plain_kind(&text) != Kind::DateTime => Val::Text(format!("{date}T{time}"), false),
         Kind::Number if text.parse::<f64>().is_err() => Val::Text("0".into(), false),
         _ => Val::Text(text, false),
     }
+}
+
+/// The properties of `text` after picking `to[i]` in the type menu of the i-th one.
+#[cfg(test)]
+pub(crate) fn retyped(text: &str, to: &[Kind]) -> Vec<Prop> {
+    let (mut props, _) = parse(text).unwrap();
+    for (p, k) in props.iter_mut().zip(to) {
+        p.val = convert(&p.val, *k);
+    }
+    props
 }
 
 fn ymd(s: &str) -> Option<jiff::civil::Date> {
@@ -692,11 +712,10 @@ impl App {
                     (Kind::Raw, Val::Raw(r)) => {
                         ui.label(RichText::new(r.iter().skip(1).map(|l| l.trim()).collect::<Vec<_>>().join("  ")).monospace().size(13.0).color(p.muted));
                     }
-                    (_, Val::Text(s, q)) => {
-                        // text, number and date-time edit as plain text
+                    (_, Val::Text(s, _)) => {
+                        // text, number and date-time edit as plain text; quotes stay, so text stays text
                         let r = ui.add(egui::TextEdit::singleline(s).hint_text(crate::i18n::tr("Empty")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).font(FontId::proportional(15.0)));
                         if r.changed() {
-                            *q = false;
                             changed = true;
                         }
                     }

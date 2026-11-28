@@ -565,7 +565,7 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
 
 /// Commands offered after typing "/" in the editor.
 pub fn slash_commands() -> Vec<(&'static str, EditOp)> {
-    let now = jiff::Zoned::now();
+    let now = crate::now();
     vec![
         ("Heading 1", EditOp::Line(LineOp::Heading(1))),
         ("Heading 2", EditOp::Line(LineOp::Heading(2))),

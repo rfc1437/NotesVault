@@ -251,3 +251,118 @@ fn merge_retry_after_final_trash_move_fails_preserves_preexisting_identical_text
     assert!(refs.ends_with("|source]]"));
     assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
 }
+
+/// Run `f` with the clock at `local` (an RFC 9557 time), the way every "now" in the app reads it.
+fn at_time(local: &str, f: impl FnOnce()) {
+    TEST_NOW.with(|n| *n.borrow_mut() = Some(local.parse().unwrap()));
+    f();
+    TEST_NOW.with(|n| *n.borrow_mut() = None);
+}
+
+#[test]
+fn current_time_is_the_local_one_on_both_sides_of_the_utc_day() {
+    // (local now, its date, time and unique id): UTC is a day behind in the first, a day ahead in the second
+    let cases = [
+        ("2026-03-01T00:30:00+02:00[+02:00]", "2026-03-01", "00:30", "202603010030"),
+        ("2026-12-31T23:45:00-05:00[-05:00]", "2026-12-31", "23:45", "202612312345"),
+    ];
+    for (i, (local, date, time, id)) in cases.into_iter().enumerate() {
+        let template = b"{{title}} {{date}} {{time}}";
+        let (vault, mut app) = Vault::open(&format!("local-day-{i}"), &[("T.md", template)]);
+        let ctx = egui::Context::default();
+        at_time(local, || {
+            assert_eq!(date_time(), (date.to_string(), time.to_string()));
+
+            app.apply(Act::Daily, &ctx);
+            assert!(vault.0.join(format!("{date}.md")).exists(), "daily note of the local day, {local}");
+            assert_eq!(app.current(), Some(PathBuf::from(format!("{date}.md"))));
+
+            app.apply(Act::InsertTemplate("T.md".into()), &ctx);
+            assert_eq!(app.note(Path::new(&format!("{date}.md"))).unwrap().text, format!("\n{date} {date} {time}"), "template in the new, empty daily note");
+
+            app.unique_note();
+            assert!(vault.0.join(format!("{id}.md")).exists(), "unique note, {local}");
+
+            let slash = |name: &str| match complete::slash_commands().into_iter().find(|(n, _)| *n == name) {
+                Some((_, complete::EditOp::Insert(s))) => s,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!((slash("Today's date"), slash("Current time")), (date.to_string(), time.to_string()));
+
+            for (menu, want) in [("ins_date", date), ("ins_time", time)] {
+                app.menu_command(menu, &ctx, &mut vec![]);
+                assert!(matches!(&app.edit_op, Some(complete::EditOp::Insert(s)) if s == want), "{menu}: {:?}", app.edit_op);
+            }
+
+            // the type menu's defaults, as they are written to the note
+            let out = props::replace("---\nd: x\nt: x\n---\n", &props::retyped("---\nd: x\nt: x\n---\n", &[props::Kind::Date, props::Kind::DateTime]));
+            assert_eq!(out, format!("---\nd: {date}\nt: {date}T{time}\n---\n"));
+        });
+    }
+}
+
+/// The offset is the one of the instant asked about: no value from before a DST change survives it.
+#[test]
+fn local_time_follows_a_dst_change_while_running() {
+    let Ok(tz) = jiff::tz::TimeZone::get("Europe/Berlin") else { return }; // no time zone database here
+    let before: jiff::Timestamp = "2026-03-29T00:59:00Z".parse().unwrap();
+    for (minutes, want) in [(0, "01:59"), (2, "03:01")] {
+        let z = (before + jiff::Span::new().minutes(minutes)).to_zoned(tz.clone());
+        TEST_NOW.with(|n| *n.borrow_mut() = Some(z));
+        assert_eq!(date_time(), ("2026-03-29".to_string(), want.to_string()));
+    }
+    TEST_NOW.with(|n| *n.borrow_mut() = None);
+}
+
+#[test]
+fn type_changes_survive_writing_and_reading_back() {
+    use props::Kind;
+    // short and long non-ASCII text: byte 10 is inside a character in the long ones
+    for text in ["ä", "ääääääää", "2026-01-0é 12:00x", "日本語のテキスト、日付ではない", "\"quoted ünïcode text\""] {
+        let src = format!("---\nk: {text}\n---\n");
+        at_time("2026-03-01T00:30:00+02:00[+02:00]", || {
+            let out = props::replace(&src, &props::retyped(&src, &[Kind::DateTime]));
+            assert_eq!(out, "---\nk: 2026-03-01T00:30\n---\n", "{text}");
+        });
+    }
+    // a date and time stays the one it is
+    let src = "---\nk: 2024-05-06T07:08\n---\n";
+    assert_eq!(props::replace(src, &props::retyped(src, &[Kind::DateTime])), src);
+
+    // to Text: the value keeps its characters and is text when read back, by us and by YAML
+    for (value, from) in [("5", Kind::Number), ("-4.5", Kind::Number), ("true", Kind::Bool), ("2024-05-06", Kind::Date), ("2024-05-06T07:08", Kind::DateTime)] {
+        let src = format!("---\nk: {value}\n---\n");
+        let (ps, _) = props::parse(&src).unwrap();
+        assert!(props::kind(&ps[0]) == from, "{value}");
+        let out = props::replace(&src, &props::retyped(&src, &[Kind::Text]));
+        let (ps, _) = props::parse(&out).unwrap();
+        assert!(props::kind(&ps[0]) == Kind::Text, "{out}");
+        assert_eq!(ps[0].val, props::Val::Text(value.into(), true), "{out}");
+        let yaml = yaml_rust2::YamlLoader::load_from_str(out.strip_prefix("---\n").unwrap().split_once("\n---").unwrap().0).unwrap();
+        assert_eq!(yaml[0]["k"].as_str(), Some(value), "{out}");
+        // and back again
+        let back = props::replace(&out, &props::retyped(&out, &[from]));
+        assert_eq!(back, src);
+    }
+    // text that is text anyway gets no quotes it does not need
+    let src = "---\nk: [a, b]\n---\n";
+    assert_eq!(props::replace(src, &props::retyped(src, &[Kind::Text])), "---\nk: a, b\n---\n");
+}
+
+/// Typing into a value the user made Text does not turn it back into a number.
+#[test]
+fn editing_a_value_converted_to_text_keeps_it_text() {
+    let rel = Path::new("A.md");
+    let src = "---\nn: 5\n---\nbody";
+    let mut app = App::new();
+    app.notes.push(Note::new(rel.into(), props::replace(src, &props::retyped(src, &[props::Kind::Text]))));
+    assert_eq!(app.note(rel).unwrap().text, "---\nn: \"5\"\n---\nbody");
+    let ctx = egui::Context::default();
+    let mut draw = |ui: &mut egui::Ui| app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
+    assert!(click_label(&ctx, "5", &mut draw));
+    frame(&ctx, vec![egui::Event::Text("7".into())], "", &mut draw);
+    let text = app.note(rel).unwrap().text.clone();
+    let (ps, _) = props::parse(&text).unwrap();
+    assert!(matches!(&ps[0].val, props::Val::Text(s, true) if s.len() == 2 && s.contains('7')), "the edit happened and kept the quotes: {text}");
+    assert!(props::kind(&ps[0]) == props::Kind::Text, "{text}");
+}

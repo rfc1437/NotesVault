@@ -416,22 +416,23 @@ fn rel_str(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// (YYYY-MM-DD, HH:MM) for "now" in the given offset.
-fn now(offset: i64) -> (String, String) {
-    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64 + offset;
-    let days = secs.div_euclid(86400);
-    let sod = secs.rem_euclid(86400);
-    // civil-from-days (Howard Hinnant)
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    (format!("{y:04}-{m:02}-{d:02}"), format!("{:02}:{:02}", sod / 3600, sod % 3600 / 60))
+#[cfg(test)]
+thread_local!(pub(crate) static TEST_NOW: std::cell::RefCell<Option<jiff::Zoned>> = const { std::cell::RefCell::new(None) });
+
+/// The local time of one operation. Read it once per operation, so its date and time agree;
+/// the zone offset is the one in force at that instant (never a cached one).
+pub(crate) fn now() -> jiff::Zoned {
+    #[cfg(test)]
+    if let Some(z) = TEST_NOW.with(|n| n.borrow().clone()) {
+        return z;
+    }
+    jiff::Zoned::now()
+}
+
+/// (YYYY-MM-DD, HH:MM) of one local "now".
+pub(crate) fn date_time() -> (String, String) {
+    let z = now();
+    (z.strftime("%Y-%m-%d").to_string(), z.strftime("%H:%M").to_string())
 }
 
 /// 2568 -> "2,568"
@@ -960,7 +961,6 @@ struct App {
     graph: Option<Graph>,
     graph_pan: Vec2,
     graph_zoom: f32,
-    tz: i64,
     shot: Option<(PathBuf, usize)>,
     shot_done: Arc<Mutex<bool>>,
     ac: complete::Ac,
@@ -1134,7 +1134,6 @@ impl App {
             graph: None,
             graph_pan: Vec2::ZERO,
             graph_zoom: 1.0,
-            tz: sys::tz_offset(),
             shot: None,
             shot_done: Arc::new(Mutex::new(false)),
             ac: complete::Ac::default(),
@@ -1319,7 +1318,7 @@ impl App {
     /// Save a pasted picture as an attachment.
     fn save_pasted(&mut self, img: &egui::ColorImage) -> Option<PathBuf> {
         let v = self.vault.clone()?;
-        let (d, t) = now(self.tz);
+        let (d, t) = date_time();
         let folder = PathBuf::from(&self.attach_folder);
         let _ = fs::create_dir_all(v.join(&folder));
         let rel = self.unique(&folder, &format!("Pasted image {d} {}", t.replace(':', ".")), ".png");
@@ -1330,7 +1329,7 @@ impl App {
         use complete::{EditOp, LineOp};
         let key = |k: Key, m: Modifiers| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m };
         let push = |e: egui::Event| ctx.input_mut(|i| i.events.push(e));
-        let (d, t) = now(self.tz);
+        let (d, t) = date_time();
         let op = |o: EditOp| Some(o);
         self.edit_op = match id {
             "bold" => op(EditOp::Wrap("**", "**")),
@@ -2301,7 +2300,7 @@ impl App {
             }
             Act::Graph => self.show_tab(Tab::Graph, true, true),
             Act::Daily => {
-                let (d, _) = now(self.tz);
+                let (d, _) = date_time();
                 match self.resolve(&d) {
                     Some(p) => self.open(p, true),
                     None => self.create(PathBuf::from(format!("{d}.md")), ""),
@@ -2315,7 +2314,7 @@ impl App {
             }
             Act::InsertTemplate(t) => {
                 if let (Some(rel), Some(tpl)) = (self.current(), self.note(&t).map(|n| n.text.clone())) {
-                    let (d, time) = now(self.tz);
+                    let (d, time) = date_time();
                     let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                     let body = tpl.replace("{{title}}", &title).replace("{{date}}", &d).replace("{{time}}", &time);
                     self.insert_text(&rel, &body);
@@ -3728,6 +3727,5 @@ mod tests {
         assert_eq!(thousands(2568), "2,568");
         assert_eq!(thousands(454), "454");
         assert_eq!(thousands(1234567), "1,234,567");
-        assert_eq!(now(0).0.len(), 10);
     }
 }

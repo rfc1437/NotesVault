@@ -1,11 +1,6 @@
 //! Small OS helpers.
 use std::path::Path;
 
-/// Local time zone offset in seconds.
-pub fn tz_offset() -> i64 {
-    jiff::Zoned::now().offset().seconds() as i64
-}
-
 /// Open an attachment (PDF, audio, …) in the system's default app.
 pub fn open_external(p: &Path) {
     #[cfg(target_os = "macos")]
