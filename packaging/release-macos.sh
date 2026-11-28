@@ -31,12 +31,20 @@ DMG="$DIST/$APP_NAME-$VERSION.dmg"
 # CARGO_TARGET_DIR and Cargo's configuration, and a file from an earlier build may still lie in
 # target/release, so the path is taken from Cargo's own report and never guessed.
 cargo_exe() {
-    local json
-    json=$(cargo build --release --message-format=json-render-diagnostics "$@") || exit 1
-    EXE=$(sed -nE '/"reason":"compiler-artifact"/{/"kind":\["bin"\]/{/"name":"'"$BIN"'"/s/.*"executable":"(([^"\\]|\\.)*)".*/\1/p;};}' <<<"$json" | tail -1)
-    # ponytail: the path is read as it stands in the JSON; one that needs an escape (a quote or
-    # a backslash in a folder name) is refused. Decode it with plutil or jq if that ever matters.
-    if [[ -z "$EXE" || "$EXE" == *\\* || ! -f "$EXE" ]]; then
+    # Cargo's report is JSON, a message a line; python3 (it comes with the build tools) decodes
+    # it, so any folder name is read as it is. A build that fails fails the pipeline.
+    EXE=$(cargo build --release --message-format=json-render-diagnostics "$@" | python3 -c '
+import json, sys
+exe = ""
+for line in sys.stdin:
+    if not line.startswith("{"):
+        continue
+    m = json.loads(line)
+    target = m.get("target") or {}
+    if m.get("reason") == "compiler-artifact" and target.get("name") == sys.argv[1] and "bin" in target.get("kind", []) and m.get("executable"):
+        exe = m["executable"]
+sys.stdout.write(exe)' "$BIN") || exit 1
+    if [[ ! -f "$EXE" ]]; then
         echo "cargo did not report a usable $BIN executable (got '$EXE')" >&2
         exit 1
     fi

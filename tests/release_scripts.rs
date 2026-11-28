@@ -6,13 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::{env, fs};
 
-/// A copy of what a release script reads, in a folder of its own, with a `cargo` that "builds"
-/// into `custom target dir` and reports it the way Cargo does.
+/// A copy of what a release script reads, in a new folder of its own (never one that was there),
+/// with a `cargo` that "builds" into `$FAKE_TARGET` and reports it the way Cargo does.
 fn fixture(name: &str, cargo: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let root = env::temp_dir().join(format!("nv release {name} {}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("bin")).unwrap();
+    let root = (0..).map(|i| env::temp_dir().join(format!("nv release {name} {}-{i}", std::process::id()))).find(|d| fs::create_dir(d).is_ok()).unwrap();
+    fs::create_dir(root.join("bin")).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
     for f in ["Cargo.toml", "LICENSE", "README.md"] {
         fs::copy(repo.join(f), root.join(f)).unwrap();
@@ -27,9 +26,10 @@ fn fixture(name: &str, cargo: &str) -> PathBuf {
     root
 }
 
-fn run(root: &Path, cmd: &mut Command) -> Output {
+/// Run with the stand-in `cargo`, which builds into the folder `target` of the fixture.
+fn run(root: &Path, target: &str, cmd: &mut Command) -> Output {
     let path = format!("{}:{}", root.join("bin").display(), env::var("PATH").unwrap());
-    cmd.env("PATH", path).env("FAKE_TARGET", root.join("custom target dir")).env_remove("CARGO_TARGET_DIR").output().unwrap()
+    cmd.env("PATH", path).env("FAKE_TARGET", root.join(target)).env_remove("CARGO_TARGET_DIR").output().unwrap()
 }
 
 fn said(o: &Output) -> String {
@@ -41,11 +41,14 @@ fn version() -> String {
     toml.lines().find_map(|l| l.strip_prefix("version = \"")).unwrap().trim_end_matches('"').to_string()
 }
 
-/// What Cargo prints for a build script, a library of the same name's package and the program.
+/// What Cargo prints for a build script, another program and the program, as the JSON it is:
+/// a quote or a backslash in a path is escaped.
 const REPORT: &str = r#"
+json() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
+exe_json=$(json "$exe")
 echo '{"reason":"compiler-artifact","package_id":"path+file:///x#notes-vault@0.1.1","target":{"kind":["custom-build"],"crate_types":["bin"],"name":"build-script-build"},"filenames":["/x/build-script-build"],"executable":null,"fresh":false}'
 echo '{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#other@1.0.0","target":{"kind":["bin"],"crate_types":["bin"],"name":"other"},"filenames":["/x/other"],"executable":"/x/other","fresh":false}'
-echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x#notes-vault@0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault\"},\"filenames\":[\"$exe\"],\"executable\":\"$exe\",\"fresh\":false}"
+echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x#notes-vault@0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault\"},\"filenames\":[\"$exe_json\"],\"executable\":\"$exe_json\",\"fresh\":false}"
 echo '{"reason":"build-finished","success":true}'
 "#;
 
@@ -81,6 +84,9 @@ case "$t" in aarch64*) cp "$FAKE_SLICES/arm" "$exe" ;; *) cp "$FAKE_SLICES/x86" 
         dir
     }
 
+    /// A target directory as legal as any: spaces, quotes and a backslash in its name.
+    const TARGET: &str = r#"custom "target" \dir's"#;
+
     fn release(name: &str, universal: bool) -> (PathBuf, String) {
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
@@ -89,7 +95,7 @@ case "$t" in aarch64*) cp "$FAKE_SLICES/arm" "$exe" ;; *) cp "$FAKE_SLICES/x86" 
             fs::create_dir_all(root.join(stale)).unwrap();
             fs::copy(slices.join(if universal { "x86" } else { "arm" }), root.join(stale).join("notes-vault")).unwrap();
         }
-        let o = run(&root, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", if universal { "1" } else { "0" }).env_remove("SIGN_IDENTITY").env_remove("NOTARY_PROFILE"));
+        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", if universal { "1" } else { "0" }).env_remove("SIGN_IDENTITY").env_remove("NOTARY_PROFILE"));
         assert!(o.status.success(), "{}", said(&o));
         let app = root.join("dist/NotesVault.app");
         assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&app).status().unwrap().success());
@@ -120,8 +126,18 @@ case "$t" in aarch64*) cp "$FAKE_SLICES/arm" "$exe" ;; *) cp "$FAKE_SLICES/x86" 
         let root = fixture("mac silent", "#!/bin/bash\necho '{\"reason\":\"build-finished\",\"success\":true}'\n");
         fs::create_dir_all(root.join("target/release")).unwrap();
         fs::copy("/usr/bin/true", root.join("target/release/notes-vault")).unwrap();
-        let o = run(&root, Command::new("bash").arg(root.join("packaging/release-macos.sh")));
+        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")));
         assert!(!o.status.success() && said(&o).contains("did not report") && !root.join("dist").exists(), "{}", said(&o));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_build_that_fails_packs_nothing_though_it_reported_an_executable() {
+        let root = fixture("mac failed", &format!("{CARGO}{REPORT}echo 'error: could not compile' >&2\nexit 101\n"));
+        let slices = slices(&root);
+        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices));
+        assert!(root.join(TARGET).join("release/notes-vault").is_file(), "the build got as far as an executable");
+        assert!(!o.status.success() && said(&o).contains("could not compile") && !root.join("dist").exists(), "{}", said(&o));
         fs::remove_dir_all(root).unwrap();
     }
 }
@@ -137,9 +153,9 @@ out="$FAKE_TARGET/x86_64-pc-windows-gnu/release"
 mkdir -p "$out"
 exe="$out/notes-vault.exe"
 printf 'built now' > "$exe"
+case "$FAKE_LOADER" in beside | both) printf 'loader beside' > "$out/WebView2Loader.dll" ;; esac
 case "$FAKE_LOADER" in
-    beside) printf 'loader beside' > "$out/WebView2Loader.dll" ;;
-    crate)
+    crate | both)
         sys="$FAKE_TARGET/build dir/webview2-com-sys-0123/out"
         mkdir -p "$sys/x64" "$sys/arm64"
         printf 'loader of crate' > "$sys/x64/WebView2Loader.dll"
@@ -170,7 +186,7 @@ esac
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("notes-vault.exe"), "stale").unwrap();
         fs::write(stale.join("WebView2Loader.dll"), "stale loader").unwrap();
-        let o = run(&root, Command::new(&pwsh).args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&seven).env("FAKE_LOADER", loader));
+        let o = run(&root, "custom target dir", Command::new(&pwsh).args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&seven).env("FAKE_LOADER", loader));
         let folder = format!("NotesVault-{}-windows-x64", version());
         let archive = root.join(format!("dist/{folder}.7z"));
         let result = if o.status.success() {
@@ -208,6 +224,12 @@ esac
         let files = files.unwrap();
         assert_eq!(packed(&files, "notes-vault.exe"), "built now");
         assert_eq!(packed(&files, "WebView2Loader.dll"), "loader of crate");
+    }
+
+    #[test]
+    fn loader_of_this_build_goes_before_one_lying_beside_the_executable() {
+        let Some(files) = release("win both", "both") else { return };
+        assert_eq!(packed(&files.unwrap(), "WebView2Loader.dll"), "loader of crate");
     }
 
     #[test]

@@ -124,13 +124,13 @@ try {
 
     Copy-Item -LiteralPath $Exe -Destination $Folder
     if ($Gnu) {
-        # The program refuses to start without the WebView2 loader. build.rs puts it next to the
-        # executable where it can; the webview2-com-sys build always leaves one in its own
-        # output folder, which Cargo reports.
-        $Dlls = @(Join-Path $OutDir 'WebView2Loader.dll')
-        $Dlls += @($Messages |
+        # The program refuses to start without the WebView2 loader. The webview2-com-sys build
+        # of this very run leaves one in its output folder, which Cargo reports: that one first.
+        # Failing that, the copy build.rs puts next to the executable where it can.
+        $Dlls = @($Messages |
             Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -match '(^|[#/])webview2-com-sys[@ #]' } |
             ForEach-Object { Join-Path (Join-Path $_.out_dir $Arch) 'WebView2Loader.dll' })
+        $Dlls += Join-Path $OutDir 'WebView2Loader.dll'
         $Dll = $Dlls | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if (-not $Dll) { throw "WebView2Loader.dll is missing; the GNU build needs it (see build.rs). Looked in: $($Dlls -join ', ')" }
         Copy-Item -LiteralPath $Dll -Destination $Folder

@@ -134,49 +134,110 @@ mod tests {
         assert_eq!(super::pct_decode("%C3%A9%2x%+f"), "é%2x% f");
         assert_eq!(super::pct_decode("%ff"), "\u{fffd}");
     }
+    /// A new folder of this test alone (never one that was there), removed when dropped.
+    struct Own(std::path::PathBuf);
+    impl Own {
+        fn new(name: &str) -> Own {
+            (0..).map(|i| std::env::temp_dir().join(format!("nv-{name}-{}-{i}", std::process::id()))).find(|d| std::fs::create_dir(d).is_ok()).map(Own).unwrap()
+        }
+        fn names(&self) -> Vec<String> {
+            let mut v: Vec<_> = std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        }
+    }
+    impl Drop for Own {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn share_probe_takes_no_file_that_exists_and_no_file_twice() {
-        let dir = std::env::temp_dir().join(format!("nv-share-probe-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
+        let dir = Own::new("share-probe");
         // files of other owners under every name the next calls would try, and the old fixed name
-        let mut theirs = vec![dir.join("Notes Vault share.md")];
-        let first = super::share_probe(&dir).unwrap();
+        let mut theirs = vec![dir.0.join("Notes Vault share.md")];
+        let first = super::with_share_probe(&dir.0, |p| p.to_path_buf()).unwrap();
         let n: u64 = first.file_stem().unwrap().to_str().unwrap().rsplit('-').next().unwrap().parse().unwrap();
-        theirs.extend((n + 1..n + 40).map(|i| dir.join(format!("Notes Vault share {}-{i}.md", std::process::id()))));
+        theirs.extend((n + 1..n + 40).map(|i| dir.0.join(format!("Notes Vault share {}-{i}.md", std::process::id()))));
         for t in &theirs {
             std::fs::write(t, "someone's work").unwrap();
         }
+        // every call holds its file while the others run
+        let gate = std::sync::Barrier::new(16);
         let made: Vec<_> = std::thread::scope(|s| {
-            let hs: Vec<_> = (0..16).map(|_| s.spawn(|| (0..8).map(|_| super::share_probe(&dir).unwrap()).collect::<Vec<_>>())).collect();
-            hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+            let hs: Vec<_> = (0..16)
+                .map(|_| {
+                    s.spawn(|| {
+                        super::with_share_probe(&dir.0, |p| {
+                            gate.wait();
+                            assert!(std::fs::read(p).unwrap().is_empty() && p.extension().unwrap() == "md");
+                            p.to_path_buf()
+                        })
+                        .unwrap()
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
         });
-        let distinct: std::collections::HashSet<_> = made.iter().chain([&first]).collect();
-        assert_eq!(distinct.len(), 129, "every call has a file of its own");
-        for m in &made {
-            assert!(!theirs.contains(m) && m.extension().unwrap() == "md" && std::fs::read(m).unwrap().is_empty(), "{m:?}");
-        }
+        let distinct: std::collections::HashSet<_> = made.iter().collect();
+        assert_eq!(distinct.len(), 16, "every call has a file of its own");
+        assert!(made.iter().all(|m| !theirs.contains(m)));
+        // the probes are gone, with nothing left of their removal; the others' files are whole
+        let mut kept: Vec<_> = theirs.iter().map(|t| t.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        kept.sort();
+        assert_eq!(dir.names(), kept);
         for t in &theirs {
             assert_eq!(std::fs::read_to_string(t).unwrap(), "someone's work", "{t:?}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
-    #[cfg(target_os = "macos")]
+
     #[test]
-    fn listing_share_services_leaves_a_temporary_file_alone() {
-        // File ▸ Share used to write and remove this very file
-        let old = std::env::temp_dir().join("Notes Vault share.md");
-        if std::fs::OpenOptions::new().write(true).create_new(true).open(&old).and_then(|mut f| std::io::Write::write_all(&mut f, b"kept")).is_err() {
-            return; // someone's file is there already: not ours to test with
+    fn share_probe_cleanup_keeps_a_file_that_replaced_the_probe() {
+        // another program removes the probe and puts a file of its own there while the system
+        // is asked: one with the same (empty) content, one with content, one moved onto it
+        type Replace = fn(&std::path::Path);
+        let cases: [(Replace, &str); 3] = [
+            (
+                |p| {
+                    std::fs::remove_file(p).unwrap();
+                    std::fs::write(p, "").unwrap();
+                },
+                "",
+            ),
+            (
+                |p| {
+                    std::fs::remove_file(p).unwrap();
+                    std::fs::write(p, "theirs").unwrap();
+                },
+                "theirs",
+            ),
+            (
+                |p| {
+                    let other = p.with_file_name("other");
+                    std::fs::write(&other, "moved here").unwrap();
+                    std::fs::rename(other, p).unwrap();
+                },
+                "moved here",
+            ),
+        ];
+        for (replace, content) in cases {
+            let dir = Own::new("share-replaced");
+            let probe = super::with_share_probe(&dir.0, |p| {
+                replace(p);
+                p.to_path_buf()
+            })
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&probe).unwrap(), content, "the replacement stays");
+            assert_eq!(dir.names(), [probe.file_name().unwrap().to_str().unwrap()], "and nothing else is left");
         }
-        super::share_services();
-        let after = std::fs::read(&old);
-        std::fs::remove_file(&old).unwrap();
-        assert_eq!(after.unwrap(), b"kept");
-        let mine = format!("Notes Vault share {}-", std::process::id());
-        let left: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&mine)).collect();
-        assert!(left.is_empty(), "{left:?}");
+        // a probe that is gone already is nobody's to remove, and one left alone is removed
+        let dir = Own::new("share-gone");
+        super::with_share_probe(&dir.0, |p| std::fs::remove_file(p).unwrap()).unwrap();
+        super::with_share_probe(&dir.0, |_| ()).unwrap();
+        assert!(dir.names().is_empty(), "{:?}", dir.names());
     }
+
     #[test]
     fn share_menu_lists_services() {
         // the system decides which services exist; this must just not fail
@@ -190,26 +251,29 @@ mod tests {
 #[cfg(target_os = "macos")]
 pub fn share_services() -> Vec<String> {
     // the system answers for a file that exists; ours is a new empty one and nobody else's
-    let Ok(probe) = share_probe(&std::env::temp_dir()) else { return vec![] };
-    let v = services_for(&probe).into_iter().map(|(t, _)| t).collect();
-    let _ = std::fs::remove_file(&probe);
-    v
+    with_share_probe(&std::env::temp_dir(), |probe| services_for(probe).into_iter().map(|(t, _)| t).collect()).unwrap_or_default()
 }
 
-/// A new empty Markdown file in `dir` that this call alone made: a file already there is never
-/// opened, emptied or handed out, and two calls (threads, processes) never get the same one.
+/// Run `ask` with a new empty Markdown file in `dir` that this call alone made, and take that
+/// file away again. A file already there is never opened, emptied or handed out, and two calls
+/// (threads, processes) never get the same one. The file stays open meanwhile, and afterwards
+/// only the file that was made is removed (`retire`): one that another program put under its
+/// name while `ask` ran stays where it is, also one with the same (empty) content.
 #[cfg(any(target_os = "macos", test))]
-fn share_probe(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+fn with_share_probe<T>(dir: &Path, ask: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    loop {
+    let (probe, made) = loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let probe = dir.join(format!("Notes Vault share {}-{n}.md", std::process::id()));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
-            Ok(_) => return Ok(probe),
+            Ok(made) => break (probe, made),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
-    }
+    };
+    let answer = ask(&probe);
+    let _ = crate::retire(&probe, |held| Ok(is_open_file(&made, held) == Some(true)));
+    Ok(answer)
 }
 
 #[cfg(not(target_os = "macos"))]
