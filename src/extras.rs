@@ -17,6 +17,20 @@ pub struct Snap {
     pub path: PathBuf,
 }
 
+/// The snapshots in these folders, newest first.
+fn snaps_in(dirs: &[PathBuf]) -> Vec<Snap> {
+    let mut v: Vec<Snap> = dirs
+        .iter()
+        .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter_map(|e| {
+            let ts = e.path().file_stem()?.to_str()?.parse().ok()?;
+            Some(Snap { ts, path: e.path() })
+        })
+        .collect();
+    v.sort_by_key(|s| -s.ts);
+    v
+}
+
 fn fmt_ts(ts: i64) -> String {
     jiff::Timestamp::from_second(ts).map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
@@ -49,12 +63,64 @@ fn bytes_path(b: &[u8]) -> Option<PathBuf> {
 }
 
 /// The name of the folder that holds the snapshots of the note at `rel`: its whole path as
-/// one name, written so that it can be read back (`/` as `%2F`, `%` as `%25`). A path that
-/// is longer than a name may be (and so never had a folder) keeps its beginning and gets a
-/// number made from all of it; `true` then: the path cannot be read back from that name,
-/// and is written into the folder (`SNAP_PATH`).
-fn snap_key(rel: &Path) -> (String, bool) {
-    let name = rel_str(rel).replace('%', "%25").replace('/', "%2F");
+/// one name, written so that exactly this path is read back from it (`snap_rel`). Byte for
+/// byte where the system has bytes for names: the `/` between two parts is `%00`, and `%`,
+/// a `\` inside a name, U+FFFD and every byte that is not UTF-8 are written as `%XX`. So
+/// `A/B.md` and a file named `A\B.md` have folders of their own, as have two names that
+/// differ only in bytes that are no text.
+// ponytail: a Windows name that is not Unicode is written as U+FFFD and is not read back as
+// itself; write its UTF-16 units out if such names ever have to be told apart
+fn snap_name(rel: &Path) -> String {
+    let hex = |name: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| name.push_str(&format!("%{b:02X}")));
+    let mut name = String::new();
+    for chunk in path_bytes(rel).utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '/' => name.push_str("%00"),
+                '%' | '\\' | '\u{FFFD}' => hex(&mut name, c.encode_utf8(&mut [0; 4]).as_bytes()),
+                c => name.push(c),
+            }
+        }
+        hex(&mut name, chunk.invalid());
+    }
+    name
+}
+
+/// The path that `snap_name` wrote as `name`. `None` for every other name: one of an
+/// earlier version (`legacy_name`), or one that is nobody's.
+fn snap_rel(name: &str) -> Option<PathBuf> {
+    let (mut bytes, mut rest) = (Vec::new(), name.as_bytes());
+    while let Some((&b, tail)) = rest.split_first() {
+        if b != b'%' {
+            bytes.push(b);
+            rest = tail;
+            continue;
+        }
+        let byte = u8::from_str_radix(std::str::from_utf8(tail.get(..2)?).ok()?, 16).ok()?;
+        bytes.push(if byte == 0 { b'/' } else { byte });
+        rest = &tail[2..];
+    }
+    bytes_path(&bytes).filter(|rel| snap_name(rel) == name)
+}
+
+/// The folder name an earlier version gave the snapshots of `rel`: the path as text, `/` as
+/// `%2F`, `%` as `%25`. That text has `/` for a `\` inside a name as well, and U+FFFD for
+/// whatever is not UTF-8: more than one path has the same name (`legacy_reading`).
+fn legacy_name(rel: &Path) -> String {
+    rel_str(rel).replace('%', "%25").replace('/', "%2F")
+}
+
+/// True when the text an earlier version made of a path (`legacy_name`) is the text of more
+/// than one path here, or of one that cannot be known: its snapshots are restored only
+/// where the user says.
+fn legacy_unclear(text: &str) -> bool {
+    cfg!(unix) && text.contains('/') || text.contains('\u{FFFD}')
+}
+
+/// A folder name of at most 255 bytes for `name`. A longer one (which never had a folder)
+/// keeps its beginning and gets a number made from all of it; `true` then: the path cannot
+/// be read back from that name, and is written into the folder (`SNAP_PATH`).
+fn short_key(name: String) -> (String, bool) {
     if name.len() <= 255 {
         return (name, false);
     }
@@ -65,6 +131,34 @@ fn snap_key(rel: &Path) -> (String, bool) {
         end -= 1;
     }
     (format!("{}~{number:016x}", &name[..end]), true)
+}
+
+fn snap_key(rel: &Path) -> (String, bool) {
+    short_key(snap_name(rel))
+}
+
+/// A path that stays inside the vault as it is written: no way up, no other root.
+fn inside(rel: &Path) -> bool {
+    rel.components().next().is_some() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// How a path is shown where the very name matters: as the system has it.
+fn shown(rel: &Path) -> String {
+    if cfg!(unix) { rel.to_string_lossy().into_owned() } else { rel_str(rel) }
+}
+
+/// One line of the snapshot picker: the snapshots of one note, or those an earlier version
+/// kept under a name that does not say which note they are of.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SnapEntry {
+    /// what the picker remembers it by: the folder name of the note, or of the old folder
+    pub id: String,
+    pub label: String,
+    /// where a snapshot may be restored: the note, or every path the old name can stand for
+    pub dests: Vec<PathBuf>,
+    /// kept by an earlier version, and not known to be of one note: restored only where the user chose
+    pub legacy: bool,
+    dirs: Vec<PathBuf>,
 }
 
 /// In the snapshot folder of a note with a long path: that path.
@@ -388,6 +482,7 @@ impl App {
         Some(eframe::storage_dir(APP_ID)?.join("recovery").join(format!("{:016x}", h.finish())))
     }
 
+    #[cfg(test)]
     fn snap_dir(&self, rel: &Path) -> Option<PathBuf> {
         Some(self.recovery_dir()?.join(snap_key(rel).0))
     }
@@ -449,20 +544,22 @@ impl App {
         }
     }
 
+    /// The folders that hold the snapshots of the note at `rel`: its own, and the one an
+    /// earlier version kept them in, where that one's name can only mean this note.
+    fn snap_dirs(&self, rel: &Path) -> Vec<PathBuf> {
+        let Some(root) = self.recovery_dir() else { return vec![] };
+        let (key, (old, cut)) = (snap_key(rel).0, short_key(legacy_name(rel)));
+        let mut dirs = vec![root.join(&key)];
+        let old_dir = root.join(&old);
+        if old != key && !legacy_unclear(&rel_str(rel)) && (!cut || fs::read(old_dir.join(SNAP_PATH)).is_ok_and(|b| b == path_bytes(rel))) {
+            dirs.push(old_dir);
+        }
+        dirs
+    }
+
     /// Snapshots of a note, newest first.
     pub(crate) fn snapshots(&self, rel: &Path) -> Vec<Snap> {
-        let Some(dir) = self.snap_dir(rel) else { return vec![] };
-        let mut v: Vec<Snap> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let ts = e.path().file_stem()?.to_str()?.parse().ok()?;
-                Some(Snap { ts, path: e.path() })
-            })
-            .collect();
-        v.sort_by_key(|s| -s.ts);
-        v
+        snaps_in(&self.snap_dirs(rel))
     }
 
     /// Put a snapshot back in place of the note. It replaces what is being typed, too, but
@@ -491,37 +588,86 @@ impl App {
         self.live_edit = None;
     }
 
-    /// The notes that have snapshots, by their paths in the vault, as the picker lists them
-    /// and as `snapshots` and `restore_snapshot` take them. The path is read back from the
-    /// folder's name, or from the folder where the name is a shortened one. A shortened
-    /// folder that does not say which note it is for is left out, and left alone: nothing
-    /// is guessed about where its snapshots belong. (Listed anew at most once a second: the
-    /// page that shows it is drawn on every frame.)
-    fn snapshot_files(&self) -> Vec<String> {
+    /// What the snapshot picker lists: the notes that have snapshots, each known by its
+    /// very path, which is read back from the folder's name, or from the folder where the
+    /// name is a shortened one. A folder of an earlier version, whose name is the name of
+    /// more than one path, is a line of its own: nothing is guessed about where its
+    /// snapshots belong, the user says so before one is restored. A folder that says nothing
+    /// about its note, or leads out of the vault, is left out, and left alone. (Listed anew
+    /// at most once a second: the page that shows it is drawn on every frame.)
+    pub(crate) fn snapshot_files(&self) -> Vec<SnapEntry> {
         if let Some((at, files)) = &*self.snap_list.borrow() {
             if at.elapsed() < Duration::from_secs(1) {
                 return files.clone();
             }
         }
         let shortened = |name: &str| name.len() > 200 && name.rsplit_once('~').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()));
-        let files: Vec<String> = self
-            .recovery_dir()
-            .and_then(|d| fs::read_dir(d).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if !shortened(&name) {
-                    return Some(name.replace("%2F", "/").replace("%25", "%"));
+        let mut files: Vec<SnapEntry> = vec![];
+        for e in self.recovery_dir().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            let Ok(name) = e.file_name().into_string() else { continue };
+            // a shortened name says nothing: the folder holds the path
+            let said = shortened(&name).then(|| fs::read(e.path().join(SNAP_PATH)).ok().and_then(|b| bytes_path(&b)));
+            let exact = match &said {
+                Some(rel) => rel.clone().filter(|rel| snap_key(rel).0 == name),
+                None => snap_rel(&name),
+            };
+            // else an earlier version's folder, if the name is one it made
+            let (rel, text) = match (exact, said) {
+                (Some(rel), _) => (Some(rel), String::new()),
+                (None, Some(Some(rel))) if short_key(legacy_name(&rel)).0 == name => (None, rel_str(&rel)),
+                (None, Some(_)) => continue,
+                (None, None) => {
+                    let text = name.replace("%2F", "/").replace("%25", "%");
+                    if legacy_name(Path::new(&text)) != name {
+                        continue;
+                    }
+                    (None, text)
                 }
-                // only a path that leads to this very folder is taken for its note
-                let rel = fs::read(e.path().join(SNAP_PATH)).ok().and_then(|b| bytes_path(&b))?;
-                (snap_key(&rel).0 == name).then(|| rel_str(&rel))
-            })
-            .collect();
+            };
+            // that name can still mean one note only
+            let rel = rel.or_else(|| (!legacy_unclear(&text)).then(|| PathBuf::from(&text)));
+            match rel {
+                Some(rel) if !inside(&rel) => {}
+                Some(rel) => {
+                    let id = snap_key(&rel).0;
+                    match files.iter_mut().find(|f| f.id == id) {
+                        Some(f) => f.dirs.push(e.path()),
+                        None => files.push(SnapEntry { id, label: shown(&rel), dests: vec![rel], legacy: false, dirs: vec![e.path()] }),
+                    }
+                }
+                None => {
+                    let dests = self.legacy_readings(&text);
+                    if !dests.is_empty() {
+                        let label = crate::i18n::tr("{} (kept by an earlier version)").replace("{}", &text);
+                        files.push(SnapEntry { id: name, label, dests, legacy: true, dirs: vec![e.path()] });
+                    }
+                }
+            }
+        }
         *self.snap_list.borrow_mut() = Some((Instant::now(), files.clone()));
         files
+    }
+
+    /// Every path of this vault that an earlier version wrote as `text` (see `legacy_name`):
+    /// the files that are there now, first, then what the text can be read as, each `/` as
+    /// the end of a folder's name or as a `\` inside a name.
+    // ponytail: beyond four `/` only the reading as folders is offered besides the files that
+    // exist; a deleted file with a `\` in a name that deep is restored from the clipboard
+    fn legacy_readings(&self, text: &str) -> Vec<PathBuf> {
+        let mut dests: Vec<PathBuf> = self.notes.iter().map(|n| &n.rel).chain(&self.files).filter(|p| rel_str(p) == text).cloned().collect();
+        let parts: Vec<&str> = text.split('/').collect();
+        let readings = if cfg!(unix) && parts.len() <= 5 { 1u32 << (parts.len() - 1) } else { 1 };
+        for reading in 0..readings {
+            let mut path = parts[0].to_string();
+            for (i, part) in parts[1..].iter().enumerate() {
+                path.push(if reading >> i & 1 == 1 { '\\' } else { '/' });
+                path.push_str(part);
+            }
+            dests.push(path.into());
+        }
+        let mut seen = HashSet::new();
+        dests.retain(|d| inside(d) && seen.insert(d.clone()));
+        dests
     }
 
     /// Settings page: pick a file, a snapshot, look at it and restore it.
@@ -539,18 +685,25 @@ impl App {
             ui.label(RichText::new(crate::i18n::tr("No snapshots yet. They are taken while you edit notes.")).color(p.muted));
             return;
         }
-        let (mut file, mut snap) = self.recovery_sel.clone().unwrap_or_else(|| (self.current().map(|c| rel_str(&c)).filter(|c| files.contains(c)).unwrap_or_else(|| files[0].clone()), None));
+        let (mut file, mut snap) = self.recovery_sel.clone().unwrap_or_default();
+        // the note that is open, else the first one; also when the chosen one is gone
+        if !files.iter().any(|f| f.id == file) {
+            let open = self.current().map(|c| snap_key(&c).0).filter(|c| files.iter().any(|f| f.id == *c));
+            (file, snap) = (open.unwrap_or_else(|| files[0].id.clone()), None);
+        }
+        let label = |id: &str| files.iter().find(|f| f.id == id).map(|f| f.label.clone()).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.label(crate::i18n::tr("File"));
-            egui::ComboBox::from_id_salt("recfile").width(300.0).selected_text(file.clone()).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("recfile").width(300.0).selected_text(label(&file)).show_ui(ui, |ui| {
                 for f in &files {
-                    if ui.selectable_label(*f == file, f).clicked() {
-                        file = f.clone();
+                    if ui.selectable_label(f.id == file, &f.label).clicked() {
+                        file = f.id.clone();
                         snap = None;
                     }
                 }
             });
         });
+        let Some(entry) = files.iter().find(|f| f.id == file).cloned() else { return };
         // (this page is drawn on every frame: the folder is listed at most once a second, and
         // the snapshot that is shown is read again only when its file has changed)
         let snaps = match &*self.snap_shown.borrow() {
@@ -558,7 +711,7 @@ impl App {
             _ => None,
         };
         let snaps = snaps.unwrap_or_else(|| {
-            let snaps: Vec<(i64, PathBuf)> = self.snapshots(Path::new(&file)).into_iter().map(|s| (s.ts, s.path)).collect();
+            let snaps: Vec<(i64, PathBuf)> = snaps_in(&entry.dirs).into_iter().map(|s| (s.ts, s.path)).collect();
             let read = self.snap_shown.borrow_mut().take().and_then(|(_, _, _, read)| read);
             *self.snap_shown.borrow_mut() = Some((file.clone(), Instant::now(), snaps.clone(), read));
             snaps
@@ -604,9 +757,28 @@ impl App {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new(&t).monospace().size(12.0));
                 });
+                // where it goes: the note; for a folder of an earlier version, whose name
+                // does not say, only where the user chose among the paths it can mean
+                let chosen = self.recovery_dest.clone().filter(|(of, dest)| *of == entry.id && entry.dests.contains(dest)).map(|(_, dest)| dest);
+                let dest = if entry.legacy { chosen } else { entry.dests.first().cloned() };
+                if entry.legacy {
+                    ui.label(RichText::new(crate::i18n::tr("An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore.")).color(p.muted));
+                    ui.horizontal(|ui| {
+                        ui.label(crate::i18n::tr("Restore to"));
+                        egui::ComboBox::from_id_salt("recdest").width(300.0).selected_text(dest.as_deref().map_or_else(|| crate::i18n::tr("Choose a file…").to_string(), shown)).show_ui(ui, |ui| {
+                            for d in &entry.dests {
+                                if ui.selectable_label(dest.as_ref() == Some(d), shown(d)).clicked() {
+                                    self.recovery_dest = Some((entry.id.clone(), d.clone()));
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.horizontal(|ui| {
-                    if ui.button(crate::i18n::tr("Restore")).clicked() {
-                        self.restore_snapshot(Path::new(&file), &t);
+                    if ui.add_enabled(dest.is_some(), egui::Button::new(crate::i18n::tr("Restore"))).clicked() {
+                        if let Some(dest) = &dest {
+                            self.restore_snapshot(dest, &t);
+                        }
                     }
                     if ui.button(crate::i18n::tr("Copy to clipboard")).clicked() {
                         ui.ctx().copy_text(t.clone());

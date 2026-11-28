@@ -17,7 +17,8 @@ impl eframe::App for App {
                 let path = path.clone();
                 let done = self.shot_done.clone();
                 ctx.request_screenshot(move |img| {
-                    sys::save_png(&path, &img);
+                    // the place the developer named for the screenshot: written over, as asked
+                    let _ = sys::png_bytes(&img).and_then(|png| fs::write(&path, png));
                     *done.lock().unwrap() = true;
                 });
             }

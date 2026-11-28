@@ -23,14 +23,15 @@ pub fn reveal(p: &Path) {
     let _ = r;
 }
 
-/// Save an RGBA image as PNG.
-pub fn save_png(path: &Path, img: &eframe::egui::ColorImage) -> bool {
-    let Ok(file) = std::fs::File::create(path) else { return false };
-    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), img.size[0] as u32, img.size[1] as u32);
+/// An RGBA image as the bytes of a PNG file.
+pub fn png_bytes(img: &eframe::egui::ColorImage) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, img.size[0] as u32, img.size[1] as u32);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-    enc.write_header().and_then(|mut w| w.write_image_data(&bytes)).is_ok()
+    enc.write_header().and_then(|mut w| w.write_image_data(&bytes)).map_err(std::io::Error::other)?;
+    Ok(out)
 }
 
 /// `notesvault://…` links handed to the app while it runs (or at launch).

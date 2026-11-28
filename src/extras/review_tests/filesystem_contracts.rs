@@ -21,7 +21,7 @@ fn snapshot_picker_round_trips_original_paths_after_restart_and_deletion() {
     fs::remove_file(v.0.join(&paths[1])).unwrap();
     let mut app = App::new();
     assert!(app.open_vault(v.0.clone()));
-    let mut choices = app.snapshot_files();
+    let mut choices: Vec<String> = app.snapshot_files().into_iter().map(|f| f.label).collect();
     choices.sort();
     let mut expected = paths.to_vec();
     expected.sort();

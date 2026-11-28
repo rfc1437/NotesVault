@@ -269,6 +269,10 @@ fn write_whole(to: &Path, bytes: &[u8], permissions: Option<fs::Permissions>, pl
         file.write_all(bytes)
     })();
     drop(file);
+    #[cfg(test)]
+    if let Some(hook) = extras::review_tests::BEFORE_NEW_FILE.get() {
+        hook(to);
+    }
     let placed = written.and_then(|_| place(&tmp, to));
     if placed.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -1008,6 +1012,8 @@ struct App {
     snap_minutes: u32,
     snap_days: u32,
     recovery_sel: Option<(String, Option<i64>)>,
+    /// where the snapshots of an earlier version's folder go, as chosen for that folder (see `SnapEntry`)
+    recovery_dest: Option<(String, PathBuf)>,
     /// custom hotkeys: command name, keys
     hotkeys: Vec<(String, Modifiers, Key)>,
     recording: Option<String>,
@@ -1081,7 +1087,7 @@ struct App {
     #[allow(clippy::type_complexity)]
     snap_shown: std::cell::RefCell<Option<(String, Instant, Vec<(i64, PathBuf)>, Option<((PathBuf, SystemTime, u64), Result<String, String>)>)>>,
     /// the notes that have snapshots, as last listed (see `snapshot_files`)
-    snap_list: std::cell::RefCell<Option<(Instant, Vec<String>)>>,
+    snap_list: std::cell::RefCell<Option<(Instant, Vec<extras::SnapEntry>)>>,
     /// when the last snapshot of a note was made, as far as that was asked (see `snapshot`)
     snapped: std::cell::RefCell<HashMap<PathBuf, i64>>,
     /// stage folders the last scan found: of a save or merge that was cut short (see `recover`)
@@ -1166,6 +1172,7 @@ impl App {
             snap_minutes: 5,
             snap_days: 7,
             recovery_sel: None,
+            recovery_dest: None,
             hotkeys: vec![],
             recording: None,
             hotkey_filter: String::new(),
@@ -1319,14 +1326,33 @@ impl App {
         let (v, r) = (self.vault_key(), rel_str(rel));
         self.bookmarks.iter().any(|(bv, br)| *bv == v && *br == r)
     }
-    /// Save a pasted picture as an attachment.
+    /// Save a pasted picture as an attachment: the whole file, under the first name that is
+    /// free at the moment it gets the name. Nothing that is there is replaced, also not a
+    /// file that appeared meanwhile; the picture gets the next name then. When it cannot be
+    /// saved the user is told, and no file of it is left.
     fn save_pasted(&mut self, img: &egui::ColorImage) -> Option<PathBuf> {
         let v = self.vault.clone()?;
         let (d, t) = date_time();
         let folder = PathBuf::from(&self.attach_folder);
-        let _ = fs::create_dir_all(v.join(&folder));
-        let rel = self.unique(&folder, &format!("Pasted image {d} {}", t.replace(':', ".")), ".png");
-        sys::save_png(&v.join(&rel), img).then_some(rel)
+        let base = format!("Pasted image {d} {}", t.replace(':', "."));
+        let saved = fs::create_dir_all(v.join(&folder)).and_then(|_| sys::png_bytes(img)).and_then(|png| {
+            let mut names = (0..).map(|i| folder.join(if i == 0 { format!("{base}.png") } else { format!("{base} {i}.png") }));
+            loop {
+                let rel = names.next().unwrap_or_default();
+                match write_new(&v.join(&rel), &png) {
+                    Ok(()) => return Ok(rel),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        });
+        match saved {
+            Ok(rel) => Some(rel),
+            Err(e) => {
+                self.error = Some((format!("{} ({e})", i18n::tr("The pasted picture could not be saved.")), None));
+                None
+            }
+        }
     }
     /// Run a menu bar item (see menu.rs for the ids).
     fn menu_command(&mut self, id: &str, ctx: &egui::Context, acts: &mut Vec<Act>) {
@@ -1662,7 +1688,9 @@ impl App {
             return false;
         }
         if fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false) {
-            let _ = fs::write(dir.join("Welcome.md"), demo::WELCOME);
+            // whole, and only while the name is free: a file that got there since the look
+            // at the folder stays as it is, and is the note that opens
+            let _ = write_new(&dir.join("Welcome.md"), demo::WELCOME.as_bytes());
         }
         self.watch = watch::Watch::new(&dir);
         self.written.clear();
@@ -2495,6 +2523,7 @@ impl App {
                 self.settings = true;
                 self.settings_page = 6;
                 self.recovery_sel = None;
+                self.recovery_dest = None;
             }
             Act::ScrollTo(i) => {
                 self.scroll_to = Some(i);
