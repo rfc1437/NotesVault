@@ -365,6 +365,10 @@ fn draft_ui(ui: &mut egui::Ui, st: &mut BaseUi, p: &Pal) {
 /// keyboard works on this base (it is the active tab of the focused pane).
 #[allow(clippy::too_many_arguments)]
 pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, this: Option<usize>, folder: &str, p: &Pal, embedded: bool, keys: bool) -> Vec<Out> {
+    if let Some(error) = &base.error {
+        ui.label(error);
+        return vec![];
+    }
     let mut out = vec![];
     st.no_keys = !keys;
     st.view = st.view.min(base.views.len().saturating_sub(1));

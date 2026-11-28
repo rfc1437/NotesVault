@@ -209,7 +209,7 @@ impl Base {
             display,
             custom_summaries,
             views,
-            error: None,
+            error: yget(h, "views").filter(|v| !matches!(v, Yaml::Array(_) | Yaml::Null)).map(|v| format!("views: {} is not a list of views", one_line(v))),
             doc,
         }
     }
@@ -225,6 +225,9 @@ impl Base {
 
     /// Change the YAML, then re-read everything from it.
     pub fn edit(&mut self, f: impl FnOnce(&mut Hash)) {
+        if self.error.is_some() {
+            return;
+        }
         let mut doc = std::mem::replace(&mut self.doc, Yaml::Null);
         if doc.as_hash().is_none() {
             doc = Yaml::Hash(Hash::new());
@@ -266,10 +269,8 @@ impl Base {
 
     pub fn errors(&self) -> Vec<String> {
         let mut e: Vec<String> = self.error.iter().cloned().collect();
-        match self.doc.as_hash().and_then(|h| yget(h, "views")) {
-            None | Some(Yaml::Null) => {}
-            Some(Yaml::Array(vs)) => e.extend(vs.iter().filter(|v| v.as_hash().is_none()).take(1).map(|v| format!("views: {} is not a view and is passed over", one_line(v)))),
-            Some(v) => e.push(format!("views: {} is not a list of views", one_line(v))),
+        if let Some(Yaml::Array(vs)) = self.doc.as_hash().and_then(|h| yget(h, "views")) {
+            e.extend(vs.iter().filter(|v| v.as_hash().is_none()).take(1).map(|v| format!("views: {} is not a view and is passed over", one_line(v))));
         }
         e.extend(self.filters.iter().flat_map(|f| f.errors()));
         e.extend(self.formulas.iter().filter_map(|(k, r)| r.as_ref().err().map(|x| format!("formula {k}: {x}"))));
@@ -388,6 +389,9 @@ pub struct Results {
 }
 
 pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str) -> Results {
+    if let Some(error) = &base.error {
+        return Results { cols: vec![], groups: vec![], total: 0, errors: vec![error.clone()] };
+    }
     let view = base.views.get(vi).or(base.views.first()).cloned().unwrap_or_default();
     let cols = if view.order.is_empty() { vec!["file.name".to_string()] } else { view.order.clone() };
     let col_exprs: Vec<Expr> = cols.iter().map(|c| prop_expr(c)).collect();
@@ -637,7 +641,18 @@ mod tests {
         assert_eq!(names(&b), ["Table"]);
         b.edit_view(0, |h| set_key(h, "name", Some(ystr("Mine"))));
         assert_eq!((names(&b), b.doc["views"][0].as_str()), (vec!["Mine".to_string()], Some("placeholder")));
-        assert_eq!(Base::parse("views: soon\n").errors(), ["views: soon is not a list of views"]);
+        for text in ["views: soon\n", "views:\n  type: cards\n  filters: onlyMine\n"] {
+            let mut malformed = Base::parse(text);
+            let original = malformed.doc.clone();
+            assert!(malformed.error.is_some());
+            assert_eq!(malformed.errors().len(), 1);
+            let ix = Index::new(vec![row("Plan", vec![])]);
+            let result = run(&malformed, 0, &ix, None, "");
+            assert!(result.groups.is_empty() && result.total == 0 && !result.errors.is_empty());
+            malformed.edit_view(0, |h| set_key(h, "name", Some(ystr("Mine"))));
+            assert_eq!(malformed.doc, original);
+            assert!(!crate::file_reads(std::path::Path::new("T.base"), text));
+        }
         // as before
         for fine in ["", "views:\n", "views: []\n", NEW_BASE] {
             assert_eq!(Base::parse(fine).errors(), [""; 0], "{fine:?}");
