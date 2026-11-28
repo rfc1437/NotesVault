@@ -202,7 +202,7 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
             });
         });
         if resp.clicked() {
-            out.push(Out::Open(ix.rows[row].path.clone(), false));
+            out.push(Out::Open(ix.rows[row].rel.clone(), false));
         }
     }
     // zoom buttons and attribution

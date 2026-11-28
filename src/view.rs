@@ -747,6 +747,7 @@ impl App {
                     for c in clicks {
                         acts.push(match c {
                             Click::Link(t) => Act::OpenLink(t),
+                            Click::Open(p) => Act::Open(p, false),
                             Click::Tag(t) => Act::Search(t),
                             Click::Task(l) => Act::ToggleTask(l),
                             Click::Fold(l) => Act::Fold(l),

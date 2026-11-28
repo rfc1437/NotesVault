@@ -6,6 +6,7 @@ use crate::icons;
 use crate::md::{Pal, bold};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Stroke, Vec2};
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// Per-tab state that is not stored in the file.
 #[derive(Default)]
@@ -13,16 +14,19 @@ pub struct BaseUi {
     pub view: usize,
     pub search: Option<String>,
     pub collapsed: HashSet<String>,
-    /// the cell being edited: (note path, property, text). It is bound to the note and the
-    /// property, not to a place in the table: rows and columns come and go while it is open
-    pub edit: Option<(String, String, String)>,
+    /// the cell being edited: (note, property, text). It is bound to the note and the
+    /// property, not to a place in the table: rows and columns come and go while it is open.
+    /// A note is meant by the path of its file as the system has it, here and below: what is
+    /// shown of a path (`Row::path`) can be the same for two files (`A\B.md` and `A/B.md`,
+    /// names that are no UTF-8).
+    pub edit: Option<(PathBuf, String, String)>,
     /// label of the group the editor is shown in (a note can stand in several groups)
     edit_group: String,
     /// the text the editor was opened with
     edit_from: String,
-    /// what was typed into a cell that left the view before it was committed: (note path,
+    /// what was typed into a cell that left the view before it was committed: (note,
     /// property, text). Shown above the table until it is dismissed (`draft_ui`).
-    pub draft: Option<(String, String, String)>,
+    pub draft: Option<(PathBuf, String, String)>,
     /// this base is drawn where the keyboard does not work now (another pane, a tab behind
     /// the active one): set by `show` for the table it draws
     no_keys: bool,
@@ -33,7 +37,7 @@ pub struct BaseUi {
     sel: Option<(usize, (usize, usize), (usize, usize))>,
     /// what `sel` stands on: label of the group, (note path, column) of anchor and cursor.
     /// The places in `sel` are found again from these when the table changes (`reconcile_sel`).
-    sel_ids: Option<(String, [(String, String); 2])>,
+    sel_ids: Option<(String, [(PathBuf, String); 2])>,
     /// property changes made in the table, for undo / redo: (note, property, old, new)
     undo: Vec<Vec<Change>>,
     redo: Vec<Vec<Change>>,
@@ -46,7 +50,38 @@ pub struct BaseUi {
 /// was before (`None`: it was not there; its type and spelling otherwise), and the text the
 /// edit set (`None`: it removed the property). Undo puts the old value back as it was; redo
 /// makes the edit again.
-type Change = (String, String, Option<crate::props::Val>, Option<String>);
+type Change = (PathBuf, String, Option<crate::props::Val>, Option<String>);
+
+impl BaseUi {
+    /// Notes or folders were renamed or moved (`remap`: old path -> new path): what is held
+    /// of a note (undo and redo, the open editor, a draft, the selection) goes with it.
+    pub(crate) fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
+        let mv = |p: &mut PathBuf| {
+            if let Some(n) = remap(p) {
+                *p = n;
+            }
+        };
+        self.undo.iter_mut().chain(&mut self.redo).flatten().for_each(|c| mv(&mut c.0));
+        self.edit.iter_mut().chain(&mut self.draft).for_each(|e| mv(&mut e.0));
+        self.sel_ids.iter_mut().flat_map(|(_, ids)| ids).for_each(|id| mv(&mut id.0));
+    }
+
+    /// Notes are gone (deleted, in the trash): a note that stands at such a path from now on
+    /// is another one. No undo or redo reaches it, no editor opened on the old note writes
+    /// into it (what was typed is kept as a draft), and the selection does not pass to it.
+    pub(crate) fn gone(&mut self, gone: &dyn Fn(&Path) -> bool) {
+        for h in [&mut self.undo, &mut self.redo] {
+            h.iter_mut().for_each(|batch| batch.retain(|c| !gone(&c.0)));
+            h.retain(|batch| !batch.is_empty());
+        }
+        if self.edit.as_ref().is_some_and(|e| gone(&e.0)) {
+            self.draft = self.edit.take().filter(|(_, _, text)| *text != self.edit_from).or(self.draft.take());
+        }
+        if self.sel.is_some() && self.sel_ids.as_ref().is_none_or(|(_, ids)| ids.iter().any(|id| gone(&id.0))) {
+            (self.sel, self.sel_ids) = (None, None);
+        }
+    }
+}
 
 /// The property of a note as its front matter has it. Looked at where it is: only an undo
 /// record takes a copy.
@@ -76,7 +111,7 @@ fn editable_text(row: &expr::Row, key: Option<&str>, v: &Value, ix: &Index) -> S
 
 /// Select cells of a group, remembering which notes and columns they are.
 fn select(st: &mut BaseUi, gi: usize, g: &Group, cols: &[String], ix: &Index, a: (usize, usize), c: (usize, usize)) {
-    let id = |(r, ci): (usize, usize)| (ix.rows[g.rows[r].row].path.clone(), cols[ci].clone());
+    let id = |(r, ci): (usize, usize)| (ix.rows[g.rows[r].row].rel.clone(), cols[ci].clone());
     st.sel_ids = Some((g.label.clone(), [id(a), id(c)]));
     st.sel = Some((gi, a, c));
 }
@@ -86,22 +121,22 @@ fn select(st: &mut BaseUi, gi: usize, g: &Group, cols: &[String], ix: &Index, a:
 /// It never slides onto another note that took the place.
 fn reconcile_sel(st: &mut BaseUi, res: &Results, ix: &Index) {
     let Some((gi, a, c)) = st.sel else { return };
-    let id = |g: &Group, (r, ci): (usize, usize)| Some((ix.rows[g.rows.get(r)?.row].path.as_str(), res.cols.get(ci)?.as_str()));
+    let id = |g: &Group, (r, ci): (usize, usize)| Some((ix.rows[g.rows.get(r)?.row].rel.as_path(), res.cols.get(ci)?.as_str()));
     let here = res.groups.get(gi);
     let Some((label, ids)) = &st.sel_ids else {
         // set without its cells: it is bound to the ones it stands on
-        match here.and_then(|g| Some((g.label.clone(), [id(g, a)?, id(g, c)?].map(|(p, c)| (p.to_string(), c.to_string()))))) {
+        match here.and_then(|g| Some((g.label.clone(), [id(g, a)?, id(g, c)?].map(|(p, c)| (p.to_path_buf(), c.to_string()))))) {
             Some(ids) => st.sel_ids = Some(ids),
             None => st.sel = None,
         }
         return;
     };
-    let same = |g: &Group, at, i: usize| id(g, at) == Some((ids[i].0.as_str(), ids[i].1.as_str()));
+    let same = |g: &Group, at, i: usize| id(g, at) == Some((ids[i].0.as_path(), ids[i].1.as_str()));
     if here.is_some_and(|g| g.label == *label && same(g, a, 0) && same(g, c, 1)) {
         return;
     }
     let found = res.groups.iter().enumerate().find(|(_, g)| g.label == *label).and_then(|(gi, g)| {
-        let at = |(path, col): &(String, String)| Some((g.rows.iter().position(|r| ix.rows[r.row].path == *path)?, res.cols.iter().position(|c| c == col)?));
+        let at = |(path, col): &(PathBuf, String)| Some((g.rows.iter().position(|r| ix.rows[r.row].rel == *path)?, res.cols.iter().position(|c| c == col)?));
         Some((gi, at(&ids[0])?, at(&ids[1])?))
     });
     st.sel = found;
@@ -142,11 +177,12 @@ fn history_keys(ui: &mut egui::Ui, st: &mut BaseUi, out: &mut Vec<Out>) {
 }
 
 pub enum Out {
-    Open(String, bool),
-    /// note path, property, new value as typed (None removes it)
-    SetProp(String, String, Option<String>),
-    /// note path, property, the exact value to put back (None removes it)
-    PutProp(String, String, Option<crate::props::Val>),
+    /// the file to open, by its path as the system has it (`Row::rel`)
+    Open(PathBuf, bool),
+    /// note, property, new value as typed (None removes it)
+    SetProp(PathBuf, String, Option<String>),
+    /// note, property, the exact value to put back (None removes it)
+    PutProp(PathBuf, String, Option<crate::props::Val>),
     NewNote(String),
     /// the base definition changed and must be written back
     Save,
@@ -262,7 +298,7 @@ fn value_ui(ui: &mut egui::Ui, v: &Value, ix: &Index, p: &Pal, out: &mut Vec<Out
             let r = ui.add(egui::Label::new(RichText::new(display(ix, v)).color(p.accent)).sense(Sense::click()).truncate());
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 if let Some(i) = ix.resolve(t) {
-                    out.push(Out::Open(ix.rows[i].path.clone(), false));
+                    out.push(Out::Open(ix.rows[i].rel.clone(), false));
                 } else if t.starts_with("http") {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(t));
                 }
@@ -270,7 +306,7 @@ fn value_ui(ui: &mut egui::Ui, v: &Value, ix: &Index, p: &Pal, out: &mut Vec<Out
         }
         Value::File(i) => {
             if ui.add(egui::Label::new(RichText::new(&ix.rows[*i].basename).color(p.accent)).sense(Sense::click()).truncate()).clicked() {
-                out.push(Out::Open(ix.rows[*i].path.clone(), false));
+                out.push(Out::Open(ix.rows[*i].rel.clone(), false));
             }
         }
         Value::List(l) => {
@@ -295,8 +331,8 @@ fn draft_ui(ui: &mut egui::Ui, st: &mut BaseUi, p: &Pal) {
     let Some((path, key, text)) = &st.draft else { return };
     let mut dismiss = false;
     egui::Frame::new().stroke(Stroke::new(1.0, p.accent)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
-        let note = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md");
-        ui.label(crate::i18n::tr("The cell being edited is no longer shown. What was typed for “{key}” of “{note}” was not saved:").replace("{key}", key).replace("{note}", note));
+        let note = path.file_stem().unwrap_or_default().to_string_lossy();
+        ui.label(crate::i18n::tr("The cell being edited is no longer shown. What was typed for “{key}” of “{note}” was not saved:").replace("{key}", key).replace("{note}", &note));
         ui.label(RichText::new(text).monospace());
         ui.horizontal(|ui| {
             if ui.button(crate::i18n::tr("Copy")).clicked() {
@@ -326,7 +362,7 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
         let is_table = !matches!(base.views[vi].kind.as_str(), "cards" | "list" | "map" | "kanban");
         let shown = |g: &Group| g.label == st.edit_group && !(g.key.is_some() && st.collapsed.contains(&g.label)) && g.rows.iter().any(|r| {
             let row = &ix.rows[r.row];
-            row.path == *path && res.cols.iter().any(|c| cell_key(row, c, embedded).as_ref() == Some(key))
+            row.rel == *path && res.cols.iter().any(|c| cell_key(row, c, embedded).as_ref() == Some(key))
         });
         if !is_table || !res.groups.iter().any(shown) {
             st.draft = st.edit.take().filter(|(_, _, text)| *text != st.edit_from).or(st.draft.take());
@@ -914,17 +950,17 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         if c == "file.name" || c == "file.basename" {
                             let rr = ui.add(egui::Label::new(RichText::new(&row.basename).color(p.text)).sense(Sense::click()).truncate());
                             if rr.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                out.push(Out::Open(row.path.clone(), ui.input(|i| i.modifiers.command)));
+                                out.push(Out::Open(row.rel.clone(), ui.input(|i| i.modifiers.command)));
                             }
                             return;
                         }
                         let key = cell_key(row, c, embedded);
                         // editing this cell?
                         if let (Some((ep, ek, buf)), Some(k)) = (&mut st.edit, &key) {
-                            if !editor_shown && *ep == row.path && ek == k && st.edit_group == g.label {
+                            if !editor_shown && *ep == row.rel && ek == k && st.edit_group == g.label {
                                 editor_shown = true;
                                 // its own id: the focus stays with it when the row moves
-                                let te = ui.add(egui::TextEdit::singleline(buf).id(Id::new(("base-cell-edit", &g.label, &row.path, k))).desired_width(f32::INFINITY));
+                                let te = ui.add(egui::TextEdit::singleline(buf).id(Id::new(("base-cell-edit", &g.label, &row.rel, k))).desired_width(f32::INFINITY));
                                 if !te.has_focus() && !te.lost_focus() {
                                     te.request_focus();
                                 }
@@ -933,9 +969,9 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                                     let new = (!val.is_empty()).then_some(val);
                                     let old = Some(editable_text(row, Some(k), v, ix)).filter(|s| !s.is_empty());
                                     if new != old {
-                                        st.undo.push(vec![(row.path.clone(), k.clone(), source_of(row, k).cloned(), new.clone())]);
+                                        st.undo.push(vec![(row.rel.clone(), k.clone(), source_of(row, k).cloned(), new.clone())]);
                                         st.redo.clear();
-                                        out.push(Out::SetProp(row.path.clone(), k.clone(), new));
+                                        out.push(Out::SetProp(row.rel.clone(), k.clone(), new));
                                     }
                                     st.edit = None;
                                 }
@@ -945,11 +981,11 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         if let (Value::Bool(b), Some(k)) = (v, &key) {
                             let mut b = *b;
                             if ui.checkbox(&mut b, "").changed() {
-                                st.undo.push(vec![(row.path.clone(), k.clone(), source_of(row, k).cloned(), Some(b.to_string()))]);
+                                st.undo.push(vec![(row.rel.clone(), k.clone(), source_of(row, k).cloned(), Some(b.to_string()))]);
                                 st.redo.clear();
                                 // the box takes the click from the cell: select it here, so that undo has a table to go to
                                 select(st, gi, g, cols, ix, (ri, ci), (ri, ci));
-                                out.push(Out::SetProp(row.path.clone(), k.clone(), Some(b.to_string())));
+                                out.push(Out::SetProp(row.rel.clone(), k.clone(), Some(b.to_string())));
                             }
                             return;
                         }
@@ -957,7 +993,7 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         if let Some(k) = key.filter(|_| hit.double_clicked() || cell.double_clicked()) {
                             let text = editable_text(row, Some(&k), v, ix);
                             st.edit_from = text.clone();
-                            st.edit = Some((row.path.clone(), k, text));
+                            st.edit = Some((row.rel.clone(), k, text));
                             st.edit_group = g.label.clone();
                         }
                     });
@@ -1104,10 +1140,10 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
         i.events = rest;
         mine
     });
-    // editable target for a cell: (note path, property)
-    let target = |r: usize, ci: usize| -> Option<(String, String)> {
+    // editable target for a cell: (note, property)
+    let target = |r: usize, ci: usize| -> Option<(PathBuf, String)> {
         let row = &ix.rows[g.rows.get(r)?.row];
-        Some((row.path.clone(), cell_key(row, &cols[ci], embedded)?))
+        Some((row.rel.clone(), cell_key(row, &cols[ci], embedded)?))
     };
     // what the property of a cell is now, for undo
     let before = |r: usize, key: &str| source_of(&ix.rows[g.rows[r].row], key).cloned();
@@ -1206,7 +1242,7 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                                 st.edit = Some((path, k, t));
                                 st.edit_group = g.label.clone();
                             }
-                            _ if cols[c.1] == "file.name" => out.push(Out::Open(ix.rows[g.rows[c.0].row].path.clone(), false)),
+                            _ if cols[c.1] == "file.name" => out.push(Out::Open(ix.rows[g.rows[c.0].row].rel.clone(), false)),
                             _ => {}
                         }
                     }
@@ -1269,7 +1305,7 @@ fn card_image(ui: &mut egui::Ui, v: &Value, ix: &Index, size: Vec2, p: &Pal, vau
         _ => None,
     };
     let uri = match target.filter(|i| crate::md::is_image(&ix.rows[*i].path)) {
-        Some(i) => Some(format!("file://{}", vault.join(&ix.rows[i].path).display())),
+        Some(i) => Some(format!("file://{}", vault.join(&ix.rows[i].rel).display())),
         None => Some(text.clone()).filter(|t| t.starts_with("http://") || t.starts_with("https://")),
     };
     match uri {
@@ -1339,7 +1375,7 @@ fn card(ui: &mut egui::Ui, base: &Base, view: &View, cols: &[String], orow: &Out
         }))
         .response;
     if ui.interact(r.rect, Id::new(("card", orow.row)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        out.push(Out::Open(row.path.clone(), false));
+        out.push(Out::Open(row.rel.clone(), false));
     }
 }
 
@@ -1383,12 +1419,12 @@ fn list(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, cols: &[String],
             }
             if first == "file.name" || first == "file.basename" {
                 if ui.add(egui::Label::new(RichText::new(&row.basename).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    out.push(Out::Open(row.path.clone(), false));
+                    out.push(Out::Open(row.rel.clone(), false));
                 }
             } else if let Some(v) = orow.cells.first() {
                 let r = ui.add(egui::Label::new(RichText::new(fmt_value(v, ix)).color(p.accent)).sense(Sense::click()));
                 if r.clicked() {
-                    out.push(Out::Open(row.path.clone(), false));
+                    out.push(Out::Open(row.rel.clone(), false));
                 }
             }
             if !indent {
@@ -1451,7 +1487,7 @@ fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index
                     ui.allocate_space(Vec2::new(250.0, 30.0));
                 }));
                 if let (Some(row), Some(k)) = (dropped, &key) {
-                    let path = ix.rows[*row].path.clone();
+                    let path = ix.rows[*row].rel.clone();
                     if ix.rows[*row].ext == "md" {
                         out.push(Out::SetProp(path, k.clone(), (!g.label.is_empty()).then(|| g.label.clone())));
                     }

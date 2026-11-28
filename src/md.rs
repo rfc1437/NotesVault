@@ -380,6 +380,8 @@ pub const HSCALE: [f32; 7] = [1.0, 1.62, 1.42, 1.25, 1.12, 1.05, 1.0];
 
 pub enum Click {
     Link(String),
+    /// this very file of the vault (a row of an embedded base): no link text to resolve
+    Open(PathBuf),
     Tag(String),
     Task(usize),
     /// fold or unfold the heading / list item / callout on this line

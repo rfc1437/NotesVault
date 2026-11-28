@@ -65,6 +65,7 @@ impl App {
             })
             .collect();
         Row {
+            rel: n.rel.clone(),
             path: rel_str(&n.rel),
             name: n.rel.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             basename: n.name.clone(),
@@ -94,7 +95,7 @@ impl App {
                 touched.sort();
                 touched.dedup();
                 let rows: Option<Vec<(usize, Row)>> = touched.iter().map(|rel| self.note_at(rel).map(|i| (i, self.note_row(&self.notes[i])))).collect();
-                if let Some(rows) = rows.filter(|rows| rows.iter().all(|(i, row)| ix.rows.get(*i).is_some_and(|old| old.path == row.path))) {
+                if let Some(rows) = rows.filter(|rows| rows.iter().all(|(i, row)| ix.rows.get(*i).is_some_and(|old| old.rel == row.rel))) {
                     let mut ix = ix.clone();
                     self.index_cache = None; // the only holder, if no view kept it: no copy is made
                     let patched = Rc::make_mut(&mut ix);
@@ -113,6 +114,7 @@ impl App {
         for f in &self.files {
             let m = meta(f);
             rows.push(Row {
+                rel: f.clone(),
                 path: rel_str(f),
                 name: f.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                 basename: f.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
@@ -134,7 +136,7 @@ impl App {
     /// typed is taken as it is typed: the cell shows the property as the note spells it
     /// (`editable_text`), so what was not touched comes back unchanged, and `1` over `1.0` is a
     /// change.
-    pub(crate) fn set_note_prop(&mut self, path: &str, key: &str, value: Option<String>) {
+    pub(crate) fn set_note_prop(&mut self, path: &Path, key: &str, value: Option<String>) {
         self.edit_note_prop(path, key, |old| {
             let Some(v) = value else { return Some(None) };
             if !matches!(old, Some(props::Val::List(_))) && !(old.is_none() && (key == "tags" || key == "aliases")) {
@@ -153,15 +155,14 @@ impl App {
 
     /// Give one property of a note exactly this value, or remove it (`None`). Undo in a
     /// base view puts back what was there like this, with its type and spelling.
-    pub(crate) fn put_note_prop(&mut self, path: &str, key: &str, val: Option<props::Val>) {
+    pub(crate) fn put_note_prop(&mut self, path: &Path, key: &str, val: Option<props::Val>) {
         self.edit_note_prop(path, key, |_| Some(val));
     }
 
     /// One edit of one property, by the rules of `props::edit`, saved at once.
-    fn edit_note_prop(&mut self, path: &str, key: &str, change: impl FnOnce(Option<&props::Val>) -> Option<Option<props::Val>>) {
-        let rel = PathBuf::from(path);
-        let Some(new) = self.note(&rel).and_then(|n| props::edit(&n.text, key, change)) else { return };
-        self.set_text(&rel, new);
+    fn edit_note_prop(&mut self, rel: &Path, key: &str, change: impl FnOnce(Option<&props::Val>) -> Option<Option<props::Val>>) {
+        let Some(new) = self.note(rel).and_then(|n| props::edit(&n.text, key, change)) else { return };
+        self.set_text(rel, new);
         self.flush();
     }
 
@@ -170,13 +171,15 @@ impl App {
         use bases::ui::Out;
         for o in outs {
             match o {
-                Out::Open(path, new_tab) => acts.push(Act::Open(PathBuf::from(path), new_tab)),
+                Out::Open(path, new_tab) => acts.push(Act::Open(path, new_tab)),
                 Out::SetProp(path, key, value) => self.set_note_prop(&path, &key, value),
                 Out::PutProp(path, key, value) => self.put_note_prop(&path, &key, value),
                 Out::NewNote(spec) => {
                     // "folder" or "folder\u{1}property\u{1}value" (new card in a kanban column)
                     let mut parts = spec.split('\u{1}');
-                    let folder = PathBuf::from(parts.next().unwrap_or(""));
+                    // the folder of the base itself, not what is shown of its name (`A\B` is no `A/B`)
+                    let shown = parts.next().unwrap_or("");
+                    let folder = base_rel.and_then(|r| r.parent()).map_or_else(|| PathBuf::from(shown), Path::to_path_buf);
                     let rel = self.unique(&folder, "Untitled", ".md");
                     let body = match (parts.next(), parts.next()) {
                         (Some(k), Some(v)) if !v.is_empty() => props::write(&[props::Prop { key: k.to_string(), val: props::Val::Text(v.to_string(), false) }]) + "\n",
@@ -205,7 +208,7 @@ impl App {
     /// Draws bases embedded in the note `rel` (code blocks and ![[File.base]]); read-only views.
     pub(crate) fn embed_base_fn<'a>(&mut self, rel: &Path, vault: &Path, p: &'a md::Pal) -> impl Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>) + 'a {
         let ix = self.base_index();
-        let this = ix.path_index(&rel_str(rel));
+        let this = ix.rel_index(rel);
         let states = self.embed_states.clone();
         let vault = vault.to_path_buf();
         let note = rel_str(rel);
@@ -225,7 +228,7 @@ impl App {
             ui.push_id(("embedded-base", yaml.len(), view), |ui| {
                 for o in bases::ui::show(ui, &mut b, st, &ix, this, "", p, true, keys) {
                     if let bases::ui::Out::Open(path, _) = o {
-                        clicks.push(Click::Link(path));
+                        clicks.push(Click::Open(path));
                     }
                 }
             });

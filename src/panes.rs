@@ -558,7 +558,7 @@ impl App {
             }
             Tab::Base(rel) => {
                 let ix = self.base_index();
-                let this = ix.path_index(&rel_str(&rel));
+                let this = ix.rel_index(&rel);
                 let folder = rel.parent().map(rel_str).unwrap_or_default();
                 bases::ui::set_vault(&vault);
                 let mut outs = vec![];

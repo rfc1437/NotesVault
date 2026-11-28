@@ -379,6 +379,12 @@ pub fn parse(s: &str) -> Result<Expr, String> {
 /// One file of the vault as Bases sees it.
 #[derive(Clone, Debug, Default)]
 pub struct Row {
+    /// The file itself: its path in the vault as the system has it. Whatever acts on the
+    /// file (open it, edit it, undo an edit) means it by this.
+    pub rel: std::path::PathBuf,
+    /// The path as it is shown, and as formulas and links see it: `/` between the parts on
+    /// every system, in valid text. Two files can share it (`A\B.md` in the vault and `B.md`
+    /// in the folder `A`, names that are no UTF-8): it names no file.
     pub path: String,
     pub name: String,
     pub basename: String,
@@ -401,6 +407,7 @@ pub struct Row {
 pub struct Index {
     pub rows: Vec<Row>,
     by_path: HashMap<String, usize>,
+    by_rel: HashMap<std::path::PathBuf, usize>,
     by_name: HashMap<String, usize>,
 }
 
@@ -408,6 +415,7 @@ impl Index {
     pub fn new(rows: Vec<Row>) -> Self {
         let mut by_path = HashMap::new();
         let mut by_name = HashMap::new();
+        let by_rel = rows.iter().enumerate().map(|(i, r)| (r.rel.clone(), i)).collect();
         for (i, r) in rows.iter().enumerate() {
             by_path.insert(r.path.to_lowercase(), i);
             let no_ext = if r.ext == "md" { r.path[..r.path.len() - 3].to_lowercase() } else { r.path.to_lowercase() };
@@ -415,7 +423,7 @@ impl Index {
             by_name.entry(r.basename.to_lowercase()).or_insert(i);
             by_name.entry(r.name.to_lowercase()).or_insert(i);
         }
-        Index { rows, by_path, by_name }
+        Index { rows, by_path, by_rel, by_name }
     }
     /// link text ("Note", "folder/Note", "pic.png") -> row
     pub fn resolve(&self, target: &str) -> Option<usize> {
@@ -423,8 +431,9 @@ impl Index {
         let t = t.split(['|', '#']).next().unwrap_or("").trim().to_lowercase();
         self.by_path.get(&t).or_else(|| self.by_name.get(&t)).copied()
     }
-    pub fn path_index(&self, path: &str) -> Option<usize> {
-        self.by_path.get(&path.to_lowercase()).copied()
+    /// the row of this very file
+    pub fn rel_index(&self, rel: &std::path::Path) -> Option<usize> {
+        self.by_rel.get(rel).copied()
     }
 }
 

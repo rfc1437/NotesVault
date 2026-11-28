@@ -1777,6 +1777,10 @@ impl App {
         if added {
             self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
         }
+        // a note that is gone takes along what the bases held of it (undo, an open cell, the
+        // selection): a note made at its path later is another one
+        let (notes, note_ix) = (&self.notes, &self.note_ix);
+        self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| find_note(notes, note_ix, p).is_none()));
         // the block being edited follows what the note holds now
         if let Some(text) = self.live_edit.as_ref().and_then(|(r, ..)| self.note(r)).map(|n| n.text.clone()) {
             let rel = self.live_edit.as_ref().unwrap().0.clone();
@@ -2194,6 +2198,9 @@ impl App {
                 }
             }
         };
+        // Undo in a base must not reach a file that stands at this path from now on, and be
+        // it there before the vault is read again: that is another note.
+        self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| p.starts_with(&rel)));
         #[cfg(test)]
         if let Some(interrupt) = extras::review_tests::AFTER_TRASH_MOVE.take() {
             interrupt(&dest);

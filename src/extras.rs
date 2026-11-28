@@ -1333,6 +1333,8 @@ impl App {
             }
         }
         rekey(&mut self.bases, &remap);
+        // what the open bases hold of the notes (undo, an open cell, the selection) goes along
+        self.bases.values_mut().for_each(|(_, st)| st.moved(&remap));
         rekey(&mut self.known, &remap);
         rekey(&mut self.written, &remap);
         self.held = std::mem::take(&mut self.held).into_iter().map(|p| remap(&p).unwrap_or(p)).collect();

@@ -184,7 +184,7 @@ fn ordinary_list_edit_allocations_scale_with_item_count() {
         let (key, value) = &ix.rows[0].props[0];
         let edited = edit_text(value, &ix).replace("city-000", "changed");
         COUNT.set(Some(0));
-        app.set_note_prop("A.md", key, Some(edited));
+        app.set_note_prop("A.md".as_ref(), key, Some(edited));
         let calls = COUNT.replace(None).unwrap();
         let saved = saved_values(&vault);
         assert_eq!(saved.as_vec().unwrap().len(), n);
@@ -206,7 +206,7 @@ fn first_item_of_an_empty_list_survives_save_and_rescan() {
     for key in ["values", "tags", "aliases"] {
         let src = format!("---\n{key}: []\nkeep: intact\n---\nbody");
         let (vault, mut app) = Vault::open("first-list-item", &[("A.md", src.as_bytes())]);
-        app.set_note_prop("A.md", key, Some("first".into()));
+        app.set_note_prop("A.md".as_ref(), key, Some("first".into()));
         app.rescan();
         let ix = app.base_index();
         let (_, value) = ix.rows[0].props.iter().find(|(k, _)| k == key).unwrap();
@@ -240,7 +240,7 @@ fn base_list_editor_round_trips_multibyte_strings() {
     let ix = app.base_index();
     let (key, value) = &ix.rows[0].props[0];
     let edited = edit_text(value, &ix).replace("old", "new");
-    app.set_note_prop("A.md", key, Some(edited));
+    app.set_note_prop("A.md".as_ref(), key, Some(edited));
     assert_eq!(saved_values(&vault), expected);
 }
 
@@ -459,7 +459,7 @@ fn an_open_cell_editor_stays_with_its_note_when_rows_and_columns_shift() {
     let (vault, mut app) = Vault::open("edit-insert", &[("B.md", b"---\nstatus: b\n---\nbody"), ("C.md", b"---\nstatus: c\n---\nbody")]);
     let ctx = egui::Context::default();
     let mut base = Base::parse("views:\n  - type: table\n    order: [note.status]");
-    let at = app.base_index().path_index("C.md").unwrap();
+    let at = app.base_index().rel_index("C.md".as_ref()).unwrap();
     let mut state = BaseUi { sel: Some((0, (at, 0), (at, 0))), ..Default::default() };
     let enter = || key(egui::Key::Enter, Default::default());
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
@@ -470,7 +470,7 @@ fn an_open_cell_editor_stays_with_its_note_when_rows_and_columns_shift() {
     // column is put before the edited one
     std::fs::write(vault.0.join("A.md"), "---\nstatus: a\n---\nbody").unwrap();
     app.rescan();
-    let moved = app.base_index().path_index("C.md").unwrap();
+    let moved = app.base_index().rel_index("C.md".as_ref()).unwrap();
     assert_ne!(moved, at, "the new note must shift the edited row");
     base = Base::parse("views:\n  - type: table\n    order: [file.name, note.status]");
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
@@ -495,7 +495,7 @@ fn text_typed_into_a_cell_that_left_the_view_is_kept_as_a_draft_to_copy_or_dismi
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![enter()]);
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
-    assert_eq!(state.edit.as_ref().map(|e| e.0.as_str()), Some("A.md"));
+    assert_eq!(state.edit.as_ref().and_then(|e| e.0.to_str()), Some("A.md"));
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::A, COMMAND), Event::Text("typed".into())]);
     // the note goes (a sync, another program) before the text is committed
     std::fs::remove_file(vault.0.join("A.md")).unwrap();
@@ -527,7 +527,7 @@ fn text_typed_into_a_cell_that_left_the_view_is_kept_as_a_draft_to_copy_or_dismi
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![enter()]);
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
-    assert_eq!(state.edit.as_ref().map(|e| e.0.as_str()), Some("B.md"));
+    assert_eq!(state.edit.as_ref().and_then(|e| e.0.to_str()), Some("B.md"));
     std::fs::remove_file(vault.0.join("B.md")).unwrap();
     app.rescan();
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
@@ -715,4 +715,270 @@ fn file_size_and_time_in_the_index_follow_an_autosave_that_came_after_it() {
     let after = app.base_index();
     assert_eq!(after.rows[0].size, 18.0);
     assert!(after.rows[0].mtime.unwrap() > old);
+}
+
+// ---- a note is its file: names that show alike, renames, moves and the trash ----
+
+const TABLE: &[u8] = b"views:\n  - type: table\n    order: [note.status, file.name]";
+const SHIFT_COMMAND: egui::Modifiers = egui::Modifiers { shift: true, ..COMMAND };
+
+fn status(v: &str) -> Vec<u8> {
+    format!("---\nstatus: {v}\n---\nbody of {v}").into_bytes()
+}
+
+/// One frame of the whole app with `T.base` open and these events; what the base asks for
+/// is carried out. Returns the files the frame asked to open.
+fn app_frame(app: &mut crate::App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<PathBuf> {
+    let mut acts = vec![];
+    ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| app.panes_ui(ui, &mut acts, &crate::md::pal(false))).textures_delta.clear();
+    acts.into_iter().filter_map(|a| if let crate::Act::Open(p, _) = a { Some(p) } else { None }).collect()
+}
+
+fn ui_of(app: &mut crate::App) -> &mut BaseUi {
+    &mut app.bases.get_mut(Path::new("T.base")).unwrap().1
+}
+
+/// Select cells of the notes `from` to `to` (no filter, no sort: the notes stand as in the index).
+fn pick(app: &mut crate::App, from: &Path, to: &Path, col: usize) {
+    let ix = app.base_index();
+    let at = |rel| ix.rel_index(rel).unwrap();
+    let st = ui_of(app);
+    (st.sel, st.sel_ids) = (Some((0, (at(from), col), (at(to), col))), None);
+}
+
+/// Leave the open cell editor without a change; the keys are the table's again.
+fn close_editor(app: &mut crate::App, ctx: &egui::Context) {
+    ui_of(app).edit = None;
+    ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
+    app_frame(app, ctx, vec![]);
+}
+
+fn history(app: &mut crate::App) -> (usize, usize) {
+    let st = ui_of(app);
+    (st.undo.len(), st.redo.len())
+}
+
+fn undo() -> Vec<egui::Event> {
+    vec![key(egui::Key::Z, COMMAND)]
+}
+
+fn redo() -> Vec<egui::Event> {
+    vec![key(egui::Key::Z, SHIFT_COMMAND)]
+}
+
+#[cfg(unix)]
+#[test]
+fn a_name_with_a_backslash_and_a_nested_note_are_two_notes_to_a_base() {
+    let (flat, nested) = (Path::new("A\\B.md"), Path::new("A/B.md"));
+    let (vault, mut app) = Vault::open("base-backslash", &[("A\\B.md", &status("flat")), ("T.base", TABLE)]);
+    std::fs::create_dir(vault.0.join("A")).unwrap();
+    std::fs::write(vault.0.join(nested), status("nested")).unwrap();
+    app.rescan();
+    app.open("T.base".into(), false);
+    let ctx = egui::Context::default();
+    let bytes = |rel: &Path| std::fs::read(vault.0.join(rel)).unwrap();
+    let both = || [bytes(flat), bytes(nested)];
+    {
+        // they are shown alike, as before; each row is its own file
+        let ix = app.base_index();
+        let (f, n) = (ix.rel_index(flat).unwrap(), ix.rel_index(nested).unwrap());
+        assert_ne!(f, n);
+        assert_eq!([&ix.rows[f].path, &ix.rows[n].path], ["A/B.md", "A/B.md"]);
+        assert_eq!([&ix.rows[f].basename, &ix.rows[n].basename], ["A\\B", "B"]);
+    }
+    for (mine, other) in [(flat, nested), (nested, flat)] {
+        let (was, untouched) = (bytes(mine), bytes(other));
+        let edited = String::from_utf8(was.clone()).unwrap().replace("status: ", "status: new ").replacen(&format!("new {}", if mine == flat { "flat" } else { "nested" }), "new", 1).into_bytes();
+        pick(&mut app, mine, mine, 0);
+        app_frame(&mut app, &ctx, vec![egui::Event::Paste("new".into())]);
+        assert_eq!([bytes(mine), bytes(other)], [edited.clone(), untouched.clone()], "{mine:?}: the edit");
+        // the selection stands on this note, not on the one shown alike
+        assert!(ui_of(&mut app).sel_ids.as_ref().unwrap().1.iter().all(|id| id.0 == mine));
+        app_frame(&mut app, &ctx, undo());
+        assert_eq!([bytes(mine), bytes(other)], [was.clone(), untouched.clone()], "{mine:?}: undo");
+        // a redo whose save fails is kept for this note and written when it can be
+        crate::extras::review_tests::DENY_STAGE.set(true);
+        app_frame(&mut app, &ctx, redo());
+        assert_eq!([bytes(mine), bytes(other)], [was.clone(), untouched.clone()], "{mine:?}: the failed save");
+        crate::extras::review_tests::DENY_STAGE.set(false);
+        app.flush();
+        assert_eq!([bytes(mine), bytes(other)], [edited, untouched.clone()], "{mine:?}: redo, saved again");
+        app_frame(&mut app, &ctx, undo());
+        assert_eq!([bytes(mine), bytes(other)], [was, untouched], "{mine:?}: undo again");
+        // Enter on the name opens this file
+        pick(&mut app, mine, mine, 1);
+        assert_eq!(app_frame(&mut app, &ctx, vec![key(egui::Key::Enter, Default::default())]), [mine.to_path_buf()]);
+        // the editor opens on this note and commits to it
+        pick(&mut app, mine, mine, 0);
+        app_frame(&mut app, &ctx, vec![key(egui::Key::Enter, Default::default())]);
+        assert_eq!(ui_of(&mut app).edit.as_ref().map(|e| e.0.as_path()), Some(mine));
+        close_editor(&mut app, &ctx);
+    }
+    // one paste over both rows, undone and made again as one
+    let before = both();
+    let first = app.base_index().rel_index(flat).unwrap().min(app.base_index().rel_index(nested).unwrap());
+    let (top, bottom) = if app.base_index().rel_index(flat) == Some(first) { (flat, nested) } else { (nested, flat) };
+    pick(&mut app, top, bottom, 0);
+    app_frame(&mut app, &ctx, vec![egui::Event::Paste("p\nq".into())]);
+    let pasted = both();
+    assert_eq!([on_disk(&vault, top.to_str().unwrap(), "status"), on_disk(&vault, bottom.to_str().unwrap(), "status")], [Some("p".into()), Some("q".into())]);
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!(both(), before);
+    app_frame(&mut app, &ctx, redo());
+    assert_eq!(both(), pasted);
+    // a card dropped on a kanban column, a direct action, means its file too
+    app.base_outs(vec![Out::SetProp(flat.into(), "status".into(), Some("dropped".into()))], None, &mut vec![]);
+    assert_eq!([on_disk(&vault, "A\\B.md", "status"), on_disk(&vault, "A/B.md", "status")], [Some("dropped".into()), if top == nested { Some("p".into()) } else { Some("q".into()) }]);
+    // a new note of a base goes into the folder of the base, whatever that is shown as
+    std::fs::create_dir(vault.0.join("C\\D")).unwrap();
+    std::fs::write(vault.0.join("C\\D/In.base"), TABLE).unwrap();
+    app.rescan();
+    app.base_outs(vec![Out::NewNote("C/D".into())], Some(Path::new("C\\D/In.base")), &mut vec![]);
+    assert!(vault.0.join("C\\D/Untitled.md").is_file() && !vault.0.join("C").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn names_that_are_no_utf8_are_notes_of_their_own_to_a_base() {
+    use std::os::unix::ffi::OsStrExt;
+    let name = |b: &'static [u8]| PathBuf::from(std::ffi::OsStr::from_bytes(b));
+    let (one, two) = (name(b"\xff.md"), name(b"\xfe.md"));
+    let (vault, mut app) = Vault::open("base-non-utf8", &[("T.base", TABLE)]);
+    if std::fs::write(vault.0.join(&one), status("one")).is_err() || std::fs::write(vault.0.join(&two), status("two")).is_err() {
+        return; // this file system takes no such names (APFS): nothing to tell apart
+    }
+    app.rescan();
+    app.open("T.base".into(), false);
+    let ctx = egui::Context::default();
+    let bytes = |rel: &Path| std::fs::read(vault.0.join(rel)).unwrap();
+    let ix = app.base_index();
+    assert_eq!(ix.rows[ix.rel_index(&one).unwrap()].path, ix.rows[ix.rel_index(&two).unwrap()].path, "shown alike");
+    drop(ix);
+    for (mine, other) in [(&one, &two), (&two, &one)] {
+        let (was, untouched) = (bytes(mine), bytes(other));
+        pick(&mut app, mine, mine, 0);
+        app_frame(&mut app, &ctx, vec![egui::Event::Paste("new".into())]);
+        assert_ne!(bytes(mine), was);
+        assert_eq!(bytes(other), untouched);
+        app_frame(&mut app, &ctx, undo());
+        assert_eq!([bytes(mine), bytes(other)], [was, untouched]);
+        pick(&mut app, mine, mine, 1);
+        assert_eq!(app_frame(&mut app, &ctx, vec![key(egui::Key::Enter, Default::default())]), std::slice::from_ref(mine));
+    }
+}
+
+#[test]
+fn base_undo_and_redo_follow_a_renamed_note_and_a_moved_folder() {
+    let (old, new, inside, moved) = (Path::new("Old.md"), Path::new("New.md"), Path::new("Dir/In.md"), Path::new("Other/Dir/In.md"));
+    let (vault, mut app) = Vault::open("base-history-rename", &[("Old.md", &status("a")), ("T.base", TABLE)]);
+    for dir in ["Dir", "Other"] {
+        std::fs::create_dir(vault.0.join(dir)).unwrap();
+    }
+    std::fs::write(vault.0.join(inside), status("in")).unwrap();
+    app.rescan();
+    app.open("T.base".into(), false);
+    let ctx = egui::Context::default();
+    let bytes = |rel: &Path| std::fs::read(vault.0.join(rel)).unwrap();
+    let (was_old, was_in) = (bytes(old), bytes(inside));
+    // one paste changes both notes; an editor is open on one of them
+    pick(&mut app, inside, old, 0);
+    app_frame(&mut app, &ctx, vec![egui::Event::Paste("x\ny".into())]);
+    let (set_in, set_old) = (bytes(inside), bytes(old));
+    assert_ne!((&set_in, &set_old), (&was_in, &was_old));
+    pick(&mut app, old, old, 0);
+    app_frame(&mut app, &ctx, vec![key(egui::Key::Enter, Default::default())]);
+    assert_eq!(ui_of(&mut app).edit.as_ref().map(|e| e.0.as_path()), Some(old));
+    ui_of(&mut app).draft = Some((inside.into(), "status".into(), "typed".into()));
+    // the note is renamed, the folder moved; other notes take the old places
+    app.rename(old.into(), "New".into());
+    app.move_path("Dir".into(), "Other".into());
+    assert!(vault.0.join(new).is_file() && vault.0.join(moved).is_file());
+    let st = ui_of(&mut app);
+    assert_eq!(st.edit.as_ref().map(|e| e.0.as_path()), Some(new), "the open cell goes with its note");
+    assert_eq!(st.draft.as_ref().map(|e| e.0.as_path()), Some(moved), "a draft names its note where it is");
+    assert!(st.sel_ids.as_ref().unwrap().1.iter().all(|id| id.0 == new), "the selection goes with its note");
+    close_editor(&mut app, &ctx);
+    std::fs::create_dir(vault.0.join("Dir")).unwrap();
+    let (other_old, other_in) = (status("another"), status("another in"));
+    std::fs::write(vault.0.join(old), &other_old).unwrap();
+    std::fs::write(vault.0.join(inside), &other_in).unwrap();
+    app.rescan();
+    let all = || [bytes(new), bytes(moved), bytes(old), bytes(inside)];
+    assert_eq!(history(&mut app), (1, 0));
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!(all(), [was_old.clone(), was_in.clone(), other_old.clone(), other_in.clone()], "undo goes to the notes where they are now");
+    crate::extras::review_tests::DENY_STAGE.set(true);
+    app_frame(&mut app, &ctx, redo());
+    crate::extras::review_tests::DENY_STAGE.set(false);
+    assert_eq!(all(), [was_old.clone(), was_in.clone(), other_old.clone(), other_in.clone()]);
+    app.flush();
+    assert_eq!(all(), [set_old, set_in, other_old.clone(), other_in.clone()], "redo, saved at the second try");
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!(all(), [was_old, was_in, other_old, other_in]);
+    assert_eq!(history(&mut app), (0, 1));
+}
+
+#[test]
+fn base_history_ends_with_its_note_and_never_reaches_one_made_at_the_same_path() {
+    // how the note goes: the trash (another file stands there at once), the trash of its
+    // folder, or another program removes it
+    for how in 0..3 {
+        let (a, b) = (Path::new("Dir/A.md"), Path::new("B.md"));
+        let (vault, mut app) = Vault::open(&format!("base-history-gone-{how}"), &[("B.md", &status("b")), ("T.base", TABLE)]);
+        std::fs::create_dir(vault.0.join("Dir")).unwrap();
+        std::fs::write(vault.0.join(a), status("a")).unwrap();
+        app.rescan();
+        app.open("T.base".into(), false);
+        let ctx = egui::Context::default();
+        let bytes = |rel: &Path| std::fs::read(vault.0.join(rel)).unwrap();
+        let was_b = bytes(b);
+        // history: [paste over A and B] to undo, [an edit of A] to redo
+        pick(&mut app, b, a, 0);
+        app_frame(&mut app, &ctx, vec![egui::Event::Paste("x\ny".into())]);
+        let set_b = bytes(b);
+        pick(&mut app, a, a, 0);
+        app_frame(&mut app, &ctx, vec![egui::Event::Paste("z".into())]);
+        app_frame(&mut app, &ctx, undo());
+        assert_eq!(history(&mut app), (1, 1));
+        // an editor is open on A, with something typed
+        pick(&mut app, a, a, 0);
+        app_frame(&mut app, &ctx, vec![key(egui::Key::Enter, Default::default())]);
+        ui_of(&mut app).edit.as_mut().unwrap().2 = "typed".into();
+        let other = status("another note");
+        match how {
+            0 => {
+                crate::extras::review_tests::AFTER_TRASH_MOVE.set(Some(|binned| {
+                    let vault = binned.parent().unwrap().parent().unwrap();
+                    std::fs::write(vault.join("Dir/A.md"), status("another note")).unwrap();
+                }));
+                app.trash(a.into());
+            }
+            1 => {
+                app.trash("Dir".into());
+                std::fs::create_dir(vault.0.join("Dir")).unwrap();
+                std::fs::write(vault.0.join(a), &other).unwrap();
+                app.rescan();
+            }
+            _ => {
+                std::fs::remove_file(vault.0.join(a)).unwrap();
+                app.rescan();
+                std::fs::write(vault.0.join(a), &other).unwrap();
+                app.rescan();
+            }
+        }
+        assert_eq!(bytes(a), other, "{how}");
+        let st = ui_of(&mut app);
+        assert_eq!((st.undo.len(), st.redo.len()), (1, 0), "{how}: what is left is the edit of B");
+        assert_eq!((st.edit.clone(), st.sel), (None, None), "{how}: no editor and no selection pass to the other note");
+        assert_eq!(st.draft, Some((a.into(), "status".into(), "typed".into())), "{how}: what was typed is kept");
+        app_frame(&mut app, &ctx, redo());
+        assert_eq!([bytes(a), bytes(b)], [other.clone(), set_b.clone()], "{how}: nothing to redo");
+        app_frame(&mut app, &ctx, undo());
+        assert_eq!([bytes(a), bytes(b)], [other.clone(), was_b.clone()], "{how}: undo reaches B only");
+        app_frame(&mut app, &ctx, redo());
+        assert_eq!([bytes(a), bytes(b)], [other.clone(), set_b.clone()], "{how}: redo reaches B only");
+        app_frame(&mut app, &ctx, undo());
+        app_frame(&mut app, &ctx, undo());
+        assert_eq!([bytes(a), bytes(b)], [other, was_b], "{how}");
+    }
 }
