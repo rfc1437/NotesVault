@@ -430,15 +430,13 @@ const CODED: &str = "\u{1}path:";
 /// where `/` parts the folders, bytes that are not UTF-8, a tab, a line break), is written
 /// byte for byte behind `CODED`: `%XX` for `%`, for every control character and for every
 /// byte that is no text.
-// ponytail: a Windows name that is not Unicode has U+FFFD in its bytes too (`path_bytes`)
-// and is not read back as itself; write its UTF-16 units out if such names must be kept
 fn coded(p: &Path, plain: String) -> String {
     if !plain.contains(char::is_control) && Path::new(&plain) == p {
         return plain;
     }
     let hex = |out: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| out.push_str(&format!("%{b:02X}")));
     let mut out = CODED.to_string();
-    for chunk in extras::path_bytes(p).utf8_chunks() {
+    for chunk in extras::native_path_bytes(p).utf8_chunks() {
         for c in chunk.valid().chars() {
             if c == '%' || c.is_control() {
                 hex(&mut out, c.encode_utf8(&mut [0; 4]).as_bytes());
@@ -476,7 +474,7 @@ fn text_path(text: &str) -> Option<PathBuf> {
         bytes.push(u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?);
         rest = &tail[2..];
     }
-    extras::bytes_path(&bytes)
+    extras::native_bytes_path(&bytes)
 }
 
 /// The bookmarks as the settings hold them: a line each, the vault, a tab, the file.

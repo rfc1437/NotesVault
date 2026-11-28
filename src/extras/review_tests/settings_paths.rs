@@ -164,3 +164,16 @@ fn attachments_go_to_the_vault_or_a_folder_in_it_and_replace_nothing() {
         assert_eq!(listing(&other.0).len(), 3);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn unpaired_windows_surrogates_and_the_replacement_character_remain_distinct() {
+    use std::os::windows::ffi::OsStringExt as _;
+    let a = PathBuf::from(std::ffi::OsString::from_wide(&[0xd800]));
+    let b = PathBuf::from("�");
+    for path in [&a, &b] {
+        assert_eq!(native_bytes_path(&native_path_bytes(path)).as_ref(), Some(path));
+        assert_eq!(text_path(&rel_text(path)).as_ref(), Some(path));
+    }
+    assert_ne!(path_bytes(&a), path_bytes(&b));
+}

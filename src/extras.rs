@@ -62,6 +62,33 @@ pub(crate) fn bytes_path(b: &[u8]) -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn native_path_bytes(p: &Path) -> Vec<u8> {
+    #[cfg(windows)]
+    if p.to_str().is_none_or(|s| s.contains(char::REPLACEMENT_CHARACTER)) {
+        use std::os::windows::ffi::OsStrExt as _;
+        // Older Windows records contain UTF-8. An invalid first byte distinguishes exact wide names.
+        let mut bytes = vec![0xff];
+        for unit in p.as_os_str().encode_wide() {
+            bytes.extend(format!("{unit:04X}").bytes());
+        }
+        return bytes;
+    }
+    path_bytes(p)
+}
+
+pub(crate) fn native_bytes_path(b: &[u8]) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(hex) = b.strip_prefix(&[0xff]) {
+        use std::os::windows::ffi::OsStringExt as _;
+        if !hex.len().is_multiple_of(4) || !hex.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        let units = hex.chunks_exact(4).map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok().filter(|&u| u != 0)).collect::<Option<Vec<_>>>()?;
+        return Some(PathBuf::from(std::ffi::OsString::from_wide(&units)));
+    }
+    bytes_path(b)
+}
+
 /// The name of the folder that holds the snapshots of the note at `rel`: its whole path as
 /// one name, written so that exactly this path is read back from it (`snap_rel`). Byte for
 /// byte where the system has bytes for names: the `/` between two parts is `%00`, and `%`,

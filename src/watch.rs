@@ -187,10 +187,8 @@ fn stage_record_target(record: &[u8], dir_name: &str, number: usize) -> Option<(
     // (the name of an earlier version is text; a new one is whatever the system takes, but
     // no NUL: no file has that in its name)
     let of = of.filter(|n| !n.contains(&0) && (!text || std::str::from_utf8(n).is_ok()))?;
-    let name = crate::extras::bytes_path(of).filter(one_name).filter(|n| rest.is_empty() && stage_name(&n.to_string_lossy(), number) == dir_name)?;
-    // ponytail: where names are not bytes (Windows) one that is not Unicode is still
-    // written with U+FFFD, and is as unclear in a new record; write its UTF-16 units out
-    // if such a folder ever has to be recovered by itself
+    let name = crate::extras::native_bytes_path(of).filter(one_name).filter(|n| rest.is_empty() && stage_name(&n.to_string_lossy(), number) == dir_name)?;
+    // Historical text records may have substituted U+FFFD. Exact wide names carry a distinct prefix.
     let unclear = (text || cfg!(not(unix))) && of.utf8_chunks().any(|c| c.valid().contains('\u{FFFD}'));
     Some((merge, (!unclear).then(|| name.into_os_string())))
 }
@@ -231,7 +229,7 @@ impl Stage {
         let mut stage = Stage { dir, at, lock: None }; // on a failure below the folder goes with it
         let mut record = STAGE_RECORD.to_vec();
         put_field(&mut record, if merge { b"merge" } else { b"save" });
-        put_field(&mut record, &crate::extras::path_bytes(Path::new(&native)));
+        put_field(&mut record, &crate::extras::native_path_bytes(Path::new(&native)));
         let mut owner = fs::OpenOptions::new().read(true).write(true).create_new(true).open(stage.dir.join(OWNER))?;
         // (a file system without locks: the folder is then left alone and reported if it stays behind)
         let _ = owner.try_lock();
