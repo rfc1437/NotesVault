@@ -1328,7 +1328,7 @@ impl App {
         let named = params.get("path").or(params.get("vault"));
         let dir = if let Some(path) = params.get("path").map(PathBuf::from) {
             // an absolute path picks the vault that contains it, or the folder it is in
-            let dir = known(self, &|v| path.starts_with(v)).or_else(|| path.parent().map(Path::to_path_buf));
+            let dir = path.is_absolute().then(|| known(self, &|v| path.starts_with(v)).or_else(|| path.parent().map(Path::to_path_buf))).flatten();
             file = dir.as_ref().and_then(|d| path.strip_prefix(d).ok()).map(rel_str);
             dir
         } else {
@@ -1420,6 +1420,7 @@ mod tests {
             format!("notesvault://new?path={gone}&content=x"),
             format!("notesvault://open?path={gone}"),
             "notesvault://new?path=X.md".to_string(),
+            "notesvault://new?path=src/X.md".to_string(),
         ] {
             app.error = None;
             app.handle_uri(&uri, &ctx);

@@ -472,7 +472,7 @@ fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>
         }
         let rel = p.strip_prefix(root).unwrap().to_path_buf();
         if is_dir {
-            let real = if linked { fs::canonicalize(&p).ok() } else { above.last().map(|a| a.join(&*name)) };
+            let real = if linked { fs::canonicalize(&p).ok() } else { above.last().map(|a| a.join(e.file_name())) };
             // ponytail: a folder linked into a loop is not shown at all; list it empty if it should be seen
             let Some(real) = real.filter(|r| !above.contains(r)) else { continue };
             folders.push(rel);
