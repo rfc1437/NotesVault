@@ -352,3 +352,6 @@ mod code_and_cards;
 mod links_and_titles;
 
 mod tasks_and_drafts;
+
+#[cfg(unix)]
+mod reconcile;

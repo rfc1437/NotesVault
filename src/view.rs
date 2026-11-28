@@ -30,6 +30,7 @@ impl eframe::App for App {
 
         // changes other programs made to the vault (the watcher thread wakes us for them)
         self.take_fs_events(&ctx);
+        self.retry_blind(&ctx);
 
         // autosave shortly after the last keystroke. An edit whose conflict waits for a choice
         // is held back; the others are saved meanwhile.

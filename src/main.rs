@@ -616,9 +616,21 @@ fn thousands(n: usize) -> String {
 /// `above` holds where `dir` and the folders above it really are, the vault first: a linked
 /// folder that leads back to one of them is left out, or the scan would never end. Only a
 /// link is asked where it leads; an ordinary folder is its parent's place and its name.
-fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
+///
+/// A folder that cannot be listed whole at this moment (no permission, a disk that does not
+/// answer) is not an empty one: it is put into `blind`, and nothing of it into the lists. One
+/// that is gone is gone.
+fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, blind: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
+    let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                blind.push(dir.strip_prefix(root).unwrap().to_path_buf());
+            }
+            return;
+        }
+    };
+    for e in entries {
         let p = e.path();
         let name = e.file_name();
         let name = name.to_string_lossy();
@@ -639,7 +651,7 @@ fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>
             let Some(real) = real.filter(|r| !above.contains(r)) else { continue };
             folders.push(rel);
             above.push(real);
-            scan(root, &p, above, notes, files, folders, unreadable, stages, had);
+            scan(root, &p, above, notes, files, folders, unreadable, stages, blind, had);
             above.pop();
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
             let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
@@ -1250,6 +1262,10 @@ struct App {
     conflicts: Vec<PathBuf>,
     /// files that could not be read (not UTF-8, a broken canvas): shown as such and never written
     unreadable: Vec<PathBuf>,
+    /// folders that could not be listed when the vault was last read (see `scan`): what was
+    /// seen of them before stays, and they are read again at `blind_due`
+    blind: Vec<PathBuf>,
+    blind_due: Instant,
     /// something failed that the user must know about: the message, and the file whose save failed
     error: Option<(String, Option<PathBuf>)>,
     link_cache: std::cell::RefCell<Option<(Made, std::rc::Rc<LinkIndex>)>>,
@@ -1392,6 +1408,8 @@ impl App {
             seen: HashMap::new(),
             conflicts: vec![],
             unreadable: vec![],
+            blind: vec![],
+            blind_due: Instant::now(),
             error: None,
             link_cache: Default::default(),
             back_cache: Default::default(),
@@ -1882,7 +1900,13 @@ impl App {
     }
 
     /// False when the open vault still holds changes that could be saved nowhere: it stays open.
+    /// Also when `dir` cannot be read (it is gone, or may not be listed): nothing is left for
+    /// a vault that cannot be shown.
     fn open_vault(&mut self, dir: PathBuf) -> bool {
+        if let Err(e) = fs::read_dir(&dir) {
+            self.error = Some((format!("{} ({e})", i18n::tr("“{}” could not be opened as a vault.").replace("{}", &dir.display().to_string())), None));
+            return false;
+        }
         if !self.stash_draft() {
             return false;
         }
@@ -1919,6 +1943,9 @@ impl App {
         self.canvases.clear();
         self.bases.clear(); // by relative path: another vault's "List.base" is another file
         self.unreadable.clear();
+        self.blind.clear();
+        self.files.clear(); // (a folder of this vault that cannot be listed keeps nothing of the last one)
+        self.folders.clear();
         self.graph = None;
         self.live_edit = None;
         self.rescan();
@@ -1938,11 +1965,29 @@ impl App {
         self.flush();
         let keep: Vec<(PathBuf, String)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone())).collect();
         let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.rel.clone(), n)).collect();
-        self.files.clear();
-        self.folders.clear();
-        self.unreadable.retain(|p| !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
+        let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));
+        let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.unreadable).into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
+        self.unreadable = other;
         self.stages.clear();
-        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut had);
+        let mut blind = vec![];
+        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut blind, &mut had);
+        // What could not be listed this time stays as it was last seen: its notes with their
+        // text, its files and folders, and so (below) their tabs and what is held of them.
+        // The user is told once, and the folder is read again shortly (`retry_blind`).
+        if !blind.is_empty() {
+            let under = |p: &Path| blind.iter().any(|b| p.starts_with(b));
+            self.notes.extend(had.drain().map(|(_, n)| n).filter(|n| under(&n.rel)));
+            self.files.extend(old_files.into_iter().filter(|f| under(f)));
+            self.folders.extend(old_folders.into_iter().filter(|f| under(f) && !blind.contains(f)));
+            self.unreadable.extend(old_unread.into_iter().filter(|p| under(p)));
+            if let Some(new) = blind.iter().find(|b| !self.blind.contains(b)) {
+                let shown = if new.as_os_str().is_empty() { v.display().to_string() } else { rel_str(new) };
+                self.error = Some((i18n::tr("The folder “{}” could not be read. What was last seen of it stays, and reading is tried again.").replace("{}", &shown), None));
+            }
+            self.blind_due = Instant::now() + Duration::from_secs(5);
+        }
+        self.blind = blind;
+        let under_blind = |blind: &[PathBuf], p: &Path| blind.iter().any(|b| p.starts_with(b));
         drop(had); // the notes whose files are gone
         self.lists_gen += 1;
         self.changed_all();
@@ -1985,21 +2030,37 @@ impl App {
         for rel in open {
             if v.join(&rel).is_file() {
                 self.check_open_file(&rel);
-            } else if !self.dirty.contains_key(&rel) {
+            } else if !self.dirty.contains_key(&rel) && !under_blind(&self.blind, &rel) {
                 self.forget_under(&rel); // a file put there later is read anew
             }
         }
         // a file that is gone leaves its tab, in every pane and window; it keeps it while an
         // edit of it waits to be saved
-        let dirty = std::mem::take(&mut self.dirty);
+        // (so does one in a folder that could not be listed: whether it is gone is not known.
+        // A folder that took the place of a file is no file to show.)
+        let (dirty, blind) = (std::mem::take(&mut self.dirty), std::mem::take(&mut self.blind));
         self.each_shown_tab(&mut |tab| {
             if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = tab {
-                if !dirty.contains_key(p) && !v.join(&*p).exists() {
+                let abs = v.join(&*p);
+                if !dirty.contains_key(p) && !under_blind(&blind, p) && (!abs.exists() || abs.is_dir()) {
                     *tab = Tab::Empty;
                 }
             }
         });
-        self.dirty = dirty;
+        (self.dirty, self.blind) = (dirty, blind);
+    }
+
+    /// Read the vault again once a folder that could not be listed is due for it.
+    fn retry_blind(&mut self, ctx: &egui::Context) {
+        if self.blind.is_empty() {
+            return;
+        }
+        if Instant::now() >= self.blind_due {
+            self.rescan();
+        }
+        if !self.blind.is_empty() {
+            ctx.request_repaint_after(Duration::from_secs(5));
+        }
     }
 
     /// Drop what is held in memory of the open canvases and bases at `rel` or inside it.

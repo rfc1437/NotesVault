@@ -923,6 +923,7 @@ impl App {
             return;
         }
         self.flush();
+        self.reread_unread();
         // an edit of either note that still waits (failed save, open conflict) is not on disk:
         // merging would write around it, or over the version it conflicts with
         if let Some(d) = [&cur, &target].into_iter().find(|r| self.dirty.contains_key(*r)) {
@@ -954,7 +955,12 @@ impl App {
         if let Some(linked) = md::retarget(&t, &*relink) {
             t = linked;
         }
+        let unread = self.unread_referrer(&*relink);
         drop(relink);
+        if let Some(unread) = unread {
+            self.fail("“{}” could not be written, so nothing was changed.", &target, Self::links_unread(&unread));
+            return;
+        }
         // The whole result is staged before anything moves, and what the merge is about is
         // written down next to it. A merge that is cut short (the app is quit, the machine
         // goes down) is finished or undone from that when the vault is opened again: see
@@ -1054,14 +1060,18 @@ impl App {
         self.live_edit = None;
         self.rescan();
         // the cards of the source in the canvases show the target from now on, as after a rename
-        let cards = self.recard(&remap);
+        let (cards, unread) = self.recard(&remap);
         self.flush();
         // The merge is whole once the links and the cards are on disk. Until then what was
-        // written down stays (the stage folder with it), and they are made again from it.
-        if !linked.iter().chain(&cards).any(|rel| self.dirty.contains_key(rel)) {
+        // written down stays (the stage folder with it), and they are made again from it:
+        // also for a canvas that could not be read just now.
+        if unread.is_empty() && !linked.iter().chain(&cards).any(|rel| self.dirty.contains_key(rel)) {
             clear();
         }
         drop(stage);
+        if let Some(unread) = unread.first() {
+            self.error = Some((Self::links_unread(unread), None));
+        }
         if let Some(kept) = kept {
             // merged, and what another program wrote into the target at that moment is not lost
             self.error = Some((format!("{}; {kept}", changed(&target)), None));
@@ -1268,8 +1278,15 @@ impl App {
                     linked.push(rel);
                 }
                 // the cards of the canvases as well, in what those hold by now
-                linked.extend(self.recard(&remap));
+                let (cards, unread) = self.recard(&remap);
+                linked.extend(cards);
                 self.flush();
+                // A note or canvas that cannot be read now may hold such a link or card: the
+                // folder waits for it, and all of this is done again the next time.
+                if !unread.is_empty() || self.unread_referrer(&|_| None).is_some() {
+                    left.push(dir);
+                    continue;
+                }
             }
             // whole once the links and the cards are on disk; until then the folder waits for the next time
             if !linked.iter().any(|rel| self.dirty.contains_key(rel)) {
@@ -1382,8 +1399,16 @@ impl App {
             self.fail("“{}” could not be moved.", from, crate::i18n::tr("“{}” has changes that are not saved yet").replace("{}", &rel_str(&d)));
             return;
         }
+        self.reread_unread();
         let remap = |p: &Path| -> Option<PathBuf> { p.strip_prefix(from).ok().map(|r| if r.as_os_str().is_empty() { dest.to_path_buf() } else { dest.join(r) }) };
         let target = self.retargeter(&remap);
+        // Every note and canvas whose links or cards are to follow must be there to be read
+        // now. One that is not would keep pointing at the old place, and nothing would say so
+        // once this move is done: so it is not begun, and can be asked for again.
+        if let Some(unread) = self.unread_referrer(&*target) {
+            self.fail("“{}” could not be moved.", from, Self::links_unread(&unread));
+            return;
+        }
         #[cfg(test)]
         if let Some(write) = review_tests::BEFORE_RENAME.take() {
             write(&v);
@@ -1435,7 +1460,12 @@ impl App {
             }
         }
         self.rescan();
-        self.recard(&remap);
+        // (what could be read a moment ago and cannot now: its links are not made, and that is said)
+        let (_, mut unread) = self.recard(&remap);
+        unread.extend(self.unread_referrer(&|_| None));
+        if let Some(unread) = unread.first() {
+            self.error = Some((Self::links_unread(unread), None));
+        }
         // The links are rewritten in what the files hold now, also what another program wrote
         // meanwhile. They are edits like any other: a note waiting in a conflict is not
         // written over (its links follow with the answer), and a write that fails is kept and
@@ -1450,8 +1480,9 @@ impl App {
     /// The file cards of the canvases follow files that moved, or a note that was merged into
     /// another one (`remap`: old path -> new path): exactly the cards of those files, and
     /// nothing else of a canvas. An edit like any other. The canvases that have one now.
-    fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
-        let Some(v) = self.vault.clone() else { return vec![] };
+    /// And the canvases that could not be read for it at this moment: their cards are not made.
+    fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let Some(v) = self.vault.clone() else { return (vec![], vec![]) };
         let recard = |doc: &mut canvas::Doc| {
             let mut changed = false;
             for n in &mut doc.nodes {
@@ -1474,8 +1505,17 @@ impl App {
                 cards.push(rel.clone());
             }
         }
+        let mut unread = vec![];
         for rel in closed {
-            let Ok(text) = fs::read_to_string(v.join(&rel)) else { continue };
+            let text = match fs::read_to_string(v.join(&rel)) {
+                Ok(text) => text,
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::InvalidData {
+                        unread.push(rel);
+                    }
+                    continue;
+                }
+            };
             let Some(mut doc) = Some(&text).filter(|t| !t.trim().is_empty()).and_then(|t| canvas_doc(t)) else { continue };
             if recard(&mut doc) {
                 let mut view = canvas::View::new(doc);
@@ -1486,7 +1526,33 @@ impl App {
                 cards.push(rel);
             }
         }
-        cards
+        (cards, unread)
+    }
+
+    /// A note or canvas that cannot be read at this moment (no permission, a disk that does
+    /// not answer) although its links or cards may have to follow files that move: a note
+    /// whose links `links` would write anew, a note that was never read (what it links to is
+    /// not known), and a canvas that has no tab. None of them may be passed over silently.
+    /// A file whose bytes can be read but are no text is not among them: it holds no links
+    /// the app could follow.
+    fn unread_referrer(&self, links: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+        let v = self.vault.clone()?;
+        let unread = |rel: &Path| matches!(fs::read_to_string(v.join(rel)), Err(e) if e.kind() != std::io::ErrorKind::InvalidData);
+        let notes = self.notes.iter().filter(|n| self.unreadable.contains(&n.rel) || (!n.links.is_empty() && md::retarget(&n.text, links).is_some())).map(|n| &n.rel);
+        let canvases = self.files.iter().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) && !self.canvases.contains_key(*f));
+        notes.chain(canvases).find(|rel| unread(rel)).cloned()
+    }
+
+    /// Notes that could not be read when the vault was last read are read again: one that
+    /// can be read by now takes part in what follows with its links and aliases.
+    fn reread_unread(&mut self) {
+        if self.unreadable.iter().any(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"))) {
+            self.rescan();
+        }
+    }
+
+    fn links_unread(rel: &Path) -> String {
+        crate::i18n::tr("“{}” cannot be read now, so its links could not follow").replace("{}", &rel_str(rel))
     }
 
     /// The notes whose links point at files about to move (`remap`: old path -> new path),

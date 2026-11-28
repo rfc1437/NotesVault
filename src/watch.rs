@@ -24,24 +24,31 @@ pub struct Watch {
     queue: Arc<Mutex<Vec<PathBuf>>>,
     /// vault-relative paths waiting for their burst of events to settle
     pending: HashMap<PathBuf, Instant>,
+    /// The notifications no longer tell what the vault holds: some were dropped, the system
+    /// asked for a new look (with or without a path), or the watcher reported an error.
+    rescan: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// What the watcher thread does with one report of the system: the paths are queued; a
+/// report that names none, asks for a new look or is an error means the whole vault.
+fn report(res: notify::Result<notify::Event>, queue: &Mutex<Vec<PathBuf>>, rescan: &std::sync::atomic::AtomicBool) {
+    match res {
+        Ok(ev) if matches!(ev.kind, notify::EventKind::Access(_)) && !ev.need_rescan() => return,
+        Ok(ev) if !ev.need_rescan() && !ev.paths.is_empty() => queue.lock().unwrap().extend(ev.paths),
+        _ => rescan.store(true, std::sync::atomic::Ordering::SeqCst),
+    }
+    sys::wake();
 }
 
 impl Watch {
     /// Watch the vault folder recursively; `None` when the system refuses.
     pub fn new(root: &Path) -> Option<Self> {
         let queue: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
-        let q = queue.clone();
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(ev) = res else { return };
-            if matches!(ev.kind, notify::EventKind::Access(_)) {
-                return;
-            }
-            q.lock().unwrap().extend(ev.paths);
-            sys::wake();
-        })
-        .ok()?;
+        let rescan: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let (q, r) = (queue.clone(), rescan.clone());
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| report(res, &q, &r)).ok()?;
         watcher.watch(root, notify::RecursiveMode::Recursive).ok()?;
-        Some(Watch { _watcher: watcher, queue, pending: HashMap::new() })
+        Some(Watch { _watcher: watcher, queue, pending: HashMap::new(), rescan })
     }
 }
 
@@ -424,9 +431,8 @@ impl App {
         if self.note(rel).is_some() {
             // the file has another size and time now: the row Bases made of this note before
             // the write (the edit came first, the autosave later) is read anew
-            // ponytail: notes only; a saved .base or canvas keeps its old file.size and
-            // file.mtime in the index until the next change. Rows of other files are not
-            // patched one by one; do that in `base_index` if it matters.
+            // (a saved .base or canvas gets its row anew when the watcher reports the write:
+            // see `outside_change`)
             self.edited(rel);
         }
         true
@@ -466,12 +472,28 @@ impl App {
     pub(crate) fn take_fs_events(&mut self, ctx: &egui::Context) {
         let (Some(w), Some(v)) = (&mut self.watch, self.vault.clone()) else { return };
         let now = Instant::now();
+        let mut all = w.rescan.swap(false, std::sync::atomic::Ordering::SeqCst);
         for p in std::mem::take(&mut *w.queue.lock().unwrap()) {
-            if let Ok(rel) = p.strip_prefix(&v) {
-                if !rel.as_os_str().is_empty() && !hidden(rel) {
-                    w.pending.insert(rel.to_path_buf(), now);
-                }
+            match p.strip_prefix(&v) {
+                // the vault folder itself: which of its files is meant is not told
+                Ok(rel) if rel.as_os_str().is_empty() => all = true,
+                Ok(rel) if !hidden(rel) => drop(w.pending.insert(rel.to_path_buf(), now)),
+                _ => {}
             }
+        }
+        if all {
+            // Every file is looked at again, as when the vault is opened: the single paths
+            // that still wait are among them.
+            w.pending.clear();
+            self.rescan();
+            // ponytail: every attachment is shown anew, changed or not; compare time and
+            // length per file if a large vault shows it
+            for abs in self.files.iter().map(|f| v.join(f)) {
+                media::forget(&abs);
+                ctx.forget_image(&format!("file://{}", abs.display()));
+            }
+            ctx.request_repaint();
+            return;
         }
         if w.pending.is_empty() {
             return;
@@ -499,14 +521,16 @@ impl App {
         let abs = v.join(rel);
         // looked up: the notes by their index, files and folders in their sorted lists
         let listed = |paths: &[PathBuf]| paths.binary_search_by(|p| p.as_path().cmp(rel)).is_ok();
-        let known = self.note(rel).is_some() || listed(&self.files) || listed(&self.folders);
+        let folder = listed(&self.folders);
+        let known = self.note(rel).is_some() || listed(&self.files) || folder;
+        // a folder where a file was listed, or a file where a folder was, is another entry
         if abs.is_dir() {
-            return !known;
+            return !folder;
         }
         if !abs.is_file() {
             return known;
         }
-        if !known {
+        if !known || folder {
             return true;
         }
         let s = rel_str(rel).to_lowercase();
@@ -518,6 +542,7 @@ impl App {
             self.unreadable.retain(|p| p != rel);
             let Some(n) = self.note(rel) else { return true };
             if n.text == text || self.written.get(rel).is_some_and(|(w, _)| *w == text) || self.seen.get(rel) == Some(&text) {
+                self.edited(rel); // the row Bases has of it: its time may be another one
                 return false; // our own write, or only the metadata changed: also under a pending edit
             }
             let editing_here = self.dirty.contains_key(rel) || self.written.get(rel).is_some_and(|(_, t)| t.elapsed() < JUST_SAVED);
@@ -526,13 +551,20 @@ impl App {
             } else {
                 self.reload_note(rel, text);
             }
-        } else if s.ends_with(".canvas") || s.ends_with(".base") {
-            self.check_open_file(rel);
         } else {
-            // a picture or other attachment: show the new one next time
-            media::forget(&abs);
-            ctx.forget_image(&format!("file://{}", abs.display()));
-            ctx.request_repaint();
+            if s.ends_with(".canvas") || s.ends_with(".base") {
+                self.check_open_file(rel);
+            } else {
+                // a picture or other attachment: show the new one next time
+                media::forget(&abs);
+                ctx.forget_image(&format!("file://{}", abs.display()));
+                ctx.request_repaint();
+            }
+            // Bases list it with its size and times, which are other ones now.
+            // ponytail: the whole index is read anew for one file that is no note; patch its
+            // row in `base_index` if attachments change often
+            self.data_gen += 1;
+            self.index_touched = None;
         }
         false
     }
@@ -1606,5 +1638,106 @@ mod native_stage_name_tests {
         assert_eq!(fs::read(v.0.join("Target.md")).unwrap(), b"target\n\nsource");
         assert_eq!(fs::read(v.0.join("Links.md")).unwrap(), b"[[Target]]");
         assert!(!v.0.join("Source.md").exists() && v.0.join(".trash/Source.md").exists());
+    }
+}
+
+/// Audit 12: what the watcher reports is brought in line with the disk, whatever it reports.
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+    use crate::extras::review_tests::Vault;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn changed(app: &mut App, rel: &str) {
+        if app.outside_change(Path::new(rel), &egui::Context::default()) {
+            app.rescan();
+        }
+    }
+
+    #[test]
+    fn a_changed_attachment_is_listed_by_bases_with_its_new_size() {
+        let (v, mut app) = Vault::open("attachment-row", &[("asset.png", b"1"), ("Board.canvas", b"{}"), ("Note.md", b"n")]);
+        let size = |app: &mut App, rel: &str| app.base_index().rows.iter().find(|r| r.rel == Path::new(rel)).unwrap().size;
+        for rel in ["asset.png", "Board.canvas"] {
+            assert!(size(&mut app, rel) <= 2.0);
+            fs::write(v.0.join(rel), b"{\n\n\n}").unwrap();
+            changed(&mut app, rel);
+            assert_eq!(size(&mut app, rel), 5.0, "{rel}");
+        }
+        // a note whose text is the same and whose time is not
+        let mtime = |app: &mut App| app.base_index().rows.iter().find(|r| r.rel == Path::new("Note.md")).unwrap().mtime.clone();
+        let before = mtime(&mut app);
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        fs::File::options().write(true).open(v.0.join("Note.md")).unwrap().set_modified(later).unwrap();
+        changed(&mut app, "Note.md");
+        assert_ne!(mtime(&mut app), before);
+    }
+
+    #[test]
+    fn a_file_replaced_by_a_folder_and_a_folder_replaced_by_a_file_are_read_anew() {
+        let (v, mut app) = Vault::open("type-replaced", &[("T.md", b"note"), ("pic.png", b"png")]);
+        fs::create_dir(v.0.join("Dir.md")).unwrap();
+        fs::write(v.0.join("Dir.md/Inner.md"), "inner").unwrap();
+        app.rescan();
+        app.open("T.md".into(), false);
+        for file in ["T.md", "pic.png"] {
+            fs::remove_file(v.0.join(file)).unwrap();
+            fs::create_dir(v.0.join(file)).unwrap();
+            changed(&mut app, file);
+            assert!(app.note(Path::new(file)).is_none() && !app.files.contains(&file.into()), "{file}");
+            assert!(app.folders.contains(&file.into()), "{file}");
+        }
+        assert_eq!(app.current(), None); // a folder is no note to show
+        fs::remove_dir_all(v.0.join("Dir.md")).unwrap();
+        fs::write(v.0.join("Dir.md"), "now a note").unwrap();
+        changed(&mut app, "Dir.md");
+        assert_eq!(app.note(Path::new("Dir.md")).unwrap().text, "now a note");
+        assert!(!app.folders.contains(&"Dir.md".into()) && app.note(Path::new("Dir.md/Inner.md")).is_none());
+    }
+
+    #[test]
+    fn errors_and_reports_without_a_path_ask_for_the_whole_vault() {
+        use notify::event::{AccessKind, Event, EventKind, Flag};
+        let told = |res: notify::Result<Event>| {
+            let (queue, rescan) = (Mutex::new(vec![]), AtomicBool::new(false));
+            report(res, &queue, &rescan);
+            (queue.into_inner().unwrap(), rescan.into_inner())
+        };
+        let path = PathBuf::from("/vault/A.md");
+        assert_eq!(told(Ok(Event::new(EventKind::Any).add_path(path.clone()))), (vec![path.clone()], false));
+        assert_eq!(told(Ok(Event::new(EventKind::Access(AccessKind::Any)).add_path(path.clone()))), (vec![], false));
+        assert_eq!(told(Err(notify::Error::generic("the queue ran over"))), (vec![], true));
+        assert_eq!(told(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan))), (vec![], true));
+        assert_eq!(told(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan).add_path(path.clone()))), (vec![], true));
+        assert_eq!(told(Ok(Event::new(EventKind::Access(AccessKind::Any)).set_flag(Flag::Rescan))), (vec![], true));
+        assert_eq!(told(Ok(Event::new(EventKind::Any))), (vec![], true));
+    }
+
+    #[test]
+    fn a_lapse_in_the_reports_reads_the_vault_again() {
+        let (v, mut app) = Vault::open("lapse", &[("A.md", b"a"), ("Gone.md", b"gone")]);
+        let ctx = egui::Context::default();
+        let size = |app: &mut App| app.base_index().rows.iter().find(|r| r.rel == Path::new("pic.png")).map(|r| r.size);
+        // by the flag (an error, a report without a path), and by a report of the vault folder itself
+        for (round, by_root) in [false, true].into_iter().enumerate() {
+            app.watch = Some(Watch::new(&v.0).expect("the system watches a folder"));
+            assert_eq!(size(&mut app), (round > 0).then_some(1.0));
+            fs::write(v.0.join("A.md"), format!("changed {round}")).unwrap();
+            fs::write(v.0.join("pic.png"), "p".repeat(round + 1)).unwrap();
+            let _ = fs::remove_file(v.0.join("Gone.md"));
+            let w = app.watch.as_mut().unwrap();
+            w.queue.lock().unwrap().clear(); // none of the single reports arrives
+            w.pending.clear();
+            if by_root {
+                w.queue.lock().unwrap().push(v.0.clone());
+            } else {
+                w.rescan.store(true, Ordering::SeqCst);
+            }
+            app.take_fs_events(&ctx);
+            assert_eq!(app.note(Path::new("A.md")).unwrap().text, format!("changed {round}"));
+            assert!(app.note(Path::new("Gone.md")).is_none());
+            assert_eq!(size(&mut app), Some(round as f64 + 1.0));
+            assert!(!app.watch.as_ref().unwrap().rescan.load(Ordering::SeqCst));
+        }
     }
 }
