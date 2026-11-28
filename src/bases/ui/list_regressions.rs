@@ -439,7 +439,7 @@ fn base_frame(app: &mut crate::App, ctx: &egui::Context, base: &mut Base, state:
     let ix = app.base_index();
     let mut actions = vec![];
     let mut output = ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| {
-        actions = show(ui, base, state, &ix, None, "", &crate::md::pal(false), false);
+        actions = show(ui, base, state, &ix, None, "", &crate::md::pal(false), false, true);
     });
     output.textures_delta.clear();
     let copied = output.platform_output.commands.into_iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t) } else { None });
@@ -485,21 +485,99 @@ fn an_open_cell_editor_stays_with_its_note_when_rows_and_columns_shift() {
 }
 
 #[test]
-fn an_editor_whose_cell_left_the_view_is_closed_without_a_change() {
+fn text_typed_into_a_cell_that_left_the_view_is_kept_as_a_draft_to_copy_or_dismiss() {
+    use egui::{Event, PointerButton, pos2};
     let (vault, mut app) = Vault::open("edit-gone", &[("A.md", b"---\nstatus: a\n---\nbody"), ("B.md", b"---\nstatus: b\n---\nbody")]);
     let ctx = egui::Context::default();
     let mut base = Base::parse("views:\n  - type: table\n    order: [note.status]");
     let mut state = BaseUi { sel: Some((0, (0, 0), (0, 0))), ..Default::default() };
+    let enter = || key(egui::Key::Enter, Default::default());
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
-    base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::Enter, Default::default())]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![enter()]);
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
     assert_eq!(state.edit.as_ref().map(|e| e.0.as_str()), Some("A.md"));
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::A, COMMAND), Event::Text("typed".into())]);
+    // the note goes (a sync, another program) before the text is committed
     std::fs::remove_file(vault.0.join("A.md")).unwrap();
     app.rescan();
-    base_frame(&mut app, &ctx, &mut base, &mut state, vec![egui::Event::Text("typed".into())]);
-    base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::Enter, Default::default())]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![enter()]);
     assert_eq!(state.edit, None);
+    assert_eq!(state.draft, Some(("A.md".into(), "status".into(), "typed".into())), "what was typed is kept");
     assert_eq!(on_disk(&vault, "B.md", "status").as_deref(), Some("b"), "the note that took the row is untouched");
+    // the notice above the table: its buttons are found with the mouse, Copy before Dismiss
+    let mut click = |state: &mut BaseUi, at: egui::Pos2| {
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        [Event::PointerMoved(at), button(true), button(false), Event::PointerGone].into_iter().find_map(|e| base_frame(&mut app, &ctx, &mut base, state, vec![e]).1)
+    };
+    let mut copied = None;
+    'scan: for y in (50..160).step_by(5) {
+        for x in (14..200).step_by(10) {
+            copied = copied.or(click(&mut state, pos2(x as f32, y as f32)));
+            if state.draft.is_none() {
+                break 'scan;
+            }
+        }
+    }
+    assert_eq!(copied.as_deref(), Some("typed"), "Copy hands out the draft");
+    assert_eq!(state.draft, None, "Dismiss removes the notice");
+    assert_eq!(on_disk(&vault, "B.md", "status").as_deref(), Some("b"));
+    // an editor that was opened and left as it was leaves no draft behind
+    (state.sel, state.sel_ids) = (Some((0, (0, 0), (0, 0))), None);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![enter()]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    assert_eq!(state.edit.as_ref().map(|e| e.0.as_str()), Some("B.md"));
+    std::fs::remove_file(vault.0.join("B.md")).unwrap();
+    app.rescan();
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    assert_eq!((state.edit.clone(), state.draft.clone()), (None, None));
+}
+
+/// Two bases are on screen, the one drawn first is not the active one: in panes side by
+/// side, and as stacked tabs of one pane. Undo belongs to the active base alone, also when
+/// that one shows no row and the other has nothing to undo.
+#[test]
+fn undo_goes_to_the_base_of_the_active_pane_or_stacked_tab() {
+    use crate::props::Val;
+    for stacked in [false, true] {
+        let table = b"filters:\n  and:\n    - done == false\nviews:\n  - type: table\n    order: [note.done]";
+        let (vault, mut app) = Vault::open("pane-undo", &[("A.md", b"---\ndone: true\nother: new\n---\nbody"), ("One.base", table), ("Two.base", table)]);
+        let ctx = egui::Context::default();
+        app.open("One.base".into(), false);
+        if stacked {
+            app.open("Two.base".into(), true);
+            app.stacked = true;
+            assert_eq!((app.panes.len(), app.tabs.len(), app.active), (1, 2, 1));
+        } else {
+            app.split(false);
+            app.open("Two.base".into(), false);
+            assert_eq!((app.panes.len(), app.focus), (2, 1));
+        }
+        let (one, two) = (std::path::Path::new("One.base"), std::path::Path::new("Two.base"));
+        // the task was checked in Two and left its filter: Two shows no row now
+        app.bases.get_mut(two).unwrap().1.undo.push(vec![("A.md".into(), "done".into(), Some(Val::Text("false".into(), false)), Some("true".into()))]);
+        let z = |app: &mut crate::App| {
+            let events = vec![key(egui::Key::Z, COMMAND)];
+            ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| app.panes_ui(ui, &mut vec![], &crate::md::pal(false))).textures_delta.clear();
+        };
+        let history = |app: &crate::App, rel| (app.bases[rel].1.undo.len(), app.bases[rel].1.redo.len());
+        // One is drawn first and has nothing to undo: the key is not lost to it
+        z(&mut app);
+        assert_eq!(on_disk(&vault, "A.md", "done").as_deref(), Some("false"), "stacked {stacked}: the active base undoes");
+        assert_eq!((history(&app, one), history(&app, two)), ((0, 0), (0, 1)));
+        // both have something to undo: only the active one does
+        app.bases.get_mut(one).unwrap().1.undo.push(vec![("A.md".into(), "other".into(), Some(Val::Text("old".into(), false)), Some("new".into()))]);
+        app.bases.get_mut(two).unwrap().1.undo.push(vec![("A.md".into(), "done".into(), Some(Val::Text("true".into(), false)), Some("false".into()))]);
+        z(&mut app);
+        assert_eq!([on_disk(&vault, "A.md", "done"), on_disk(&vault, "A.md", "other")], [Some("true".into()), Some("new".into())]);
+        assert_eq!((history(&app, one), history(&app, two)), ((1, 0), (0, 2)));
+        // the other base becomes the active one: now the key is its own
+        if stacked { app.active = 0 } else { app.focus_pane(0) }
+        z(&mut app);
+        assert_eq!([on_disk(&vault, "A.md", "done"), on_disk(&vault, "A.md", "other")], [Some("true".into()), Some("old".into())]);
+        assert_eq!((history(&app, one), history(&app, two)), ((0, 1), (0, 2)));
+    }
 }
 
 #[test]

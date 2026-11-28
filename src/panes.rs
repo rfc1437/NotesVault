@@ -254,6 +254,7 @@ impl App {
     /// Everything below the title bar: one pane, or several side by side / on top of each other.
     pub(crate) fn panes_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
         self.pane_key = 0;
+        self.keys_here = true;
         if self.panes.len() == 1 {
             self.pane_body(ui, acts, p);
             return;
@@ -275,6 +276,7 @@ impl App {
                 self.swap_pane(i);
             }
             self.pane_key = i;
+            self.keys_here = i == self.focus;
             let mut a = vec![];
             egui::Frame::new().fill(p.side).show(&mut cui, |ui| {
                 ui.set_width(r.width());
@@ -320,7 +322,7 @@ impl App {
         let spine = 30.0;
         let colw = ((avail - spine * n as f32) / n as f32).max(480.0);
         let height = ui.available_height();
-        let keep = self.active;
+        let (keep, pane_keys) = (self.active, self.keys_here);
         egui::ScrollArea::horizontal().id_salt("stack").auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -338,6 +340,7 @@ impl App {
                     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(cr).id_salt(("stackcol", j)).layout(egui::Layout::top_down(Align::Min)));
                     cui.set_clip_rect(cr.intersect(ui.clip_rect()));
                     self.active = j;
+                    self.keys_here = pane_keys && j == keep;
                     let mut a = vec![];
                     self.main_area(&mut cui, &mut a, p);
                     let pressed = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pos| cr.contains(pos)));
@@ -349,6 +352,7 @@ impl App {
             });
         });
         self.active = keep;
+        self.keys_here = pane_keys;
     }
 
     /// Windows holding popped-out tabs.
@@ -363,6 +367,7 @@ impl App {
             ctx.show_viewport_immediate(po.id, builder, |ui, _class| {
                 self.swap_with(&mut pane);
                 self.pane_key = 1000;
+                self.keys_here = true; // a window has its own keyboard input
                 let mut acts = vec![];
                 egui::Panel::top("ptabs").exact_size(36.0).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -557,10 +562,11 @@ impl App {
                 let folder = rel.parent().map(rel_str).unwrap_or_default();
                 bases::ui::set_vault(&vault);
                 let mut outs = vec![];
+                let keys = self.keys_here;
                 if let Some((b, st)) = self.bases.get_mut(&rel) {
                     egui::ScrollArea::both().id_salt(("base", &rel)).auto_shrink(false).show(ui, |ui| {
                         egui::Frame::new().inner_margin(egui::Margin { left: 20, right: 20, top: 6, bottom: 40 }).show(ui, |ui| {
-                            outs = bases::ui::show(ui, b, st, &ix, this, &folder, p, false);
+                            outs = bases::ui::show(ui, b, st, &ix, this, &folder, p, false, keys);
                         });
                     });
                 }

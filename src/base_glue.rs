@@ -209,6 +209,7 @@ impl App {
         let states = self.embed_states.clone();
         let vault = vault.to_path_buf();
         let note = rel_str(rel);
+        let keys = self.keys_here;
         move |ui: &mut egui::Ui, yaml: &str, view: Option<&str>, clicks: &mut Vec<Click>| {
             let mut b = bases::Base::parse(yaml);
             let key = format!("{note}\u{1}{yaml}\u{1}{}", view.unwrap_or(""));
@@ -222,7 +223,7 @@ impl App {
             }
             bases::ui::set_vault(&vault);
             ui.push_id(("embedded-base", yaml.len(), view), |ui| {
-                for o in bases::ui::show(ui, &mut b, st, &ix, this, "", p, true) {
+                for o in bases::ui::show(ui, &mut b, st, &ix, this, "", p, true, keys) {
                     if let bases::ui::Out::Open(path, _) = o {
                         clicks.push(Click::Link(path));
                     }

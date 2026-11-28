@@ -1027,6 +1027,9 @@ struct App {
     popout_n: u64,
     /// pane being drawn (web views are tied to it)
     pane_key: usize,
+    /// the tab being drawn is the one the keyboard works on: the active tab of the focused
+    /// pane (or of a window of its own). A base shown elsewhere leaves the keys alone.
+    keys_here: bool,
     web_bufs: HashMap<u64, String>,
     web_want: Vec<(u64, String, Rect)>,
     /// open http links in the web viewer instead of the browser
@@ -1178,6 +1181,7 @@ impl App {
             popouts: vec![],
             popout_n: 0,
             pane_key: 0,
+            keys_here: true,
             web_bufs: HashMap::new(),
             web_want: vec![],
             web_links: false,

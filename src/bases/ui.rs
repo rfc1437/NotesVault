@@ -18,6 +18,14 @@ pub struct BaseUi {
     pub edit: Option<(String, String, String)>,
     /// label of the group the editor is shown in (a note can stand in several groups)
     edit_group: String,
+    /// the text the editor was opened with
+    edit_from: String,
+    /// what was typed into a cell that left the view before it was committed: (note path,
+    /// property, text). Shown above the table until it is dismissed (`draft_ui`).
+    pub draft: Option<(String, String, String)>,
+    /// this base is drawn where the keyboard does not work now (another pane, a tab behind
+    /// the active one): set by `show` for the table it draws
+    no_keys: bool,
     pub new_formula: Option<(String, String)>,
     /// filter being edited: [all views, this view]
     filter_buf: [Option<Filter>; 2],
@@ -115,7 +123,7 @@ fn undo_redo(st: &mut BaseUi, redo: bool, out: &mut Vec<Out>) {
 /// note that was changed may have left the filter or its group). A text field that has the
 /// focus keeps the keys for itself.
 fn history_keys(ui: &mut egui::Ui, st: &mut BaseUi, out: &mut Vec<Out>) {
-    if st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
+    if st.no_keys || st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
         return;
     }
     let mut todo = vec![];
@@ -282,14 +290,38 @@ fn value_ui(ui: &mut egui::Ui, v: &Value, ix: &Index, p: &Pal, out: &mut Vec<Out
     }
 }
 
-/// Draw the base. `embedded`: inside a note (no editing of the base itself).
-pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, this: Option<usize>, folder: &str, p: &Pal, embedded: bool) -> Vec<Out> {
+/// What was typed into a cell that is no longer shown: kept in sight, to copy or to dismiss.
+fn draft_ui(ui: &mut egui::Ui, st: &mut BaseUi, p: &Pal) {
+    let Some((path, key, text)) = &st.draft else { return };
+    let mut dismiss = false;
+    egui::Frame::new().stroke(Stroke::new(1.0, p.accent)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+        let note = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".md");
+        ui.label(crate::i18n::tr("The cell being edited is no longer shown. What was typed for “{key}” of “{note}” was not saved:").replace("{key}", key).replace("{note}", note));
+        ui.label(RichText::new(text).monospace());
+        ui.horizontal(|ui| {
+            if ui.button(crate::i18n::tr("Copy")).clicked() {
+                ui.ctx().copy_text(text.clone());
+            }
+            dismiss = ui.button(crate::i18n::tr("Dismiss")).clicked();
+        });
+    });
+    if dismiss {
+        st.draft = None;
+    }
+}
+
+/// Draw the base. `embedded`: inside a note (no editing of the base itself). `keys`: the
+/// keyboard works on this base (it is the active tab of the focused pane).
+#[allow(clippy::too_many_arguments)]
+pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, this: Option<usize>, folder: &str, p: &Pal, embedded: bool, keys: bool) -> Vec<Out> {
     let mut out = vec![];
+    st.no_keys = !keys;
     st.view = st.view.min(base.views.len().saturating_sub(1));
     let vi = st.view;
     let res = run(base, vi, ix, this, st.search.as_deref().unwrap_or(""));
     // an editor whose cell is no longer shown (the note left the view or the group, the
-    // column was hidden, another layout) is closed without a change
+    // column was hidden, another layout) is closed without a change to any note; what was
+    // typed into it is kept as a draft
     if let Some((path, key, _)) = &st.edit {
         let is_table = !matches!(base.views[vi].kind.as_str(), "cards" | "list" | "map" | "kanban");
         let shown = |g: &Group| g.label == st.edit_group && !(g.key.is_some() && st.collapsed.contains(&g.label)) && g.rows.iter().any(|r| {
@@ -297,7 +329,7 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
             row.path == *path && res.cols.iter().any(|c| cell_key(row, c, embedded).as_ref() == Some(key))
         });
         if !is_table || !res.groups.iter().any(shown) {
-            st.edit = None;
+            st.draft = st.edit.take().filter(|(_, _, text)| *text != st.edit_from).or(st.draft.take());
         }
     }
     if !embedded {
@@ -305,6 +337,7 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
     }
     toolbar(ui, base, st, ix, &res, folder, p, embedded, &mut out);
     summary_form(ui, base, st, p, &mut out);
+    draft_ui(ui, st, p);
     for e in res.errors.iter().take(3) {
         ui.label(RichText::new(format!("⚠ {e}")).size(12.5).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
     }
@@ -923,6 +956,7 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         let cell = ui.scope(|ui| value_ui(ui, v, ix, p, out)).response;
                         if let Some(k) = key.filter(|_| hit.double_clicked() || cell.double_clicked()) {
                             let text = editable_text(row, Some(&k), v, ix);
+                            st.edit_from = text.clone();
                             st.edit = Some((row.path.clone(), k, text));
                             st.edit_group = g.label.clone();
                         }
@@ -1052,7 +1086,7 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
         (st.sel, st.sel_ids) = (None, None);
         return;
     }
-    if st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
+    if st.no_keys || st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
         return;
     }
     let (nr, nc) = (g.rows.len() as isize, cols.len() as isize);
@@ -1168,6 +1202,7 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                             }
                             (_, Some((path, k))) => {
                                 let t = text(c.0, c.1, Some(&k));
+                                st.edit_from = t.clone();
                                 st.edit = Some((path, k, t));
                                 st.edit_group = g.label.clone();
                             }
