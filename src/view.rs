@@ -371,7 +371,7 @@ impl eframe::App for App {
                             if ui.add(egui::Label::new(RichText::new(&n.name).color(p.accent)).sense(Sense::click())).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
                             }
-                            for l in n.text.lines().filter(|l| md::wikilinks(l).iter().any(|(t, _)| self.resolve(t).as_ref() == Some(&cur.rel))).take(2) {
+                            for l in md::link_lines(&n.text, &|t| self.resolve(t).as_ref() == Some(&cur.rel)).into_iter().take(2) {
                                 ui.label(RichText::new(l.trim().chars().take(140).collect::<String>()).size(12.5).color(p.muted));
                             }
                             ui.add_space(6.0);
@@ -768,7 +768,7 @@ impl App {
             if ui.add(egui::Label::new(RichText::new(&n.name).size(15.0).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 acts.push(Act::Open(n.rel.clone(), false));
             }
-            for l in n.text.lines().filter(|l| md::wikilinks(l).iter().any(|(t, _)| self.resolve(t).as_deref() == Some(rel))).take(3) {
+            for l in md::link_lines(&n.text, &|t| self.resolve(t).as_deref() == Some(rel)).into_iter().take(3) {
                 egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(RichText::new(l.trim()).size(13.5).color(p.muted)).wrap());

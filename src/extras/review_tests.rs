@@ -336,3 +336,5 @@ mod stage_recovery;
 mod filesystem_contracts;
 
 mod recovery_identity;
+
+mod code_and_cards;

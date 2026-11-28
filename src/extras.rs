@@ -1004,9 +1004,12 @@ impl App {
         }
         self.live_edit = None;
         self.rescan();
-        // The merge is whole once the links are on disk. Until then what was written down
-        // stays (the stage folder with it), and the links are made again from it.
-        if !linked.iter().any(|rel| self.dirty.contains_key(rel)) {
+        // the cards of the source in the canvases show the target from now on, as after a rename
+        let cards = self.recard(&remap);
+        self.flush();
+        // The merge is whole once the links and the cards are on disk. Until then what was
+        // written down stays (the stage folder with it), and they are made again from it.
+        if !linked.iter().chain(&cards).any(|rel| self.dirty.contains_key(rel)) {
             clear();
         }
         drop(stage);
@@ -1173,9 +1176,11 @@ impl App {
                     self.set_text(&rel, text);
                     linked.push(rel);
                 }
+                // the cards of the canvases as well, in what those hold by now
+                linked.extend(self.recard(&remap));
                 self.flush();
             }
-            // whole once the links are on disk; until then the folder waits for the next time
+            // whole once the links and the cards are on disk; until then the folder waits for the next time
             if !linked.iter().any(|rel| self.dirty.contains_key(rel)) {
                 ["source", "journal", "journal.new", "base", "result", "logical"].into_iter().for_each(|f| drop(fs::remove_file(dir.join(f))));
                 if !watch::release(&dir, Some(lock)) {
@@ -1336,7 +1341,23 @@ impl App {
         }
         self.title_for = None;
         self.rescan();
-        // The file cards of the canvases follow: an edit like any other.
+        self.recard(&remap);
+        // The links are rewritten in what the files hold now, also what another program wrote
+        // meanwhile. They are edits like any other: a note waiting in a conflict is not
+        // written over (its links follow with the answer), and a write that fails is kept and
+        // tried again.
+        let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| !n.links.is_empty()).filter_map(|n| Some((n.rel.clone(), md::retarget(&n.text, &*target)?))).collect();
+        for (note, text) in edits {
+            self.set_text(&note, text);
+        }
+        self.flush();
+    }
+
+    /// The file cards of the canvases follow files that moved, or a note that was merged into
+    /// another one (`remap`: old path -> new path): exactly the cards of those files, and
+    /// nothing else of a canvas. An edit like any other. The canvases that have one now.
+    fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
+        let Some(v) = self.vault.clone() else { return vec![] };
         let recard = |doc: &mut canvas::Doc| {
             let mut changed = false;
             for n in &mut doc.nodes {
@@ -1347,14 +1368,18 @@ impl App {
             }
             changed
         };
-        for view in self.canvases.values_mut() {
-            view.dirty |= recard(&mut view.doc);
-        }
         // A canvas without a tab is held like an open one for that. Its new cards are then
         // saved with the other edits, tried again when that fails, asked about when another
         // program changed the file meanwhile, and kept as a draft when the app or the vault
         // is left before they are on disk. Once they are, it is let go again (`flush`).
         let closed: Vec<PathBuf> = self.files.iter().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) && !self.canvases.contains_key(*f)).cloned().collect();
+        let mut cards: Vec<PathBuf> = vec![];
+        for (rel, view) in &mut self.canvases {
+            if recard(&mut view.doc) {
+                view.dirty = true;
+                cards.push(rel.clone());
+            }
+        }
         for rel in closed {
             let Ok(text) = fs::read_to_string(v.join(&rel)) else { continue };
             let Some(mut doc) = Some(&text).filter(|t| !t.trim().is_empty()).and_then(|t| canvas_doc(t)) else { continue };
@@ -1363,18 +1388,11 @@ impl App {
                 view.dirty = true;
                 self.canvases.insert(rel.clone(), view);
                 self.known.insert(rel.clone(), text);
-                self.held.insert(rel);
+                self.held.insert(rel.clone());
+                cards.push(rel);
             }
         }
-        // The links are rewritten in what the files hold now, also what another program wrote
-        // meanwhile. They are edits like any other: a note waiting in a conflict is not
-        // written over (its links follow with the answer), and a write that fails is kept and
-        // tried again.
-        let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| !n.links.is_empty()).filter_map(|n| Some((n.rel.clone(), md::retarget(&n.text, &*target)?))).collect();
-        for (note, text) in edits {
-            self.set_text(&note, text);
-        }
-        self.flush();
+        cards
     }
 
     /// The notes whose links point at files about to move (`remap`: old path -> new path),

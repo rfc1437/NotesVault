@@ -62,7 +62,7 @@ fn failed_merge_rollback_preserves_a_recreated_source_and_recovery_copy() {
     );
 }
 
-const BOARD: &[u8] = br#"{
+pub(super) const BOARD: &[u8] = br#"{
     "nodes":[
         {"type":"file","id":"1","file":"Old.md","x":2.4,"y":-4.25,"width":70.5,"height":83.3,"plugin":{"pin":true}},
         {"type":"file","id":"2","file":"Old.md","x":0,"y":8,"width":52,"height":12},
@@ -72,13 +72,13 @@ const BOARD: &[u8] = br#"{
     "extension":{"title":"Old.md"}
 }"#;
 
-fn board(bytes: &[u8]) -> serde_json::Value {
+pub(super) fn board(bytes: &[u8]) -> serde_json::Value {
     serde_json::from_slice(bytes).unwrap()
 }
 
 // JSON coordinates may be printed as 8 or 8.0. Compare the entire document while
 // accepting those equivalent spellings for geometry only.
-fn assert_canvas_eq(actual: &serde_json::Value, expected: &serde_json::Value) {
+pub(super) fn assert_canvas_eq(actual: &serde_json::Value, expected: &serde_json::Value) {
     let mut normalized = actual.clone();
     if let Some(nodes) = normalized["nodes"].as_array_mut() {
         for (i, node) in nodes.iter_mut().enumerate() {

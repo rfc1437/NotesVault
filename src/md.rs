@@ -56,22 +56,89 @@ pub fn heading(line: &str) -> Option<(usize, &str)> {
     if (1..=6).contains(&lvl) && line[lvl..].starts_with(' ') { Some((lvl, line[lvl..].trim())) } else { None }
 }
 
-/// `[[Target|Label]]` -> (target without #section, label). Embeds `![[..]]` count too.
-pub fn wikilinks(text: &str) -> Vec<(String, String)> {
-    let mut out = vec![];
-    let mut rest = text;
-    while let Some(s) = rest.find("[[") {
-        let after = &rest[s + 2..];
-        let Some(e) = after.find("]]") else { break };
-        let inner = &after[..e];
-        if !inner.contains('\n') && !inner.is_empty() {
-            let (t, label) = inner.split_once('|').unwrap_or((inner, inner));
-            let t = t.split('#').next().unwrap_or("").trim().to_string();
-            if !t.is_empty() {
-                out.push((t, label.to_string()));
+/// Where the `[[..]]` links of `text` are: the bytes between the brackets of each one. The
+/// one place that says what a link is, for counting and for rewriting alike. What stands in
+/// a fenced code block or in an inline code span is shown as it is written, and is no link.
+// ponytail: fences as the views read them (a line starting with ```); ~~~ and indented code
+// blocks are not code to them either, so their links stay links
+fn link_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    let (mut out, mut fence, mut end) = (vec![], false, 0);
+    for line in text.split_inclusive('\n') {
+        let start = end;
+        end += line.len();
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        if fence {
+            continue;
+        }
+        let b = line.as_bytes();
+        let mut i = 0;
+        while let Some(d) = line[i..].find(['`', '[']) {
+            i += d;
+            if b[i] == b'`' {
+                let run = |at: usize| b[at..].iter().take_while(|c| **c == b'`').count();
+                let n = run(i);
+                if i > 0 && b[i - 1] == b'\\' {
+                    i += 1; // an escaped backtick opens nothing
+                    continue;
+                }
+                // a code span ends at the next run of as many backticks; without one these are text
+                let mut j = i + n;
+                let close = loop {
+                    let Some(d) = line[j..].find('`') else { break None };
+                    j += d;
+                    let m = run(j);
+                    if m == n {
+                        break Some(j + m);
+                    }
+                    j += m;
+                };
+                i = close.unwrap_or(i + n);
+            } else if let Some(after) = line[i..].strip_prefix("[[") {
+                let Some(e) = after.find("]]") else { break };
+                if after[..e].contains("[[") {
+                    i += 2; // not a link: look again behind these brackets
+                } else {
+                    out.push(start + i + 2..start + i + 2 + e);
+                    i += e + 4;
+                }
+            } else {
+                i += 1;
             }
         }
-        rest = &after[e + 2..];
+    }
+    out
+}
+
+/// The target of a link, of what stands between its brackets: without `#section` and `|label`.
+fn link_target(inner: &str) -> &str {
+    let t = &inner[..inner.find(['|', '#']).unwrap_or(inner.len())];
+    t.strip_suffix('\\').unwrap_or(t) // "\|" inside a table
+}
+
+/// `[[Target|Label]]` -> (target without #section, label). Embeds `![[..]]` count too.
+pub fn wikilinks(text: &str) -> Vec<(String, String)> {
+    let links = link_spans(text).into_iter().filter_map(|r| {
+        let inner = &text[r];
+        let t = link_target(inner).trim();
+        (!t.is_empty()).then(|| (t.to_string(), inner.split_once('|').map_or(inner, |(_, label)| label).to_string()))
+    });
+    links.collect()
+}
+
+/// The lines of `text` with a link whose target `hit` takes.
+pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
+    let mut out: Vec<&str> = vec![];
+    for r in link_spans(text) {
+        if hit(link_target(&text[r.clone()]).trim()) {
+            let from = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
+            let line = &text[from..r.end + text[r.end..].find('\n').unwrap_or(text.len() - r.end)];
+            if out.last().is_none_or(|l| l.as_ptr() != line.as_ptr()) {
+                out.push(line);
+            }
+        }
     }
     out
 }
@@ -79,26 +146,17 @@ pub fn wikilinks(text: &str) -> Vec<(String, String)> {
 /// Rewrite the targets of the `[[target#heading|label]]` links in `text`: `f` gives the new
 /// target, or `None` to keep one. `None` when nothing changed.
 pub fn retarget(text: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    let (mut out, mut rest, mut changed) = (String::new(), text, false);
-    while let Some(s) = rest.find("[[") {
-        let after = &rest[s + 2..];
-        out.push_str(&rest[..s + 2]);
-        rest = after;
-        let Some(e) = after.find("]]") else { break };
-        let inner = &after[..e];
-        if inner.contains('\n') || inner.contains("[[") {
-            continue; // not a link: look again behind these brackets
-        }
-        let t = &inner[..inner.find(['|', '#']).unwrap_or(inner.len())];
-        let t = t.strip_suffix('\\').unwrap_or(t); // "\|" inside a table
+    let (mut out, mut done) = (String::new(), 0);
+    for r in link_spans(text) {
+        let t = link_target(&text[r.clone()]);
         if let Some(new) = f(t) {
+            out.push_str(&text[done..r.start]);
             out.push_str(&new);
-            changed = true;
-            rest = &after[t.len()..];
+            done = r.start + t.len();
         }
     }
-    out.push_str(rest);
-    changed.then_some(out)
+    out.push_str(&text[done..]);
+    (done > 0).then_some(out)
 }
 
 pub fn is_tag_char(c: char) -> bool {
@@ -1119,6 +1177,11 @@ mod tests {
     #[test]
     fn parsing() {
         assert_eq!(wikilinks("see [[A|x]] and ![[B#h]]"), vec![("A".into(), "x".into()), ("B".into(), "B#h".into())]);
+        // what is shown as code is no link: fences, code spans of any length; a lone or escaped backtick opens none
+        let code = "`[[A]]` ``[[B|` x]]`` [[C\\|l]] ` [[D#h]]\n```\n[[E]]\n```\n\\`[[F]]\\` ![[G]]";
+        assert_eq!(wikilinks(code).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), ["C", "D", "F", "G"]);
+        assert_eq!(retarget(code, &|t| Some(t.to_lowercase())).unwrap(), "`[[A]]` ``[[B|` x]]`` [[c\\|l]] ` [[d#h]]\n```\n[[E]]\n```\n\\`[[f]]\\` ![[g]]");
+        assert_eq!(link_lines("[[A]] [[A]]\n`[[A]]`\n```\n[[A]]\n```\nlast [[A|x]]", &|t| t == "A"), ["[[A]] [[A]]", "last [[A|x]]"]);
         assert_eq!(tags_in("#one two #t-2 #123 a#b"), vec!["#one", "#t-2"]);
         assert_eq!(heading("## Hi"), Some((2, "Hi")));
         assert_eq!(heading("#tag"), None);
