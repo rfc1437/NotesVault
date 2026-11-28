@@ -1704,6 +1704,8 @@ impl App {
         self.known.clear();
         self.held.clear();
         self.conflicts.clear();
+        self.titles.clear();
+        self.focus_title = None;
         self.vault = Some(dir);
         self.snapped.borrow_mut().clear();
         *self.snap_list.borrow_mut() = None;

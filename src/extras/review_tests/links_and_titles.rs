@@ -390,3 +390,21 @@ fn rename_command_focuses_the_title_of_the_focused_pane() {
     win.enter(&mut app);
     assert!(dir.join("Alpha.md").is_file() && dir.join("Second.md").is_file() && !dir.join("Beta.md").exists());
 }
+
+#[test]
+fn switching_vaults_while_typing_a_title_keeps_the_other_note_named() {
+    let dirs = Dirs::new("switch-title");
+    let one = dirs.vault("One", &["Plan"]);
+    let two = dirs.vault("Two", &["Plan"]);
+    let mut app = app_with(&[&one, &two]);
+    app.switch_vault(one);
+    let mut win = Window::new();
+    win.click_text(&mut app, "Plan");
+    win.type_over(&mut app, "Draft");
+    assert!(app.titles.values().any(|s| s == "Draft"));
+    app.switch_vault(two.clone());
+    win.run(&mut app, vec![]);
+    win.enter(&mut app);
+    assert!(two.join("Plan.md").is_file());
+    assert!(!two.join("Draft.md").exists());
+}
