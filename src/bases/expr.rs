@@ -104,14 +104,18 @@ pub fn parse_duration(s: &str) -> Option<Span> {
     // years, months, weeks, days, hours, minutes, seconds
     let mut u = [0i64; 7];
     let mut any = false;
+    let mut fractional = false;
     let mut rest = s.trim();
     while !rest.is_empty() {
         let sign = if rest.starts_with('-') { -1 } else { 1 };
         let r = rest.trim_start_matches(['+', '-']).trim_start();
         let numlen = r.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(r.len());
         let (int, frac) = r[..numlen].split_once('.').unwrap_or((&r[..numlen], ""));
+        if int.is_empty() && frac.is_empty() {
+            return None;
+        }
         let frac = frac.trim_end_matches('0');
-        if int.len() + frac.len() == 0 && !r[..numlen].contains('0') || frac.len() > 18 {
+        if frac.len() > 18 {
             return None;
         }
         let int: i64 = if int.is_empty() { 0 } else { int.parse().ok()? };
@@ -130,6 +134,7 @@ pub fn parse_duration(s: &str) -> Option<Span> {
         };
         u[slot] = u[slot].checked_add(sign * int)?;
         if num != 0 {
+            fractional = true;
             // the fraction, in the smaller units it is exactly
             let (whole, first) = if slot == 0 { (num * 12, 1) } else { (num * SECS[slot] as i128, slot + 1) };
             if slot == 1 || whole % den != 0 {
@@ -145,7 +150,9 @@ pub fn parse_duration(s: &str) -> Option<Span> {
         any = true;
         rest = r2[ulen..].trim_start_matches([',', ' ']);
     }
-    if !any {
+    // A Span shares one sign across its fields. Reject a fractional result with
+    // opposite signs before a setter can silently change its magnitude.
+    if !any || (fractional && u.iter().any(|&n| n > 0) && u.iter().any(|&n| n < 0)) {
         return None;
     }
     Span::new().try_years(u[0]).ok()?.try_months(u[1]).ok()?.try_weeks(u[2]).ok()?.try_days(u[3]).ok()?.try_hours(u[4]).ok()?.try_minutes(u[5]).ok()?.try_seconds(u[6]).ok()
@@ -1116,6 +1123,8 @@ mod tests {
 
     #[test]
     fn a_fraction_of_a_duration_is_kept_or_refused() {
+        assert!(parse_duration("1h -0.5h").is_none());
+        assert!(parse_duration("1.5h -2h").is_none());
         let d = |t: &str| parse_duration(t).map(|s| fmt_dur(&s));
         for (src, want) in [
             ("1.5 hours", "1 hour 30 minutes"),
