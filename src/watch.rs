@@ -225,7 +225,13 @@ impl Stage {
         let native = at.file_name().unwrap_or_default().to_os_string();
         let name = native.to_string_lossy().into_owned();
         let taken = |r: &std::io::Result<PathBuf>| matches!(r, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists);
-        let dir = (0..).map(|i| at.with_file_name(stage_name(&name, i))).map(|d| fs::create_dir(&d).map(|_| d)).find(|r| !taken(r)).unwrap()?;
+        // The folder is its owner's alone from the step that makes it: what is staged in it
+        // (the new text, of a merge also both notes) may be of a file no one else may read,
+        // and takes that file's permissions only when it is published (`sys::keep_meta`).
+        let mut private = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        let dir = (0..).map(|i| at.with_file_name(stage_name(&name, i))).map(|d| private.create(&d).map(|_| d)).find(|r| !taken(r)).unwrap()?;
         let mut stage = Stage { dir, at, lock: None }; // on a failure below the folder goes with it
         let mut record = STAGE_RECORD.to_vec();
         put_field(&mut record, if merge { b"merge" } else { b"save" });

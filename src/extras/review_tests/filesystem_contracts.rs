@@ -623,36 +623,99 @@ fn undone_copied_move_keeps_another_writers_destination() {
     }
 }
 
-// Audit 2: the second name of a move by hard link is given up the same way.
+// Audit 2: a move by a second name (hard link) under writers that take either name
+// meanwhile. The file that was asked for is told by itself, not by what the names lead to:
+// a destination that became another program's is neither a move that was made nor a file
+// to remove, and the original is never left without a name.
 #[cfg(unix)]
 #[test]
-fn undone_linked_move_keeps_another_writers_destination() {
-    for replaced in [false, true] {
-        let (v, _) = Vault::open(&format!("link-rollback-{replaced}"), &[]);
-        let (from, to) = (v.0.join("locked/note"), v.0.join("open/note"));
+fn linked_move_under_concurrent_writers() {
+    use std::io::ErrorKind as Kind;
+    fn dest(from: &Path) -> PathBuf {
+        from.parent().unwrap().parent().unwrap().join("open/note")
+    }
+    fn replace(at: &Path, bytes: &str) {
+        fs::remove_file(at).unwrap();
+        fs::write(at, bytes).unwrap();
+    }
+    // the source cannot be taken out of its folder any more
+    fn lock(from: &Path) {
+        chmod(from.parent().unwrap(), 0o555);
+    }
+    // (what another writer does once the file has its second name; whether the move is
+    // made; which of the two names is the original afterwards; what the other one holds)
+    #[derive(Debug, PartialEq)]
+    enum Original {
+        Source,
+        Dest,
+    }
+    let cases: [(&str, fn(&Path), Result<(), Kind>, Original, Option<&str>); 7] = [
+        ("dest replaced", |from| replace(&dest(from), "other editor"), Err(Kind::AlreadyExists), Original::Source, Some("other editor")),
+        ("dest replaced, same bytes", |from| replace(&dest(from), "original"), Err(Kind::AlreadyExists), Original::Source, Some("original")),
+        ("source replaced", |from| replace(from, "other editor"), Ok(()), Original::Dest, Some("other editor")),
+        ("source replaced, same bytes", |from| replace(from, "original"), Ok(()), Original::Dest, Some("original")),
+        ("source held", lock, Err(Kind::PermissionDenied), Original::Source, None),
+        (
+            "dest replaced, source held",
+            |from| {
+                replace(&dest(from), "original");
+                lock(from);
+            },
+            Err(Kind::PermissionDenied),
+            Original::Source,
+            Some("original"),
+        ),
+        (
+            "source replaced, then held",
+            |from| {
+                replace(from, "original");
+                lock(from);
+            },
+            Ok(()),
+            Original::Dest,
+            Some("original"),
+        ),
+    ];
+    for (i, (name, writer, outcome, original, other)) in cases.into_iter().enumerate() {
+        let (v, _) = Vault::open(&format!("link-writers-{i}"), &[]);
+        let (from, to, witness) = (v.0.join("locked/note"), v.0.join("open/note"), v.0.join("witness"));
         fs::create_dir(v.0.join("locked")).unwrap();
         fs::create_dir(v.0.join("open")).unwrap();
         fs::write(&from, "original").unwrap();
-        MOVE_BACKEND.set(Some(std::io::ErrorKind::Unsupported));
-        // the source cannot leave its folder any more once it has its second name
-        let lock: fn(&Path) = |from| chmod(from.parent().unwrap(), 0o555);
-        BEFORE_MOVE_UNLINK.set(Some(if replaced {
-            |from| {
-                let to = from.parent().unwrap().parent().unwrap().join("open/note");
-                fs::remove_file(&to).unwrap();
-                fs::write(&to, "other editor").unwrap();
-                chmod(from.parent().unwrap(), 0o555);
-            }
-        } else {
-            lock
-        }));
+        fs::hard_link(&from, &witness).unwrap(); // the original, whatever its names become
+        MOVE_BACKEND.set(Some(Kind::Unsupported));
+        BEFORE_MOVE_UNLINK.set(Some(writer));
         let moved = move_new(&from, &to);
         chmod(&v.0.join("locked"), 0o755);
-        assert!(BEFORE_MOVE_UNLINK.take().is_none() && moved.is_err(), "{moved:?}");
-        assert_eq!(fs::read(&from).unwrap(), b"original");
-        assert_eq!(fs::read(&to).ok().as_deref(), replaced.then_some(&b"other editor"[..]));
-        assert!(leftovers(&v.0.join("open")).is_empty() && leftovers(&v.0.join("locked")).is_empty());
+        assert!(BEFORE_MOVE_UNLINK.take().is_none(), "{name}: the move by a second name never ran");
+        assert_eq!(moved.map_err(|e| e.kind()), outcome, "{name}");
+        let (ours, theirs) = if original == Original::Source { (&from, &to) } else { (&to, &from) };
+        assert!(sys::same_file(ours, &witness), "{name}: the original is not at the {original:?}");
+        assert_eq!(fs::read_to_string(theirs).ok().as_deref(), other, "{name}");
+        assert!(!sys::same_file(theirs, &witness), "{name}: the original has both names");
+        assert_eq!(fs::read(&witness).unwrap(), b"original", "{name}");
+        assert!(leftovers(&v.0.join("open")).is_empty() && leftovers(&v.0.join("locked")).is_empty(), "{name}");
     }
+
+    // a link is moved as a link, as before
+    let (v, _) = Vault::open("link-writers-symlink", &[("target", b"target")]);
+    std::os::unix::fs::symlink("target", v.0.join("alias")).unwrap();
+    MOVE_BACKEND.set(Some(Kind::Unsupported));
+    move_new(&v.0.join("alias"), &v.0.join("moved")).unwrap();
+    assert!(MOVE_BACKEND.take().is_none() && fs::symlink_metadata(v.0.join("alias")).is_err());
+    assert_eq!(fs::read_link(v.0.join("moved")).unwrap(), Path::new("target"));
+    assert_eq!(fs::read(v.0.join("target")).unwrap(), b"target");
+
+    // through the trash: the name another writer took is passed over, the note gets the next
+    let (v, mut app) = Vault::open("link-writers-trash", &[("S.md", b"original")]);
+    MOVE_BACKEND.set(Some(Kind::Unsupported));
+    BEFORE_MOVE_UNLINK.set(Some(|from| replace(&from.with_file_name(".trash/S.md"), "original")));
+    fs::hard_link(v.0.join("S.md"), v.0.join("witness")).unwrap();
+    app.trash("S.md".into());
+    assert!(BEFORE_MOVE_UNLINK.take().is_none() && app.error.is_none(), "{:?}", app.error);
+    assert!(!v.0.join("S.md").exists() && sys::same_file(&v.0.join(".trash/1 S.md"), &v.0.join("witness")));
+    assert!(!sys::same_file(&v.0.join(".trash/S.md"), &v.0.join("witness")));
+    assert_eq!(fs::read(v.0.join(".trash/S.md")).unwrap(), b"original");
 }
 
 // Audit 3: a copy is as closed as its source before its first byte is written and when it
@@ -706,6 +769,35 @@ fn copied_moves_keep_restrictive_permissions() {
     DENY_COPY_MODE.set(false);
     assert!(app.error.is_none() && !at("Open.md").exists(), "{:?}", app.error);
     assert_eq!(fs::read(at(".trash/Open.md")).unwrap(), b"open");
+
+    // What is staged is its owner's alone from the step that makes it, before any
+    // permissions are given to it: the file of a copy, and the folder of a save or a merge.
+    // What is published has the permissions it is meant to have.
+    let (staged, file) = temp_beside(&at("staged"), true).unwrap();
+    assert_eq!(mode(&staged) & 0o077, 0);
+    drop(file);
+    fs::remove_file(staged).unwrap();
+    fs::write(at("Diary.md"), "diary").unwrap();
+    fs::write(at("Plain.md"), "plain").unwrap();
+    fs::write(at("Into.md"), "into").unwrap();
+    chmod(&at("Diary.md"), 0o600);
+    chmod(&at("Into.md"), 0o640);
+    let usual = mode(&at("Plain.md"));
+    app.rescan();
+    let closed = |dir: PathBuf| AT_PUBLICATION.set(Some(Box::new(move || assert_eq!(mode(&dir), 0o700, "{dir:?}"))));
+    for (name, kept) in [("Diary.md", 0o600), ("Plain.md", usual)] {
+        closed(at(&format!(".{name}.saving")));
+        assert!(app.write_vault(Path::new(name), "edited"), "{:?}", app.error);
+        assert!(AT_PUBLICATION.take().is_none(), "{name} was not staged");
+        assert_eq!((fs::read(at(name)).unwrap(), mode(&at(name))), (b"edited".to_vec(), kept), "{name}");
+    }
+    app.rescan();
+    closed(at(".Into.md.saving"));
+    app.open("Diary.md".into(), false);
+    app.merge_into("Into.md".into());
+    assert!(AT_PUBLICATION.take().is_none() && app.error.is_none(), "{:?}", app.error);
+    assert_eq!((fs::read(at("Into.md")).unwrap(), mode(&at("Into.md"))), (b"into\n\nedited".to_vec(), 0o640));
+    assert_eq!(mode(&at(".trash/Diary.md")), 0o600);
 
     // after a restart, and asked again where permissions can be set
     drop(app);

@@ -135,26 +135,49 @@ fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
     // A second name for the same file, which fails where that name is taken. Then the first
     // name goes: taken out of its place first (`retire`), so that what is removed is this
     // file, and not one that another program put under the name meanwhile.
+    //
+    // Both names can become another program's while this goes on. A regular file is
+    // therefore held open from before it gets its second name: whatever the names lead to
+    // later, the open file is the one that was asked for, and each name is asked whether it
+    // still is that file (`is`: `None` where there is nothing to ask, as for a link, which is
+    // moved as it always was).
+    let pin = fs::symlink_metadata(from).is_ok_and(|m| m.is_file()).then(|| fs::File::open(from).ok()).flatten();
+    let is = |p: &Path| pin.as_ref().and_then(|file| sys::is_open_file(file, p));
     match fs::hard_link(from, to) {
         Ok(()) => {
             #[cfg(test)]
             if let Some(sync) = extras::review_tests::BEFORE_MOVE_UNLINK.take() {
                 sync(from);
             }
-            let retired = retire(from, |held| Ok(sys::same_file(held, to)));
+            // (the file is out of its place, and the new name is not a name of it: another
+            // program put a file of its own there)
+            let displaced = std::cell::Cell::new(false);
+            let retired = retire(from, |held| {
+                let moved = sys::same_file(held, to);
+                displaced.set(!moved && is(held) == Some(true));
+                Ok(moved)
+            });
             #[cfg(test)]
             if let Some(sync) = extras::review_tests::AFTER_MOVE_UNLINK.take() {
                 sync(from);
             }
             match retired {
+                // The file is back where it stood, and the new name is another program's:
+                // nothing moved, and that name is taken.
+                Ok(false) if displaced.get() => Err(AlreadyExists.into()),
                 // gone from its place; or another file stood there by then, which is back:
                 // the one that was asked for is at its new place either way
                 Ok(_) => Ok(()),
-                // it could not leave its place: the second name is given up, nothing moved.
-                // Given up as the first name would be (`withdraw`): what goes is this file,
-                // and a file another program put under the new name meanwhile stays.
+                // It could not be taken out of its place. Where another file stands there by
+                // now and the new name is the one that was asked for, that is its only name:
+                // it stays, moved.
+                Err(_) if is(from) == Some(false) && is(to) == Some(true) => Ok(()),
+                // Else the second name is given up, nothing moved. Given up as the first
+                // name would be (`withdraw`): what goes is a second name of the file that
+                // still stands at the first, and is the one held open; a file another
+                // program put under the new name meanwhile stays.
                 Err(e) => {
-                    let _ = withdraw(to, |held| Ok(sys::same_file(held, from)), |held| fs::remove_file(held));
+                    let _ = withdraw(to, |held| Ok(sys::same_file(held, from) && is(held) != Some(false)), |held| fs::remove_file(held));
                     Err(e)
                 }
             }
@@ -209,13 +232,22 @@ fn withdraw(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>, remo
     out
 }
 
-/// A new, empty file of our own next to `beside`, under a name no one else has.
-fn temp_beside(beside: &Path) -> std::io::Result<(PathBuf, fs::File)> {
+/// A new, empty file of our own next to `beside`, under a name no one else has. A `private`
+/// one is made for its owner alone, in the one step that makes it: there is no moment at
+/// which another user could open it. (It gets the permissions it is meant to have later.)
+fn temp_beside(beside: &Path, private: bool) -> std::io::Result<(PathBuf, fs::File)> {
+    let mut new = fs::OpenOptions::new();
+    new.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+    }
+    let _ = private;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     loop {
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = beside.with_file_name(format!(".nv-{}-{n}.tmp", std::process::id()));
-        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match new.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -261,7 +293,7 @@ fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// still empty; `place` gives it the name once all of the bytes are written.
 fn write_whole(to: &Path, bytes: &[u8], permissions: Option<fs::Permissions>, place: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::Write as _;
-    let (tmp, mut file) = temp_beside(to)?;
+    let (tmp, mut file) = temp_beside(to, permissions.is_some())?;
     if let Some(Err(e)) = permissions.map(|p| file.set_permissions(p)) {
         drop(file);
         let _ = fs::remove_file(&tmp);
@@ -321,7 +353,14 @@ fn copy_to_free(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std:
 fn keep_permissions(from: &fs::File, to: &fs::File) -> std::io::Result<()> {
     let want = from.metadata()?.permissions();
     #[cfg(test)]
-    let set = if extras::review_tests::DENY_COPY_MODE.get() { Err(std::io::ErrorKind::PermissionDenied.into()) } else { to.set_permissions(want.clone()) };
+    let set = if extras::review_tests::DENY_COPY_MODE.get() {
+        // as where every file is open to everyone, whatever it was made with
+        #[cfg(unix)]
+        to.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    } else {
+        to.set_permissions(want.clone())
+    };
     #[cfg(not(test))]
     let set = to.set_permissions(want.clone());
     // A file system that keeps no permissions of its own refuses: that is no failure while
@@ -339,14 +378,14 @@ fn keep_permissions(from: &fs::File, to: &fs::File) -> std::io::Result<()> {
 /// `copy_to_free`; also the copy itself, still open: by that it is told later whether the
 /// file under the name is still this one (`copy_new`).
 ///
-/// The copy has the permissions of the source from before the first byte is in it, and gets
-/// them once more when all bytes are there (the source may have been closed to others
+/// The copy is made for its owner alone (`temp_beside`), has the permissions of the source
+/// from before the first byte is in it, and gets them once more when all bytes are there (the source may have been closed to others
 /// meanwhile). Where it cannot have them nothing is copied, or the copy is given up: what
 /// only its owner may read never stands anywhere for others to read.
 fn copy_held(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<(PathBuf, fs::File)> {
     let mut names = names.filter(|to| fs::symlink_metadata(to).is_err());
     let Some(first) = names.next() else { return Err(std::io::ErrorKind::AlreadyExists.into()) };
-    let (tmp, mut file) = temp_beside(&first)?;
+    let (tmp, mut file) = temp_beside(&first, true)?;
     if let Err(e) = keep_permissions(source, &file) {
         drop(file);
         let _ = fs::remove_file(&tmp);
