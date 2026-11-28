@@ -67,6 +67,19 @@ impl BaseUi {
         self.sel_ids.iter_mut().flat_map(|(_, ids)| ids).for_each(|id| mv(&mut id.0));
     }
 
+    /// Of `batch`, a step of the history that was asked for (`Out::History`), the changes
+    /// `skipped` were not made: the property was edited since. They leave the stack the
+    /// batch went to, so that no later step writes over that edit; what was made stays to
+    /// be made again (after an undo) or taken back (after a redo).
+    pub(crate) fn passed_over(&mut self, redo: bool, batch: &[Change], skipped: &[Change]) {
+        let stack = if redo { &mut self.undo } else { &mut self.redo };
+        let Some(i) = stack.iter().rposition(|b| b == batch).filter(|_| !skipped.is_empty()) else { return };
+        stack[i].retain(|c| !skipped.contains(c));
+        if stack[i].is_empty() {
+            stack.remove(i);
+        }
+    }
+
     /// Notes are gone (deleted, in the trash): a note that stands at such a path from now on
     /// is another one. No undo or redo reaches it, no editor opened on the old note writes
     /// into it (what was typed is kept as a draft), and the selection does not pass to it.
@@ -146,12 +159,11 @@ fn reconcile_sel(st: &mut BaseUi, res: &Results, ix: &Index) {
     }
 }
 
-/// Undo (`redo`: make again) the last change made in the table.
-// ponytail: a change that is passed over (see `Out::History`) stays in its batch and is asked
-// again by the next redo or undo, which passes it over likewise; drop it there if that shows
+/// Undo (`redo`: make again) the last change made in the table. The batch goes to the other
+/// stack; what of it is then not done leaves that one again (`BaseUi::passed_over`).
 fn undo_redo(st: &mut BaseUi, redo: bool, out: &mut Vec<Out>) {
     let Some(batch) = (if redo { st.redo.pop() } else { st.undo.pop() }) else { return };
-    out.extend(batch.iter().map(|c| Out::History(c.clone(), redo)));
+    out.push(Out::History(batch.clone(), redo));
     if redo { st.undo.push(batch) } else { st.redo.push(batch) }
 }
 
@@ -182,10 +194,10 @@ pub enum Out {
     Open(PathBuf, bool),
     /// note, property, new value as typed (None removes it)
     SetProp(PathBuf, String, Option<String>),
-    /// one change of the history to take back (`true`: to make again), where the property
-    /// still is what the step before left there: an edit made to it since, here or anywhere
-    /// else, stays
-    History(Change, bool),
+    /// a batch of the history to take back (`true`: to make again), each change where the
+    /// property still is what the step before left there: an edit made to it since, here or
+    /// anywhere else, stays. What was not done is told to `BaseUi::passed_over`.
+    History(Vec<Change>, bool),
     NewNote(String),
     /// the base definition changed and must be written back
     Save,

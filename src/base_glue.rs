@@ -141,21 +141,28 @@ impl App {
     /// Only where it still is what that step expects to find, the value the edit made (undo)
     /// or the one it replaced (redo). A property that was edited since keeps that edit,
     /// each one of a batch by itself.
-    pub(crate) fn history_note_prop(&mut self, (path, key, old, new): &bases::ui::Change, redo: bool) {
+    /// False when the property was left as it is.
+    pub(crate) fn history_note_prop(&mut self, (path, key, old, new): &bases::ui::Change, redo: bool) -> bool {
         // as a note spells them: what is read from the file compares with what was typed
         let spelled = |v: Option<&props::Val>| v.map(|v| props::write(&[props::Prop { key: String::new(), val: v.clone() }]));
         self.edit_note_prop(path, key, |now| {
             let made = typed(key, old.as_ref(), new.clone());
             let (expected, to) = if redo { (old.clone(), made) } else { (made, old.clone()) };
             (spelled(now) == spelled(expected.as_ref())).then_some(to)
-        });
+        })
     }
 
     /// One edit of one property, by the rules of `props::edit`, saved at once.
-    fn edit_note_prop(&mut self, rel: &Path, key: &str, change: impl FnOnce(Option<&props::Val>) -> Option<Option<props::Val>>) {
-        let Some(new) = self.note(rel).and_then(|n| props::edit(&n.text, key, change)) else { return };
+    /// False when the note stays as it is.
+    fn edit_note_prop(&mut self, rel: &Path, key: &str, change: impl FnOnce(Option<&props::Val>) -> Option<Option<props::Val>>) -> bool {
+        let Some(new) = self.note(rel).and_then(|n| props::edit(&n.text, key, change)) else { return false };
+        // (a note that was never read takes no edit: see `set_text`)
+        if self.unreadable.iter().any(|p| p == rel) {
+            return false;
+        }
         self.set_text(rel, new);
         self.flush();
+        true
     }
 
     /// Carry out what a base view asked for.
@@ -165,7 +172,12 @@ impl App {
             match o {
                 Out::Open(path, new_tab) => acts.push(Act::Open(path, new_tab)),
                 Out::SetProp(path, key, value) => self.set_note_prop(&path, &key, value),
-                Out::History(change, redo) => self.history_note_prop(&change, redo),
+                Out::History(batch, redo) => {
+                    let skipped: Vec<_> = batch.iter().filter(|c| !self.history_note_prop(c, redo)).cloned().collect();
+                    if let Some((_, st)) = base_rel.and_then(|r| self.bases.get_mut(r)) {
+                        st.passed_over(redo, &batch, &skipped);
+                    }
+                }
                 Out::NewNote(spec) => {
                     // "folder" or "folder\u{1}property\u{1}value" (new card in a kanban column)
                     let mut parts = spec.split('\u{1}');

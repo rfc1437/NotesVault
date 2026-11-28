@@ -2271,7 +2271,9 @@ impl App {
         let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
         let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
         let sel = match (&self.live_edit, self.mode()) {
-            (Some((r, s, _)), Mode::Live) if *r == rel => range(id("live")).map(|(a, b)| {
+            // the block that is edited is this view's: the editor another pane or window had
+            // open earlier holds a selection of another block
+            (Some((r, s, _)), Mode::Live) if *r == rel && self.live_view == self.view_key(ctx) => range(id("live")).map(|(a, b)| {
                 let off: usize = text.split('\n').take(*s).map(|l| l.len() + 1).sum();
                 (off + byte(&self.edit_buf, a), off + byte(&self.edit_buf, b))
             }),

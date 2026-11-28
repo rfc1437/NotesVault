@@ -1149,7 +1149,8 @@ fn a_selected_attachment_survives_a_rescan_until_removed() {
 }
 
 /// Undo and redo change a property only where it still is what the step before left there,
-/// each cell of one paste by itself: a property that was edited since keeps that edit.
+/// each cell of one paste by itself: a property that was edited since keeps that edit, and
+/// the step that passed it over does not hand it on to the next redo or undo.
 #[test]
 fn base_undo_and_redo_leave_a_property_that_was_edited_since() {
     let (a, b) = (Path::new("A.md"), Path::new("B.md"));
@@ -1163,17 +1164,25 @@ fn base_undo_and_redo_leave_a_property_that_was_edited_since() {
     // edited where the base does not see it: in the note, in another view
     app.set_note_prop(b, "status", Some("later".into()));
     app_frame(&mut app, &ctx, undo());
-    assert_eq!(now(), ["a", "later"], "the cell that is as the paste left it goes back, the other keeps its edit");
+    assert_eq!((now(), history(&mut app)), (["a".into(), "later".into()], (0, 1)), "the cell that is as the paste left it goes back, the other keeps its edit");
     app_frame(&mut app, &ctx, redo());
-    assert_eq!(now(), ["x", "later"], "redo finds B no longer as it was before the paste");
-    app_frame(&mut app, &ctx, undo());
-    app.set_note_prop(a, "status", Some("other".into()));
-    app_frame(&mut app, &ctx, redo());
-    assert_eq!(now(), ["other", "later"]);
-    app_frame(&mut app, &ctx, undo());
-    assert_eq!(now(), ["other", "later"]);
-    // put back by hand to what a step expects, it is that step's again
+    assert_eq!((now(), history(&mut app)), (["x".into(), "later".into()], (1, 0)), "redo makes again what undo took back, and no more");
+    // set back by hand to what it was before the paste: undo has nothing to take back, and
+    // redo does not make the paste again over that
     app.set_note_prop(a, "status", Some("a".into()));
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!((now(), history(&mut app)), (["a".into(), "later".into()], (0, 0)));
     app_frame(&mut app, &ctx, redo());
-    assert_eq!(now(), ["x", "later"]);
+    assert_eq!((now(), history(&mut app)), (["a".into(), "later".into()], (0, 0)));
+
+    // the same of redo: a cell it passes over is not taken back by the undo after it
+    pick(&mut app, a, b, 0);
+    app_frame(&mut app, &ctx, vec![egui::Event::Paste("p\nq".into())]);
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!((now(), history(&mut app)), (["a".into(), "later".into()], (0, 1)));
+    app.set_note_prop(b, "status", Some("q".into()));
+    app_frame(&mut app, &ctx, redo());
+    assert_eq!((now(), history(&mut app)), (["p".into(), "q".into()], (1, 0)));
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!((now(), history(&mut app)), (["a".into(), "q".into()], (0, 1)), "B was set by hand, not by the redo");
 }

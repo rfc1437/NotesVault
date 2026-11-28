@@ -544,3 +544,67 @@ fn panes_on_one_note_have_their_own_selection_and_undo_leaves_the_other_panes_ed
     }
     assert_eq!(text(&app, "Plan.md"), "right and left", "the right pane's history ended where the left one typed");
 }
+
+/// The same note in two panes in Live Preview, a block edited in each, one after the other:
+/// the selection asked for is the one of the pane the keys go to, in the block edited there.
+/// The pane that edited before keeps what its editor selected, and that is no selection of
+/// the block the other pane edits now. Clicks, keys and commands go to the pane clicked last.
+#[test]
+fn live_panes_on_one_note_each_select_and_type_in_their_own_block() {
+    let (vault, mut app) = Vault::open("live-panes", &[("Plan.md", b"alpha line\n\nbeta line")]);
+    app.open("Plan.md".into(), false);
+    app.tabs[app.active].mode = Mode::Live;
+    app.split(false);
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    let key = |key: Key, modifiers: Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+    // where a line stands in the left and in the right pane
+    let at = |win: &mut Window, app: &mut App, line: &str| {
+        win.run(app, vec![]);
+        let mut at: Vec<Pos2> = win.run(app, vec![]).iter().filter(|(t, _)| t == line).map(|(_, r)| r.center()).collect();
+        at.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(at.len(), 2, "{line:?} in both panes");
+        (at[0], at[1])
+    };
+    // the first `n` characters of the block that is edited
+    let select = |win: &mut Window, app: &mut App, n: usize| {
+        win.run(app, vec![key(Key::Home, Modifiers::NONE)]);
+        for _ in 0..n {
+            win.run(app, vec![key(Key::ArrowRight, Modifiers::SHIFT)]);
+        }
+        win.run(app, vec![]);
+    };
+
+    let (left, _) = at(&mut win, &mut app, "alpha line");
+    win.click(&mut app, left);
+    assert_eq!((app.focus, app.live_edit.clone()), (0, Some(("Plan.md".into(), 0, 1))));
+    select(&mut win, &mut app, 5);
+    assert_eq!(app.selected_range(&ctx), Some((0, 5)));
+
+    let (_, right) = at(&mut win, &mut app, "beta line");
+    win.click(&mut app, right);
+    assert_eq!((app.focus, app.live_edit.clone()), (1, Some(("Plan.md".into(), 2, 1))));
+    assert_eq!(app.selected_range(&ctx), None, "nothing is selected in the right pane yet");
+    select(&mut win, &mut app, 9);
+    assert_eq!(app.selected_range(&ctx), Some((12, 21)));
+    // asked of the left pane, as while it is drawn: its editor's selection is of "alpha line"
+    (app.in_panes, app.pane_key) = (true, 0);
+    assert_eq!(app.selected_range(&ctx), None, "five characters of the other pane's block are not selected");
+    (app.in_panes, app.pane_key) = (false, 0);
+    // a command works on the selection of the pane that has the keys
+    app.extract_selection(&ctx);
+    assert_eq!(text(&app, "Plan.md"), "alpha line\n\n[[beta line]]");
+    assert_eq!(fs::read_to_string(vault.0.join("beta line.md")).unwrap(), "beta line");
+
+    // back in the left pane: keys and text go to its block, and to nothing else
+    let (left, _) = at(&mut win, &mut app, "alpha line");
+    win.click(&mut app, left);
+    assert_eq!((app.focus, app.live_edit.clone()), (0, Some(("Plan.md".into(), 0, 1))));
+    win.run(&mut app, vec![key(Key::End, Modifiers::NONE)]);
+    win.run(&mut app, vec![egui::Event::Text("!".into())]);
+    win.run(&mut app, vec![]);
+    assert_eq!(text(&app, "Plan.md"), "alpha line!\n\n[[beta line]]");
+    assert_eq!(app.selected_range(&ctx), None);
+    select(&mut win, &mut app, 5);
+    assert_eq!(app.selected_range(&ctx), Some((0, 5)));
+}
