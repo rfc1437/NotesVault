@@ -660,7 +660,7 @@ impl App {
         for reading in 0..readings {
             let mut path = parts[0].to_string();
             for (i, part) in parts[1..].iter().enumerate() {
-                path.push(if reading >> i & 1 == 1 { '\\' } else { '/' });
+                path.push(if readings > 1 && reading >> i & 1 == 1 { '\\' } else { '/' });
                 path.push_str(part);
             }
             dests.push(path.into());
@@ -1566,6 +1566,12 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("A.md")).unwrap(), "see [[B]]");
         assert_eq!(app.current(), Some(PathBuf::from("B.md")));
         app.move_path(PathBuf::from("B.md"), PathBuf::from("Sub"));
+    }
+
+    #[test]
+    fn deep_legacy_recovery_path_offers_its_nested_destination() {
+        let path = format!("{}Note.md", "sub/".repeat(40));
+        assert_eq!(App::new().legacy_readings(&path), [PathBuf::from(path)]);
     }
 
     /// A link that names a vault that is not known or not there does nothing in the open
