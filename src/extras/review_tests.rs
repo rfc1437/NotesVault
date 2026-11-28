@@ -8,6 +8,10 @@ thread_local! {
     pub(crate) static COPY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static BEFORE_MOVE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub(crate) static AFTER_MOVE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    // Called with the new name once the copy of a copied move stands there, before the source goes.
+    pub(crate) static AFTER_COPY_PLACED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    // A file system that refuses to set the permissions of a copy.
+    pub(crate) static DENY_COPY_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static SHORT_COPY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(crate) static DENY_DRAFT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static SNAP_SECOND: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };

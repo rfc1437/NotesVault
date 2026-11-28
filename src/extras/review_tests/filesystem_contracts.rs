@@ -536,3 +536,183 @@ fn rename_moves_a_link_as_a_link() {
     assert!(fs::symlink_metadata(v.0.join("Link.md")).is_err());
     assert_eq!(fs::read(v.0.join("Target.md")).unwrap(), b"target");
 }
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+fn chmod(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+// Our own temporary files and retirement folders: none may outlive a move, done or undone.
+#[cfg(unix)]
+fn leftovers(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".nv-"))
+        .collect()
+}
+
+// Audit 2: a copied move that is undone removes the copy it made, never the file that
+// another writer put under the new name meanwhile.
+#[cfg(unix)]
+#[test]
+fn undone_copied_move_keeps_another_writers_destination() {
+    use std::io::ErrorKind as Kind;
+    // (what the other writer does once the copy stands at its new name, what the source and
+    // the destination hold afterwards)
+    let cases: [(&str, fn(&Path), &[u8], Option<&[u8]>); 3] = [
+        // it moves the copy away and writes a file of its own
+        (
+            "replaced",
+            |to| {
+                fs::rename(to, to.with_file_name("moved-away")).unwrap();
+                fs::write(to, "other editor").unwrap();
+            },
+            b"original",
+            Some(b"other editor"),
+        ),
+        // the same, with the very bytes of the copy: still another file
+        (
+            "same-bytes",
+            |to| {
+                fs::remove_file(to).unwrap();
+                fs::write(to, "original").unwrap();
+                fs::hard_link(to, to.with_file_name("witness")).unwrap();
+            },
+            b"original",
+            Some(b"original"),
+        ),
+        // only the source changes: the copy is still ours, and goes
+        (
+            "source-changed",
+            |to| fs::write(to.parent().unwrap().parent().unwrap().join("S.md"), "changed").unwrap(),
+            b"changed",
+            None,
+        ),
+    ];
+    for (name, writer, source_after, dest_after) in cases {
+        let (v, mut app) = Vault::open(&format!("copy-rollback-{name}"), &[("S.md", b"original")]);
+        let (source, dest) = (v.0.join("S.md"), v.0.join(".trash/S.md"));
+        MOVE_BACKEND.set(Some(Kind::CrossesDevices));
+        AFTER_COPY_PLACED.set(Some(writer));
+        app.trash("S.md".into());
+        assert!(MOVE_BACKEND.take().is_none() && AFTER_COPY_PLACED.take().is_none(), "{name}: the copied move never ran");
+        assert!(app.error.is_some(), "{name}: an undone move must be reported");
+        assert_eq!(fs::read(&source).unwrap(), source_after, "{name}");
+        assert_eq!(fs::read(&dest).ok().as_deref(), dest_after, "{name}");
+        if name == "same-bytes" {
+            assert!(sys::same_file(&dest, &dest.with_file_name("witness")), "the other writer's file was exchanged");
+        }
+        assert_eq!(leftovers(&v.0), leftovers(&v.0.join(".trash")), "{name}");
+        // asked again, and after a restart: the note goes to a name of its own
+        drop(app);
+        let mut app = super::stage_recovery::reopen(&v.0);
+        assert!(app.error.is_none(), "{name}: {:?}", app.error);
+        app.trash("S.md".into());
+        assert!(app.error.is_none() && !source.exists(), "{name}: {:?}", app.error);
+        let binned = if dest_after.is_some() { dest.with_file_name("1 S.md") } else { dest.clone() };
+        assert_eq!(fs::read(binned).unwrap(), source_after, "{name}");
+        assert_eq!(fs::read(&dest).ok().as_deref(), dest_after.or(Some(source_after)), "{name}");
+    }
+}
+
+// Audit 2: the second name of a move by hard link is given up the same way.
+#[cfg(unix)]
+#[test]
+fn undone_linked_move_keeps_another_writers_destination() {
+    for replaced in [false, true] {
+        let (v, _) = Vault::open(&format!("link-rollback-{replaced}"), &[]);
+        let (from, to) = (v.0.join("locked/note"), v.0.join("open/note"));
+        fs::create_dir(v.0.join("locked")).unwrap();
+        fs::create_dir(v.0.join("open")).unwrap();
+        fs::write(&from, "original").unwrap();
+        MOVE_BACKEND.set(Some(std::io::ErrorKind::Unsupported));
+        // the source cannot leave its folder any more once it has its second name
+        let lock: fn(&Path) = |from| chmod(from.parent().unwrap(), 0o555);
+        BEFORE_MOVE_UNLINK.set(Some(if replaced {
+            |from| {
+                let to = from.parent().unwrap().parent().unwrap().join("open/note");
+                fs::remove_file(&to).unwrap();
+                fs::write(&to, "other editor").unwrap();
+                chmod(from.parent().unwrap(), 0o555);
+            }
+        } else {
+            lock
+        }));
+        let moved = move_new(&from, &to);
+        chmod(&v.0.join("locked"), 0o755);
+        assert!(BEFORE_MOVE_UNLINK.take().is_none() && moved.is_err(), "{moved:?}");
+        assert_eq!(fs::read(&from).unwrap(), b"original");
+        assert_eq!(fs::read(&to).ok().as_deref(), replaced.then_some(&b"other editor"[..]));
+        assert!(leftovers(&v.0.join("open")).is_empty() && leftovers(&v.0.join("locked")).is_empty());
+    }
+}
+
+// Audit 3: a copy is as closed as its source before its first byte is written and when it
+// takes its name; where it cannot be, nothing is left of it and the source stays.
+#[cfg(unix)]
+#[test]
+fn copied_moves_keep_restrictive_permissions() {
+    use std::io::ErrorKind as Kind;
+    let (v, mut app) = Vault::open(
+        "copy-permissions",
+        &[("Private.md", b"private"), ("Locked.md", b"locked"), ("Secret.md", b"secret"), ("Open.md", b"open")],
+    );
+    let at = |name: &str| v.0.join(name);
+    chmod(&at("Private.md"), 0o640);
+    chmod(&at("Locked.md"), 0o440); // read-only
+    COPY_ATTEMPT.set(Some(|to| {
+        let source = to.parent().unwrap().parent().unwrap().join(to.file_name().unwrap());
+        let staged = leftovers(to.parent().unwrap());
+        assert_eq!(staged.len(), 1, "{staged:?}");
+        // staged, still empty, and already no more open than the source
+        assert_eq!((fs::metadata(&staged[0]).unwrap().len(), mode(&staged[0])), (0, mode(&source)));
+        // closed further while the bytes are copied
+        chmod(&source, mode(&source) & 0o700);
+    }));
+    for (name, closed) in [("Private.md", 0o600), ("Locked.md", 0o400)] {
+        MOVE_BACKEND.set(Some(Kind::CrossesDevices));
+        app.trash(name.into());
+        assert!(MOVE_BACKEND.take().is_none() && app.error.is_none(), "{name}: {:?}", app.error);
+        let binned = at(".trash").join(name);
+        assert_eq!(mode(&binned), closed, "{name}");
+        assert_eq!(fs::read(&binned).unwrap(), name.strip_suffix(".md").unwrap().to_lowercase().as_bytes());
+        assert!(!at(name).exists());
+    }
+    COPY_ATTEMPT.set(None);
+    // a plain copy as well
+    copy_in(&at(".trash/Private.md"), &at("copy")).unwrap();
+    assert_eq!(mode(&at("copy")), 0o600);
+
+    // a file system that sets no permissions: the private note is not copied there
+    chmod(&at("Secret.md"), 0o600);
+    DENY_COPY_MODE.set(true);
+    MOVE_BACKEND.set(Some(Kind::CrossesDevices));
+    app.trash("Secret.md".into());
+    assert!(MOVE_BACKEND.take().is_none() && app.error.take().is_some());
+    assert_eq!((fs::read(at("Secret.md")).unwrap(), mode(&at("Secret.md"))), (b"secret".to_vec(), 0o600));
+    assert!(!at(".trash/Secret.md").exists() && leftovers(&at(".trash")).is_empty());
+    // one that everyone may read and write anyway loses nothing there
+    chmod(&at("Open.md"), 0o666);
+    MOVE_BACKEND.set(Some(Kind::CrossesDevices));
+    app.trash("Open.md".into());
+    DENY_COPY_MODE.set(false);
+    assert!(app.error.is_none() && !at("Open.md").exists(), "{:?}", app.error);
+    assert_eq!(fs::read(at(".trash/Open.md")).unwrap(), b"open");
+
+    // after a restart, and asked again where permissions can be set
+    drop(app);
+    let mut app = super::stage_recovery::reopen(&v.0);
+    assert!(app.error.is_none(), "{:?}", app.error);
+    MOVE_BACKEND.set(Some(Kind::CrossesDevices));
+    app.trash("Secret.md".into());
+    assert!(app.error.is_none() && !at("Secret.md").exists(), "{:?}", app.error);
+    assert_eq!((fs::read(at(".trash/Secret.md")).unwrap(), mode(&at(".trash/Secret.md"))), (b"secret".to_vec(), 0o600));
+}

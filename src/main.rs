@@ -150,11 +150,11 @@ fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
                 // gone from its place; or another file stood there by then, which is back:
                 // the one that was asked for is at its new place either way
                 Ok(_) => Ok(()),
-                // it could not leave its place: the second name is given up, nothing moved
+                // it could not leave its place: the second name is given up, nothing moved.
+                // Given up as the first name would be (`withdraw`): what goes is this file,
+                // and a file another program put under the new name meanwhile stays.
                 Err(e) => {
-                    if sys::same_file(from, to) {
-                        let _ = fs::remove_file(to);
-                    }
+                    let _ = withdraw(to, |held| Ok(sys::same_file(held, from)), |held| fs::remove_file(held));
                     Err(e)
                 }
             }
@@ -177,6 +177,13 @@ fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
 // ponytail: a crash between the two steps leaves the file in the hidden folder next to its
 // place; give that folder an ownership record like a stage's if this ever has to be recovered
 fn retire(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>) -> std::io::Result<bool> {
+    withdraw(from, ours, |held| remove_move_source(held))
+}
+
+/// `retire`, with the step that removes the file once it is known to be ours. Also for a
+/// move that is undone: the name it gave is taken back the same way, so that what is removed
+/// is the file that was put there, and never one that another program put there since.
+fn withdraw(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>, remove: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<bool> {
     let (dir, held) = loop {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -192,7 +199,7 @@ fn retire(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>) -> std
             // It has left its place and stands at its new one. If this last name of it
             // cannot be removed, that is a spare name left in a hidden folder, not a move
             // that failed.
-            let _ = remove_move_source(&held);
+            let _ = remove(&held);
             Ok(true)
         }
         // another file, or one that could not be looked at: back where it stood
@@ -306,19 +313,54 @@ fn stream(from: &fs::File, to: &mut fs::File) -> std::io::Result<u64> {
 /// the next one. A name counts as taken whatever stands under it, also a link that leads
 /// nowhere. Where the copy is; `AlreadyExists` when no name was free.
 fn copy_to_free(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
+    copy_held(source, names).map(|(to, _)| to)
+}
+
+/// Give the open file `to` the permissions of the open file `from`: a copy lets no one read
+/// or write whom the file it is a copy of does not. An error where that cannot be had.
+fn keep_permissions(from: &fs::File, to: &fs::File) -> std::io::Result<()> {
+    let want = from.metadata()?.permissions();
+    #[cfg(test)]
+    let set = if extras::review_tests::DENY_COPY_MODE.get() { Err(std::io::ErrorKind::PermissionDenied.into()) } else { to.set_permissions(want.clone()) };
+    #[cfg(not(test))]
+    let set = to.set_permissions(want.clone());
+    // A file system that keeps no permissions of its own refuses: that is no failure while
+    // what the copy has there opens it to no one the source is closed to.
+    #[cfg(unix)]
+    if set.is_err() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if to.metadata()?.permissions().mode() & !want.mode() & 0o066 == 0 {
+            return Ok(());
+        }
+    }
+    set
+}
+
+/// `copy_to_free`; also the copy itself, still open: by that it is told later whether the
+/// file under the name is still this one (`copy_new`).
+///
+/// The copy has the permissions of the source from before the first byte is in it, and gets
+/// them once more when all bytes are there (the source may have been closed to others
+/// meanwhile). Where it cannot have them nothing is copied, or the copy is given up: what
+/// only its owner may read never stands anywhere for others to read.
+fn copy_held(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<(PathBuf, fs::File)> {
     let mut names = names.filter(|to| fs::symlink_metadata(to).is_err());
     let Some(first) = names.next() else { return Err(std::io::ErrorKind::AlreadyExists.into()) };
     let (tmp, mut file) = temp_beside(&first)?;
+    if let Err(e) = keep_permissions(source, &file) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     #[cfg(test)]
     if let Some(observe) = extras::review_tests::COPY_ATTEMPT.get() {
         observe(&first);
     }
-    let copied = stream(source, &mut file);
-    drop(file);
+    let copied = stream(source, &mut file).and_then(|_| keep_permissions(source, &file));
     let placed = copied.and_then(|_| {
         for to in std::iter::once(first).chain(names) {
             match place_new(&tmp, &to) {
-                Ok(()) => return Ok(to),
+                Ok(()) => return Ok((to, file)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -373,19 +415,29 @@ fn same_bytes(source: &Path, copy: &Path) -> std::io::Result<bool> {
 /// put there meanwhile goes back and stays: the one that was asked for has been moved. A
 /// source that was written to while it was copied goes back as well, and the copy, which is
 /// not what the file holds any more, is given up: that move did not happen.
+///
+/// The new name may be another program's by then as well (it moved the copy away, or
+/// replaced it). Then the source stays, too: it is not removed for a file that is not its
+/// copy. And giving the copy up never removes by name: the file under the name is taken out
+/// of its place and goes only if it is the very file that was written here (`withdraw`);
+/// any other one is back in its place and stays. Where that cannot be told, it stays.
 fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let source = fs::File::open(from)?;
-    copy_to_free(&source, std::iter::once(to.to_path_buf()))?;
+    let (_, copy) = copy_held(&source, std::iter::once(to.to_path_buf()))?;
+    #[cfg(test)]
+    if let Some(sync) = extras::review_tests::AFTER_COPY_PLACED.take() {
+        sync(to);
+    }
     let another = std::cell::Cell::new(false);
     let retired = retire(from, |held| {
         another.set(sys::is_open_file(&source, held) == Some(false));
-        Ok(!another.get() && same_bytes(held, to)?)
+        Ok(!another.get() && sys::is_open_file(&copy, to) != Some(false) && same_bytes(held, to)?)
     });
     match retired {
         Ok(true) => Ok(()),
         Ok(false) if another.get() => Ok(()),
         gone => {
-            let _ = fs::remove_file(to);
+            let _ = withdraw(to, |held| Ok(sys::is_open_file(&copy, held) == Some(true)), |held| fs::remove_file(held));
             gone.and(Err(std::io::Error::other(i18n::tr("it was changed while it was being moved"))))
         }
     }

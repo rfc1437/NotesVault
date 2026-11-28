@@ -503,6 +503,7 @@ static DE: &[(&str, &str)] = &[
     ("“{}” could not be saved. The changes are kept here and saving is tried again.", "„{}“ konnte nicht gespeichert werden. Die Änderungen bleiben hier erhalten, das Speichern wird erneut versucht."),
     ("“{}” could not be written, so nothing was changed.", "„{}“ konnte nicht geschrieben werden, deshalb wurde nichts geändert."),
     ("“{}” has changes that are not saved yet", "„{}“ hat Änderungen, die noch nicht gespeichert sind"),
+    ("“{}” leads out of the vault through a link", "„{}“ führt über eine Verknüpfung aus dem Vault hinaus"),
     ("“{}” was changed by another program", "„{}“ wurde von einem anderen Programm geändert"),
     ("“{}” was changed by another program while it was being edited here.", "„{}“ wurde von einem anderen Programm geändert, während sie hier bearbeitet wurde."),
     ("↑↓ to navigate · Enter to insert · Esc to dismiss", "↑↓ wählen · Enter einfügen · Esc schließen"),

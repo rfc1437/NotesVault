@@ -164,6 +164,13 @@ fn snap_key(rel: &Path) -> (String, bool) {
     short_key(snap_name(rel))
 }
 
+/// Whether a file of the vault stands in the vault for the file system as well: the folder
+/// it is in, with every link on the way followed, is the vault or a folder in it. Asked by
+/// a merge before it changes anything, and of what an interrupted one wrote down (`recover`).
+pub(crate) fn within(v: &Path, rel: &Path) -> bool {
+    fs::canonicalize(v).is_ok_and(|real| fs::canonicalize(v.join(rel).parent().unwrap_or(v)).is_ok_and(|p| p.starts_with(real)))
+}
+
 /// A path that stays inside the vault as it is written: no way up, no other root.
 fn inside(rel: &Path) -> bool {
     rel.components().next().is_some() && rel.components().all(|c| matches!(c, std::path::Component::Normal(_)))
@@ -900,6 +907,21 @@ impl App {
         if self.note(&cur).is_none() || self.note(&target).is_none() {
             return;
         }
+        // Source, target and trash must stand in the vault for the file system as well, not
+        // only by their paths: a folder on the way that is a link may lead out of it. What
+        // is cut short out there is not finished when the vault is opened again (`recover`
+        // asks the same of all three, and leaves alone what does not pass), so it is not
+        // begun. The trash folder is made in the vault where there is none yet.
+        let bin = Path::new(".trash");
+        let trash_within = match fs::symlink_metadata(v.join(bin)) {
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            Ok(_) => within(&v, &bin.join("x")),
+        };
+        if let Some(out) = [(&*cur, within(&v, &cur)), (&*target, within(&v, &target)), (bin, trash_within)].into_iter().find_map(|(rel, ok)| (!ok).then_some(rel)) {
+            let why = crate::i18n::tr("“{}” leads out of the vault through a link").replace("{}", &rel_str(out));
+            self.fail("“{}” could not be written, so nothing was changed.", &target, why);
+            return;
+        }
         self.flush();
         // an edit of either note that still waits (failed save, open conflict) is not on disk:
         // merging would write around it, or over the version it conflicts with
@@ -968,7 +990,7 @@ impl App {
         let prepared = named
             .and_then(|_| fs::write(&base, old_target.as_deref().unwrap_or_default()))
             .and_then(|_| fs::write(&result, &t))
-            .and_then(|_| fs::hard_link(v.join(&cur), &held).or_else(|_| fs::write(&held, &src)));
+            .and_then(|_| fs::hard_link(v.join(&cur), &held).or_else(|_| copy_in(&v.join(&cur), &held)));
         if let Err(e) = prepared {
             clear();
             self.fail("“{}” could not be written, so nothing was changed.", &target, e);
@@ -1064,9 +1086,7 @@ impl App {
         if stages.is_empty() {
             return;
         }
-        let real = fs::canonicalize(&v).unwrap_or_else(|_| v.clone());
-        // inside the vault for the file system as well: no linked folder leads out of it
-        let inside = |rel: &Path| fs::canonicalize(v.join(rel).parent().unwrap_or(&v)).is_ok_and(|p| p.starts_with(&real));
+        let inside = |rel: &Path| within(&v, rel); // as a merge asks before it begins
         // What a file holds, and whether anything stands at a path. `Err` where that cannot
         // be told (no permission, a disk that does not answer): a file that could not be read
         // is not an empty one, and two that could not be read are not the same. Only what is

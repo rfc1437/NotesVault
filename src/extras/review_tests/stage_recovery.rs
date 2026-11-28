@@ -26,7 +26,7 @@ fn crash(test: &str) {
     );
 }
 
-fn reopen(root: &Path) -> App {
+pub(super) fn reopen(root: &Path) -> App {
     let mut app = App::new();
     assert!(app.open_vault(root.into()));
     app.watch = None;
@@ -951,4 +951,75 @@ fn merge_restart_after_target_and_first_backlink_were_rewritten() {
         }
         assert_eq!(fs::read(v.0.join("Other.md")).unwrap(), b"unrelated");
     }
+}
+
+// Audit 4: a merge whose target stands outside the vault, reached through a folder that is
+// a link, is not begun: recovery would not finish it after an interruption.
+#[cfg(unix)]
+#[test]
+fn merge_through_a_linked_folder_out_of_the_vault_is_not_begun() {
+    let test = "merge_through_a_linked_folder_out_of_the_vault_is_not_begun";
+    let outside = |root: &Path| root.with_file_name(format!("{}-outside", root.file_name().unwrap().to_string_lossy()));
+    if let Some(root) = child_root(test) {
+        let mut app = reopen(&root);
+        assert!(app.note(Path::new("Linked/T.md")).is_some(), "the fixture's target is no note");
+        app.open("S.md".into(), false);
+        AT_PUBLICATION.set(Some(Box::new(|| std::process::exit(73))));
+        app.merge_into("Linked/T.md".into());
+        assert!(app.error.is_some(), "a declined merge must be explained");
+        std::process::exit(74);
+    }
+    let (v, app) = Vault::open(test, &[("S.md", b"source"), ("Ref.md", b"[[S]]")]);
+    drop(app);
+    let external = Vault(outside(&v.0));
+    fs::create_dir(&external.0).unwrap();
+    fs::write(external.0.join("T.md"), "target").unwrap();
+    std::os::unix::fs::symlink(&external.0, v.0.join("Linked")).unwrap();
+    let before = (files(&v.0), files(&external.0));
+    let output = child(test).output().unwrap();
+    assert_eq!(output.status.code(), Some(74), "the merge was begun: {output:?}");
+    for _ in 0..2 {
+        let app = reopen(&v.0);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!((files(&v.0), files(&external.0)), before);
+        assert_eq!(app.resolve("S"), Some("S.md".into()));
+    }
+}
+
+// Audit 4: the same is asked of the source and of the trash, before anything is written;
+// with the link gone the merge is done when it is asked for again.
+#[cfg(unix)]
+#[test]
+fn merge_asks_where_source_target_and_trash_really_stand() {
+    use std::os::unix::fs::symlink;
+    let (v, app) = Vault::open("merge-admission", &[("S.md", b"source"), ("T.md", b"target"), ("Ref.md", b"[[S]]")]);
+    drop(app);
+    let (external, _) = Vault::open("merge-admission-outside", &[("Far.md", b"far")]);
+    fs::create_dir(external.0.join("bin")).unwrap();
+    fs::create_dir(v.0.join("sub")).unwrap();
+    fs::write(v.0.join("sub/Near.md"), "near").unwrap();
+    symlink(&external.0, v.0.join("Linked")).unwrap();
+    symlink(external.0.join("bin"), v.0.join(".trash")).unwrap();
+    let before = (files(&v.0), files(&external.0));
+    let mut app = reopen(&v.0);
+    // (source, target): the source outside; the target outside; both inside, the trash outside
+    for (source, target) in [("Linked/Far.md", "T.md"), ("S.md", "Linked/Far.md"), ("S.md", "T.md")] {
+        assert!(app.note(Path::new(source)).is_some() && app.note(Path::new(target)).is_some(), "{source} -> {target}");
+        app.open(source.into(), false);
+        app.merge_into(target.into());
+        assert!(app.error.take().is_some(), "{source} -> {target} was not declined");
+        assert_eq!((files(&v.0), files(&external.0)), before, "{source} -> {target}");
+    }
+    // a trash folder that is a link to a folder of the vault is in the vault
+    fs::remove_file(v.0.join(".trash")).unwrap();
+    symlink("sub", v.0.join(".trash")).unwrap();
+    app.open("S.md".into(), false);
+    app.merge_into("T.md".into());
+    assert!(app.error.is_none(), "{:?}", app.error);
+    assert_eq!(fs::read(v.0.join("T.md")).unwrap(), b"target\n\nsource");
+    assert_eq!(fs::read(v.0.join("sub/S.md")).unwrap(), b"source");
+    assert_eq!(fs::read(v.0.join("Ref.md")).unwrap(), b"[[T]]");
+    assert_eq!(files(&external.0), before.1);
+    drop(app);
+    assert!(reopen(&v.0).error.is_none());
 }

@@ -357,6 +357,20 @@ pub fn keep_meta(from: &Path, to: &Path) {
     let _ = std::fs::set_permissions(to, meta.permissions()); // last: it may take the right to write
 }
 
+/// What the system says an open file is: its volume and its file index.
+#[cfg(windows)]
+fn file_id(file: &std::fs::File) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle as _;
+    // BY_HANDLE_FILE_INFORMATION, <fileapi.h>: thirteen DWORDs, of which the eighth is
+    // dwVolumeSerialNumber and the last two are nFileIndexHigh and nFileIndexLow
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut [u32; 13]) -> i32;
+    }
+    let mut info = [0u32; 13];
+    // SAFETY: the handle is open for the call, and `info` has the size of the structure
+    (unsafe { GetFileInformationByHandle(file.as_raw_handle() as *mut _, &mut info) } != 0).then_some((info[7], info[11], info[12]))
+}
+
 /// True when both paths name the same file: one file under two names (a hard link), not two
 /// files with the same bytes. Told by what the file system says the file is (device and file
 /// number; on Windows volume and file index), never by comparing contents: two files that
@@ -371,18 +385,7 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle as _;
-        // BY_HANDLE_FILE_INFORMATION, <fileapi.h>: thirteen DWORDs, of which the eighth is
-        // dwVolumeSerialNumber and the last two are nFileIndexHigh and nFileIndexLow
-        unsafe extern "system" {
-            fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut [u32; 13]) -> i32;
-        }
-        let id = |p: &Path| {
-            let file = std::fs::File::open(p).ok()?;
-            let mut info = [0u32; 13];
-            // SAFETY: the handle is open for the call, and `info` has the size of the structure
-            (unsafe { GetFileInformationByHandle(file.as_raw_handle() as *mut _, &mut info) } != 0).then_some((info[7], info[11], info[12]))
-        };
+        let id = |p: &Path| file_id(&std::fs::File::open(p).ok()?);
         matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
     }
     #[cfg(not(any(unix, windows)))]
@@ -401,9 +404,16 @@ pub fn is_open_file(file: &std::fs::File, path: &Path) -> Option<bool> {
         let (open, there) = (file.metadata().ok()?, std::fs::symlink_metadata(path).ok()?);
         Some(open.dev() == there.dev() && open.ino() == there.ino())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        // ponytail: by file index on Windows, as in `same_file`, if this is ever needed there
+        // (a link is not followed: it is another file than the one it leads to)
+        if std::fs::symlink_metadata(path).ok()?.is_symlink() {
+            return Some(false);
+        }
+        Some(file_id(file)? == file_id(&std::fs::File::open(path).ok()?)?)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
         let _ = (file, path);
         None
     }
