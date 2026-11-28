@@ -96,6 +96,10 @@ pub fn fmt_dur(s: &Span) -> String {
 
 /// "1M", "2 days", "-3h", "1 week 2d", "1.5h" -> Span
 ///
+/// A duration has one sign, written once before its first part ("-1h 30m" is 90 minutes
+/// back). A later part may repeat it ("-1h -30m"); one that says otherwise ("1h -30m"), and
+/// a sign written twice ("--2h"), is no duration: a Span has no parts that pull apart.
+///
 /// A fraction is taken where it is exact: of a week, day, hour or minute in whole seconds
 /// (a day being 24 hours), of a year in whole months. Any other fraction (of a month, of a
 /// second, a third of a minute) and any count out of range is no duration.
@@ -104,11 +108,20 @@ pub fn parse_duration(s: &str) -> Option<Span> {
     // years, months, weeks, days, hours, minutes, seconds
     let mut u = [0i64; 7];
     let mut any = false;
-    let mut fractional = false;
+    let mut negative = None;
     let mut rest = s.trim();
     while !rest.is_empty() {
-        let sign = if rest.starts_with('-') { -1 } else { 1 };
-        let r = rest.trim_start_matches(['+', '-']).trim_start();
+        let (signed, r) = match rest.strip_prefix('-') {
+            Some(r) => (Some(true), r),
+            None => rest.strip_prefix('+').map_or((None, rest), |r| (Some(false), r)),
+        };
+        let neg = signed.or(negative).unwrap_or(false);
+        if negative.is_some_and(|n| n != neg) {
+            return None;
+        }
+        negative = Some(neg);
+        let sign = if neg { -1 } else { 1 };
+        let r = r.trim_start();
         let numlen = r.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(r.len());
         let (int, frac) = r[..numlen].split_once('.').unwrap_or((&r[..numlen], ""));
         if int.is_empty() && frac.is_empty() {
@@ -134,7 +147,6 @@ pub fn parse_duration(s: &str) -> Option<Span> {
         };
         u[slot] = u[slot].checked_add(sign * int)?;
         if num != 0 {
-            fractional = true;
             // the fraction, in the smaller units it is exactly
             let (whole, first) = if slot == 0 { (num * 12, 1) } else { (num * SECS[slot] as i128, slot + 1) };
             if slot == 1 || whole % den != 0 {
@@ -150,9 +162,7 @@ pub fn parse_duration(s: &str) -> Option<Span> {
         any = true;
         rest = r2[ulen..].trim_start_matches([',', ' ']);
     }
-    // A Span shares one sign across its fields. Reject a fractional result with
-    // opposite signs before a setter can silently change its magnitude.
-    if !any || (fractional && u.iter().any(|&n| n > 0) && u.iter().any(|&n| n < 0)) {
+    if !any {
         return None;
     }
     Span::new().try_years(u[0]).ok()?.try_months(u[1]).ok()?.try_weeks(u[2]).ok()?.try_days(u[3]).ok()?.try_hours(u[4]).ok()?.try_minutes(u[5]).ok()?.try_seconds(u[6]).ok()
@@ -239,19 +249,26 @@ pub fn sort_key(ix: &Index, v: &Value) -> SortKey {
     }
 }
 
-/// Parse "2025-01-01", "2025-01-01 12:00", "2025-01-01T12:00:00".
+/// Parse "2025-01-01", "2025-01-01 12:00", "2025-01-01T12:00:00", "2025-01-01 12:00:00.250".
+///
+/// The whole text is the date: a time is hours, minutes and seconds with their fraction,
+/// after one `T` or spaces, and nothing follows it but a `Z`, which changes nothing (the time
+/// is taken as it is written, as before).
+// ponytail: a time with a UTC offset ("12:00+02:00") is no date here rather than one that is
+// two hours off; convert to local time through jiff::Timestamp if such notes turn up
 pub fn parse_date(s: &str) -> Option<(DateTime, bool)> {
     let s = s.trim();
-    if s.len() >= 10 {
-        let d: Date = s.get(..10)?.parse().ok()?;
-        let rest = s[10..].trim_start_matches(['T', ' ']);
-        if rest.is_empty() {
-            return Some((d.to_datetime(jiff::civil::Time::midnight()), false));
-        }
-        let t: jiff::civil::Time = rest.trim_end_matches('Z').get(..rest.len().min(8)).unwrap_or(rest).parse().ok()?;
-        return Some((d.to_datetime(t), true));
+    let d: Date = s.get(..10)?.parse().ok()?;
+    let rest = &s[10..];
+    if rest.is_empty() {
+        return Some((d.to_datetime(jiff::civil::Time::midnight()), false));
     }
-    None
+    let t = rest.strip_prefix('T').or_else(|| rest.strip_prefix(' ').map(str::trim_start))?;
+    let t = t.strip_suffix('Z').unwrap_or(t);
+    if t.is_empty() || !t.starts_with(|c: char| c.is_ascii_digit()) || t.contains(|c: char| !c.is_ascii_digit() && c != ':' && c != '.') {
+        return None;
+    }
+    Some((d.to_datetime(t.parse().ok()?), true))
 }
 
 /// moment.js style format tokens -> text
@@ -928,7 +945,13 @@ impl Env<'_> {
                 }).collect::<Vec<_>>().join(" ")),
                 "trim" => Value::Str(x.trim().to_string()),
                 "replace" => Value::Str(x.replace(&s(0), &s(1))),
-                "repeat" => Value::Str(x.repeat(n(0).unwrap_or(0.0).max(0.0) as usize)),
+                "repeat" => {
+                    let times = n(0).unwrap_or(0.0).max(0.0) as usize; // NaN is 0, infinity the largest count
+                    match x.len().checked_mul(times) {
+                        Some(len) if len <= MAX_TEXT => Value::Str(x.repeat(times)),
+                        _ => return err(format!("repeat() would make a text of more than {MAX_TEXT} bytes")),
+                    }
+                }
                 "reverse" => Value::Str(x.chars().rev().collect()),
                 "slice" => {
                     let c: Vec<char> = x.chars().collect();
@@ -947,9 +970,14 @@ impl Env<'_> {
                 "floor" => Value::Num(x.floor()),
                 "round" => {
                     let p = 10f64.powi(n(0).unwrap_or(0.0) as i32);
-                    Value::Num((x * p).round() / p)
+                    let r = (x * p).round() / p;
+                    // more places than a number has leave it as it is, fewer than it has leave nothing
+                    Value::Num(if r.is_finite() || !x.is_finite() { r } else if p > 1.0 { *x } else { 0.0 })
                 }
-                "toFixed" => Value::Str(format!("{:.*}", n(0).unwrap_or(0.0).max(0.0) as usize, x)),
+                "toFixed" => match n(0).unwrap_or(0.0).trunc() {
+                    places if (0.0..=MAX_PLACES).contains(&places) => Value::Str(format!("{:.*}", places as usize, x)),
+                    _ => return err(format!("toFixed() takes 0 to {MAX_PLACES} decimal places")),
+                },
                 _ => return err(format!("numbers have no {m}()")),
             },
             Value::Date(d, t) => match m {
@@ -1018,6 +1046,11 @@ impl Env<'_> {
         })
     }
 }
+
+/// The longest text `repeat()` makes: a cell is for reading, and one formula runs for every file.
+const MAX_TEXT: usize = 100_000;
+/// The decimal places `toFixed()` takes, as in JavaScript.
+const MAX_PLACES: f64 = 100.0;
 
 fn slice_range(len: usize, a: Option<f64>, b: Option<f64>) -> (usize, usize) {
     let fix = |x: f64| if x < 0.0 { (len as f64 + x).max(0.0) as usize } else { (x as usize).min(len) };
@@ -1164,6 +1197,98 @@ mod tests {
         assert!(ev("date(\"2025-01-01\") + \"1.5h\" == date(\"2025-01-01 01:30\")").truthy());
         assert!(ev("duration(\"1.5h\") > duration(\"1h\") && duration(\"1.5h\") < duration(\"2h\")").truthy());
         assert!(ev("duration(\"1.5h\") >= duration(\"90m\") && duration(\"1.5h\") <= duration(\"90m\")").truthy());
+    }
+
+    /// Audit 14. A sign after the first one was dropped ("--2h" was 2 hours) and a part with
+    /// a sign of its own turned the whole duration ("1h -30m" was 90 minutes back).
+    #[test]
+    fn a_duration_has_one_sign() {
+        let d = |t: &str| parse_duration(t).map(|s| fmt_dur(&s));
+        for (src, want) in [("-2h", "-2 hours"), ("+2h", "2 hours"), ("- 2h", "-2 hours"), ("-1h 30m", "-1 hour -30 minutes"), ("-1h -30m", "-1 hour -30 minutes"), ("-1h, -30m", "-1 hour -30 minutes"), ("1h +30m", "1 hour 30 minutes"), ("+1h 30m", "1 hour 30 minutes"), ("-1.5h 15m", "-1 hour -45 minutes"), ("-1w 2d", "-1 week -2 days")] {
+            assert_eq!(d(src).as_deref(), Some(want), "{src}");
+        }
+        for src in ["--2h", "++2h", "+-2h", "-+2h", "- -2h", "1h -30m", "-1h +30m", "+1h -30m", "1h --30m", "1h -0.5h", "-", "+", "2h -", "-h"] {
+            assert_eq!(d(src), None, "{src}");
+        }
+        let minutes = |t: &str| parse_duration(t).unwrap().total((jiff::Unit::Minute, jiff::SpanRelativeTo::days_are_24_hours())).unwrap();
+        assert_eq!((minutes("-1h 30m"), minutes("-1h -30m"), minutes("1h +30m")), (-90.0, -90.0, 90.0));
+        // in formulas: what is no duration is no value, and moves no date
+        assert_eq!(show("date(\"2025-01-01 12:00\") + \"-1h 30m\""), "2025-01-01 10:30");
+        assert_eq!(show("date(\"2025-01-01 12:00\") - duration(\"-1h 30m\")"), "2025-01-01 13:30");
+        assert!(matches!(ev("duration(\"--2h\")"), Value::Null));
+        assert!(matches!(ev("duration(\"1h -30m\")"), Value::Null));
+    }
+
+    /// Audit 14. A date was its first ten characters and the eight after them: what followed
+    /// ("12:34:56 draft", a fraction of a second, an offset) was dropped without a word.
+    #[test]
+    fn a_date_is_the_whole_text() {
+        let d = |t: &str| parse_date(t).map(|(d, time)| (d.to_string(), time));
+        for (src, want, time) in [
+            ("2026-11-28", "2026-11-28T00:00:00", false),
+            (" 2026-11-28 ", "2026-11-28T00:00:00", false),
+            ("2026-11-28 12:34", "2026-11-28T12:34:00", true),
+            ("2026-11-28T12:34", "2026-11-28T12:34:00", true),
+            ("2026-11-28  12:34:56", "2026-11-28T12:34:56", true),
+            ("2026-11-28T12:34:56", "2026-11-28T12:34:56", true),
+            ("2026-11-28T12:34:56Z", "2026-11-28T12:34:56", true),
+            ("2026-11-28T12:34Z", "2026-11-28T12:34:00", true),
+            ("2026-11-28 00:00", "2026-11-28T00:00:00", true),
+            // the fraction of the second is kept, not cut off
+            ("2026-11-28 12:34:56.789", "2026-11-28T12:34:56.789", true),
+            ("2026-11-28T12:34:56.789Z", "2026-11-28T12:34:56.789", true),
+        ] {
+            assert_eq!(d(src), Some((want.to_string(), time)), "{src}");
+        }
+        for src in [
+            "2026-11-28 12:34:56 draft", "2026-11-28 12:34:56draft", "2026-11-28 draft", "2026-11-28draft", "2026-11-28 12:34:56+02:00", "2026-11-28T12:34:56-0200", "2026-11-28T12:34+02", "2026-11-28T12:34:56ZZ", "2026-11-28T12:34:56 Z",
+            "2026-11-28T", "2026-11-28TT12:34", "2026-11-28T 12:34", "2026-11-28 T12:34", "2026-11-28 Z", "2026-11-28 25:00", "2026-11-28 12:60", "2026-11-28 12:34:61", "2026-11-28 12:34:56.", "2026-11-28 :34", "2026-11-28 12:34:56:78", "2026-11-28 12.5",
+            "2026-13-01", "2026-02-30", "2026-11-2", "2026-11-28é", "é2026-11-28", "",
+        ] {
+            assert_eq!(d(src), None, "{src}");
+        }
+        assert_eq!(show("date(\"2026-11-28 12:34:56.789\").millisecond"), "789");
+        assert!(matches!(ev("date(\"2026-11-28 12:34:56 draft\")"), Value::Null));
+        // text that only starts like a date stays text: no date method reads it as one
+        assert_eq!(fails("\"2026-11-28 12:34:56 draft\".format(\"YYYY\")"), "text has no format()");
+        assert_eq!(show("\"2026-11-28 12:34:56\".format(\"YYYY HH:mm:ss\")"), "2026 12:34:56");
+    }
+
+    fn fails(src: &str) -> String {
+        let ix = ix();
+        let mut env = Env { ix: &ix, row: 0, this: Some(1), formulas: &[], vars: vec![], depth: 0 };
+        env.eval(&parse(src).unwrap()).map(|v| display(&ix, &v)).expect_err(src)
+    }
+
+    /// Audit 17. `repeat()` and `toFixed()` took any count: a text of any length for every
+    /// file of the vault, a panic on a count without end.
+    #[test]
+    fn repeat_and_the_decimal_places_are_bounded() {
+        assert_eq!(show("\"ab\".repeat(3)"), "ababab");
+        assert_eq!(show("\"ab\".repeat(2.9)"), "abab");
+        for none in ["0", "-1", "0 / 0", "\"x\"", ""] {
+            assert_eq!(show(&format!("\"ab\".repeat({none})")), "", "{none}");
+        }
+        assert_eq!(show("\"\".repeat(1 / 0)"), "");
+        // the bound is on what is made, in bytes: up to it and not past it
+        assert_eq!(show("\"ab\".repeat(50000).length"), "100000");
+        assert_eq!(show("\"é\".repeat(50000).length"), "50000");
+        let big = format!("1{}", "0".repeat(300)); // the lexer has no 1e300
+        let long = "repeat() would make a text of more than 100000 bytes";
+        for src in ["\"ab\".repeat(50001)", "\"é\".repeat(50001)", "\"a\".repeat(100001)", &format!("\"a\".repeat({big})"), "\"a\".repeat(1 / 0)", "\"ab\".repeat(50000).repeat(2)", "\"a\".repeat(18446744073709551615)", "\"ab\".repeat(9223372036854775808)"] {
+            assert_eq!(fails(src), long, "{src}");
+        }
+        for (src, want) in [("(2 / 3).toFixed(3)", "0.667"), ("(2 / 3).toFixed()", "1"), ("(2 / 3).toFixed(0)", "1"), ("(2 / 3).toFixed(2.9)", "0.67"), ("(2 / 3).toFixed(-0.5)", "1"), ("1.toFixed(1)", "1.0")] {
+            assert_eq!(show(src), want, "{src}");
+        }
+        assert_eq!(show("(1 / 4).toFixed(100).length"), "102");
+        for src in ["1.5.toFixed(101)", "1.5.toFixed(-1)", &format!("1.5.toFixed({big})"), "1.5.toFixed(1 / 0)", "1.5.toFixed(0 / 0)", "1.5.toFixed(-1 / 0)"] {
+            assert_eq!(fails(src), "toFixed() takes 0 to 100 decimal places", "{src}");
+        }
+        // round(): places a number does not have change nothing, where NaN came out before
+        for (src, want) in [("1.2345.round(2)", "1.23"), ("1234.5.round(-2)", "1200"), ("1.5.round()", "2"), ("1.2345.round(400)", "1.2345"), ("1.2345.round(100000000000)", "1.2345"), ("1234.5.round(-400)", "0"), ("1234.5.round(-100000000000)", "0"), (&format!("({big} * 10).round(10) == {big} * 10"), "true"), ("0.round(400)", "0")] {
+            assert_eq!(show(src), want, "{src}");
+        }
     }
 
     #[test]

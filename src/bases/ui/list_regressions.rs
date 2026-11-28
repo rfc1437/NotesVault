@@ -1049,6 +1049,51 @@ fn deleting_the_view_listed_last_is_saved_and_the_first_view_is_drawn_in_the_sam
     assert_eq!(Base::parse(&disk).views.len(), 1);
 }
 
+/// Audit 10. With something in the list that is no view, the view shown second was the
+/// second entry of the YAML: “Delete view” took the view before it.
+#[test]
+fn deleting_a_view_of_a_list_with_other_things_takes_that_view_and_says_what_is_no_view() {
+    let base = b"views:\n  - placeholder\n  - type: table\n    name: First\n    order: [file.name]\n  - type: list\n    name: Second\n    order: [file.name]\n";
+    let (vault, mut app) = Vault::open("delete-view-malformed-list", &[("A.md", b"a"), ("T.base", base)]);
+    let ctx = egui::Context::default();
+    app.open("T.base".into(), false);
+    ui_of(&mut app).view = 1;
+    {
+        let mut draw = |ui: &mut egui::Ui| app.panes_ui(ui, &mut vec![], &crate::md::pal(false));
+        let seen = seen_frame(&ctx, vec![], &mut draw);
+        assert!(has(&seen, "⚠ views: placeholder is not a view and is passed over"), "{:?}", seen.iter().map(|s| &s.0).collect::<Vec<_>>());
+        let views = spot(&seen, "2 results").left_center() - Vec2::new(20.0, 0.0);
+        mouse(&ctx, views, views, &mut draw);
+        let delete = spot(&seen_frame(&ctx, vec![], &mut draw), "Delete view").center();
+        mouse(&ctx, delete, delete, &mut draw);
+    }
+    let (b, st) = &app.bases[Path::new("T.base")];
+    assert_eq!((b.views.len(), b.views[0].name.as_str(), st.view), (1, "First", 0));
+    let disk = std::fs::read_to_string(vault.0.join("T.base")).unwrap();
+    assert!(disk.contains("First") && disk.contains("placeholder") && !disk.contains("Second"), "{disk}");
+}
+
+/// Audit 10. A group with something that is no filter was a group without it: every note of
+/// the vault stood in the table, to be selected and changed. Now none does, and it is said.
+#[test]
+fn a_base_with_what_is_no_filter_shows_no_rows_and_says_why() {
+    let base = b"filters:\n  and:\n    - notAFilter: value\nviews:\n  - type: table\n    order: [note.status, file.name]\n";
+    let (vault, mut app) = Vault::open("invalid-nested-filter", &[("A.md", &status("old")), ("B.md", &status("old")), ("T.base", base)]);
+    let ctx = egui::Context::default();
+    app.open("T.base".into(), false);
+    let seen = seen_frame(&ctx, vec![], &mut |ui: &mut egui::Ui| app.panes_ui(ui, &mut vec![], &crate::md::pal(false)));
+    let labels: Vec<&String> = seen.iter().map(|s| &s.0).collect();
+    assert!(has(&seen, "0 results") && has(&seen, "⚠ notAFilter: value: not a filter (a formula, or one of “and”, “or”, “not” with a list)"), "{labels:?}");
+    assert!(!has(&seen, "A") && !has(&seen, "old"), "{labels:?}");
+    // select all and paste: there is no row for it to reach
+    app_frame(&mut app, &ctx, vec![key(egui::Key::A, COMMAND)]);
+    app_frame(&mut app, &ctx, vec![egui::Event::Paste("changed".into())]);
+    for note in ["A.md", "B.md"] {
+        assert_eq!(std::fs::read(vault.0.join(note)).unwrap(), status("old"), "{note}");
+    }
+    assert_eq!(history(&mut app), (0, 0));
+}
+
 /// What a kanban board asks for after one gesture of the mouse: `add` (the plus of the
 /// column “todo”), `drag` (the card A into the column “done”), `open` (a click on A).
 fn board(embedded: bool, gesture: &str) -> Vec<&'static str> {

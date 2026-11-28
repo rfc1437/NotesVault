@@ -119,13 +119,13 @@ fn conj(f: &Filter) -> &'static str {
 }
 
 fn children(f: &mut Filter) -> &mut Vec<Filter> {
-    if let Filter::Expr(..) = f {
+    if let Filter::Expr(..) | Filter::Bad(_) = f {
         let leaf = std::mem::replace(f, Filter::And(vec![]));
         *f = Filter::And(vec![leaf]);
     }
     match f {
         Filter::And(v) | Filter::Or(v) | Filter::Not(v) => v,
-        Filter::Expr(..) => unreachable!(),
+        Filter::Expr(..) | Filter::Bad(_) => unreachable!(),
     }
 }
 
@@ -215,6 +215,16 @@ fn group(ui: &mut egui::Ui, f: &mut Filter, depth: usize, props: &[String], base
                     changed = true;
                 }
             }
+            Filter::Bad(_) => {
+                // YAML that is no filter: shown as what it is, to be removed or mended in the file
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(child.errors().concat()).size(12.0).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
+                    if crate::icon_btn(ui, "close", crate::i18n::tr("Remove"), false, p) {
+                        del = Some(i);
+                    }
+                });
+            }
             _ => {
                 let mut rm = false;
                 egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
@@ -250,7 +260,7 @@ fn group(ui: &mut egui::Ui, f: &mut Filter, depth: usize, props: &[String], base
 /// Editor for one filter slot (all views / this view). Returns the new filter when it changed.
 pub fn editor(ui: &mut egui::Ui, current: &Option<Filter>, buf: &mut Option<Filter>, props: &[String], base: &Base, p: &Pal, slot: usize) -> Option<Option<Filter>> {
     let f = buf.get_or_insert_with(|| match current {
-        Some(Filter::Expr(..)) | None => Filter::And(current.iter().cloned().collect()),
+        Some(Filter::Expr(..) | Filter::Bad(_)) | None => Filter::And(current.iter().cloned().collect()),
         Some(f) => f.clone(),
     });
     let (changed, _) = group(ui, f, 0, props, base, p, &format!("f{slot}"));
@@ -261,7 +271,7 @@ pub fn editor(ui: &mut egui::Ui, current: &Option<Filter>, buf: &mut Option<Filt
     fn prune(f: &Filter) -> Option<Filter> {
         match f {
             Filter::Expr(s, _) if s.trim().is_empty() => None,
-            Filter::Expr(..) => Some(f.clone()),
+            Filter::Expr(..) | Filter::Bad(_) => Some(f.clone()),
             Filter::And(v) | Filter::Or(v) | Filter::Not(v) => {
                 let kids: Vec<Filter> = v.iter().filter_map(prune).collect();
                 if kids.is_empty() {

@@ -592,8 +592,8 @@ fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res:
             if base.views.len() > 1 && ui.button(crate::i18n::tr("Delete view")).clicked() {
                 base.edit(|h| {
                     if let Some(Yaml::Array(vs)) = h.get_mut(&ystring("views")) {
-                        if vi < vs.len() {
-                            vs.remove(vi);
+                        if let Some(at) = super::view_at(vs, vi) {
+                            vs.remove(at);
                         }
                     }
                 });

@@ -37,21 +37,23 @@ pub enum Filter {
     And(Vec<Filter>),
     Or(Vec<Filter>),
     Not(Vec<Filter>),
+    /// YAML that is no filter. It holds for no file and is reported: left out, it would
+    /// widen the view (`and` of nothing is every file) and whatever is done to its rows.
+    Bad(Yaml),
 }
 
 impl Filter {
-    pub fn from_yaml(y: &Yaml) -> Option<Filter> {
+    /// A formula, or one of `and`, `or`, `not` with a list of filters. Anything else is `Bad`.
+    pub fn from_yaml(y: &Yaml) -> Filter {
         if let Some(s) = ytext(y) {
-            return Some(Filter::Expr(s.clone(), expr::parse(&s)));
+            return Filter::Expr(s.clone(), expr::parse(&s));
         }
-        let h = y.as_hash()?;
-        let list = |k: &str| yget(h, k).and_then(|v| v.as_vec()).map(|v| v.iter().filter_map(Filter::from_yaml).collect::<Vec<_>>());
-        if let Some(l) = list("and") {
-            Some(Filter::And(l))
-        } else if let Some(l) = list("or") {
-            Some(Filter::Or(l))
-        } else {
-            list("not").map(Filter::Not)
+        let group = y.as_hash().filter(|h| h.len() == 1).and_then(|h| h.iter().next());
+        match group.and_then(|(k, v)| Some((k.as_str()?, v.as_vec()?.iter().map(Filter::from_yaml).collect::<Vec<_>>()))) {
+            Some(("and", l)) => Filter::And(l),
+            Some(("or", l)) => Filter::Or(l),
+            Some(("not", l)) => Filter::Not(l),
+            _ => Filter::Bad(y.clone()),
         }
     }
     pub fn to_yaml(&self) -> Yaml {
@@ -65,15 +67,40 @@ impl Filter {
             Filter::And(l) => group("and", l),
             Filter::Or(l) => group("or", l),
             Filter::Not(l) => group("not", l),
+            Filter::Bad(y) => y.clone(),
         }
     }
-    pub fn eval(&self, env: &mut Env) -> bool {
+    /// Whether the file of `env` passes. Where the answer hangs on a part that cannot be
+    /// read or fails for this file, the file does not pass, under a `not` either: an answer
+    /// nobody has is not "yes". What failed goes to `failed` (the first, as `errors` words it).
+    pub fn eval(&self, env: &mut Env, failed: &mut Option<String>) -> bool {
+        self.holds(env).unwrap_or_else(|e| {
+            failed.get_or_insert(e);
+            false
+        })
+    }
+    fn holds(&self, env: &mut Env) -> Result<bool, String> {
+        let mut any = |l: &[Filter]| -> Result<bool, String> {
+            for f in l {
+                if f.holds(env)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
         match self {
-            Filter::Expr(_, Ok(e)) => env.eval(e).map(|v| v.truthy()).unwrap_or(false),
-            Filter::Expr(_, Err(_)) => false,
-            Filter::And(l) => l.iter().all(|f| f.eval(env)),
-            Filter::Or(l) => l.is_empty() || l.iter().any(|f| f.eval(env)),
-            Filter::Not(l) => !l.iter().any(|f| f.eval(env)),
+            Filter::Expr(s, Ok(e)) => env.eval(e).map(|v| v.truthy()).map_err(|e| format!("{s}: {e}")),
+            Filter::Expr(_, Err(_)) | Filter::Bad(_) => Err(self.errors().concat()),
+            Filter::And(l) => {
+                for f in l {
+                    if !f.holds(env)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            Filter::Or(l) => Ok(l.is_empty() || any(l)?),
+            Filter::Not(l) => Ok(!any(l)?),
         }
     }
     pub fn errors(&self) -> Vec<String> {
@@ -81,8 +108,23 @@ impl Filter {
             Filter::Expr(s, Err(e)) => vec![format!("{s}: {e}")],
             Filter::Expr(..) => vec![],
             Filter::And(l) | Filter::Or(l) | Filter::Not(l) => l.iter().flat_map(|f| f.errors()).collect(),
+            Filter::Bad(y) => vec![format!("{}: not a filter (a formula, or one of “and”, “or”, “not” with a list)", one_line(y))],
         }
     }
+}
+
+/// YAML on one line, cut short: enough to find it in the file.
+fn one_line(y: &Yaml) -> String {
+    let mut out = String::new();
+    let _ = YamlEmitter::new(&mut out).dump(y);
+    let flat = out.strip_prefix("---").unwrap_or(&out).split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > 60 { flat.chars().take(60).collect::<String>() + "…" } else { flat }
+}
+
+/// Where the `vi`-th view stands in the YAML list `views`. What is no view there (a text, a
+/// number) was passed over when the list was read, so the two do not count alike.
+pub fn view_at(views: &[Yaml], vi: usize) -> Option<usize> {
+    views.iter().enumerate().filter(|(_, v)| v.as_hash().is_some()).nth(vi).map(|(i, _)| i)
 }
 
 // ---------------- base file ----------------
@@ -161,7 +203,7 @@ impl Base {
             views.push(View { kind: "table".into(), name: "Table".into(), order: vec!["file.name".into()], ..Default::default() });
         }
         Base {
-            filters: yget(h, "filters").and_then(Filter::from_yaml),
+            filters: yget(h, "filters").map(Filter::from_yaml),
             formulas: formula_src.iter().map(|(k, v)| (k.clone(), expr::parse(v))).collect(),
             formula_src,
             display,
@@ -202,10 +244,10 @@ impl Base {
                 *views = Yaml::Array(vec![]);
             }
             let Yaml::Array(vs) = views else { return };
-            if vs.is_empty() {
-                vs.push(view_to_yaml(&fallback));
+            if view_at(vs, 0).is_none() {
+                vs.push(view_to_yaml(&fallback)); // the view that is shown where the file has none
             }
-            if let Some(Yaml::Hash(v)) = vs.get_mut(vi) {
+            if let Some(Yaml::Hash(v)) = view_at(vs, vi).and_then(|i| vs.get_mut(i)) {
                 f(v);
             }
         });
@@ -224,6 +266,11 @@ impl Base {
 
     pub fn errors(&self) -> Vec<String> {
         let mut e: Vec<String> = self.error.iter().cloned().collect();
+        match self.doc.as_hash().and_then(|h| yget(h, "views")) {
+            None | Some(Yaml::Null) => {}
+            Some(Yaml::Array(vs)) => e.extend(vs.iter().filter(|v| v.as_hash().is_none()).take(1).map(|v| format!("views: {} is not a view and is passed over", one_line(v)))),
+            Some(v) => e.push(format!("views: {} is not a list of views", one_line(v))),
+        }
         e.extend(self.filters.iter().flat_map(|f| f.errors()));
         e.extend(self.formulas.iter().filter_map(|(k, r)| r.as_ref().err().map(|x| format!("formula {k}: {x}"))));
         e
@@ -238,7 +285,7 @@ fn view_from(h: &Hash) -> View {
         kind: s("type").unwrap_or_else(|| "table".into()),
         name: s("name").unwrap_or_else(|| "View".into()),
         limit: yget(h, "limit").and_then(|v| v.as_i64()).filter(|n| *n > 0).map(|n| n as usize),
-        filters: yget(h, "filters").and_then(Filter::from_yaml),
+        filters: yget(h, "filters").map(Filter::from_yaml),
         order: list("order").unwrap_or_default(),
         sort: yget(h, "sort").and_then(|v| v.as_vec()).map(|v| v.iter().filter_map(|x| x.as_hash()).filter_map(|m| Some((yget(m, "property").and_then(ytext)?, dir_desc(m)))).collect()).unwrap_or_default(),
         group: yget(h, "groupBy").and_then(|g| match g {
@@ -349,21 +396,34 @@ pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str
     let q = search.trim().to_lowercase();
     let mut errors = base.errors();
     errors.extend(view.filters.iter().flat_map(|f| f.errors()));
+    // what failed for some file, once for each filter, column, sort and group (the first file's)
+    let mut filter_failed = None;
+    let mut failed: Vec<(String, String)> = vec![];
+    let mut value = |env: &mut Env, what: &str, e: &Expr| {
+        env.eval(e).unwrap_or_else(|err| {
+            if !failed.iter().any(|(w, _)| w == what) {
+                failed.push((what.to_string(), err));
+            }
+            Value::Null
+        })
+    };
     // (row, cells, sort keys, group key)
     let mut hits: Vec<(usize, Vec<Value>, Vec<expr::SortKey>, Value)> = vec![];
     for i in 0..ix.rows.len() {
         let mut env = Env { ix, row: i, this, formulas: &base.formulas, vars: vec![], depth: 0 };
-        if base.filters.as_ref().is_some_and(|f| !f.eval(&mut env)) || view.filters.as_ref().is_some_and(|f| !f.eval(&mut env)) {
+        if base.filters.as_ref().is_some_and(|f| !f.eval(&mut env, &mut filter_failed)) || view.filters.as_ref().is_some_and(|f| !f.eval(&mut env, &mut filter_failed)) {
             continue;
         }
-        let cells: Vec<Value> = col_exprs.iter().map(|e| env.eval(e).unwrap_or(Value::Null)).collect();
+        let cells: Vec<Value> = col_exprs.iter().zip(&cols).map(|(e, c)| value(&mut env, c, e)).collect();
         if !q.is_empty() && !ix.rows[i].basename.to_lowercase().contains(&q) && !cells.iter().any(|c| display(ix, c).to_lowercase().contains(&q)) {
             continue;
         }
-        let keys = sort_exprs.iter().map(|(e, _)| expr::sort_key(ix, &env.eval(e).unwrap_or(Value::Null))).collect();
-        let gk = group_expr.as_ref().map(|e| env.eval(e).unwrap_or(Value::Null)).unwrap_or(Value::Null);
+        let keys = sort_exprs.iter().zip(&view.sort).map(|((e, _), (p, _))| expr::sort_key(ix, &value(&mut env, p, e))).collect();
+        let gk = group_expr.as_ref().zip(view.group.as_ref()).map(|(e, (p, _))| value(&mut env, p, e)).unwrap_or(Value::Null);
         hits.push((i, cells, keys, gk));
     }
+    errors.extend(filter_failed.filter(|e| !errors.contains(e))); // what cannot be read is said already
+    errors.extend(failed.into_iter().map(|(what, e)| format!("{}: {e}", base.label(&what))));
     if !sort_exprs.is_empty() {
         hits.sort_by(|a, b| {
             for (k, (_, desc)) in sort_exprs.iter().enumerate() {
@@ -548,6 +608,111 @@ mod tests {
 
     fn row(n: &str, props: Vec<(&str, Value)>) -> Row {
         Row { path: format!("{n}.md"), name: format!("{n}.md"), basename: n.into(), ext: "md".into(), props: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), ..Default::default() }
+    }
+
+    /// Audit 10. The views were counted without what is no view in the list, the YAML with
+    /// it: the second view shown was the first one changed, or deleted.
+    #[test]
+    fn a_view_is_edited_and_found_where_it_stands_in_a_list_with_other_things() {
+        let src = "views:\n  - placeholder\n  - type: table\n    name: First\n  - 7\n  - type: cards\n    name: Second\n  - [a, b]\n";
+        let names = |b: &Base| b.views.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+        let mut b = Base::parse(src);
+        assert_eq!((names(&b), b.error.is_none()), (vec!["First".to_string(), "Second".to_string()], true));
+        assert_eq!(b.errors(), ["views: placeholder is not a view and is passed over"]);
+        b.edit_view(1, |h| set_key(h, "name", Some(ystr("Changed"))));
+        assert_eq!(names(&b), ["First", "Changed"]);
+        b.edit_view(0, |h| set_key(h, "limit", Some(Yaml::Integer(3))));
+        assert_eq!((names(&b), b.views[0].limit, b.views[1].limit), (vec!["First".to_string(), "Changed".to_string()], Some(3), None));
+        b.edit_view(2, |h| set_key(h, "name", Some(ystr("None")))); // no such view: nothing is changed
+        assert_eq!(names(&b), ["First", "Changed"]);
+        // what is no view stays where it was, in the file as well
+        let again = Base::parse(&b.to_text());
+        assert_eq!(names(&again), ["First", "Changed"]);
+        let Yaml::Array(vs) = &again.doc["views"] else { panic!() };
+        assert_eq!((vs.len(), vs[0].as_str(), vs[2].as_i64(), vs[4].as_vec().map(|v| v.len())), (5, Some("placeholder"), Some(7), Some(2)));
+        assert_eq!([view_at(vs, 0), view_at(vs, 1), view_at(vs, 2)], [Some(1), Some(3), None]);
+
+        // a list without a view, and what is no list: the view that is shown is written, not something else edited
+        let mut b = Base::parse("views:\n  - placeholder\n");
+        assert_eq!(names(&b), ["Table"]);
+        b.edit_view(0, |h| set_key(h, "name", Some(ystr("Mine"))));
+        assert_eq!((names(&b), b.doc["views"][0].as_str()), (vec!["Mine".to_string()], Some("placeholder")));
+        assert_eq!(Base::parse("views: soon\n").errors(), ["views: soon is not a list of views"]);
+        // as before
+        for fine in ["", "views:\n", "views: []\n", NEW_BASE] {
+            assert_eq!(Base::parse(fine).errors(), [""; 0], "{fine:?}");
+        }
+        let mut b = Base::parse("");
+        b.edit_view(0, |h| set_key(h, "name", Some(ystr("Mine"))));
+        assert_eq!(b.to_text(), "views:\n  - type: table\n    order:\n      - file.name\n    name: Mine\n");
+    }
+
+    /// Audit 10. YAML that is no filter was left out of its group: `and` of what is left
+    /// held for more files, for all of them where nothing was left.
+    #[test]
+    fn what_is_no_filter_is_reported_and_holds_for_no_file() {
+        let ix = Index::new(vec![row("A", vec![("n", Value::Num(1.0))]), row("B", vec![("n", Value::Num(2.0))])]);
+        let shown = |src: &str| -> (String, Vec<String>) {
+            let r = run(&Base::parse(src), 0, &ix, None, "");
+            (r.groups.iter().flat_map(|g| &g.rows).map(|o| ix.rows[o.row].basename.as_str()).collect(), r.errors)
+        };
+        let view = "views:\n  - type: table\n";
+        for (filters, what) in [
+            ("filters:\n  and:\n    - notAFilter: value\n", "notAFilter: value"),
+            ("filters:\n  and:\n    - n == 1\n    - notAFilter: value\n", "notAFilter: value"),
+            ("filters:\n  and:\n    - n == 1\n    - [n == 1]\n", "- n == 1"),
+            ("filters:\n  and:\n    - n == 1\n    - and: n == 1\n", "and: n == 1"),
+            ("filters:\n  and:\n    - n == 1\n    - and: [n == 1]\n      or: [n == 2]\n", "and: - n == 1 or: - n == 2"),
+            ("filters:\n  and:\n    - or:\n      - not:\n        - {}\n", "{}"),
+            ("filters:\n  - n == 1\n", "- n == 1"),
+            ("filters:\n  nand: [n == 1]\n", "nand: - n == 1"),
+            ("filters:\n  and: n == 1\n", "and: n == 1"),
+        ] {
+            let b = Base::parse(&format!("{filters}{view}"));
+            assert_eq!(b.errors(), [format!("{what}: not a filter (a formula, or one of “and”, “or”, “not” with a list)")], "{filters}");
+            assert_eq!(shown(&format!("{filters}{view}")).0, "", "{filters}");
+            // the same in the filter of a view, and it is written back as it was
+            let of_view = format!("{view}    filters:\n{}", filters.lines().skip(1).map(|l| format!("    {l}\n")).collect::<String>());
+            let (rows, errors) = shown(&of_view);
+            assert_eq!((rows.as_str(), errors.len()), ("", 1), "{of_view}");
+            let mut b = Base::parse(&of_view);
+            let y = b.views[0].filters.as_ref().unwrap().to_yaml();
+            let before = b.doc.clone();
+            b.edit_view(0, |h| set_key(h, "filters", Some(y)));
+            assert_eq!(b.doc, before, "{of_view}");
+        }
+        // under `not` it is not "every file", and a formula that cannot be read is no more of one;
+        // beside what holds without it, it is not asked
+        for (filters, want) in [("not:\n    - n == 1\n    - bad: 1\n", ""), ("not:\n    - bad: 1\n", ""), ("not:\n    - n >\n", ""), ("or:\n    - n == 1\n    - bad: 1\n", "A"), ("and:\n    - n == 1\n    - not:\n      - not:\n        - bad: 1\n", "")] {
+            let (rows, errors) = shown(&format!("filters:\n  {filters}{view}"));
+            assert_eq!((rows.as_str(), errors.len()), (want, 1), "{filters}");
+        }
+        // what is a filter is one as before
+        for (filters, want) in [("", "AB"), ("filters: n == 1\n", "A"), ("filters:\n  and: []\n", "AB"), ("filters:\n  and:\n    - n >= 1\n    - or:\n      - n == 2\n      - not:\n        - n != 1\n", "AB"), ("filters:\n  not:\n    - n == 1\n", "B"), ("filters: true\n", "AB"), ("filters: 1\n", "AB")] {
+            assert_eq!(shown(&format!("{filters}{view}")), (want.to_string(), vec![]), "{filters}");
+        }
+    }
+
+    /// Audit 17. A formula that fails for a file left its cell empty and said nothing; a
+    /// filter that fails left the file out. Each is said once, however many files there are.
+    #[test]
+    fn a_formula_that_fails_is_reported_once_for_all_rows() {
+        let ix = Index::new((0..500).map(|i| row(&format!("R{i}"), vec![("n", Value::Num(i as f64))])).collect());
+        let src = |more: &str| format!("formulas:\n  wide: '\"ab\".repeat(n * 1000)'\n  fixed: 'n.toFixed(n)'\nproperties:\n  formula.fixed:\n    displayName: Fixed\nviews:\n  - type: table\n    order: [file.name, formula.wide, formula.fixed]\n{more}");
+        let r = run(&Base::parse(&src("")), 0, &ix, None, "");
+        assert_eq!(r.total, 500);
+        assert_eq!(r.errors, ["wide: repeat() would make a text of more than 100000 bytes", "Fixed: toFixed() takes 0 to 100 decimal places"]);
+        let cell = |i: usize, c: usize| display(&ix, &r.groups[0].rows[i].cells[c]);
+        // up to the bound the rows have their values, past it none
+        assert_eq!((cell(50, 1).len(), cell(51, 1).as_str(), cell(100, 2).len(), cell(101, 2).as_str()), (100_000, "", 104, ""));
+        // sorted and grouped by it: once more each, not once a file
+        let r = run(&Base::parse(&src("    sort:\n      - property: formula.wide\n        direction: ASC\n    groupBy: formula.fixed\n")), 0, &ix, None, "");
+        assert_eq!((r.total, r.errors.len()), (500, 2));
+        // a filter that fails holds for no file, and says so
+        let r = run(&Base::parse(&src("    filters:\n      or:\n        - n < 3\n        - '\"ab\".repeat(n * 1000) != \"\"'\n")), 0, &ix, None, "");
+        assert_eq!(r.total, 3 + 48, "the files it holds for, and no others"); // n < 3, and 3..=50 where the text can be made
+        assert_eq!(r.errors[0], "\"ab\".repeat(n * 1000) != \"\": repeat() would make a text of more than 100000 bytes");
+        assert_eq!(r.errors.len(), 1, "the rows that are left have their values");
     }
 
     #[test]
