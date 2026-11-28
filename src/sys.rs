@@ -105,14 +105,17 @@ pub fn pct_encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// Undo `pct_encode`. An escape that is not `%` and two hex digits stays as it is written.
 pub fn pct_decode(s: &str) -> String {
     let b = s.as_bytes();
+    // by bytes: an escape can stand right before a character of several bytes
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h << 4 | l);
                 i += 3;
                 continue;
             }
@@ -130,6 +133,10 @@ mod tests {
         let s = "Notes/Café plan & more.md";
         assert_eq!(super::pct_decode(&super::pct_encode(s)), s);
         assert_eq!(super::pct_decode("a%20b+c"), "a b c");
+        // an escape cut short by a character of several bytes is no escape, and no panic
+        assert_eq!(super::pct_decode("%aé%é%"), "%aé%é%");
+        assert_eq!(super::pct_decode("%C3%A9%2x%+f"), "é%2x% f");
+        assert_eq!(super::pct_decode("%ff"), "\u{fffd}");
     }
     #[test]
     fn share_menu_lists_services() {

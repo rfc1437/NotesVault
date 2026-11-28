@@ -450,7 +450,11 @@ fn thousands(n: usize) -> String {
 /// Read the folder `dir` of the vault at `root` into the lists. `had` holds the notes as they
 /// were read before: one whose file has the same time and length as then is taken from
 /// there, not read and worked through again. That is most of a large vault on most scans.
-fn scan(root: &Path, dir: &Path, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
+///
+/// `above` holds where `dir` and the folders above it really are, the vault first: a linked
+/// folder that leads back to one of them is left out, or the scan would never end. Only a
+/// link is asked where it leads; an ordinary folder is its parent's place and its name.
+fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -468,8 +472,13 @@ fn scan(root: &Path, dir: &Path, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>
         }
         let rel = p.strip_prefix(root).unwrap().to_path_buf();
         if is_dir {
+            let real = if linked { fs::canonicalize(&p).ok() } else { above.last().map(|a| a.join(&*name)) };
+            // ponytail: a folder linked into a loop is not shown at all; list it empty if it should be seen
+            let Some(real) = real.filter(|r| !above.contains(r)) else { continue };
             folders.push(rel);
-            scan(root, &p, notes, files, folders, unreadable, stages, had);
+            above.push(real);
+            scan(root, &p, above, notes, files, folders, unreadable, stages, had);
+            above.pop();
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
             let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
             match had.remove(&rel) {
@@ -1695,7 +1704,7 @@ impl App {
         self.folders.clear();
         self.unreadable.retain(|p| !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
         self.stages.clear();
-        scan(&v, &v, &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut had);
+        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut had);
         drop(had); // the notes whose files are gone
         self.lists_gen += 1;
         self.changed_all();

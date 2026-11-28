@@ -1322,22 +1322,26 @@ impl App {
         let action = action.trim_matches('/').to_lowercase();
         let params: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_lowercase(), sys::pct_decode(v))).collect();
         let mut file = params.get("file").cloned();
-        // an absolute path picks the vault that contains it
-        if let Some(path) = params.get("path").map(PathBuf::from) {
-            let known = self.vaults.iter().chain(self.vault.iter()).find(|v| path.starts_with(v)).cloned();
-            let dir = known.or_else(|| path.parent().map(Path::to_path_buf));
-            if let Some(dir) = dir {
-                if self.vault.as_ref() != Some(&dir) && dir.is_dir() && !self.switch_vault(dir.clone()) {
-                    return; // the open vault could not be left: nothing is opened in the wrong one
-                }
-                file = path.strip_prefix(&dir).ok().map(rel_str);
-            }
-        } else if let Some(name) = params.get("vault") {
-            let want = self.vaults.iter().find(|v| v.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) || v.to_string_lossy() == *name).cloned();
-            if let Some(d) = want {
-                if self.vault.as_ref() != Some(&d) && !self.switch_vault(d) {
-                    return;
-                }
+        // A link that names a vault means that vault and no other: when it is not known or not
+        // there, nothing is done in the open one.
+        let known = |app: &Self, is: &dyn Fn(&PathBuf) -> bool| app.vaults.iter().chain(app.vault.iter()).find(|v| is(v)).cloned();
+        let named = params.get("path").or(params.get("vault"));
+        let dir = if let Some(path) = params.get("path").map(PathBuf::from) {
+            // an absolute path picks the vault that contains it, or the folder it is in
+            let dir = known(self, &|v| path.starts_with(v)).or_else(|| path.parent().map(Path::to_path_buf));
+            file = dir.as_ref().and_then(|d| path.strip_prefix(d).ok()).map(rel_str);
+            dir
+        } else {
+            params.get("vault").and_then(|name| known(self, &|v| v.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name)) || v.to_string_lossy() == *name))
+        };
+        if let Some(named) = named {
+            let Some(dir) = dir.filter(|d| d.is_dir()) else {
+                self.error = Some((crate::i18n::tr("The link leads to a vault that is not available: “{}”.").replace("{}", named), None));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                return;
+            };
+            if self.vault.as_ref() != Some(&dir) && !self.switch_vault(dir) {
+                return; // the open vault could not be left: nothing is opened in the wrong one
             }
         }
         match action.as_str() {
@@ -1390,6 +1394,92 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("A.md")).unwrap(), "see [[B]]");
         assert_eq!(app.current(), Some(PathBuf::from("B.md")));
         app.move_path(PathBuf::from("B.md"), PathBuf::from("Sub"));
+    }
+
+    /// A link that names a vault that is not known or not there does nothing in the open
+    /// vault and says so; one that names the open vault, or a folder that exists, still works.
+    #[test]
+    fn uri_for_another_vault_never_runs_in_the_open_one() {
+        let base = std::env::temp_dir().join(format!("notesvault-uri-vault-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (dir, other) = (base.join("Mine"), base.join("Other"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(dir.join("A.md"), "a").unwrap();
+        fs::write(dir.join("B.md"), "b").unwrap();
+        fs::write(other.join("O.md"), "o").unwrap();
+        let mut app = App::new();
+        app.vaults.clear();
+        app.open_vault(dir.clone());
+        let ctx = egui::Context::default();
+        app.handle_uri("notesvault://open?file=A", &ctx);
+        let gone = sys::pct_encode(&base.join("Gone/X.md").to_string_lossy());
+        for uri in [
+            "notesvault://new?vault=Nowhere&name=Made&content=x".to_string(),
+            "notesvault://open?vault=Nowhere&file=B".to_string(),
+            format!("notesvault://new?path={gone}&content=x"),
+            format!("notesvault://open?path={gone}"),
+            "notesvault://new?path=X.md".to_string(),
+        ] {
+            app.error = None;
+            app.handle_uri(&uri, &ctx);
+            assert!(app.error.is_some(), "{uri} must be explained");
+            assert_eq!(app.vault.as_ref(), Some(&dir), "{uri}");
+            assert_eq!(app.current(), Some(PathBuf::from("A.md")), "{uri}");
+            assert!(!dir.join("Made.md").exists() && !dir.join("X.md").exists(), "{uri}");
+        }
+        // a known vault whose folder is gone is not opened either
+        app.vaults.push(base.join("Unplugged"));
+        app.error = None;
+        app.handle_uri("notesvault://open?vault=Unplugged&file=B", &ctx);
+        assert!(app.error.is_some());
+        assert_eq!(app.vault.as_ref(), Some(&dir));
+        app.error = None;
+        // the open vault by its name, as `uri_for` writes it, though it is in no list
+        app.handle_uri(&app.uri_for(Path::new("B.md")), &ctx);
+        assert_eq!((app.current(), app.error.is_none()), (Some(PathBuf::from("B.md")), true));
+        // a path in a folder that exists opens that folder as the vault
+        app.handle_uri(&format!("notesvault://open?path={}", sys::pct_encode(&other.join("O.md").to_string_lossy())), &ctx);
+        assert_eq!((app.vault.as_ref(), app.current()), (Some(&other), Some(PathBuf::from("O.md"))));
+        // and back by a path inside a known vault, and by its name
+        app.handle_uri(&format!("notesvault://open?path={}", sys::pct_encode(&dir.join("B.md").to_string_lossy())), &ctx);
+        assert_eq!((app.vault.as_ref(), app.current()), (Some(&dir), Some(PathBuf::from("B.md"))));
+        app.handle_uri("notesvault://open?vault=other&file=O", &ctx);
+        assert_eq!((app.vault.as_ref(), app.current(), app.error.is_none()), (Some(&other), Some(PathBuf::from("O.md")), true));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A folder linked back into what holds it ends the scan there; one linked to another
+    /// place is read as before, also twice when two links lead to it.
+    #[cfg(unix)]
+    #[test]
+    fn scan_leaves_out_folders_linked_into_a_loop() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("notesvault-scan-loop-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (dir, out) = (base.join("Vault"), base.join("Outside"));
+        fs::create_dir_all(dir.join("A/Deep")).unwrap();
+        fs::create_dir_all(dir.join("B")).unwrap();
+        fs::create_dir_all(out.join("In")).unwrap();
+        fs::write(dir.join("A/Deep/N.md"), "n").unwrap();
+        fs::write(dir.join("B/M.md"), "m").unwrap();
+        fs::write(out.join("In/O.md"), "o").unwrap();
+        symlink(&dir, dir.join("A/Deep/Root")).unwrap(); // up to the vault
+        symlink("..", dir.join("A/Deep/Up")).unwrap(); // up to the folder above
+        symlink(dir.join("B"), dir.join("A/ToB")).unwrap(); // A and B lead to each other
+        symlink(dir.join("A"), dir.join("B/ToA")).unwrap();
+        symlink(&out, dir.join("Linked")).unwrap(); // no loop: outside, twice, and back in from there
+        symlink(&out, dir.join("Linked2")).unwrap();
+        symlink(&dir, out.join("In/Back")).unwrap();
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        let mut notes: Vec<String> = app.notes.iter().map(|n| rel_str(&n.rel)).collect();
+        notes.sort();
+        assert_eq!(notes, ["A/Deep/N.md", "A/ToB/M.md", "B/M.md", "B/ToA/Deep/N.md", "Linked/In/O.md", "Linked2/In/O.md"]);
+        let mut folders: Vec<String> = app.folders.iter().map(|f| rel_str(f)).collect();
+        folders.sort();
+        assert_eq!(folders, ["A", "A/Deep", "A/ToB", "B", "B/ToA", "B/ToA/Deep", "Linked", "Linked/In", "Linked2", "Linked2/In"]);
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// FIXES 9: links written with a path follow a moved folder and a renamed nested note;

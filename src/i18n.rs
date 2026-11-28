@@ -431,6 +431,7 @@ static DE: &[(&str, &str)] = &[
     ("Text Replacement", "Textersetzung"),
     ("The changes to “{}” could not be saved anywhere. They are kept here.", "Die Änderungen an „{}“ konnten nirgends gespeichert werden. Sie bleiben hier erhalten."),
     ("The formula sees the column's values as “values”.", "Die Formel sieht die Werte der Spalte als „values“."),
+    ("The link leads to a vault that is not available: “{}”.", "Der Link führt zu einem Tresor, der nicht verfügbar ist: „{}“."),
     ("The open vault stays in the list.", "Der geöffnete Tresor bleibt in der Liste."),
     ("The properties of this note are not valid YAML. They are kept as they are.", "Die Eigenschaften dieser Notiz sind kein gültiges YAML. Sie bleiben unverändert."),
     ("Theme", "Farbschema"),
