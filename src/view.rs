@@ -524,6 +524,7 @@ impl eframe::App for App {
 
         self.conflict_ui(&ctx, &p);
         self.error_ui(&ctx, &p);
+        let action_vault = self.vault.clone();
         self.link_choice_ui(&ctx, &p);
         self.quit_ui(&ctx, &p);
 
@@ -561,9 +562,7 @@ impl eframe::App for App {
             }
         }
 
-        for a in acts {
-            self.apply(a, &ctx);
-        }
+        self.apply_vault_actions(action_vault.as_deref(), acts, &ctx);
         self.sync_webviews(frame, &ctx);
         media::gc(&ctx);
     }
@@ -968,5 +967,32 @@ impl App {
         if keep {
             self.palette = Some((kind, q, sel));
         }
+    }
+}
+
+impl App {
+    fn apply_vault_actions(&mut self, vault: Option<&Path>, actions: Vec<Act>, ctx: &egui::Context) {
+        for action in actions {
+            if self.vault.as_deref() != vault {
+                break; // the remaining actions came from the view of the previous vault
+            }
+            self.apply(action, ctx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod vault_action_tests {
+    use super::*;
+
+    #[test]
+    fn switch_drops_a_rename_already_queued_by_the_old_editor() {
+        let (one, mut app) = extras::review_tests::Vault::open("frame-rename-one", &[("Plan.md", b"one")]);
+        let (two, _) = extras::review_tests::Vault::open("frame-rename-two", &[("Plan.md", b"two")]);
+        let actions = vec![Act::SwitchVault(two.0.clone()), Act::Rename("Plan.md".into(), "Other".into())];
+        app.apply_vault_actions(Some(&one.0), actions, &egui::Context::default());
+        assert_eq!(app.vault, Some(two.0.clone()));
+        assert_eq!(fs::read(two.0.join("Plan.md")).unwrap(), b"two");
+        assert!(!two.0.join("Other.md").exists());
     }
 }
