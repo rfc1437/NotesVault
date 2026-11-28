@@ -94,20 +94,28 @@ pub fn fmt_dur(s: &Span) -> String {
     if out.is_empty() { "0 seconds".into() } else { out.join(" ") }
 }
 
-/// "1M", "2 days", "-3h", "1 week 2d" -> Span
+/// "1M", "2 days", "-3h", "1 week 2d", "1.5h" -> Span
+///
+/// A fraction is taken where it is exact: of a week, day, hour or minute in whole seconds
+/// (a day being 24 hours), of a year in whole months. Any other fraction (of a month, of a
+/// second, a third of a minute) and any count out of range is no duration.
 pub fn parse_duration(s: &str) -> Option<Span> {
+    const SECS: [i64; 7] = [0, 0, 604_800, 86_400, 3_600, 60, 1];
     // years, months, weeks, days, hours, minutes, seconds
     let mut u = [0i64; 7];
     let mut any = false;
     let mut rest = s.trim();
     while !rest.is_empty() {
-        let neg = rest.starts_with('-');
+        let sign = if rest.starts_with('-') { -1 } else { 1 };
         let r = rest.trim_start_matches(['+', '-']).trim_start();
         let numlen = r.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(r.len());
-        if numlen == 0 {
+        let (int, frac) = r[..numlen].split_once('.').unwrap_or((&r[..numlen], ""));
+        let frac = frac.trim_end_matches('0');
+        if int.len() + frac.len() == 0 && !r[..numlen].contains('0') || frac.len() > 18 {
             return None;
         }
-        let n = r[..numlen].parse::<f64>().ok()? as i64 * if neg { -1 } else { 1 };
+        let int: i64 = if int.is_empty() { 0 } else { int.parse().ok()? };
+        let (num, den): (i128, i128) = if frac.is_empty() { (0, 1) } else { (frac.parse().ok()?, 10i128.pow(frac.len() as u32)) };
         let r2 = r[numlen..].trim_start();
         let ulen = r2.find(|c: char| !c.is_alphabetic()).unwrap_or(r2.len());
         let slot = match &r2[..ulen] {
@@ -120,7 +128,20 @@ pub fn parse_duration(s: &str) -> Option<Span> {
             "s" | "second" | "seconds" => 6,
             _ => return None,
         };
-        u[slot] += n;
+        u[slot] = u[slot].checked_add(sign * int)?;
+        if num != 0 {
+            // the fraction, in the smaller units it is exactly
+            let (whole, first) = if slot == 0 { (num * 12, 1) } else { (num * SECS[slot] as i128, slot + 1) };
+            if slot == 1 || whole % den != 0 {
+                return None;
+            }
+            let mut left = (whole / den) as i64; // less than a year's months or a week's seconds
+            for j in first..7 {
+                let per = if slot == 0 { 1 } else { SECS[j] };
+                u[j] = u[j].checked_add(sign * (left / per))?;
+                left %= per;
+            }
+        }
         any = true;
         rest = r2[ulen..].trim_start_matches([',', ' ']);
     }
@@ -128,6 +149,87 @@ pub fn parse_duration(s: &str) -> Option<Span> {
         return None;
     }
     Span::new().try_years(u[0]).ok()?.try_months(u[1]).ok()?.try_weeks(u[2]).ok()?.try_days(u[3]).ok()?.try_hours(u[4]).ok()?.try_minutes(u[5]).ok()?.try_seconds(u[6]).ok()
+}
+
+/// Where a value stands when rows, groups or a list are sorted: one order over all values,
+/// whatever their types. Numbers and text that starts with one ("2", "10", "11a") by the
+/// number, then dates, durations, other text; empty values last.
+/// `<` and `>` in a formula are `Env::compare` and stay undefined between unlike values.
+// ponytail: only a leading number is read as one ("ch 2" > "ch 10"); chunked natural order if that is missed
+#[derive(Clone, Debug)]
+pub enum SortKey {
+    /// the number and the lower-cased text after it
+    Num(f64, String),
+    Date(DateTime),
+    /// seconds, a month being 30 days and a year 365
+    Dur(f64),
+    Text(String),
+    Empty,
+}
+
+impl Ord for SortKey {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        let rank = |k: &SortKey| match k {
+            SortKey::Num(..) => 0,
+            SortKey::Date(_) => 1,
+            SortKey::Dur(_) => 2,
+            SortKey::Text(_) => 3,
+            SortKey::Empty => 4,
+        };
+        match (self, o) {
+            (SortKey::Num(a, x), SortKey::Num(b, y)) => a.total_cmp(b).then_with(|| x.cmp(y)),
+            (SortKey::Date(a), SortKey::Date(b)) => a.cmp(b),
+            (SortKey::Dur(a), SortKey::Dur(b)) => a.total_cmp(b),
+            (SortKey::Text(a), SortKey::Text(b)) => a.cmp(b),
+            _ => rank(self).cmp(&rank(o)),
+        }
+    }
+}
+impl PartialOrd for SortKey {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for SortKey {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+impl Eq for SortKey {}
+
+pub fn sort_key(ix: &Index, v: &Value) -> SortKey {
+    if v.is_empty() {
+        return SortKey::Empty;
+    }
+    let text = match v {
+        Value::Date(d, _) => return SortKey::Date(*d),
+        Value::Dur(s) => {
+            let secs = [(s.get_years() as f64, 31_536_000.0), (s.get_months() as f64, 2_592_000.0), (s.get_weeks() as f64, 604_800.0), (s.get_days() as f64, 86_400.0), (s.get_hours() as f64, 3_600.0), (s.get_minutes() as f64, 60.0), (s.get_seconds() as f64, 1.0), (s.get_milliseconds() as f64, 1e-3), (s.get_microseconds() as f64, 1e-6), (s.get_nanoseconds() as f64, 1e-9)];
+            return SortKey::Dur(secs.iter().map(|(n, per)| n * per).sum());
+        }
+        // + 0.0: -0 is 0. NaN is no number and sorts as the text it shows
+        Value::Num(n) if !n.is_nan() => return SortKey::Num(n + 0.0, String::new()),
+        v => display(ix, v),
+    };
+    let t = text.trim();
+    if let Some(n) = t.parse::<f64>().ok().filter(|n| n.is_finite()) {
+        return SortKey::Num(n + 0.0, String::new());
+    }
+    if let Some((d, _)) = parse_date(t) {
+        return SortKey::Date(d);
+    }
+    // a leading number: sign, digits, a point with digits after it
+    let b = t.as_bytes();
+    let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let sign = usize::from(matches!(b.first(), Some(b'-' | b'+')));
+    let mut end = sign + digits(sign);
+    if end > sign && b.get(end) == Some(&b'.') && digits(end + 1) > 0 {
+        end += 1 + digits(end + 1);
+    }
+    match t[..end].parse::<f64>() {
+        Ok(n) if end > sign && n.is_finite() => SortKey::Num(n + 0.0, t[end..].to_lowercase()),
+        _ => SortKey::Text(t.to_lowercase()),
+    }
 }
 
 /// Parse "2025-01-01", "2025-01-01 12:00", "2025-01-01T12:00:00".
@@ -427,9 +529,13 @@ impl Index {
     }
     /// link text ("Note", "folder/Note", "pic.png") -> row
     pub fn resolve(&self, target: &str) -> Option<usize> {
-        let t = target.trim().trim_start_matches("[[").trim_end_matches("]]");
-        let t = t.split(['|', '#']).next().unwrap_or("").trim().to_lowercase();
+        let t = Self::target_key(target);
         self.by_path.get(&t).or_else(|| self.by_name.get(&t)).copied()
+    }
+    /// what a link names, as `resolve` looks it up: no brackets, alias or heading, in lower case
+    pub fn target_key(target: &str) -> String {
+        let t = target.trim().trim_start_matches("[[").trim_end_matches("]]");
+        t.split(['|', '#']).next().unwrap_or("").trim().to_lowercase()
     }
     /// the row of this very file
     pub fn rel_index(&self, rel: &std::path::Path) -> Option<usize> {
@@ -868,7 +974,8 @@ impl Env<'_> {
                 }
                 "sort" => {
                     let mut v = l.clone();
-                    v.sort_by(|x, y| self.compare(x, y).unwrap_or(std::cmp::Ordering::Equal));
+                    // values that sort alike stand by their text: the same list in any order sorts the same
+                    v.sort_by_cached_key(|x| (sort_key(self.ix, x), display(self.ix, x)));
                     Value::List(v)
                 }
                 "slice" => {
@@ -887,7 +994,12 @@ impl Env<'_> {
                 _ => return err(format!("lists have no {m}()")),
             },
             Value::Link(t, _) => match m {
-                "linksTo" => Value::Bool(a.first().and_then(|v| self.file_of(v)) == self.ix.resolve(t)),
+                "linksTo" => Value::Bool(match (self.ix.resolve(t), a.first()) {
+                    (Some(i), Some(v)) => self.file_of(v) == Some(i),
+                    // a link to no file links to nothing, but to a link naming the same missing note
+                    (None, Some(Value::Link(u, _))) => self.ix.resolve(u).is_none() && !Index::target_key(t).is_empty() && Index::target_key(u) == Index::target_key(t),
+                    _ => false,
+                }),
                 "asFile" => self.ix.resolve(t).map(Value::File).unwrap_or(Value::Null),
                 _ => match self.ix.resolve(t) {
                     Some(i) => return self.method(&Value::File(i), m, args),
@@ -994,5 +1106,164 @@ mod tests {
         assert!(matches!(ev("file.name"), Value::Str(s) if s == "Dune.md"));
         assert!(matches!(parse_duration("1 week 2d"), Some(_)));
         assert!(parse("price >").is_err());
+    }
+
+    fn show(src: &str) -> String {
+        let ix = ix();
+        let mut env = Env { ix: &ix, row: 0, this: Some(1), formulas: &[], vars: vec![], depth: 0 };
+        display(&ix, &env.eval(&parse(src).unwrap()).unwrap())
+    }
+
+    #[test]
+    fn a_fraction_of_a_duration_is_kept_or_refused() {
+        let d = |t: &str| parse_duration(t).map(|s| fmt_dur(&s));
+        for (src, want) in [
+            ("1.5 hours", "1 hour 30 minutes"),
+            ("1.5h", "1 hour 30 minutes"),
+            (".5h", "30 minutes"),
+            ("0.5d", "12 hours"),
+            ("1.5w", "1 week 3 days 12 hours"),
+            ("1.25m", "1 minute 15 seconds"),
+            ("0.5y", "6 months"),
+            ("1.25 years", "1 year 3 months"),
+            ("-1.5h", "-1 hour -30 minutes"),
+            ("1.5h 0.25h", "1 hour 45 minutes"),
+            ("1.h 0.50m", "1 hour 30 seconds"),
+            // as before
+            ("2.0 days", "2 days"),
+            ("1M", "1 month"),
+            ("2 days", "2 days"),
+            ("-3h", "-3 hours"),
+            ("1 week 2d", "1 week 2 days"),
+            ("1h, 30m", "1 hour 30 minutes"),
+            ("0s", "0 seconds"),
+        ] {
+            assert_eq!(d(src).as_deref(), Some(want), "{src}");
+        }
+        // what is no whole number of months or seconds, no number, or out of range
+        for src in ["1.5M", "0.1y", "0.5s", "0.001m", "0.0001h", "1.2.3h", ".h", "h", "1.5", "1.", "1.5 fortnights", "0.000000000000000001w 1d", "99999999999999999999h", "9223372036854775807h 1h", "9223372036854775807y", "0.1234567890123456789d", "5000000000d 0.5d"] {
+            assert_eq!(d(src), None, "{src}");
+        }
+        // in formulas and on dates
+        assert_eq!(show("duration(\"1.5 hours\")"), "1 hour 30 minutes");
+        assert!(matches!(ev("duration(\"1.5M\")"), Value::Null));
+        assert_eq!(show("(date(\"2025-01-01\") + \"1.5h\").format(\"YYYY-MM-DD HH:mm\")"), "2025-01-01 01:30");
+        assert_eq!(show("date(\"2025-01-01\") + duration(\"1.5 hours\")"), "2025-01-01 01:30");
+        assert_eq!(show("date(\"2025-01-01 12:00\") - duration(\"0.5d\")"), "2025-01-01 00:00");
+        assert_eq!(show("date(\"2025-01-31\") + \"0.5y\""), "2025-07-31");
+        assert_eq!(show("date(\"2025-01-01\") + \"1.5w\""), "2025-01-11 12:00");
+        assert!(ev("date(\"2025-01-01\") + \"1.5h\" == date(\"2025-01-01 01:30\")").truthy());
+        assert!(ev("duration(\"1.5h\") > duration(\"1h\") && duration(\"1.5h\") < duration(\"2h\")").truthy());
+        assert!(ev("duration(\"1.5h\") >= duration(\"90m\") && duration(\"1.5h\") <= duration(\"90m\")").truthy());
+    }
+
+    #[test]
+    fn links_to_needs_a_file_or_the_same_missing_note() {
+        for src in [
+            "link(\"Herbert\").linksTo(file(\"Herbert\"))",
+            "link(\"Herbert\").linksTo(link(\"herbert|H\"))",
+            "link(\"[[Herbert#Life]]\").linksTo(\"Herbert.md\")",
+            "link(\"Dune\").linksTo(file)",
+            "link(\"Herbert\").linksTo(this)",
+            // neither is a note: the same name is the same missing note
+            "link(\"Nope\").linksTo(link(\"nope#part\", \"shown\"))",
+        ] {
+            assert!(ev(src).truthy(), "{src}");
+        }
+        for src in [
+            // two targets that are no notes used to be one
+            "link(\"Nope\").linksTo(link(\"Other\"))",
+            "link(\"Nope\").linksTo(\"Other\")",
+            "link(\"Nope\").linksTo(\"Nope\")",
+            "link(\"Nope\").linksTo()",
+            "link(\"Nope\").linksTo(null)",
+            "link(\"Nope\").linksTo(note.missing)",
+            "link(\"Nope\").linksTo(5)",
+            "link(\"Nope\").linksTo(true)",
+            "link(\"Nope\").linksTo([link(\"Nope\")])",
+            "link(\"Nope\").linksTo(file)",
+            "link(\"Nope\").linksTo(link(\"Herbert\"))",
+            "link(\"Herbert\").linksTo(link(\"Nope\"))",
+            "link(\"Herbert\").linksTo(link(\"Dune\"))",
+            "link(\"Herbert\").linksTo()",
+            "link(\"Herbert\").linksTo(null)",
+            "link(\"Herbert\").linksTo(1)",
+            "link(\"\").linksTo(link(\"\"))",
+            "link(\"#top\").linksTo(link(\"|alias\"))",
+        ] {
+            assert!(matches!(ev(src), Value::Bool(false)), "{src}");
+        }
+    }
+
+    #[test]
+    fn sorting_is_one_order_over_all_values() {
+        let ix = ix();
+        let s = |t: &str| Value::Str(t.into());
+        let date = |t: &str, time: bool| Value::Date(parse_date(t).unwrap().0, time);
+        let dur = |t: &str| Value::Dur(parse_duration(t).unwrap());
+        let vals = vec![
+            Value::Null, s(""), Value::List(vec![]), Value::Bool(true), Value::Bool(false),
+            Value::Num(2.0), Value::Num(-0.0), Value::Num(0.0), Value::Num(f64::NAN), Value::Num(f64::INFINITY), Value::Num(f64::NEG_INFINITY), Value::Num(1e300),
+            s("2"), s("10"), s("11a"), s("1a"), s(" 2 "), s("2.0"), s("-3"), s("-3x"), s("1.5"), s("1.25"), s("1.7a"), s("1e3"), s("1e999"), s("inf"), s("NaN"), s("-"), s("+"), s("1."), s(".5"), s("٣"),
+            s("abc"), s("ABC"), s("Abd"), s("é"), s("2025-01-01"), s("2025-01-01 meeting"), date("2025-01-01", false), date("2024-12-31 23:59", true),
+            dur("1.5h"), dur("90m"), dur("1M"), dur("29d"), dur("-1y"), Value::Link("Herbert".into(), None), Value::Link("Nope".into(), Some("10".into())), Value::File(0),
+            Value::List(vec![Value::Num(1.0), s("b")]), Value::Obj(vec![("k".into(), Value::Num(1.0))]),
+        ];
+        let keys: Vec<SortKey> = vals.iter().map(|v| sort_key(&ix, v)).collect();
+        use std::cmp::Ordering::*;
+        for (i, a) in keys.iter().enumerate() {
+            assert_eq!(a.cmp(a), Equal, "{:?}", vals[i]);
+            for (j, b) in keys.iter().enumerate() {
+                assert_eq!(a.cmp(b), b.cmp(a).reverse(), "{:?} and {:?}", vals[i], vals[j]);
+                // what is empty is last
+                assert_eq!(vals[i].is_empty() && !vals[j].is_empty(), a.cmp(b) == Greater && *a == SortKey::Empty, "{:?} and {:?}", vals[i], vals[j]);
+                for (k, c) in keys.iter().enumerate() {
+                    if a.cmp(b) != Greater && b.cmp(c) != Greater {
+                        assert_ne!(a.cmp(c), Greater, "{:?} <= {:?} <= {:?}", vals[i], vals[j], vals[k]);
+                    }
+                }
+            }
+        }
+        let order = |t: &[&str]| -> Vec<SortKey> { t.iter().map(|x| sort_key(&ix, &s(x))).collect() };
+        for seq in [&["-3", "-3x", ".5", "1a", "1e999", "1.25", "1.5", "1.7a", "2", "10", "11a", "1e3", "2025-01-01 meeting", "2025-01-01", "+", "-", "abc", "inf"][..], &["2", "2.0", " 2 "], &["abc", "ABC"]] {
+            let k = order(seq);
+            let strict = seq.len() > 3;
+            assert!(k.windows(2).all(|w| if strict { w[0] < w[1] } else { w[0] == w[1] }), "{seq:?}");
+        }
+        assert_eq!(sort_key(&ix, &Value::Num(2.0)), sort_key(&ix, &s("2")));
+        assert_eq!(sort_key(&ix, &Value::Num(-0.0)), sort_key(&ix, &Value::Num(0.0)));
+        assert_eq!(sort_key(&ix, &dur("1.5h")), sort_key(&ix, &dur("90m")));
+        assert!(sort_key(&ix, &dur("29d")) < sort_key(&ix, &dur("1M")));
+        assert_eq!(sort_key(&ix, &date("2025-01-01", false)), sort_key(&ix, &s("2025-01-01")));
+    }
+
+    #[test]
+    fn a_list_sorts_the_same_from_any_order() {
+        let items = ["\"11a\"", "2", "\"10\"", "\"1a\"", "null", "\"b\"", "\"B\"", "date(\"2024-01-01\")", "duration(\"1.5h\")", "true"];
+        let want = "1a|2|10|11a|2024-01-01|1 hour 30 minutes|B|b|true|";
+        // every rotation of the list, forwards and backwards, and each pair swapped
+        let mut orders: Vec<Vec<&str>> = vec![];
+        for turn in 0..items.len() {
+            let mut v = items.to_vec();
+            v.rotate_left(turn);
+            orders.push(v.clone());
+            v.reverse();
+            orders.push(v);
+            for other in turn + 1..items.len() {
+                let mut v = items.to_vec();
+                v.swap(turn, other);
+                orders.push(v);
+            }
+        }
+        for o in orders {
+            assert_eq!(show(&format!("[{}].sort().join(\"|\")", o.join(", "))), want, "{o:?}");
+        }
+        assert_eq!(show("[\"11a\", \"2\", \"10\"].sort().join(\",\")"), "2,10,11a");
+        assert_eq!(show("[\"10\", \"11a\", \"2\"].sort().reverse().join(\",\")"), "11a,10,2");
+        assert_eq!(show("[3, 1, 2].sort().join(\",\")"), "1,2,3");
+        // `<` and `>` are as they were: by number where both are numbers, else by text, and nothing between unlike values
+        assert!(ev("\"2\" < \"10\" && \"10\" < \"11a\" && \"11a\" < \"2\"").truthy());
+        assert!(!ev("\"a\" < 1 || \"a\" > 1 || true < \"x\"").truthy());
+        assert!(ev("2 < \"10\" && \"b\" > \"A\"").truthy());
     }
 }

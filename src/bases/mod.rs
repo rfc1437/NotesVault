@@ -350,7 +350,7 @@ pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str
     let mut errors = base.errors();
     errors.extend(view.filters.iter().flat_map(|f| f.errors()));
     // (row, cells, sort keys, group key)
-    let mut hits: Vec<(usize, Vec<Value>, Vec<Value>, Value)> = vec![];
+    let mut hits: Vec<(usize, Vec<Value>, Vec<expr::SortKey>, Value)> = vec![];
     for i in 0..ix.rows.len() {
         let mut env = Env { ix, row: i, this, formulas: &base.formulas, vars: vec![], depth: 0 };
         if base.filters.as_ref().is_some_and(|f| !f.eval(&mut env)) || view.filters.as_ref().is_some_and(|f| !f.eval(&mut env)) {
@@ -360,22 +360,16 @@ pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str
         if !q.is_empty() && !ix.rows[i].basename.to_lowercase().contains(&q) && !cells.iter().any(|c| display(ix, c).to_lowercase().contains(&q)) {
             continue;
         }
-        let keys = sort_exprs.iter().map(|(e, _)| env.eval(e).unwrap_or(Value::Null)).collect();
+        let keys = sort_exprs.iter().map(|(e, _)| expr::sort_key(ix, &env.eval(e).unwrap_or(Value::Null))).collect();
         let gk = group_expr.as_ref().map(|e| env.eval(e).unwrap_or(Value::Null)).unwrap_or(Value::Null);
         hits.push((i, cells, keys, gk));
     }
-    let cmp_env = Env { ix, row: 0, this, formulas: &base.formulas, vars: vec![], depth: 0 };
-    let cmp = |a: &Value, b: &Value| match (a.is_empty(), b.is_empty()) {
-        (true, true) => std::cmp::Ordering::Equal,
-        (true, false) => std::cmp::Ordering::Greater, // empty values go last
-        (false, true) => std::cmp::Ordering::Less,
-        _ => cmp_env.compare(a, b).unwrap_or_else(|| display(ix, a).to_lowercase().cmp(&display(ix, b).to_lowercase())),
-    };
     if !sort_exprs.is_empty() {
         hits.sort_by(|a, b| {
             for (k, (_, desc)) in sort_exprs.iter().enumerate() {
-                let o = cmp(&a.2[k], &b.2[k]);
-                let o = if *desc && !(a.2[k].is_empty() || b.2[k].is_empty()) { o.reverse() } else { o };
+                let o = a.2[k].cmp(&b.2[k]);
+                // empty values go last, whichever way the rest runs
+                let o = if *desc && a.2[k] != expr::SortKey::Empty && b.2[k] != expr::SortKey::Empty { o.reverse() } else { o };
                 if o != std::cmp::Ordering::Equal {
                     return o;
                 }
@@ -405,10 +399,11 @@ pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str
                 }
             }
         }
-        groups.sort_by(|a, b| {
-            let o = cmp(a.key.as_ref().unwrap(), b.key.as_ref().unwrap());
-            if *desc { o.reverse() } else { o }
-        });
+        // groups that sort alike ("A", "a") stand by their label, however the rows came
+        groups.sort_by_cached_key(|g| (expr::sort_key(ix, g.key.as_ref().unwrap()), g.label.clone()));
+        if *desc {
+            groups.reverse();
+        }
         if let Some(order) = &view.group_order {
             // listed groups first, in that order; the rest keep their sorted place after them
             let mut place: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -625,5 +620,56 @@ mod tests {
         let nums: Vec<&Group> = r.groups.iter().filter(|g| matches!(g.key, Some(Value::Num(_)))).collect();
         assert_eq!(nums.len(), n);
         assert!(nums.iter().enumerate().all(|(i, g)| g.label == (i + 1).to_string() && g.rows.len() == 1 && g.rows[0].row == n - 1 - i));
+    }
+
+    #[test]
+    fn rows_and_groups_sort_the_same_however_the_notes_stand() {
+        let s = |t: &str| Value::Str(t.into());
+        let date = |t: &str| Value::Date(expr::parse_date(t).unwrap().0, false);
+        // "2" < "10" by number, "10" < "11a" and "11a" < "2" by text: what went round in a circle
+        let vals = vec![s("2"), s("10"), s("11a"), Value::Num(3.0), s("1a"), s("abc"), s("Abd"), date("2024-05-01"), s("2023-01-01"), Value::Bool(true), Value::Num(f64::NAN), Value::Num(-1.5)];
+        let want = ["-1.5", "1a", "2", "3", "10", "11a", "2023-01-01", "2024-05-01", "abc", "Abd", "NaN", "true", "", ""];
+        let n = vals.len() + 2;
+        for turn in 0..n {
+            for flip in [false, true] {
+                // every rotation of the notes, forwards and backwards; two of them have no value
+                let mut rows: Vec<Row> = vals.iter().enumerate().map(|(i, v)| row(&format!("R{i}"), vec![("p", v.clone())])).collect();
+                rows.push(row("E1", vec![]));
+                rows.push(row("E2", vec![("p", s(""))]));
+                rows.rotate_left(turn);
+                if flip {
+                    rows.reverse();
+                }
+                let ix = Index::new(rows);
+                let shown = |extra: &str, grouped: bool| -> Vec<String> {
+                    let r = run(&Base::parse(&format!("views:\n  - type: table\n    order: [p]\n{extra}")), 0, &ix, None, "");
+                    if grouped { r.groups.iter().map(|g| g.label.clone()).collect() } else { r.groups[0].rows.iter().map(|o| display(&ix, &o.cells[0])).collect() }
+                };
+                assert_eq!(shown("    sort:\n      - property: p\n        direction: ASC\n", false), want, "rows, turn {turn} flip {flip}");
+                // the other way round, the empty ones still last
+                let mut desc: Vec<&str> = want[..n - 2].to_vec();
+                desc.reverse();
+                desc.extend(["", ""]);
+                assert_eq!(shown("    sort:\n      - property: p\n        direction: DESC\n", false), desc, "rows desc, turn {turn} flip {flip}");
+                // groups: one for the empty, last; a descending group order is the whole order reversed, as before
+                assert_eq!(shown("    groupBy: p\n", true), want[..n - 1], "groups, turn {turn} flip {flip}");
+                let mut gdesc: Vec<&str> = want[..n - 1].to_vec();
+                gdesc.reverse();
+                assert_eq!(shown("    groupBy:\n      property: p\n      direction: DESC\n", true), gdesc, "groups desc, turn {turn} flip {flip}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_second_sort_key_orders_what_the_first_holds_alike() {
+        let s = |t: &str| Value::Str(t.into());
+        let ix = Index::new(vec![row("A", vec![("a", s("x")), ("b", s("11a"))]), row("B", vec![("a", s("X")), ("b", s("2"))]), row("C", vec![("a", Value::Num(2.0)), ("b", s("z"))]), row("D", vec![("a", s("2.0")), ("b", s("10"))]), row("E", vec![("b", s("1"))])]);
+        let names = |dir: &str| -> String {
+            let r = run(&Base::parse(&format!("views:\n  - type: table\n    sort:\n      - property: a\n        direction: {dir}\n      - property: b\n        direction: ASC\n")), 0, &ix, None, "");
+            r.groups[0].rows.iter().map(|o| ix.rows[o.row].basename.as_str()).collect()
+        };
+        // 2 and "2.0", "x" and "X" are alike to the first key: the second decides
+        assert_eq!(names("ASC"), "DCBAE");
+        assert_eq!(names("DESC"), "BADCE");
     }
 }
