@@ -117,8 +117,18 @@ fn untab(s: &str) -> String {
     out
 }
 
+#[cfg(test)]
+thread_local!(static WRAP_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// Counts the characters `wrap` looks at or moves (tests hold it to a multiple of the text).
+fn work(_n: usize) {
+    #[cfg(test)]
+    WRAP_WORK.with(|w| w.set(w.get() + _n));
+}
+
 /// Word-wrap by an average glyph width (Helvetica ≈ 0.52 em, Courier 0.6 em).
 /// Code (`mono`) keeps every column and is cut at the edge like a terminal does.
+/// Every character is counted once and written once, however long a word without a space is.
 fn wrap(text: &str, size: f32, width: f32, mono: bool) -> Vec<String> {
     let per = size * if mono { 0.6 } else { 0.52 };
     let max = ((width / per) as usize).max(10);
@@ -128,18 +138,33 @@ fn wrap(text: &str, size: f32, width: f32, mono: bool) -> Vec<String> {
     }
     let mut lines = vec![];
     let mut cur = String::new();
+    let mut n = 0; // characters in `cur`
     for word in text.split(' ') {
-        if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > max {
+        let len = word.chars().count();
+        work(len);
+        if n > 0 && n + 1 + len > max {
             lines.push(std::mem::take(&mut cur));
+            n = 0;
         }
-        if !cur.is_empty() {
+        if n > 0 {
             cur.push(' ');
+            n += 1;
         }
-        cur.push_str(word);
-        while cur.chars().count() > max {
-            let rest: String = cur.chars().skip(max).collect();
-            lines.push(cur.chars().take(max).collect());
-            cur = rest;
+        if n + len <= max {
+            cur.push_str(word);
+            n += len;
+            work(len);
+            continue;
+        }
+        // a word longer than a line (it starts one) is cut at the edge
+        for c in word.chars() {
+            if n == max {
+                lines.push(std::mem::take(&mut cur));
+                n = 0;
+            }
+            cur.push(c);
+            n += 1;
+            work(1);
         }
     }
     lines.push(cur);
@@ -242,5 +267,67 @@ mod tests {
         let wrapped: Vec<&str> = text.iter().copied().filter(|l| l.starts_with("Plain") || l.ends_with("before.") || l.contains(" wrap ")).collect();
         assert!(wrapped.len() > 1 && wrapped.iter().all(|l| l.chars().count() <= 84 && *l == l.trim()), "{wrapped:?}");
         assert_eq!(wrapped.join(" "), prose.trim_end());
+    }
+
+    /// `wrap` as it was before it counted: the lines it made are the lines to make.
+    fn wrap_before(text: &str, max: usize) -> Vec<String> {
+        let mut lines = vec![];
+        let mut cur = String::new();
+        for word in text.split(' ') {
+            if !cur.is_empty() && cur.chars().count() + 1 + word.chars().count() > max {
+                lines.push(std::mem::take(&mut cur));
+            }
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+            while cur.chars().count() > max {
+                let rest: String = cur.chars().skip(max).collect();
+                lines.push(cur.chars().take(max).collect());
+                cur = rest;
+            }
+        }
+        lines.push(cur);
+        lines
+    }
+
+    #[test]
+    fn wrapping_is_linear_and_wraps_as_before() {
+        // 11 pt on the full width: 84 characters a line
+        let max = 84;
+        let long = "é".repeat(max * 3) + "x";
+        let texts = [
+            String::new(),
+            " ".into(),
+            "a  b   c ".into(),
+            "  lead and trail  ".into(),
+            "Plain words wrap as before. ".repeat(40),
+            "x".repeat(max),
+            "x".repeat(max + 1),
+            "x".repeat(max * 2),
+            format!("short {long} tail {long}"),
+            format!("{} {}", "y".repeat(max - 1), "z".repeat(max * 2 + 5)),
+            format!("{}  {}", "y".repeat(max), "z".repeat(3)),
+            (0..300).map(|i| "w".repeat(i % 97) + " ").collect(),
+        ];
+        for t in &texts {
+            assert_eq!(super::wrap(t, 11.0, super::W - 2.0 * super::MARGIN, false), wrap_before(t, max), "{t:?}");
+        }
+
+        // one unbroken run of prose, through the export itself: the work grows with the text
+        let run = |n: usize| {
+            let prose = "ab€".repeat(n / 3);
+            super::WRAP_WORK.set(0);
+            let bytes = super::pdf("T", &prose);
+            let work = super::WRAP_WORK.get();
+            let lines = shown(&bytes);
+            assert_eq!(lines.len(), 1 + (n / 3 * 3).div_ceil(max));
+            assert_eq!(lines[1..].iter().map(|l| l.1.replace("\\200", "€")).collect::<String>(), prose);
+            work
+        };
+        let (small, large) = (run(3_000), run(600_000));
+        assert!(large <= 2 * 600_000 + 100, "{large} steps for 600000 characters");
+        assert!(large <= small * 210, "200 times the text took {} times the work", large / small);
+        hayro::hayro_syntax::Pdf::new(super::pdf("T", &"z".repeat(50_000))).expect("parses");
     }
 }

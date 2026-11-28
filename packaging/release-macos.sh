@@ -27,17 +27,30 @@ trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/$APP_NAME.app"
 DMG="$DIST/$APP_NAME-$VERSION.dmg"
 
+# Build and set EXE to the executable Cargo says it made. Where that is depends on
+# CARGO_TARGET_DIR and Cargo's configuration, and a file from an earlier build may still lie in
+# target/release, so the path is taken from Cargo's own report and never guessed.
+cargo_exe() {
+    local json
+    json=$(cargo build --release --message-format=json-render-diagnostics "$@") || exit 1
+    EXE=$(sed -nE '/"reason":"compiler-artifact"/{/"kind":\["bin"\]/{/"name":"'"$BIN"'"/s/.*"executable":"(([^"\\]|\\.)*)".*/\1/p;};}' <<<"$json" | tail -1)
+    # ponytail: the path is read as it stands in the JSON; one that needs an escape (a quote or
+    # a backslash in a folder name) is refused. Decode it with plutil or jq if that ever matters.
+    if [[ -z "$EXE" || "$EXE" == *\\* || ! -f "$EXE" ]]; then
+        echo "cargo did not report a usable $BIN executable (got '$EXE')" >&2
+        exit 1
+    fi
+}
+
 echo "==> Building $APP_NAME $VERSION ($BUILD)"
 if [[ "${UNIVERSAL:-0}" == "1" ]]; then
-    cargo build --release --target aarch64-apple-darwin
-    cargo build --release --target x86_64-apple-darwin
-    mkdir -p target/universal
-    lipo -create -output "target/universal/$BIN" \
-        "target/aarch64-apple-darwin/release/$BIN" "target/x86_64-apple-darwin/release/$BIN"
-    EXE="target/universal/$BIN"
+    cargo_exe --target aarch64-apple-darwin
+    ARM_EXE="$EXE"
+    cargo_exe --target x86_64-apple-darwin
+    lipo -create -output "$WORK/$BIN" "$ARM_EXE" "$EXE"
+    EXE="$WORK/$BIN"
 else
-    cargo build --release
-    EXE="target/release/$BIN"
+    cargo_exe
 fi
 
 echo "==> Assembling $APP_NAME.app"

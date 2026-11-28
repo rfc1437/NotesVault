@@ -135,6 +135,49 @@ mod tests {
         assert_eq!(super::pct_decode("%ff"), "\u{fffd}");
     }
     #[test]
+    fn share_probe_takes_no_file_that_exists_and_no_file_twice() {
+        let dir = std::env::temp_dir().join(format!("nv-share-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        // files of other owners under every name the next calls would try, and the old fixed name
+        let mut theirs = vec![dir.join("Notes Vault share.md")];
+        let first = super::share_probe(&dir).unwrap();
+        let n: u64 = first.file_stem().unwrap().to_str().unwrap().rsplit('-').next().unwrap().parse().unwrap();
+        theirs.extend((n + 1..n + 40).map(|i| dir.join(format!("Notes Vault share {}-{i}.md", std::process::id()))));
+        for t in &theirs {
+            std::fs::write(t, "someone's work").unwrap();
+        }
+        let made: Vec<_> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..16).map(|_| s.spawn(|| (0..8).map(|_| super::share_probe(&dir).unwrap()).collect::<Vec<_>>())).collect();
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        let distinct: std::collections::HashSet<_> = made.iter().chain([&first]).collect();
+        assert_eq!(distinct.len(), 129, "every call has a file of its own");
+        for m in &made {
+            assert!(!theirs.contains(m) && m.extension().unwrap() == "md" && std::fs::read(m).unwrap().is_empty(), "{m:?}");
+        }
+        for t in &theirs {
+            assert_eq!(std::fs::read_to_string(t).unwrap(), "someone's work", "{t:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn listing_share_services_leaves_a_temporary_file_alone() {
+        // File ▸ Share used to write and remove this very file
+        let old = std::env::temp_dir().join("Notes Vault share.md");
+        if std::fs::OpenOptions::new().write(true).create_new(true).open(&old).and_then(|mut f| std::io::Write::write_all(&mut f, b"kept")).is_err() {
+            return; // someone's file is there already: not ours to test with
+        }
+        super::share_services();
+        let after = std::fs::read(&old);
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(after.unwrap(), b"kept");
+        let mine = format!("Notes Vault share {}-", std::process::id());
+        let left: Vec<_> = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&mine)).collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+    #[test]
     fn share_menu_lists_services() {
         // the system decides which services exist; this must just not fail
         let names = super::share_services();
@@ -146,11 +189,27 @@ mod tests {
 /// Names of the system's share services for a note (File ▸ Share), in a fixed order.
 #[cfg(target_os = "macos")]
 pub fn share_services() -> Vec<String> {
-    let probe = std::env::temp_dir().join("Notes Vault share.md");
-    let _ = std::fs::write(&probe, "");
+    // the system answers for a file that exists; ours is a new empty one and nobody else's
+    let Ok(probe) = share_probe(&std::env::temp_dir()) else { return vec![] };
     let v = services_for(&probe).into_iter().map(|(t, _)| t).collect();
     let _ = std::fs::remove_file(&probe);
     v
+}
+
+/// A new empty Markdown file in `dir` that this call alone made: a file already there is never
+/// opened, emptied or handed out, and two calls (threads, processes) never get the same one.
+#[cfg(any(target_os = "macos", test))]
+fn share_probe(dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let probe = dir.join(format!("Notes Vault share {}-{n}.md", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+            Ok(_) => return Ok(probe),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

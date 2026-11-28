@@ -99,16 +99,20 @@ $Archive = Join-Path $Dist "$Name.7z"
 Write-Host "==> Building $AppName $Version for $Triple"
 # cargo profile settings can be given through the environment; this does not touch Cargo.toml
 $env:CARGO_PROFILE_RELEASE_STRIP = if ($KeepSymbols) { 'none' } else { 'symbols' }
-$BuildArgs = @('build', '--release')
-$OutDir = 'target\release'
-if ($Target) {
-    $BuildArgs += '--target', $Target
-    $OutDir = "target\$Target\release"
-}
-Invoke-Checked cargo $BuildArgs
+# Cargo says where the executable is: CARGO_TARGET_DIR and Cargo's configuration move it, and a
+# file from an earlier build may still lie in target\release, so the path is never guessed.
+$BuildArgs = @('build', '--release', '--message-format=json-render-diagnostics')
+if ($Target) { $BuildArgs += '--target', $Target }
+$Messages = @(& cargo @BuildArgs)
+if ($LASTEXITCODE -ne 0) { throw "cargo $($BuildArgs -join ' ') failed with exit code $LASTEXITCODE" }
+$Messages = @($Messages | Where-Object { "$_".StartsWith('{') } | ForEach-Object { $_ | ConvertFrom-Json })
 
-$Exe = Join-Path $OutDir "$Bin.exe"
+$Exe = $Messages |
+    Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq $Bin -and $_.target.kind -contains 'bin' -and $_.executable } |
+    ForEach-Object { $_.executable } | Select-Object -Last 1
+if (-not $Exe) { throw "cargo reported no $Bin executable" }
 if (-not (Test-Path -LiteralPath $Exe)) { throw "build produced no $Exe" }
+$OutDir = Split-Path -Parent $Exe
 
 # ---------- collect the files ----------
 Write-Host "==> Assembling $Name"
@@ -120,10 +124,15 @@ try {
 
     Copy-Item -LiteralPath $Exe -Destination $Folder
     if ($Gnu) {
-        # build.rs puts the WebView2 loader next to the executable; the program refuses to start
-        # without it.
-        $Dll = Join-Path $OutDir 'WebView2Loader.dll'
-        if (-not (Test-Path -LiteralPath $Dll)) { throw "$Dll is missing; the GNU build needs it (see build.rs)" }
+        # The program refuses to start without the WebView2 loader. build.rs puts it next to the
+        # executable where it can; the webview2-com-sys build always leaves one in its own
+        # output folder, which Cargo reports.
+        $Dlls = @(Join-Path $OutDir 'WebView2Loader.dll')
+        $Dlls += @($Messages |
+            Where-Object { $_.reason -eq 'build-script-executed' -and $_.package_id -match '(^|[#/])webview2-com-sys[@ #]' } |
+            ForEach-Object { Join-Path (Join-Path $_.out_dir $Arch) 'WebView2Loader.dll' })
+        $Dll = $Dlls | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $Dll) { throw "WebView2Loader.dll is missing; the GNU build needs it (see build.rs). Looked in: $($Dlls -join ', ')" }
         Copy-Item -LiteralPath $Dll -Destination $Folder
     }
     Copy-Item -LiteralPath LICENSE, README.md -Destination $Folder
