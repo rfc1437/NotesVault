@@ -1279,7 +1279,10 @@ impl App {
     /// first and then rewritten to the new place; tabs, bookmarks and open files follow.
     pub(crate) fn relocate(&mut self, from: &Path, dest: &Path) {
         let Some(v) = self.vault.clone() else { return };
-        if dest == from || dest.starts_with(from) || v.join(dest).exists() {
+        // A name that differs in case only names the file itself where the volume ignores
+        // case: that is no taken place. The move below is still the one that replaces
+        // nothing, so another name of the same file (a hard link) stays a taken place.
+        if dest == from || dest.starts_with(from) || (v.join(dest).exists() && !sys::same_file(&v.join(from), &v.join(dest))) {
             return;
         }
         self.flush();
@@ -1835,7 +1838,12 @@ mod tests {
 
         assert!(!app.stash_draft());
         assert!(app.error.take().is_some());
+        // what was asked of this vault is still asked while it stays open
+        app.confirm_delete = Some(rel.to_path_buf());
+        app.renaming = Some((rel.to_path_buf(), "M".into()));
         assert!(!app.switch_vault(std::env::temp_dir()));
+        assert_eq!(app.confirm_delete.take().as_deref(), Some(rel));
+        assert_eq!(app.renaming.take(), Some((rel.to_path_buf(), "M".into())));
         assert_eq!(app.vault.as_deref(), Some(dir.as_path()));
         assert_eq!(app.note(rel).unwrap().text, "typed");
 

@@ -1639,9 +1639,10 @@ impl App {
     fn restore_session(&mut self, s: &str) {
         let Some(v) = self.vault.clone() else { return };
         let mut lines = s.lines();
-        let active: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
-        let mut tabs = vec![];
-        for l in lines {
+        // the active index counts the saved lines: tabs before it may be gone by now
+        let saved: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
+        let (mut active, mut tabs) = (0, vec![]);
+        for (i, l) in lines.enumerate() {
             let Some((mode, what)) = l.split_once('\t') else { continue };
             let mode = match mode {
                 "source" => Mode::Source,
@@ -1655,6 +1656,9 @@ impl App {
                 f if v.join(f).is_file() => self.tab_for(PathBuf::from(f)),
                 _ => continue,
             };
+            if i <= saved {
+                active = tabs.len(); // the saved tab itself, or the nearest one before it that is left
+            }
             tabs.push((tab, mode));
         }
         if tabs.is_empty() {
@@ -1668,7 +1672,7 @@ impl App {
             self.show_tab(tab, false, true);
             self.tabs[self.active].mode = mode;
         }
-        self.active = active.min(self.tabs.len() - 1);
+        self.active = active;
         let t = self.tab();
         self.show_tab(t, false, true);
     }
@@ -1706,6 +1710,9 @@ impl App {
         self.conflicts.clear();
         self.titles.clear();
         self.focus_title = None;
+        // asked of the vault that is left: the same relative path is another file in the next one
+        self.confirm_delete = None;
+        self.renaming = None;
         self.vault = Some(dir);
         self.snapped.borrow_mut().clear();
         *self.snap_list.borrow_mut() = None;
@@ -3610,6 +3617,16 @@ mod tests {
         fresh.restore_session(&(s + "\nlive\tgone.md"));
         assert_eq!(fresh.tabs.len(), 3);
         assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
+        // tabs before the active one are gone: it is still the active one
+        fresh.restore_session("2\nlive\tgone.md\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph");
+        assert_eq!(fresh.tabs.len(), 3);
+        assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
+        // the active one itself is gone: the nearest one before it
+        fresh.restore_session("1\nlive\ta.md\nlive\tgone.md\nreading\tsub/b.md");
+        assert!(fresh.tab() == Tab::Note(PathBuf::from("a.md")));
+        // an index past the end, as an older session may hold: the last tab
+        fresh.restore_session("9\nlive\ta.md\nreading\tsub/b.md");
+        assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")));
     }
 
     /// Live Preview: dragging over a rendered block selects in its editor, Backspace deletes that.

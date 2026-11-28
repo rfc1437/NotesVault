@@ -718,3 +718,85 @@ fn repair_only_boards_are_released_after_each_rename_while_visible_boards_stay_o
     }
     assert_eq!(retained, [(3, 3); 2], "only boards open in a pane or pop-out need views and save baselines");
 }
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
+    names.sort();
+    names
+}
+
+/// A name that differs in case only is a rename like any other, also where the volume takes
+/// both names for one file: the file, its tab, the session and the links follow.
+#[test]
+fn case_only_rename_gives_the_file_its_new_name() {
+    let (vault, mut app) = Vault::open("case-rename", &[("plan.md", b"body"), ("Links.md", b"See [[plan]] and [[sub/inner]]")]);
+    fs::create_dir(vault.0.join("sub")).unwrap();
+    fs::write(vault.0.join("sub/inner.md"), "inner").unwrap();
+    app.rescan();
+    app.open("sub/inner.md".into(), false);
+    app.open("plan.md".into(), true);
+
+    app.rename("plan.md".into(), "Plan".into());
+    assert!(app.error.is_none());
+    assert_eq!(names(&vault.0), ["Links.md", "Plan.md", "sub"]);
+    assert_eq!(fs::read_to_string(vault.0.join("Plan.md")).unwrap(), "body");
+    assert_eq!(app.current().as_deref(), Some(Path::new("Plan.md")));
+    assert!(app.note(Path::new("Plan.md")).is_some() && app.note(Path::new("plan.md")).is_none());
+    assert!(app.session().ends_with("\tPlan.md"), "{}", app.session());
+    assert_eq!(app.resolve("plan").as_deref(), Some(Path::new("Plan.md")));
+
+    // a folder, with an open note inside
+    app.relocate(Path::new("sub"), Path::new("Sub"));
+    assert!(app.error.is_none());
+    assert_eq!(names(&vault.0), ["Links.md", "Plan.md", "Sub"]);
+    assert!(app.session().contains("\tSub/inner.md\n"), "{}", app.session());
+    assert_eq!(fs::read_to_string(vault.0.join("Sub/inner.md")).unwrap(), "inner");
+    let links = fs::read_to_string(vault.0.join("Links.md")).unwrap();
+    assert_eq!(app.resolve("Sub/inner").as_deref(), Some(Path::new("Sub/inner.md")));
+    for link in links.split("[[").skip(1).map(|l| l.split_once("]]").unwrap().0) {
+        assert!(app.resolve(link).is_some(), "{links}");
+    }
+}
+
+/// A name that is taken stays taken: by another file whose name differs in case only, by
+/// another name of the same file (a hard link), and by a link to it.
+#[cfg(unix)]
+#[test]
+fn case_only_rename_replaces_nothing() {
+    let (vault, mut app) = Vault::open("case-collision", &[("plan.md", b"body"), ("other.md", b"other")]);
+    let at = |name: &str| vault.0.join(name);
+    fs::hard_link(at("plan.md"), at("hard.md")).unwrap();
+    std::os::unix::fs::symlink("plan.md", at("alias.md")).unwrap();
+    app.rescan();
+    let before = names(&vault.0);
+    let folds = at("PLAN.MD").exists(); // the volume ignores case
+
+    let mut taken = vec!["other", "hard", "alias"];
+    if folds {
+        taken.extend(["Other", "HARD", "Alias"]);
+    }
+    for name in taken {
+        app.rename("plan.md".into(), name.into());
+        app.error = None; // told or not: nothing moved
+        assert_eq!(names(&vault.0), before, "{name}");
+        assert_eq!(fs::read_to_string(at("other.md")).unwrap(), "other");
+        assert_eq!(fs::read_to_string(at("plan.md")).unwrap(), "body");
+        assert!(fs::symlink_metadata(at("alias.md")).unwrap().is_symlink() && sys::same_file(&at("plan.md"), &at("hard.md")));
+        assert!(app.note(Path::new("plan.md")).is_some());
+    }
+    // and the hard link's own name still changes in case
+    app.rename("hard.md".into(), "Hard".into());
+    assert!(names(&vault.0).contains(&"Hard.md".to_string()) && at("plan.md").is_file());
+}
+
+/// What was asked about one vault's file is not asked of the next vault's file of that name.
+#[test]
+fn switching_vaults_drops_the_pending_delete_and_tree_rename() {
+    let (_vault, mut app) = Vault::open("pending-from", &[("Plan.md", b"mine")]);
+    let (next, _) = Vault::open("pending-to", &[("Plan.md", b"theirs")]);
+    app.confirm_delete = Some("Plan.md".into());
+    app.renaming = Some(("Plan.md".into(), "Draft".into()));
+    assert!(app.switch_vault(next.0.clone()));
+    assert!(app.confirm_delete.is_none() && app.renaming.is_none());
+    assert_eq!(names(&next.0), ["Plan.md"]);
+}
