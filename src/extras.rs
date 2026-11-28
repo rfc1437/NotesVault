@@ -1913,7 +1913,9 @@ mod tests {
         // what was asked of this vault is still asked while it stays open
         app.confirm_delete = Some(rel.to_path_buf());
         app.renaming = Some((rel.to_path_buf(), "M".into()));
+        app.slides = Some((rel.to_path_buf(), 1)); // and so is the presentation of its note
         assert!(!app.switch_vault(std::env::temp_dir()));
+        assert_eq!(app.slides.take(), Some((rel.to_path_buf(), 1)));
         assert_eq!(app.confirm_delete.take().as_deref(), Some(rel));
         assert_eq!(app.renaming.take(), Some((rel.to_path_buf(), "M".into())));
         assert_eq!(app.vault.as_deref(), Some(dir.as_path()));

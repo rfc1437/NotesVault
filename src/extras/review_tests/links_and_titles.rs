@@ -2,18 +2,18 @@
 //! while several notes are on screen.
 use super::*;
 
-struct Window {
-    ctx: egui::Context,
+pub(super) struct Window {
+    pub(super) ctx: egui::Context,
     frame: eframe::Frame,
 }
 
 impl Window {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest() }
     }
 
     /// One frame of the whole app; the texts it painted, with their place and height.
-    fn run(&mut self, app: &mut App, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+    pub(super) fn run(&mut self, app: &mut App, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
         let input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0))), events, ..Default::default() };
         let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut self.frame));
         out.textures_delta.clear();
@@ -36,7 +36,7 @@ impl Window {
 
     /// Click the largest painted text that reads `label`: a button, or a note's inline title
     /// (larger than the note's name on its tab, in the file list or on the spine of a stack).
-    fn click_text(&mut self, app: &mut App, label: &str) {
+    pub(super) fn click_text(&mut self, app: &mut App, label: &str) {
         self.run(app, vec![]);
         let found = self.run(app, vec![]);
         // the question about a link lies over the window: what it offers is what is clicked
@@ -47,7 +47,7 @@ impl Window {
     }
 
     /// Replace what the focused field holds, as select-all and typing does.
-    fn type_over(&mut self, app: &mut App, text: &str) {
+    pub(super) fn type_over(&mut self, app: &mut App, text: &str) {
         let all = egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
         self.run(app, vec![all]);
         self.run(app, vec![egui::Event::Text(text.into())]);
@@ -57,20 +57,20 @@ impl Window {
         }
     }
 
-    fn enter(&mut self, app: &mut App) {
+    pub(super) fn enter(&mut self, app: &mut App) {
         self.run(app, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
         self.run(app, vec![]);
     }
 
-    fn shows(&self, area: &str) -> bool {
+    pub(super) fn shows(&self, area: &str) -> bool {
         self.ctx.memory(|m| m.area_rect(Id::new(area))).is_some()
     }
 }
 
-struct Dirs(PathBuf);
+pub(super) struct Dirs(PathBuf);
 
 impl Dirs {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let base = std::env::temp_dir().join(format!("nv-links-titles-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
@@ -78,7 +78,7 @@ impl Dirs {
         Self(base.canonicalize().unwrap())
     }
 
-    fn vault(&self, at: &str, notes: &[&str]) -> PathBuf {
+    pub(super) fn vault(&self, at: &str, notes: &[&str]) -> PathBuf {
         let dir = self.0.join(at);
         fs::create_dir_all(&dir).unwrap();
         for n in notes {
@@ -94,7 +94,7 @@ impl Drop for Dirs {
     }
 }
 
-fn app_with(vaults: &[&PathBuf]) -> App {
+pub(super) fn app_with(vaults: &[&PathBuf]) -> App {
     let mut app = App::new();
     app.vaults = vaults.iter().map(|v| (*v).clone()).collect();
     app.sessions.clear();

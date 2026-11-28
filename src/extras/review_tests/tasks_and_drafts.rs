@@ -1,0 +1,277 @@
+//! A task's own box, the presentation of the vault that is open, the body below a removed
+//! front matter, and what is typed into the property fields of several notes.
+use super::links_and_titles::{app_with, Dirs, Window};
+use super::*;
+
+#[test]
+fn a_task_click_changes_the_box_of_the_task_only() {
+    for (was, now) in [
+        ("- [ ] a", "- [x] a"),
+        ("- [x] a", "- [ ] a"),
+        ("- [x] write `[ ]` for an open box", "- [ ] write `[ ]` for an open box"),
+        ("- [ ] the [x] marks what is done, [ ] what is not", "- [x] the [x] marks what is done, [ ] what is not"),
+        ("  * [X] nested [x] [X]", "  * [ ] nested [x] [X]"),
+        ("\t- [/] half [ ]\r", "\t- [ ] half [ ]\r"),
+        ("- [ ]", "- [x]"),
+    ] {
+        assert_eq!(md::toggle_task(was).as_deref(), Some(now), "{was:?}");
+    }
+    for no_task in ["see [ ] and [x]", "- [] a", "- [ä] a", "- [", "", "> - [ ] quoted [x]x"] {
+        assert_eq!(md::toggle_task(no_task), None, "{no_task:?}");
+    }
+
+    // the click itself, down to the file
+    let src = "# List\n- [x] explain `[ ]`\n- [ ] plain\ntext [ ] stays\n";
+    let (vault, mut app) = Vault::open("task-box", &[("A.md", src.as_bytes())]);
+    app.open("A.md".into(), false);
+    let ctx = egui::Context::default();
+    let read = || fs::read_to_string(vault.0.join("A.md")).unwrap();
+    app.apply(Act::ToggleTask(1), &ctx);
+    assert_eq!(read(), "# List\n- [ ] explain `[ ]`\n- [ ] plain\ntext [ ] stays\n");
+    app.apply(Act::ToggleTask(1), &ctx);
+    assert_eq!(read(), src);
+    app.apply(Act::ToggleTask(2), &ctx);
+    assert_eq!(read(), "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n");
+    app.apply(Act::ToggleTask(3), &ctx); // no task: nothing to tick
+    assert_eq!(read(), "# List\n- [x] explain `[ ]`\n- [x] plain\ntext [ ] stays\n");
+}
+
+#[test]
+fn a_presentation_ends_with_its_vault() {
+    let dirs = Dirs::new("slides-switch");
+    let one = dirs.vault("One", &["Plan"]);
+    let two = dirs.vault("Two", &["Plan"]);
+    let mut app = app_with(&[&one, &two]);
+    assert!(app.switch_vault(one));
+    app.watch = None;
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    app.open("Plan.md".into(), false);
+    app.apply(Act::Slides, &ctx);
+    assert_eq!(app.slides, Some(("Plan.md".into(), 0)));
+    let shown = win.run(&mut app, vec![]);
+    assert!(win.shows("slides") && shown.iter().any(|(t, _)| t == "in One"), "the presentation shows the note");
+
+    assert!(app.switch_vault(two));
+    app.watch = None;
+    assert_eq!(app.slides, None, "the other vault's Plan.md is not what was presented");
+    // (that a vault that could not be left keeps its presentation: draft_that_cannot_be_written_keeps_the_edit)
+}
+
+#[test]
+fn removing_the_last_property_leaves_the_body_as_it_is() {
+    for (src, body) in [
+        ("---\na: 1\n---\nbody", "body"),
+        ("---\na: 1\n---\n\n\n# Body\n\ntext\n", "\n\n# Body\n\ntext\n"),
+        ("---\r\na: 1\r\n---\r\n\r\nbody\r\n", "\r\nbody\r\n"),
+        ("---\na: 1\n---\n \n\tbody", " \n\tbody"),
+        ("---\na: 1\n---\n", ""),
+        ("---\na: 1\n---", ""),
+        ("---\ntags:\n  - x\n\n---\n\n---\nrule above", "\n---\nrule above"),
+        // a comment keeps the block it stands in, and the body below it is not touched either
+        ("---\n# keep\na: 1\n---\n\nbody", "---\n# keep\n---\n\nbody"),
+        ("---\r\n# keep\r\na: 1\r\n---\r\n\r\nbody\r\n", "---\r\n# keep\r\n---\r\n\r\nbody\r\n"),
+    ] {
+        let (ps, _) = props::parse(src).unwrap();
+        assert_eq!(ps.iter().filter(|p| !p.key.is_empty()).count(), 1, "{src:?}");
+        assert_eq!(props::replace(src, &[]), body, "{src:?}");
+    }
+    // one of two: the other stays, and so does the body
+    let src = "---\na: 1\nb: 2\n---\n\n\nbody";
+    let (mut ps, _) = props::parse(src).unwrap();
+    ps.remove(0);
+    assert_eq!(props::replace(src, &ps), "---\nb: 2\n---\n\n\nbody");
+}
+
+const TAGGED: &str = "---\ntags:\n  - one\n---\nbody";
+
+fn tagged_vault(dirs: &Dirs, at: &str, notes: &[&str]) -> PathBuf {
+    let dir = dirs.vault(at, notes);
+    for n in notes {
+        fs::write(dir.join(format!("{n}.md")), TAGGED).unwrap();
+    }
+    dir
+}
+
+fn open_app(dir: &PathBuf) -> App {
+    let mut app = app_with(&[dir]);
+    assert!(app.open_vault(dir.clone()));
+    app.watch = None;
+    app
+}
+
+fn count(shown: &[(String, Rect)], text: &str) -> usize {
+    shown.iter().filter(|(t, _)| t == text).count()
+}
+
+fn text_of(app: &App, rel: &str) -> String {
+    app.note(Path::new(rel)).unwrap().text.clone()
+}
+
+/// “Add property”, clicked in one of two panes that show the same note, opens one name field,
+/// there; the name typed adds the property once.
+#[test]
+fn a_new_property_is_named_in_the_pane_that_asked() {
+    let dirs = Dirs::new("prop-pane");
+    let dir = tagged_vault(&dirs, "Vault", &["Alpha"]);
+    let mut app = open_app(&dir);
+    app.open("Alpha.md".into(), false);
+    app.split(false);
+    let mut win = Window::new();
+    let name = i18n::tr("Property name");
+    let add = i18n::tr("+  Add property");
+    assert_eq!(count(&win.run(&mut app, vec![]), add.as_ref()), 2);
+
+    win.click_text(&mut app, add.as_ref());
+    let shown = win.run(&mut app, vec![]);
+    assert_eq!((count(&shown, name.as_ref()), count(&shown, add.as_ref())), (1, 1), "one pane names a property, the other still offers to");
+    win.type_over(&mut app, "status");
+    assert_eq!(text_of(&app, "Alpha.md"), TAGGED, "nothing is added while the name is typed");
+    win.enter(&mut app);
+    assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\nstatus:\n---\nbody");
+    let shown = win.run(&mut app, vec![]);
+    assert_eq!((count(&shown, name.as_ref()), count(&shown, add.as_ref())), (0, 2));
+    assert!(app.props.new_key.is_none());
+}
+
+/// The command goes to the note where the keys go, and puts the keyboard into its field.
+#[test]
+fn add_property_command_names_it_in_the_focused_pane() {
+    let dirs = Dirs::new("prop-command");
+    let dir = tagged_vault(&dirs, "Vault", &["Alpha", "Beta"]);
+    for same_note in [false, true] {
+        let mut app = open_app(&dir);
+        app.open("Alpha.md".into(), false);
+        app.split(false);
+        let target = if same_note { "Alpha.md" } else { "Beta.md" };
+        app.open(target.into(), false);
+        let mut win = Window::new();
+        win.run(&mut app, vec![]);
+        let ctx = win.ctx.clone();
+        app.apply(Act::AddProperty, &ctx);
+        win.run(&mut app, vec![]);
+        let shown = win.run(&mut app, vec![]);
+        assert_eq!(count(&shown, i18n::tr("Property name").as_ref()), 1, "same note: {same_note}");
+        win.type_over(&mut app, "kind");
+        win.enter(&mut app);
+        assert_eq!(text_of(&app, target), "---\ntags:\n  - one\nkind:\n---\nbody", "same note: {same_note}");
+        if !same_note {
+            assert_eq!(text_of(&app, "Alpha.md"), TAGGED);
+        }
+        app.set_text(Path::new(target), TAGGED.into());
+        app.flush();
+    }
+}
+
+/// What is typed into “Add tag” of one note is not in the field of another note's tags, and
+/// the keyboard does not follow to it; it is there again when the note is.
+#[test]
+fn a_tag_draft_stays_with_its_note() {
+    let dirs = Dirs::new("prop-tag-draft");
+    let dir = tagged_vault(&dirs, "Vault", &["Alpha", "Beta"]);
+    let mut app = open_app(&dir);
+    app.open("Alpha.md".into(), false);
+    app.open("Beta.md".into(), true);
+    let ctx = egui::Context::default();
+    app.apply(Act::SelectTab(0), &ctx);
+    assert_eq!(app.current().as_deref(), Some(Path::new("Alpha.md")));
+    let mut win = Window::new();
+
+    // the normal entry first
+    win.click_text(&mut app, "Add tag");
+    win.type_over(&mut app, "two");
+    win.enter(&mut app);
+    assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\n  - two\n---\nbody");
+    assert!(app.props.adding.is_empty(), "an entered tag leaves no draft");
+
+    win.click_text(&mut app, "Add tag");
+    win.type_over(&mut app, "draft");
+    app.apply(Act::SelectTab(1), &ctx);
+    let shown = win.run(&mut app, vec![]);
+    assert_eq!((count(&shown, "draft"), count(&shown, "Add tag")), (0, 1), "Beta's field is empty");
+    win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
+    win.enter(&mut app);
+    assert_eq!(text_of(&app, "Beta.md"), TAGGED);
+    assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\n  - two\n---\nbody");
+
+    app.apply(Act::SelectTab(0), &ctx);
+    assert_eq!(count(&win.run(&mut app, vec![]), "draft"), 1, "the draft waits in its own field");
+}
+
+/// The name field of a new property belongs to the note it was opened in.
+#[test]
+fn a_property_name_draft_stays_with_its_note() {
+    let dirs = Dirs::new("prop-name-draft");
+    let dir = tagged_vault(&dirs, "Vault", &["Alpha", "Beta"]);
+    let mut app = open_app(&dir);
+    app.open("Alpha.md".into(), false);
+    app.open("Beta.md".into(), true);
+    let ctx = egui::Context::default();
+    let name = i18n::tr("Property name");
+    let add = i18n::tr("+  Add property");
+    let mut win = Window::new();
+    for typed in ["sta", ""] {
+        app.apply(Act::SelectTab(0), &ctx);
+        win.click_text(&mut app, add.as_ref());
+        if !typed.is_empty() {
+            win.type_over(&mut app, typed);
+        }
+        app.apply(Act::SelectTab(1), &ctx);
+        let shown = win.run(&mut app, vec![]);
+        let draft = if typed.is_empty() { 0 } else { count(&shown, typed) };
+        assert_eq!((count(&shown, name.as_ref()), draft, count(&shown, add.as_ref())), (0, 0, 1), "Beta only offers to add one ({typed:?})");
+        win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
+        win.enter(&mut app);
+        assert_eq!((text_of(&app, "Alpha.md"), text_of(&app, "Beta.md")), (TAGGED.to_string(), TAGGED.to_string()), "{typed:?}");
+
+        app.apply(Act::SelectTab(0), &ctx);
+        win.run(&mut app, vec![]);
+        let shown = win.run(&mut app, vec![]);
+        if typed.is_empty() {
+            // nothing was typed: the field is gone with the visit
+            assert_eq!((count(&shown, name.as_ref()), count(&shown, add.as_ref())), (0, 1));
+            assert!(app.props.new_key.is_none());
+        } else {
+            // the name waits where it was typed, without taking the keyboard back
+            assert_eq!(count(&shown, typed), 1);
+            win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
+            assert_eq!(app.props.new_key.as_ref().map(|nk| nk.name.as_str()), Some(typed));
+            // and is entered as any other
+            win.click_text(&mut app, typed);
+            win.enter(&mut app);
+            assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\nsta:\n---\nbody");
+            app.set_text(Path::new("Alpha.md"), TAGGED.into());
+            app.flush();
+        }
+    }
+}
+
+/// A vault that is left takes its property drafts along: the note of the same name in the
+/// next vault has none.
+#[test]
+fn property_drafts_end_with_their_vault() {
+    let dirs = Dirs::new("prop-vault");
+    let one = tagged_vault(&dirs, "One", &["Plan"]);
+    let two = tagged_vault(&dirs, "Two", &["Plan"]);
+    for new_property in [false, true] {
+        let mut app = app_with(&[&one, &two]);
+        assert!(app.switch_vault(one.clone()));
+        app.watch = None;
+        let mut win = Window::new();
+        let field = if new_property { i18n::tr("+  Add property") } else { "Add tag".into() };
+        win.click_text(&mut app, field.as_ref());
+        win.type_over(&mut app, "draft");
+        assert_eq!(count(&win.run(&mut app, vec![]), "draft"), 1);
+
+        assert!(app.switch_vault(two.clone()));
+        app.watch = None;
+        assert!(app.props.adding.is_empty() && app.props.new_key.is_none());
+        let shown = win.run(&mut app, vec![]);
+        assert_eq!((count(&shown, "draft"), count(&shown, i18n::tr("Property name").as_ref())), (0, 0), "new property: {new_property}");
+        win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
+        win.enter(&mut app);
+        for v in [&one, &two] {
+            assert_eq!(fs::read_to_string(v.join("Plan.md")).unwrap(), TAGGED, "new property: {new_property}");
+        }
+    }
+}

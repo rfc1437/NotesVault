@@ -413,7 +413,7 @@ fn replace_in(lines: &[&str], old: &[(Prop, std::ops::Range<usize>)], body: usiz
     let between = |i: usize| !in_entry[i];
     // a block without entries goes away, unless comments still stand in it
     if props.is_empty() && !(1..end).any(|i| between(i) && lines[i].trim_start().starts_with('#')) {
-        return lines[body..].join("\n").trim_start_matches('\n').to_string();
+        return lines[body..].join("\n"); // the body as it is: its blank lines and line ends are the note's
     }
     // The entry each property was read from, looked up: by its key, and stray lines without
     // a key by their text. Equal ones are taken in the order they stand in.
@@ -582,10 +582,31 @@ fn ymd(s: &str) -> Option<jiff::civil::Date> {
 /// UI state of the property editor (kept between frames).
 #[derive(Default)]
 pub struct PropUi {
-    /// text typed into the "add tag/item" field, per property
-    pub adding: HashMap<String, String>,
-    /// name of a property being added
-    pub new_key: Option<String>,
+    /// text typed into an "add tag/item" field: each field (of one property, of one note, in
+    /// one pane) has its own, as the titles do
+    pub adding: HashMap<Field, String>,
+    /// name of a property being added, and where
+    pub new_key: Option<NewKey>,
+}
+
+/// One text field on the screen: its window and its id, which has the pane, the note and the
+/// property in it.
+type Field = (egui::ViewportId, egui::Id);
+
+/// The "property name" field: one at a time, in one pane, for one note.
+pub struct NewKey {
+    pub rel: PathBuf,
+    /// `None` until the pane that has the keyboard draws the note (asked for by a command)
+    pub field: Option<Field>,
+    pub name: String,
+    /// the field takes the focus once, when it appears
+    pub focus: bool,
+}
+
+impl NewKey {
+    pub fn new(rel: PathBuf, field: Option<Field>) -> Self {
+        Self { rel, field, name: String::new(), focus: true }
+    }
 }
 
 impl App {
@@ -593,7 +614,13 @@ impl App {
     pub(crate) fn properties_ui(&mut self, ui: &mut egui::Ui, rel: &Path, editable: bool, p: &Pal, acts: &mut Vec<Act>) {
         let text = self.note(rel).map(|n| n.text.clone()).unwrap_or_default();
         let mut props = parse(&text).map(|(pr, _)| pr).unwrap_or_default();
-        let adding_new = self.props.new_key.is_some() && editable;
+        let field = |ui: &egui::Ui, what: &str| (ui.ctx().viewport_id(), ui.make_persistent_id(("prop", rel, what)));
+        let new_field = field(ui, "\u{1}new"); // no key reads as this
+        // a command names the note only: the pane with the keyboard takes it
+        if let Some(nk) = self.props.new_key.as_mut().filter(|nk| nk.field.is_none() && nk.rel == rel && self.keys_here) {
+            nk.field = Some(new_field);
+        }
+        let adding_new = editable && self.props.new_key.as_ref().is_some_and(|nk| nk.field == Some(new_field));
         if props.is_empty() && !adding_new {
             return;
         }
@@ -667,12 +694,15 @@ impl App {
                                 });
                             }
                             if editable {
-                                let buf = self.props.adding.entry(prop.key.clone()).or_default();
-                                let r = ui.add(egui::TextEdit::singleline(buf).hint_text(if tag { "Add tag" } else { "Add item" }).frame(egui::Frame::NONE).desired_width(130.0));
+                                // its own id too: the focus does not pass to the field of another note
+                                let fid = field(ui, &prop.key);
+                                let mut buf = self.props.adding.remove(&fid).unwrap_or_default();
+                                let r = ui.add(egui::TextEdit::singleline(&mut buf).id(fid.1).hint_text(if tag { "Add tag" } else { "Add item" }).frame(egui::Frame::NONE).desired_width(130.0));
                                 if r.lost_focus() && !buf.trim().is_empty() {
                                     list.push((buf.trim().trim_start_matches('#').to_string(), false));
-                                    buf.clear();
                                     added = true;
+                                } else if !buf.is_empty() {
+                                    self.props.adding.insert(fid, buf);
                                 }
                             }
                         });
@@ -732,16 +762,18 @@ impl App {
             changed = true;
         }
         if editable {
-            if let Some(key) = &mut self.props.new_key {
+            if let Some(nk) = self.props.new_key.as_mut().filter(|_| adding_new) {
                 let mut done = None;
                 ui.horizontal(|ui| {
                     ui.add_space(30.0);
-                    let r = ui.add(egui::TextEdit::singleline(key).hint_text(crate::i18n::tr("Property name")).desired_width(key_w));
-                    if !r.has_focus() && !r.lost_focus() {
+                    let r = ui.add(egui::TextEdit::singleline(&mut nk.name).id(new_field.1).hint_text(crate::i18n::tr("Property name")).desired_width(key_w));
+                    if std::mem::take(&mut nk.focus) {
                         r.request_focus();
                     }
-                    if r.lost_focus() {
-                        done = Some(key.trim().to_string());
+                    // left without the field losing the focus on screen (its tab was switched
+                    // away): a name typed so far waits, an empty field goes
+                    if r.lost_focus() || (!r.has_focus() && nk.name.trim().is_empty()) {
+                        done = Some(nk.name.trim().to_string());
                     }
                 });
                 if let Some(k) = done {
@@ -755,7 +787,7 @@ impl App {
             } else {
                 let r = ui.add(egui::Label::new(RichText::new(crate::i18n::tr("+  Add property")).size(14.5).color(p.muted)).sense(Sense::click()));
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.props.new_key = Some(String::new());
+                    self.props.new_key = Some(NewKey::new(rel.to_path_buf(), Some(new_field)));
                 }
             }
         }

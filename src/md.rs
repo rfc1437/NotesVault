@@ -513,6 +513,18 @@ pub fn strip_block_id(s: &str) -> &str {
     s
 }
 
+/// `line` with its task box ticked or cleared: the box that makes the line a task (as
+/// `render` reads it), never a "[ ]" or "[x]" in its text. `None` for a line that is no task.
+pub fn toggle_task(line: &str) -> Option<String> {
+    let t = line.trim_start();
+    if !(t.starts_with("- [") || t.starts_with("* [")) || t.get(4..5) != Some("]") {
+        return None;
+    }
+    let at = line.len() - t.len() + 3;
+    let mark = if &line[at..at + 1] == " " { "x" } else { " " };
+    Some(format!("{}{mark}{}", &line[..at], &line[at + 1..]))
+}
+
 fn indent_of(l: &str) -> usize {
     l.len() - l.trim_start().len()
 }

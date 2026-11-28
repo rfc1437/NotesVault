@@ -1800,6 +1800,9 @@ impl App {
         // asked of the vault that is left: the same relative path is another file in the next one
         self.confirm_delete = None;
         self.renaming = None;
+        // the presentation and the property drafts are of a note of the vault that is left
+        self.slides = None;
+        self.props = Default::default();
         self.vault = Some(dir);
         self.snapped.borrow_mut().clear();
         *self.snap_list.borrow_mut() = None;
@@ -2432,7 +2435,9 @@ impl App {
                     if let Some(n) = self.note(&rel) {
                         let mut lines: Vec<String> = n.text.split('\n').map(String::from).collect();
                         if let Some(l) = lines.get_mut(line) {
-                            *l = if l.contains("[ ]") { l.replacen("[ ]", "[x]", 1) } else { l.replacen("[x]", "[ ]", 1).replacen("[X]", "[ ]", 1) };
+                            if let Some(t) = md::toggle_task(l) {
+                                *l = t;
+                            }
                         }
                         self.set_text(&rel, lines.join("\n"));
                         self.flush();
@@ -2540,8 +2545,8 @@ impl App {
                 }
             }
             Act::AddProperty => {
-                if matches!(self.tab(), Tab::Note(_)) {
-                    self.props.new_key = Some(String::new());
+                if let Tab::Note(rel) = self.tab() {
+                    self.props.new_key = Some(props::NewKey::new(rel, None));
                     if let Some(t) = self.tabs.get_mut(self.active) {
                         if t.mode == Mode::Source {
                             t.mode = Mode::Live;
