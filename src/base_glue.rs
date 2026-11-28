@@ -34,16 +34,12 @@ fn prop_value(s: &str, quoted: bool) -> Value {
     Value::Str(s.to_string())
 }
 
-fn embeds_in(text: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut rest = text;
-    while let Some(i) = rest.find("![[") {
-        let after = &rest[i + 3..];
-        let Some(e) = after.find("]]") else { break };
-        out.push(after[..e].split(['|', '#']).next().unwrap_or("").to_string());
-        rest = &after[e + 2..];
-    }
-    out
+/// Where the user wants an export saved (asked in a dialog).
+fn ask_csv(name: &str) -> Option<PathBuf> {
+    #[cfg(test)]
+    return crate::extras::review_tests::EXPORT_DIR.take().map(|dir| dir.join(format!("{name}.csv")));
+    #[cfg(not(test))]
+    rfd::FileDialog::new().set_file_name(format!("{name}.csv")).add_filter("CSV", &["csv"]).save_file()
 }
 
 impl App {
@@ -76,7 +72,7 @@ impl App {
             mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),
             tags: n.tags.clone(),
             links: n.links.clone(),
-            embeds: embeds_in(&n.text),
+            embeds: md::embeds(&n.text),
             props,
             source,
         }
@@ -197,7 +193,7 @@ impl App {
                 }
                 Out::ExportCsv(csv) => {
                     let name = base_rel.and_then(|r| r.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "export".into());
-                    if let Some(f) = rfd::FileDialog::new().set_file_name(format!("{name}.csv")).add_filter("CSV", &["csv"]).save_file() {
+                    if let Some(f) = ask_csv(&name) {
                         self.export(&f, csv.as_bytes());
                     }
                 }
@@ -227,8 +223,10 @@ impl App {
             bases::ui::set_vault(&vault);
             ui.push_id(("embedded-base", yaml.len(), view), |ui| {
                 for o in bases::ui::show(ui, &mut b, st, &ix, this, "", p, true, keys) {
-                    if let bases::ui::Out::Open(path, _) = o {
-                        clicks.push(Click::Open(path));
+                    match o {
+                        bases::ui::Out::Open(path, _) => clicks.push(Click::Open(path)),
+                        bases::ui::Out::ExportCsv(csv) => clicks.push(Click::ExportCsv(csv)),
+                        _ => {} // read only: neither the notes nor the base are changed from here
                     }
                 }
             });

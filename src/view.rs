@@ -745,6 +745,11 @@ impl App {
                         self.doc_backlinks_ui(ui, &rel, p, acts);
                     }
                     for c in clicks {
+                        if let Click::ExportCsv(csv) = c {
+                            // saved as from a base of its own; the file is named after the note
+                            self.base_outs(vec![bases::ui::Out::ExportCsv(csv)], Some(&rel), acts);
+                            continue;
+                        }
                         acts.push(match c {
                             Click::Link(t) => Act::OpenLink(t),
                             Click::Open(p) => Act::Open(p, false),
@@ -752,6 +757,7 @@ impl App {
                             Click::Task(l) => Act::ToggleTask(l),
                             Click::Fold(l) => Act::Fold(l),
                             Click::Url(u) => Act::OpenWeb(u),
+                            Click::ExportCsv(_) => continue,
                         });
                     }
                 });

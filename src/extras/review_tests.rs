@@ -25,6 +25,8 @@ thread_local! {
     pub(crate) static BEFORE_TRASH_MOVE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // Called with the final name once a new file's bytes are written, before it gets that name.
     pub(crate) static BEFORE_NEW_FILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    // The folder the save dialog of an export "answers" with; none: the dialog is cancelled.
+    pub(crate) static EXPORT_DIR: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
     pub(super) static BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub(super) static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }

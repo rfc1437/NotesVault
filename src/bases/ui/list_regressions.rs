@@ -982,3 +982,153 @@ fn base_history_ends_with_its_note_and_never_reaches_one_made_at_the_same_path()
         assert_eq!([bytes(a), bytes(b)], [other, was_b], "{how}");
     }
 }
+
+// ---- audit 4, 9, 10: the toolbar and the board by the mouse, an embedded base, `file.embeds` ----
+
+type Seen = Vec<(String, Rect)>;
+
+/// One frame in a window of a fixed size; returns the widgets with a text that it drew.
+fn seen_frame(ctx: &egui::Context, events: Vec<egui::Event>, draw: &mut dyn FnMut(&mut egui::Ui)) -> Seen {
+    ctx.enable_accesskit();
+    let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 900.0)));
+    let mut out = ctx.run_ui(egui::RawInput { focused: true, events, screen_rect, ..Default::default() }, |ui| draw(ui));
+    out.textures_delta.clear();
+    let nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+    let rect = |b: egui::accesskit::Rect| Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32));
+    nodes.iter().filter_map(|(_, n)| Some((n.label().or(n.value())?.to_string(), rect(n.bounds()?)))).collect()
+}
+
+/// Where the widget stands whose text is `label`, or ends with it.
+fn spot(seen: &Seen, label: &str) -> Rect {
+    let found = seen.iter().find(|(l, _)| l == label).or_else(|| seen.iter().find(|(l, _)| l.ends_with(label)));
+    found.unwrap_or_else(|| panic!("no “{label}” among {:?}", seen.iter().map(|s| &s.0).collect::<Vec<_>>())).1
+}
+
+fn has(seen: &Seen, label: &str) -> bool {
+    seen.iter().any(|(l, _)| l == label)
+}
+
+/// Press the mouse at `from`, move it to `to` and let go there (a click where both are one
+/// place). Returns what the frame drew in which the button came up.
+fn mouse(ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2, draw: &mut dyn FnMut(&mut egui::Ui)) -> Seen {
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    seen_frame(ctx, vec![egui::Event::PointerMoved(from)], draw);
+    seen_frame(ctx, vec![button(from, true)], draw);
+    if from != to {
+        for step in 1..=4 {
+            seen_frame(ctx, vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))], draw);
+        }
+    }
+    seen_frame(ctx, vec![button(to, false)], draw)
+}
+
+/// Audit 4. The toolbar went on with the number of the view that was just deleted: with the
+/// last one of the list that is a view the base has no more, and nothing was saved.
+#[test]
+fn deleting_the_view_listed_last_is_saved_and_the_first_view_is_drawn_in_the_same_frame() {
+    let base = b"views:\n  - type: table\n    name: First\n    order: [file.name]\n  - type: list\n    name: Last\n    filters: file.basename == \"B\"\n    order: [file.name]\n";
+    let (vault, mut app) = Vault::open("delete-last-view", &[("A.md", b"a"), ("B.md", b"b"), ("T.base", base)]);
+    let ctx = egui::Context::default();
+    app.open("T.base".into(), false);
+    ui_of(&mut app).view = 1;
+    let seen = {
+        let mut draw = |ui: &mut egui::Ui| app.panes_ui(ui, &mut vec![], &crate::md::pal(false));
+        let seen = seen_frame(&ctx, vec![], &mut draw);
+        assert!(has(&seen, "B") && !has(&seen, "A"), "the last view shows B alone: {:?}", seen.iter().map(|s| &s.0).collect::<Vec<_>>());
+        // the menu of the views is the button left of the results
+        let views = spot(&seen, "1 result").left_center() - Vec2::new(20.0, 0.0);
+        mouse(&ctx, views, views, &mut draw);
+        let delete = spot(&seen_frame(&ctx, vec![], &mut draw), "Delete view").center();
+        mouse(&ctx, delete, delete, &mut draw)
+    };
+    assert!(has(&seen, "A") && has(&seen, "B"), "the view that is left is drawn in the frame of the click: {:?}", seen.iter().map(|s| &s.0).collect::<Vec<_>>());
+    let (b, st) = &app.bases[Path::new("T.base")];
+    assert_eq!((b.views.len(), b.views[0].name.as_str(), st.view), (1, "First", 0));
+    let disk = std::fs::read_to_string(vault.0.join("T.base")).unwrap();
+    assert!(disk.contains("First") && !disk.contains("Last"), "{disk}");
+    assert_eq!(Base::parse(&disk).views.len(), 1);
+}
+
+/// What a kanban board asks for after one gesture of the mouse: `add` (the plus of the
+/// column “todo”), `drag` (the card A into the column “done”), `open` (a click on A).
+fn board(embedded: bool, gesture: &str) -> Vec<&'static str> {
+    let (_vault, mut app) = Vault::open(&format!("board-{embedded}-{gesture}"), &[("A.md", &status("todo")), ("B.md", &status("done"))]);
+    let ctx = egui::Context::default();
+    let mut base = Base::parse("views:\n  - type: kanban\n    name: Board\n    groupBy:\n      property: note.status\n      direction: DESC\n    order: [file.name]\n");
+    let mut state = BaseUi::default();
+    let ix = app.base_index();
+    let mut asked = vec![];
+    let mut draw = |ui: &mut egui::Ui| {
+        for o in show(ui, &mut base, &mut state, &ix, None, "", &crate::md::pal(false), embedded, true) {
+            asked.push(match o {
+                Out::Open(..) => "open",
+                Out::SetProp(..) | Out::PutProp(..) => "set",
+                Out::NewNote(_) => "new",
+                Out::Save => "save",
+                Out::ExportCsv(_) => "csv",
+            });
+        }
+    };
+    let seen = seen_frame(&ctx, vec![], &mut draw);
+    let (todo, done, card) = (spot(&seen, "todo"), spot(&seen, "done"), spot(&seen, "A").center());
+    let (from, to) = match gesture {
+        "add" => (egui::pos2(todo.left() + 250.0 - 14.0, todo.center().y), None), // the column is 250 wide, the plus stands at its right end
+        "drag" => (card, Some(done.center() + Vec2::new(60.0, 60.0))),
+        _ => (card, None),
+    };
+    mouse(&ctx, from, to.unwrap_or(from), &mut draw);
+    seen_frame(&ctx, vec![], &mut draw);
+    asked
+}
+
+/// Audit 9. A board embedded in a note took new cards and dropped ones, and asked for
+/// changes to the notes that nobody carried out.
+#[test]
+fn an_embedded_board_opens_its_cards_and_takes_neither_new_nor_dragged_ones() {
+    // the gestures do reach the board: as a tab it takes them
+    assert_eq!(board(false, "add"), ["new"]);
+    assert_eq!(board(false, "drag"), ["set"]);
+    assert_eq!(board(true, "add"), [""; 0]);
+    assert_eq!(board(true, "drag"), [""; 0]);
+    assert_eq!(board(true, "open"), ["open"]);
+}
+
+/// Audit 9. “Export CSV” of a base embedded in a note was shown and did nothing.
+#[test]
+fn export_csv_of_an_embedded_base_writes_the_file_the_user_chose() {
+    let note = b"```base\nviews:\n  - type: table\n    name: Notes\n    order: [file.name]\n```\n";
+    let (vault, mut app) = Vault::open("embedded-csv", &[("A.md", b"a"), ("N.md", note)]);
+    let ctx = egui::Context::default();
+    app.default_mode = crate::Mode::Reading;
+    app.open("N.md".into(), false);
+    let mut draw = |ui: &mut egui::Ui| app.panes_ui(ui, &mut vec![], &crate::md::pal(false));
+    let seen = seen_frame(&ctx, vec![], &mut draw);
+    let results = spot(&seen, "2 results").center();
+    mouse(&ctx, results, results, &mut draw);
+    let seen = seen_frame(&ctx, vec![], &mut draw);
+    assert!(!has(&seen, "Limit"), "an embedded base has no settings");
+    let export = spot(&seen, "Export CSV").center();
+    crate::extras::review_tests::EXPORT_DIR.set(Some(vault.0.clone()));
+    mouse(&ctx, export, export, &mut draw);
+    assert_eq!(std::fs::read_to_string(vault.0.join("N.csv")).unwrap(), "file name\nA\nN\n");
+}
+
+/// Audit 10. `file.embeds` took every `![[` of the text, also in code: a note that only
+/// writes about an embed was found by a base that looks for the notes showing a picture.
+#[test]
+fn file_embeds_are_the_embeds_markdown_draws_and_a_base_finds_notes_by_them() {
+    let real = "![[Real.png]] and [[Plain]]\n\\`![[After escape.png|200]]\\` ![[Note#Heading]]\n\n| ![[Cell.png\\|100]] |\n";
+    let code = "`![[Real.png]]` and ``a ` ![[Real.png]]``\n\n```md\n![[Real.png]]\n```\n\n~~~~\n![[Real.png]]\n~~~\n![[Real.png]]\n~~~~\n\n\\![[Real.png]] [[Real.png]] ![[ ]]\n";
+    let (_vault, mut app) = Vault::open("file-embeds", &[("Code.md", code.as_bytes()), ("Real.md", real.as_bytes())]);
+    let ix = app.base_index();
+    let row = |name: &str| &ix.rows[ix.rel_index(Path::new(name)).unwrap()];
+    assert_eq!(row("Real.md").embeds, ["Real.png", "After escape.png", "Note", "Cell.png"]);
+    assert_eq!(row("Code.md").embeds, [""; 0]);
+    // the links are the scanner's as before: an embed is one of them
+    assert_eq!(row("Real.md").links, ["Real.png", "Plain", "After escape.png", "Note", "Cell.png"]);
+    let base = Base::parse("filters: file.embeds.contains(link(\"Real.png\"))\nviews:\n  - type: table\n    order: [file.name, file.embeds]\n");
+    let res = run(&base, 0, &ix, None, "");
+    assert_eq!(res.errors, [""; 0]);
+    let found: Vec<(&str, String)> = res.groups.iter().flat_map(|g| &g.rows).map(|r| (ix.rows[r.row].basename.as_str(), display(&ix, &r.cells[1]))).collect();
+    assert_eq!(found, [("Real", "Real.png, After escape.png, Note, Cell.png".to_string())]);
+}

@@ -371,7 +371,15 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
     if !embedded {
         history_keys(ui, st, &mut out);
     }
+    let views = base.views.len();
     toolbar(ui, base, st, ix, &res, folder, p, embedded, &mut out);
+    // a view was deleted: what is drawn below is the view that is shown now, not the one that went
+    let (vi, res) = if base.views.len() < views {
+        st.view = st.view.min(base.views.len().saturating_sub(1));
+        (st.view, run(base, st.view, ix, this, st.search.as_deref().unwrap_or("")))
+    } else {
+        (vi, res)
+    };
     summary_form(ui, base, st, p, &mut out);
     draft_ui(ui, st, p);
     for e in res.errors.iter().take(3) {
@@ -383,7 +391,7 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
         "cards" => grouped(ui, &res, st, p, |ui, _, g, st, out| cards(ui, base, &view, g, ix, st, p, out), &mut out),
         "list" => grouped(ui, &res, st, p, |ui, _, g, _, out| list(ui, base, &view, g, &res.cols, ix, p, out), &mut out),
         "map" => super::map::map(ui, base, &view, &res, ix, &mut st.map, p, embedded, &mut out),
-        "kanban" => kanban(ui, base, &view, &res, ix, folder, p, &mut out),
+        "kanban" => kanban(ui, base, &view, &res, ix, folder, p, embedded, &mut out),
         _ => {
             let mut changed = false;
             grouped(ui, &res, st, p, |ui, gi, g, st, out| {
@@ -435,6 +443,7 @@ fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res:
     let props = known_props(base, ix);
     let mut save = false;
     let mut filter_shown = false;
+    let mut deleted = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // view menu
@@ -574,10 +583,14 @@ fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res:
                     }
                 });
                 st.view = 0;
-                save = true;
+                st.filter_buf = Default::default();
+                (save, deleted) = (true, true);
                 ui.close();
             }
         });
+        if deleted {
+            return; // `vi` and `res` are of the view that is gone: the rest of the toolbar comes with the next frame
+        }
         // results
         let rr = ui.add(egui::Button::new(RichText::new(format!("{} result{}", res.total, if res.total == 1 { "" } else { "s" })).size(13.5).color(p.muted)).frame(false).min_size(Vec2::new(0.0, 28.0)));
         menu(&rr, |ui| {
@@ -829,7 +842,7 @@ fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res:
             });
         });
     });
-    if !filter_shown {
+    if !filter_shown && !deleted {
         st.filter_buf = Default::default();
     }
     if save {
@@ -1451,12 +1464,13 @@ fn list(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, cols: &[String],
 }
 
 #[allow(clippy::too_many_arguments)]
-fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index, folder: &str, p: &Pal, out: &mut Vec<Out>) {
+fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index, folder: &str, p: &Pal, embedded: bool, out: &mut Vec<Out>) {
     let Some((gprop, _)) = &view.group else {
         ui.label(RichText::new(crate::i18n::tr("A Kanban view needs a property to group by. Open Group in the toolbar and choose one.")).color(p.muted));
         return;
     };
-    let key = note_key(gprop);
+    // embedded in a note the board is read only: no new cards, none dragged; a card still opens its note
+    let key = note_key(gprop).filter(|_| !embedded);
     let cols: Vec<String> = if view.order.is_empty() { vec!["file.name".into()] } else { view.order.clone() };
     egui::ScrollArea::horizontal().id_salt("kanban").show(ui, |ui| {
         ui.horizontal_top(|ui| {
@@ -1464,7 +1478,7 @@ fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index
             for (gi, g) in res.groups.iter().enumerate() {
                 let label = if g.label.is_empty() { "None".to_string() } else { g.label.clone() };
                 let frame = egui::Frame::new().fill(p.code_bg).corner_radius(10.0).inner_margin(10.0);
-                let (_, dropped) = ui.dnd_drop_zone::<usize, _>(frame, |ui| ui.vertical(|ui| {
+                let column = |ui: &mut egui::Ui| ui.vertical(|ui| {
                     ui.set_width(250.0);
                     ui.horizontal(|ui| {
                         ui.label(bold(RichText::new(&label).size(14.5)));
@@ -1480,12 +1494,22 @@ fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index
                     ui.add_space(6.0);
                     for orow in &g.rows {
                         ui.push_id((gi, orow.row), |ui| {
-                            ui.dnd_drag_source(Id::new(("kcard", gi, orow.row)), orow.row, |ui| card(ui, base, view, &cols, orow, ix, 250.0, p, out));
+                            if embedded {
+                                card(ui, base, view, &cols, orow, ix, 250.0, p, out);
+                            } else {
+                                ui.dnd_drag_source(Id::new(("kcard", gi, orow.row)), orow.row, |ui| card(ui, base, view, &cols, orow, ix, 250.0, p, out));
+                            }
                         });
                         ui.add_space(6.0);
                     }
                     ui.allocate_space(Vec2::new(250.0, 30.0));
-                }));
+                });
+                let dropped = if embedded {
+                    frame.show(ui, column);
+                    None
+                } else {
+                    ui.dnd_drop_zone::<usize, _>(frame, column).1
+                };
                 if let (Some(row), Some(k)) = (dropped, &key) {
                     let path = ix.rows[*row].rel.clone();
                     if ix.rows[*row].ext == "md" {

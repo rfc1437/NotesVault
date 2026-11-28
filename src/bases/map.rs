@@ -50,6 +50,31 @@ pub fn coords(v: &Value, ix: &Index) -> Option<(f64, f64)> {
     ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
 }
 
+/// The zoom levels a view allows and the one it opens with, of its `minZoom`, `maxZoom` and
+/// `defaultZoom`: numbers that are finite, within what tiles there are, the least no more
+/// than the most, and the first zoom between them. What is not such a number counts as not given.
+pub fn zooms(view: &View) -> (f64, f64, Option<f64>) {
+    let get = |k: &str| view.opt_f(k).map(|z| z as f64).filter(|z| z.is_finite()).map(|z| z.clamp(0.0, MAX_ZOOM));
+    let (a, b) = (get("minZoom").unwrap_or(1.0), get("maxZoom").unwrap_or(18.0));
+    let (min, max) = (a.min(b), a.max(b));
+    (min, max, get("defaultZoom").map(|z| z.clamp(min, max)))
+}
+
+/// Beyond the last tile level (19) the tiles are drawn larger: up to 8 times.
+const MAX_ZOOM: f64 = 22.0;
+
+/// The tiles under a window `w` × `h` whose left top is the world pixel (`ox`, `oy`) at
+/// `zoom`: the tile level, the size of a tile on screen, and the columns and rows. The
+/// columns go around the world (`rem_euclid`), the rows end with it.
+fn tiles(ox: f64, oy: f64, w: f64, h: f64, zoom: f64) -> (i64, f64, std::ops::RangeInclusive<i64>, std::ops::RangeInclusive<i64>) {
+    let zoom = if zoom.is_finite() { zoom.clamp(0.0, MAX_ZOOM) } else { 0.0 };
+    let zi = zoom.floor().min(19.0);
+    let ts = TILE * 2f64.powf(zoom - zi);
+    let n = 2f64.powf(zi) as i64;
+    let at = |v: f64| (v / ts).floor() as i64;
+    (zi as i64, ts, at(ox)..=at(ox + w), at(oy).max(0)..=at(oy + h).min(n - 1))
+}
+
 fn color(s: &str, fallback: Color32) -> Color32 {
     let s = s.trim();
     if let Some(h) = s.strip_prefix('#') {
@@ -94,14 +119,14 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
             Some((r.row, lat, lon, col))
         })
         .collect();
-    let height = if embedded { view.opt_f("mapHeight").unwrap_or(400.0) } else { ui.available_height().max(420.0) - 10.0 };
+    let height = if embedded { view.opt_f("mapHeight").filter(|h| h.is_finite()).map_or(400.0, |h| h.clamp(100.0, 4000.0)) } else { ui.available_height().max(420.0) - 10.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
     // first view: the given center/zoom, or all pins (redone on resize until the map is moved)
     if state.is_some_and(|s| s.auto.is_some_and(|sz| sz != rect.size())) {
         *state = None;
     }
+    let (min_z, max_z, zoom) = zooms(view);
     let st = state.get_or_insert_with(|| {
-        let zoom = view.opt_f("defaultZoom").map(|z| z as f64);
         if let Some((lat, lon)) = view.opt("center").and_then(|c| coords(&Value::Str(c), ix)) {
             return MapState { lat, lon, zoom: zoom.unwrap_or(5.0), auto: Some(rect.size()) };
         }
@@ -120,7 +145,8 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
         let (lat, lon) = unproject((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, 0.0);
         MapState { lat, lon, zoom: zoom.unwrap_or(fit), auto: Some(rect.size()) }
     });
-    let (min_z, max_z) = (view.opt_f("minZoom").unwrap_or(1.0) as f64, view.opt_f("maxZoom").unwrap_or(18.0) as f64);
+    // also a fitted zoom, and a view whose limits changed in its file while it was shown
+    st.zoom = st.zoom.clamp(min_z, max_z);
     // pan and zoom
     let (cx, cy) = project(st.lat, st.lon, st.zoom);
     let (mut cx, mut cy) = (cx - resp.drag_delta().x as f64, cy - resp.drag_delta().y as f64);
@@ -150,23 +176,19 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 6.0, if dark { Color32::from_rgb(0x26, 0x2a, 0x30) } else { Color32::from_rgb(0xe8, 0xec, 0xef) });
     // tiles
-    let zi = st.zoom.floor().clamp(0.0, 19.0);
-    let scale = 2f64.powf(st.zoom - zi);
-    let ts = TILE * scale;
-    let n = 2f64.powf(zi) as i64;
     let (ox, oy) = (cx - rect.width() as f64 / 2.0, cy - rect.height() as f64 / 2.0);
     let tmpl = view.opt("mapTiles").filter(|t| t.contains("{z}")).unwrap_or_else(|| {
         let style = if dark { "World_Dark_Gray_Base" } else { "World_Light_Gray_Base" };
         format!("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/{style}/MapServer/tile/{{z}}/{{y}}/{{x}}")
     });
-    let (tx0, ty0) = ((ox / ts).floor() as i64, (oy / ts).floor() as i64);
-    let (tx1, ty1) = (((ox + rect.width() as f64) / ts).floor() as i64, ((oy + rect.height() as f64) / ts).floor() as i64);
+    let (zi, ts, txs, tys) = tiles(ox, oy, rect.width() as f64, rect.height() as f64, st.zoom);
+    let n = 1i64 << zi;
     let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     tui.set_clip_rect(rect.intersect(ui.clip_rect()));
-    for ty in ty0.max(0)..=ty1.min(n - 1) {
-        for tx in tx0..=tx1 {
+    for ty in tys {
+        for tx in txs.clone() {
             let wx = tx.rem_euclid(n);
-            let url = tmpl.replace("{z}", &(zi as i64).to_string()).replace("{x}", &wx.to_string()).replace("{y}", &ty.to_string());
+            let url = tmpl.replace("{z}", &zi.to_string()).replace("{x}", &wx.to_string()).replace("{y}", &ty.to_string());
             let min = Pos2::new(rect.left() + (tx as f64 * ts - ox) as f32, rect.top() + (ty as f64 * ts - oy) as f32);
             let r = Rect::from_min_size(min, Vec2::splat(ts as f32 + 0.5));
             egui::Image::new(url).paint_at(&tui, r);
@@ -245,5 +267,44 @@ mod tests {
         assert_eq!(coords(&Value::Str("48.8, 2.3".into()), &ix), Some((48.8, 2.3)));
         assert_eq!(coords(&Value::List(vec![Value::Str("48.8".into()), Value::Num(2.3)]), &ix), Some((48.8, 2.3)));
         assert_eq!(coords(&Value::Str("hello".into()), &ix), None);
+    }
+
+    /// Audit 6. `defaultZoom: -50` made tiles of a millionth of a pixel and the map went
+    /// through every one of them; a zoom that is no number went on into the projection.
+    #[test]
+    fn zoom_settings_are_bounded_before_a_tile_is_counted() {
+        let view = |y: &str| Base::parse(&format!("views:\n  - type: map\n{y}")).views[0].clone();
+        // what was right stays as it is
+        assert_eq!(zooms(&view("")), (1.0, 18.0, None));
+        assert_eq!(zooms(&view("    minZoom: 3\n    maxZoom: 12\n    defaultZoom: 7.5\n")), (3.0, 12.0, Some(7.5)));
+        assert_eq!(zooms(&view("    minZoom: 0\n    maxZoom: 19\n    defaultZoom: 0\n")), (0.0, 19.0, Some(0.0)));
+        // out of order, out of the limits
+        assert_eq!(zooms(&view("    minZoom: 12\n    maxZoom: 3\n    defaultZoom: 15\n")), (3.0, 12.0, Some(12.0)));
+        assert_eq!(zooms(&view("    minZoom: 4\n    defaultZoom: -50\n")), (4.0, 18.0, Some(4.0)));
+        let (w, h) = (1600.0, 1000.0);
+        let most = ((w / TILE) as i64 + 2) * ((h / TILE) as i64 + 2);
+        let count = |zoom: f64| {
+            let (cx, cy) = project(60.0, 179.0, zoom.clamp(0.0, MAX_ZOOM));
+            let (zi, ts, xs, ys) = tiles(cx - w / 2.0, cy - h / 2.0, w, h, zoom);
+            assert!((0..=19).contains(&zi) && (TILE..=TILE * 8.0).contains(&ts), "zoom {zoom}: level {zi}, tiles of {ts}");
+            (xs.end() - xs.start() + 1).max(0) * (ys.end() - ys.start() + 1).max(0)
+        };
+        let odd = ["-1e30", "1e30", "-50", "40", "nan", "inf", "-inf", ".nan", ".inf", "-.inf", "abc", "5"];
+        for min in odd {
+            for max in odd {
+                for first in odd {
+                    let (lo, hi, z) = zooms(&view(&format!("    minZoom: {min}\n    maxZoom: {max}\n    defaultZoom: {first}\n")));
+                    assert!(0.0 <= lo && lo <= hi && hi <= MAX_ZOOM && z.is_none_or(|z| lo <= z && z <= hi), "{min} {max} {first}: {lo} {hi} {z:?}");
+                    for zoom in [lo, hi, z.unwrap_or(lo)] {
+                        let n = count(zoom);
+                        assert!((1..=most).contains(&n), "{min} {max} {first}: {n} tiles at zoom {zoom}");
+                    }
+                }
+            }
+        }
+        // and should such a zoom come to the tiles after all
+        for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -50.0, 1e9] {
+            assert!(count(zoom) <= most, "zoom {zoom}");
+        }
     }
 }

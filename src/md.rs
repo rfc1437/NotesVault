@@ -158,6 +158,16 @@ pub fn wikilinks(text: &str) -> Vec<(String, String)> {
     links.collect()
 }
 
+/// The targets of the embeds `![[Target]]` of `text`: the links (`link_spans`: none in code)
+/// with a `!` before them that no backslash takes away.
+pub fn embeds(text: &str) -> Vec<String> {
+    let embed = |r: &std::ops::Range<usize>| {
+        let before = text[..r.start - 2].strip_suffix('!')?;
+        (before.bytes().rev().take_while(|c| *c == b'\\').count() % 2 == 0).then(|| link_target(&text[r.clone()]).trim().to_string()).filter(|t| !t.is_empty())
+    };
+    link_spans(text).iter().filter_map(embed).collect()
+}
+
 /// The lines of `text` with a link whose target `hit` takes.
 pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
     let mut out: Vec<&str> = vec![];
@@ -388,6 +398,8 @@ pub enum Click {
     Fold(usize),
     /// a web link, when web links open inside the app
     Url(String),
+    /// the rows of an embedded base as CSV, to be saved where the user says
+    ExportCsv(String),
 }
 
 /// What the renderer needs to know about the vault.
