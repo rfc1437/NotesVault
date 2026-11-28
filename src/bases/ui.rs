@@ -223,14 +223,13 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
     ui.add_space(6.0);
     let view = base.views[vi].clone();
     match view.kind.as_str() {
-        "cards" => grouped(ui, &res, st, p, |ui, g, st, out| cards(ui, base, &view, g, ix, st, p, out), &mut out),
-        "list" => grouped(ui, &res, st, p, |ui, g, _, out| list(ui, base, &view, g, &res.cols, ix, p, out), &mut out),
+        "cards" => grouped(ui, &res, st, p, |ui, _, g, st, out| cards(ui, base, &view, g, ix, st, p, out), &mut out),
+        "list" => grouped(ui, &res, st, p, |ui, _, g, _, out| list(ui, base, &view, g, &res.cols, ix, p, out), &mut out),
         "map" => super::map::map(ui, base, &view, &res, ix, &mut st.map, p, embedded, &mut out),
         "kanban" => kanban(ui, base, &view, &res, ix, folder, p, &mut out),
         _ => {
             let mut changed = false;
-            grouped(ui, &res, st, p, |ui, g, st, out| {
-                let gi = res.groups.iter().position(|x| std::ptr::eq(x, g)).unwrap_or(0);
+            grouped(ui, &res, st, p, |ui, gi, g, st, out| {
                 egui::ScrollArea::horizontal().id_salt("table-x").auto_shrink([false, true]).show(ui, |ui| changed |= table(ui, base, vi, gi, g, &res, ix, st, p, embedded, out));
             }, &mut out);
             if changed {
@@ -246,7 +245,7 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
 }
 
 /// Draw each group (with a collapsible heading when grouped).
-fn grouped(ui: &mut egui::Ui, res: &Results, st: &mut BaseUi, p: &Pal, mut each: impl FnMut(&mut egui::Ui, &Group, &mut BaseUi, &mut Vec<Out>), out: &mut Vec<Out>) {
+fn grouped(ui: &mut egui::Ui, res: &Results, st: &mut BaseUi, p: &Pal, mut each: impl FnMut(&mut egui::Ui, usize, &Group, &mut BaseUi, &mut Vec<Out>), out: &mut Vec<Out>) {
     for (gi, g) in res.groups.iter().enumerate() {
         if g.key.is_some() {
             let open = !st.collapsed.contains(&g.label);
@@ -269,7 +268,7 @@ fn grouped(ui: &mut egui::Ui, res: &Results, st: &mut BaseUi, p: &Pal, mut each:
                 continue;
             }
         }
-        ui.push_id(("group", gi), |ui| each(ui, g, st, out));
+        ui.push_id(("group", gi), |ui| each(ui, gi, g, st, out));
     }
 }
 
@@ -820,6 +819,10 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         if let (Value::Bool(b), Some(k)) = (v, &key) {
                             let mut b = *b;
                             if ui.checkbox(&mut b, "").changed() {
+                                st.undo.push(vec![(row.path.clone(), k.clone(), source_of(row, k).cloned(), Some(b.to_string()))]);
+                                st.redo.clear();
+                                // the box takes the click from the cell: select it here, so that undo has a table to go to
+                                st.sel = Some((gi, (ri, ci), (ri, ci)));
                                 out.push(Out::SetProp(row.path.clone(), k.clone(), Some(b.to_string())));
                             }
                             return;

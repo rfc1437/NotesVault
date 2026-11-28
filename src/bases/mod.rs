@@ -390,13 +390,18 @@ pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str
     // group
     let mut groups: Vec<Group> = vec![];
     if let Some((_, desc)) = &view.group {
+        // label -> place in `groups`: one lookup per row, not a walk over all groups
+        let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for (row, cells, _, gk) in hits {
             let gks = if let Value::List(l) = &gk { if l.is_empty() { vec![Value::Null] } else { l.clone() } } else { vec![gk] };
             for k in gks {
                 let label = display(ix, &k);
-                match groups.iter_mut().find(|g| g.label == label) {
-                    Some(g) => g.rows.push(OutRow { row, cells: cells.clone() }),
-                    None => groups.push(Group { key: Some(k), label, rows: vec![OutRow { row, cells: cells.clone() }], summaries: vec![] }),
+                match at.get(&label) {
+                    Some(&gi) => groups[gi].rows.push(OutRow { row, cells: cells.clone() }),
+                    None => {
+                        at.insert(label.clone(), groups.len());
+                        groups.push(Group { key: Some(k), label, rows: vec![OutRow { row, cells: cells.clone() }], summaries: vec![] });
+                    }
                 }
             }
         }
@@ -406,8 +411,13 @@ pub fn run(base: &Base, vi: usize, ix: &Index, this: Option<usize>, search: &str
         });
         if let Some(order) = &view.group_order {
             // listed groups first, in that order; the rest keep their sorted place after them
-            let want = |l: &str| order.iter().position(|o| o == l || (o == "null" && l.is_empty())).unwrap_or(usize::MAX);
-            groups.sort_by_key(|g| want(&g.label));
+            let mut place: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+            for (i, o) in order.iter().enumerate() {
+                place.entry(o).or_insert(i); // the first of a label listed twice counts
+            }
+            let at = |l: &str| place.get(l).copied().unwrap_or(usize::MAX);
+            // "null" in the order also names the group without a value
+            groups.sort_by_cached_key(|g| if g.label.is_empty() { at("").min(at("null")) } else { at(&g.label) });
         }
     } else {
         groups.push(Group { key: None, label: String::new(), rows: hits.into_iter().map(|(row, cells, _, _)| OutRow { row, cells }).collect(), summaries: vec![] });
@@ -434,7 +444,8 @@ pub const SUMMARIES: [&str; 14] = ["Average", "Min", "Max", "Sum", "Range", "Med
 
 /// One summary over the values of a column.
 pub fn summary(name: &str, vals: &[Value], base: &Base, ix: &Index) -> String {
-    let nums: Vec<f64> = vals.iter().filter_map(|v| if let Value::Num(n) = v { Some(*n) } else { v.num().filter(|_| matches!(v, Value::Str(_))) }).collect();
+    // NaN and the infinities are no numbers to summarize: one of them would be the whole result
+    let nums: Vec<f64> = vals.iter().filter_map(|v| if let Value::Num(n) = v { Some(*n) } else { v.num().filter(|_| matches!(v, Value::Str(_))) }).filter(|n| n.is_finite()).collect();
     let dates: Vec<jiff::civil::DateTime> = vals.iter().filter_map(|v| if let Value::Date(d, _) = v { Some(*d) } else { None }).collect();
     let f = expr::fmt_num;
     let mean = || nums.iter().sum::<f64>() / nums.len() as f64;
@@ -451,7 +462,7 @@ pub fn summary(name: &str, vals: &[Value], base: &Base, ix: &Index) -> String {
         "Range" if !nums.is_empty() => f(nums.iter().cloned().fold(f64::MIN, f64::max) - nums.iter().cloned().fold(f64::MAX, f64::min)),
         "Median" if !nums.is_empty() => {
             let mut v = nums.clone();
-            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v.sort_by(f64::total_cmp);
             let m = v.len() / 2;
             f(if v.len() % 2 == 0 { (v[m - 1] + v[m]) / 2.0 } else { v[m] })
         }
@@ -538,5 +549,81 @@ mod tests {
         assert_eq!(again.formula_src, b.formula_src);
         assert_eq!(run(&again, 0, &ix, None, "").total, 1);
         assert_eq!(summary("Sum", &[Value::Num(1.0), Value::Num(2.5)], &b, &ix), "3.5");
+    }
+
+    fn row(n: &str, props: Vec<(&str, Value)>) -> Row {
+        Row { path: format!("{n}.md"), name: format!("{n}.md"), basename: n.into(), ext: "md".into(), props: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn numeric_summaries_ignore_nan_and_infinities() {
+        // a formula column as a base really makes one: 0/0 is NaN, ±1/0 the infinities
+        let pairs = [(0.0, 0.0), (1.0, 0.0), (4.0, 2.0), (-1.0, 0.0), (8.0, 2.0), (6.0, 2.0)];
+        let rows: Vec<Row> = pairs.iter().enumerate().map(|(i, (a, b))| row(&format!("N{i}"), vec![("a", Value::Num(*a)), ("b", Value::Num(*b))])).collect();
+        let ix = Index::new(rows);
+        for (name, want) in [("Median", "3"), ("Average", "3"), ("Min", "2"), ("Max", "4"), ("Sum", "9"), ("Range", "2"), ("Stddev", "0.816")] {
+            let b = Base::parse(&format!("formulas:\n  r: \"a / b\"\nviews:\n  - type: table\n    order: [formula.r]\n    summaries:\n      formula.r: {name}\n"));
+            let r = run(&b, 0, &ix, None, "");
+            let cells: Vec<f64> = r.groups[0].rows.iter().map(|o| o.cells[0].num().unwrap()).collect();
+            assert_eq!(cells.iter().filter(|n| !n.is_finite()).count(), 3, "the column must hold the nonfinite values: {cells:?}");
+            assert_eq!(r.groups[0].summaries[0].as_deref(), Some(want), "{name}");
+        }
+        // an even count of finite values, with NaN of either sign and in text
+        let b = Base::parse("");
+        let vals = [Value::Num(f64::NAN), Value::Num(1.0), Value::Num(-f64::NAN), Value::Str("NaN".into()), Value::Str("inf".into()), Value::Num(2.0)];
+        assert_eq!(summary("Median", &vals, &b, &ix), "1.5");
+        // nothing finite is nothing to summarize
+        let none = [Value::Num(f64::NAN), Value::Num(f64::INFINITY), Value::Num(f64::NEG_INFINITY)];
+        for name in ["Median", "Average", "Min", "Max", "Range", "Stddev"] {
+            assert_eq!(summary(name, &none, &b, &ix), "—", "{name}");
+        }
+        assert_eq!(summary("Sum", &none, &b, &ix), "0");
+        assert_eq!(summary("Filled", &none, &b, &ix), "3"); // counted as cells all the same
+    }
+
+    #[test]
+    fn grouping_keeps_rows_lists_order_and_summaries() {
+        let s = |t: &str| Value::Str(t.into());
+        let ix = Index::new(vec![
+            row("A", vec![("g", Value::List(vec![s("x"), s("y")])), ("n", Value::Num(1.0))]),
+            row("B", vec![("g", Value::List(vec![])), ("n", Value::Num(2.0))]),
+            row("C", vec![("g", s("y")), ("n", Value::Num(4.0))]),
+            row("D", vec![("n", Value::Num(8.0))]),
+            row("E", vec![("g", Value::List(vec![s("x"), s("x")])), ("n", Value::Num(16.0))]),
+            row("F", vec![("g", s("z")), ("n", Value::Num(32.0))]),
+            row("G", vec![("g", s("null")), ("n", Value::Num(64.0))]),
+        ]);
+        let got = |extra: &str| -> Vec<(String, String, String)> {
+            let b = Base::parse(&format!("views:\n  - type: table\n    order: [file.name, n]\n    summaries:\n      n: Sum\n{extra}"));
+            let r = run(&b, 0, &ix, None, "");
+            assert_eq!(r.total, 7);
+            r.groups.iter().map(|g| (g.label.clone(), g.rows.iter().map(|o| ix.rows[o.row].basename.as_str()).collect(), g.summaries[1].clone().unwrap())).collect()
+        };
+        let want = |v: &[(&str, &str, &str)]| -> Vec<(String, String, String)> { v.iter().map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())).collect() };
+        // a note is in each group of its list, twice where the list names one twice; no value and an empty list are one group, last
+        let asc = [("null", "G", "64"), ("x", "AEE", "33"), ("y", "AC", "5"), ("z", "F", "32"), ("", "BD", "10")];
+        assert_eq!(got("    groupBy: g\n"), want(&asc));
+        let mut desc = asc;
+        desc.reverse();
+        assert_eq!(got("    groupBy:\n      property: g\n      direction: DESC\n"), want(&desc));
+        // listed groups first ("null" names the group without a value too, the first listing of a label counts), the rest as sorted
+        assert_eq!(got("    groupBy: g\n    groupOrder: [z, \"null\", y, z]\n"), want(&[asc[3], asc[0], asc[4], asc[2], asc[1]]));
+        assert_eq!(got("    groupBy: g\n    groupOrder: [y, \"\"]\n"), want(&[asc[2], asc[4], asc[0], asc[1], asc[3]]));
+    }
+
+    #[test]
+    fn many_groups_keep_first_seen_rows_and_sorted_order() {
+        // every row its own group and a second, shared by ten: what the per-row walk over all groups made slow
+        let n = 20_000;
+        let ix = Index::new((0..n).map(|i| row(&format!("R{i}"), vec![("g", Value::List(vec![Value::Num((n - i) as f64), Value::Str(format!("s{}", i % 10))]))])).collect());
+        let b = Base::parse("views:\n  - type: table\n    groupBy: g\n    groupOrder: [s3]\n");
+        let r = run(&b, 0, &ix, None, "");
+        assert_eq!(r.groups.len(), n + 10);
+        assert_eq!(r.groups[0].label, "s3");
+        assert_eq!(r.groups[0].rows.iter().map(|o| o.row).collect::<Vec<_>>(), (3..n).step_by(10).collect::<Vec<_>>());
+        assert_eq!(r.groups.iter().map(|g| g.rows.len()).sum::<usize>(), 2 * n);
+        let nums: Vec<&Group> = r.groups.iter().filter(|g| matches!(g.key, Some(Value::Num(_)))).collect();
+        assert_eq!(nums.len(), n);
+        assert!(nums.iter().enumerate().all(|(i, g)| g.label == (i + 1).to_string() && g.rows.len() == 1 && g.rows[0].row == n - 1 - i));
     }
 }

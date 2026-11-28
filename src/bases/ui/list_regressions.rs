@@ -367,3 +367,61 @@ fn inline_editor_commits_explicit_type_changes_but_preserves_unedited_values() {
     frame(vec![key(egui::Key::Z, egui::Modifiers { shift: true, ..command })], &mut state);
     assert_eq!(saved_values(&vault), typed);
 }
+
+#[test]
+fn clicking_a_checkbox_cell_records_undo_and_clears_redo() {
+    use egui::{Event, PointerButton, pos2};
+    let (vault, mut app) = Vault::open("checkbox-history", &[("A.md", b"---\nkeep: 1\ndone: false\n---\nbody")]);
+    let ctx = egui::Context::default();
+    let mut base = Base::parse("views:\n  - type: table\n    order: [note.done]");
+    let mut state = BaseUi::default();
+    let pal = crate::md::pal(false);
+    // one frame of the real table with these events; what it asks for is done as the app does it
+    let mut frame = |state: &mut BaseUi, events: Vec<Event>| -> usize {
+        let ix = app.base_index();
+        let result = run(&base, 0, &ix, None, "");
+        let mut actions = vec![];
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            table(ui, &mut base, 0, 0, &result.groups[0], &result, &ix, state, &pal, false, &mut actions);
+        })
+        .textures_delta
+        .clear();
+        let n = actions.len();
+        app.base_outs(actions, None, &mut vec![]);
+        n
+    };
+    let done = || {
+        let file = std::fs::read_to_string(vault.0.join("A.md")).unwrap();
+        assert!(file.lines().any(|line| line == "keep: 1"), "an unrelated property changed");
+        file.lines().find_map(|line| line.strip_prefix("done: ").map(str::to_string)).unwrap()
+    };
+    type Frame<'a> = &'a mut dyn FnMut(&mut BaseUi, Vec<Event>) -> usize;
+    let click = |frame: Frame, state: &mut BaseUi, at: egui::Pos2| {
+        let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(state, vec![Event::PointerMoved(at)]) + frame(state, vec![button(true)]) + frame(state, vec![button(false)])
+    };
+    // find the box: the first place down the column where a click sets the property
+    let at = (0..40).map(|i| pos2(14.0, 2.0 + 3.0 * i as f32)).find(|at| click(&mut frame, &mut state, *at) > 0 || done() != "false").expect("a click must reach the checkbox");
+    assert_eq!(done(), "true");
+    assert_eq!((state.undo.len(), state.redo.len()), (1, 0));
+    let z = |frame: Frame, state: &mut BaseUi, redo| {
+        let key = Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers { command: true, shift: redo, ..Default::default() } };
+        frame(state, vec![Event::PointerGone]);
+        frame(state, vec![key])
+    };
+    assert_eq!(z(&mut frame, &mut state, false), 1, "undo must reach the clicked cell");
+    assert_eq!(done(), "false");
+    assert_eq!(z(&mut frame, &mut state, true), 1);
+    assert_eq!(done(), "true");
+    assert_eq!(z(&mut frame, &mut state, false), 1);
+    assert_eq!(done(), "false");
+    // a new click is a new edit: what was undone can no longer be redone
+    assert_eq!(state.redo.len(), 1);
+    assert_eq!(click(&mut frame, &mut state, at), 1);
+    assert_eq!(done(), "true");
+    assert_eq!((state.undo.len(), state.redo.len()), (1, 0));
+    assert_eq!(z(&mut frame, &mut state, true), 0);
+    assert_eq!(done(), "true");
+    assert_eq!(z(&mut frame, &mut state, false), 1);
+    assert_eq!(done(), "false");
+}
