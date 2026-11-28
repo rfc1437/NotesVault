@@ -1115,7 +1115,7 @@ struct App {
     stacked: bool,
     popouts: Vec<panes::PopOut>,
     popout_n: u64,
-    /// pane being drawn (1000: a window of its own)
+    /// pane being drawn (POPOUT_PANE in a separate window)
     pane_key: usize,
     /// the tab being drawn is the one the keyboard works on: the active tab of the focused
     /// pane (or of a window of its own). A base shown elsewhere leaves the keys alone.
@@ -1129,7 +1129,7 @@ struct App {
     web_links: bool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     /// the native view of each web tab (by `TabS::id`) with the address it shows
-    webviews: HashMap<u64, (wry::WebView, String)>,
+    webviews: HashMap<u64, (wry::WebView, String, u16)>,
     /// Edit ▸ Substitutions
     smart_quotes: bool,
     smart_dashes: bool,
@@ -1675,17 +1675,9 @@ impl App {
             "split_right" => acts.push(Act::Split(false)),
             "split_down" => acts.push(Act::Split(true)),
             "reload" => {
-                self.flush();
-                // read everything again, except what could not be saved: that is only here
-                self.bases.retain(|k, _| self.dirty.contains_key(k));
-                self.canvases.retain(|k, _| self.dirty.contains_key(k));
-                self.known.retain(|k, _| self.dirty.contains_key(k));
-                self.notes.iter_mut().for_each(|n| n.stamp = None); // every file, also one that looks unchanged
+                // Rescan checks every cached base and canvas against disk, preserving its editor.
+                self.notes.iter_mut().for_each(|n| n.stamp = None);
                 self.rescan();
-                // every tab shows its file again, not the current one alone
-                let mut shown = vec![];
-                self.each_shown_tab(&mut |t| shown.push(t.clone()));
-                shown.iter().for_each(|t| self.load_doc(t));
                 let t = self.tab();
                 self.show_tab(t, false, false);
             }
@@ -1772,11 +1764,10 @@ impl App {
         self.tabs.clear();
         self.hist.clear();
         for (tab, mode) in tabs {
-            self.tabs.push(TabS::new(Tab::Empty, mode));
+            self.tabs.push(TabS::new(tab.clone(), mode));
             self.active = self.tabs.len() - 1;
             // what the tabs before held stays for those that come back: view, undo, typed text
             self.place_tab(tab, false, true);
-            self.tabs[self.active].mode = mode;
         }
         self.active = active;
         let t = self.tab();
@@ -2004,7 +1995,9 @@ impl App {
         }
         self.live_edit = None;
         self.load_doc(&tab);
-        if let Some(i) = self.tabs.iter().position(|t| t.tab == tab) {
+        let existing = self.tabs.get(self.active).filter(|t| t.tab == tab).map(|_| self.active)
+            .or_else(|| self.tabs.iter().position(|t| t.tab == tab));
+        if let Some(i) = existing {
             self.active = i;
         } else if new_tab || self.tabs.is_empty() {
             let mode = if self.default_reading { Mode::Reading } else { self.default_mode };

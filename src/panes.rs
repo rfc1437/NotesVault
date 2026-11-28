@@ -5,6 +5,8 @@
 //! `self.tabs`.
 use super::*;
 
+const POPOUT_PANE: usize = usize::MAX;
+
 #[derive(Default)]
 pub struct Pane {
     tabs: Vec<TabS>,
@@ -149,6 +151,11 @@ impl App {
     /// whenever tabs went, and once a frame for what was settled meanwhile (a save that went
     /// through on a later try).
     pub(crate) fn release_closed(&mut self) {
+        // While drawing a pop-out the main pane and the other pop-outs are temporarily off App.
+        // The end-of-frame sweep sees all of them again.
+        if self.pane_key == POPOUT_PANE {
+            return;
+        }
         if self.known.is_empty() && self.written.is_empty() && self.canvases.is_empty() && self.bases.is_empty() {
             return;
         }
@@ -399,7 +406,7 @@ impl App {
             let mut pane = std::mem::take(&mut po.pane);
             ctx.show_viewport_immediate(po.id, builder, |ui, _class| {
                 self.swap_with(&mut pane);
-                self.pane_key = 1000;
+                let previous_pane = std::mem::replace(&mut self.pane_key, POPOUT_PANE);
                 self.keys_here = true; // a window has its own keyboard input
                 let mut acts = vec![];
                 egui::Panel::top("ptabs").exact_size(36.0).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
@@ -431,6 +438,7 @@ impl App {
                     open = false;
                 }
                 self.swap_with(&mut pane);
+                self.pane_key = previous_pane;
             });
             po.pane = pane;
             open
@@ -676,7 +684,7 @@ impl App {
             say("Enter an address above.");
         } else if !cfg!(any(target_os = "macos", target_os = "windows")) {
             say("Web pages open in your browser on this system.");
-        } else if self.pane_key == 1000 {
+        } else if self.pane_key == POPOUT_PANE {
             // ponytail: the native view is a child of the main window; build one per window if pages should show here
             say("Web pages are shown in the main window.");
         } else {
@@ -722,13 +730,13 @@ impl App {
         {
             let z = ctx.zoom_factor();
             let bounds = |r: Rect| wry::Rect { position: wry::dpi::LogicalPosition::new(r.left() * z, r.top() * z).into(), size: wry::dpi::LogicalSize::new(r.width() * z, r.height() * z).into() };
-            // The view of a tab lives as long as the tab can show it: one behind another tab
-            // keeps its page, one that closed (or left for a window) is freed at once.
+            // Closed tabs release their views immediately. Hidden pages retain the existing idle limit.
             self.webviews.retain(|k, _| main.contains(k));
             let covered = self.settings || self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some();
-            for (k, (wv, url)) in self.webviews.iter_mut() {
+            for (k, (wv, url, idle)) in self.webviews.iter_mut() {
                 match want.iter().find(|(wk, _, _)| wk == k) {
                     Some((_, u, r)) => {
+                        *idle = 0;
                         let _ = wv.set_bounds(bounds(*r));
                         let _ = wv.set_visible(!covered);
                         if u != url {
@@ -737,14 +745,16 @@ impl App {
                         }
                     }
                     None => {
+                        *idle += 1;
                         let _ = wv.set_visible(false);
                     }
                 }
             }
-            for (k, u, r) in want {
+            self.webviews.retain(|_, (_, _, idle)| *idle < 600);
+            for (k, u, r) in want.into_iter().filter(|(k, _, _)| main.contains(k)) {
                 if !self.webviews.contains_key(&k) {
-                    if let Ok(wv) = wry::WebViewBuilder::new().with_url(&u).with_bounds(bounds(r)).build_as_child(frame) {
-                        self.webviews.insert(k, (wv, u));
+                    if let Ok(wv) = wry::WebViewBuilder::new().with_url(&u).with_visible(!covered).with_bounds(bounds(r)).build_as_child(frame) {
+                        self.webviews.insert(k, (wv, u, 0));
                     }
                 }
             }
@@ -1049,6 +1059,28 @@ mod tests {
     }
 
     #[test]
+    fn navigation_inside_a_popout_preserves_other_windows_documents() {
+        let (dir, mut app) = docs("popout-navigation");
+        app.open("L.base".into(), false);
+        app.open("B.md".into(), true);
+        app.pop_out();
+        app.open("C.canvas".into(), true);
+        app.pop_out();
+
+        // Same swap as popouts_ui: only the window issuing the action is on App.
+        let mut windows = std::mem::take(&mut app.popouts);
+        app.swap_with(&mut windows[0].pane);
+        app.pane_key = POPOUT_PANE;
+        app.open("A.md".into(), false);
+        app.swap_with(&mut windows[0].pane);
+        app.pane_key = 0;
+        app.popouts = windows;
+        app.release_closed();
+        assert_eq!(held(&app), [1, 1, 2, 0]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn layouts_vaults_and_reload_keep_only_what_is_shown() {
         let (dir, mut app) = docs("layouts");
         let (c, l) = (PathBuf::from("C.canvas"), PathBuf::from("L.base"));
@@ -1058,11 +1090,13 @@ mod tests {
         app.save_workspace("all");
         app.canvases.get_mut(&c).unwrap().zoom = 3.0;
 
+        app.bases.get_mut(&l).unwrap().1.draft = Some(("A.md".into(), "status".into(), "pending".into()));
         // File > Reload reads every shown tab's file again, not the active one alone
         fs::write(dir.join(&c), card("reloaded")).unwrap();
         app.menu_command("reload", &egui::Context::default(), &mut vec![]);
         assert_eq!((held(&app), cards(&app)), ([1, 1, 2, 0], vec!["reloaded".to_string()]));
 
+        assert_eq!(app.bases.get_mut(&l).unwrap().1.draft.take().unwrap().2, "pending");
         // a layout with the same files keeps their views; one without them lets them go
         app.canvases.get_mut(&c).unwrap().zoom = 3.0;
         app.load_workspace("all");
@@ -1134,6 +1168,13 @@ mod tests {
             enter(&mut app, &ctx);
         }
         assert_eq!(app.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("A.md".into()), Tab::Web(page.clone()), Tab::Web(page.clone())]);
+        let mut restored = App::new();
+        restored.vault = app.vault.clone();
+        restored.restore_session(&app.session());
+        assert_eq!(restored.tabs[1].tab, Tab::Web(page.clone()));
+        assert_eq!(restored.tabs[2].tab, Tab::Web(page.clone()));
+        assert_ne!(restored.tabs[1].id, restored.tabs[2].id);
+        assert_eq!(restored.active, 2);
         let (one, two) = (app.tabs[1].id, app.tabs[2].id);
         assert_ne!(one, two);
 
