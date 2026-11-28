@@ -9,7 +9,7 @@ fn guide(name: &str) -> String {
          Real: [[{name}]], ![[{name}#Intro]] and [[{name}#^blk|alias]].\n\n\
          | link | note |\n|---|---|\n| [[{name}\\|in a table]] | x |\n\n\
          Type `[[Old]]` or ``[[Old|a ` tick]]`` to link; then [[{name}|after]].\n\
-         A lone ` tick and [[{name}]].\n\
+         A lone ` tick and [[{name}]].\n\n\
          Escaped \\`[[{name}]]\\` stays a link.\n\n\
          ```md\n[[Old]] and ![[Old#Intro]]\n```\n\n\
          - list\n  ```\n  [[Old|nested]]\n  ```\n\n\
@@ -45,6 +45,32 @@ fn code_examples_are_neither_counted_nor_renamed() {
     assert_eq!(read(&vault, "Examples.md"), EXAMPLES);
     assert_eq!(read(&vault, "New.md"), SOURCE.replace("self [[Old#", "self [[New#"));
     assert_links(&app, "Guide.md", "New.md", 8);
+}
+
+/// A note about Markdown itself: a longer fence around a shorter one, a tilde fence, and a
+/// code span that runs over a line break. `name` is what the real links point at.
+fn nested(name: &str) -> String {
+    format!(
+        "How to write a code block with a link:\n\n         ````md\n```\n[[Old]]\n```\nstill the example: [[Old|x]]\n````\n\n         Real after the fence: [[{name}]].\n\n         ~~~\n[[Old]]\n```\n![[Old#Intro]]\n~~~\n\n         Real again [[{name}#Intro|alias]], then `a span that\nwraps [[Old]] here` and [[{name}]].\n\n         ~~~~text\n~~~\n[[Old]]\n~~~~\n![[{name}]]\n"
+    )
+}
+
+#[test]
+fn nested_and_tilde_fences_and_wrapped_code_spans_keep_their_literals() {
+    for merge in [false, true] {
+        let (vault, mut app) = Vault::open(if merge { "fence-merge" } else { "fence-rename" }, &[("Old.md", b"source"), ("Other.md", b"other"), ("Syntax.md", nested("Old").as_bytes())]);
+        assert_links(&app, "Syntax.md", "Old.md", 4);
+        let to = if merge {
+            app.open("Old.md".into(), false);
+            app.merge_into("Other.md".into());
+            "Other"
+        } else {
+            app.rename("Old.md".into(), "New".into());
+            "New"
+        };
+        assert_eq!(read(&vault, "Syntax.md"), nested(to));
+        assert_links(&app, "Syntax.md", &format!("{to}.md"), 4);
+    }
 }
 
 #[test]

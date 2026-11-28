@@ -57,59 +57,89 @@ pub fn heading(line: &str) -> Option<(usize, &str)> {
 }
 
 /// Where the `[[..]]` links of `text` are: the bytes between the brackets of each one. The
-/// one place that says what a link is, for counting and for rewriting alike. What stands in
-/// a fenced code block or in an inline code span is shown as it is written, and is no link.
-// ponytail: fences as the views read them (a line starting with ```); ~~~ and indented code
-// blocks are not code to them either, so their links stay links
+/// one place that says what a link is, for counting and for rewriting alike. What Markdown
+/// reads as code is kept as it is written, and is no link: a fenced block (backticks or
+/// tildes, closed only by a line of at least as many of the same) and an inline code span
+/// (closed by as many backticks as opened it, also on a later line of the paragraph).
+// ponytail: more is taken for code here than the views draw as code (they know ``` only): a
+// literal that is rewritten is lost, a link in an odd place only stays behind. Indented
+// code blocks are not looked for.
 fn link_spans(text: &str) -> Vec<std::ops::Range<usize>> {
-    let (mut out, mut fence, mut end) = (vec![], false, 0);
+    let mut out = vec![];
+    let mut fence: Option<(u8, usize)> = None;
+    let mut para: Option<std::ops::Range<usize>> = None; // lines a code span may run across
+    let mut end = 0;
     for line in text.split_inclusive('\n') {
         let start = end;
         end += line.len();
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
+        let t = line.trim();
+        let run = t.bytes().take_while(|c| Some(c) == t.as_bytes().first()).count();
+        if let Some((c, n)) = fence {
+            if run >= n && run == t.len() && t.as_bytes()[0] == c {
+                fence = None;
+            }
             continue;
         }
-        if fence {
-            continue;
+        // a fence opens with three or more; what follows backticks (the language) has none
+        let opens = run >= 3 && (t.starts_with('~') || t.starts_with('`') && !t[run..].contains('`'));
+        // a paragraph ends at an empty line, and where a heading, a list item or a table row begins
+        let item = t.strip_prefix(['-', '*', '+']).or_else(|| t.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']).filter(|_| t.starts_with(|c: char| c.is_ascii_digit())));
+        if opens || t.is_empty() || t.starts_with(['#', '|']) || item.is_some_and(|r| r.is_empty() || r.starts_with(' ')) {
+            if let Some(p) = para.take() {
+                inline_links(text, p, &mut out);
+            }
         }
-        let b = line.as_bytes();
-        let mut i = 0;
-        while let Some(d) = line[i..].find(['`', '[']) {
-            i += d;
-            if b[i] == b'`' {
-                let run = |at: usize| b[at..].iter().take_while(|c| **c == b'`').count();
-                let n = run(i);
-                if i > 0 && b[i - 1] == b'\\' {
-                    i += 1; // an escaped backtick opens nothing
-                    continue;
+        if opens {
+            fence = Some((t.as_bytes()[0], run));
+        } else if !t.is_empty() {
+            para = Some(para.map_or(start, |p| p.start)..end);
+        }
+    }
+    if let Some(p) = para {
+        inline_links(text, p, &mut out);
+    }
+    out
+}
+
+/// The links of one paragraph (`at`, in `text`), for `link_spans`: none in its code spans.
+fn inline_links(text: &str, at: std::ops::Range<usize>, out: &mut Vec<std::ops::Range<usize>>) {
+    let (start, s) = (at.start, &text[at]);
+    let b = s.as_bytes();
+    let mut i = 0;
+    while let Some(d) = s[i..].find(['`', '[']) {
+        i += d;
+        if b[i] == b'`' {
+            let run = |at: usize| b[at..].iter().take_while(|c| **c == b'`').count();
+            if b[..i].iter().rev().take_while(|c| **c == b'\\').count() % 2 == 1 {
+                i += 1; // an escaped backtick opens nothing
+                continue;
+            }
+            // a code span ends at the next run of as many backticks; without one these are text
+            let n = run(i);
+            let mut j = i + n;
+            let close = loop {
+                let Some(d) = s[j..].find('`') else { break None };
+                j += d;
+                let m = run(j);
+                if m == n {
+                    break Some(j + m);
                 }
-                // a code span ends at the next run of as many backticks; without one these are text
-                let mut j = i + n;
-                let close = loop {
-                    let Some(d) = line[j..].find('`') else { break None };
-                    j += d;
-                    let m = run(j);
-                    if m == n {
-                        break Some(j + m);
-                    }
-                    j += m;
-                };
-                i = close.unwrap_or(i + n);
-            } else if let Some(after) = line[i..].strip_prefix("[[") {
-                let Some(e) = after.find("]]") else { break };
-                if after[..e].contains("[[") {
-                    i += 2; // not a link: look again behind these brackets
-                } else {
+                j += m;
+            };
+            i = close.unwrap_or(i + n);
+        } else if let Some(after) = s[i..].strip_prefix("[[") {
+            // a link stands on one line
+            match after[..after.find('\n').unwrap_or(after.len())].find("]]") {
+                Some(e) if !after[..e].contains("[[") => {
                     out.push(start + i + 2..start + i + 2 + e);
                     i += e + 4;
                 }
-            } else {
-                i += 1;
+                _ => i += 2, // not a link: look again behind these brackets
             }
+        } else {
+            i += 1;
         }
     }
-    out
 }
 
 /// The target of a link, of what stands between its brackets: without `#section` and `|label`.
@@ -1181,6 +1211,9 @@ mod tests {
         let code = "`[[A]]` ``[[B|` x]]`` [[C\\|l]] ` [[D#h]]\n```\n[[E]]\n```\n\\`[[F]]\\` ![[G]]";
         assert_eq!(wikilinks(code).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), ["C", "D", "F", "G"]);
         assert_eq!(retarget(code, &|t| Some(t.to_lowercase())).unwrap(), "`[[A]]` ``[[B|` x]]`` [[c\\|l]] ` [[d#h]]\n```\n[[E]]\n```\n\\`[[f]]\\` ![[g]]");
+        // fences close only with their own sign, at least as long, alone on the line; a span runs over a line break
+        let nested = "````md\n```\n[[A]]\n```\n[[B]]\n````\n[[C]]\n~~~\n[[D]]\n```\n~~\n~~~ x\n~~~~\n[[E]] `one\n[[F]]` [[G]]\n\n` lone\n- [[H]] `\n```rust `x` [[I]]\n";
+        assert_eq!(wikilinks(nested).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), ["C", "E", "G", "H", "I"]);
         assert_eq!(link_lines("[[A]] [[A]]\n`[[A]]`\n```\n[[A]]\n```\nlast [[A|x]]", &|t| t == "A"), ["[[A]] [[A]]", "last [[A|x]]"]);
         assert_eq!(tags_in("#one two #t-2 #123 a#b"), vec!["#one", "#t-2"]);
         assert_eq!(heading("## Hi"), Some((2, "Hi")));
