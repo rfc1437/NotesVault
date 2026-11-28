@@ -220,6 +220,19 @@ fn temp_beside(beside: &Path) -> std::io::Result<(PathBuf, fs::File)> {
 /// name only when all of them are written, and only if the name is still free. Whatever
 /// fails, nothing half-written stands under the name, and nothing was replaced.
 fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_whole(to, bytes, place_new)
+}
+
+/// Write a file the user chose to replace (an export), whole: as `write_new`, but the
+/// finished file takes the name over from what stands there. Whatever fails, what stood
+/// there stays as it was.
+fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_whole(to, bytes, |tmp, to| fs::rename(tmp, to))
+}
+
+/// The bytes go into a file of our own next to `to`; `place` gives it the name once all of
+/// them are written.
+fn write_whole(to: &Path, bytes: &[u8], place: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::Write as _;
     let (tmp, mut file) = temp_beside(to)?;
     let written = (|| {
@@ -231,7 +244,7 @@ fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)
     })();
     drop(file);
-    let placed = written.and_then(|_| place_new(&tmp, to));
+    let placed = written.and_then(|_| place(&tmp, to));
     if placed.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -1225,6 +1238,13 @@ impl App {
     fn fail(&mut self, msg: &str, rel: &Path, why: impl std::fmt::Display) {
         self.error = Some((format!("{} ({why})", i18n::tr(msg).replace("{}", &rel_str(rel))), None));
     }
+    /// Write an export where the user asked for it: whole, or what stood there stays and the
+    /// user is told.
+    fn export(&mut self, out: &Path, bytes: &[u8]) {
+        if let Err(e) = write_replacing(out, bytes) {
+            self.fail("“{}” could not be written, so nothing was changed.", out, e);
+        }
+    }
     /// Text of a canvas or base being opened. One that cannot be read is marked, so nothing overwrites it.
     fn read_open(&mut self, rel: &Path) -> String {
         self.unreadable.retain(|p| p != rel);
@@ -1436,7 +1456,7 @@ impl App {
                     let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                     let dir = v.join(&rel).parent().map(Path::to_path_buf).unwrap_or(v);
                     if let Some(out) = rfd::FileDialog::new().set_title("Export To PDF").set_directory(dir).set_file_name(format!("{name}.pdf")).add_filter("PDF", &["pdf"]).save_file() {
-                        let _ = fs::write(out, export::pdf(&name, &text));
+                        self.export(&out, &export::pdf(&name, &text));
                         self.rescan();
                     }
                 }
@@ -1944,7 +1964,6 @@ impl App {
 
     fn create(&mut self, rel: PathBuf, body: &str) {
         let Some(v) = self.vault.clone() else { return };
-        use std::io::Write as _;
         // The path can come from a link or a notesvault:// address: it stays inside the vault,
         // and a file that is already there (a hidden one, say) is never replaced.
         // ponytail: a folder the user symlinked into the vault counts as inside, as it does for the file list
@@ -1952,7 +1971,7 @@ impl App {
             if let Some(parent) = v.join(&rel).parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            fs::OpenOptions::new().write(true).create_new(true).open(v.join(&rel)).and_then(|mut f| f.write_all(body.as_bytes())).map_err(|e| e.to_string())
+            write_new(&v.join(&rel), body.as_bytes()).map_err(|e| e.to_string())
         } else {
             Err(i18n::tr("the path leaves the vault").to_string())
         };

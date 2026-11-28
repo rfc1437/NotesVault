@@ -410,3 +410,71 @@ fn cross_volume_attachment_copy_has_bounded_heap_and_source_passes() {
         "(attachment bytes, peak heap growth, largest read, total source bytes read): {measurements:?}"
     );
 }
+
+#[test]
+fn rename_refuses_a_destination_taken_after_the_check() {
+    let (v, mut app) = Vault::open("rename-race", &[("Old.md", b"mine"), ("Dir.md", b"x")]);
+    fs::create_dir(v.0.join("Folder")).unwrap();
+    fs::write(v.0.join("Folder/In.md"), "inside").unwrap();
+    app.rescan();
+    BEFORE_RENAME.set(Some(|root| fs::write(root.join("New.md"), "theirs").unwrap()));
+    app.rename("Old.md".into(), "New".into());
+    assert_eq!(fs::read(v.0.join("New.md")).unwrap(), b"theirs");
+    assert_eq!(fs::read(v.0.join("Old.md")).unwrap(), b"mine");
+    assert!(app.error.take().is_some());
+    // a folder, moved onto a place that a folder took meanwhile
+    BEFORE_RENAME.set(Some(|root| fs::create_dir(root.join("Taken")).unwrap()));
+    app.relocate(Path::new("Folder"), Path::new("Taken"));
+    assert_eq!(fs::read(v.0.join("Folder/In.md")).unwrap(), b"inside");
+    assert_eq!(fs::read_dir(v.0.join("Taken")).unwrap().count(), 0);
+    assert!(app.error.is_some());
+}
+
+#[test]
+fn failed_snapshot_prunes_nothing() {
+    let (_v, mut app) = Vault::open("snapshot-prune", &[("N.md", b"note")]);
+    let _cleanup = Vault(app.recovery_dir().unwrap());
+    app.shot = None;
+    let old = app.snap_dir(Path::new("N.md")).unwrap().join("1.md");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "old").unwrap();
+    SHORT_COPY.set(Some(0));
+    app.snapshot(Path::new("N.md"), "new");
+    assert!(SHORT_COPY.take().is_none(), "the fault never reached the snapshot's writer");
+    assert_eq!(fs::read(&old).unwrap(), b"old");
+    assert_eq!(app.snapshots(Path::new("N.md")).len(), 1);
+    app.snapshot(Path::new("N.md"), "new"); // kept this time: now the old one may go
+    assert!(!old.exists());
+    assert_eq!(app.snapshots(Path::new("N.md")).len(), 1);
+}
+
+#[test]
+fn create_leaves_no_file_when_the_write_is_cut_short() {
+    let (v, mut app) = Vault::open("create-short", &[]);
+    SHORT_COPY.set(Some(2));
+    app.create("Sub/N.md".into(), "whole body");
+    assert!(app.error.take().is_some());
+    assert_eq!(fs::read_dir(v.0.join("Sub")).unwrap().count(), 0);
+    app.create("Sub/N.md".into(), "whole body");
+    assert!(app.error.is_none());
+    assert_eq!(fs::read(v.0.join("Sub/N.md")).unwrap(), b"whole body");
+    app.create("Sub/N.md".into(), "another");
+    assert!(app.error.is_some());
+    assert_eq!(fs::read(v.0.join("Sub/N.md")).unwrap(), b"whole body");
+}
+
+#[test]
+fn failed_export_keeps_the_file_that_was_there() {
+    let (v, mut app) = Vault::open("export-short", &[]);
+    let out = v.0.join("out.csv");
+    fs::write(&out, "previous export").unwrap();
+    SHORT_COPY.set(Some(3));
+    app.export(&out, b"a,b\n1,2\n");
+    assert_eq!(fs::read(&out).unwrap(), b"previous export");
+    assert!(app.error.take().is_some());
+    let left: Vec<_> = fs::read_dir(&v.0).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(!left.iter().any(|n| n.to_string_lossy().ends_with(".tmp")), "{left:?}");
+    app.export(&out, b"a,b\n1,2\n");
+    assert_eq!(fs::read(&out).unwrap(), b"a,b\n1,2\n");
+    assert!(app.error.is_none());
+}

@@ -194,7 +194,7 @@ impl App {
                 Out::ExportCsv(csv) => {
                     let name = base_rel.and_then(|r| r.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "export".into());
                     if let Some(f) = rfd::FileDialog::new().set_file_name(format!("{name}.csv")).add_filter("CSV", &["csv"]).save_file() {
-                        let _ = fs::write(f, csv);
+                        self.export(&f, csv.as_bytes());
                     }
                 }
             }

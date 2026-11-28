@@ -441,7 +441,9 @@ impl App {
                 return;
             }
         }
-        self.snap_new(rel, text.as_bytes());
+        if self.snap_new(rel, text.as_bytes()).is_none() {
+            return; // nothing new was kept: the old ones stay, however old
+        }
         for s in snaps.iter().filter(|s| now - s.ts > self.snap_days as i64 * 86400) {
             let _ = fs::remove_file(&s.path);
         }
@@ -1112,7 +1114,12 @@ impl App {
         }
         let remap = |p: &Path| -> Option<PathBuf> { p.strip_prefix(from).ok().map(|r| if r.as_os_str().is_empty() { dest.to_path_buf() } else { dest.join(r) }) };
         let target = self.retargeter(&remap);
-        if let Err(e) = fs::rename(v.join(from), v.join(dest)) {
+        #[cfg(test)]
+        if let Some(write) = review_tests::BEFORE_RENAME.take() {
+            write(&v);
+        }
+        // a place taken since the look above is not replaced: the move fails instead
+        if let Err(e) = move_new(&v.join(from), &v.join(dest)) {
             self.fail("“{}” could not be moved.", from, e);
             return;
         }
