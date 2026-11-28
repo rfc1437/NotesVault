@@ -138,7 +138,8 @@ impl App {
         self.edit_note_prop(path, key, |old| {
             let Some(v) = value else { return Some(None) };
             if !matches!(old, Some(props::Val::List(_))) && !(old.is_none() && (key == "tags" || key == "aliases")) {
-                return Some(Some(props::Val::Text(v, false)));
+                // a text in quotes stays one: `"true"` edited to false is the text "false"
+                return Some(Some(props::Val::Text(v, matches!(old, Some(props::Val::Text(_, true))))));
             }
             // a list is edited as the items of a YAML list on one line; what YAML does not
             // read as one is taken item by item between the commas

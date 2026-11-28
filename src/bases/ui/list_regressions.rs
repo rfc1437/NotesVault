@@ -425,3 +425,216 @@ fn clicking_a_checkbox_cell_records_undo_and_clears_redo() {
     assert_eq!(z(&mut frame, &mut state, false), 1);
     assert_eq!(done(), "false");
 }
+
+// ---- the flows of the latest audit (1, 4, 7, 8, 10): the whole base view, frame by frame ----
+
+fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+const COMMAND: egui::Modifiers = egui::Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: true, command: true };
+
+/// One frame of the base as the app draws it (`show`), with these events; what it asks for is
+/// carried out as the app does. Returns how many actions there were and what was copied.
+fn base_frame(app: &mut crate::App, ctx: &egui::Context, base: &mut Base, state: &mut BaseUi, events: Vec<egui::Event>) -> (usize, Option<String>) {
+    let ix = app.base_index();
+    let mut actions = vec![];
+    let mut output = ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| {
+        actions = show(ui, base, state, &ix, None, "", &crate::md::pal(false), false);
+    });
+    output.textures_delta.clear();
+    let copied = output.platform_output.commands.into_iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t) } else { None });
+    let n = actions.len();
+    app.base_outs(actions, None, &mut vec![]);
+    (n, copied)
+}
+
+/// The value of a property line `key: value` of a note on disk.
+fn on_disk(vault: &Vault, note: &str, key: &str) -> Option<String> {
+    let file = std::fs::read_to_string(vault.0.join(note)).unwrap();
+    file.lines().find_map(|line| line.strip_prefix(&format!("{key}: ")).map(str::to_string))
+}
+
+#[test]
+fn an_open_cell_editor_stays_with_its_note_when_rows_and_columns_shift() {
+    let (vault, mut app) = Vault::open("edit-insert", &[("B.md", b"---\nstatus: b\n---\nbody"), ("C.md", b"---\nstatus: c\n---\nbody")]);
+    let ctx = egui::Context::default();
+    let mut base = Base::parse("views:\n  - type: table\n    order: [note.status]");
+    let at = app.base_index().path_index("C.md").unwrap();
+    let mut state = BaseUi { sel: Some((0, (at, 0), (at, 0))), ..Default::default() };
+    let enter = || key(egui::Key::Enter, Default::default());
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![enter()]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    assert_eq!(state.edit, Some(("C.md".into(), "status".into(), "c".into())));
+    // while the editor is open: a note is added before it (a sync, another program), and a
+    // column is put before the edited one
+    std::fs::write(vault.0.join("A.md"), "---\nstatus: a\n---\nbody").unwrap();
+    app.rescan();
+    let moved = app.base_index().path_index("C.md").unwrap();
+    assert_ne!(moved, at, "the new note must shift the edited row");
+    base = Base::parse("views:\n  - type: table\n    order: [file.name, note.status]");
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    assert_eq!(state.edit, Some(("C.md".into(), "status".into(), "c".into())), "the editor stays open on its note");
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::A, COMMAND), egui::Event::Text("done".into())]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![enter()]);
+    assert_eq!(state.edit, None);
+    let status = ["A.md", "B.md", "C.md"].map(|n| on_disk(&vault, n, "status").unwrap());
+    assert_eq!(status, ["a", "b", "done"], "only the edited note takes the text");
+    assert_eq!(state.sel, Some((0, (moved, 1), (moved, 1))), "the selection moved with its cell");
+}
+
+#[test]
+fn an_editor_whose_cell_left_the_view_is_closed_without_a_change() {
+    let (vault, mut app) = Vault::open("edit-gone", &[("A.md", b"---\nstatus: a\n---\nbody"), ("B.md", b"---\nstatus: b\n---\nbody")]);
+    let ctx = egui::Context::default();
+    let mut base = Base::parse("views:\n  - type: table\n    order: [note.status]");
+    let mut state = BaseUi { sel: Some((0, (0, 0), (0, 0))), ..Default::default() };
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::Enter, Default::default())]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    assert_eq!(state.edit.as_ref().map(|e| e.0.as_str()), Some("A.md"));
+    std::fs::remove_file(vault.0.join("A.md")).unwrap();
+    app.rescan();
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![egui::Event::Text("typed".into())]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::Enter, Default::default())]);
+    assert_eq!(state.edit, None);
+    assert_eq!(on_disk(&vault, "B.md", "status").as_deref(), Some("b"), "the note that took the row is untouched");
+}
+
+#[test]
+fn the_selection_follows_its_cells_when_the_table_shrinks() {
+    let note = |v: &str| format!("---\nstatus: {v}\n---\nbody").into_bytes();
+    let (a, b, c) = (note("a"), note("b"), note("c"));
+    let (vault, mut app) = Vault::open("sel-shrink", &[("A.md", &a), ("B.md", &b), ("C.md", &c)]);
+    let ctx = egui::Context::default();
+    let mut base = Base::parse("views:\n  - type: table\n    order: [note.status, file.name]");
+    let copy = || vec![egui::Event::Copy];
+    let delete = || vec![key(egui::Key::Delete, Default::default())];
+    // B is selected; the row above it goes: copy and delete still mean B
+    let mut state = BaseUi { sel: Some((0, (1, 0), (1, 0))), ..Default::default() };
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    std::fs::remove_file(vault.0.join("A.md")).unwrap();
+    app.rescan();
+    assert_eq!(base_frame(&mut app, &ctx, &mut base, &mut state, copy()).1.as_deref(), Some("b"));
+    assert_eq!(base_frame(&mut app, &ctx, &mut base, &mut state, delete()).0, 1);
+    assert_eq!([on_disk(&vault, "B.md", "status"), on_disk(&vault, "C.md", "status")], [None, Some("c".into())]);
+    // both rows and columns are selected; the last row goes: nothing is selected any more,
+    // and no key reaches a row that is not there
+    (state.sel, state.sel_ids) = (Some((0, (0, 0), (1, 1))), None);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    std::fs::remove_file(vault.0.join("C.md")).unwrap();
+    app.rescan();
+    let mut keys = copy();
+    keys.extend([key(egui::Key::Enter, Default::default()), key(egui::Key::Delete, Default::default())]);
+    assert_eq!(base_frame(&mut app, &ctx, &mut base, &mut state, keys), (0, None));
+    assert_eq!(state.sel, None);
+    // a cell of the second column is selected; the column goes
+    (state.sel, state.sel_ids) = (Some((0, (0, 1), (0, 1))), None);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    base = Base::parse("views:\n  - type: table\n    order: [note.status]");
+    let mut keys = copy();
+    keys.push(key(egui::Key::Enter, Default::default()));
+    assert_eq!(base_frame(&mut app, &ctx, &mut base, &mut state, keys), (0, None));
+    assert_eq!((state.sel, state.edit.is_some()), (None, false));
+}
+
+#[test]
+fn undo_reaches_a_checked_task_that_left_the_filter_or_its_group() {
+    use egui::{Event, PointerButton, pos2};
+    let views = ["filters:\n  and:\n    - done == false\nviews:\n  - type: table\n    order: [note.done]", "views:\n  - type: table\n    groupBy: note.done\n    order: [note.done]"];
+    for (i, yaml) in views.into_iter().enumerate() {
+        let (vault, mut app) = Vault::open("task-undo", &[("A.md", b"---\nkeep: 1\ndone: false\n---\nbody")]);
+        let ctx = egui::Context::default();
+        let mut base = Base::parse(yaml);
+        let mut state = BaseUi::default();
+        let done = || on_disk(&vault, "A.md", "done").unwrap();
+        let mut click = |state: &mut BaseUi, at: egui::Pos2| {
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+            for e in [Event::PointerMoved(at), button(true), button(false), Event::PointerGone] {
+                base_frame(&mut app, &ctx, &mut base, state, vec![e]);
+            }
+        };
+        // the last task that matches is checked with the mouse: the first box down the column
+        assert!((0..80).any(|n| {
+            state.collapsed.clear(); // a click on the way down may have closed the group
+            click(&mut state, pos2(14.0, 44.0 + 3.0 * n as f32));
+            done() == "true"
+        }), "a click must reach the checkbox");
+        let shown = run(&base, 0, &app.base_index(), None, "");
+        if i == 0 {
+            assert_eq!(shown.total, 0, "the checked task left the filter");
+        } else {
+            assert_eq!(shown.groups[0].label, "true", "the checked task left its group");
+        }
+        let z = |redo| vec![key(egui::Key::Z, egui::Modifiers { shift: redo, ..COMMAND })];
+        for (redo, want) in [(false, "false"), (true, "true"), (false, "false")] {
+            assert_eq!(base_frame(&mut app, &ctx, &mut base, &mut state, z(redo)).0, 1, "view {i}: redo {redo}");
+            assert_eq!(done(), want);
+        }
+        // no cell needs to be selected for it
+        (state.sel, state.sel_ids) = (None, None);
+        assert_eq!(base_frame(&mut app, &ctx, &mut base, &mut state, z(true)).0, 1);
+        assert_eq!(done(), "true");
+        // a text field that has the focus keeps the keys: here the search field
+        state.search = Some(String::new());
+        base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+        base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+        assert_eq!(base_frame(&mut app, &ctx, &mut base, &mut state, z(false)).0, 0);
+        assert_eq!(done(), "true");
+        assert_eq!(on_disk(&vault, "A.md", "keep").as_deref(), Some("1"));
+    }
+}
+
+#[test]
+fn editing_a_quoted_scalar_in_a_base_keeps_it_a_text() {
+    let src = b"---\nflag: \"true\"\nnum: '7'\nplain: x\n---\nbody";
+    let (vault, mut app) = Vault::open("quoted-scalar", &[("A.md", src)]);
+    let ctx = egui::Context::default();
+    let mut base = Base::parse("views:\n  - type: table\n    order: [note.flag, note.num, note.plain]");
+    let mut state = BaseUi { sel: Some((0, (0, 0), (0, 0))), ..Default::default() };
+    let saved = |name: &str| {
+        let file = std::fs::read_to_string(vault.0.join("A.md")).unwrap();
+        let yaml = file.strip_prefix("---\n").unwrap().strip_suffix("\n---\nbody").unwrap();
+        YamlLoader::load_from_str(yaml).unwrap()[0][name].clone()
+    };
+    let plain = |k| key(k, Default::default());
+    // "true" is a text, so its cell has an editor and no checkbox: false is typed into it
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![plain(egui::Key::Enter)]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
+    assert_eq!(state.edit.as_ref().map(|e| e.2.as_str()), Some("true"));
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![key(egui::Key::A, COMMAND), egui::Event::Text("false".into())]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![plain(egui::Key::Enter)]);
+    assert_eq!(saved("flag"), Yaml::String("false".into()));
+    let z = |redo| vec![key(egui::Key::Z, egui::Modifiers { shift: redo, ..COMMAND })];
+    base_frame(&mut app, &ctx, &mut base, &mut state, z(false));
+    assert_eq!(saved("flag"), Yaml::String("true".into()));
+    base_frame(&mut app, &ctx, &mut base, &mut state, z(true));
+    assert_eq!(saved("flag"), Yaml::String("false".into()));
+    // pasted over the quoted number and the plain text next to it
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![plain(egui::Key::ArrowRight)]);
+    base_frame(&mut app, &ctx, &mut base, &mut state, vec![egui::Event::Paste("8\t9".into())]);
+    assert_eq!(saved("num"), Yaml::String("8".into()));
+    assert_eq!(saved("plain"), Yaml::Integer(9), "a value without quotes is read as what is typed, as before");
+}
+
+#[test]
+fn file_size_and_time_in_the_index_follow_an_autosave_that_came_after_it() {
+    use std::time::{Duration, SystemTime};
+    let (vault, mut app) = Vault::open("row-after-save", &[("A.md", b"short")]);
+    let file = vault.0.join("A.md");
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3 * 86400)).unwrap();
+    let rel = std::path::Path::new("A.md");
+    let old = app.base_index().rows[0].mtime.unwrap();
+    // typed in the editor; a base is drawn before the autosave has written it
+    app.set_text(rel, "a much longer text".into());
+    let before = app.base_index();
+    assert_eq!((before.rows[0].size, before.rows[0].mtime), (5.0, Some(old)), "the file is not written yet");
+    drop(before);
+    app.flush();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "a much longer text");
+    let after = app.base_index();
+    assert_eq!(after.rows[0].size, 18.0);
+    assert!(after.rows[0].mtime.unwrap() > old);
+}

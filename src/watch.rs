@@ -393,6 +393,14 @@ impl App {
             *k = text.to_string();
         }
         self.written.insert(rel.to_path_buf(), (text.to_string(), Instant::now()));
+        if self.note(rel).is_some() {
+            // the file has another size and time now: the row Bases made of this note before
+            // the write (the edit came first, the autosave later) is read anew
+            // ponytail: notes only; a saved .base or canvas keeps its old file.size and
+            // file.mtime in the index until the next change. Rows of other files are not
+            // patched one by one; do that in `base_index` if it matters.
+            self.edited(rel);
+        }
         true
     }
 

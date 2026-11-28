@@ -13,13 +13,19 @@ pub struct BaseUi {
     pub view: usize,
     pub search: Option<String>,
     pub collapsed: HashSet<String>,
-    /// (row, column, text) of the cell being edited
-    pub edit: Option<(usize, usize, String)>,
+    /// the cell being edited: (note path, property, text). It is bound to the note and the
+    /// property, not to a place in the table: rows and columns come and go while it is open
+    pub edit: Option<(String, String, String)>,
+    /// label of the group the editor is shown in (a note can stand in several groups)
+    edit_group: String,
     pub new_formula: Option<(String, String)>,
     /// filter being edited: [all views, this view]
     filter_buf: [Option<Filter>; 2],
     /// selected cells: group, anchor (row, column), cursor (row, column)
     sel: Option<(usize, (usize, usize), (usize, usize))>,
+    /// what `sel` stands on: label of the group, (note path, column) of anchor and cursor.
+    /// The places in `sel` are found again from these when the table changes (`reconcile_sel`).
+    sel_ids: Option<(String, [(String, String); 2])>,
     /// property changes made in the table, for undo / redo: (note, property, old, new)
     undo: Vec<Vec<Change>>,
     redo: Vec<Vec<Change>>,
@@ -57,6 +63,73 @@ fn editable_text(row: &expr::Row, key: Option<&str>, v: &Value, ix: &Index) -> S
         Some(Val::List(items)) => items.iter().map(|(s, q)| crate::props::flow_item(s, *q)).collect::<Vec<_>>().join(", "),
         Some(Val::Text(s, _)) => s.clone(),
         _ => edit_text(v, ix),
+    }
+}
+
+/// Select cells of a group, remembering which notes and columns they are.
+fn select(st: &mut BaseUi, gi: usize, g: &Group, cols: &[String], ix: &Index, a: (usize, usize), c: (usize, usize)) {
+    let id = |(r, ci): (usize, usize)| (ix.rows[g.rows[r].row].path.clone(), cols[ci].clone());
+    st.sel_ids = Some((g.label.clone(), [id(a), id(c)]));
+    st.sel = Some((gi, a, c));
+}
+
+/// The selection follows its cells when rows, columns or groups came or went: it stands on
+/// the same notes and columns as before, and is dropped when one of them is no longer shown.
+/// It never slides onto another note that took the place.
+fn reconcile_sel(st: &mut BaseUi, res: &Results, ix: &Index) {
+    let Some((gi, a, c)) = st.sel else { return };
+    let id = |g: &Group, (r, ci): (usize, usize)| Some((ix.rows[g.rows.get(r)?.row].path.as_str(), res.cols.get(ci)?.as_str()));
+    let here = res.groups.get(gi);
+    let Some((label, ids)) = &st.sel_ids else {
+        // set without its cells: it is bound to the ones it stands on
+        match here.and_then(|g| Some((g.label.clone(), [id(g, a)?, id(g, c)?].map(|(p, c)| (p.to_string(), c.to_string()))))) {
+            Some(ids) => st.sel_ids = Some(ids),
+            None => st.sel = None,
+        }
+        return;
+    };
+    let same = |g: &Group, at, i: usize| id(g, at) == Some((ids[i].0.as_str(), ids[i].1.as_str()));
+    if here.is_some_and(|g| g.label == *label && same(g, a, 0) && same(g, c, 1)) {
+        return;
+    }
+    let found = res.groups.iter().enumerate().find(|(_, g)| g.label == *label).and_then(|(gi, g)| {
+        let at = |(path, col): &(String, String)| Some((g.rows.iter().position(|r| ix.rows[r.row].path == *path)?, res.cols.iter().position(|c| c == col)?));
+        Some((gi, at(&ids[0])?, at(&ids[1])?))
+    });
+    st.sel = found;
+    if found.is_none() {
+        st.sel_ids = None;
+    }
+}
+
+/// Undo (`redo`: make again) the last change made in the table.
+fn undo_redo(st: &mut BaseUi, redo: bool, out: &mut Vec<Out>) {
+    let Some(batch) = (if redo { st.redo.pop() } else { st.undo.pop() }) else { return };
+    for (path, k, old, new) in &batch {
+        out.push(if redo { Out::SetProp(path.clone(), k.clone(), new.clone()) } else { Out::PutProp(path.clone(), k.clone(), old.clone()) });
+    }
+    if redo { st.undo.push(batch) } else { st.redo.push(batch) }
+}
+
+/// Undo and redo for the whole base: they need no selected cell and no row to be shown (the
+/// note that was changed may have left the filter or its group). A text field that has the
+/// focus keeps the keys for itself.
+fn history_keys(ui: &mut egui::Ui, st: &mut BaseUi, out: &mut Vec<Out>) {
+    if st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
+        return;
+    }
+    let mut todo = vec![];
+    ui.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::Z, pressed: true, modifiers, .. } if modifiers.command => {
+                todo.push(modifiers.shift);
+                false
+            }
+            _ => true,
+        })
+    });
+    for redo in todo {
+        undo_redo(st, redo, out);
     }
 }
 
@@ -215,6 +288,21 @@ pub fn show(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, thi
     st.view = st.view.min(base.views.len().saturating_sub(1));
     let vi = st.view;
     let res = run(base, vi, ix, this, st.search.as_deref().unwrap_or(""));
+    // an editor whose cell is no longer shown (the note left the view or the group, the
+    // column was hidden, another layout) is closed without a change
+    if let Some((path, key, _)) = &st.edit {
+        let is_table = !matches!(base.views[vi].kind.as_str(), "cards" | "list" | "map" | "kanban");
+        let shown = |g: &Group| g.label == st.edit_group && !(g.key.is_some() && st.collapsed.contains(&g.label)) && g.rows.iter().any(|r| {
+            let row = &ix.rows[r.row];
+            row.path == *path && res.cols.iter().any(|c| cell_key(row, c, embedded).as_ref() == Some(key))
+        });
+        if !is_table || !res.groups.iter().any(shown) {
+            st.edit = None;
+        }
+    }
+    if !embedded {
+        history_keys(ui, st, &mut out);
+    }
     toolbar(ui, base, st, ix, &res, folder, p, embedded, &mut out);
     summary_form(ui, base, st, p, &mut out);
     for e in res.errors.iter().take(3) {
@@ -688,7 +776,9 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
     let view = base.views[vi].clone();
     let mut changed = false;
     let row_h = view.opt("rowHeight").and_then(|k| ROW_HEIGHTS.iter().find(|h| h.0 == k)).map_or(30.0, |h| h.2);
+    reconcile_sel(st, res, ix);
     table_keys(ui, gi, g, cols, ix, st, embedded, out);
+    let mut editor_shown = false; // one editor, also where two columns show the same property
     let sel = st.sel.filter(|s| s.0 == gi).map(|(_, a, c)| ((a.0.min(c.0), a.1.min(c.1)), (a.0.max(c.0), a.1.max(c.1)), c));
     let has_summary = g.summaries.iter().any(|s| s.is_some());
     let mut tb = TableBuilder::new(ui).striped(false).resizable(true).vscroll(false).cell_layout(Layout::left_to_right(Align::Center));
@@ -781,10 +871,11 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         }
                         if hit.clicked() {
                             let shift = ui.input(|i| i.modifiers.shift);
-                            st.sel = match st.sel {
-                                Some((sg, a, _)) if shift && sg == gi => Some((gi, a, (ri, ci))),
-                                _ => Some((gi, (ri, ci), (ri, ci))),
+                            let anchor = match st.sel {
+                                Some((sg, a, _)) if shift && sg == gi => a,
+                                _ => (ri, ci),
                             };
+                            select(st, gi, g, cols, ix, anchor, (ri, ci));
                             ui.ctx().memory_mut(|m| m.stop_text_input());
                         }
                         if c == "file.name" || c == "file.basename" {
@@ -796,9 +887,11 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         }
                         let key = cell_key(row, c, embedded);
                         // editing this cell?
-                        if let (Some((er, ec, buf)), Some(k)) = (&mut st.edit, &key) {
-                            if *er == orow.row && *ec == ci {
-                                let te = ui.add(egui::TextEdit::singleline(buf).desired_width(f32::INFINITY));
+                        if let (Some((ep, ek, buf)), Some(k)) = (&mut st.edit, &key) {
+                            if !editor_shown && *ep == row.path && ek == k && st.edit_group == g.label {
+                                editor_shown = true;
+                                // its own id: the focus stays with it when the row moves
+                                let te = ui.add(egui::TextEdit::singleline(buf).id(Id::new(("base-cell-edit", &g.label, &row.path, k))).desired_width(f32::INFINITY));
                                 if !te.has_focus() && !te.lost_focus() {
                                     te.request_focus();
                                 }
@@ -822,14 +915,16 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                                 st.undo.push(vec![(row.path.clone(), k.clone(), source_of(row, k).cloned(), Some(b.to_string()))]);
                                 st.redo.clear();
                                 // the box takes the click from the cell: select it here, so that undo has a table to go to
-                                st.sel = Some((gi, (ri, ci), (ri, ci)));
+                                select(st, gi, g, cols, ix, (ri, ci), (ri, ci));
                                 out.push(Out::SetProp(row.path.clone(), k.clone(), Some(b.to_string())));
                             }
                             return;
                         }
                         let cell = ui.scope(|ui| value_ui(ui, v, ix, p, out)).response;
-                        if key.is_some() && (hit.double_clicked() || cell.double_clicked()) {
-                            st.edit = Some((orow.row, ci, editable_text(row, key.as_deref(), v, ix)));
+                        if let Some(k) = key.filter(|_| hit.double_clicked() || cell.double_clicked()) {
+                            let text = editable_text(row, Some(&k), v, ix);
+                            st.edit = Some((row.path.clone(), k, text));
+                            st.edit_group = g.label.clone();
                         }
                     });
                 }
@@ -847,7 +942,6 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
             });
         }
     });
-    let _ = res;
     changed
 }
 
@@ -950,7 +1044,15 @@ fn summary_form(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, p: &Pal, ou
 fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Index, st: &mut BaseUi, embedded: bool, out: &mut Vec<Out>) {
     use egui::{Event, Key};
     let Some((sg, mut a, mut c)) = st.sel else { return };
-    if sg != gi || st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) || g.rows.is_empty() || cols.is_empty() {
+    if sg != gi {
+        return;
+    }
+    if [a, c].iter().any(|p| p.0 >= g.rows.len() || p.1 >= cols.len()) {
+        // the cells are gone (the table shrank): no key may reach whatever is there now
+        (st.sel, st.sel_ids) = (None, None);
+        return;
+    }
+    if st.edit.is_some() || ui.ctx().memory(|m| m.focused().is_some()) {
         return;
     }
     let (nr, nc) = (g.rows.len() as isize, cols.len() as isize);
@@ -1064,7 +1166,11 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                                 let was = before(c.0, &k);
                                 apply(st, vec![(path, k, was, Some((!b).to_string()))], out)
                             }
-                            (_, Some((_, k))) => st.edit = Some((g.rows[c.0].row, c.1, text(c.0, c.1, Some(&k)))),
+                            (_, Some((path, k))) => {
+                                let t = text(c.0, c.1, Some(&k));
+                                st.edit = Some((path, k, t));
+                                st.edit_group = g.label.clone();
+                            }
                             _ if cols[c.1] == "file.name" => out.push(Out::Open(ix.rows[g.rows[c.0].row].path.clone(), false)),
                             _ => {}
                         }
@@ -1092,19 +1198,7 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
                     Key::C => {
                         // ⌘C without the menu bar (other systems deliver Event::Copy)
                     }
-                    Key::Z => {
-                        let (from, to) = if m.shift { (&mut st.redo, true) } else { (&mut st.undo, false) };
-                        if let Some(batch) = from.pop() {
-                            for (path, k, old, new) in &batch {
-                                out.push(if to { Out::SetProp(path.clone(), k.clone(), new.clone()) } else { Out::PutProp(path.clone(), k.clone(), old.clone()) });
-                            }
-                            if to {
-                                st.undo.push(batch);
-                            } else {
-                                st.redo.push(batch);
-                            }
-                        }
-                    }
+                    Key::Z => undo_redo(st, m.shift, out),
                     Key::Space if m.shift => {
                         a = (c.0, 0);
                         c = (c.0, (nc - 1) as usize);
@@ -1119,8 +1213,8 @@ fn table_keys(ui: &mut egui::Ui, gi: usize, g: &Group, cols: &[String], ix: &Ind
             _ => {}
         }
     }
-    if st.sel.is_some() {
-        st.sel = Some((gi, a, c));
+    if st.sel.is_some() && st.sel != Some((gi, a, c)) {
+        select(st, gi, g, cols, ix, a, c);
     }
 }
 
