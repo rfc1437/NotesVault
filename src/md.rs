@@ -516,13 +516,31 @@ pub fn strip_block_id(s: &str) -> &str {
 /// `line` with its task box ticked or cleared: the box that makes the line a task (as
 /// `render` reads it), never a "[ ]" or "[x]" in its text. `None` for a line that is no task.
 pub fn toggle_task(line: &str) -> Option<String> {
+    let t = task(line)?;
+    let len = line[t.at..].chars().next()?.len_utf8();
+    Some(format!("{}{}{}", &line[..t.at], if t.done { " " } else { "x" }, &line[t.at + len..]))
+}
+
+/// A task line, as everything that shows, ticks, continues or prints one reads it.
+pub struct Task<'a> {
+    /// where the character in the box stands, in bytes of the line
+    pub at: usize,
+    pub done: bool,
+    /// the text behind the box, without the one blank that parts them
+    pub body: &'a str,
+}
+
+/// The task `line` is: a list item (`-`, `*` or `+`) that begins with a box of one character,
+/// `[ ]` open and any other ASCII character done (`[x]`, `[X]`, `[-]`), and a blank or the end of the line
+/// behind it. So `- [a](url)` is a link in a list and `- [[Note]]` a wiki link, not tasks.
+/// ponytail: numbered items (`1. [ ]`) are no tasks here; add the marker when they should be
+pub fn task(line: &str) -> Option<Task<'_>> {
     let t = line.trim_start();
-    if !(t.starts_with("- [") || t.starts_with("* [")) || t.get(4..5) != Some("]") {
-        return None;
-    }
-    let at = line.len() - t.len() + 3;
-    let mark = if &line[at..at + 1] == " " { "x" } else { " " };
-    Some(format!("{}{mark}{}", &line[..at], &line[at + 1..]))
+    let rest = ["- [", "* [", "+ ["].iter().find_map(|m| t.strip_prefix(m))?;
+    let mark = rest.chars().next().filter(char::is_ascii)?;
+    let after = rest[mark.len_utf8()..].strip_prefix(']')?;
+    let body = if after.is_empty() { after } else { after.strip_prefix([' ', '\t'])? };
+    Some(Task { at: line.len() - rest.len(), done: mark != ' ', body })
 }
 
 fn indent_of(l: &str) -> usize {
@@ -921,7 +939,8 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(crate::i18n::tr("Properties")).size(size * 0.8).color(p.muted));
                 for l in &lines[1..e + 1] {
-                    let (k, v) = l.split_once(':').unwrap_or((l, ""));
+                    // the key as YAML reads it: `"order:status": next` is named order:status
+                    let (k, v) = crate::props::key_of(l).map_or((l.to_string(), ""), |(k, at)| (k, &l[at + 1..]));
                     ui.horizontal(|ui| {
                         ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new(k.trim()).size(size * 0.85).color(p.muted)));
                         ui.add(egui::Label::new(RichText::new(v.trim()).size(size * 0.85)).wrap());
@@ -1150,9 +1169,8 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             });
             let r = r.response.rect;
             ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
-        } else if let Some(rest) = t.strip_prefix("- [").or_else(|| t.strip_prefix("* [")).filter(|r| r.get(1..2) == Some("]")) {
-            let done = !rest.starts_with(' ');
-            let body = rest.get(2..).unwrap_or("").trim_start();
+        } else if let Some(Task { done, body, .. }) = task(t) {
+            let body = body.trim_start();
             let r = ui.horizontal(|ui| {
                 ui.add_space(indent);
                 let mut c = done;

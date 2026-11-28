@@ -729,7 +729,8 @@ impl App {
                             let mut text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                             let mut ac = std::mem::take(&mut self.ac);
                             let mut op = self.edit_op.take();
-                            let (r, ch) = complete::editor(ui, Id::new(("src", &rel)), &mut text, 30, size, p, &names, &mut ac, false, None, &mut op);
+                            let id = self.editor_id(ui.ctx(), "src", &rel);
+                            let (r, ch) = complete::editor(ui, id, &mut text, 30, size, p, &names, &mut ac, false, None, &mut op);
                             if let Some(l) = scroll_to {
                                 // ponytail: ignores wrapped lines; good enough to bring a match into view
                                 let y = r.rect.top() + l as f32 * size * 1.5;

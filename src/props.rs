@@ -133,8 +133,7 @@ impl EventReceiver for Events {
 /// the YAML parser reads it: quotes, escapes and commas inside items are YAML's business.
 /// Scalars keep their spelling (`007`, `yes`). `None` for what the editor has no form for
 /// (maps, nested lists, block scalars, anchors, tags), for what is not YAML, and for an entry
-/// whose key YAML reads differently from `key`, the text before the colon (a quoted key, a
-/// colon inside it): that stays verbatim.
+/// whose key YAML reads differently from `key` (see `key_of`): that stays verbatim.
 fn yaml_value(entry: &str, key: &str, one_line: bool) -> Option<Val> {
     use Event::*;
     let mut evs = Events(vec![]);
@@ -143,7 +142,7 @@ fn yaml_value(entry: &str, key: &str, one_line: bool) -> Option<Val> {
         Scalar(v, style, 0, None) if !matches!(style, TScalarStyle::Literal | TScalarStyle::Folded) && !v.contains('\n') => Some((v.clone(), *style != TScalarStyle::Plain)),
         _ => None,
     };
-    let [StreamStart, DocumentStart, MappingStart(0, None), Scalar(k, TScalarStyle::Plain, 0, None), value @ .., MappingEnd, DocumentEnd] = evs.0.as_slice() else { return None };
+    let [StreamStart, DocumentStart, MappingStart(0, None), Scalar(k, TScalarStyle::Plain | TScalarStyle::SingleQuoted | TScalarStyle::DoubleQuoted, 0, None), value @ .., MappingEnd, DocumentEnd] = evs.0.as_slice() else { return None };
     if k != key {
         return None;
     }
@@ -156,6 +155,59 @@ fn yaml_value(entry: &str, key: &str, one_line: bool) -> Option<Val> {
         }
         _ => None,
     }
+}
+
+/// The length of the quoted text `s` begins with, quotes included (`"a\"b"`, `'it''s'`).
+fn quoted_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    match b.first()? {
+        b'"' => {
+            let mut esc = false;
+            Some(1 + s[1..].char_indices().find(|(_, c)| {
+                let end = *c == '"' && !esc;
+                esc = *c == '\\' && !esc;
+                end
+            })?.0 + 1)
+        }
+        b'\'' => {
+            let mut i = 1;
+            loop {
+                match (b.get(i)?, b.get(i + 1)) {
+                    (b'\'', Some(b'\'')) => i += 2,
+                    (b'\'', _) => break Some(i + 1),
+                    _ => i += 1,
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The key a line of the front matter begins an entry with, as YAML reads it, and where its
+/// colon stands. A key in quotes is the text between them (`"order:status"`, `'it''s'`); a
+/// plain one ends at the first colon that a blank or the end of the line follows, so it may
+/// hold colons too (`a:b: c`). `None` for a line that begins no entry.
+pub(crate) fn key_of(line: &str) -> Option<(String, usize)> {
+    if line.starts_with([' ', '\t', '-']) {
+        return None;
+    }
+    let Some(close) = quoted_len(line) else {
+        if line.starts_with(['"', '\'']) {
+            return None;
+        }
+        let at = line.char_indices().find(|(i, c)| *c == ':' && line[i + 1..].chars().next().is_none_or(char::is_whitespace))?.0;
+        return Some((line[..at].trim().to_string(), at));
+    };
+    let rest = line[close..].trim_start();
+    if !rest.starts_with(':') {
+        return None;
+    }
+    let key = match yaml_rust2::YamlLoader::load_from_str(&line[..close]).ok()?.as_slice() {
+        // (an empty key is no name to show: the entry stays verbatim under its spelling)
+        [yaml_rust2::Yaml::String(k)] if !k.is_empty() => k.clone(),
+        _ => line[..close].to_string(),
+    };
+    Some((key, line.len() - rest.len()))
 }
 
 /// Split a note into its properties and the line index where the body starts.
@@ -181,7 +233,7 @@ fn entries(lines: &[&str]) -> Option<(Vec<(Prop, std::ops::Range<usize>)>, usize
             continue;
         }
         // a line that doesn't start a key belongs to the raw entry right above it
-        let Some((key, _)) = line.split_once(':').filter(|_| !line.starts_with([' ', '\t', '-'])) else {
+        let Some((key, _)) = key_of(line) else {
             match props.last_mut() {
                 Some((Prop { val: Val::Raw(r), .. }, span)) if span.end == i => {
                     r.push(line.to_string());
@@ -192,7 +244,6 @@ fn entries(lines: &[&str]) -> Option<(Vec<(Prop, std::ops::Range<usize>)>, usize
             i += 1;
             continue;
         };
-        let key = key.trim().to_string();
         // following indented lines (list items or nested content)
         let mut j = i + 1;
         loop {
@@ -226,9 +277,9 @@ fn entries(lines: &[&str]) -> Option<(Vec<(Prop, std::ops::Range<usize>)>, usize
     Some((props, end + 1))
 }
 
-/// The lines of one entry as they are written anew. `comment` goes behind a one-line value.
-fn entry_lines(p: &Prop, comment: &str) -> Vec<String> {
-    let key = key_out(&p.key);
+/// The lines of one entry as they are written anew, under `key`, the key as it is spelled.
+/// `comment` goes behind a one-line value.
+fn entry_lines(key: &str, p: &Prop, comment: &str) -> Vec<String> {
     match &p.val {
         Val::Text(s, false) if s.is_empty() && comment.is_empty() => vec![format!("{key}:")],
         // an empty value in front of a comment is written out, so that it reads as the text it is
@@ -242,7 +293,7 @@ fn entry_lines(p: &Prop, comment: &str) -> Vec<String> {
 /// The comment behind the value of a `key: value # comment` line, with the blanks before it.
 /// `None` when there is none, or when the line does not read as `was` without it.
 fn trailing_comment<'a>(line: &'a str, key: &str, was: &Val) -> Option<&'a str> {
-    let rest = line.split_once(':')?.1;
+    let rest = &line[key_of(line)?.1 + 1..];
     let value = rest.trim_start();
     let skipped = rest.len() - value.len();
     // where the value ends: at its closing quote, or before the first " #"
@@ -252,25 +303,7 @@ fn trailing_comment<'a>(line: &'a str, key: &str, was: &Val) -> Option<&'a str> 
             let (head, comment) = line.split_at(line.len() - rest.len());
             return (yaml_value(head, key, true).as_ref() == Some(was)).then_some(comment);
         }
-        '"' => {
-            let mut esc = false;
-            1 + value[1..].char_indices().find(|(_, c)| {
-                let end = *c == '"' && !esc;
-                esc = *c == '\\' && !esc;
-                end
-            })?.0 + 1
-        }
-        '\'' => {
-            let b = value.as_bytes();
-            let mut i = 1;
-            loop {
-                match (b.get(i)?, b.get(i + 1)) {
-                    (b'\'', Some(b'\'')) => i += 2,
-                    (b'\'', _) => break i + 1,
-                    _ => i += 1,
-                }
-            }
-        }
+        '"' | '\'' => quoted_len(value)?,
         _ => value.find(" #").or_else(|| value.find("\t#"))?,
     };
     let (head, comment) = line.split_at(line.len() - rest.len() + skipped + len);
@@ -334,7 +367,7 @@ pub fn write(props: &[Prop]) -> String {
         return String::new();
     }
     let mut out = vec!["---".to_string()];
-    out.extend(props.iter().flat_map(|p| entry_lines(p, "")));
+    out.extend(props.iter().flat_map(|p| entry_lines(&key_out(&p.key), p, "")));
     out.push("---".into());
     out.join("\n")
 }
@@ -433,7 +466,7 @@ fn replace_in(lines: &[&str], old: &[(Prop, std::ops::Range<usize>)], body: usiz
             _ => keyed.get_mut(p.key.as_str()),
         };
         let Some(j) = from.and_then(|q| q.pop_front()) else {
-            out.extend(entry_lines(p, "").into_iter().map(|l| l + cr));
+            out.extend(entry_lines(&key_out(&p.key), p, "").into_iter().map(|l| l + cr));
             continue;
         };
         let (was, span) = (&old[j].0.val, old[j].1.clone());
@@ -447,7 +480,8 @@ fn replace_in(lines: &[&str], old: &[(Prop, std::ops::Range<usize>)], body: usiz
             let comment = if span.len() == 1 && matches!((was, &p.val), (Val::Text(..), Val::Text(..))) { trailing_comment(line, &p.key, was) } else { None };
             match list_lines(&lines[span.clone()], was, &p.val, cr) {
                 Some(kept) => out.extend(kept),
-                None => out.extend(entry_lines(p, comment.unwrap_or("")).into_iter().map(|l| l + cr)),
+                // under its key as the note spells it (`'in quotes'`, `"a: b"`)
+                None => out.extend(entry_lines(key_of(line).map_or(key_out(&p.key), |(_, at)| line[..at].trim_end().to_string()).as_str(), p, comment.unwrap_or("")).into_iter().map(|l| l + cr)),
             }
             // the comment lines between the items of a list that is written anew stay, below it
             if matches!(was, Val::List(_)) {
@@ -921,20 +955,39 @@ mod tests {
         assert_eq!((doc["a"].as_f64(), doc["b"].as_bool()), (Some(-4.5), Some(true)));
     }
 
-    /// A key that YAML reads differently from its spelling is not taken apart: the entry is
-    /// kept as it is. A new key that would not be one as typed is quoted.
+    /// A key in quotes is the key YAML reads there, colons and all: its value is edited like
+    /// any other, and the key keeps its spelling. So does a plain key with a colon in it. A
+    /// new key that would not be one as typed is quoted, and is read again as it was typed.
     #[test]
-    fn odd_keys_are_left_alone() {
-        let src = "---\n\"a: b\": 1\n'q': 2\nplain key: 3\n---\n";
+    fn quoted_keys_are_edited_under_their_name_and_keep_their_spelling() {
+        let src = "---\n\"a: b\": 1\n'it''s': 2 # two\nplain key: 3\na:b: 4\n\"order:status\":\n  - x\n---\n";
         let (mut ps, _) = parse(src).unwrap();
-        assert!(matches!((&ps[0].val, &ps[1].val), (Val::Raw(_), Val::Raw(_))));
-        assert_eq!(ps[2], Prop { key: "plain key".into(), val: Val::Text("3".into(), false) });
-        ps[2].val = Val::Text("4".into(), false);
+        assert_eq!(ps.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["a: b", "it's", "plain key", "a:b", "order:status"]);
+        assert!(ps.iter().all(|p| !matches!(p.val, Val::Raw(_))), "{ps:?}");
+        assert_eq!(replace(src, &ps), src);
+        for i in 0..4 {
+            ps[i].val = Val::Text(format!("{}", i + 5), false);
+        }
+        ps[4].val = Val::List(vec![("x".into(), false), ("y".into(), false)]);
         ps.push(Prop { key: "new: key".into(), val: Val::Text("v".into(), false) });
+        ps.push(Prop { key: "order:next".into(), val: Val::Text(String::new(), false) });
         let out = replace(src, &ps);
-        assert!(out.starts_with("---\n\"a: b\": 1\n'q': 2\nplain key: 4\n"), "{out}");
+        assert_eq!(out, "---\n\"a: b\": 5\n'it''s': 6 # two\nplain key: 7\na:b: 8\n\"order:status\":\n  - x\n  - y\n\"new: key\": v\n\"order:next\":\n---\n");
+        // read again, they are the properties that were written
+        assert_eq!(parse(&out).unwrap().0, ps);
         let doc = yaml(&out);
-        assert_eq!((doc["a: b"].as_i64(), doc["q"].as_i64(), doc["plain key"].as_i64(), doc["new: key"].as_str()), (Some(1), Some(2), Some(4), Some("v")));
+        assert_eq!((doc["a: b"].as_i64(), doc["it's"].as_i64(), doc["a:b"].as_i64(), doc["new: key"].as_str()), (Some(5), Some(6), Some(8), Some("v")));
+        // one property edited or removed by its name, as a base cell does
+        let set = edit(&out, "order:next", |_| Some(Some(Val::Text("soon".into(), false)))).unwrap();
+        assert!(set.contains("\n\"order:next\": soon\n"), "{set}");
+        let gone = edit(&set, "it's", |_| Some(None)).unwrap();
+        assert!(!gone.contains("it''s") && gone.contains("\n\"order:next\": soon\n"), "{gone}");
+        // what is no key with a value the editor has a form for stays verbatim
+        for src in ["---\n\"\": 1\n---\n", "---\n\"open: 1\n---\n", "---\n\"a\" b: 1\n---\n", "---\n'k':\n  x: 1\n---\n"] {
+            let (ps, _) = parse(src).unwrap();
+            assert!(ps.iter().all(|p| matches!(p.val, Val::Raw(_))), "{ps:?}");
+            assert_eq!(replace(src, &ps), src);
+        }
     }
 
     /// YAML decides what the front matter says: a scalar is one item, a comment is no value,

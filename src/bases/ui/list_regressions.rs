@@ -1062,7 +1062,7 @@ fn board(embedded: bool, gesture: &str) -> Vec<&'static str> {
         for o in show(ui, &mut base, &mut state, &ix, None, "", &crate::md::pal(false), embedded, true) {
             asked.push(match o {
                 Out::Open(..) => "open",
-                Out::SetProp(..) | Out::PutProp(..) => "set",
+                Out::SetProp(..) | Out::History(..) => "set",
                 Out::NewNote(_) => "new",
                 Out::Save => "save",
                 Out::ExportCsv(_) => "csv",
@@ -1146,4 +1146,34 @@ fn a_selected_attachment_survives_a_rescan_until_removed() {
     std::fs::remove_file(vault.0.join("map.png")).unwrap();
     app.rescan();
     assert!(ui_of(&mut app).sel.is_none());
+}
+
+/// Undo and redo change a property only where it still is what the step before left there,
+/// each cell of one paste by itself: a property that was edited since keeps that edit.
+#[test]
+fn base_undo_and_redo_leave_a_property_that_was_edited_since() {
+    let (a, b) = (Path::new("A.md"), Path::new("B.md"));
+    let (vault, mut app) = Vault::open("base-history-guard", &[("A.md", &status("a")), ("B.md", &status("b")), ("T.base", TABLE)]);
+    app.open("T.base".into(), false);
+    let ctx = egui::Context::default();
+    let now = || [on_disk(&vault, "A.md", "status").unwrap(), on_disk(&vault, "B.md", "status").unwrap()];
+    pick(&mut app, a, b, 0);
+    app_frame(&mut app, &ctx, vec![egui::Event::Paste("x\ny".into())]);
+    assert_eq!((now(), history(&mut app)), (["x".into(), "y".into()], (1, 0)));
+    // edited where the base does not see it: in the note, in another view
+    app.set_note_prop(b, "status", Some("later".into()));
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!(now(), ["a", "later"], "the cell that is as the paste left it goes back, the other keeps its edit");
+    app_frame(&mut app, &ctx, redo());
+    assert_eq!(now(), ["x", "later"], "redo finds B no longer as it was before the paste");
+    app_frame(&mut app, &ctx, undo());
+    app.set_note_prop(a, "status", Some("other".into()));
+    app_frame(&mut app, &ctx, redo());
+    assert_eq!(now(), ["other", "later"]);
+    app_frame(&mut app, &ctx, undo());
+    assert_eq!(now(), ["other", "later"]);
+    // put back by hand to what a step expects, it is that step's again
+    app.set_note_prop(a, "status", Some("a".into()));
+    app_frame(&mut app, &ctx, redo());
+    assert_eq!(now(), ["x", "later"]);
 }

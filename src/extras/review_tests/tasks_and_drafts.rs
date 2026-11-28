@@ -277,3 +277,99 @@ fn property_drafts_end_with_their_vault() {
         }
     }
 }
+
+/// A property named with a colon is written under a quoted key and read under that name
+/// again: it is shown, edited and removed like any other, also once the vault was opened
+/// anew, and a key the note spells in single quotes keeps them through all of it.
+#[test]
+fn a_property_named_with_a_colon_is_added_edited_reopened_and_removed() {
+    let dirs = Dirs::new("prop-colon");
+    let dir = dirs.vault("Vault", &[]);
+    fs::write(dir.join("Alpha.md"), "---\n'it''s: here': 1 # kept\n---\nbody").unwrap();
+    let p = Path::new("Alpha.md");
+    let disk = || fs::read_to_string(dir.join(p)).unwrap();
+    let mut app = open_app(&dir);
+    app.open(p.into(), false);
+    let mut win = Window::new();
+    win.click_text(&mut app, i18n::tr("+  Add property").as_ref());
+    win.type_over(&mut app, "order:status");
+    win.enter(&mut app);
+    app.flush();
+    assert_eq!(disk(), "---\n'it''s: here': 1 # kept\n\"order:status\":\n---\nbody");
+    let shown = win.run(&mut app, vec![]);
+    assert_eq!((count(&shown, "order:status"), count(&shown, "it's: here")), (1, 1), "each is shown by its name");
+    // edited by name, as a cell of a base does
+    app.set_note_prop(p, "order:status", Some("next".into()));
+    app.set_note_prop(p, "it's: here", Some("2".into()));
+    assert_eq!(disk(), "---\n'it''s: here': 2 # kept\n\"order:status\": next\n---\nbody");
+
+    let mut app = open_app(&dir);
+    app.open(p.into(), false);
+    let mut win = Window::new();
+    win.run(&mut app, vec![]);
+    let shown = win.run(&mut app, vec![]);
+    assert_eq!((count(&shown, "order:status"), count(&shown, "it's: here")), (1, 1), "and again in the vault opened anew");
+    let read = props::parse(&text_of(&app, "Alpha.md")).unwrap().0;
+    assert_eq!(read, [("it's: here", "2"), ("order:status", "next")].map(|(k, v)| props::Prop { key: k.into(), val: props::Val::Text(v.into(), false) }));
+    app.set_note_prop(p, "order:status", Some("done".into()));
+    assert_eq!(disk(), "---\n'it''s: here': 2 # kept\n\"order:status\": done\n---\nbody");
+    app.set_note_prop(p, "order:status", None);
+    assert_eq!(disk(), "---\n'it''s: here': 2 # kept\n---\nbody");
+    app.set_note_prop(p, "it's: here", None);
+    assert_eq!(disk(), "---\n# kept\n---\nbody".replace("---\n# kept\n---\n", ""), "the last one takes the block along");
+}
+
+/// What a task is, is read in one place: the lines that are drawn with a box are the ones
+/// a click ticks, Enter continues with an open box, and the PDF prints as tasks, for every
+/// list marker and every mark in the box.
+#[test]
+fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
+    let tasks = [("- [ ] dash", false), ("* [X] star", true), ("+ [x] plus", true), ("  + [-] nested", true), ("\t* [ ] tabbed", false)];
+    let others = ["- [a](url) link", "- [[Note]] wiki", "- [x]close", "+ plain", "1. [ ] numbered", "[ ] bare"];
+    for (line, done) in tasks {
+        let task = md::task(line).unwrap_or_else(|| panic!("{line:?}"));
+        let body = line.rsplit(' ').next().unwrap();
+        assert_eq!((task.done, task.body), (done, body), "{line:?}");
+        let ticked = md::toggle_task(line).unwrap();
+        assert_eq!((md::task(&ticked).unwrap().done, ticked.len()), (!done, line.len()), "{line:?}");
+        // Enter at the end of the item: the next one begins with an open box of the same marker
+        let mut text = line.to_string();
+        complete::on_enter(&mut text, line.chars().count());
+        let marker = &line[..task.at - 1];
+        assert_eq!(text, format!("{line}\n{marker}[ ] "), "{line:?}");
+        // Enter in the item that is still empty ends the list there (or its level)
+        let mut text = format!("{marker}[ ] ");
+        let (end, len) = (text.chars().count(), text.len());
+        complete::on_enter(&mut text, end);
+        assert!(!text.contains('\n') && text.len() < len, "{line:?}: {text:?}");
+        let pdf = String::from_utf8_lossy(&export::pdf("T", line)).into_owned();
+        assert!(pdf.contains(&format!("({} {body}) Tj", if done { "[x]" } else { "[  ]" })), "{line:?}");
+    }
+    for line in others {
+        assert!(md::task(line).is_none() && md::toggle_task(line).is_none(), "{line:?}");
+        let mut text = line.to_string();
+        complete::on_enter(&mut text, line.chars().count());
+        assert!(!text.ends_with("[ ] "), "{line:?}: {text:?}");
+        let pdf = String::from_utf8_lossy(&export::pdf("T", line)).into_owned();
+        assert!(!pdf.contains("([x] ") && !pdf.contains("([  ] "), "{line:?}");
+    }
+
+    // drawn: a task shows its text behind a box, never the box as text; the box is clicked
+    let note: String = tasks.iter().map(|(l, _)| *l).chain(others).collect::<Vec<_>>().join("\n");
+    let (vault, mut app) = Vault::open("task-variants", &[("A.md", note.as_bytes())]);
+    app.open("A.md".into(), false);
+    app.tabs[app.active].mode = Mode::Reading;
+    let mut win = Window::new();
+    win.run(&mut app, vec![]);
+    let shown = win.run(&mut app, vec![]);
+    for body in ["dash", "star", "plus", "nested", "tabbed"] {
+        assert_eq!(count(&shown, body), 1, "{body}: {:?}", shown.iter().map(|(t, _)| t).collect::<Vec<_>>());
+    }
+    assert_eq!((count(&shown, "[x]close"), count(&shown, "plain"), count(&shown, "[ ] bare")), (1, 1, 1));
+    let plus = shown.iter().find(|(t, _)| t == "plus").unwrap().1;
+    let button = |pressed| egui::Event::PointerButton { pos: Pos2::new(plus.left() - 14.0, plus.center().y), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for events in [vec![egui::Event::PointerMoved(Pos2::new(plus.left() - 14.0, plus.center().y))], vec![button(true)], vec![button(false)], vec![]] {
+        win.run(&mut app, events);
+    }
+    assert_eq!(fs::read_to_string(vault.0.join("A.md")).unwrap(), note.replace("+ [x] plus", "+ [ ] plus"));
+}

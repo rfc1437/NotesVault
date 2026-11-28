@@ -133,26 +133,22 @@ impl App {
     /// (`editable_text`), so what was not touched comes back unchanged, and `1` over `1.0` is a
     /// change.
     pub(crate) fn set_note_prop(&mut self, path: &Path, key: &str, value: Option<String>) {
-        self.edit_note_prop(path, key, |old| {
-            let Some(v) = value else { return Some(None) };
-            if !matches!(old, Some(props::Val::List(_))) && !(old.is_none() && (key == "tags" || key == "aliases")) {
-                // a text in quotes stays one: `"true"` edited to false is the text "false"
-                return Some(Some(props::Val::Text(v, matches!(old, Some(props::Val::Text(_, true))))));
-            }
-            // a list is edited as the items of a YAML list on one line; what YAML does not
-            // read as one is taken item by item between the commas
-            let mut items = props::flow_items(&v).unwrap_or_else(|| v.split(',').map(|s| (s.trim().to_string(), false)).collect());
-            if key == "tags" {
-                items.iter_mut().for_each(|(s, _)| *s = s.trim_start_matches('#').to_string());
-            }
-            Some(Some(props::Val::List(items.into_iter().filter(|(s, q)| *q || !s.is_empty()).collect())))
-        });
+        self.edit_note_prop(path, key, |old| Some(typed(key, old, value)));
     }
 
-    /// Give one property of a note exactly this value, or remove it (`None`). Undo in a
-    /// base view puts back what was there like this, with its type and spelling.
-    pub(crate) fn put_note_prop(&mut self, path: &Path, key: &str, val: Option<props::Val>) {
-        self.edit_note_prop(path, key, |_| Some(val));
+    /// One change of a base view's history, taken back or (`redo`) made again: the property
+    /// gets what it was before the edit, with its type and spelling, or what the edit typed.
+    /// Only where it still is what that step expects to find, the value the edit made (undo)
+    /// or the one it replaced (redo). A property that was edited since keeps that edit,
+    /// each one of a batch by itself.
+    pub(crate) fn history_note_prop(&mut self, (path, key, old, new): &bases::ui::Change, redo: bool) {
+        // as a note spells them: what is read from the file compares with what was typed
+        let spelled = |v: Option<&props::Val>| v.map(|v| props::write(&[props::Prop { key: String::new(), val: v.clone() }]));
+        self.edit_note_prop(path, key, |now| {
+            let made = typed(key, old.as_ref(), new.clone());
+            let (expected, to) = if redo { (old.clone(), made) } else { (made, old.clone()) };
+            (spelled(now) == spelled(expected.as_ref())).then_some(to)
+        });
     }
 
     /// One edit of one property, by the rules of `props::edit`, saved at once.
@@ -169,7 +165,7 @@ impl App {
             match o {
                 Out::Open(path, new_tab) => acts.push(Act::Open(path, new_tab)),
                 Out::SetProp(path, key, value) => self.set_note_prop(&path, &key, value),
-                Out::PutProp(path, key, value) => self.put_note_prop(&path, &key, value),
+                Out::History(change, redo) => self.history_note_prop(&change, redo),
                 Out::NewNote(spec) => {
                     // "folder" or "folder\u{1}property\u{1}value" (new card in a kanban column)
                     let mut parts = spec.split('\u{1}');
@@ -232,4 +228,21 @@ impl App {
             });
         }
     }
+}
+
+/// What a text typed into a base cell makes of the property `key`, which was `old`: `None`
+/// removes it. What is typed is taken as it is typed.
+fn typed(key: &str, old: Option<&props::Val>, value: Option<String>) -> Option<props::Val> {
+    let v = value?;
+    if !matches!(old, Some(props::Val::List(_))) && !(old.is_none() && (key == "tags" || key == "aliases")) {
+        // a text in quotes stays one: `"true"` edited to false is the text "false"
+        return Some(props::Val::Text(v, matches!(old, Some(props::Val::Text(_, true)))));
+    }
+    // a list is edited as the items of a YAML list on one line; what YAML does not
+    // read as one is taken item by item between the commas
+    let mut items = props::flow_items(&v).unwrap_or_else(|| v.split(',').map(|s| (s.trim().to_string(), false)).collect());
+    if key == "tags" {
+        items.iter_mut().for_each(|(s, _)| *s = s.trim_start_matches('#').to_string());
+    }
+    Some(props::Val::List(items.into_iter().filter(|(s, q)| *q || !s.is_empty()).collect()))
 }

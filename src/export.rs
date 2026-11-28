@@ -88,10 +88,8 @@ fn layout(title: &str, md: &str) -> Vec<(Font, f32, f32, String, f32)> {
             out.push((Font::Mono, 9.5, 12.0, untab(line), 0.0));
         } else if let Some((lvl, h)) = crate::md::heading(t) {
             out.push((Font::Bold, [0.0, 18.0, 15.5, 13.5, 12.0, 11.0, 11.0][lvl], 0.0, plain(h), 10.0));
-        } else if let Some(r) = t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] ")) {
-            out.push((Font::Regular, 11.0, indent + 8.0, format!("[  ] {}", plain(r)), 2.0));
-        } else if let Some(r) = t.strip_prefix("- [x] ").or_else(|| t.strip_prefix("- [X] ")) {
-            out.push((Font::Regular, 11.0, indent + 8.0, format!("[x] {}", plain(r)), 2.0));
+        } else if let Some(k) = crate::md::task(t) {
+            out.push((Font::Regular, 11.0, indent + 8.0, format!("{} {}", if k.done { "[x]" } else { "[  ]" }, plain(k.body.trim_start())), 2.0));
         } else if let Some(r) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
             out.push((Font::Regular, 11.0, indent + 8.0, format!("•  {}", plain(r)), 2.0));
         } else if let Some(r) = t.strip_prefix('>') {

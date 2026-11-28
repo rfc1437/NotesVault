@@ -382,7 +382,7 @@ impl App {
             self.scroll_to = Some(text[..a].matches('\n').count());
             if mode == Mode::Source {
                 // select the match in the editor
-                let id = Id::new(("src", rel));
+                let id = self.editor_id(ui.ctx(), "src", rel);
                 let mut st = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
                 let (ca, cb) = (text[..a].chars().count(), text[..b].chars().count());
                 st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(ca), egui::text::CCursor::new(cb))));
@@ -1442,6 +1442,9 @@ impl App {
             }
         }
         rekey(&mut self.canvases, &remap);
+        // what is folded in a note, and what its editors hold (undo, selection), goes along
+        rekey(&mut self.folds, &remap);
+        rekey(&mut self.doc_ids, &remap);
         // the dots of the graph stay where they are under their new names
         for rel in self.graph.iter_mut().flat_map(|g| &mut g.rels) {
             if let Some(n) = remap(rel) {

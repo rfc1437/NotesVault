@@ -408,3 +408,139 @@ fn switching_vaults_while_typing_a_title_keeps_the_other_note_named() {
     assert!(two.join("Plan.md").is_file());
     assert!(!two.join("Draft.md").exists());
 }
+
+fn undo_key() -> egui::Event {
+    egui::Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }
+}
+
+fn text(app: &App, rel: &str) -> String {
+    app.note(Path::new(rel)).unwrap().text.clone()
+}
+
+/// What an editor holds of a note (its undo history, its selection) and what is folded in the
+/// note stay in the vault: the note of the same path in the next one starts with none of it.
+#[test]
+fn editor_state_does_not_pass_to_the_same_path_in_another_vault() {
+    for (i, mode) in [Mode::Source, Mode::Live].into_iter().enumerate() {
+        let (one, mut app) = Vault::open(&format!("editor-vault-one-{i}"), &[("Plan.md", b"first body")]);
+        let (two, _) = Vault::open(&format!("editor-vault-two-{i}"), &[("Plan.md", b"second and longer body")]);
+        let p = Path::new("Plan.md");
+        app.open(p.into(), false);
+        app.tabs[app.active].mode = mode;
+        let mut win = Window::new();
+        let ctx = win.ctx.clone();
+        win.click_text(&mut app, "first body");
+        win.run(&mut app, vec![egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+        win.run(&mut app, vec![]);
+        assert_eq!(app.selected_range(&ctx), Some((0, 10)), "mode {i}");
+        win.type_over(&mut app, "edited body");
+        assert_eq!(text(&app, "Plan.md"), "edited body", "mode {i}");
+        win.run(&mut app, vec![egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+        win.run(&mut app, vec![]);
+        assert_eq!(app.selected_range(&ctx), Some((0, 11)), "mode {i}");
+        app.apply(Act::Fold(0), &ctx);
+        assert!(!app.folds.is_empty());
+
+        assert!(app.switch_vault(two.0.clone()));
+        app.watch = None;
+        app.open(p.into(), false);
+        app.tabs[app.active].mode = mode;
+        assert!(app.folds.is_empty(), "nothing is folded in the other vault's note");
+        win.run(&mut app, vec![]);
+        win.run(&mut app, vec![]);
+        assert_eq!(app.selected_range(&ctx), None, "mode {i}: the selection was the other note's");
+        win.click_text(&mut app, "second and longer body");
+        for _ in 0..3 {
+            win.run(&mut app, vec![undo_key()]);
+        }
+        assert_eq!(text(&app, "Plan.md"), "second and longer body", "mode {i}: undo has nothing of the other vault to put here");
+        drop(one);
+    }
+}
+
+/// Undo and the folds go along with a note that is renamed, and end with a note that goes:
+/// one made at a path that was used before has neither.
+#[test]
+fn editor_state_follows_a_renamed_note_and_ends_with_a_removed_one() {
+    let (vault, mut app) = Vault::open("editor-rename", &[("Plan.md", b"# Head\nfirst body")]);
+    app.open("Plan.md".into(), false);
+    app.tabs[app.active].mode = Mode::Source;
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    win.click_text(&mut app, "# Head\nfirst body");
+    win.type_over(&mut app, "# Head\nedited body");
+    app.apply(Act::Fold(0), &ctx);
+    app.rename("Plan.md".into(), "Draft".into());
+    assert!(vault.0.join("Draft.md").is_file() && app.error.is_none(), "{:?}", app.error);
+    assert_eq!(app.folds.iter().map(|(k, v)| (k.as_path(), v.as_slice())).collect::<Vec<_>>(), [(Path::new("Draft.md"), &[0][..])]);
+    win.run(&mut app, vec![]);
+    win.run(&mut app, vec![undo_key()]);
+    win.run(&mut app, vec![]);
+    assert_eq!(text(&app, "Draft.md"), "# Head\nfirst body", "the history is the renamed note's still");
+
+    // another note at the first name; then the renamed one goes, and one is made in its place
+    let undo_changes_nothing = |app: &mut App, win: &mut Window, rel: &str, body: &str| {
+        fs::write(vault.0.join(rel), body).unwrap();
+        app.rescan();
+        app.open(rel.into(), false);
+        app.tabs[app.active].mode = Mode::Source;
+        assert!(!app.folds.contains_key(Path::new(rel)), "{rel}");
+        win.click_text(app, body);
+        for _ in 0..3 {
+            win.run(app, vec![undo_key()]);
+        }
+        assert_eq!(text(app, rel), body, "{rel}");
+    };
+    undo_changes_nothing(&mut app, &mut win, "Plan.md", "# Head\nanother note");
+    app.open("Draft.md".into(), false);
+    win.click_text(&mut app, "# Head\nfirst body");
+    win.type_over(&mut app, "# Head\nsoon gone");
+    app.flush();
+    app.trash("Draft.md".into());
+    assert!(!vault.0.join("Draft.md").exists() && app.folds.is_empty());
+    undo_changes_nothing(&mut app, &mut win, "Draft.md", "# Head\nmade anew");
+}
+
+/// The same note in two panes: what is typed goes into the note once, each pane has its own
+/// selection, and undo in one pane does not take back what was typed in the other since.
+#[test]
+fn panes_on_one_note_have_their_own_selection_and_undo_leaves_the_other_panes_edits() {
+    let (_vault, mut app) = Vault::open("editor-panes", &[("Plan.md", b"body")]);
+    app.open("Plan.md".into(), false);
+    app.tabs[app.active].mode = Mode::Source;
+    app.split(false);
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    // where the note's text stands in the left and in the right pane
+    let editors = |win: &mut Window, app: &mut App, body: &str| {
+        win.run(app, vec![]);
+        let mut at: Vec<Pos2> = win.run(app, vec![]).iter().filter(|(t, _)| t == body).map(|(_, r)| r.center()).collect();
+        at.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(at.len(), 2, "{body:?} in both panes");
+        (at[0], at[1])
+    };
+    let (_, right) = editors(&mut win, &mut app, "body");
+    win.click(&mut app, right);
+    assert_eq!(app.focus, 1);
+    win.type_over(&mut app, "right");
+    assert_eq!(text(&app, "Plan.md"), "right", "typed once, into the pane that has the keys");
+    win.run(&mut app, vec![egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+    win.run(&mut app, vec![]);
+    assert_eq!(app.selected_range(&ctx), Some((0, 5)));
+
+    let (left, right) = editors(&mut win, &mut app, "right");
+    win.click(&mut app, left);
+    assert_eq!(app.focus, 0);
+    assert_eq!(app.selected_range(&ctx), None, "the selection of the right pane is not the left one's");
+    win.run(&mut app, vec![egui::Event::Key { key: Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+    win.run(&mut app, vec![egui::Event::Text(" and left".into())]);
+    win.run(&mut app, vec![]);
+    assert_eq!(text(&app, "Plan.md"), "right and left");
+
+    win.click(&mut app, right);
+    assert_eq!(app.focus, 1);
+    for _ in 0..3 {
+        win.run(&mut app, vec![undo_key()]);
+    }
+    assert_eq!(text(&app, "Plan.md"), "right and left", "the right pane's history ended where the left one typed");
+}

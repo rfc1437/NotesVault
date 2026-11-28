@@ -165,7 +165,8 @@ fn extracted_selection_links_to_the_new_file_even_with_a_name_collision() {
     let ctx = egui::Context::default();
     let mut state = egui::text_edit::TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(7), CCursor::new(14))));
-    state.store(&ctx, Id::new(("src", &rel)));
+    let id = app.editor_id(&ctx, "src", &rel);
+    state.store(&ctx, id);
     app.extract_selection(&ctx);
     let source = fs::read_to_string(vault.0.join(rel)).unwrap();
     assert!(source.starts_with("before [[") && source.ends_with("]] after"));

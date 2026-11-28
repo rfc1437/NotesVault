@@ -169,8 +169,8 @@ fn line_parts(line: &str) -> (String, String, String, usize) {
     let rest = &line[i..];
     let indent: String = rest.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
     let t = &rest[indent.len()..];
-    let marker = if let Some(m) = ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] ", "+ [ ] "].iter().find(|m| t.starts_with(**m)) {
-        m.to_string()
+    let marker = if let Some(k) = md::task(t) {
+        t[..t.len() - k.body.len()].to_string()
     } else if let Some(m) = ["- ", "* ", "+ "].iter().find(|m| t.starts_with(**m)) {
         m.to_string()
     } else if let Some(d) = t.find(['.', ')']).filter(|d| *d > 0 && *d < 10 && t[..*d].bytes().all(|c| c.is_ascii_digit()) && t[*d + 1..].starts_with(' ')) {
@@ -285,6 +285,25 @@ fn remove_lines(text: &mut String, ls: usize, le: usize) -> usize {
 /// Returns (response, changed).
 #[allow(clippy::too_many_arguments)]
 pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<Pos2>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
+    // The undo history is of the text this editor held last. A text that was changed since
+    // from anywhere else (another pane, a property, a task box, another program, a block that
+    // grew) is not the one its steps lead back from: undo would put an old text over that
+    // change. The history starts anew there.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Held(u64);
+    let held = |text: &str| Held(egui::util::hash(text));
+    if ui.data(|d| d.get_temp::<Held>(id)).is_some_and(|h| h != held(text)) {
+        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+            st.clear_undoer();
+            st.store(ui.ctx(), id);
+        }
+    }
+    let out = edit(ui, id, text, rows, size, p, names, ac, focus, click, op);
+    ui.data_mut(|d| d.insert_temp(id, held(text)));
+    out
+}
+
+fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<Pos2>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
     // while the popup is open, the arrow/enter/tab/escape keys belong to it
     let (mut up, mut down, mut pick, mut esc) = (false, false, false, false);
     if ac.active {
@@ -624,8 +643,8 @@ fn split_marker(line: &str) -> (&str, &str, &str) {
     let indent = &line[..line.len() - t.len()];
     let n = if let Some((lvl, _)) = md::heading(t) {
         lvl + 1
-    } else if t.starts_with("- [ ] ") || t.starts_with("- [x] ") || t.starts_with("- [X] ") {
-        6
+    } else if let Some(k) = md::task(t) {
+        t.len() - k.body.len()
     } else if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.starts_with("> ") {
         2
     } else if let Some(d) = t.find(". ").filter(|d| *d > 0 && *d < 4 && t[..*d].bytes().all(|b| b.is_ascii_digit())) {
@@ -732,7 +751,7 @@ pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usiz
                     LineOp::Quote => "> ".into(),
                 };
                 // same marker again toggles it off
-                let same = marker == want || (*l == LineOp::Number && !marker.is_empty() && marker.ends_with(". ")) || (*l == LineOp::Task && marker.starts_with("- ["));
+                let same = marker == want || (*l == LineOp::Number && !marker.is_empty() && marker.ends_with(". ")) || (*l == LineOp::Task && md::task(marker).is_some());
                 lines.push(format!("{indent}{}{rest}", if same { "" } else { want.as_str() }));
             }
             let new = lines.join("\n");

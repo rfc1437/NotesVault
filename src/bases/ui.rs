@@ -49,8 +49,9 @@ pub struct BaseUi {
 /// One edit of a cell, as undo and redo keep it: the note, the property, what the property
 /// was before (`None`: it was not there; its type and spelling otherwise), and the text the
 /// edit set (`None`: it removed the property). Undo puts the old value back as it was; redo
-/// makes the edit again.
-type Change = (PathBuf, String, Option<crate::props::Val>, Option<String>);
+/// makes the edit again. Each only where the property still is what the edit, or its undo,
+/// left there (`Out::History`).
+pub type Change = (PathBuf, String, Option<crate::props::Val>, Option<String>);
 
 impl BaseUi {
     /// Notes or folders were renamed or moved (`remap`: old path -> new path): what is held
@@ -146,11 +147,11 @@ fn reconcile_sel(st: &mut BaseUi, res: &Results, ix: &Index) {
 }
 
 /// Undo (`redo`: make again) the last change made in the table.
+// ponytail: a change that is passed over (see `Out::History`) stays in its batch and is asked
+// again by the next redo or undo, which passes it over likewise; drop it there if that shows
 fn undo_redo(st: &mut BaseUi, redo: bool, out: &mut Vec<Out>) {
     let Some(batch) = (if redo { st.redo.pop() } else { st.undo.pop() }) else { return };
-    for (path, k, old, new) in &batch {
-        out.push(if redo { Out::SetProp(path.clone(), k.clone(), new.clone()) } else { Out::PutProp(path.clone(), k.clone(), old.clone()) });
-    }
+    out.extend(batch.iter().map(|c| Out::History(c.clone(), redo)));
     if redo { st.undo.push(batch) } else { st.redo.push(batch) }
 }
 
@@ -181,8 +182,10 @@ pub enum Out {
     Open(PathBuf, bool),
     /// note, property, new value as typed (None removes it)
     SetProp(PathBuf, String, Option<String>),
-    /// note, property, the exact value to put back (None removes it)
-    PutProp(PathBuf, String, Option<crate::props::Val>),
+    /// one change of the history to take back (`true`: to make again), where the property
+    /// still is what the step before left there: an edit made to it since, here or anywhere
+    /// else, stays
+    History(Change, bool),
     NewNote(String),
     /// the base definition changed and must be written back
     Save,

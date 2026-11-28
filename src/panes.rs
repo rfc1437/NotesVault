@@ -5,7 +5,7 @@
 //! `self.tabs`.
 use super::*;
 
-const POPOUT_PANE: usize = usize::MAX;
+pub(crate) const POPOUT_PANE: usize = usize::MAX;
 
 #[derive(Default)]
 pub struct Pane {
@@ -296,8 +296,10 @@ impl App {
     pub(crate) fn panes_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
         self.pane_key = 0;
         self.keys_here = true;
+        self.in_panes = true;
         if self.panes.len() == 1 {
             self.pane_body(ui, acts, p);
+            self.in_panes = false;
             return;
         }
         let rect = ui.max_rect();
@@ -345,6 +347,7 @@ impl App {
                 }
             }
         }
+        self.in_panes = false;
         if let Some(i) = new_focus {
             self.focus_pane(i);
         }

@@ -1143,6 +1143,19 @@ struct App {
     /// The note whose title field takes the keyboard next (where the keys go).
     focus_title: Option<PathBuf>,
     live_edit: Option<(PathBuf, usize, usize)>,
+    /// the pane or window the block is edited in (`view_key`): the same note shown in
+    /// another one stays rendered there
+    live_view: (usize, egui::ViewportId),
+    /// What tells the editors of a note from those of every other one: a number the note
+    /// keeps when it is renamed or moved, and that no other note ever gets, neither one
+    /// made at its path later nor the note of that path in another vault. The undo history
+    /// and the selection of its editors are kept under it (`editor_id`).
+    // ponytail: egui keeps the state of an editor that is gone (a few texts for undo); drop
+    // it from the context's data when a note goes if that adds up
+    doc_ids: HashMap<PathBuf, u64>,
+    doc_n: u64,
+    /// the panes of the main window are being drawn: `pane_key` says which one
+    in_panes: bool,
     edit_buf: String,
     edit_focus: bool,
     canvases: HashMap<PathBuf, canvas::View>,
@@ -1333,6 +1346,10 @@ impl App {
             scroll_to: None,
             focus_title: None,
             live_edit: None,
+            live_view: (0, egui::ViewportId::ROOT),
+            doc_ids: HashMap::new(),
+            doc_n: 0,
+            in_panes: false,
             edit_buf: String::new(),
             edit_focus: false,
             canvases: HashMap::new(),
@@ -1948,6 +1965,9 @@ impl App {
         self.folders.clear();
         self.graph = None;
         self.live_edit = None;
+        // what is folded and what the editors hold is of the notes of the vault that is left
+        self.folds.clear();
+        self.doc_ids.clear();
         self.rescan();
         self.recover();
         let first = self.resolve("Welcome").or_else(|| self.notes.first().map(|n| n.rel.clone()));
@@ -2014,7 +2034,12 @@ impl App {
             self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
         }
         // a note that is gone takes along what the bases held of it (undo, an open cell, the
-        // selection): a note made at its path later is another one
+        // selection): a note made at its path later is another one. So with what is folded
+        // in it and with its editors (their undo history, their selection).
+        let (mut folds, mut doc_ids) = (std::mem::take(&mut self.folds), std::mem::take(&mut self.doc_ids));
+        folds.retain(|rel, _| self.note(rel).is_some());
+        doc_ids.retain(|rel, _| self.note(rel).is_some());
+        (self.folds, self.doc_ids) = (folds, doc_ids);
         self.files.sort();
         let (notes, note_ix, files) = (&self.notes, &self.note_ix, &self.files);
         self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| find_note(notes, note_ix, p).is_none() && files.binary_search_by(|f| f.as_path().cmp(p)).is_err()));
@@ -2212,18 +2237,45 @@ impl App {
         menu::set_recent(items);
     }
 
+    /// The pane or window that is drawn now, or, between frames, the one commands go to.
+    fn view_key(&self, ctx: &egui::Context) -> (usize, egui::ViewportId) {
+        (if self.in_panes || self.pane_key == panes::POPOUT_PANE { self.pane_key } else { self.focus }, ctx.viewport_id())
+    }
+
+    /// Where egui keeps the undo history and the selection of an editor (`kind`: "src" or
+    /// "live") of the note `rel` in this pane or window. Of this very note: the id goes
+    /// along when the note is renamed, and a note that stands at its path later, or in
+    /// another vault, has another one. And of this view of it: the same note in a second
+    /// pane has its own selection there.
+    // ponytail: panes are told apart by their place; after one is closed, the next takes over
+    // its selection (never its undo history: see `complete::editor`)
+    pub(crate) fn editor_id(&mut self, ctx: &egui::Context, kind: &str, rel: &Path) -> Id {
+        let doc = match self.doc_ids.get(rel) {
+            Some(d) => *d,
+            None => {
+                self.doc_n += 1;
+                self.doc_ids.insert(rel.to_path_buf(), self.doc_n);
+                self.doc_n
+            }
+        };
+        Id::new((kind, doc, self.view_key(ctx)))
+    }
+
     /// The selected text of the open editor, as a byte range of the note.
     pub(crate) fn selected_range(&self, ctx: &egui::Context) -> Option<(usize, usize)> {
         let rel = self.current()?;
+        // (a note without a number had no editor yet)
+        let doc = *self.doc_ids.get(&rel)?;
+        let id = |kind: &str| Id::new((kind, doc, self.view_key(ctx)));
         let text = &self.note(&rel)?.text;
         let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
         let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
         let sel = match (&self.live_edit, self.mode()) {
-            (Some((r, s, _)), Mode::Live) if *r == rel => range(Id::new(("live", &rel))).map(|(a, b)| {
+            (Some((r, s, _)), Mode::Live) if *r == rel => range(id("live")).map(|(a, b)| {
                 let off: usize = text.split('\n').take(*s).map(|l| l.len() + 1).sum();
                 (off + byte(&self.edit_buf, a), off + byte(&self.edit_buf, b))
             }),
-            (_, Mode::Source) => range(Id::new(("src", &rel))).map(|(a, b)| (byte(text, a), byte(text, b))),
+            (_, Mode::Source) => range(id("src")).map(|(a, b)| (byte(text, a), byte(text, b))),
             _ => None,
         };
         sel.filter(|(a, b)| b > a && *b <= text.len())
@@ -2841,11 +2893,12 @@ impl App {
                     let lines: Vec<&str> = n.text.split('\n').collect();
                     self.edit_buf = lines[s.min(lines.len())..(s + c).min(lines.len())].join("\n");
                     // the undo history of the block edited before must not be replayed into this one
-                    let id = Id::new(("live", &rel));
+                    let id = self.editor_id(ctx, "live", &rel);
                     if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
                         st.clear_undoer();
                         st.store(ctx, id);
                     }
+                    self.live_view = self.view_key(ctx);
                     self.live_edit = Some((rel, s, c));
                     self.edit_focus = true;
                 }
@@ -3228,19 +3281,22 @@ impl App {
         let folded = self.folds.get(rel).cloned().unwrap_or_default();
         let rx = &Rx { lines: &lines, folded: &folded, scroll_line: scroll_to, ..*rx };
         let hidden = |s: usize| folded.iter().any(|&f| s > f && s < md::fold_end(&lines, f));
-        let editing = self.live_edit.as_ref().filter(|(r, _, _)| r == rel).map(|(_, s, c)| (*s, *c));
+        // the block is edited in the pane or window that opened it only
+        let here = self.live_view == self.view_key(ui.ctx());
+        let editing = self.live_edit.as_ref().filter(|(r, _, _)| r == rel && here).map(|(_, s, c)| (*s, *c));
         let mut buf = std::mem::take(&mut self.edit_buf);
         let mut changed = false;
         let mut placed = false;
         let size = rx.size;
         let p = rx.p;
-        let focus = std::mem::take(&mut self.edit_focus);
+        // (what waits for the editor is its own: another note or pane drawn first leaves it)
+        let focus = editing.is_some() && std::mem::take(&mut self.edit_focus);
         let click = ui.input(|i| i.pointer.primary_clicked());
         let names = self.link_names();
-        let edit_click = self.edit_click.take();
+        let edit_click = self.edit_click.take_if(|_| editing.is_some());
         let mut ac = std::mem::take(&mut self.ac);
         let mut op = self.edit_op.take();
-        let live_id = Id::new(("live", rel));
+        let live_id = self.editor_id(ui.ctx(), "live", rel);
         // rendered text is not selectable here: dragging over a block opens it and selects in the editor
         ui.style_mut().interaction.selectable_labels = false;
         let drag_from = ui
