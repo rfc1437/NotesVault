@@ -111,7 +111,7 @@ codesign --verify --strict "$APP"
 echo "==> Creating $DMG"
 STAGE="$WORK/dmg"
 rm -rf "$STAGE" "$DMG"
-mkdir -p "$STAGE"
+mkdir -p "$STAGE" "$DIST"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -quiet -volname "$APP_TITLE" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
@@ -127,7 +127,6 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
 fi
 
 # hand the finished app over to dist/ (ditto keeps the signature intact)
-mkdir -p "$DIST"
 rm -rf "$DIST/$APP_NAME.app"
 ditto "$APP" "$DIST/$APP_NAME.app"
 echo "==> Done"
