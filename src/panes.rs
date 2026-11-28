@@ -16,7 +16,10 @@ pub struct Pane {
 
 impl Pane {
     fn single(tab: Tab, mode: Mode) -> Self {
-        Pane { tabs: vec![TabS { tab, mode }], ..Default::default() }
+        Self::of(TabS::new(tab, mode))
+    }
+    fn of(tab: TabS) -> Self {
+        Pane { tabs: vec![tab], ..Default::default() }
     }
 }
 
@@ -108,30 +111,67 @@ impl App {
 
     /// Move the current tab into its own window.
     pub(crate) fn pop_out(&mut self) {
-        let (tab, mode) = (self.tab(), self.mode());
-        if tab == Tab::Empty {
+        if self.tab() == Tab::Empty {
             return;
         }
-        self.apply_close(self.active);
+        // the tab itself moves: what it holds (an address being typed) goes along
+        let Some(tab) = self.apply_close(self.active) else { return };
         self.popout_n += 1;
-        self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::single(tab, mode) });
+        self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::of(tab) });
     }
 
-    fn apply_close(&mut self, i: usize) {
-        if i < self.tabs.len() {
-            self.tabs.remove(i);
-            if self.tabs.is_empty() {
-                if self.panes.len() > 1 {
-                    self.close_pane();
-                    return;
-                }
-                self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode });
-            }
-            if self.active >= i && self.active > 0 {
-                self.active -= 1;
-            }
-            self.active = self.active.min(self.tabs.len() - 1);
+    /// Take the tab at `i` out of the focused pane.
+    fn apply_close(&mut self, i: usize) -> Option<TabS> {
+        if i >= self.tabs.len() {
+            return None;
         }
+        let tab = self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            if self.panes.len() > 1 {
+                self.close_pane();
+                return Some(tab);
+            }
+            self.tabs.push(TabS::new(Tab::Empty, self.default_mode));
+        }
+        if self.active >= i && self.active > 0 {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        Some(tab)
+    }
+
+    /// Let go of the canvases and bases no tab shows any more, in any pane or window: the
+    /// document, the text its file was known to hold, and what else is kept per file. A tab
+    /// opened on the file later reads it anew. One stays while it is still needed without a
+    /// tab: an edit of it is not on disk yet (also one its canvas has not handed on yet), a
+    /// conflict about it waits for an answer, a cell of it holds typed text, or it is held
+    /// for an edit made from outside it (`held`). It goes once that is settled. Called
+    /// whenever tabs went, and once a frame for what was settled meanwhile (a save that went
+    /// through on a later try).
+    pub(crate) fn release_closed(&mut self) {
+        if self.known.is_empty() && self.written.is_empty() && self.canvases.is_empty() && self.bases.is_empty() {
+            return;
+        }
+        let mut shown: HashSet<PathBuf> = HashSet::new();
+        self.each_shown_tab(&mut |t| {
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = t {
+                shown.insert(p.clone());
+            }
+        });
+        let gone: Vec<PathBuf> = (self.known.keys().chain(self.canvases.keys()).chain(self.bases.keys()))
+            .filter(|rel| !shown.contains(*rel) && !self.dirty.contains_key(*rel) && !self.conflicts.contains(rel) && !self.held.contains(*rel))
+            .filter(|rel| !self.canvases.get(*rel).is_some_and(|c| c.dirty))
+            .filter(|rel| !self.bases.get(*rel).is_some_and(|(_, st)| st.edit.is_some() || st.draft.is_some()))
+            .cloned()
+            .collect();
+        for rel in gone {
+            self.canvases.remove(&rel);
+            self.bases.remove(&rel);
+            self.known.remove(&rel);
+            self.unreadable.retain(|p| *p != rel); // asked of the file again when it is opened
+        }
+        // the copy of a saved file is kept for the watcher only while the file is shown or held
+        self.written.retain(|rel, _| shown.contains(rel) || self.known.contains_key(rel));
     }
 
     pub(crate) fn close_tab(&mut self, i: usize) {
@@ -139,13 +179,7 @@ impl App {
         self.live_edit = None;
         let i = if i == usize::MAX { self.active } else { i };
         self.apply_close(i);
-        // the copy of a saved file is kept for the watcher only while a tab shows the file
-        let tabs = self.tabs.iter().chain(self.panes.iter().chain(self.popouts.iter().map(|w| &w.pane)).flat_map(|p| &p.tabs));
-        let shown: HashSet<&Path> = tabs.filter_map(|t| match &t.tab {
-            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p.as_path()),
-            _ => None,
-        }).collect();
-        self.written.retain(|rel, _| shown.contains(rel.as_path()));
+        self.release_closed();
     }
 
     /// Put the tab at `from` into slot `to` of the current order (0 = first, `tabs.len()` = last).
@@ -363,7 +397,6 @@ impl App {
             let builder = egui::ViewportBuilder::default().with_title(format!("{title} — {APP_TITLE}")).with_inner_size([820.0, 720.0]);
             let mut open = true;
             let mut pane = std::mem::take(&mut po.pane);
-            let web_before = self.web_want.len();
             ctx.show_viewport_immediate(po.id, builder, |ui, _class| {
                 self.swap_with(&mut pane);
                 self.pane_key = 1000;
@@ -399,8 +432,6 @@ impl App {
                 }
                 self.swap_with(&mut pane);
             });
-            // web pages are only shown in the main window
-            self.web_want.truncate(web_before);
             po.pane = pane;
             open
         });
@@ -608,91 +639,128 @@ impl App {
     // ---------- web viewer ----------
 
     /// Address bar plus the page; the page itself is a native web view placed over this area.
+    /// Both belong to the tab (`TabS::id`), not to where it is drawn: they stay with it when
+    /// tabs around it close, when it is moved along the strip or into a window of its own.
     fn web_view(&mut self, ui: &mut egui::Ui, url: &str, p: &Pal) {
-        let key = self.active_web_key();
-        let buf = self.web_bufs.entry(key).or_insert_with(|| url.to_string());
+        let Some(key) = self.tabs.get(self.active).map(|t| t.id) else { return };
+        let buf = self.web_buf(key, url);
         let mut go = None;
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             icons::draw(ui.painter(), Rect::from_min_size(ui.cursor().min, Vec2::splat(24.0)), "globe", p.muted);
             ui.add_space(28.0);
-            let r = ui.add(egui::TextEdit::singleline(buf).hint_text(crate::i18n::tr("Search or enter a web address")).desired_width(ui.available_width() - 120.0).margin(Vec2::new(8.0, 5.0)));
+            // the field is the tab's as well: its cursor and undo are not those of the tab shown here before
+            let r = ui.add(egui::TextEdit::singleline(buf).id(Id::new(("webaddr", key))).hint_text(crate::i18n::tr("Search or enter a web address")).desired_width(ui.available_width() - 120.0).margin(Vec2::new(8.0, 5.0)));
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 go = Some(buf.clone());
             }
             if ui.button(crate::i18n::tr("Open in browser")).clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(buf.clone()));
+                let u = browser_address(buf, url);
+                if !u.is_empty() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(u));
+                }
             }
         });
         ui.add_space(4.0);
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
         if let Some(u) = go {
-            let u = web_address(&u);
-            self.web_bufs.insert(key, u.clone());
-            if let Some(t) = self.tabs.get_mut(self.active) {
-                t.tab = Tab::Web(u);
-            }
+            self.web_go(self.active, &u);
         }
         let url = match self.tab() {
             Tab::Web(u) => u,
             _ => return,
         };
+        let say = |t: &str| ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr(t), FontId::proportional(16.0), p.muted);
         if url.is_empty() {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Enter an address above.", FontId::proportional(16.0), p.muted);
-            return;
-        }
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
-            self.web_want.push((key, url, rect));
+            say("Enter an address above.");
+        } else if !cfg!(any(target_os = "macos", target_os = "windows")) {
+            say("Web pages open in your browser on this system.");
+        } else if self.pane_key == 1000 {
+            // ponytail: the native view is a child of the main window; build one per window if pages should show here
+            say("Web pages are shown in the main window.");
         } else {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Web pages open in your browser on this system.", FontId::proportional(16.0), p.muted);
+            self.web_want.push((key, url, rect));
         }
     }
 
-    /// Identifies a web tab across frames: pane, tab position and the tab's identity.
-    fn active_web_key(&self) -> u64 {
-        (self.pane_key as u64) << 32 | self.active as u64
+    /// The address being typed in the web tab `id`, which shows `url`. Text typed over
+    /// another address than `url` is not this page's: the tab went on (back, forward).
+    fn web_buf(&mut self, id: u64, url: &str) -> &mut String {
+        let b = self.web_bufs.entry(id).or_insert_with(|| (url.to_string(), url.to_string()));
+        if b.0 != url {
+            *b = (url.to_string(), url.to_string());
+        }
+        &mut b.1
     }
 
-    /// Create, move, show and hide the native web views for this frame.
+    /// Enter in the address field of the tab at `i`: that tab goes to what was typed.
+    fn web_go(&mut self, i: usize, typed: &str) {
+        let u = web_address(typed);
+        if let Some(t) = self.tabs.get_mut(i) {
+            self.web_bufs.insert(t.id, (u.clone(), u.clone()));
+            t.tab = Tab::Web(u);
+        }
+    }
+
+    /// The web tabs there are, and which of them can show a page (those of the main window).
+    /// What is kept for a tab that is not among them is let go: typed text, the native view.
+    fn web_tabs(&self) -> (HashSet<u64>, HashSet<u64>) {
+        let web = |tabs: &[TabS]| tabs.iter().filter(|t| matches!(t.tab, Tab::Web(_))).map(|t| t.id).collect::<Vec<_>>();
+        let main: HashSet<u64> = web(&self.tabs).into_iter().chain(self.panes.iter().flat_map(|p| web(&p.tabs))).collect();
+        let all = main.iter().copied().chain(self.popouts.iter().flat_map(|w| web(&w.pane.tabs))).collect();
+        (all, main)
+    }
+
+    /// Create, move, show and hide the native web views for this frame, and let go of what
+    /// was kept for web tabs that are closed (also all of them, with their vault).
     pub(crate) fn sync_webviews(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
         let want = std::mem::take(&mut self.web_want);
+        let (all, main) = self.web_tabs();
+        self.web_bufs.retain(|k, _| all.contains(k));
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let z = ctx.zoom_factor();
             let bounds = |r: Rect| wry::Rect { position: wry::dpi::LogicalPosition::new(r.left() * z, r.top() * z).into(), size: wry::dpi::LogicalSize::new(r.width() * z, r.height() * z).into() };
-            // hide the ones not drawn this frame; free those of closed tabs after a while
-            for (k, (wv, url, seen)) in self.webviews.iter_mut() {
+            // The view of a tab lives as long as the tab can show it: one behind another tab
+            // keeps its page, one that closed (or left for a window) is freed at once.
+            self.webviews.retain(|k, _| main.contains(k));
+            let covered = self.settings || self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some();
+            for (k, (wv, url)) in self.webviews.iter_mut() {
                 match want.iter().find(|(wk, _, _)| wk == k) {
                     Some((_, u, r)) => {
                         let _ = wv.set_bounds(bounds(*r));
-                        let _ = wv.set_visible(!self.settings && self.palette.is_none() && self.slides.is_none() && self.confirm_delete.is_none());
+                        let _ = wv.set_visible(!covered);
                         if u != url {
                             let _ = wv.load_url(u);
                             *url = u.clone();
                         }
-                        *seen = 0;
                     }
                     None => {
                         let _ = wv.set_visible(false);
-                        *seen += 1;
                     }
                 }
             }
-            self.webviews.retain(|_, (_, _, seen)| *seen < 600);
             for (k, u, r) in want {
                 if !self.webviews.contains_key(&k) {
                     if let Ok(wv) = wry::WebViewBuilder::new().with_url(&u).with_bounds(bounds(r)).build_as_child(frame) {
-                        self.webviews.insert(k, (wv, u, 0));
+                        self.webviews.insert(k, (wv, u));
                     }
                 }
             }
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let _ = (want, frame, ctx);
+            let _ = (want, main, frame, ctx);
         }
     }
+}
+
+/// What "Open in browser" opens: the address in the field as Enter would take it, or the
+/// page of the tab when the field is empty.
+fn browser_address(typed: &str, url: &str) -> String {
+    let t = web_address(typed);
+    if t.is_empty() { url.to_string() } else { t }
 }
 
 /// "example.org" -> "https://example.org"; other text becomes a web search.
@@ -796,5 +864,378 @@ mod tests {
         let session = app.session();
         let lines: Vec<&str> = session.lines().map(|l| l.split('\t').last().unwrap_or("")).collect();
         assert_eq!(lines, ["2", "b.md", "c.md", "a.md"]);
+    }
+
+    // ---------- what closed tabs leave behind ----------
+
+    const BOARD: &str = "{\"nodes\":[],\"edges\":[]}";
+    const LIST: &str = "views:\n  - type: table\n    name: T\n";
+
+    fn card(t: &str) -> String {
+        format!("{{\"nodes\":[{{\"id\":\"1\",\"type\":\"text\",\"text\":\"{t}\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}}],\"edges\":[]}}")
+    }
+
+    /// A vault with two notes, a canvas and a base, and the app on the note A.
+    fn docs(name: &str) -> (PathBuf, App) {
+        let dir = std::env::temp_dir().join(format!("nv-pane-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for (f, t) in [("A.md", "note"), ("B.md", "other"), ("C.canvas", BOARD), ("L.base", LIST)] {
+            fs::write(dir.join(f), t).unwrap();
+        }
+        let mut app = App::new();
+        app.open_vault(dir.clone());
+        app.watch = None;
+        app.open("A.md".into(), false);
+        (dir, app)
+    }
+
+    /// How many canvases, bases, known file texts and saved copies are held.
+    fn held(app: &App) -> [usize; 4] {
+        [app.canvases.len(), app.bases.len(), app.known.len(), app.written.len()]
+    }
+
+    fn cards(app: &App) -> Vec<String> {
+        app.canvases[Path::new("C.canvas")].doc.nodes.iter().filter_map(|n| n.text.clone()).collect()
+    }
+
+    fn add_card(app: &mut App, t: &str) {
+        let view = app.canvases.get_mut(Path::new("C.canvas")).unwrap();
+        view.doc.nodes.push(canvas::Node { text: Some(t.into()), ..canvas::Node::new("text", Vec2::ZERO, Vec2::splat(50.0)) });
+        view.dirty = true;
+    }
+
+    fn read_only(p: &Path, on: bool) {
+        let mut perm = fs::metadata(p).unwrap().permissions();
+        perm.set_readonly(on);
+        fs::set_permissions(p, perm).unwrap();
+    }
+
+    /// One frame of the whole app. Returns the addresses it asked the system to open.
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<String> {
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        out.textures_delta.clear();
+        out.platform_output.commands.iter().filter_map(|c| if let egui::OutputCommand::OpenUrl(u) = c { Some(u.url.clone()) } else { None }).collect()
+    }
+
+    #[test]
+    fn closed_clean_documents_are_released_and_read_anew() {
+        let (dir, mut app) = docs("release");
+        let (c, l) = (PathBuf::from("C.canvas"), PathBuf::from("L.base"));
+        let ctx = egui::Context::default();
+        app.open(c.clone(), true);
+        app.open(l.clone(), true);
+        assert_eq!(held(&app), [1, 1, 2, 0]);
+
+        // closing the only tab of each lets it go; a tab opened later reads the file as it is then
+        app.close_tab(usize::MAX);
+        assert_eq!(held(&app), [1, 0, 1, 0]);
+        app.close_tab(usize::MAX);
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+        fs::write(dir.join(&c), card("disk")).unwrap();
+        fs::write(dir.join(&l), LIST.replace("name: T", "name: Disk")).unwrap();
+        app.open(l.clone(), true);
+        assert_eq!(app.bases[&l].0.views[0].name, "Disk");
+
+        // another file takes the place of the base in its tab, and history brings the canvas back
+        app.open(c.clone(), false);
+        assert_eq!((held(&app), cards(&app)), ([1, 0, 1, 0], vec!["disk".to_string()]));
+        app.open("B.md".into(), false);
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+        fs::write(dir.join(&c), card("later")).unwrap();
+        app.apply(Act::Back, &ctx);
+        assert_eq!((app.tab(), cards(&app)), (Tab::Canvas(c.clone()), vec!["later".to_string()]));
+
+        // shown in another pane or in a window of its own, it stays: with its view
+        app.canvases.get_mut(&c).unwrap().zoom = 3.0;
+        app.split(false);
+        app.close_tab(usize::MAX);
+        assert_eq!((app.panes.len(), app.canvases[&c].zoom), (1, 3.0));
+        app.pop_out();
+        assert_eq!((app.tab(), app.canvases[&c].zoom), (Tab::Note("A.md".into()), 3.0));
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(held(&app), [1, 0, 1, 0]);
+        // the window closes: the frame that takes it away lets the canvas go
+        app.popouts[0].pane.tabs.clear();
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((app.popouts.len(), held(&app)), (0, [0, 0, 0, 0]));
+
+        // an unreadable file is asked again when it is opened, not remembered as bad
+        fs::write(dir.join(&c), "no canvas").unwrap();
+        app.open(c.clone(), false);
+        assert!(app.unreadable.contains(&c));
+        app.open("B.md".into(), false);
+        assert!(app.unreadable.is_empty());
+        fs::write(dir.join(&c), card("mended")).unwrap();
+        app.open(c.clone(), false);
+        assert!(app.unreadable.is_empty());
+        assert_eq!(cards(&app), ["mended"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn closed_documents_stay_while_an_edit_or_a_conflict_waits() {
+        let (dir, mut app) = docs("retry");
+        let (c, l) = (PathBuf::from("C.canvas"), PathBuf::from("L.base"));
+        let ctx = egui::Context::default();
+        let disk = |f: &Path| fs::read_to_string(dir.join(f)).unwrap();
+
+        // a canvas changed in a window that closes before anything flushed it
+        app.open(c.clone(), true);
+        app.pop_out();
+        add_card(&mut app, "unflushed");
+        app.popouts.clear();
+        app.release_closed();
+        assert_eq!((held(&app), cards(&app)), ([1, 0, 1, 0], vec!["unflushed".to_string()]));
+        // the next save writes it, and then it goes
+        frame(&mut app, &ctx, vec![]);
+        app.flush();
+        app.release_closed();
+        assert!(disk(&c).contains("unflushed"));
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+
+        // saves that fail: both stay through the close and every try, and go with the one that works
+        app.open(c.clone(), true);
+        app.open(l.clone(), true);
+        read_only(&dir.join(&c), true);
+        read_only(&dir.join(&l), true);
+        app.bases.get_mut(&l).unwrap().0.edit(|h| {
+            h.insert(yaml_rust2::Yaml::String("mine".into()), yaml_rust2::Yaml::Boolean(true));
+        });
+        app.base_outs(vec![bases::ui::Out::Save], Some(&l), &mut vec![]);
+        app.close_tab(usize::MAX);
+        add_card(&mut app, "mine");
+        app.close_tab(usize::MAX);
+        assert!(app.error.take().is_some());
+        assert_eq!((app.tab(), held(&app)), (Tab::Note("A.md".into()), [1, 1, 2, 0]));
+        for _ in 0..2 {
+            app.flush();
+            app.release_closed();
+            assert_eq!(held(&app), [1, 1, 2, 0]);
+        }
+        read_only(&dir.join(&c), false);
+        read_only(&dir.join(&l), false);
+        app.flush();
+        assert!(disk(&c).contains("mine") && disk(&l).contains("mine"));
+        frame(&mut app, &ctx, vec![]); // every frame looks for what was settled
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+        assert!(app.dirty.is_empty() && app.error.is_none());
+
+        // a conflict without an answer: held until the answer, then let go
+        app.open(c.clone(), true);
+        add_card(&mut app, "here");
+        fs::write(dir.join(&c), card("elsewhere")).unwrap();
+        app.close_tab(usize::MAX);
+        assert!(app.conflicts.contains(&c));
+        app.release_closed();
+        assert_eq!(held(&app)[..3], [1, 0, 1]);
+        app.conflicts.clear();
+        app.reload_file(&c, disk(&c)); // "Reload": the version on disk
+        app.release_closed();
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+        assert!(disk(&c).contains("elsewhere"));
+
+        // text typed into a cell of a base that left the view is not dropped with the tab
+        app.open(l.clone(), true);
+        app.bases.get_mut(&l).unwrap().1.draft = Some(("A.md".into(), "status".into(), "typed".into()));
+        app.close_tab(usize::MAX);
+        assert_eq!(held(&app), [0, 1, 1, 0]);
+        app.bases.get_mut(&l).unwrap().1.draft = None;
+        app.release_closed();
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn layouts_vaults_and_reload_keep_only_what_is_shown() {
+        let (dir, mut app) = docs("layouts");
+        let (c, l) = (PathBuf::from("C.canvas"), PathBuf::from("L.base"));
+        app.save_workspace("note");
+        app.open(c.clone(), true);
+        app.open(l.clone(), true);
+        app.save_workspace("all");
+        app.canvases.get_mut(&c).unwrap().zoom = 3.0;
+
+        // File > Reload reads every shown tab's file again, not the active one alone
+        fs::write(dir.join(&c), card("reloaded")).unwrap();
+        app.menu_command("reload", &egui::Context::default(), &mut vec![]);
+        assert_eq!((held(&app), cards(&app)), ([1, 1, 2, 0], vec!["reloaded".to_string()]));
+
+        // a layout with the same files keeps their views; one without them lets them go
+        app.canvases.get_mut(&c).unwrap().zoom = 3.0;
+        app.load_workspace("all");
+        assert_eq!((held(&app), app.canvases[&c].zoom), ([1, 1, 2, 0], 3.0));
+        app.load_workspace("note");
+        assert_eq!((app.tabs.len(), held(&app)), (1, [0, 0, 0, 0]));
+
+        // a canvas held without a tab for cards that follow a move goes once they are saved
+        fs::write(dir.join(&c), "{\"nodes\":[{\"id\":\"1\",\"type\":\"file\",\"file\":\"A.md\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}],\"edges\":[]}").unwrap();
+        app.rename("A.md".into(), "Z".into());
+        assert!(fs::read_to_string(dir.join(&c)).unwrap().contains("Z.md"));
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+
+        // another vault: nothing of this one is held
+        app.open(c.clone(), true);
+        app.open(l, true);
+        let other = dir.with_extension("other");
+        let _ = fs::remove_dir_all(&other);
+        fs::create_dir_all(&other).unwrap();
+        assert!(app.switch_vault(other.clone()));
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+        assert!(app.switch_vault(dir.clone()));
+        assert_eq!(held(&app), [1, 1, 2, 0]);
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(other);
+    }
+
+    // ---------- web tabs ----------
+
+    /// Click into the address field of the shown web tab and type `text` over what it holds.
+    fn type_address(app: &mut App, ctx: &egui::Context, text: &str) {
+        frame(app, ctx, vec![]);
+        let id = app.tabs[app.active].id;
+        let pos = ctx.read_response(Id::new(("webaddr", id))).expect("the address field of the tab").rect.center();
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(app, ctx, vec![click(false)]);
+        let all = egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+        frame(app, ctx, vec![all, egui::Event::Text(text.into())]);
+    }
+
+    fn enter(app: &mut App, ctx: &egui::Context) {
+        frame(app, ctx, vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    }
+
+    /// Click "Open in browser" of the shown web tab; what the system was asked to open.
+    fn open_in_browser(app: &mut App, ctx: &egui::Context) -> Vec<String> {
+        frame(app, ctx, vec![]);
+        let field = ctx.read_response(Id::new(("webaddr", app.tabs[app.active].id))).unwrap().rect;
+        let pos = Pos2::new(field.right() + 40.0, field.center().y);
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(app, ctx, vec![click(false)])
+    }
+
+    fn typed(app: &App, id: u64) -> Option<&str> {
+        app.web_bufs.get(&id).map(|b| b.1.as_str())
+    }
+
+    #[test]
+    fn web_tabs_with_one_address_keep_their_own_field_and_page() {
+        let (dir, mut app) = docs("web");
+        let ctx = egui::Context::default();
+        let page = "https://example.org".to_string();
+        // two web tabs, the same address typed into each
+        for _ in 0..2 {
+            app.apply(Act::OpenWeb(String::new()), &ctx);
+            type_address(&mut app, &ctx, "example.org");
+            enter(&mut app, &ctx);
+        }
+        assert_eq!(app.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("A.md".into()), Tab::Web(page.clone()), Tab::Web(page.clone())]);
+        let (one, two) = (app.tabs[1].id, app.tabs[2].id);
+        assert_ne!(one, two);
+
+        // each holds what was typed into it and not entered yet
+        type_address(&mut app, &ctx, "two.example");
+        app.apply(Act::SelectTab(1), &ctx);
+        type_address(&mut app, &ctx, "one.example");
+        assert_eq!((typed(&app, one), typed(&app, two)), (Some("one.example"), Some("two.example")));
+        // "Open in browser" opens the address in the field of the tab that is shown
+        assert_eq!(open_in_browser(&mut app, &ctx), ["https://one.example"]);
+        app.apply(Act::SelectTab(2), &ctx);
+        assert_eq!(open_in_browser(&mut app, &ctx), ["https://two.example"]);
+
+        // moved along the strip, each is still itself
+        app.move_tab(2, 0);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((app.tabs[0].id, typed(&app, two), typed(&app, one)), (two, Some("two.example"), Some("one.example")));
+        assert_eq!(open_in_browser(&mut app, &ctx), ["https://two.example"]);
+
+        // the tab before the other closes: the other moves into its slot with its own text,
+        // and what the closed one held is let go
+        app.close_tab(0);
+        app.apply(Act::SelectTab(1), &ctx);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((app.tabs[1].id, typed(&app, one), typed(&app, two)), (one, Some("one.example"), None));
+        let (all, main) = app.web_tabs();
+        assert_eq!((all.clone(), main), (HashSet::from([one]), HashSet::from([one])));
+
+        // a tab opened in the freed slot starts from its own address, not from the old text
+        app.apply(Act::OpenWeb("rust-lang.org".into()), &ctx);
+        let three = app.tabs[2].id;
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(typed(&app, three), Some("https://rust-lang.org"));
+        // Enter takes this tab to the address, the other one with the same page stays
+        app.apply(Act::SelectTab(1), &ctx);
+        enter(&mut app, &ctx); // the field is not focused: nothing is entered
+        type_address(&mut app, &ctx, "one.example");
+        enter(&mut app, &ctx);
+        assert_eq!((app.tabs[1].tab.clone(), app.tabs[2].tab.clone()), (Tab::Web("https://one.example".into()), Tab::Web("https://rust-lang.org".into())));
+
+        // back in the history the tab shows the page before, and the field that page's address
+        type_address(&mut app, &ctx, "never entered");
+        app.apply(Act::Back, &ctx);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((app.tabs[1].id, app.tabs[1].tab.clone(), typed(&app, one)), (one, Tab::Web(String::new()), Some("")));
+        // a note takes the place of the page: nothing of the page is kept for the tab
+        app.open("B.md".into(), false);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((app.tabs[1].id, typed(&app, one)), (one, None));
+        app.apply(Act::SelectTab(2), &ctx);
+
+        // in a window of its own the tab keeps its text; its page is not drawn there
+        type_address(&mut app, &ctx, "pending.example");
+        app.pop_out();
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.popouts[0].pane.tabs[0].id, three);
+        assert_eq!(typed(&app, three), Some("pending.example"));
+        let (all, main) = app.web_tabs();
+        assert!(all.contains(&three) && !main.contains(&three) && app.web_want.is_empty());
+
+        // another vault: nothing of the web tabs is kept
+        let other = dir.with_extension("other");
+        let _ = fs::remove_dir_all(&other);
+        fs::create_dir_all(&other).unwrap();
+        assert!(app.switch_vault(other.clone()));
+        frame(&mut app, &ctx, vec![]);
+        assert!(app.web_bufs.is_empty() && app.web_tabs().0.is_empty());
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(other);
+    }
+
+    /// Two panes showing the same address ask for two pages, each for its own tab and place.
+    #[test]
+    fn panes_with_one_address_show_two_pages() {
+        let (dir, mut app) = docs("webpanes");
+        let ctx = egui::Context::default();
+        app.apply(Act::OpenWeb("example.org".into()), &ctx);
+        app.split(false);
+        let mut ids = vec![];
+        app.each_shown_tab(&mut |t| ids.push(t.clone()));
+        assert_eq!(ids.iter().filter(|t| **t == Tab::Web("https://example.org".into())).count(), 2);
+        let pal = crate::md::pal(false);
+        let draw = |app: &mut App| {
+            app.web_want.clear();
+            ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), ..Default::default() }, |ui| app.panes_ui(ui, &mut vec![], &pal)).textures_delta.clear();
+            app.web_want.clone()
+        };
+        let want = draw(&mut app);
+        let native = cfg!(any(target_os = "macos", target_os = "windows"));
+        assert_eq!(want.len(), if native { 2 } else { 0 });
+        if native {
+            let right = app.tabs[app.active].id;
+            assert!(want[0].0 != want[1].0 && want[1].0 == right && want[0].2.left() < want[1].2.left());
+            // the left pane closes: the page of the right one is still that tab's, in the left place now
+            app.focus_pane(0);
+            app.close_tab(usize::MAX);
+            let want = draw(&mut app);
+            assert_eq!((want.len(), want[0].0, want[0].1.as_str()), (1, right, "https://example.org"));
+            assert_eq!(app.web_tabs().1, HashSet::from([right]));
+        }
+        assert_eq!(browser_address("  ", "https://example.org"), "https://example.org");
+        assert_eq!(browser_address("rust egui", "https://example.org"), web_address("rust egui"));
+        let _ = fs::remove_dir_all(dir);
     }
 }

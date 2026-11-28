@@ -466,6 +466,7 @@ static DE: &[(&str, &str)] = &[
     ("View", "Darstellung"),
     ("View settings", "Ansichtseinstellungen"),
     ("Views", "Ansichten"),
+    ("Web pages are shown in the main window.", "Webseiten werden im Hauptfenster angezeigt."),
     ("Welcome", "Willkommen"),
     ("Welcome.md", "Willkommen.md"),
     ("Window", "Fenster"),

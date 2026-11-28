@@ -826,6 +826,16 @@ enum Tab {
 struct TabS {
     tab: Tab,
     mode: Mode,
+    /// Which tab this is, whatever it shows and wherever it stands: what belongs to the tab
+    /// itself (the address being typed, the web page) is kept by it. No two tabs share one.
+    id: u64,
+}
+
+impl TabS {
+    fn new(tab: Tab, mode: Mode) -> Self {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        TabS { tab, mode, id: N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1105,17 +1115,21 @@ struct App {
     stacked: bool,
     popouts: Vec<panes::PopOut>,
     popout_n: u64,
-    /// pane being drawn (web views are tied to it)
+    /// pane being drawn (1000: a window of its own)
     pane_key: usize,
     /// the tab being drawn is the one the keyboard works on: the active tab of the focused
     /// pane (or of a window of its own). A base shown elsewhere leaves the keys alone.
     keys_here: bool,
-    web_bufs: HashMap<u64, String>,
+    /// the address being typed in each web tab (by `TabS::id`), with the address of the tab
+    /// it was typed over: a tab that went on to another page shows that page's address
+    web_bufs: HashMap<u64, (String, String)>,
+    /// the web pages drawn this frame: tab, address, place
     web_want: Vec<(u64, String, Rect)>,
     /// open http links in the web viewer instead of the browser
     web_links: bool,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    webviews: HashMap<u64, (wry::WebView, String, u32)>,
+    /// the native view of each web tab (by `TabS::id`) with the address it shows
+    webviews: HashMap<u64, (wry::WebView, String)>,
     /// Edit ▸ Substitutions
     smart_quotes: bool,
     smart_dashes: bool,
@@ -1668,6 +1682,10 @@ impl App {
                 self.known.retain(|k, _| self.dirty.contains_key(k));
                 self.notes.iter_mut().for_each(|n| n.stamp = None); // every file, also one that looks unchanged
                 self.rescan();
+                // every tab shows its file again, not the current one alone
+                let mut shown = vec![];
+                self.each_shown_tab(&mut |t| shown.push(t.clone()));
+                shown.iter().for_each(|t| self.load_doc(t));
                 let t = self.tab();
                 self.show_tab(t, false, false);
             }
@@ -1754,9 +1772,10 @@ impl App {
         self.tabs.clear();
         self.hist.clear();
         for (tab, mode) in tabs {
-            self.tabs.push(TabS { tab: Tab::Empty, mode });
+            self.tabs.push(TabS::new(Tab::Empty, mode));
             self.active = self.tabs.len() - 1;
-            self.show_tab(tab, false, true);
+            // what the tabs before held stays for those that come back: view, undo, typed text
+            self.place_tab(tab, false, true);
             self.tabs[self.active].mode = mode;
         }
         self.active = active;
@@ -1825,7 +1844,7 @@ impl App {
         let first = self.resolve("Welcome").or_else(|| self.notes.first().map(|n| n.rel.clone()));
         match first {
             Some(rel) => self.open(rel, false),
-            None => self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode }),
+            None => self.tabs.push(TabS::new(Tab::Empty, self.default_mode)),
         }
         true
     }
@@ -1939,18 +1958,13 @@ impl App {
     }
 
     fn show_tab(&mut self, tab: Tab, new_tab: bool, record: bool) {
-        self.flush();
-        if let (Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p), Some(v)) = (&tab, &self.vault) {
-            let abs = v.join(p);
-            if self.recent.first() != Some(&abs) {
-                self.recent.retain(|r| *r != abs);
-                self.recent.insert(0, abs);
-                self.recent.truncate(10);
-                self.update_recent_menu();
-            }
-        }
-        self.live_edit = None;
-        if let Tab::Base(p) = &tab {
+        self.place_tab(tab, new_tab, record);
+        self.release_closed(); // of the tab this one took the place of
+    }
+
+    /// Read the canvas or base of `tab`, unless it is held already.
+    fn load_doc(&mut self, tab: &Tab) {
+        if let Tab::Base(p) = tab {
             if !self.bases.contains_key(p) {
                 let txt = self.read_open(p);
                 let base = bases::Base::parse(&txt);
@@ -1961,7 +1975,7 @@ impl App {
                 self.known.insert(p.clone(), txt);
             }
         }
-        if let Tab::Canvas(p) = &tab {
+        if let Tab::Canvas(p) = tab {
             self.held.remove(p); // shown in a tab from now on
             if !self.canvases.contains_key(p) {
                 let txt = self.read_open(p);
@@ -1974,11 +1988,27 @@ impl App {
                 self.known.insert(p.clone(), txt);
             }
         }
+    }
+
+    /// `show_tab`, keeping what the tabs that are gone held: for the caller to let go.
+    fn place_tab(&mut self, tab: Tab, new_tab: bool, record: bool) {
+        self.flush();
+        if let (Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p), Some(v)) = (&tab, &self.vault) {
+            let abs = v.join(p);
+            if self.recent.first() != Some(&abs) {
+                self.recent.retain(|r| *r != abs);
+                self.recent.insert(0, abs);
+                self.recent.truncate(10);
+                self.update_recent_menu();
+            }
+        }
+        self.live_edit = None;
+        self.load_doc(&tab);
         if let Some(i) = self.tabs.iter().position(|t| t.tab == tab) {
             self.active = i;
         } else if new_tab || self.tabs.is_empty() {
             let mode = if self.default_reading { Mode::Reading } else { self.default_mode };
-            self.tabs.push(TabS { tab: tab.clone(), mode });
+            self.tabs.push(TabS::new(tab.clone(), mode));
             self.active = self.tabs.len() - 1;
         } else {
             self.tabs[self.active].tab = tab.clone();
@@ -2370,7 +2400,7 @@ impl App {
             }
             Act::NewTab => {
                 self.flush();
-                self.tabs.push(TabS { tab: Tab::Empty, mode: self.default_mode });
+                self.tabs.push(TabS::new(Tab::Empty, self.default_mode));
                 self.active = self.tabs.len() - 1;
             }
             Act::Rename(p, n) => {

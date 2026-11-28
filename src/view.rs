@@ -563,6 +563,7 @@ impl eframe::App for App {
         }
 
         self.apply_vault_actions(action_vault.as_deref(), acts, &ctx);
+        self.release_closed(); // a closed canvas or base whose last edit got to disk meanwhile
         self.sync_webviews(frame, &ctx);
         media::gc(&ctx);
     }
