@@ -120,9 +120,16 @@ fn copied_link_returns_to_its_own_vault_among_vaults_of_one_name() {
         assert_eq!((app.vault.as_ref(), app.current()), (Some(here), Some(PathBuf::from("A.md"))), "{link}");
         assert!(app.link_choices.is_empty() && app.error.is_none(), "{link}");
     }
-    // a name only one vault has stays the short, movable link it was
+    // a name only one vault has stays the movable link it was: what an earlier version wrote,
+    // and reads, is all there, and the exact path of the file follows it
     assert!(app.switch_vault(lone.clone()));
-    assert_eq!(app.uri_for(Path::new("A.md")), "notesvault://open?vault=Lone&file=A");
+    let link = app.uri_for(Path::new("A.md"));
+    assert_eq!(link, "notesvault://open?vault=Lone&file=A&exact=A.md");
+    for followed in [link.as_str(), "notesvault://open?vault=Lone&file=A"] {
+        assert!(app.switch_vault(one.clone()));
+        app.handle_uri(followed, &ctx);
+        assert_eq!((app.vault.as_ref(), app.current(), app.error.is_none()), (Some(&lone), Some(PathBuf::from("A.md")), true), "{followed}");
+    }
     // the open vault shares its name with a known one though it is in no list itself
     app.vaults.retain(|v| *v != two);
     assert!(app.open_vault(two.clone()));

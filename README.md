@@ -86,7 +86,11 @@ base you can browse, search and see as a graph.
   `exact=` the path of one file in the vault (`Projects/Plan.md`), which is opened and no
   other. The macOS app registers the scheme; on Windows and Linux pass the link to the
   program as an argument.
-  “Copy NotesVault URL” puts the link of the current file on the clipboard.
+  “Copy NotesVault URL” puts the link of the current file on the clipboard: with `file=`,
+  which earlier versions follow, and with `exact=`, so that it goes on meaning that file.
+- An attachment that is dropped, pasted or inserted is embedded by its name, by its path
+  where the name is shared, and by its exact path (`![[/pic.png]]`, from the top of the
+  vault, `%XX` for signs a link reads otherwise) where neither would lead to that file.
 
 ![Typed properties editor](docs/properties.png)
 

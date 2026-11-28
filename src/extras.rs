@@ -1623,6 +1623,10 @@ impl App {
         Box::new(move |t: &str| -> Option<String> {
             let old = ix.resolve(t)?;
             let new = remap(&old).unwrap_or_else(|| old.clone());
+            if t.trim().starts_with('/') {
+                // an exact path stays one: that of the file where it is now
+                return Some(exact_link(&new)).filter(|s| s != t.trim());
+            }
             let key = t.trim().to_lowercase();
             // The spelling the rules below choose (`None`: as it is written). Whatever they
             // choose, the link must open the same file after the move as before: where it
@@ -1679,25 +1683,23 @@ impl App {
         found
     }
 
-    /// Link that opens the current file from anywhere. The vault goes by its name; where
-    /// several known vaults have that name, by its whole path, so the link means this one.
+    /// Link that opens the file `rel` from anywhere. The vault goes by its name; where
+    /// several known vaults have that name, or the name is no text, by its whole path as it
+    /// is on disk (`path_text`), so the link means this one.
     ///
-    ///
-    /// `file=` is what links always carried, the path as a wiki link has it; it is followed
-    /// as a wiki link is. Where that does not lead back to this file (`Plan#2.md` reads as a
-    /// heading, `Plan.md.md` and `Plan.MD` as `Plan`, a name that is no text), the link also
-    /// carries `exact=`, the path in the vault as it is on disk (`rel_text`): that file is
-    /// opened then and no other. A version that knows no `exact=` follows `file=` as before.
+    /// The file is named twice. `exact=` is its path in the vault as it is on disk
+    /// (`rel_text`): this version opens that file and no other, also once the file is gone
+    /// and another note answers to its name. `file=` is what links always carried, the path
+    /// as a wiki link has it: a version that knows no `exact=` follows that, as does this
+    /// one for a link without `exact=`.
     pub(crate) fn uri_for(&self, rel: &Path) -> String {
         let name = self.vault.as_ref().and_then(|v| v.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let vault = match &self.vault {
-            Some(v) if self.vaults_named(&name).len() > 1 => path_text(v),
+            Some(v) if self.vaults_named(&name).len() > 1 || v.file_name().is_some_and(|n| n.to_str().is_none()) => path_text(v),
             _ => name,
         };
         let file = if rel.extension().is_some_and(|e| e == "md") { rel_str(&rel.with_extension("")) } else { rel_str(rel) };
-        let short = format!("notesvault://open?vault={}&file={}", sys::pct_encode(&vault), sys::pct_encode(&file));
-        // (as `follow_uri` reads `file=`)
-        if !file.contains('#') && self.resolve(file.trim_end_matches(".md")).as_deref() == Some(rel) { short } else { format!("{short}&exact={}", sys::pct_encode(&rel_text(rel))) }
+        format!("notesvault://open?vault={}&file={}&exact={}", sys::pct_encode(&vault), sys::pct_encode(&file), sys::pct_encode(&rel_text(rel)))
     }
 
     /// `notesvault://open|new|search|daily?vault=…&file=…&path=…&name=…&content=…&query=…`
@@ -1763,7 +1765,13 @@ impl App {
             "open" => {
                 if let Some(exact) = params.get("exact") {
                     // the very file, or nothing: a name that is like it is not what was linked
-                    match text_path(exact).filter(|rel| inside(rel) && (self.note_at(rel).is_some() || self.files.contains(rel))) {
+                    // (a file made or removed a moment ago is seen by looking again)
+                    let known = |app: &Self, rel: &PathBuf| inside(rel) && (app.note_at(rel).is_some() || app.files.contains(rel)) && app.vault.as_ref().is_some_and(|v| v.join(rel).is_file());
+                    let rel = text_path(exact).filter(|rel| known(self, rel) || {
+                        self.rescan();
+                        known(self, rel)
+                    });
+                    match rel {
                         Some(rel) => self.open(rel, false),
                         None => {
                             self.error = Some((crate::i18n::tr("The link leads to a file that is not in the vault: “{}”.").replace("{}", exact), None));
@@ -1842,7 +1850,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.handle_uri("notesvault://open?file=Sub%2FB", &ctx);
         assert_eq!(app.current(), Some(PathBuf::from("Sub/B.md")));
-        assert!(app.uri_for(Path::new("Sub/B.md")).ends_with("&file=Sub/B"));
+        assert!(app.uri_for(Path::new("Sub/B.md")).ends_with("&file=Sub/B&exact=Sub/B.md"));
         app.move_path(PathBuf::from("Sub/B.md"), PathBuf::new());
         assert!(dir.join("B.md").is_file());
         assert_eq!(fs::read_to_string(dir.join("A.md")).unwrap(), "see [[B]]");

@@ -92,63 +92,166 @@ fn a_folder_linked_into_the_vault_is_still_opened_from() {
     assert!(w.run(&mut app, vec![]).iter().any(|(t, _)| t.contains("linked note")));
 }
 
-/// The embed that a drop, a paste or the menu writes leads to the file that was just saved.
+/// Takes down which pictures a frame asks for, and loads none.
+#[derive(Default)]
+struct Asked(std::sync::Mutex<Vec<String>>);
+
+impl egui::load::ImageLoader for Asked {
+    fn id(&self) -> &str {
+        "asked"
+    }
+    fn load(&self, _: &egui::Context, uri: &str, _: egui::SizeHint) -> egui::load::ImageLoadResult {
+        self.0.lock().unwrap().push(uri.to_string());
+        Err(egui::load::LoadError::NotSupported)
+    }
+    fn forget(&self, _: &str) {}
+    fn forget_all(&self) {}
+    fn byte_size(&self) -> usize {
+        0
+    }
+}
+
+/// The embed that a drop, a paste or the menu writes is read back, drawn and opened as the
+/// file that was just saved, whatever else answers to its name or its path.
 #[test]
 fn an_embed_names_the_attachment_that_was_saved() {
-    let (v, mut app) = Vault::open("embed-exact", &[("Plan.md", b"![[pic.png]]")]);
-    let (src, _) = Vault::open("embed-exact-src", &[("pic.png", b"second"), ("only.png", b"only")]);
-    let (upper, _) = Vault::open("embed-exact-upper", &[("PIC.PNG", b"third")]);
-    fs::create_dir(v.0.join("M")).unwrap();
-    fs::write(v.0.join("M/pic.png"), b"first").unwrap();
+    let shadows = "---\naliases: [Z/alias.png, taken.png]\n---\nnote";
+    let (v, mut app) = Vault::open("embed-exact", &[("Plan.md", b"first line"), ("Shadow.md", shadows.as_bytes()), ("stem.png.md", b"a note")]);
+    let mut sources: Vec<(&str, &[u8])> = vec![("pic.png", b"new pic"), ("only.png", b"only"), ("alias.png", b"alias"), ("taken.png", b"taken"), ("stem.png", b"stem"), ("100%.png", b"percent"), ("a b (1).png", b"plain")];
+    if cfg!(unix) {
+        sources.extend([("a#b.png", &b"hash"[..]), ("a|b.png", b"bar"), ("a]]b.png", b"close"), ("a[b.png", b"open"), ("a`b$c^d.png", b"code"), ("end .png", b"space"), (r"back\slash.png", b"back")]);
+    }
+    let (src, _) = Vault::open("embed-exact-src", &sources);
+    let (upper, _) = Vault::open("embed-exact-upper", &[("PIC.PNG", b"upper")]);
+    for folder in ["A", "M", "Z"] {
+        fs::create_dir(v.0.join(folder)).unwrap();
+    }
+    fs::write(v.0.join("A/pic.png"), b"old A").unwrap();
+    fs::write(v.0.join("M/pic.png"), b"old M").unwrap();
+    fs::create_dir(v.0.join("Z/stem.png.md")).ok();
+    fs::remove_dir(v.0.join("Z/stem.png.md")).unwrap();
+    fs::write(v.0.join("Z/stem.png.md"), b"a note that answers to Z/stem.png").unwrap();
     app.rescan();
     app.open("Plan.md".into(), false);
     let ctx = egui::Context::default();
-    let embeds = |app: &App| md::embeds(&app.note(Path::new("Plan.md")).unwrap().text);
-    let read = |app: &App, embed: &str| fs::read(v.0.join(app.resolve(embed).expect(embed))).unwrap();
-    let drop = |app: &mut App, name: &str| {
-        frame(app, &ctx, egui::RawInput { dropped_files: vec![Arc::new(Dropped(src.0.join(name)))], ..Default::default() });
+    let asked = Arc::new(Asked::default());
+    ctx.add_image_loader(asked.clone());
+    let text = |app: &App| app.note(Path::new("Plan.md")).unwrap().text.clone();
+    let mut count = 0;
+    // the last line of the note is the embed of `bytes`: as links are read, as the line is
+    // drawn, and as a click on it opens
+    let mut check = |app: &mut App, bytes: &[u8], what: &str| {
+        count += 1;
+        let note = text(app);
+        let line = note.lines().last().unwrap().to_string();
+        let (embeds, links) = (md::embeds(&note), md::wikilinks(&note));
+        assert_eq!((embeds.len(), links.len()), (count, count), "{what}: {line:?} is not read as one embed");
+        assert_eq!(line, format!("![[{}]]", embeds[count - 1]), "{what}");
+        let rel = app.resolve(&embeds[count - 1]).unwrap_or_else(|| panic!("{what}: {line:?} leads nowhere"));
+        assert_eq!((fs::read(v.0.join(&rel)).unwrap(), app.resolve(&links[count - 1].0)), (bytes.to_vec(), Some(rel.clone())), "{what}: {line:?} leads to {rel:?}");
+        // drawn in the reading view: the picture that is asked for is that file
+        app.tabs[app.active].mode = Mode::Reading;
+        asked.0.lock().unwrap().clear();
+        frame(app, &ctx, Default::default());
+        let uri = format!("file://{}", v.0.join(&rel).display());
+        let drawn = asked.0.lock().unwrap().clone();
+        assert!(drawn.contains(&uri), "{what}: {line:?} draws {drawn:?}, not {uri}");
+        app.tabs[app.active].mode = Mode::Live;
+        // opened as a click on a link of that target does
+        app.apply(Act::OpenLink(embeds[count - 1].clone()), &ctx);
+        assert_eq!((app.tab(), app.error.is_none()), (Tab::File(rel), true), "{what}: {line:?}");
+        app.open("Plan.md".into(), false);
+        // and nothing that was there is another file now
+        assert_eq!((fs::read(v.0.join("A/pic.png")).unwrap(), fs::read(v.0.join("M/pic.png")).unwrap()), (b"old A".to_vec(), b"old M".to_vec()));
+    };
+    let drop = |app: &mut App, from: &Path| {
+        frame(app, &ctx, egui::RawInput { dropped_files: vec![Arc::new(Dropped(from.to_path_buf()))], ..Default::default() });
+    };
+    // Insert ▸ Attachment once its dialog answered, the embed taken up by the frame that follows
+    let insert = |app: &mut App, from: &Path| {
+        app.insert_attachment(from);
+        frame(app, &ctx, Default::default());
     };
 
-    // dropped: another pic.png is in the vault already, in a folder before and in one after the new one
-    for (folder, bytes) in [("Z", &b"second"[..]), ("A", b"second")] {
+    // other files of the name, in folders listed before and after the new one; then the vault itself
+    for (folder, by_menu) in [("Z", false), ("B", true), ("", false), ("", true)] {
         app.attach_folder = folder.into();
-        drop(&mut app, "pic.png");
-        let all = embeds(&app);
-        assert_eq!(read(&app, all.last().unwrap()), bytes, "{all:?}");
-        assert!(app.resolve(all.last().unwrap()).unwrap().starts_with(folder), "{all:?}");
+        if by_menu { insert(&mut app, &src.0.join("pic.png")) } else { drop(&mut app, &src.0.join("pic.png")) }
+        check(&mut app, b"new pic", &format!("pic.png into {folder:?}"));
     }
+    assert!(text(&app).contains("![[/pic.png]]") && text(&app).contains("![[Z/pic.png]]"), "{}", text(&app));
     // a name that differs in upper and lower case only is the same name to a link
-    frame(&mut app, &ctx, egui::RawInput { dropped_files: vec![Arc::new(Dropped(upper.0.join("PIC.PNG")))], ..Default::default() });
-    assert_eq!(read(&app, embeds(&app).last().unwrap()), b"third");
+    drop(&mut app, &upper.0.join("PIC.PNG"));
+    check(&mut app, b"upper", "PIC.PNG");
     // a name no other file has stays a name
-    drop(&mut app, "only.png");
-    assert_eq!(embeds(&app).last().unwrap(), "only.png");
+    drop(&mut app, &src.0.join("only.png"));
+    check(&mut app, b"only", "only.png");
+    assert!(text(&app).ends_with("![[only.png]]"));
+
+    // a note answers to the name or to the path: by an alias, by its own name
+    for (folder, name) in [("Z", "alias.png"), ("", "taken.png"), ("", "stem.png"), ("Z", "stem.png")] {
+        app.attach_folder = folder.into();
+        insert(&mut app, &src.0.join(name));
+        check(&mut app, &sources.iter().find(|(n, _)| *n == name).unwrap().1.to_vec(), &format!("{name} into {folder:?}"));
+    }
+    // signs that a link reads as something else, alone and in a folder
+    for folder in ["", "Z"] {
+        app.attach_folder = folder.into();
+        for (i, (name, bytes)) in sources.iter().enumerate().skip(5) {
+            if i % 2 == 0 { insert(&mut app, &src.0.join(name)) } else { drop(&mut app, &src.0.join(name)) }
+            check(&mut app, bytes, &format!("{name} into {folder:?}"));
+        }
+    }
+    assert!(text(&app).contains("![[a b (1).png]]") && text(&app).contains("![[/100%25.png]]"), "{}", text(&app));
+    // a name that is no text, where the file system has such names
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = src.0.join(std::ffi::OsStr::from_bytes(b"x\xff.png"));
+        if fs::write(&raw, b"raw").is_ok() {
+            app.attach_folder = "Z".into();
+            app.insert_attachment(&raw);
+            frame(&mut app, &ctx, Default::default());
+            let note = text(&app);
+            let target = md::embeds(&note).pop().unwrap();
+            assert_eq!(app.resolve(&target).map(|rel| fs::read(v.0.join(rel)).unwrap()), Some(b"raw".to_vec()), "{target}");
+        }
+    }
 
     // pasted: two pictures of one moment, saved to two folders; each embed is of its own file
-    let before = embeds(&app).len();
+    let before = md::embeds(&text(&app)).len();
     for folder in ["Z", "Y"] {
         app.attach_folder = folder.into();
         let pixel = Arc::new(egui::ColorImage::filled([1, 1], Color32::WHITE));
         frame(&mut app, &ctx, egui::RawInput { events: vec![egui::Event::PasteImage(pixel)], ..Default::default() });
     }
-    let all = embeds(&app);
+    let all = md::embeds(&text(&app));
     assert_eq!(all.len(), before + 2);
     let (z, y) = (app.resolve(&all[before]).unwrap(), app.resolve(&all[before + 1]).unwrap());
     assert!(z.starts_with("Z") && y.starts_with("Y") && v.0.join(&z).is_file() && v.0.join(&y).is_file(), "{all:?}");
 
-    // files that share a name already (made elsewhere): the menu (Insert attachment), like the
-    // drop and the paste, writes the path of the one it means
-    fs::create_dir(v.0.join("B")).unwrap();
-    fs::write(v.0.join("B/pic.png"), b"elsewhere").unwrap();
+    // an exact embed follows its file when that is moved, and still means it
+    let was = text(&app);
+    assert!(was.contains("![[/pic.png]]"));
+    app.move_path("pic.png".into(), "M2".into());
+    assert!(!v.0.join("M2").exists() || text(&app).contains("![[/M2/pic.png]]"), "{}", text(&app));
+    fs::create_dir(v.0.join("Moved")).unwrap();
     app.rescan();
-    assert_eq!((app.link_to(Path::new("B/pic.png")), app.link_to(Path::new("M/pic.png")), app.link_to(Path::new("A/only.png"))), ("B/pic.png".into(), "M/pic.png".into(), "only.png".into()));
-    assert_eq!(app.resolve("B/pic.png"), Some("B/pic.png".into()));
+    app.move_path("pic.png".into(), "Moved".into());
+    assert!(text(&app).contains("![[/Moved/pic.png]]") && !text(&app).contains("![[/pic.png]]"), "{}", text(&app));
+    assert_eq!(fs::read(v.0.join(app.resolve("/Moved/pic.png").unwrap())).unwrap(), b"new pic");
+    // an exact path names its file or none: no other spelling, no file that is like it
+    for none in ["/Pic.png", "/moved/pic.png", "/Moved/pic", "/A", "/../x", "/", "/%", "/Plan", "/Shadow"] {
+        assert_eq!(app.resolve(none), None, "{none}");
+    }
+    assert_eq!((app.resolve("/Plan.md"), app.resolve("/Z/stem.png.md")), (Some("Plan.md".into()), Some("Z/stem.png.md".into())));
 }
 
-/// "Copy NotesVault URL" gives a link that opens that file, whatever its name means in a link.
+/// "Copy NotesVault URL" gives a link that opens that file, whatever its name means in a
+/// link and whatever becomes of the vault afterwards.
 #[test]
 fn a_generated_link_opens_the_file_it_was_made_for() {
-    let files: &[(&str, &[u8])] = &[("Plan.md", b"other"), ("Plan#2.md", b"heading?"), ("Plan.md.md", b"twice"), ("100%41 + b&c=d.md", b"signs"), ("Plan.canvas", b""), ("pic.png", b"png")];
+    let files: &[(&str, &[u8])] = &[("Plan.md", b"other"), ("Plan#2.md", b"heading?"), ("Plan.md.md", b"twice"), ("100%41 + b&c=d.md", b"signs"), ("Plan.canvas", b""), ("pic.png", b"png"), ("Größe naïve.md", b"letters")];
     let (v, mut app) = Vault::open("uri-exact", files);
     fs::create_dir(v.0.join("Sub")).unwrap();
     fs::write(v.0.join("Sub/Plan.md"), "same name").unwrap();
@@ -163,40 +266,100 @@ fn a_generated_link_opens_the_file_it_was_made_for() {
     let raw: Option<PathBuf> = None;
     app.rescan();
     let ctx = egui::Context::default();
+    let name = sys::pct_encode(&v.0.file_name().unwrap().to_string_lossy());
     let count = fs::read_dir(&v.0).unwrap().count();
-    for rel in files.iter().map(|(f, _)| PathBuf::from(f)).chain(["Sub/Plan.md".into()]).chain(raw) {
+    let all: Vec<PathBuf> = files.iter().map(|(f, _)| PathBuf::from(f)).chain(["Sub/Plan.md".into()]).chain(raw).collect();
+    let mut links = vec![];
+    for rel in &all {
         app.open("Plan.md".into(), false);
-        let uri = app.uri_for(&rel);
+        let uri = app.uri_for(rel);
+        // every link carries the exact path, after all that a link always carried
         assert!(uri.is_ascii() && !uri.contains([' ', '#', '+']), "{uri}");
-        // short where the name says it all, exact where it does not
-        assert_eq!(uri.contains("&exact="), !["Plan.md", "Plan.canvas", "pic.png", "Sub/Plan.md", "100%41 + b&c=d.md"].contains(&&*rel.to_string_lossy()), "{uri}");
+        let (old, exact) = uri.split_once("&exact=").expect("the exact path");
+        assert_eq!(text_path(&sys::pct_decode(exact)).as_ref(), Some(rel), "{uri}");
+        assert!(old.starts_with(&format!("notesvault://open?vault={name}&file=")) && !old[old.find("&file=").unwrap() + 1..].contains('&'), "{uri}");
         app.handle_uri(&uri, &ctx);
-        assert_eq!((app.current(), app.error.is_none()), (Some(rel), true), "{uri}");
+        assert_eq!((app.current().as_ref(), app.error.is_none()), (Some(rel), true), "{uri}");
+        links.push((uri.clone(), old.to_string()));
     }
     assert_eq!(fs::read_dir(&v.0).unwrap().count(), count, "a link made a file");
+    // what an earlier version reads of such a link is what it always read: the same file,
+    // wherever the name as a link has it leads there
+    for ((_, old), rel) in links.iter().zip(&all) {
+        if ["Plan.md", "Plan.canvas", "pic.png", "Sub/Plan.md", "100%41 + b&c=d.md", "Größe naïve.md"].contains(&&*rel.to_string_lossy()) {
+            app.open("pic.png".into(), false);
+            app.handle_uri(old, &ctx);
+            assert_eq!((app.current().as_ref(), app.error.is_none()), (Some(rel), true), "{old}");
+        }
+    }
 
     // a link as it always was, and as another program writes it, is followed as it always was
-    let name = v.0.file_name().unwrap().to_string_lossy().into_owned();
-    for (old, opens) in [("file=Plan", "Plan.md"), ("file=Sub%2FPlan", "Sub/Plan.md"), ("file=Sub/Plan.md", "Sub/Plan.md"), ("file=Plan.canvas", "Plan.canvas"), ("file=Plan%232", "Plan.md")] {
-        app.handle_uri(&format!("notesvault://open?vault={}&{old}", sys::pct_encode(&name)), &ctx);
+    for (old, opens) in [("file=Plan", "Plan.md"), ("file=Sub%2FPlan", "Sub/Plan.md"), ("file=Sub/Plan.md", "Sub/Plan.md"), ("file=Plan.canvas", "Plan.canvas"), ("file=Plan%232", "Plan.md"), ("file=plan", "Plan.md")] {
+        app.handle_uri(&format!("notesvault://open?vault={name}&{old}"), &ctx);
         assert_eq!((app.current(), app.error.is_none()), (Some(opens.into()), true), "{old}");
     }
     // the vault by its whole path, as a link has it where several vaults share the name
-    app.vaults = vec![v.0.clone(), v.0.with_extension("x").join(&name)];
+    app.vaults = vec![v.0.clone(), v.0.with_extension("x").join(v.0.file_name().unwrap())];
     let uri = app.uri_for(Path::new("Plan#2.md"));
     assert!(uri.contains(&sys::pct_encode(&path_text(&v.0))), "{uri}");
     app.handle_uri(&uri, &ctx);
     assert_eq!((app.current(), app.error.is_none()), (Some("Plan#2.md".into()), true));
+    app.vaults = vec![v.0.clone()];
 
-    // an exact path that is no file of the vault opens nothing, makes nothing and says so
+    // an exact path that is no file of the vault opens nothing, makes nothing and says so:
+    // also one that differs in upper and lower case only, or is escaped once too often
     let outside = Path::new("..").join(v.0.file_name().unwrap()).join("Plan.md");
-    for exact in ["Gone.md".to_string(), rel_text(&outside), path_text(&v.0.join("Plan.md")), "\u{1}path:%".into(), String::new()] {
+    for exact in ["Gone.md".to_string(), "plan.md".into(), "PLAN.MD".into(), "Plan".into(), "Plan%232.md".into(), "sub/Plan.md".into(), rel_text(&outside), path_text(&v.0.join("Plan.md")), "\u{1}path:%".into(), String::new()] {
         app.open("pic.png".into(), false);
         app.error = None;
-        app.handle_uri(&format!("notesvault://open?file=Plan&exact={}", sys::pct_encode(&exact)), &ctx);
+        app.handle_uri(&format!("notesvault://open?vault={name}&file=Plan&exact={}", sys::pct_encode(&exact)), &ctx);
         assert_eq!((app.current(), app.error.is_some()), (Some("pic.png".into()), true), "{exact:?}");
-        assert!(!v.0.join("Gone.md").exists());
+        assert_eq!(fs::read_dir(&v.0).unwrap().count(), count, "{exact:?}");
     }
+
+    // the file of a copied link is removed, and another note has its name: the link opens
+    // neither that note nor a new one
+    let copied = app.uri_for(Path::new("Plan.md"));
+    fs::remove_file(v.0.join("Plan.md")).unwrap();
+    for rescanned in [false, true] {
+        if rescanned {
+            app.rescan();
+        }
+        app.open("pic.png".into(), false);
+        app.error = None;
+        app.handle_uri(&copied, &ctx);
+        assert_eq!((app.current(), app.error.is_some()), (Some("pic.png".into()), true), "rescanned: {rescanned}");
+        assert!(!v.0.join("Plan.md").exists());
+    }
+    // (the same link without its exact path, as an earlier version reads it, goes to that other note)
+    app.handle_uri(copied.split_once("&exact=").unwrap().0, &ctx);
+    assert_eq!(app.current(), Some("Sub/Plan.md".into()));
+    // the file is there again, made by another program since the vault was last read: found
+    app.open("pic.png".into(), false);
+    app.error = None;
+    fs::write(v.0.join("Plan.md"), "back").unwrap();
+    app.handle_uri(&copied, &ctx);
+    assert_eq!((app.current(), app.error.is_none()), (Some("Plan.md".into()), true));
+}
+
+/// A vault whose name is no text goes into a link by its whole path, and is found by it.
+#[cfg(unix)]
+#[test]
+fn a_link_names_a_vault_whose_name_is_no_text_by_its_path() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let (base, mut app) = Vault::open("uri-raw-vault", &[("Here.md", b"here")]);
+    let raw = base.0.join(std::ffi::OsStr::from_bytes(b"v\xff"));
+    if fs::create_dir(&raw).is_err() {
+        return; // (this file system has no such names)
+    }
+    fs::write(raw.join("A.md"), "a").unwrap();
+    app.vaults = vec![base.0.clone(), raw.clone()];
+    assert!(app.switch_vault(raw.clone()));
+    let uri = app.uri_for(Path::new("A.md"));
+    assert!(uri.is_ascii() && uri.contains(&sys::pct_encode(&path_text(&raw))), "{uri}");
+    assert!(app.switch_vault(base.0.clone()));
+    app.handle_uri(&uri, &egui::Context::default());
+    assert_eq!((app.vault.clone(), app.current(), app.error.is_none()), (Some(raw), Some("A.md".into()), true));
 }
 
 /// File ▸ Open Recent opens the file of the entry, in the vault that holds it.

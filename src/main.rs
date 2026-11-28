@@ -550,6 +550,37 @@ fn rel_text(p: &Path) -> String {
     coded(p, rel_str(p))
 }
 
+/// Whether `c` stands for itself in the target of a wiki link wherever the link is written:
+/// it ends no target (`|`, `#`, `]`), opens no code or formula, and is no escape.
+fn link_plain(c: char) -> bool {
+    c.is_alphanumeric() || " -_.,/()'&=@~!;".contains(c)
+}
+
+/// The exact target of a link to the file `rel` of the vault: `/` and its path as it is on
+/// disk (`rel_text`), with `%XX` for whatever a link would read as something else. It means
+/// that file and no other (`LinkIndex::resolve`), whatever names, aliases and other files
+/// there are: `[[/pic.png]]` is the picture at the top of the vault, `[[/a%23b.png]]` is
+/// `a#b.png`. Written where the name or the path alone would lead elsewhere (`App::link_to`).
+fn exact_link(rel: &Path) -> String {
+    let text = rel_text(rel);
+    let last = text.len() - text.chars().next_back().map_or(0, char::len_utf8);
+    let mut out = String::from("/");
+    for (i, c) in text.char_indices() {
+        // (a space at the end would be trimmed away)
+        if link_plain(c) && !(c == ' ' && i == last) {
+            out.push(c);
+        } else {
+            c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out.push_str(&format!("%{b:02X}")));
+        }
+    }
+    out
+}
+
+/// The file an exact target names (`exact_link`), `None` for a target that is not exact.
+fn exact_target(target: &str) -> Option<PathBuf> {
+    text_path(&sys::pct_decode(target.trim().strip_prefix('/')?))
+}
+
 /// The path that `path_text` or `rel_text` wrote, or an earlier version wrote as plain
 /// text. `None` for what stands behind `CODED` and is not what `coded` writes.
 fn text_path(text: &str) -> Option<PathBuf> {
@@ -854,6 +885,8 @@ struct LinkIndex {
     file: HashMap<String, PathBuf>,
     /// how many notes share a name
     names: HashMap<String, usize>,
+    /// every note and file, for a link that names one by its exact path (`exact_link`)
+    all: HashSet<PathBuf>,
 }
 
 impl LinkIndex {
@@ -866,6 +899,7 @@ impl LinkIndex {
         let mut ix = LinkIndex::default();
         // the first one in the list wins
         for (rel, aliases) in notes {
+            ix.all.insert(rel.clone());
             ix.path.entry(rel_str(&rel.with_extension("")).to_lowercase()).or_insert_with(|| rel.clone());
             let name = rel.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
             *ix.names.entry(name.clone()).or_default() += 1;
@@ -875,6 +909,7 @@ impl LinkIndex {
             }
         }
         for f in files {
+            ix.all.insert(f.clone());
             ix.file.entry(rel_str(f).to_lowercase()).or_insert_with(|| f.clone());
             if let Some(n) = f.file_name() {
                 ix.file.entry(n.to_string_lossy().to_lowercase()).or_insert_with(|| f.clone());
@@ -883,6 +918,10 @@ impl LinkIndex {
         ix
     }
     fn resolve(&self, target: &str) -> Option<PathBuf> {
+        if target.trim().starts_with('/') {
+            // that very file, or none: nothing else answers to an exact path
+            return exact_target(target).filter(|rel| self.all.contains(rel));
+        }
         let t = target.trim().to_lowercase();
         let t_md = t.trim_end_matches(".md");
         self.path.get(t_md).or_else(|| self.name.get(t_md)).or_else(|| self.alias.get(t_md)).or_else(|| self.file.get(&t)).cloned()
@@ -1456,15 +1495,20 @@ impl App {
     fn resolve(&self, target: &str) -> Option<PathBuf> {
         self.link_index().resolve(target)
     }
-    /// What a link or an embed is given to mean the file `rel` and no other: its name, or its
-    /// path in the vault where the name alone leads to another file of that name.
-    /// A name that several files have means one of them only until the list changes.
-    // ponytail: two files whose paths differ only in upper and lower case cannot be told
-    // apart by a link at all; the path is written then
+    /// What a link or an embed is given to mean the file `rel` and no other, as the lists
+    /// stand: its name, where no other file has that name; else its path in the vault; and
+    /// where neither is read back as this file (a note or an alias answers to it first,
+    /// another file of the name is listed first, a sign in it ends a link's target, it is
+    /// no text), its exact target (`exact_link`). A file at the top of the vault whose name
+    /// others have gets that as well: its path is its name.
+    // ponytail: a path with a folder can be taken later by a note or an alias of that very
+    // spelling; write the exact target always if that should never be
     fn link_to(&self, rel: &Path) -> String {
         let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let shared = self.files_named().get(&name.to_lowercase()).is_some_and(|n| *n > 1);
-        if !shared && self.resolve(&name).as_deref() == Some(rel) { name } else { rel_str(rel) }
+        let path = rel_str(rel);
+        let reads = |t: &String| t.chars().all(link_plain) && t.trim() == t && !t.starts_with('/') && self.resolve(t).as_deref() == Some(rel);
+        [Some(name).filter(|_| !shared), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(reads).unwrap_or_else(|| exact_link(rel))
     }
     /// How many files of the vault (notes aside) have each name, as links read names.
     fn files_named(&self) -> HashMap<String, usize> {
@@ -1610,6 +1654,14 @@ impl App {
             }
         }
     }
+    /// Insert ▸ Attachment, once the file is picked: a copy of it in the vault, and its embed
+    /// at the cursor (or at the end of the note, `ui`).
+    fn insert_attachment(&mut self, picked: &Path) {
+        if let Some(rel) = self.import_file(picked) {
+            self.rescan();
+            self.edit_op = Some(complete::EditOp::Insert(format!("![[{}]]\u{0}", self.link_to(&rel))));
+        }
+    }
     /// Run a menu bar item (see menu.rs for the ids).
     fn menu_command(&mut self, id: &str, ctx: &egui::Context, acts: &mut Vec<Act>) {
         use complete::{EditOp, LineOp};
@@ -1683,11 +1735,7 @@ impl App {
             "palette" => acts.push(Act::Palette(PKind::Commands)),
             "ins_attachment" => {
                 if let Some(f) = rfd::FileDialog::new().set_title("Insert attachment").pick_file() {
-                    if let Some(rel) = self.import_file(&f) {
-                        self.rescan();
-                        let name = self.link_to(&rel);
-                        self.edit_op = Some(EditOp::Insert(format!("![[{name}]]\u{0}")));
-                    }
+                    self.insert_attachment(&f);
                 }
             }
             "ins_template" => acts.push(Act::Palette(PKind::Templates)),
