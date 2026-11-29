@@ -2,13 +2,13 @@
 use super::*;
 
 /// Click through the recovery page: the snapshot `ts` of the picker line `id`, and Restore.
-fn restore_in_picker(app: &mut App, id: &str, ts: i64) {
+pub(super) fn restore_in_picker(app: &mut App, id: &str, ts: i64) {
     app.recovery_sel = Some((id.into(), Some(ts)));
     let ctx = egui::Context::default();
     assert!(click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false))));
 }
 
-fn entry<'a>(files: &'a [SnapEntry], label: &str) -> &'a SnapEntry {
+pub(super) fn entry<'a>(files: &'a [SnapEntry], label: &str) -> &'a SnapEntry {
     files.iter().find(|f| f.label == label).unwrap_or_else(|| panic!("no picker line {label:?} in {files:?}"))
 }
 

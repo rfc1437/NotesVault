@@ -17,18 +17,67 @@ pub struct Snap {
     pub path: PathBuf,
 }
 
-/// The snapshots in these folders, newest first.
+/// The snapshots in these folders, newest first. A snapshot is a file of its own under the
+/// name its writer gives (`snap_new`, and every version before it): the second it was made,
+/// as that number is written, and `.md`. Whatever else lies in such a folder, the record of
+/// its path, a folder, a link, a file another program left there with a number in its name,
+/// is not one: it is not listed, not restored and not removed when old snapshots go.
 fn snaps_in(dirs: &[PathBuf]) -> Vec<Snap> {
     let mut v: Vec<Snap> = dirs
         .iter()
+        .filter(|dir| own_dir(dir))
         .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
         .filter_map(|e| {
-            let ts = e.path().file_stem()?.to_str()?.parse().ok()?;
-            Some(Snap { ts, path: e.path() })
+            let name = e.file_name().into_string().ok()?;
+            let ts: i64 = name.strip_suffix(".md")?.parse().ok()?;
+            // (the type of the entry itself: a link is a link, wherever it leads)
+            (ts >= 0 && format!("{ts}.md") == name && e.file_type().is_ok_and(|t| t.is_file())).then(|| Snap { ts, path: e.path() })
         })
         .collect();
     v.sort_by_key(|s| -s.ts);
     v
+}
+
+/// True for a folder that is one itself. A link in the place of a note's snapshot folder
+/// leads to files that are not snapshots of ours, whatever their names: nothing is listed
+/// there, written there or removed there.
+// ponytail: asked just before the folder is used, by name; a folder swapped for a link
+// between the two is not seen. Hold the folder open and work under it if that has to hold.
+fn own_dir(dir: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+}
+
+fn snapshot_meta(path: &Path) -> Option<fs::Metadata> {
+    if !own_dir(path.parent()?) { return None; }
+    fs::symlink_metadata(path).ok().filter(|m| m.is_file())
+}
+
+/// The text of a snapshot, if it is (still) a file of its own: what stands under its name
+/// may have changed since the folder was listed. A link is not followed, and nothing that
+/// is no file is read (a pipe would never answer).
+pub(crate) fn read_snap(path: &Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let no_file = || std::io::Error::other("not a snapshot file");
+    if snapshot_meta(path).is_none() {
+        return Err(no_file());
+    }
+    let mut open = fs::OpenOptions::new();
+    open.read(true);
+    // O_NOFOLLOW | O_NONBLOCK, <fcntl.h>: for what took the name after the look above
+    // ponytail: other systems have the look alone; give them their flags when they matter
+    #[cfg(target_os = "macos")]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, 0x100 | 0x4);
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, 0x20000 | 0x800);
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, 0x8000 | 0x800);
+    let mut file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(no_file());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 fn fmt_ts(ts: i64) -> String {
@@ -532,6 +581,9 @@ impl App {
         let (key, shortened) = snap_key(rel);
         let dir = self.recovery_dir()?.join(key);
         fs::create_dir_all(&dir).ok()?;
+        if !own_dir(&dir) {
+            return None; // a link stands there: no snapshot is written to where it leads
+        }
         if shortened {
             // which note this folder is for stands in it: its name no longer says
             match write_new(&dir.join(SNAP_PATH), &path_bytes(rel)) {
@@ -569,7 +621,7 @@ impl App {
         let snaps = self.snapshots(rel);
         if let Some(last) = snaps.first() {
             self.snapped.borrow_mut().insert(rel.to_path_buf(), last.ts);
-            if now - last.ts < wait || fs::read_to_string(&last.path).is_ok_and(|t| t == text) {
+            if now - last.ts < wait || read_snap(&last.path).is_ok_and(|t| t == text) {
                 return;
             }
         }
@@ -577,7 +629,9 @@ impl App {
             return; // nothing new was kept: the old ones stay, however old
         }
         for s in snaps.iter().filter(|s| now - s.ts > self.snap_days as i64 * 86400) {
-            let _ = fs::remove_file(&s.path);
+            if snapshot_meta(&s.path).is_some() {
+                let _ = fs::remove_file(&s.path);
+            }
         }
     }
 
@@ -641,6 +695,7 @@ impl App {
         let shortened = |name: &str| name.len() > 200 && name.rsplit_once('~').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()));
         let mut files: Vec<SnapEntry> = vec![];
         for e in self.recovery_dir().and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            if !e.file_type().is_ok_and(|t| t.is_dir()) { continue; }
             let Ok(name) = e.file_name().into_string() else { continue };
             // a shortened name says nothing: the folder holds the path
             let said = shortened(&name).then(|| fs::read(e.path().join(SNAP_PATH)).ok().and_then(|b| bytes_path(&b)));
@@ -769,13 +824,13 @@ impl App {
                     return;
                 };
                 // what its file holds, as it stands now: asked by its time and length
-                let stamp = fs::metadata(path).ok().and_then(|m| Some((path.clone(), m.modified().ok()?, m.len())));
+                let stamp = snapshot_meta(path).and_then(|m| Some((path.clone(), m.modified().ok()?, m.len())));
                 let kept = match &*self.snap_shown.borrow() {
                     Some((_, _, _, Some((of, read)))) if stamp.as_ref() == Some(of) => Some(read.clone()),
                     _ => None,
                 };
                 let read = kept.unwrap_or_else(|| {
-                    let read = fs::read_to_string(path).map_err(|e| e.to_string());
+                    let read = read_snap(path).map_err(|e| e.to_string());
                     if let (Some(shown), Some(stamp)) = (self.snap_shown.borrow_mut().as_mut(), stamp) {
                         shown.3 = Some((stamp, read.clone()));
                     }

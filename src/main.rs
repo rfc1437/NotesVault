@@ -1910,6 +1910,95 @@ impl App {
         }
     }
 
+    /// What a `--screenshot` run shows: the sample vault in `d`, the fixture of this run
+    /// (`demo::fixture`), and the `--view` that was asked for. Nothing here opens or names
+    /// another folder with sample files, the sandbox least of all.
+    fn shot_scene(&mut self, d: PathBuf, view: &str, ctx: &egui::Context) {
+        self.open_vault(d.clone());
+        self.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
+        self.tabs.clear();
+        self.open(PathBuf::from("Projects/Website relaunch.md"), true);
+        match view {
+            "canvas" => self.open(PathBuf::from("Board.canvas"), false),
+            "graph" => self.show_tab(Tab::Graph, false, true),
+            "reading" => self.tabs[0].mode = Mode::Reading,
+            "source" => self.tabs[0].mode = Mode::Source,
+            "right" => self.right = true,
+            "ideen" => self.open(PathBuf::from("Ideas.md"), false),
+            "study" => self.open(PathBuf::from("Study notes.md"), false),
+            "study-read" => {
+                self.open(PathBuf::from("Study notes.md"), false);
+                self.tabs[0].mode = Mode::Reading;
+            }
+            "split" => {
+                self.split(false);
+                self.open(PathBuf::from("Study notes.md"), false);
+                self.left = false;
+            }
+            "stacked" => {
+                self.open(PathBuf::from("Ideas.md"), true);
+                self.open(PathBuf::from("Goals.md"), true);
+                self.stacked = true;
+                self.left = false;
+            }
+            "find" => {
+                self.find = Some(extras::FindBar { q: "launch".into(), replace: true, ..Default::default() });
+            }
+            "german" => {
+                i18n::set_lang(1);
+                self.palette = Some((PKind::Commands, String::new(), 0));
+            }
+            "tasks" => self.open(PathBuf::from("Projects/Move 2027.md"), false),
+            "docback" => self.doc_backlinks = true,
+            "hotkeys" => {
+                self.settings = true;
+                self.settings_page = 5;
+            }
+            "base" | "base-kanban" | "base-cards" => {
+                self.open(PathBuf::from("Library.base"), false);
+                if let Some((_, st)) = self.bases.get_mut(&PathBuf::from("Library.base")) {
+                    st.view = match view { "base-kanban" => 1, "base-cards" => 2, _ => 0 };
+                }
+            }
+            "base-map" | "base-list" => {
+                self.open(PathBuf::from("Places.base"), false);
+                if let Some((_, st)) = self.bases.get_mut(&PathBuf::from("Places.base")) {
+                    st.view = if view == "base-list" { 1 } else { 0 };
+                }
+            }
+            "base-embed" => {
+                self.open(PathBuf::from("Projects/Reading list.md"), false);
+                self.tabs[0].mode = Mode::Reading;
+            }
+            "props" => self.open(PathBuf::from("Travel/Weekend at the lake.md"), false),
+            "settings" => self.settings = true,
+            "palette" => self.palette = Some((PKind::Commands, String::new(), 6)),
+            "vaults" => {
+                self.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                self.manage = true;
+            }
+            "switcher" => {
+                self.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                self.show_switcher = true;
+            }
+            "complete" => {
+                self.open(PathBuf::from("Welcome.md"), false);
+                self.apply(Act::StartEdit(PathBuf::from("Welcome.md"), 2, 1), ctx);
+                self.edit_buf = "This folder is now your vault, see [[We".into();
+            }
+            "bookmarks" => {
+                let vk = self.vault_key();
+                self.bookmarks = vec![(vk.clone(), "Projects/Website relaunch.md".into()), (vk, "Ideas.md".into())];
+                self.left_view = LeftView::Bookmarks;
+            }
+            "edithead" => {
+                self.open(PathBuf::from("Welcome.md"), false);
+                self.apply(Act::StartEdit(PathBuf::from("Welcome.md"), 0, 1), ctx);
+            }
+            _ => {}
+        }
+    }
+
     /// Open tabs as text: first line the active index, then "mode<TAB>file" per tab.
     fn session(&self) -> String {
         let mut out = vec![self.active.to_string()];
@@ -3844,7 +3933,16 @@ fn main() -> eframe::Result {
     options.viewport = viewport;
 
     migrate_settings();
-    eframe::run_native(
+    // the sample vault of this run alone, gone again when the run is over
+    let fixture = match shot.as_ref().map(|_| demo::fixture()).transpose() {
+        Ok(fixture) => fixture,
+        Err(e) => {
+            eprintln!("--screenshot: no folder for the sample vault ({e})");
+            std::process::exit(1);
+        }
+    };
+    let made = fixture.clone();
+    let ran = eframe::run_native(
         APP_ID,
         options,
         Box::new(move |cc| {
@@ -3918,98 +4016,16 @@ fn main() -> eframe::Result {
                     app.switch_vault(v);
                 }
             } else {
-                app.open_vault(demo::vault());
-                app.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
-                app.tabs.clear();
-                app.open(PathBuf::from("Projects/Website relaunch.md"), true);
-                match view.as_str() {
-                    "canvas" => app.open(PathBuf::from("Board.canvas"), false),
-                    "graph" => app.show_tab(Tab::Graph, false, true),
-                    "reading" => app.tabs[0].mode = Mode::Reading,
-                    "source" => app.tabs[0].mode = Mode::Source,
-                    "right" => app.right = true,
-                    "ideen" => app.open(PathBuf::from("Ideas.md"), false),
-                    "study" => app.open(PathBuf::from("Study notes.md"), false),
-                    "study-read" => {
-                        app.open(PathBuf::from("Study notes.md"), false);
-                        app.tabs[0].mode = Mode::Reading;
-                    }
-                    "split" => {
-                        app.split(false);
-                        app.open(PathBuf::from("Study notes.md"), false);
-                        app.left = false;
-                    }
-                    "stacked" => {
-                        app.open(PathBuf::from("Ideas.md"), true);
-                        app.open(PathBuf::from("Goals.md"), true);
-                        app.stacked = true;
-                        app.left = false;
-                    }
-                    "find" => {
-                        app.find = Some(extras::FindBar { q: "launch".into(), replace: true, ..Default::default() });
-                    }
-                    "german" => {
-                        i18n::set_lang(1);
-                        app.palette = Some((PKind::Commands, String::new(), 0));
-                    }
-                    "tasks" => app.open(PathBuf::from("Projects/Move 2027.md"), false),
-                    "docback" => app.doc_backlinks = true,
-                    "hotkeys" => {
-                        app.settings = true;
-                        app.settings_page = 5;
-                    }
-                    "base" | "base-kanban" | "base-cards" => {
-                        app.open(PathBuf::from("Library.base"), false);
-                        if let Some((_, st)) = app.bases.get_mut(&PathBuf::from("Library.base")) {
-                            st.view = match view.as_str() { "base-kanban" => 1, "base-cards" => 2, _ => 0 };
-                        }
-                    }
-                    "base-map" | "base-list" => {
-                        app.open(PathBuf::from("Places.base"), false);
-                        if let Some((_, st)) = app.bases.get_mut(&PathBuf::from("Places.base")) {
-                            st.view = if view == "base-list" { 1 } else { 0 };
-                        }
-                    }
-                    "base-embed" => {
-                        app.open(PathBuf::from("Projects/Reading list.md"), false);
-                        app.tabs[0].mode = Mode::Reading;
-                    }
-                    "props" => app.open(PathBuf::from("Travel/Weekend at the lake.md"), false),
-                    "settings" => app.settings = true,
-                    "palette" => app.palette = Some((PKind::Commands, String::new(), 6)),
-                    "vaults" => {
-                        let d = demo::vault();
-                        app.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
-                        app.manage = true;
-                    }
-                    "switcher" => {
-                        let d = demo::vault();
-                        app.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
-                        app.show_switcher = true;
-                    }
-                    "complete" => {
-                        app.open(PathBuf::from("Welcome.md"), false);
-                        let ctx = cc.egui_ctx.clone();
-                        app.apply(Act::StartEdit(PathBuf::from("Welcome.md"), 2, 1), &ctx);
-                        app.edit_buf = "This folder is now your vault, see [[We".into();
-                    }
-                    "bookmarks" => {
-                        let vk = app.vault_key();
-                        app.bookmarks = vec![(vk.clone(), "Projects/Website relaunch.md".into()), (vk, "Ideas.md".into())];
-                        app.left_view = LeftView::Bookmarks;
-                    }
-                    "edithead" => {
-                        app.open(PathBuf::from("Welcome.md"), false);
-                        let ctx = cc.egui_ctx.clone();
-                        app.apply(Act::StartEdit(PathBuf::from("Welcome.md"), 0, 1), &ctx);
-                    }
-                    _ => {}
-                }
+                app.shot_scene(fixture.clone().expect("made before the window"), &view, &cc.egui_ctx);
             }
             apply_theme(&cc.egui_ctx, app.dark);
             Ok(Box::new(app))
         }),
-    )
+    );
+    if let Some(d) = made {
+        let _ = fs::remove_dir_all(d);
+    }
+    ran
 }
 
 #[cfg(test)]

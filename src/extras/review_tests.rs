@@ -33,6 +33,8 @@ thread_local! {
     pub(crate) static BEFORE_NEW_FILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // The folder the save dialog of an export "answers" with; none: the dialog is cancelled.
     pub(crate) static EXPORT_DIR: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
+    // The folder "Open Sandbox Vault" uses in a test, in place of the developer's own sandbox.
+    pub(crate) static SANDBOX_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     pub(super) static BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub(super) static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
@@ -348,6 +350,7 @@ mod open_boundaries;
 mod filesystem_contracts;
 
 mod recovery_identity;
+mod sandbox_and_snapshot_names;
 
 mod code_and_cards;
 

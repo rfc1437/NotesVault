@@ -1,6 +1,7 @@
-//! Sample vault used for the `--screenshot` check (written to the temp folder).
+//! Sample vault: the sandbox the menu opens, and the fixture of a `--screenshot` run (both
+//! in the temp folder, never the same folder).
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const WELCOME: &str = "# Welcome to your vault
 
@@ -42,12 +43,58 @@ Related: [[Household budget]] for the budget and [[Weekly planning]] for the dat
 
 const CANVAS: &str = r#"{"nodes":[{"id":"a1","type":"text","x":-300,"y":-120,"width":260,"height":120,"text":"Collect ideas\n\nEverything that should go into the relaunch."},{"id":"b2","type":"file","x":40,"y":-160,"width":360,"height":260,"file":"Projects/Website relaunch.md","color":"6"}],"edges":[{"id":"e1","fromNode":"a1","fromSide":"right","toNode":"b2","toSide":"left"}]}"#;
 
-/// Write the sample vault (files are simply overwritten on each run).
+/// The sandbox vault of "Open Sandbox Vault": one folder that stays, so what the user wrote
+/// in it is there the next time. Sample files that are missing are put (back) in; a file
+/// that stands there is the user's and is not touched.
 pub fn vault() -> PathBuf {
+    #[cfg(test)]
+    let d = crate::extras::review_tests::SANDBOX_DIR.with_borrow(|d| d.clone()).expect("a test names its own sandbox");
+    #[cfg(not(test))]
     let d = std::env::temp_dir().join("notes-demo-vault");
-    for f in ["Archive", "Books", "Notes", "Projects", "Travel/Places", "Templates"] {
-        let _ = fs::create_dir_all(d.join(f));
+    seed(&d);
+    d
+}
+
+/// A new folder with the sample vault for one screenshot run, and for that run only: made
+/// under a name nothing has yet, so it is neither the user's sandbox nor the fixture of a run
+/// going on beside this one. The caller removes it when the run is over.
+pub fn fixture() -> std::io::Result<PathBuf> {
+    let mut new = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("notes-shot-{}-{n}", std::process::id()));
+        match new.create(&d) {
+            Ok(()) => {
+                seed(&d);
+                return Ok(d);
+            }
+            // left by an earlier process with this number: not ours, stays
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
+}
+
+/// `root/rel` as a folder of its own, made where it is missing: every part a real folder.
+/// A link is not followed, so nothing is written to where it leads.
+fn real_dir(root: &Path, rel: &str) -> bool {
+    let real = |d: &Path| {
+        let _ = fs::create_dir(d);
+        fs::symlink_metadata(d).is_ok_and(|m| m.is_dir())
+    };
+    let mut d = root.to_path_buf();
+    real(&d) && rel.split('/').filter(|part| !part.is_empty()).all(|part| {
+        d.push(part);
+        real(&d)
+    })
+}
+
+/// Put the sample files into `d`, each only where nothing stands under its name: written
+/// whole, and never over or through what is there (`write_new`).
+fn seed(d: &Path) {
     let files: &[(&str, &str)] = &[
         ("Welcome.md", WELCOME),
         ("Shopping list.md", "- [ ] Bread\n- [ ] Apples\n- [x] Coffee\n"),
@@ -80,7 +127,8 @@ pub fn vault() -> PathBuf {
         ("Library.base", "filters:\n  and:\n    - file.hasTag(\"book\")\nformulas:\n  pages_per_star: \"if(rating, (pages / rating).toFixed(0), \\\"\\\")\"\nproperties:\n  author:\n    displayName: Author\n  formula.pages_per_star:\n    displayName: Pages per star\nviews:\n  - type: table\n    name: All books\n    order:\n      - file.name\n      - author\n      - status\n      - rating\n      - pages\n      - finished\n    sort:\n      - property: rating\n        direction: DESC\n    summaries:\n      pages: Sum\n      rating: Average\n  - type: kanban\n    name: By status\n    groupBy:\n      property: note.status\n      direction: ASC\n    order:\n      - file.name\n      - author\n  - type: cards\n    name: Gallery\n    image: note.cover\n    imageAspectRatio: 0.6\n    order:\n      - file.name\n      - author\n      - rating\n"),
     ];
     for (f, t) in files {
-        let _ = fs::write(d.join(f), t);
+        if real_dir(d, f.rsplit_once('/').map_or("", |(dir, _)| dir)) {
+            let _ = crate::write_new(&d.join(f), t.as_bytes());
+        }
     }
-    d
 }
