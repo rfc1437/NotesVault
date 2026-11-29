@@ -75,6 +75,36 @@ fn tiles(ox: f64, oy: f64, w: f64, h: f64, zoom: f64) -> (i64, f64, std::ops::Ra
     (zi as i64, ts, at(ox)..=at(ox + w), at(oy).max(0)..=at(oy + h).min(n - 1))
 }
 
+/// From the tip of a pin to the middle of its head.
+const HEAD: Vec2 = Vec2::new(0.0, -16.0);
+
+/// Where the pins (row, lat, lon, color) show in a window `w` × `h` whose left top is the
+/// world pixel (`ox`, `oy`) at `zoom`: the pin and its tip from the window's left top, once
+/// for every world in view, as the tiles go around. A pin whose tip is just outside still
+/// shows the part of it that is inside.
+fn spots(pins: &[(usize, f64, f64, Color32)], ox: f64, oy: f64, w: f64, h: f64, zoom: f64) -> Vec<(usize, Vec2)> {
+    let zoom = if zoom.is_finite() { zoom.clamp(0.0, MAX_ZOOM) } else { 0.0 };
+    let n = TILE * 2f64.powf(zoom);
+    let mut out = vec![];
+    for (i, (_, lat, lon, _)) in pins.iter().enumerate() {
+        let (x, y) = project(*lat, *lon, zoom);
+        let (x, y) = (x.rem_euclid(n) - ox, y - oy);
+        if !(0.0..=h + 24.0).contains(&y) {
+            continue;
+        }
+        // the worlds whose copy of the pin is within its half width of the window
+        let (a, b) = (((-9.0 - x) / n).ceil() as i64, ((w + 9.0 - x) / n).floor() as i64);
+        out.extend((a..=b).map(|k| (i, Vec2::new((x + k as f64 * n) as f32, y as f32))));
+    }
+    out
+}
+
+/// The pin whose head is under the pointer at `m` (from the window's left top), and the middle
+/// of that head: of those lying over each other the one drawn last.
+fn hit(spots: &[(usize, Vec2)], m: Vec2) -> Option<(usize, Vec2)> {
+    spots.iter().rev().map(|(i, at)| (*i, *at + HEAD)).find(|(_, head)| (m - *head).length() < 10.0)
+}
+
 fn color(s: &str, fallback: Color32) -> Color32 {
     let s = s.trim();
     if let Some(h) = s.strip_prefix('#') {
@@ -195,21 +225,15 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
         }
     }
     // pins
-    let mut hovered = None;
-    for (row, lat, lon, col) in &pins {
-        let (x, y) = project(*lat, *lon, st.zoom);
-        let pt = Pos2::new(rect.left() + (x - ox) as f32, rect.top() + (y - oy) as f32);
-        if !rect.contains(pt) {
-            continue;
-        }
-        let head = pt - Vec2::new(0.0, 16.0);
-        painter.add(egui::Shape::convex_polygon(vec![pt, head + Vec2::new(-6.5, 3.5), head + Vec2::new(6.5, 3.5)], *col, Stroke::NONE));
-        painter.circle(head, 8.0, *col, Stroke::new(1.5, Color32::WHITE));
+    let spots = spots(&pins, ox, oy, rect.width() as f64, rect.height() as f64, st.zoom);
+    for (i, at) in &spots {
+        let (pt, col) = (rect.left_top() + *at, pins[*i].3);
+        let head = pt + HEAD;
+        painter.add(egui::Shape::convex_polygon(vec![pt, head + Vec2::new(-6.5, 3.5), head + Vec2::new(6.5, 3.5)], col, Stroke::NONE));
+        painter.circle(head, 8.0, col, Stroke::new(1.5, Color32::WHITE));
         painter.circle_filled(head, 3.0, Color32::WHITE);
-        if resp.hover_pos().is_some_and(|m| (m - head).length() < 10.0) {
-            hovered = Some((*row, head));
-        }
     }
+    let hovered = resp.hover_pos().and_then(|m| hit(&spots, m - rect.left_top())).map(|(i, head)| (pins[i].0, rect.left_top() + head));
     if let Some((row, at)) = hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         egui::Area::new(egui::Id::new(("pin", row))).order(egui::Order::Tooltip).fixed_pos(at + Vec2::new(12.0, -10.0)).show(ui.ctx(), |ui| {
@@ -267,6 +291,82 @@ mod tests {
         assert_eq!(coords(&Value::Str("48.8, 2.3".into()), &ix), Some((48.8, 2.3)));
         assert_eq!(coords(&Value::List(vec![Value::Str("48.8".into()), Value::Num(2.3)]), &ix), Some((48.8, 2.3)));
         assert_eq!(coords(&Value::Str("hello".into()), &ix), None);
+    }
+
+    /// Audit 9. The tiles went around the world and the pins did not: a pin showed in one world
+    /// only, and across the date line a place a step away was not on the map at all.
+    #[test]
+    fn pins_go_around_the_world_with_the_tiles() {
+        let c = Color32::RED;
+        let pins = [(7, 48.85, 2.29, c), (8, -17.7, 179.9, c), (9, -17.7, -179.9, c), (10, 0.0, 180.0, c), (11, 0.0, -180.0, c)];
+        let window = |lat: f64, lon: f64, zoom: f64, w: f64, h: f64| {
+            let (cx, cy) = project(lat, lon, zoom);
+            (cx - w / 2.0, cy - h / 2.0)
+        };
+        let of = |s: &[(usize, Vec2)], i: usize| s.iter().filter(|p| p.0 == i).map(|p| p.1).collect::<Vec<_>>();
+
+        // the whole world several times: each pin once in each, on its own place of the tile
+        for (zoom, lon, w) in [(0.0, 0.0, 1000.0), (0.0, 170.0, 1600.0), (1.0, -175.0, 1600.0), (1.5, 2000.0, 1300.0), (2.0, -900.0, 2500.0)] {
+            let (h, n) = (700.0, TILE * 2f64.powf(zoom));
+            let (ox, oy) = window(0.0, lon, zoom, w, h);
+            let all = spots(&pins, ox, oy, w, h, zoom);
+            let (zi, ts, xs, _) = tiles(ox, oy, w, h, zoom);
+            for (i, pin) in pins.iter().enumerate() {
+                let at = of(&all, i);
+                let (x, y) = project(pin.1, pin.2, zoom);
+                let first = (x - ox).rem_euclid(n);
+                // every place in the window (and the half pin beside it) that is this pin's
+                let want: Vec<f64> = (-3..40).map(|k| first + k as f64 * n).filter(|sx| (-9.0..=w + 9.0).contains(sx)).collect();
+                assert!(want.len() >= (w / n) as usize, "zoom {zoom}: {want:?}");
+                assert_eq!(at.len(), want.len(), "zoom {zoom}, lon {lon}, pin {i}: {at:?} for {want:?}");
+                for (p, sx) in at.iter().zip(&want) {
+                    assert!((p.x as f64 - sx).abs() < 0.01 && (p.y as f64 - (y - oy)).abs() < 0.01, "pin {i}: {p:?} for {sx}");
+                    // under it is the tile it is on in the first world
+                    let col = ((ox + sx) / ts).floor() as i64;
+                    if (-0.5..=w).contains(sx) && ((ox + sx) / ts).fract().abs() > 1e-6 {
+                        assert!(xs.contains(&col), "pin {i} at {sx}: column {col} of {xs:?}");
+                        assert_eq!(col.rem_euclid(1 << zi), (x.rem_euclid(n) / ts).floor() as i64 % (1 << zi), "pin {i} at {sx}");
+                    }
+                }
+                // the pointer on each of them is on this pin, and the tooltip is at that one
+                for p in &at {
+                    let m = *p + HEAD + Vec2::new(3.0, 4.0);
+                    let (j, head) = hit(&all, m).expect("a pin there");
+                    assert!((head - (*p + HEAD)).length() < 1.0 && pins[j].1 == pin.1 && ((pins[j].2 - pin.2).abs() < 0.3 || (pins[j].2 - pin.2).abs() > 359.7), "pin {i} at {p:?}: {j} at {head:?}");
+                    assert_eq!(hit(&all, *p + HEAD + Vec2::new(40.0, 0.0)).map(|h| h.0), None);
+                }
+            }
+        }
+
+        // over the date line: both sides of it are there, side by side, east of it to the right
+        for center in [180.0, -180.0, 179.0, -179.5, 540.0] {
+            let (zoom, w, h) = (6.0, 800.0, 600.0);
+            let (ox, oy) = window(-17.7, center, zoom, w, h);
+            let all = spots(&pins, ox, oy, w, h, zoom);
+            let (west, east) = (of(&all, 1), of(&all, 2));
+            assert_eq!((west.len(), east.len(), of(&all, 0).len()), (1, 1, 0), "center {center}: {all:?}");
+            let gap = (east[0].x - west[0].x) as f64;
+            assert!((gap - 0.2 / 360.0 * TILE * 64.0).abs() < 0.01 && west[0].y == east[0].y, "center {center}: {gap}");
+            assert!((0.0..w as f32).contains(&west[0].x) && (0.0..h as f32).contains(&west[0].y));
+            assert_eq!(hit(&all, west[0] + HEAD + Vec2::new(-8.0, 0.0)).map(|h| h.0), Some(1));
+            assert_eq!(hit(&all, east[0] + HEAD + Vec2::new(8.0, 0.0)).map(|h| h.0), Some(2));
+        }
+        // the line itself is one place, from whichever side it is written
+        let (ox, oy) = window(0.0, 180.0, 4.0, 600.0, 400.0);
+        let all = spots(&pins, ox, oy, 600.0, 400.0, 4.0);
+        assert_eq!((of(&all, 3), of(&all, 4)), (vec![Vec2::new(300.0, 200.0)], vec![Vec2::new(300.0, 200.0)]));
+        assert_eq!(hit(&all, Vec2::new(300.0, 184.0)).map(|h| h.0), Some(4), "the one drawn last");
+
+        // a pin half over the edge is drawn and one beyond is not; no zoom makes pins without end
+        let (ox, oy) = window(48.85, 2.29, 10.0, 400.0, 300.0);
+        let one = [pins[0]];
+        assert_eq!(spots(&one, ox, oy, 400.0, 300.0, 10.0), [(0, Vec2::new(200.0, 150.0))]);
+        assert_eq!(spots(&one, ox + 205.0, oy, 400.0, 300.0, 10.0).len(), 1);
+        assert_eq!(spots(&one, ox + 215.0, oy, 400.0, 300.0, 10.0).len(), 0);
+        assert_eq!(spots(&one, ox, oy + 160.0, 400.0, 300.0, 10.0).len(), 0);
+        for zoom in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -50.0, 1e9] {
+            assert!(spots(&one, 0.0, 0.0, 1600.0, 1000.0, zoom).len() <= 8, "zoom {zoom}");
+        }
     }
 
     /// Audit 6. `defaultZoom: -50` made tiles of a millionth of a pixel and the map went

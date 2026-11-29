@@ -668,6 +668,21 @@ enum Span<'a> {
     Foot(String),
 }
 
+pub(crate) fn wiki_parts(inner: &str) -> (String, String) {
+    match inner.split_once('|') {
+        Some((t, l)) => (t.to_string(), l.to_string()),
+        None => {
+            // [[Note#Heading]] reads "Note > Heading", [[#Heading]] just "Heading"
+            let label = match inner.split_once('#') {
+                Some(("", h)) => h.trim_start_matches('^').to_string(),
+                Some((n, h)) => format!("{n} > {}", h.trim_start_matches('^')),
+                None => inner.to_string(),
+            };
+            (inner.to_string(), label)
+        }
+    }
+}
+
 fn spans<'a>(s: &'a str) -> Vec<Span<'a>> {
     let mut out = vec![];
     let (mut start, mut i) = (0, 0);
@@ -684,18 +699,7 @@ fn spans<'a>(s: &'a str) -> Vec<Span<'a>> {
         if wr.starts_with("[[") {
             if let Some(e) = wr.find("]]") {
                 let inner = &wr[2..e];
-                let (t, l) = match inner.split_once('|') {
-                    Some((t, l)) => (t.to_string(), l.to_string()),
-                    None => {
-                        // [[Note#Heading]] reads "Note > Heading", [[#Heading]] just "Heading"
-                        let label = match inner.split_once('#') {
-                            Some(("", h)) => h.trim_start_matches('^').to_string(),
-                            Some((n, h)) => format!("{n} > {}", h.trim_start_matches('^')),
-                            None => inner.to_string(),
-                        };
-                        (inner.to_string(), label)
-                    }
-                };
+                let (t, l) = wiki_parts(inner);
                 took = Some((Span::Wiki(t, l), e + 2 + bang));
             }
         } else if let Some(x) = r.strip_prefix("%%") {
