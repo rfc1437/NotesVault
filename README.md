@@ -138,11 +138,10 @@ Options (environment variables):
 ## Release (Windows)
 
 ```powershell
-packaging
-elease-windows.ps1
+.\packaging\release-windows.ps1
 ```
 
-This makes the release build and packs it with [7-Zip](https://www.7-zip.org) into
+Run in the project folder, this makes the release build and packs it with [7-Zip](https://www.7-zip.org) into
 `dist/NotesVault-<version>-windows-<arch>.7z`. The archive holds one folder with
 `notes-vault.exe`, `WebView2Loader.dll` (GNU toolchain only), `LICENSE` and `README.md`:
 unpack it anywhere on the other machine and start `notes-vault.exe`. Options:

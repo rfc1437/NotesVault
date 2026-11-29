@@ -14,8 +14,8 @@ NotesVault-<version>-windows-<arch>\ with:
 On the other machine: unpack the folder anywhere and start notes-vault.exe. The web viewer
 needs the WebView2 Runtime, which Windows 10 and 11 ship with.
 
-    packaging\release-windows.ps1
-    packaging\release-windows.ps1 -Target x86_64-pc-windows-msvc
+    .\packaging\release-windows.ps1
+    .\packaging\release-windows.ps1 -Target x86_64-pc-windows-msvc
 
 Needs 7-Zip (https://www.7-zip.org) on the PATH or in its usual install folder, and a Rust
 toolchain for the chosen target.
@@ -116,10 +116,18 @@ $OutDir = Split-Path -Parent $Exe
 
 # ---------- collect the files ----------
 Write-Host "==> Assembling $Name"
-$Work = Join-Path ([IO.Path]::GetTempPath()) "$AppName-release-$PID"
-$Folder = Join-Path $Work $Name
+# The archive is made in a folder inside dist\ that is new for this run (the same file system,
+# so publishing is a rename) and takes the published name only when 7-Zip has made, tested and
+# listed it: a run that fails leaves the archive of an earlier run as it was. Only that folder is
+# ever removed here, never something that was already there.
+$New = $null
 try {
-    if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force }
+    New-Item -ItemType Directory -Path $Dist -Force | Out-Null
+    $DistFull = (Resolve-Path -LiteralPath $Dist).Path
+    $Candidate = Join-Path $DistFull ".release-$([IO.Path]::GetRandomFileName())"
+    New-Item -ItemType Directory -Path $Candidate | Out-Null   # fails when the name is taken
+    $New = $Candidate
+    $Folder = Join-Path $New $Name
     New-Item -ItemType Directory -Path $Folder | Out-Null
 
     Copy-Item -LiteralPath $Exe -Destination $Folder
@@ -139,17 +147,28 @@ try {
 
     # ---------- pack ----------
     Write-Host "==> Creating $Archive"
-    New-Item -ItemType Directory -Path $Dist -Force | Out-Null
-    if (Test-Path -LiteralPath $Archive) { Remove-Item -LiteralPath $Archive -Force }
-    $ArchiveFull = Join-Path (Resolve-Path -LiteralPath $Dist).Path "$Name.7z"
+    $Stage = Join-Path $New "$Name.7z"
     # -mx=9 best compression, -ms=on solid archive; the folder name becomes the top-level entry
-    Invoke-Checked $SevenZipExe @('a', '-t7z', '-mx=9', '-ms=on', '-bso0', '-bsp0', $ArchiveFull, $Folder)
-    Invoke-Checked $SevenZipExe @('t', '-bso0', '-bsp0', $ArchiveFull)
+    Invoke-Checked $SevenZipExe @('a', '-t7z', '-mx=9', '-ms=on', '-bso0', '-bsp0', $Stage, $Folder)
+    Invoke-Checked $SevenZipExe @('t', '-bso0', '-bsp0', $Stage)
+    Get-Item -LiteralPath $Stage | Format-Table Name, @{ Label = 'Size'; Expression = { '{0:N1} MB' -f ($_.Length / 1MB) } } -AutoSize
+    Invoke-Checked $SevenZipExe @('l', '-bsp0', $Stage)
+
+    # ---------- publish ----------
+    # Only a file is replaced, and by one operation of the file system that leaves it as it was
+    # when it fails. (Move-Item would put the archive INTO a folder of that name and call it done.)
+    $Published = Join-Path $DistFull "$Name.7z"
+    $There = Get-Item -LiteralPath $Published -Force -ErrorAction SilentlyContinue
+    if ($There) {
+        if ($There.PSIsContainer -or ($There.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "$Archive is there and is not a file; nothing was published"
+        }
+        [IO.File]::Replace($Stage, $Published, [NullString]::Value)
+    } else {
+        [IO.File]::Move($Stage, $Published)
+    }
 } finally {
-    if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force }
+    if ($New -and (Test-Path -LiteralPath $New)) { Remove-Item -LiteralPath $New -Recurse -Force }
 }
 
-Write-Host '==> Done'
-Invoke-Checked $SevenZipExe @('l', '-bsp0', $Archive)
-Write-Host ''
-Get-Item -LiteralPath $Archive | Format-Table Name, @{ Label = 'Size'; Expression = { '{0:N1} MB' -f ($_.Length / 1MB) } } -AutoSize
+Write-Host "==> Done: $Archive"

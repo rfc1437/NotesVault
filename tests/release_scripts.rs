@@ -1,5 +1,7 @@
 //! The release scripts pack the executable Cargo reports, wherever the target directory is, and
 //! never a file an earlier build left in `target/release`. A stand-in `cargo` plays the build.
+//! What they publish in `dist` is replaced only by a run that got through: one that fails leaves
+//! what was there as it was, and nothing half made.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -9,7 +11,6 @@ use std::{env, fs};
 /// A copy of what a release script reads, in a new folder of its own (never one that was there),
 /// with a `cargo` that "builds" into `$FAKE_TARGET` and reports it the way Cargo does.
 fn fixture(name: &str, cargo: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let root = (0..).map(|i| env::temp_dir().join(format!("nv release {name} {}-{i}", std::process::id()))).find(|d| fs::create_dir(d).is_ok()).unwrap();
     fs::create_dir(root.join("bin")).unwrap();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -21,9 +22,24 @@ fn fixture(name: &str, cargo: &str) -> PathBuf {
     // actool would leave a helper of Xcode running in this folder, which is removed afterwards,
     // and that helper then fails every later actool call on this machine.
     fs::remove_dir_all(root.join("packaging/AppIcon.icon")).unwrap();
-    fs::write(root.join("bin/cargo"), cargo).unwrap();
-    fs::set_permissions(root.join("bin/cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    stand_in(&root, "cargo", cargo);
     root
+}
+
+/// A program in the fixture's `bin`, which goes first on the PATH.
+fn stand_in(root: &Path, name: &str, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = root.join("bin").join(name);
+    fs::write(&file, script).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    file
+}
+
+/// The names in `dist`, hidden ones too; none when it was never made.
+fn dist(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join("dist")).map(|d| d.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default();
+    names.sort();
+    names
 }
 
 /// Run with the stand-in `cargo`, which builds into the folder `target` of the fixture.
@@ -140,6 +156,132 @@ case "$t" in aarch64*) cp "$FAKE_SLICES/arm" "$exe" ;; *) cp "$FAKE_SLICES/x86" 
         assert!(!o.status.success() && said(&o).contains("could not compile") && !root.join("dist").exists(), "{}", said(&o));
         fs::remove_dir_all(root).unwrap();
     }
+
+    /// "Test ID" is no identity of this machine: it signs ad hoc, or not at all for the image.
+    const CODESIGN: &str = r#"#!/bin/bash
+if [[ " $* " == *" --sign Test ID "* ]]; then
+    file="${@: -1}"
+    if [[ "$FAKE_FAIL" == sign && "$file" == *.dmg ]]; then echo "codesign: cannot sign the image" >&2; exit 1; fi
+    exec /usr/bin/codesign --force --sign - "$file"
+fi
+exec /usr/bin/codesign "$@"
+"#;
+
+    /// Apple's notary service is not asked: it accepts, or refuses when told to.
+    const XCRUN: &str = r#"#!/bin/bash
+case "$1" in
+    notarytool) if [[ "$FAKE_FAIL" == notarize ]]; then echo "notarytool: rejected" >&2; exit 1; fi; exit 0 ;;
+    stapler) if [[ "$FAKE_FAIL" == staple ]]; then echo "stapler: no ticket" >&2; exit 1; fi; exit 0 ;;
+esac
+exec /usr/bin/xcrun "$@"
+"#;
+
+    /// An image that cannot be made is left half written.
+    const HDIUTIL: &str = r#"#!/bin/bash
+if [[ "$FAKE_FAIL" == verify && "$1" == verify ]]; then echo "image verification failed" >&2; exit 1; fi
+if [[ "$FAKE_FAIL" == create && "$1" == create ]]; then printf 'half' > "${@: -1}"; echo "hdiutil: create failed" >&2; exit 1; fi
+exec /usr/bin/hdiutil "$@"
+"#;
+
+    /// The script renames with python3; this one refuses to give the new image or app its
+    /// published name (putting an old one back is not refused), and is python3 otherwise.
+    const PYTHON3: &str = r#"#!/bin/bash
+if [[ $# == 4 && "$FAKE_FAIL" == rollback && "$4" == dist/NotesVault.app ]]; then echo "rename refused" >&2; exit 1; fi
+if [[ $# == 4 && "$3" != */old/* ]]; then
+    case "$FAKE_FAIL:$4" in
+        rename-dmg:dist/NotesVault-*.dmg | rename-app:dist/NotesVault.app) echo "rename: refused" >&2; exit 1 ;;
+    esac
+fi
+PATH="${PATH#*:}" exec python3 "$@"
+"#;
+
+    const OLD_IMAGE: &str = "previous image";
+    const OLD_APP: &str = "previous app";
+
+    /// A signed and notarized release that fails at `fail` (nowhere when empty), over what an
+    /// earlier release published when `prior`.
+    fn publish(name: &str, prior: bool, fail: &str) -> (PathBuf, Output) {
+        let root = fixture(name, &format!("{CARGO}{REPORT}"));
+        let slices = slices(&root);
+        for (tool, script) in [("codesign", CODESIGN), ("xcrun", XCRUN), ("hdiutil", HDIUTIL), ("python3", PYTHON3)] {
+            stand_in(&root, tool, script);
+        }
+        if prior {
+            fs::create_dir_all(root.join("dist/NotesVault.app")).unwrap();
+            fs::write(root.join("dist/NotesVault.app/old"), OLD_APP).unwrap();
+            fs::write(root.join(format!("dist/NotesVault-{}.dmg", version())), OLD_IMAGE).unwrap();
+        }
+        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", "0").env("SIGN_IDENTITY", "Test ID").env("NOTARY_PROFILE", "test").env("FAKE_FAIL", fail));
+        (root, o)
+    }
+
+    #[test]
+    fn a_release_that_fails_at_the_image_or_at_publishing_keeps_what_was_published_and_leaves_nothing_half_made() {
+        let dmg = format!("NotesVault-{}.dmg", version());
+        for (fail, says) in [("create", "hdiutil: create failed"), ("verify", "image verification failed"), ("sign", "codesign: cannot sign the image"), ("notarize", "notarytool: rejected"), ("staple", "stapler: no ticket"), ("rename-dmg", "could not publish"), ("rename-app", "could not publish")] {
+            for prior in [true, false] {
+                let (root, o) = publish(&format!("mac {fail} {prior}"), prior, fail);
+                assert!(!o.status.success() && said(&o).contains(says), "{fail}: {}", said(&o));
+                if prior {
+                    assert_eq!(dist(&root), [dmg.as_str(), "NotesVault.app"], "{fail}");
+                    assert_eq!(fs::read_to_string(root.join("dist").join(&dmg)).unwrap(), OLD_IMAGE, "{fail}");
+                    assert_eq!(fs::read_to_string(root.join("dist/NotesVault.app/old")).unwrap(), OLD_APP, "{fail}");
+                } else {
+                    assert_eq!(dist(&root), [""; 0], "{fail}");
+                }
+                fs::remove_dir_all(root).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn failed_rollback_keeps_the_previous_app_and_reports_its_folder() {
+        let (root, o) = publish("mac rollback", true, "rollback");
+        assert!(!o.status.success());
+        let stage = dist(&root).into_iter().find(|n| n.starts_with(".release.")).expect("backup folder");
+        assert!(said(&o).contains(&format!("kept in dist/{stage}/old")), "{}", said(&o));
+        assert_eq!(fs::read_to_string(root.join("dist").join(stage).join("old/app/old")).unwrap(), OLD_APP);
+        assert_eq!(fs::read_to_string(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap(), OLD_IMAGE);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_release_does_not_publish_over_something_of_another_kind() {
+        let dmg = format!("NotesVault-{}.dmg", version());
+        // a folder where the image goes, then a file where the app goes
+        for image_is_folder in [true, false] {
+            let root = fixture(&format!("mac kind {image_is_folder}"), &format!("{CARGO}{REPORT}"));
+            let slices = slices(&root);
+            let (kept, says) = if image_is_folder {
+                fs::create_dir_all(root.join("dist").join(&dmg)).unwrap();
+                (root.join("dist").join(&dmg).join("kept"), "is not a file")
+            } else {
+                fs::create_dir(root.join("dist")).unwrap();
+                (root.join("dist/NotesVault.app"), "is not a folder")
+            };
+            fs::write(&kept, "kept").unwrap();
+            let before = dist(&root);
+            let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", "0").env_remove("SIGN_IDENTITY").env_remove("NOTARY_PROFILE"));
+            assert!(!o.status.success() && said(&o).contains(says), "{}", said(&o));
+            assert_eq!(dist(&root), before, "nothing published beside it, nothing half made");
+            assert_eq!(fs::read_to_string(&kept).unwrap(), "kept");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_release_that_gets_through_replaces_what_was_published() {
+        let (root, o) = publish("mac replace", true, "");
+        assert!(o.status.success(), "{}", said(&o));
+        let dmg = format!("NotesVault-{}.dmg", version());
+        assert_eq!(dist(&root), [dmg.as_str(), "NotesVault.app"]);
+        let (dmg, app) = (root.join("dist").join(dmg), root.join("dist/NotesVault.app"));
+        assert!(!app.join("old").exists(), "the app is the new one alone");
+        assert!(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(&app).status().unwrap().success());
+        assert!(Command::new("/usr/bin/hdiutil").arg("verify").arg("-quiet").arg(&dmg).status().unwrap().success());
+        assert!(Command::new("/usr/bin/codesign").arg("--verify").arg(&dmg).status().unwrap().success(), "the image that was signed is the one published");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// The Windows script, run by a PowerShell on this machine: `NV_PWSH` or `pwsh` on the PATH, with
@@ -174,8 +316,30 @@ esac
         env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
     }
 
-    /// Run the script for the GNU target; the files of the archive it made, or what it said.
+    /// The 7-Zip of this machine, which fails at the step named in `FAKE_FAIL`; packing that
+    /// fails leaves half an archive. With `gone` the new archive is listed, the last thing before
+    /// it is published, and then is not there to be published.
+    const SEVEN: &str = r#"#!/bin/bash
+if [[ "$1" == l && "$FAKE_FAIL" == gone ]]; then "$REAL_7Z" "$@" && rm "${@: -1}"; exit; fi
+if [[ "$1" == "$FAKE_FAIL" ]]; then
+    if [[ "$1" == a ]]; then for f; do [[ "$f" == *.7z ]] && printf 'half' > "$f"; done; fi
+    echo "7-Zip: cannot $1" >&2
+    exit 2
+fi
+exec "$REAL_7Z" "$@"
+"#;
+
+    const OLD_ARCHIVE: &str = "previous archive";
+
     fn release(name: &str, loader: &str) -> Option<Result<Vec<(String, String)>, String>> {
+        release_over(name, loader, "", "")
+    }
+
+    /// Run the script for the GNU target, over the archive of an earlier release (`prior` is
+    /// `file`), a folder of that name (`dir`) or nothing, with a 7-Zip that fails at the step
+    /// `fail` (`a`, `t`, `l`, `gone`; none when empty). The files of the archive it made, or
+    /// what it said.
+    fn release_over(name: &str, loader: &str, prior: &str, fail: &str) -> Option<Result<Vec<(String, String)>, String>> {
         let (Some(pwsh), Some(seven)) = (tool("NV_PWSH", &["pwsh"]), tool("NV_7Z", &["7zz", "7z"])) else {
             eprintln!("skipped: no PowerShell (NV_PWSH) or 7-Zip (NV_7Z) here");
             return None;
@@ -186,10 +350,21 @@ esac
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("notes-vault.exe"), "stale").unwrap();
         fs::write(stale.join("WebView2Loader.dll"), "stale loader").unwrap();
-        let o = run(&root, "custom target dir", Command::new(&pwsh).args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&seven).env("FAKE_LOADER", loader));
         let folder = format!("NotesVault-{}-windows-x64", version());
         let archive = root.join(format!("dist/{folder}.7z"));
+        let kept = match prior {
+            "file" => archive.clone(),
+            "dir" => archive.join("kept"),
+            _ => PathBuf::new(),
+        };
+        if !prior.is_empty() {
+            fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            fs::write(&kept, OLD_ARCHIVE).unwrap();
+        }
+        let packer = stand_in(&root, "7z-stand-in", SEVEN);
+        let o = run(&root, "custom target dir", Command::new(&pwsh).args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&packer).env("FAKE_LOADER", loader).env("REAL_7Z", &seven).env("FAKE_FAIL", fail));
         let result = if o.status.success() {
+            assert_eq!(dist(&root), [format!("{folder}.7z")], "the archive and nothing half made");
             let out = root.join("unpacked");
             let x = Command::new(&seven).arg("x").arg(format!("-o{}", out.display())).arg(&archive).output().unwrap();
             assert!(x.status.success(), "{}", said(&x));
@@ -198,7 +373,12 @@ esac
             assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "one top-level folder");
             Ok(files)
         } else {
-            assert!(!archive.exists(), "a failed release leaves no archive");
+            if !prior.is_empty() {
+                assert_eq!(dist(&root), [format!("{folder}.7z")], "a failed release leaves nothing half made: {}", said(&o));
+                assert_eq!(fs::read_to_string(&kept).unwrap(), OLD_ARCHIVE, "a failed release keeps what was there");
+            } else {
+                assert_eq!(dist(&root), [""; 0], "a failed release leaves no archive: {}", said(&o));
+            }
             Err(said(&o))
         };
         fs::remove_dir_all(root).unwrap();
@@ -237,5 +417,38 @@ esac
         let Some(result) = release("win none", "none") else { return };
         let said = result.unwrap_err();
         assert!(said.contains("WebView2Loader.dll is missing") && said.contains("x86_64-pc-windows-gnu/release/WebView2Loader.dll"), "{said}");
+    }
+
+    #[test]
+    fn a_release_that_fails_at_packing_testing_or_listing_keeps_the_archive_that_was_there() {
+        for fail in ["a", "t", "l"] {
+            for prior in ["file", ""] {
+                let Some(result) = release_over(&format!("win {fail} {prior}"), "beside", prior, fail) else { return };
+                let said = result.unwrap_err();
+                assert!(said.contains(&format!("7-Zip: cannot {fail}")) && said.contains("exit code 2"), "{said}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_release_that_cannot_put_its_archive_in_place_keeps_the_archive_that_was_there() {
+        for prior in ["file", ""] {
+            let Some(result) = release_over(&format!("win gone {prior}"), "beside", prior, "gone") else { return };
+            let said = result.unwrap_err();
+            assert!(said.contains("notes-vault.exe") && !said.contains("==> Done"), "it failed after the listing: {said}");
+        }
+    }
+
+    #[test]
+    fn a_release_does_not_publish_into_a_folder_that_has_the_name_of_the_archive() {
+        let Some(result) = release_over("win dir", "beside", "dir", "") else { return };
+        let said = result.unwrap_err();
+        assert!(said.contains("is not a file"), "{said}");
+    }
+
+    #[test]
+    fn a_release_that_gets_through_replaces_the_archive_that_was_there() {
+        let Some(files) = release_over("win replace", "beside", "file", "") else { return };
+        assert_eq!(packed(&files.unwrap(), "notes-vault.exe"), "built now");
     }
 }

@@ -23,9 +23,16 @@ DIST="dist"
 # Assemble and sign outside the project: synced folders (iCloud Drive "Documents") keep adding
 # Finder attributes to bundles there, and codesign rejects those.
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/$APP_NAME.app"
 DMG="$DIST/$APP_NAME-$VERSION.dmg"
+APP_OUT="$DIST/$APP_NAME.app"
+# The image and the app are made in a folder inside dist/ that mktemp makes new for this run (the
+# same file system, so publishing is a rename) and take the published names only when everything
+# has passed: a run that fails leaves what an earlier run published as it was, and nothing of
+# its own. Only that folder is ever removed here, never something that was already there.
+NEW=""
+KEEP_STAGE=0
+trap 'rm -rf "$WORK"; [[ -z "$NEW" || "$KEEP_STAGE" == 1 ]] || rm -rf "$NEW"' EXIT
 
 # Build and set EXE to the executable Cargo says it made. Where that is depends on
 # CARGO_TARGET_DIR and Cargo's configuration, and a file from an earlier build may still lie in
@@ -131,25 +138,77 @@ codesign --verify --strict "$APP"
 
 echo "==> Creating $DMG"
 STAGE="$WORK/dmg"
-rm -rf "$STAGE" "$DMG"
+rm -rf "$STAGE"
 mkdir -p "$STAGE" "$DIST"
+NEW="$(mktemp -d "$DIST/.release.XXXXXX")"
+DMG_NEW="$NEW/$APP_NAME-$VERSION.dmg"
+APP_NEW="$NEW/$APP_NAME.app"
+OLD="$NEW/old"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "$APP_TITLE" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+hdiutil create -quiet -volname "$APP_TITLE" -srcfolder "$STAGE" -ov -format UDZO "$DMG_NEW"
 rm -rf "$STAGE"
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
-    codesign --force --sign "$SIGN_IDENTITY" "$DMG"
+    codesign --force --sign "$SIGN_IDENTITY" "$DMG_NEW"
 fi
 
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     echo "==> Notarizing"
-    xcrun notarytool submit "$DMG" --keychain-profile "$NOTARY_PROFILE" --wait
-    xcrun stapler staple "$DMG"
+    xcrun notarytool submit "$DMG_NEW" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG_NEW"
 fi
+hdiutil verify -quiet "$DMG_NEW"
 
 # hand the finished app over to dist/ (ditto keeps the signature intact)
-rm -rf "$DIST/$APP_NAME.app"
-ditto "$APP" "$DIST/$APP_NAME.app"
+ditto "$APP" "$APP_NEW"
+
+# ---------- publish ----------
+# Only a file is replaced by the image and only a folder by the app; anything else is left alone.
+if [[ -L "$DMG" || ( -e "$DMG" && ! -f "$DMG" ) ]]; then
+    echo "$DMG is there and is not a file; nothing was published" >&2
+    exit 1
+fi
+if [[ -L "$APP_OUT" || ( -e "$APP_OUT" && ! -d "$APP_OUT" ) ]]; then
+    echo "$APP_OUT is there and is not a folder; nothing was published" >&2
+    exit 1
+fi
+
+# rename(2) and nothing else: mv would put the new app INTO a folder of that name and call it done
+rename() { python3 -c 'import os, sys; os.rename(sys.argv[1], sys.argv[2])' "$1" "$2"; }
+
+# What is published goes aside (not away), the new image and app take the names.
+publish() {
+    mkdir "$OLD" || return 1
+    if [[ -e "$DMG" ]]; then rename "$DMG" "$OLD/dmg" || return 1; fi
+    if [[ -e "$APP_OUT" ]]; then rename "$APP_OUT" "$OLD/app" || return 1; fi
+    rename "$DMG_NEW" "$DMG" || return 1
+    rename "$APP_NEW" "$APP_OUT"
+}
+
+# Put back what publish moved aside, and take away a new image that has no old one to give way to.
+restore() {
+    local ok=1
+    if [[ -e "$OLD/dmg" ]]; then
+        rename "$OLD/dmg" "$DMG" || ok=0
+    elif [[ ! -e "$DMG_NEW" ]]; then
+        rm -f "$DMG"
+    fi
+    if [[ -e "$OLD/app" ]]; then rename "$OLD/app" "$APP_OUT" || ok=0; fi
+    if [[ $ok == 0 ]]; then
+        echo "what was published before could not be put back; it is kept in $OLD" >&2
+    else
+        KEEP_STAGE=0
+    fi
+}
+
+# Preserve the backup if the shell exits while either publication or rollback is in progress.
+KEEP_STAGE=1
+if ! publish; then
+    restore
+    echo "could not publish to $DIST" >&2
+    exit 1
+fi
+KEEP_STAGE=0
 echo "==> Done"
-ls -lh "$DMG"
-du -sh "$DIST/$APP_NAME.app"
+ls -lh "$DMG" || true
+du -sh "$APP_OUT" || true
