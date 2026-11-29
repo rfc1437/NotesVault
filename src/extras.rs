@@ -1355,26 +1355,38 @@ impl App {
         let Some((a, b)) = self.selected_range(ctx) else { return };
         let chunk = text[a..b].to_string();
         let first = chunk.lines().find(|l| !l.trim().is_empty()).unwrap_or("Untitled");
-        let name: String = first.trim_start_matches(['#', '-', '*', '>', ' ']).replace(['/', '\\', ':', '[', ']', '|', '#', '^', '?', '*', '"', '<', '>'], "").chars().take(60).collect();
-        let name = if name.trim().is_empty() { "Untitled".to_string() } else { name.trim().to_string() };
+        let name: String = first.trim_start_matches(['#', '-', '*', '>', ' ']).chars().filter(|c| !c.is_control() && !"/\\:[]|#^?*\"<>".contains(*c)).take(60).collect();
+        // No dot in front: a file of such a name is hidden, in no list and behind no link
+        // (".env settings"). None and no blank at the end: not every system keeps those.
+        let edge = |c: char| c == '.' || c.is_whitespace();
+        let name = name.trim_start_matches(edge).trim_end_matches(edge);
+        let name = if name.is_empty() { "Untitled" } else { name };
         let folder = rel.parent().map(Path::to_path_buf).unwrap_or_default();
-        let new_rel = self.unique(&folder, &name, ".md");
-        let mut link = new_rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        if self.resolve(&link).is_some() {
-            link = rel_str(&new_rel.with_extension("")); // the bare name means another file
-        }
+        let new_rel = self.unique(&folder, name, ".md");
         let Some(v) = self.vault.clone() else { return };
         // the selection only leaves the note once the new note holds it
-        if let Err(e) = write_new(&v.join(&new_rel), chunk.trim_matches('\n').as_bytes()) {
+        if let Err(e) = write_new(&v.join(&new_rel), chunk.as_bytes()) {
             self.fail("“{}” could not be written, so nothing was changed.", &new_rel, e);
             return;
         }
-        let mut t = text.clone();
-        t.replace_range(a..b, &format!("[[{link}]]"));
+        // The new note is listed first: what a link must say to mean it and no other file is
+        // asked of the lists it stands in (`note_link`).
         self.live_edit = None;
+        self.rescan();
+        // The selection was of `text`. Where the note holds another one by now (it was
+        // changed on disk meanwhile), it stays as it is: the selection is in both notes then.
+        if self.note(&rel).is_none_or(|n| n.text != text) {
+            self.fail("“{}” could not be changed, so the selection stays in it as well.", &rel, crate::i18n::tr("it holds another text by now"));
+            return;
+        }
+        if self.note(&new_rel).is_none_or(|n| n.text != chunk) || self.unreadable.contains(&new_rel) {
+            self.fail("“{}” could not be changed, so the selection stays in it as well.", &rel, new_rel.display());
+            return;
+        }
+        let mut t = text;
+        t.replace_range(a..b, &format!("[[{}]]", self.note_link(&new_rel)));
         self.set_text(&rel, t);
         self.flush();
-        self.rescan();
     }
 
     // ---------- random / unique notes ----------

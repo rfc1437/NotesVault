@@ -69,24 +69,28 @@ impl Note {
     }
     fn read(&mut self) {
         self.links = md::wikilinks(&self.text).into_iter().map(|(t, _)| t).collect();
-        // tags from the properties first, then #tags in the body
-        self.tags = props::tags(&self.text);
         self.headings.clear();
-        let parsed = props::parse(&self.text);
-        let body_start = parsed.as_ref().map_or(0, |(_, s)| *s);
-        self.aliases = parsed.iter().flat_map(|(ps, _)| ps.iter()).filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias")).flat_map(|p| props::items(&p.val)).filter(|a| !a.is_empty()).collect();
+        // the properties are read once: the tags, the aliases and where the body starts are of that one reading
+        let (properties, body_start) = props::parse(&self.text).unwrap_or_default();
+        // tags from the properties first, then #tags in the body
+        self.tags = props::tags_of(&properties);
+        self.aliases = properties.iter().filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias")).flat_map(|p| props::items(&p.val)).filter(|a| !a.is_empty()).collect();
         let mut fence = false;
         for (ln, line) in self.text.split('\n').enumerate().skip(body_start) {
             if line.trim_start().starts_with("```") {
                 fence = !fence;
+                continue;
             } else if fence {
-            } else if let Some((lvl, h)) = md::heading(line) {
+                continue;
+            }
+            // a heading is a heading and has its tags: "# Plan #work" is tagged as a line of text is
+            let heading = md::heading(line);
+            if let Some((lvl, h)) = heading {
                 self.headings.push((lvl, h.to_string(), ln));
-            } else {
-                for t in md::tags_in(line) {
-                    if !self.tags.contains(&t) {
-                        self.tags.push(t);
-                    }
+            }
+            for t in md::tags_in(heading.map_or(line, |(_, h)| h)) {
+                if !self.tags.contains(&t) {
+                    self.tags.push(t);
                 }
             }
         }
@@ -1560,8 +1564,19 @@ impl App {
         let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let shared = self.files_named().get(&name.to_lowercase()).is_some_and(|n| *n > 1);
         let path = rel_str(rel);
-        let reads = |t: &String| t.chars().all(link_plain) && t.trim() == t && !t.starts_with('/') && self.resolve(t).as_deref() == Some(rel);
-        [Some(name).filter(|_| !shared), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(reads).unwrap_or_else(|| exact_link(rel))
+        [Some(name).filter(|_| !shared), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(|t| self.reads_as(t, rel)).unwrap_or_else(|| exact_link(rel))
+    }
+    /// As `link_to`, for a note, whose name and path stand in a link without the `.md`: a
+    /// name that ends in `.md` itself, or that a note listed first answers to, or a folder
+    /// with a `#` in its name, leaves the exact target.
+    fn note_link(&self, rel: &Path) -> String {
+        let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let path = rel_str(&rel.with_extension(""));
+        [Some(name), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(|t| self.reads_as(t, rel)).unwrap_or_else(|| exact_link(rel))
+    }
+    /// Whether the target `t`, written into a link as it is, is read back as the file `rel`.
+    fn reads_as(&self, t: &str, rel: &Path) -> bool {
+        t.chars().all(link_plain) && t.trim() == t && !t.starts_with('/') && self.resolve(t).as_deref() == Some(rel)
     }
     /// How many files of the vault (notes aside) have each name, as links read names.
     fn files_named(&self) -> HashMap<String, usize> {

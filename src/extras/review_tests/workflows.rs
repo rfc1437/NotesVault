@@ -175,6 +175,133 @@ fn extracted_selection_links_to_the_new_file_even_with_a_name_collision() {
     assert_eq!(app.resolve(&md::wikilinks(&source)[0].0), Some("Sub/Heading.md".into()));
 }
 
+/// Extract the bytes `sel` of the note `rel` (made here, with what stands in `files` already),
+/// and say where the selection went: the link written into the source, and the note it means
+/// in the app that did it and in one that opens the vault anew.
+fn extract(name: &str, files: &[(&str, &[u8])], rel: &str, source: &str, sel: std::ops::Range<usize>) -> (Vault, App, String, PathBuf) {
+    use egui::text::{CCursor, CCursorRange};
+    let (vault, mut app) = Vault::open(name, files);
+    let rel = PathBuf::from(rel);
+    fs::create_dir_all(vault.0.join(&rel).parent().unwrap()).unwrap();
+    fs::write(vault.0.join(&rel), source).unwrap();
+    app.rescan();
+    app.open(rel.clone(), false);
+    app.tabs[app.active].mode = Mode::Source;
+    let ctx = egui::Context::default();
+    let mut state = egui::text_edit::TextEditState::default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(source[..sel.start].chars().count()), CCursor::new(source[..sel.end].chars().count()))));
+    state.store(&ctx, app.editor_id(&ctx, "src", &rel));
+    app.extract_selection(&ctx);
+    let after = fs::read_to_string(vault.0.join(&rel)).unwrap();
+    assert_eq!(after, app.note(&rel).unwrap().text);
+    let links = md::wikilinks(&after);
+    assert_eq!(links.len(), 1, "{after:?}");
+    assert_eq!(after, format!("{}[[{}]]{}", &source[..sel.start], links[0].0, &source[sel.end..]));
+    let made = app.resolve(&links[0].0).expect("the link leads to a note");
+    assert!(app.note(&made).is_some(), "the new note is listed");
+    assert_eq!(fs::read_to_string(vault.0.join(&made)).unwrap(), &source[sel]);
+    let mut fresh = App::new();
+    assert!(fresh.open_vault(vault.0.clone()));
+    assert_eq!(fresh.resolve(&links[0].0), Some(made.clone()), "after the vault is opened again");
+    assert!(fresh.note(&made).is_some());
+    (vault, app, links[0].0.clone(), made)
+}
+
+#[test]
+fn extracted_selection_named_like_a_hidden_file_stays_visible() {
+    let (_vault, _app, link, made) = extract("extract-dot", &[], "Source.md", "keep\n.env settings\nA=1\nend", 5..22);
+    assert_eq!((link.as_str(), made), ("env settings", PathBuf::from("env settings.md")));
+    let text = "pré\n.env settings\nA=1\nfin";
+    let (_, _, _, made) = extract("extract-newlines", &[], "Source.md", text, text.find('\n').unwrap()..text.find("fin").unwrap());
+    assert_eq!(made, PathBuf::from("env settings.md"));
+    // nothing but dots and blanks is no name
+    let (_vault, _app, link, made) = extract("extract-dots", &[], "Source.md", "a ... b", 2..5);
+    assert_eq!((link.as_str(), made), ("Untitled", PathBuf::from("Untitled.md")));
+}
+
+#[test]
+fn extracted_selection_link_reads_back_as_the_new_note_where_its_name_does_not() {
+    // the name ends in ".md": a link of that name means the note "notes" at the top
+    let (vault, _app, link, made) = extract("extract-md", &[("notes.md", b"other")], "Source.md", "see notes.md here", 4..12);
+    assert_eq!((link.as_str(), made), ("/notes.md.md", PathBuf::from("notes.md.md")));
+    assert_eq!(fs::read(vault.0.join("notes.md")).unwrap(), b"other");
+    // a note of the name at the top, the new one in a folder whose name ends a link's target
+    let (vault, _app, link, made) = extract("extract-hash", &[("Heading.md", b"unrelated")], "a#b/Source.md", "before Heading after", 7..14);
+    assert_eq!((link.as_str(), made), ("/a%23b/Heading.md", PathBuf::from("a#b/Heading.md")));
+    assert_eq!(fs::read(vault.0.join("Heading.md")).unwrap(), b"unrelated");
+    // the name is taken in the folder itself: the next free one, and no other note's
+    let (vault, _app, link, made) = extract("extract-taken", &[("Heading.md", b"unrelated")], "Source.md", "before Heading after", 7..14);
+    assert_eq!((link.as_str(), made), ("Heading 1", PathBuf::from("Heading 1.md")));
+    assert_eq!(fs::read(vault.0.join("Heading.md")).unwrap(), b"unrelated");
+}
+
+#[test]
+fn extracted_selection_stays_in_a_source_that_changed_on_disk() {
+    BEFORE_NEW_FILE.set(Some(|new| fs::write(new.with_file_name("Source.md"), "changed elsewhere, and longer").unwrap()));
+    use egui::text::{CCursor, CCursorRange};
+    let (vault, mut app) = Vault::open("extract-changed", &[("Source.md", b"before Heading after")]);
+    let rel = PathBuf::from("Source.md");
+    app.open(rel.clone(), false);
+    app.tabs[app.active].mode = Mode::Source;
+    let ctx = egui::Context::default();
+    let mut state = egui::text_edit::TextEditState::default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(7), CCursor::new(14))));
+    state.store(&ctx, app.editor_id(&ctx, "src", &rel));
+    app.extract_selection(&ctx);
+    BEFORE_NEW_FILE.set(None);
+    assert_eq!(fs::read_to_string(vault.0.join("Source.md")).unwrap(), "changed elsewhere, and longer");
+    assert_eq!(fs::read_to_string(vault.0.join("Heading.md")).unwrap(), "Heading");
+    assert!(app.error.is_some());
+}
+
+#[test]
+fn extracting_keeps_the_source_when_the_new_file_changes_during_rescan() {
+    use egui::text::{CCursor, CCursorRange};
+    let (v, mut app) = Vault::open("extract-swapped", &[("Source.md", b"original")]);
+    let rel = Path::new("Source.md");
+    let ctx = egui::Context::default();
+    app.open(rel.into(), false);
+    app.tabs[app.active].mode = Mode::Source;
+    app.set_text(rel, "hello world".into());
+    let mut state = egui::text_edit::TextEditState::default();
+    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(5))));
+    state.store(&ctx, app.editor_id(&ctx, "src", rel));
+    let dest = v.0.join("hello.md");
+    AT_PUBLICATION.set(Some(Box::new(move || fs::write(dest, "outside edit").unwrap())));
+    app.extract_selection(&ctx);
+    assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "hello world");
+    assert_eq!(fs::read_to_string(v.0.join("hello.md")).unwrap(), "outside edit");
+    assert!(app.error.is_some());
+}
+
+#[test]
+fn tags_in_headings_are_indexed_and_the_front_matter_is_read_once() {
+    let text = "---\ntags: [yaml]\naliases: [Other]\n---\n# Plan #work\n\ntext #body\n\n```\n# code #not\n```\n## Next #work #sub/tag";
+    let (_vault, mut app) = Vault::open("heading-tags", &[("Note.md", text.as_bytes()), ("B.md", b"# Plain #only")]);
+    let rel = Path::new("Note.md");
+    let n = app.note(rel).unwrap().clone();
+    assert_eq!(n.tags, ["#yaml", "#work", "#body", "#sub/tag"]);
+    assert_eq!(n.headings, [(1, "Plan #work".to_string(), 4), (2, "Next #work #sub/tag".to_string(), 11)]);
+    assert_eq!(n.aliases, ["Other"]);
+    assert_eq!(app.note(Path::new("B.md")).unwrap().tags, ["#only"]);
+    // the row a base shows has them
+    assert_eq!(app.base_index().rows.iter().find(|r| r.rel == rel).unwrap().tags, n.tags);
+
+    // one reading of the front matter for each reading of a note: made, opened with the vault, edited
+    let parses = |f: &mut dyn FnMut()| {
+        let before = YAML_PARSES.get();
+        f();
+        YAML_PARSES.get() - before
+    };
+    assert_eq!(parses(&mut || drop(Note::new(rel.into(), text.into()))), 1);
+    let mut again = n.clone();
+    assert_eq!(parses(&mut || _ = again.reparse()), 1);
+    let mut fresh = App::new();
+    assert_eq!(parses(&mut || assert!(fresh.open_vault(app.vault.clone().unwrap()))), 2, "two notes");
+    assert_eq!(parses(&mut || app.set_text(rel, text.replace("#body", "#edited"))), 1);
+    assert_eq!(app.note(rel).unwrap().tags, ["#yaml", "#work", "#edited", "#sub/tag"]);
+}
+
 #[test]
 fn canvas_file_cards_follow_moves_in_open_and_closed_boards() {
     let board = br#"{"extra":"keep","nodes":[{"id":"n","type":"file","file":"Old/Note.md","x":0,"y":0,"width":80,"height":80},{"id":"u","type":"file","file":"Note.md","x":0,"y":0,"width":80,"height":80}]}"#;

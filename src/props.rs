@@ -212,6 +212,8 @@ pub(crate) fn key_of(line: &str) -> Option<(String, usize)> {
 
 /// Split a note into its properties and the line index where the body starts.
 pub fn parse(text: &str) -> Option<(Vec<Prop>, usize)> {
+    #[cfg(test)]
+    crate::extras::review_tests::YAML_PARSES.with(|n| n.set(n.get() + 1));
     let lines: Vec<&str> = text.split('\n').collect();
     let (entries, body) = entries(&lines)?;
     Some((entries.into_iter().map(|(p, _)| p).collect(), body))
@@ -559,10 +561,14 @@ fn listed(v: &Val, tags: bool) -> Vec<(String, bool)> {
 }
 
 /// Tags declared in the properties, as "#tag".
+#[cfg(test)]
 pub fn tags(text: &str) -> Vec<String> {
-    parse(text)
-        .map(|(props, _)| props.iter().filter(|p| kind(p) == Kind::Tags).flat_map(|p| tag_items(&p.val)).map(|t| format!("#{t}")).collect())
-        .unwrap_or_default()
+    parse(text).map(|(props, _)| tags_of(&props)).unwrap_or_default()
+}
+
+/// The tags of properties that are read already, as "#tag".
+pub fn tags_of(props: &[Prop]) -> Vec<String> {
+    props.iter().filter(|p| kind(p) == Kind::Tags).flat_map(|p| tag_items(&p.val)).map(|t| format!("#{t}")).collect()
 }
 
 const KINDS: [(Kind, &str, &str); 7] = [

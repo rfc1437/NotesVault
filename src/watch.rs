@@ -2000,6 +2000,10 @@ mod special_files_and_lapses {
             let w = app.watch.as_mut().unwrap();
             w.queue.lock().unwrap().clear();
             w.rescan.store(true, Ordering::SeqCst);
+            if saved {
+                // Watcher registration can outlast the just-saved interval on a busy machine.
+                app.written.get_mut(a).unwrap().1 = Instant::now();
+            }
             app.take_fs_events(&ctx);
             assert_eq!(app.conflicts, [a], "{saved}");
             assert_eq!(app.note(a).unwrap().text, "mine!", "{saved}");
