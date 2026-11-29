@@ -174,7 +174,8 @@ impl App {
 
     /// A key in the file recovery.
     pub(crate) fn recovery_act(&mut self, a: Act) {
-        let half = self.main_size().1 / 2;
+        let h = self.main_size().1;
+        let half = h / 2;
         let Some(r) = &mut self.recovery else { return };
         let opened = r.snaps.is_some();
         let n = r.snaps.as_ref().map_or(r.files.len(), Vec::len);
@@ -189,8 +190,12 @@ impl App {
                 }
                 r.scroll = 0;
             }
-            Act::HalfDown | Act::PageDown => r.scroll += half.max(1),
-            Act::HalfUp | Act::PageUp => r.scroll = r.scroll.saturating_sub(half.max(1)),
+            // (the snapshot scrolls; how far it can is up to what is drawn, `draw::recovery`)
+            Act::HalfDown => r.scroll += half.max(1),
+            Act::HalfUp => r.scroll = r.scroll.saturating_sub(half.max(1)),
+            Act::PageDown => r.scroll += h.saturating_sub(1).max(1),
+            Act::PageUp => r.scroll = r.scroll.saturating_sub(h.saturating_sub(1).max(1)),
+            Act::ScrollLine { down } => r.scroll = if down { r.scroll + 1 } else { r.scroll.saturating_sub(1) },
             Act::Right if !opened => {
                 if let Some(e) = r.entry() {
                     r.snaps = Some(snaps_in(&e.dirs).into_iter().map(|s| (s.ts, s.path)).collect());

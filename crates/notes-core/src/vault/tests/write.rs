@@ -39,18 +39,18 @@ fn card(text: &str) -> String {
 }
 
 /// Reports for the vault, fed by hand: the watch is on a folder where nothing happens.
-fn hand_fed(v: &mut Vault, idle: &Dir) {
+pub(super) fn hand_fed(v: &mut Vault, idle: &Dir) {
     *v.watch_mut() = Some(Watch::new(&idle.0, || {}).unwrap());
 }
 
 /// The system reports `rels`, and (`settled`) a moment has passed since.
-fn report(v: &mut Vault, rels: &[&str]) {
+pub(super) fn report(v: &mut Vault, rels: &[&str]) {
     let root = v.root.clone().unwrap();
     let w = v.watch_mut().as_mut().unwrap();
     w.queue().lock().unwrap().extend(rels.iter().map(|r| root.join(r)));
 }
 
-fn settled(v: &mut Vault) {
+pub(super) fn settled(v: &mut Vault) {
     v.watch_mut().as_mut().unwrap().pending_mut().values_mut().for_each(|at| *at -= SETTLE);
 }
 

@@ -665,11 +665,13 @@ fn interrupt_merge(test: &str, during_backlinks: bool) {
     );
     drop(app);
     let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &name])
-        .env(PARENT_PID, std::process::id().to_string())
-        .output()
-        .unwrap();
+    // (under the gate of the claims: `notes_core::test_hooks::FORKS`)
+    let output = notes_core::test_hooks::output(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name])
+            .env(PARENT_PID, std::process::id().to_string()),
+    )
+    .unwrap();
     assert_eq!(output.status.code(), Some(73), "child output: {output:?}");
 
     for restart in 0..2 {

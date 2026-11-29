@@ -4,6 +4,7 @@ use crate::paths::rel_str;
 use crate::test_hooks::BASE_INDEX_ROWS;
 
 mod commands;
+mod eol;
 mod write;
 
 /// A folder of files for one test, gone again at its end.

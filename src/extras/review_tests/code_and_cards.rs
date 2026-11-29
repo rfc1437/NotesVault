@@ -205,7 +205,8 @@ fn merge_interrupted_at_the_card_write_is_finished_on_restart() {
     let (vault, app) = Vault::open(test, &MERGE_FILES);
     drop(app);
     let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
-    let output = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(PARENT, std::process::id().to_string()).output().unwrap();
+    // (under the gate of the claims: `notes_core::test_hooks::FORKS`)
+    let output = notes_core::test_hooks::output(std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(PARENT, std::process::id().to_string())).unwrap();
     assert_eq!(output.status.code(), Some(73), "child output: {output:?}");
     assert_canvas_eq(&board(&fs::read(vault.0.join("Closed.canvas")).unwrap()), &board(BOARD));
     assert_finished(&vault, board(BOARD));

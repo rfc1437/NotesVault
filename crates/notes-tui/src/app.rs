@@ -13,12 +13,12 @@
 //! scrolling, the one-letter keys): a note opens there, also one the window left in Live.
 use crate::draw::{self, Areas};
 use crate::editor::{Clip, Ed, Vim};
-use crate::keys::{self, Act, Ctx};
+use crate::keys::{self, Act, Align, Ctx, Pre};
 use crate::pick::{self, Ask, Field, PKind, Picker, Prompt};
 use crate::read::{self, Page, Target};
 use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
-use edtui::actions::{MoveDown, MoveUp, SwitchMode};
+use edtui::actions::{Motion, Move, SwitchMode};
 use edtui::{EditorMode, Index2};
 use notes_core::app::Core;
 use notes_core::command::Command;
@@ -28,7 +28,7 @@ use notes_core::paths::{moved, rel_str};
 use notes_core::vault::{Effect, Made};
 use notes_core::workspace::{Mode, Tab};
 use ratatui::layout::{Position, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -216,8 +216,12 @@ pub struct App {
     pub editors: HashMap<u64, Ed>,
     /// the register of the editors (and what goes to the system clipboard)
     pub clip: Clip,
-    /// `Ctrl-w` was pressed in the editor: the next key says where to go (`Ctx::Window`)
-    pub window_key: bool,
+    /// a prefix was pressed (`Ctrl-w`, `g`, `z`): the next key is looked up after it
+    pub prefix: Option<Pre>,
+    /// the panel that had the focus before the one that has it (`Ctrl-w p`)
+    pub last_focus: Option<Focus>,
+    /// how far the help can be scrolled, as it was drawn last (none: not drawn yet)
+    pub help_max: Cell<Option<usize>>,
     /// the user asked to stop the program for the shell (Ctrl-z): `crate::term` does it
     pub suspend: bool,
     /// what the tab of each base shows of it, by the tab (`TabS::id`)
@@ -264,7 +268,9 @@ impl App {
             wake_at: None,
             editors: HashMap::new(),
             clip: Clip::default(),
-            window_key: false,
+            prefix: None,
+            last_focus: None,
+            help_max: Cell::new(None),
             suspend: false,
             bases: HashMap::new(),
             folds: HashMap::new(),
@@ -344,11 +350,18 @@ impl App {
         (ed.dismissed.as_deref() != Some(o.query.as_str())).then_some(o)
     }
 
-    /// Where a key goes now: the conflict asked about, the help, the key after `Ctrl-w`, the
-    /// editor where it has the focus (its completion, else its vim mode), else the panel.
+    /// Where a key goes now: the conflict asked about, the key after a prefix, an overlay
+    /// (the help, a picker…), the editor where it has the focus (its completion, else its vim
+    /// mode), else the panel.
     pub fn ctx(&self) -> Ctx {
         if !self.core.vault.conflicts().is_empty() {
             Ctx::Conflict
+        } else if let Some(p) = self.prefix {
+            match p {
+                Pre::Window => Ctx::Window,
+                Pre::G => Ctx::G,
+                Pre::Z => Ctx::Z,
+            }
         } else if let Some(o) = &self.overlay {
             match o {
                 Overlay::Help { .. } => Ctx::Help,
@@ -362,8 +375,6 @@ impl App {
             Ctx::Recovery
         } else if self.focus == Focus::Main && self.find_of().is_some() {
             Ctx::Find
-        } else if self.window_key {
-            Ctx::Window
         } else if let Some(ed) = self.editor().filter(|_| self.focus == Focus::Main) {
             if self.offer().is_some() { Ctx::Complete } else { Ctx::Editor(ed.vim()) }
         } else if self.focus == Focus::Main && matches!(self.core.ws.tab(), Tab::Base(_)) {
@@ -580,21 +591,39 @@ impl App {
     // ---------- input ----------
 
     /// A key, as the table says (`keys::lookup`) for where it is pressed (`ctx`); in the
-    /// editor a key the table does not hold is the editor's.
+    /// editor a key the table does not hold is the editor's. A prefix holds for one key.
     pub fn key(&mut self, k: KeyEvent) {
         if k.kind == KeyEventKind::Release {
             return;
         }
         let ctx = self.ctx();
-        if std::mem::take(&mut self.window_key) {
+        if self.prefix.take().is_some() {
             self.dirty = true;
         }
+        let was = self.focus;
         match keys::lookup(ctx, &k) {
             Some(a) => self.apply(a),
+            None if ctx == Ctx::Editor(Vim::Normal) && self.tab_after_g(&k) => {}
             None if matches!(ctx, Ctx::Editor(_) | Ctx::Complete) => self.edit_key(k),
             None if matches!(ctx, Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find) => self.field_key(|f| f.key(&k)),
             None => {}
         }
+        if self.focus != was {
+            self.last_focus = Some(was);
+        }
+    }
+
+    /// `gt`, `gT` in the editor's normal mode: the `g` went to the editor (it begins `gg`,
+    /// `gj`…), which waits for the key after it; where that is a key of `Ctx::G` for a tab,
+    /// the editor forgets the `g` and the tab changes. Whether it was taken.
+    fn tab_after_g(&mut self, k: &KeyEvent) -> bool {
+        let g = self.editor().is_some_and(|e| e.keys.key_handler.pending() == [edtui::events::KeyInput::new('g')]);
+        let Some(a) = keys::lookup(Ctx::G, k).filter(|a| g && matches!(a, Act::NextTab | Act::PrevTab)) else { return false };
+        if let Some(ed) = self.editor_mut() {
+            ed.keys.key_handler.reset();
+        }
+        self.apply(a);
+        true
     }
 
     /// A change of the line typed into (a picker's, a prompt's, the search's): a picker
@@ -655,11 +684,17 @@ impl App {
     /// The mouse: a click focuses (and in the tree and the tab strip opens) what is under it,
     /// the wheel scrolls it. The app needs none of it.
     pub fn mouse(&mut self, m: MouseEvent) {
+        // (a prefix waits for a key, not for the mouse)
+        self.prefix = None;
+        let was = self.focus;
         match m.kind {
             MouseEventKind::Down(crossterm::event::MouseButton::Left) => self.apply(Act::Click(m.column, m.row)),
             MouseEventKind::ScrollDown => self.apply(Act::Wheel { x: m.column, y: m.row, down: true }),
             MouseEventKind::ScrollUp => self.apply(Act::Wheel { x: m.column, y: m.row, down: false }),
             _ => {}
+        }
+        if self.focus != was {
+            self.last_focus = Some(was);
         }
     }
 
@@ -683,15 +718,24 @@ impl App {
             }
             return;
         }
+        if let Act::Prefix(p) = a {
+            // (the next key is looked up after it: `ctx`)
+            self.prefix = Some(p);
+            return;
+        }
+        // (the rows of the help in sight: the screen less its border and a row above and below)
         let page = self.size.1.saturating_sub(4) as usize;
+        let max = self.help_max.get().unwrap_or(usize::MAX);
         match &mut self.overlay {
             Some(Overlay::Help { scroll }) => {
+                let by = |s: &mut usize, n: usize, down: bool| *s = if down { s.saturating_add(n).min(max) } else { (*s).min(max).saturating_sub(n) };
                 match a {
                     Act::Escape | Act::Help => self.overlay = None,
-                    Act::Down => *scroll += 1,
-                    Act::Up => *scroll = scroll.saturating_sub(1),
-                    Act::PageDown => *scroll += page,
-                    Act::PageUp => *scroll = scroll.saturating_sub(page),
+                    Act::Down | Act::Up | Act::ScrollLine { .. } => by(scroll, 1, matches!(a, Act::Down | Act::ScrollLine { down: true })),
+                    Act::HalfDown | Act::HalfUp => by(scroll, (page / 2).max(1), a == Act::HalfDown),
+                    Act::PageDown | Act::PageUp => by(scroll, page.max(1), a == Act::PageDown),
+                    Act::Top => *scroll = 0,
+                    Act::Bottom => *scroll = max.min(usize::MAX / 2),
                     _ => {}
                 }
                 return;
@@ -725,7 +769,7 @@ impl App {
         }
         match self.ctx() {
             Ctx::Find if matches!(a, Act::FindNext | Act::FindPrev | Act::Escape | Act::PageDown | Act::PageUp) => return self.find_act(a),
-            Ctx::Recovery if matches!(a, Act::Down | Act::Up | Act::Top | Act::Bottom | Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp | Act::Left | Act::Right | Act::Escape | Act::Restore | Act::RestoreTo(_) | Act::CopyText | Act::Diff) => {
+            Ctx::Recovery if matches!(a, Act::Down | Act::Up | Act::Top | Act::Bottom | Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp | Act::ScrollLine { .. } | Act::Left | Act::Right | Act::Escape | Act::Restore | Act::RestoreTo(_) | Act::CopyText | Act::Diff) => {
                 return self.recovery_act(a);
             }
             _ => {}
@@ -861,11 +905,19 @@ impl App {
                     self.note(tr("A program cannot be suspended on this system.").to_string());
                 }
             }
-            Act::WindowKey => self.window_key = true,
-            Act::FocusTree | Act::FocusRight => {
-                let (on, to) = if a == Act::FocusTree { (self.left, Focus::Tree) } else { (self.right, Focus::Right) };
-                if on {
-                    self.focus = to;
+            // (taken above)
+            Act::Prefix(_) => {}
+            Act::FocusSide { left } => {
+                // the panel beside it, where one is shown; none past the last (as vim's windows)
+                let p = self.panels();
+                let i = p.iter().position(|f| *f == self.focus).unwrap_or(0);
+                if let Some(f) = if left { i.checked_sub(1).map(|j| p[j]) } else { p.get(i + 1).copied() } {
+                    self.focus = f;
+                }
+            }
+            Act::FocusLast => {
+                if let Some(f) = self.last_focus.filter(|f| self.panels().contains(f)) {
+                    self.focus = f;
                 }
             }
             // (asked only while a conflict waits: above)
@@ -963,23 +1015,27 @@ impl App {
         let s = &self.core.stored;
         let subst = (s.smart_quotes, s.smart_dashes, s.text_replace);
         let Some(ed) = self.editor_mut() else { return };
+        // (edtui takes these keys only: it panics on another, an F key, Shift-Tab…)
+        use KeyCode::{Backspace, Char, Delete, Down, End, Enter, Esc, Home, Left, PageDown, PageUp, Right, Tab, Up};
+        if !matches!(k.code, Char(_) | Enter | Esc | Backspace | Delete | Tab | Left | Right | Up | Down | Home | End | PageUp | PageDown) {
+            return;
+        }
         let typed = ed.vim() == Vim::Insert && matches!(k.code, KeyCode::Char(_)) && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         ed.keys.on_key_event(k, ed.state.get_mut());
         self.push();
         if typed && (subst.0 || subst.1 || subst.2) {
-            self.change(|text, ci| edit::smart_fix(text, ci, subst));
+            self.change(move |text, ci| edit::smart_fix(text, ci, subst));
         }
     }
 
     /// Change the text of the editor shown as `f` says (from the text and the cursor, the new
-    /// cursor; none: nothing changed), and give it to the core.
-    fn change(&mut self, f: impl FnOnce(&mut String, usize) -> Option<usize>) {
-        let Some(ed) = self.editor() else { return };
-        let Some(mut text) = self.core.vault.note(&ed.rel).map(|n| n.text.clone()) else { return };
-        if let Some(ci) = f(&mut text, ed.ci()) {
-            self.editor_mut().unwrap().set(&text, ci);
-            self.push();
-        }
+    /// cursor; none: nothing changed), and give it to the core. Done through edtui
+    /// (`Ed::edit`): `u` and `.` take it with the insert session it is in.
+    fn change(&mut self, f: impl Fn(&mut String, usize) -> Option<usize> + 'static) {
+        self.pull();
+        let Some(ed) = self.editor_mut() else { return };
+        ed.edit(f);
+        self.push();
     }
 
     /// What the keys of the editor's own places do (`Ctx::Editor`, `Ctx::Complete`).
@@ -991,7 +1047,7 @@ impl App {
             Act::Indent(more) => {
                 let list = self.editor().zip(self.core.ws.current()).and_then(|(e, rel)| self.core.vault.note(&rel).map(|n| edit::list_line(&n.text, e.ci())));
                 match list {
-                    Some(true) => self.change(|text, ci| Some(edit::indent_line(text, ci, more))),
+                    Some(true) => self.change(move |text, ci| Some(edit::indent_line(text, ci, more))),
                     _ if more => self.edit_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
                     _ => {}
                 }
@@ -1007,7 +1063,13 @@ impl App {
                     Act::Dismiss => ed.dismissed = Some(o.query),
                     _ => {
                         let i = std::mem::take(&mut ed.pick);
-                        self.change(|text, ci| Some(edit::take(text, ci, &o, i).1));
+                        // (where the query starts is taken from the cursor each time: `.`
+                        // takes the entry again after the same query typed elsewhere)
+                        let back = ed.ci().saturating_sub(o.start);
+                        self.change(move |text, ci| {
+                            let o = Offer { start: ci.saturating_sub(back), ..o.clone() };
+                            Some(edit::take(text, ci, &o, i).1)
+                        });
                     }
                 }
             }
@@ -1096,8 +1158,10 @@ impl App {
         let sel = match a {
             Act::Down => to(i + 1),
             Act::Up => i.saturating_sub(1),
-            Act::PageDown | Act::HalfDown => to(i + h),
-            Act::PageUp | Act::HalfUp => i.saturating_sub(h),
+            Act::PageDown => to(i + h),
+            Act::PageUp => i.saturating_sub(h),
+            Act::HalfDown => to(i + (h / 2).max(1)),
+            Act::HalfUp => i.saturating_sub((h / 2).max(1)),
             Act::Top => 0,
             Act::Bottom => rows.len() - 1,
             Act::Left => {
@@ -1115,10 +1179,8 @@ impl App {
                     i
                 }
                 Some(true) => to(i + 1),
-                None => {
-                    self.run(Command::Open { rel: row.path.clone(), new_tab: false });
-                    i
-                }
+                // (on into the note, as Enter: h there comes back)
+                None => return self.tree_act(Act::Enter),
             },
             Act::Enter | Act::EnterNewTab => match row.open {
                 Some(open) => {
@@ -1160,6 +1222,15 @@ impl App {
             Act::PageUp => v.scroll = v.scroll.saturating_sub(h.saturating_sub(1).max(1)),
             Act::Top => v.scroll = 0,
             Act::Bottom => v.scroll = max,
+            Act::Align(at) => {
+                // (the reading view has no cursor: the link selected stands for it)
+                let Some(row) = v.link.and_then(|i| page.links.get(i)).map(|l| l.row) else { return self.note(tr("Move to a link or a task first (n, N).").to_string()) };
+                v.scroll = match at {
+                    Align::Top => row,
+                    Align::Middle => row.saturating_sub(h / 2),
+                    Align::Bottom => row.saturating_sub(h.saturating_sub(1)),
+                };
+            }
             Act::NextLink | Act::PrevLink => {
                 let n = page.links.len();
                 if n == 0 {
@@ -1209,7 +1280,8 @@ impl App {
     fn right_act(&mut self, a: Act) {
         let n = self.right_len();
         let mut sel = self.right_sel;
-        if list_move(&mut sel, n, &a, self.size.1 as usize / 2) {
+        let h = self.areas().and_then(|a| a.right).map_or(10, |r| draw::list_area(r, false).height as usize).max(1);
+        if list_move(&mut sel, n, &a, h) {
             self.right_sel = sel;
             return;
         }
@@ -1255,7 +1327,8 @@ impl App {
     fn marks_act(&mut self, a: Act) {
         let rows = self.mark_rows();
         let mut sel = self.mark_sel;
-        if list_move(&mut sel, rows.iter().filter(|r| r.go.is_some()).count(), &a, self.size.1 as usize / 2) {
+        let h = self.areas().and_then(|a| a.left).map_or(10, |r| draw::list_area(r, true).height as usize).max(1);
+        if list_move(&mut sel, rows.iter().filter(|r| r.go.is_some()).count(), &a, h) {
             self.mark_sel = sel;
         } else if let (Act::Enter | Act::EnterNewTab, Some(go)) = (&a, App::go_of(rows, self.mark_sel)) {
             self.side_go(go, a == Act::EnterNewTab);
@@ -1578,9 +1651,9 @@ impl App {
         } else if a.main.contains(at)
             && let Some(ed) = self.editor_mut()
         {
-            // the cursor moves, and the view with it
+            // the cursor moves three screen rows (over lines wrapped), and the view with it
             let st = ed.state.get_mut();
-            if down { st.execute(MoveDown(3)) } else { st.execute(MoveUp(3)) }
+            st.execute(Move::times(if down { Motion::ScreenDown } else { Motion::ScreenUp }, 3));
         } else if a.main.contains(at) && matches!(self.core.ws.tab(), Tab::Base(_)) {
             for _ in 0..3 {
                 self.base_act(step.clone());
@@ -1774,15 +1847,18 @@ impl App {
     }
 }
 
-/// A move of the selection `sel` in a list of `n` entries, `h` of them in sight; false where
-/// `a` is no move.
+/// A move of the selection `sel` in a list of `n` entries, `h` of them in sight (a page; half
+/// of it for `Ctrl-d`, `Ctrl-u`); false where `a` is no move.
 pub(crate) fn list_move(sel: &mut usize, n: usize, a: &Act, h: usize) -> bool {
     let last = n.saturating_sub(1);
+    let half = (h / 2).max(1);
     *sel = match a {
         Act::Down => (*sel + 1).min(last),
         Act::Up => sel.saturating_sub(1),
-        Act::PageDown | Act::HalfDown => (*sel + h).min(last),
-        Act::PageUp | Act::HalfUp => sel.saturating_sub(h),
+        Act::PageDown => (*sel + h.max(1)).min(last),
+        Act::PageUp => sel.saturating_sub(h.max(1)),
+        Act::HalfDown => (*sel + half).min(last),
+        Act::HalfUp => sel.saturating_sub(half),
         Act::Top => 0,
         Act::Bottom => last,
         _ => return false,

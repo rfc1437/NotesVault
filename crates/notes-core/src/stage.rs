@@ -87,7 +87,11 @@ pub fn claim(dir: &Path) -> Claim {
         return Claim::NotOurs;
     }
     let Ok(mut file) = fs::OpenOptions::new().read(true).write(true).open(&owner) else { return Claim::Unsure };
-    // first the lock: where it is held, the record is not ours to read
+    // first the lock: where it is held, the record is not ours to read. (In tests no child of
+    // a test lives meanwhile: until its exec is through it holds copies of this process's
+    // files, and with them the locks a test let go, `test_hooks::FORKS`.)
+    #[cfg(any(test, feature = "test-hooks"))]
+    let _gate = crate::test_hooks::FORKS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
     let locked = match file.try_lock() {
         Ok(()) => true,
         Err(fs::TryLockError::WouldBlock) => return Claim::Live,

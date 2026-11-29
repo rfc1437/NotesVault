@@ -373,3 +373,26 @@ fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
     }
     assert_eq!(fs::read_to_string(vault.0.join("A.md")).unwrap(), note.replace("+ [x] plus", "+ [ ] plus"));
 }
+
+/// A line break typed into a note whose lines end in CRLF (egui types a bare `\n`) is saved
+/// as CRLF, like every other line of it; the editor is handed no `\r`.
+#[test]
+fn a_newline_typed_into_a_crlf_note_is_saved_as_crlf() {
+    let (vault, mut app) = Vault::open("crlf-typed", &[("C.md", b"one\r\ntwo\r\n")]);
+    app.open("C.md".into(), false);
+    let mut win = Window::new();
+    let ctx = win.ctx.clone();
+    app.apply(Act::StartEdit("C.md".into(), 0, 1), &ctx);
+    win.run(&mut app, vec![]);
+    win.run(&mut app, vec![]);
+    assert_eq!(app.edit_buf, "one");
+    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    win.run(&mut app, vec![key(egui::Key::End)]);
+    win.run(&mut app, vec![key(egui::Key::Enter)]);
+    win.run(&mut app, vec![egui::Event::Text("new".into())]);
+    win.run(&mut app, vec![]);
+    assert_eq!(text_of(&app, "C.md"), "one\nnew\ntwo\n");
+    app.flush();
+    assert_eq!(fs::read_to_string(vault.0.join("C.md")).unwrap(), "one\r\nnew\r\ntwo\r\n");
+    assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
+}

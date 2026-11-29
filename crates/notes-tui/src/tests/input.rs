@@ -31,7 +31,7 @@ fn the_tree_opens_folders_and_notes() {
     typ(&mut app, "<Tab>kkkt");
     assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len()), (note("Other.md"), 2));
     // a file only another program could open is not handed to one: the user is told
-    typ(&mut app, "<Tab>gjjjj");
+    typ(&mut app, "<Tab>ggjjjj");
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("data.zip")));
     typ(&mut app, "<Enter>");
     let m = app.msg.clone().expect("a message");
@@ -39,8 +39,8 @@ fn the_tree_opens_folders_and_notes() {
     assert_eq!((app.core.ws.tab(), app.focus), (note("Other.md"), Focus::Tree));
 }
 
-/// Tabs: next and previous (`]`, `[`), closed (`Ctrl-w`), and back and forward through the
-/// history (`H`, `L`, `Alt-←`, `Alt-→`).
+/// Tabs: next and previous (`]`, `[`, `gt`, `gT`), closed (`x`, `Ctrl-w c`), and back and
+/// forward through the history (`H`, `L`, `Alt-←`, `Alt-→`).
 #[test]
 fn tabs_and_history_follow_the_keys() {
     let (_d, mut app) = app("tabkeys", FILES, 100, 30);
@@ -57,8 +57,18 @@ fn tabs_and_history_follow_the_keys() {
     assert_eq!(app.core.ws.tab(), note("Other.md"));
     typ(&mut app, "<A-Left>L");
     assert_eq!(app.core.ws.tab(), note("Other.md"));
-    typ(&mut app, "<C-w>");
+    // vim's: gt, gT, round the end; from a list as from the note (a t alone opens in a new tab there)
+    typ(&mut app, "gt");
+    assert_eq!((app.core.ws.active, app.core.ws.tabs.len()), (0, 2));
+    typ(&mut app, "<Tab>gT");
+    assert_eq!((app.core.ws.active, app.core.ws.tabs.len(), app.focus), (1, 2, Focus::Tree));
+    typ(&mut app, "<Esc><C-w>");
+    assert_eq!(app.core.ws.tabs.len(), 2, "Ctrl-w alone waits for the key after it");
+    typ(&mut app, "c");
     assert_eq!((app.core.ws.tabs.len(), app.core.ws.tab()), (1, note("Welcome.md")));
+    app.run(Command::NewTab);
+    typ(&mut app, "x");
+    assert_eq!(app.core.ws.tabs.len(), 1);
 }
 
 /// In a note `n` and `N` go from link to link (scrolling to each), `Enter` follows it; a link
@@ -84,7 +94,7 @@ fn links_are_moved_to_and_followed() {
     assert_eq!(app.view().scroll, row);
     assert!(screen(&app).lines().nth(2).unwrap().contains("Part"), "{}", screen(&app));
     // scrolling
-    typ(&mut app, "gjj");
+    typ(&mut app, "ggjj");
     assert_eq!(app.view().scroll, 2);
     typ(&mut app, "G");
     let max = page.lines.len() - app.main_size().1;
@@ -121,7 +131,7 @@ fn the_right_sidebar_lists_backlinks_and_the_outline() {
     assert!(!app.right && app.focus == Focus::Main);
     typ(&mut app, "F");
     assert!(!app.left);
-    typ(&mut app, "<C-b>");
+    typ(&mut app, "F");
     assert!(app.left && app.focus == Focus::Tree);
     typ(&mut app, "<Esc>");
     assert_eq!(app.focus, Focus::Main);
@@ -131,17 +141,41 @@ fn the_right_sidebar_lists_backlinks_and_the_outline() {
 /// it is shown (`q` closes it, it does not quit).
 #[test]
 fn the_help_lists_the_key_table() {
-    let (_d, mut app) = app("help", FILES, 100, 200);
+    let (_d, mut app) = app("help", FILES, 100, 300);
     typ(&mut app, "?");
     assert_eq!(app.overlay, Some(Overlay::Help { scroll: 0 }));
     let s = screen(&app);
     for b in KEYS {
         assert!(s.contains(b.help), "{} is not in the help", b.help);
     }
-    assert!(s.contains("Ctrl-w / x") && s.contains("Close current tab"));
+    assert!(s.contains("Movement (everywhere)") && s.contains("j / ↓") && s.contains("Ctrl-f / PgDn"), "the vim key first, then the other");
+    assert!(s.contains("Window keys: then h, l, w, W, p, c") && s.contains("Close current tab"));
     assert!(s.contains("Esc, q or ? closes"), "the title tells how to close it");
     typ(&mut app, "jj");
-    assert_eq!(app.overlay, Some(Overlay::Help { scroll: 2 }));
+    assert_eq!(app.overlay, Some(Overlay::Help { scroll: 0 }), "it all fits: nothing to scroll");
+    // it moves as everywhere, no further than its end
+    app.size = (100, 30);
+    let scroll = |app: &App| match app.overlay {
+        Some(Overlay::Help { scroll }) => scroll,
+        _ => usize::MAX,
+    };
+    screen(&app);
+    let max = app.help_max.get().unwrap();
+    assert!(max > 100, "{max}");
+    typ(&mut app, "jj<Down><C-e>k");
+    assert_eq!(scroll(&app), 3);
+    typ(&mut app, "<C-d>");
+    assert_eq!(scroll(&app), 3 + 13);
+    typ(&mut app, "<C-u><C-y><C-f>");
+    assert_eq!(scroll(&app), 2 + 26);
+    typ(&mut app, "<C-b>G");
+    assert_eq!(scroll(&app), max);
+    typ(&mut app, "jk");
+    assert_eq!(scroll(&app), max - 1, "up from the end at once");
+    typ(&mut app, "gg");
+    assert_eq!(scroll(&app), 0);
+    typ(&mut app, "<End><PgUp><Home>");
+    assert_eq!(scroll(&app), 0);
     typ(&mut app, "q");
     assert!(app.overlay.is_none() && !app.quit);
     for k in ["?", "<Esc>"] {

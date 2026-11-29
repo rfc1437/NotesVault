@@ -17,6 +17,7 @@ mod effects;
 mod files;
 mod i18n;
 mod input;
+mod moves;
 mod panels;
 mod pickers;
 mod screens;

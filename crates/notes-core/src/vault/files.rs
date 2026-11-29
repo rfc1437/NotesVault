@@ -251,9 +251,10 @@ impl Vault {
 
     /// Move the part `a..b` (bytes) of the note at `rel` into a new note next to it, and link
     /// to that in its place. Where the link stands in the note now (bytes), once it is done.
+    /// The new note's lines end as the note's do (`Note::eol`).
     pub fn extract(&mut self, rel: &Path, (a, b): (usize, usize), docs: &mut dyn Docs) -> (Option<std::ops::Range<usize>>, Vec<Effect>) {
         let mut fx = vec![];
-        let Some(text) = self.note(rel).map(|n| n.text.clone()) else { return (None, fx) };
+        let Some((text, eol)) = self.note(rel).map(|n| (n.text.clone(), n.eol)) else { return (None, fx) };
         if !(a < b && b <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(b)) {
             return (None, fx);
         }
@@ -263,7 +264,7 @@ impl Vault {
         let new_rel = self.unique(&folder, &name, ".md");
         let Some(v) = self.root.clone() else { return (None, fx) };
         // the selection only leaves the note once the new note holds it
-        if let Err(e) = write_new(&v.join(&new_rel), chunk.as_bytes()) {
+        if let Err(e) = write_new(&v.join(&new_rel), md::unify(&chunk, eol).as_bytes()) {
             fx.push(failed("“{}” could not be written, so nothing was changed.", &new_rel, e));
             return (None, fx);
         }
@@ -280,6 +281,10 @@ impl Vault {
         if self.note(&new_rel).is_none_or(|n| n.text != chunk) || self.unreadable.contains(&new_rel) {
             fx.push(failed("“{}” could not be changed, so the selection stays in it as well.", rel, new_rel.display()));
             return (None, fx);
+        }
+        // (also a selection of one line, which says nothing of a style yet)
+        if let Some(n) = self.note_mut(&new_rel) {
+            n.eol = eol;
         }
         let link = format!("[[{}]]", self.note_link(&new_rel));
         let mut t = text;

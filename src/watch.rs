@@ -1305,7 +1305,8 @@ mod special_files_and_lapses {
 
     #[cfg(unix)]
     fn pipe(at: &Path) {
-        assert!(std::process::Command::new("mkfifo").arg(at).status().unwrap().success());
+        // (run under the gate of the claims: `notes_core::test_hooks::FORKS`)
+        assert!(notes_core::test_hooks::output(std::process::Command::new("mkfifo").arg(at)).unwrap().status.success());
         assert!(std::os::unix::fs::FileTypeExt::is_fifo(&fs::metadata(at).unwrap().file_type()));
     }
 

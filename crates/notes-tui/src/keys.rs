@@ -2,15 +2,26 @@
 //! stands for. Key handling looks keys up in it (`lookup`) and the help overlay lists it
 //! (`help`), so the two cannot differ; a keymap of the user's own can replace it later.
 //!
+//! Moving is the same everywhere it is not typed (`MOVING`): one group of keys (`Ctx::Move`,
+//! vim's: `j k`, `h l`, `gg G`, `Ctrl-d Ctrl-u`, `Ctrl-f Ctrl-b`, the arrows and PgUp PgDn
+//! Home End beside them) that each such place takes after its own keys, so a list added later
+//! moves as the others do; a place says only what `h` and `l` mean there. `g`, `z` (in the
+//! note) and `Ctrl-w` are prefixes, as in vim: the next key is looked up in `Ctx::G`,
+//! `Ctx::Z`, `Ctx::Window` (`gg`, `gt`, `za`, `zz`, `Ctrl-w l`…), any other key is nothing.
+//!
 //! In the editor the table comes first, and holds only keys vim leaves free (or that leave
 //! the editor): every other key is the editor's (edtui's vim keys), so no key of the app
 //! fires while typing, and in normal mode vim's meaning wins (`q`, `x`, `n`, `:`… are vim's
 //! there). Esc in normal mode, or Ctrl-e, leaves the editor; Tab and the vim window keys
-//! (`Ctrl-w` and then `h`, `l`, `w`) go to the other panels.
+//! (`Ctrl-w` and then `h`, `l`, `w`…) go to the other panels, `gt` `gT` to the other tabs.
 //!
-//! A line that is typed into (a picker's, a prompt's, the search's) takes the keys the table
-//! has not for its place, as the editor does (`crate::pick::Field`): no letter is a command
-//! there.
+//! A line that is typed into (a picker's, a prompt's, the search's, the find's: `TYPING`)
+//! takes the keys the table has not for its place, as the editor does
+//! (`crate::pick::Field`): no letter is a command there. Its list moves with `Ctrl-j Ctrl-k`
+//! (as fzf), `Ctrl-n Ctrl-p` and the arrows, and pages with `Ctrl-f Ctrl-b`; `Ctrl-u` stays
+//! the shell's (the line up to the cursor goes), and `Ctrl-h` is Backspace (terminals that
+//! send `^H` for it). In raw mode a terminal sends Enter as `\r` and Ctrl-j as `\n`, which
+//! crossterm reports as Enter and as Ctrl-j, so the two are told apart.
 use crate::app::{Focus, LeftView};
 use crate::editor::Vim;
 use crate::pick::PKind;
@@ -40,10 +51,15 @@ pub enum Act {
     PageDown,
     Top,
     Bottom,
-    /// in the tree: close the folder, or go to the one above; in the right panel: the view before
+    /// what left and right are where it is pressed: in the tree close the folder, or go to the
+    /// one above / open the folder, or the file; in the right panel the view before / the next
+    /// one; in a base the columns; in the file recovery back / into
     Left,
-    /// in the tree: open the folder, or the file; in the right panel: the next view
     Right,
+    /// scroll by a line without moving what is selected (the help, the snapshot)
+    ScrollLine { down: bool },
+    /// the link selected in the note to the middle, the top, the bottom of what is shown
+    Align(Align),
     /// open what is selected (follow the link, open the file, jump to the heading)
     Enter,
     /// open what is selected in a new tab
@@ -69,10 +85,12 @@ pub enum Act {
     /// the completion of the editor: take the entry selected, close it
     Pick,
     Dismiss,
-    /// vim's window keys: the next key says where to go (`Ctx::Window`)
-    WindowKey,
-    FocusTree,
-    FocusRight,
+    /// a prefix: the next key is looked up in its place (`Ctx::Window`, `Ctx::G`, `Ctx::Z`)
+    Prefix(Pre),
+    /// the panel to the left (or right) of the one with the focus, where one is shown
+    FocusSide { left: bool },
+    /// the panel that had the focus before (vim's `Ctrl-w p`)
+    FocusLast,
     /// save the edits now (they are saved shortly after typing all the same)
     Save,
     /// stop the program for the shell (Ctrl-z): the terminal is given back until `fg`
@@ -151,17 +169,41 @@ pub enum Act {
     },
 }
 
+/// A key that waits for the next one, as vim's do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pre {
+    /// `Ctrl-w`: a panel, the tab closed
+    Window,
+    /// `g`: the first entry, the next or previous tab
+    G,
+    /// `z` in the note: folds, and where the link selected is shown
+    Z,
+}
+
+/// Where in the rows shown `zz`, `zt`, `zb` put the link selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Top,
+    Middle,
+    Bottom,
+}
+
 /// Where a key is pressed: the panel that has the focus, the editor in its vim mode, its
-/// completion, the key after `Ctrl-w`, an overlay, or anywhere.
+/// completion, the key after a prefix, an overlay, or anywhere. `Move` is no place of its own:
+/// the keys every place in `MOVING` moves with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ctx {
     Global,
+    Move,
     Tree,
     Main,
     Right,
     Editor(Vim),
     Complete,
+    /// after `Ctrl-w`, after `g`, after `z`
     Window,
+    G,
+    Z,
     Help,
     Conflict,
     /// the left sidebar on its search results, on the line typed into, on the bookmarks
@@ -193,6 +235,7 @@ impl Ctx {
     pub fn title(self) -> &'static str {
         match self {
             Ctx::Global => "Everywhere",
+            Ctx::Move => "Movement (everywhere)",
             Ctx::Tree => "File tree",
             Ctx::Main => "Note",
             Ctx::Right => "Right sidebar",
@@ -201,7 +244,9 @@ impl Ctx {
             Ctx::Editor(Vim::Visual) => "Editor, visual mode",
             Ctx::Editor(Vim::Search) => "Editor, search",
             Ctx::Complete => "Completion ([[ or /)",
-            Ctx::Window => "After Ctrl-w (editor)",
+            Ctx::Window => "After Ctrl-w",
+            Ctx::G => "After g",
+            Ctx::Z => "After z (note)",
             Ctx::Help => "Help",
             Ctx::Conflict => "File changed on disk",
             Ctx::Search => "Search results",
@@ -212,19 +257,23 @@ impl Ctx {
             Ctx::Confirm => "Question (delete)",
             Ctx::Base => "Base",
             Ctx::Recovery => "File recovery",
-            Ctx::Find => "Find in note (Ctrl-f)",
+            Ctx::Find => "Find in note (/)",
         }
     }
 
     /// What the help says under the heading, before the keys.
     pub fn note(self) -> Option<&'static str> {
         match self {
-            Ctx::Editor(Vim::Normal) => Some("All other keys are vim's: h j k l w b e 0 $ gg G { } %, i a A I o O, x dd dw D J, yy p P, u Ctrl-r, v V, / n N, f t, ."),
-            Ctx::Editor(Vim::Insert) => Some("All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes."),
+            Ctx::Editor(Vim::Normal) => Some("All other keys are vim's. Motions: h j k l, gj gk (screen rows: lines wrap at words), w W b B e E ge gE, 0 ^ $ g0 g$ |, gg G, f F t T ; ,, % { }, H M L. Operators d c y > < g~ gu gU with a motion or a text object (iw aw iW aW ip ap i( a( i[ i{ i< i\" i' i`, ib iB). Counts before both (3dw, d3w, 5j, 10G, 3p). Also dd cc yy >> << (> and < indent as Tab does a list item), x X s S C D Y r ~ J gJ p P, . (the last change again, with its insert), u Ctrl-r, i a A I o O, v V gv, / n N, Ctrl-d Ctrl-u Ctrl-f Ctrl-b zz zt zb. gt gT: the next, the previous tab."),
+            Ctx::Editor(Vim::Insert) => Some("All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes. One insert is one undo step and one change for ., with what Enter, Tab and the completion did in it."),
+            Ctx::Editor(Vim::Visual) => Some("All other keys are vim's: the motions, a text object to select (iw ap i( …), o to the other end, v V, then d x c s y > < ~ u U J r p (X D C S Y: whole lines)."),
+            Ctx::Move => Some("In every list and view that is not typed into: the file tree, the search results, the bookmarks, the right sidebar, the note, a base, the file recovery, this help. h and l are left and right as each place has them (below). Where a line is typed into, no letter moves: Ctrl-j Ctrl-k (or Ctrl-n Ctrl-p, ↓ ↑) and Ctrl-f Ctrl-b do."),
             Ctx::Right => Some("Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline."),
-            Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find => Some("All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell."),
-            Ctx::Base => Some("Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note."),
-            Ctx::Recovery => Some("j k g G move, PgUp PgDn Ctrl-d Ctrl-u scroll the snapshot."),
+            Ctx::Picker | Ctx::Query | Ctx::Find => Some("All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w as in a shell."),
+            Ctx::Prompt => Some("All other keys type: Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell."),
+            Ctx::Base => Some("Read-only. The rows move as everywhere, h and l are the columns."),
+            Ctx::Recovery => Some("j k gg G choose a file or a snapshot; Ctrl-d Ctrl-u Ctrl-f Ctrl-b scroll the snapshot shown, Ctrl-e Ctrl-y by a line."),
+            Ctx::Window | Ctx::G | Ctx::Z => Some("Any other key: nothing."),
             _ => None,
         }
     }
@@ -251,66 +300,93 @@ const fn ch(ctx: Ctx, c: char, act: Act, help: &'static str) -> Bind {
     b(ctx, KeyCode::Char(c), NONE, act, help)
 }
 
-use Ctx::{Base as BA, Bookmarks as BM, Complete as P, Confirm as Y, Conflict as C, Find as FI, Global as G, Help as H, Main as M, Picker as K, Prompt as A, Query as Q, Recovery as RC, Right as R, Search as S, Tree as T, Window as W};
+use Ctx::{Base as BA, Bookmarks as BM, Complete as P, Confirm as Y, Conflict as C, Find as FI, Global as GL, Help as H, Main as M, Move as MV, Picker as K, Prompt as A, Query as Q, Recovery as RC, Right as R, Search as S, Tree as T, Window as W};
 use KeyCode::{BackTab, Delete, Down, End, Enter, Esc, F, Home, Left, PageDown, PageUp, Right, Tab, Up};
 const EN: Ctx = Ctx::Editor(Vim::Normal);
 const EI: Ctx = Ctx::Editor(Vim::Insert);
 const EV: Ctx = Ctx::Editor(Vim::Visual);
 const ES: Ctx = Ctx::Editor(Vim::Search);
+const fn ctrl(ctx: Ctx, c: char, act: Act, help: &'static str) -> Bind {
+    b(ctx, KeyCode::Char(c), CTRL, act, help)
+}
+
+/// The places that move with the keys of `Ctx::Move` (after their own); `keys` holds each to it.
+pub const MOVING: &[Ctx] = &[Ctx::Tree, Ctx::Search, Ctx::Bookmarks, Ctx::Main, Ctx::Base, Ctx::Recovery, Ctx::Right, Ctx::Help];
+/// The places where a line (or the editor) is typed into: no plain letter is a key of the app
+/// there (the tests hold the table to it; a place added that is typed into goes here).
+#[cfg(test)]
+pub const TYPING: &[Ctx] = &[Ctx::Query, Ctx::Find, Ctx::Picker, Ctx::Prompt, Ctx::Complete, EI, ES];
 
 /// Every key binding. Looked up in the order written: the focused panel (or the help
-/// overlay) first, then `Global`.
+/// overlay) first, then the movement (`MOVING`), then `Global`. Where a place has a key in
+/// two ways, vim's comes first (the help lists them in this order).
 pub static KEYS: &[Bind] = &[
-    ch(G, 'q', Act::Quit, "Quit (saves first)"),
-    b(G, KeyCode::Char('c'), CTRL, Act::Quit, "Quit (saves first)"),
-    ch(G, '?', Act::Help, "Show the keys"),
-    b(G, F(1), NONE, Act::Help, "Show the keys"),
-    b(G, KeyCode::Char('s'), CTRL, Act::Save, "Save now"),
-    b(G, KeyCode::Char('z'), CTRL, Act::Suspend, "Suspend (fg comes back)"),
-    b(G, Tab, NONE, Act::FocusNext, "Next panel"),
-    b(G, BackTab, NONE, Act::FocusPrev, "Previous panel"),
-    b(G, Esc, NONE, Act::Escape, "Close the message, back to the note"),
-    ch(G, ':', Act::Palette(PKind::Commands), "Command palette"),
-    b(G, KeyCode::Char('p'), CTRL, Act::Palette(PKind::Commands), "Command palette"),
-    b(G, KeyCode::Char('o'), CTRL, Act::Palette(PKind::Switcher), "Quick switcher: open or create a note"),
-    b(G, KeyCode::Char('b'), CTRL, Act::ToggleLeft, "Toggle left sidebar"),
-    ch(G, 'F', Act::ShowLeft(LeftView::Files), "Files in the left sidebar"),
-    ch(G, '/', Act::ShowLeft(LeftView::Search), "Search in all files"),
-    ch(G, 'M', Act::ShowLeft(LeftView::Bookmarks), "Bookmarks in the left sidebar"),
-    ch(G, 'B', Act::ToggleRight, "Toggle right sidebar"),
-    ch(G, 'O', Act::ToggleOutline, "Outline in the right sidebar"),
-    ch(G, ']', Act::NextTab, "Next tab"),
-    b(G, PageDown, CTRL, Act::NextTab, "Next tab"),
-    ch(G, '[', Act::PrevTab, "Previous tab"),
-    b(G, PageUp, CTRL, Act::PrevTab, "Previous tab"),
-    b(G, KeyCode::Char('w'), CTRL, Act::Cmd(Command::CloseTab(None)), "Close current tab"),
-    ch(G, 'x', Act::Cmd(Command::CloseTab(None)), "Close current tab"),
-    ch(G, 'H', Act::Cmd(Command::Back), "Navigate back"),
-    b(G, Left, ALT, Act::Cmd(Command::Back), "Navigate back"),
-    ch(G, 'L', Act::Cmd(Command::Forward), "Navigate forward"),
-    b(G, Right, ALT, Act::Cmd(Command::Forward), "Navigate forward"),
-    ch(G, 'R', Act::Cmd(Command::Reload), "Read the vault again"),
-    b(G, KeyCode::Char('l'), CTRL, Act::Redraw, "Redraw the screen"),
-    b(G, KeyCode::Char('n'), CTRL, Act::Cmd(Command::NewNote(std::path::PathBuf::new())), "Create new note"),
-    b(G, KeyCode::Char('t'), CTRL, Act::Cmd(Command::NewTab), "New tab"),
-    ch(G, 'b', Act::Cmd(Command::ToggleBookmark(None)), "Bookmark/unbookmark current file"),
-    b(G, F(2), NONE, Act::RenameCurrent, "Rename file"),
-    ch(G, 'm', Act::MoveTo, "Move file to…"),
+    ch(GL, 'q', Act::Quit, "Quit (saves first)"),
+    ctrl(GL, 'c', Act::Quit, "Quit (saves first)"),
+    ch(GL, '?', Act::Help, "Show the keys"),
+    b(GL, F(1), NONE, Act::Help, "Show the keys"),
+    ctrl(GL, 's', Act::Save, "Save now"),
+    ctrl(GL, 'z', Act::Suspend, "Suspend (fg comes back)"),
+    b(GL, Tab, NONE, Act::FocusNext, "Next panel"),
+    b(GL, BackTab, NONE, Act::FocusPrev, "Previous panel"),
+    ctrl(GL, 'w', Act::Prefix(Pre::Window), "Window keys: then h, l, w, W, p, c"),
+    b(GL, Esc, NONE, Act::Escape, "Close the message, back to the note"),
+    ch(GL, ':', Act::Palette(PKind::Commands), "Command palette"),
+    ctrl(GL, 'p', Act::Palette(PKind::Commands), "Command palette"),
+    ctrl(GL, 'o', Act::Palette(PKind::Switcher), "Quick switcher: open or create a note"),
+    ch(GL, 'F', Act::ShowLeft(LeftView::Files), "Files in the left sidebar"),
+    // (S first: the palette names it, and in the note / finds in the note)
+    ch(GL, 'S', Act::ShowLeft(LeftView::Search), "Search in all files"),
+    ch(GL, '/', Act::ShowLeft(LeftView::Search), "Search in all files"),
+    ch(GL, 'M', Act::ShowLeft(LeftView::Bookmarks), "Bookmarks in the left sidebar"),
+    ch(GL, 'B', Act::ToggleRight, "Toggle right sidebar"),
+    ch(GL, 'O', Act::ToggleOutline, "Outline in the right sidebar"),
+    ch(GL, ']', Act::NextTab, "Next tab"),
+    b(GL, PageDown, CTRL, Act::NextTab, "Next tab"),
+    ch(GL, '[', Act::PrevTab, "Previous tab"),
+    b(GL, PageUp, CTRL, Act::PrevTab, "Previous tab"),
+    ch(GL, 'x', Act::Cmd(Command::CloseTab(None)), "Close current tab"),
+    // (vim's H and L, the top and bottom of the screen, mean little where nothing has a
+    // cursor; Ctrl-o is the quick switcher, as in the window, and Ctrl-i is Tab)
+    ch(GL, 'H', Act::Cmd(Command::Back), "Navigate back"),
+    b(GL, Left, ALT, Act::Cmd(Command::Back), "Navigate back"),
+    ch(GL, 'L', Act::Cmd(Command::Forward), "Navigate forward"),
+    b(GL, Right, ALT, Act::Cmd(Command::Forward), "Navigate forward"),
+    ch(GL, 'R', Act::Cmd(Command::Reload), "Read the vault again"),
+    ctrl(GL, 'l', Act::Redraw, "Redraw the screen"),
+    ctrl(GL, 'n', Act::Cmd(Command::NewNote(std::path::PathBuf::new())), "Create new note"),
+    ctrl(GL, 't', Act::Cmd(Command::NewTab), "New tab"),
+    ch(GL, 'b', Act::Cmd(Command::ToggleBookmark(None)), "Bookmark/unbookmark current file"),
+    b(GL, F(2), NONE, Act::RenameCurrent, "Rename file"),
+    ch(GL, 'm', Act::MoveTo, "Move file to…"),
+    // moving, in every place of `MOVING` (what h and l are there, each says below)
+    ch(MV, 'j', Act::Down, "Down a line, an entry"),
+    b(MV, Down, NONE, Act::Down, "Down a line, an entry"),
+    ch(MV, 'k', Act::Up, "Up a line, an entry"),
+    b(MV, Up, NONE, Act::Up, "Up a line, an entry"),
+    ch(MV, 'h', Act::Left, "Left (each place below)"),
+    b(MV, Left, NONE, Act::Left, "Left (each place below)"),
+    ch(MV, 'l', Act::Right, "Right (each place below)"),
+    b(MV, Right, NONE, Act::Right, "Right (each place below)"),
+    ch(MV, 'g', Act::Prefix(Pre::G), "Then g: first; t, T: next, previous tab"),
+    b(MV, Home, NONE, Act::Top, "First"),
+    ch(MV, 'G', Act::Bottom, "Last"),
+    b(MV, End, NONE, Act::Bottom, "Last"),
+    ctrl(MV, 'd', Act::HalfDown, "Half a page down"),
+    ctrl(MV, 'u', Act::HalfUp, "Half a page up"),
+    ctrl(MV, 'f', Act::PageDown, "Page down"),
+    b(MV, PageDown, NONE, Act::PageDown, "Page down"),
+    ctrl(MV, 'b', Act::PageUp, "Page up"),
+    b(MV, PageUp, NONE, Act::PageUp, "Page up"),
+    // after g
+    ch(Ctx::G, 'g', Act::Top, "First"),
+    ch(Ctx::G, 't', Act::NextTab, "Next tab"),
+    ch(Ctx::G, 'T', Act::PrevTab, "Previous tab"),
     // the file tree
-    ch(T, 'j', Act::Down, "Down"),
-    b(T, Down, NONE, Act::Down, "Down"),
-    ch(T, 'k', Act::Up, "Up"),
-    b(T, Up, NONE, Act::Up, "Up"),
-    ch(T, 'g', Act::Top, "First"),
-    b(T, Home, NONE, Act::Top, "First"),
-    ch(T, 'G', Act::Bottom, "Last"),
-    b(T, End, NONE, Act::Bottom, "Last"),
-    b(T, PageDown, NONE, Act::PageDown, "Page down"),
-    b(T, PageUp, NONE, Act::PageUp, "Page up"),
     ch(T, 'h', Act::Left, "Close folder, go to its folder"),
     b(T, Left, NONE, Act::Left, "Close folder, go to its folder"),
-    ch(T, 'l', Act::Right, "Open folder or file"),
-    b(T, Right, NONE, Act::Right, "Open folder or file"),
+    ch(T, 'l', Act::Right, "Open folder; a file: open it, to the note"),
+    b(T, Right, NONE, Act::Right, "Open folder; a file: open it, to the note"),
     b(T, Enter, NONE, Act::Enter, "Open file, open/close folder"),
     ch(T, 't', Act::EnterNewTab, "Open in new tab"),
     ch(T, 'a', Act::NewNote, "New note in the selected folder"),
@@ -322,65 +398,55 @@ pub static KEYS: &[Bind] = &[
     ch(T, 'b', Act::Bookmark, "Bookmark/unbookmark the selected file"),
     ch(T, 'Z', Act::CollapseAll, "Collapse/expand all"),
     ch(T, 'f', Act::Reveal, "Reveal file in navigation"),
-    // the search in the left sidebar: the results
-    ch(S, 'j', Act::Down, "Down"),
-    b(S, Down, NONE, Act::Down, "Down"),
-    ch(S, 'k', Act::Up, "Up"),
-    b(S, Up, NONE, Act::Up, "Up"),
-    ch(S, 'g', Act::Top, "First"),
-    ch(S, 'G', Act::Bottom, "Last"),
-    b(S, PageDown, NONE, Act::PageDown, "Page down"),
-    b(S, PageUp, NONE, Act::PageUp, "Page up"),
+    // the search in the left sidebar: the results (h: nothing, as for a file at the top of the tree)
+    ch(S, 'l', Act::Enter, "Open the note at the line found"),
+    b(S, Right, NONE, Act::Enter, "Open the note at the line found"),
     b(S, Enter, NONE, Act::Enter, "Open the note at the line found"),
     ch(S, 't', Act::EnterNewTab, "Open it in a new tab"),
     ch(S, 'i', Act::ShowLeft(LeftView::Search), "Edit the search"),
     // the line the search is typed into
     b(Q, Enter, NONE, Act::Enter, "To the results"),
+    ctrl(Q, 'j', Act::Down, "To the results"),
+    ctrl(Q, 'n', Act::Down, "To the results"),
     b(Q, Down, NONE, Act::Down, "To the results"),
-    b(Q, KeyCode::Char('n'), CTRL, Act::Down, "To the results"),
     b(Q, Esc, NONE, Act::Escape, "Stop typing (to the results)"),
+    ctrl(Q, 'c', Act::Escape, "Stop typing (to the results)"),
     b(Q, Tab, NONE, Act::FocusNext, "Next panel"),
     b(Q, BackTab, NONE, Act::FocusPrev, "Previous panel"),
-    b(Q, KeyCode::Char('c'), CTRL, Act::Escape, "Stop typing (to the results)"),
     // the bookmarks in the left sidebar
-    ch(BM, 'j', Act::Down, "Down"),
-    b(BM, Down, NONE, Act::Down, "Down"),
-    ch(BM, 'k', Act::Up, "Up"),
-    b(BM, Up, NONE, Act::Up, "Up"),
-    ch(BM, 'g', Act::Top, "First"),
-    ch(BM, 'G', Act::Bottom, "Last"),
+    ch(BM, 'l', Act::Enter, "Open the file"),
+    b(BM, Right, NONE, Act::Enter, "Open the file"),
     b(BM, Enter, NONE, Act::Enter, "Open the file"),
     ch(BM, 't', Act::EnterNewTab, "Open the file in a new tab"),
     ch(BM, 'b', Act::Bookmark, "Remove the bookmark"),
     ch(BM, 'r', Act::Rename, "Rename the file"),
     ch(BM, 'm', Act::MoveTo, "Move the file to…"),
     // the note
-    ch(M, 'j', Act::Down, "Scroll down"),
-    b(M, Down, NONE, Act::Down, "Scroll down"),
-    ch(M, 'k', Act::Up, "Scroll up"),
-    b(M, Up, NONE, Act::Up, "Scroll up"),
-    b(M, KeyCode::Char('d'), CTRL, Act::HalfDown, "Half a page down"),
-    b(M, KeyCode::Char('u'), CTRL, Act::HalfUp, "Half a page up"),
-    b(M, PageDown, NONE, Act::PageDown, "Page down"),
+    ch(M, 'h', Act::FocusSide { left: true }, "To the left sidebar (as Ctrl-w h)"),
+    b(M, Left, NONE, Act::FocusSide { left: true }, "To the left sidebar (as Ctrl-w h)"),
+    ch(M, 'l', Act::FocusSide { left: false }, "To the right sidebar (as Ctrl-w l)"),
+    b(M, Right, NONE, Act::FocusSide { left: false }, "To the right sidebar (as Ctrl-w l)"),
     ch(M, ' ', Act::PageDown, "Page down"),
-    b(M, PageUp, NONE, Act::PageUp, "Page up"),
-    ch(M, 'g', Act::Top, "Top"),
-    b(M, Home, NONE, Act::Top, "Top"),
-    ch(M, 'G', Act::Bottom, "Bottom"),
-    b(M, End, NONE, Act::Bottom, "Bottom"),
     ch(M, 'n', Act::NextLink, "Next link or task"),
     ch(M, 'N', Act::PrevLink, "Previous link or task"),
     b(M, Enter, NONE, Act::Enter, "Follow link, check task, edit property"),
     ch(M, 'i', Act::Edit { insert: true }, "Edit, in insert mode"),
     ch(M, 'e', Act::Edit { insert: false }, "Edit, in normal mode"),
-    b(M, KeyCode::Char('e'), CTRL, Act::ToggleReading, "Edit / reading view"),
-    b(M, KeyCode::Char('f'), CTRL, Act::Find, "Search current file"),
-    ch(M, 'z', Act::Fold, "Fold/unfold heading, list item, callout"),
+    ctrl(M, 'e', Act::ToggleReading, "Edit / reading view"),
+    ch(M, '/', Act::Find, "Search current file"),
+    ch(M, 'z', Act::Prefix(Pre::Z), "Folds and scrolling: then a, M, R, z, t, b"),
     ch(M, 'Z', Act::FoldAll(None), "Fold all / unfold all headings and lists"),
     ch(M, 'P', Act::AddProperty, "Add file property"),
     ch(M, 'T', Act::PropType, "Change the type of the property selected"),
     ch(M, 'd', Act::DeleteHere, "Delete property selected, else the file"),
     b(M, Delete, NONE, Act::DeleteHere, "Delete property selected, else the file"),
+    // after z in the note
+    ch(Ctx::Z, 'a', Act::Fold, "Fold/unfold heading, list item, callout"),
+    ch(Ctx::Z, 'M', Act::FoldAll(Some(true)), "Fold all headings and lists"),
+    ch(Ctx::Z, 'R', Act::FoldAll(Some(false)), "Unfold all headings and lists"),
+    ch(Ctx::Z, 'z', Act::Align(Align::Middle), "The link selected to the middle"),
+    ch(Ctx::Z, 't', Act::Align(Align::Top), "The link selected to the top"),
+    ch(Ctx::Z, 'b', Act::Align(Align::Bottom), "The link selected to the bottom"),
     // a base in its tab
     ch(BA, 'h', Act::Left, "Columns to the left"),
     b(BA, Left, NONE, Act::Left, "Columns to the left"),
@@ -392,32 +458,33 @@ pub static KEYS: &[Bind] = &[
     ch(BA, 't', Act::EnterNewTab, "Open the row's note in a new tab"),
     // the line a find in the note is typed into
     b(FI, Enter, NONE, Act::FindNext, "Next match"),
+    ctrl(FI, 'j', Act::FindNext, "Next match"),
+    ctrl(FI, 'n', Act::FindNext, "Next match"),
     b(FI, Down, NONE, Act::FindNext, "Next match"),
-    b(FI, KeyCode::Char('n'), CTRL, Act::FindNext, "Next match"),
+    ctrl(FI, 'k', Act::FindPrev, "Previous match"),
+    ctrl(FI, 'p', Act::FindPrev, "Previous match"),
     b(FI, Up, NONE, Act::FindPrev, "Previous match"),
-    b(FI, KeyCode::Char('p'), CTRL, Act::FindPrev, "Previous match"),
+    ctrl(FI, 'f', Act::PageDown, "Page down"),
+    b(FI, PageDown, NONE, Act::PageDown, "Page down"),
+    ctrl(FI, 'b', Act::PageUp, "Page up"),
+    b(FI, PageUp, NONE, Act::PageUp, "Page up"),
     b(FI, Tab, NONE, Act::FocusNext, "Next panel"),
     b(FI, BackTab, NONE, Act::FocusPrev, "Previous panel"),
     b(FI, Esc, NONE, Act::Escape, "Close the find"),
-    b(FI, KeyCode::Char('c'), CTRL, Act::Escape, "Close the find"),
-    b(FI, KeyCode::Char('f'), CTRL, Act::Escape, "Close the find"),
+    ctrl(FI, 'c', Act::Escape, "Close the find"),
     // the file recovery, in place of the note
     ch(RC, 'l', Act::Right, "The snapshots of the file"),
     b(RC, Right, NONE, Act::Right, "The snapshots of the file"),
     b(RC, Enter, NONE, Act::Right, "The snapshots of the file"),
     ch(RC, 'h', Act::Left, "Back to the files"),
     b(RC, Left, NONE, Act::Left, "Back to the files"),
+    ctrl(RC, 'e', Act::ScrollLine { down: true }, "Scroll the snapshot a line"),
+    ctrl(RC, 'y', Act::ScrollLine { down: false }, "Scroll the snapshot a line"),
     ch(RC, 'r', Act::Restore, "Restore the snapshot (asks first)"),
     ch(RC, 'y', Act::CopyText, "Copy to clipboard"),
     ch(RC, 'D', Act::Diff, "Snapshot, or what changed since"),
     b(RC, Esc, NONE, Act::Escape, "Close the file recovery"),
     // the right sidebar
-    ch(R, 'j', Act::Down, "Down"),
-    b(R, Down, NONE, Act::Down, "Down"),
-    ch(R, 'k', Act::Up, "Up"),
-    b(R, Up, NONE, Act::Up, "Up"),
-    ch(R, 'g', Act::Top, "First"),
-    ch(R, 'G', Act::Bottom, "Last"),
     ch(R, 'h', Act::Left, "View before"),
     b(R, Left, NONE, Act::Left, "View before"),
     ch(R, 'l', Act::Right, "Next view"),
@@ -426,87 +493,90 @@ pub static KEYS: &[Bind] = &[
     ch(R, 't', Act::EnterNewTab, "Open the note in a new tab"),
     // the editor: only what vim leaves free; the other keys are the editor's
     b(EN, Esc, NONE, Act::LeaveEditor, "Back to the reading view"),
-    b(EN, KeyCode::Char('e'), CTRL, Act::ToggleReading, "Reading view for the tab, as in the window"),
-    b(EN, KeyCode::Char('s'), CTRL, Act::Save, "Save now"),
+    ctrl(EN, 'e', Act::ToggleReading, "Reading view for the tab, as in the window"),
+    ctrl(EN, 's', Act::Save, "Save now"),
     b(EN, Tab, NONE, Act::FocusNext, "Next panel"),
     b(EN, BackTab, NONE, Act::FocusPrev, "Previous panel"),
-    b(EN, KeyCode::Char('w'), CTRL, Act::WindowKey, "Window keys: then h, l, w, W, c"),
+    ctrl(EN, 'w', Act::Prefix(Pre::Window), "Window keys: then h, l, w, W, p, c"),
     b(EN, PageDown, CTRL, Act::NextTab, "Next tab"),
     b(EN, PageUp, CTRL, Act::PrevTab, "Previous tab"),
     b(EN, F(1), NONE, Act::Help, "Show the keys"),
-    b(EN, KeyCode::Char('c'), CTRL, Act::Quit, "Quit (saves first)"),
-    b(EN, KeyCode::Char('z'), CTRL, Act::Suspend, "Suspend (fg comes back)"),
-    b(EN, KeyCode::Char('l'), CTRL, Act::Redraw, "Redraw the screen"),
+    ctrl(EN, 'c', Act::Quit, "Quit (saves first)"),
+    ctrl(EN, 'z', Act::Suspend, "Suspend (fg comes back)"),
+    ctrl(EN, 'l', Act::Redraw, "Redraw the screen"),
     ch(EN, ':', Act::Palette(PKind::Commands), "Command palette"),
     b(EI, Enter, NONE, Act::NewLine, "New line, the list or quote continued"),
     b(EI, Tab, NONE, Act::Indent(true), "Indent the list item (else a tab)"),
     b(EI, BackTab, NONE, Act::Indent(false), "Outdent the list item"),
-    b(EI, KeyCode::Char('c'), CTRL, Act::VimEscape, "Normal mode (as Esc)"),
-    b(EI, KeyCode::Char('e'), CTRL, Act::ToggleReading, "Reading view for the tab, as in the window"),
-    b(EI, KeyCode::Char('s'), CTRL, Act::Save, "Save now"),
+    ctrl(EI, 'c', Act::VimEscape, "Normal mode (as Esc)"),
+    ctrl(EI, 'e', Act::ToggleReading, "Reading view for the tab, as in the window"),
+    ctrl(EI, 's', Act::Save, "Save now"),
     b(EI, PageDown, CTRL, Act::NextTab, "Next tab"),
     b(EI, PageUp, CTRL, Act::PrevTab, "Previous tab"),
     b(EI, F(1), NONE, Act::Help, "Show the keys"),
-    b(EV, KeyCode::Char('c'), CTRL, Act::VimEscape, "Normal mode (as Esc)"),
-    b(EV, KeyCode::Char('e'), CTRL, Act::ToggleReading, "Reading view for the tab, as in the window"),
-    b(EV, KeyCode::Char('s'), CTRL, Act::Save, "Save now"),
+    ctrl(EV, 'c', Act::VimEscape, "Normal mode (as Esc)"),
+    ctrl(EV, 'e', Act::ToggleReading, "Reading view for the tab, as in the window"),
+    ctrl(EV, 's', Act::Save, "Save now"),
     b(EV, F(1), NONE, Act::Help, "Show the keys"),
     ch(EV, ':', Act::Palette(PKind::Commands), "Command palette (for Extract)"),
-    b(ES, KeyCode::Char('c'), CTRL, Act::VimEscape, "Stop the search (as Esc)"),
+    ctrl(ES, 'c', Act::VimEscape, "Stop the search (as Esc)"),
     b(ES, F(1), NONE, Act::Help, "Show the keys"),
     // the completion, over the editor in insert mode
+    ctrl(P, 'j', Act::Down, "Next entry"),
+    ctrl(P, 'n', Act::Down, "Next entry"),
     b(P, Down, NONE, Act::Down, "Next entry"),
-    b(P, KeyCode::Char('n'), CTRL, Act::Down, "Next entry"),
+    ctrl(P, 'k', Act::Up, "Previous entry"),
+    ctrl(P, 'p', Act::Up, "Previous entry"),
     b(P, Up, NONE, Act::Up, "Previous entry"),
-    b(P, KeyCode::Char('p'), CTRL, Act::Up, "Previous entry"),
     b(P, Enter, NONE, Act::Pick, "Take it"),
     b(P, Tab, NONE, Act::Pick, "Take it"),
     b(P, Esc, NONE, Act::Dismiss, "Close it"),
-    // after Ctrl-w in the editor (any other key: nothing)
-    ch(W, 'h', Act::FocusTree, "File tree"),
-    b(W, Left, NONE, Act::FocusTree, "File tree"),
-    ch(W, 'l', Act::FocusRight, "Right sidebar"),
-    b(W, Right, NONE, Act::FocusRight, "Right sidebar"),
+    // after Ctrl-w (anywhere but a line typed into)
+    ch(W, 'h', Act::FocusSide { left: true }, "The panel to the left"),
+    b(W, Left, NONE, Act::FocusSide { left: true }, "The panel to the left"),
+    ch(W, 'l', Act::FocusSide { left: false }, "The panel to the right"),
+    b(W, Right, NONE, Act::FocusSide { left: false }, "The panel to the right"),
     ch(W, 'w', Act::FocusNext, "Next panel"),
-    b(W, KeyCode::Char('w'), CTRL, Act::FocusNext, "Next panel"),
+    ctrl(W, 'w', Act::FocusNext, "Next panel"),
     ch(W, 'W', Act::FocusPrev, "Previous panel"),
+    ch(W, 'p', Act::FocusLast, "The panel that had the focus before"),
     ch(W, 'c', Act::Cmd(Command::CloseTab(None)), "Close current tab"),
     // a file changed on disk and here: the dialog takes no other keys
     ch(C, 'r', Act::Answer { reload: true }, "Reload: take the version on disk"),
     ch(C, 'o', Act::Answer { reload: false }, "Overwrite: keep the version here"),
-    b(C, KeyCode::Char('c'), CTRL, Act::Quit, "Quit (the edit goes into a draft)"),
+    ctrl(C, 'c', Act::Quit, "Quit (the edit goes into a draft)"),
     // a picker: the command palette, the quick switcher, the templates, the folders…
+    ctrl(K, 'j', Act::Down, "Next entry"),
+    ctrl(K, 'n', Act::Down, "Next entry"),
     b(K, Down, NONE, Act::Down, "Next entry"),
-    b(K, KeyCode::Char('n'), CTRL, Act::Down, "Next entry"),
+    ctrl(K, 'k', Act::Up, "Previous entry"),
+    ctrl(K, 'p', Act::Up, "Previous entry"),
     b(K, Up, NONE, Act::Up, "Previous entry"),
-    b(K, KeyCode::Char('p'), CTRL, Act::Up, "Previous entry"),
+    ctrl(K, 'f', Act::PageDown, "Page down"),
     b(K, PageDown, NONE, Act::PageDown, "Page down"),
+    ctrl(K, 'b', Act::PageUp, "Page up"),
     b(K, PageUp, NONE, Act::PageUp, "Page up"),
     b(K, Enter, NONE, Act::Enter, "Take it"),
     b(K, Enter, ALT, Act::EnterNewTab, "Take it; a file opens in a new tab"),
-    b(K, KeyCode::Char('t'), CTRL, Act::EnterNewTab, "Take it; a file opens in a new tab"),
+    ctrl(K, 't', Act::EnterNewTab, "Take it; a file opens in a new tab"),
     b(K, Esc, NONE, Act::Escape, "Close"),
-    b(K, KeyCode::Char('c'), CTRL, Act::Escape, "Close"),
+    ctrl(K, 'c', Act::Escape, "Close"),
     // a prompt for a name or a folder
     b(A, Enter, NONE, Act::Enter, "Done"),
     b(A, Esc, NONE, Act::Escape, "Cancel"),
-    b(A, KeyCode::Char('c'), CTRL, Act::Escape, "Cancel"),
+    ctrl(A, 'c', Act::Escape, "Cancel"),
     // a question: delete?
     ch(Y, 'y', Act::Confirm(true), "Yes (Delete)"),
     b(Y, Enter, NONE, Act::Confirm(true), "Yes (Delete)"),
     ch(Y, 'n', Act::Confirm(false), "No (Cancel)"),
     b(Y, Esc, NONE, Act::Confirm(false), "No (Cancel)"),
-    b(Y, KeyCode::Char('c'), CTRL, Act::Confirm(false), "No (Cancel)"),
-    // the help overlay
+    ctrl(Y, 'c', Act::Confirm(false), "No (Cancel)"),
+    // the help overlay (it moves as everywhere)
     b(H, Esc, NONE, Act::Escape, "Close"),
     ch(H, 'q', Act::Escape, "Close"),
     ch(H, '?', Act::Escape, "Close"),
-    ch(H, 'j', Act::Down, "Scroll"),
-    b(H, Down, NONE, Act::Down, "Scroll"),
-    ch(H, 'k', Act::Up, "Scroll"),
-    b(H, Up, NONE, Act::Up, "Scroll"),
-    b(H, PageDown, NONE, Act::PageDown, "Scroll"),
-    b(H, PageUp, NONE, Act::PageUp, "Scroll"),
+    ctrl(H, 'e', Act::ScrollLine { down: true }, "Scroll a line"),
+    ctrl(H, 'y', Act::ScrollLine { down: false }, "Scroll a line"),
 ];
 
 /// A key as the table holds it: a letter carries its case, not Shift (terminals differ in
@@ -518,22 +588,22 @@ fn norm(code: KeyCode, mods: KeyModifiers) -> (KeyCode, KeyModifiers) {
     }
 }
 
-/// What the key `k` stands for in `ctx`: its binding there, else (for a panel) the global
-/// one, (for the completion) the one of the editor in insert mode. The editor, an overlay
-/// and the key after `Ctrl-w` take no global keys: a key not bound there is the editor's,
-/// or nothing. A key let go (where the terminal tells that, Windows) is nothing.
+/// What the key `k` stands for in `ctx`: its binding there, then (for a place that moves,
+/// `MOVING`) the movement's, then (for a panel) the global one; for the completion the one of
+/// the editor in insert mode. The editor, an overlay, a line typed into and the key after a
+/// prefix take no global keys: a key not bound there is the editor's, the line's, or nothing.
+/// A key let go (where the terminal tells that, Windows) is nothing.
 pub fn lookup(ctx: Ctx, k: &KeyEvent) -> Option<Act> {
     if k.kind == KeyEventKind::Release {
         return None;
     }
     let key = norm(k.code, k.modifiers);
     let find = |c: Ctx| KEYS.iter().find(|b| b.ctx == c && norm(b.code, b.mods) == key).map(|b| b.act.clone());
+    let own = find(ctx).or_else(|| if MOVING.contains(&ctx) { find(Ctx::Move) } else { None });
     match ctx {
-        Ctx::Help | Ctx::Conflict | Ctx::Window | Ctx::Editor(_) | Ctx::Picker | Ctx::Prompt | Ctx::Confirm | Ctx::Query | Ctx::Find => find(ctx),
-        Ctx::Complete => find(ctx).or_else(|| find(Ctx::Editor(Vim::Insert))),
-        Ctx::Global | Ctx::Tree | Ctx::Main | Ctx::Right | Ctx::Search | Ctx::Bookmarks => find(ctx).or_else(|| find(Ctx::Global)),
-        // a base and the file recovery move as the note does (no other key of the note's)
-        Ctx::Base | Ctx::Recovery => find(ctx).or_else(|| find(Ctx::Main).filter(|a| matches!(a, Act::Down | Act::Up | Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp | Act::Top | Act::Bottom))).or_else(|| find(Ctx::Global)),
+        Ctx::Complete => own.or_else(|| find(Ctx::Editor(Vim::Insert))),
+        Ctx::Global | Ctx::Tree | Ctx::Main | Ctx::Right | Ctx::Search | Ctx::Bookmarks | Ctx::Base | Ctx::Recovery => own.or_else(|| find(Ctx::Global)),
+        Ctx::Move | Ctx::Help | Ctx::Conflict | Ctx::Window | Ctx::G | Ctx::Z | Ctx::Editor(_) | Ctx::Picker | Ctx::Prompt | Ctx::Confirm | Ctx::Query | Ctx::Find => own,
     }
 }
 
@@ -568,9 +638,11 @@ pub fn key_name(code: KeyCode, mods: KeyModifiers) -> String {
 }
 
 /// The key `act` is on, as the help names it: the first one the table has for it everywhere,
-/// else in the note (for the command palette); empty where it is on none.
+/// else in the note, else after a prefix there (`zM`, for the command palette); empty where it
+/// is on none.
 pub fn key_of(act: &Act) -> String {
-    [Ctx::Global, Ctx::Main].into_iter().find_map(|c| KEYS.iter().find(|b| b.ctx == c && b.act == *act)).map_or(String::new(), |b| key_name(b.code, b.mods))
+    let places = [(Ctx::Global, ""), (Ctx::Main, ""), (Ctx::Move, ""), (Ctx::Z, "z"), (Ctx::G, "g"), (Ctx::Window, "Ctrl-w ")];
+    places.into_iter().find_map(|(c, lead)| KEYS.iter().find(|b| b.ctx == c && b.act == *act).map(|b| format!("{lead}{}", key_name(b.code, b.mods)))).unwrap_or_default()
 }
 
 /// The help: for each place, in the order of the table, what the keys do and which keys do it.

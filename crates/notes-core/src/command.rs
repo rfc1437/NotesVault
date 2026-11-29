@@ -134,11 +134,21 @@ pub fn catalogue() -> Vec<Entry> {
 /// as shown or in English, matches; the best match first, equal matches (and all of them for
 /// an empty search) in the alphabetical order of the names shown. The names come back as shown.
 pub fn rank<T>(entries: Vec<(&'static str, String, T)>, q: &str) -> Vec<(String, String, T)> {
-    let tr = crate::i18n::tr;
-    let mut v: Vec<(usize, (&str, String, T))> = entries.into_iter().filter_map(|c| fuzzy(q, tr(c.0)).or_else(|| fuzzy(q, c.0)).map(|s| (s, c))).collect();
-    // best match first; equal matches (and an empty search) in alphabetical order
-    v.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then_with(|| tr(a.0).to_lowercase().cmp(&tr(b.0).to_lowercase())));
-    v.into_iter().map(|(_, (n, k, a))| (tr(n).to_string(), k, a)).collect()
+    // the name shown is looked up once for each entry: the order compares what was looked up,
+    // never the language as it is at the moment of a comparison (a sort whose keys change
+    // under it is no order, and Rust's sort may panic on one)
+    let mut v: Vec<(usize, String, (String, String, T))> = entries
+        .into_iter()
+        .filter_map(|(en, k, a)| {
+            let shown = crate::i18n::tr(en).to_string();
+            let score = fuzzy(q, &shown).or_else(|| fuzzy(q, en))?;
+            Some((score, shown.to_lowercase(), (shown, k, a)))
+        })
+        .collect();
+    // best match first; equal matches (and an empty search) in alphabetical order, names that
+    // differ in case alone by the name itself (so the order never depends on the input's)
+    v.sort_by(|(sa, la, (na, ..)), (sb, lb, (nb, ..))| sa.cmp(sb).then_with(|| la.cmp(lb)).then_with(|| na.cmp(nb)));
+    v.into_iter().map(|(_, _, e)| e).collect()
 }
 
 /// The files a picker offers.
@@ -215,6 +225,37 @@ mod tests {
         assert!(candidates(&v, Pool::Files, "roadm").is_empty() && candidates(&v, Pool::Notes, "roadm").is_empty());
         assert_eq!(candidates(&v, Pool::Switcher, "oth")[0].1, PathBuf::from("Other.md"));
         let _ = fs::remove_dir_all(d);
+    }
+
+    /// The palette's order is a total order of the entries, whatever order they come in: the
+    /// best match first, equal ones by the name shown (case aside), in either language. (A
+    /// comparison that looked the language up each time was none once another thread switched
+    /// it: the sort panicked.)
+    #[test]
+    fn the_palette_order_is_total() {
+        let names: Vec<&'static str> = catalogue().iter().map(|e| e.name).chain(["Zeta", "alpha", "Alpha", "Search in all files", "Open settings", "Ö umlaut"]).collect();
+        for lang in [0, 1] {
+            crate::i18n::set_lang(lang);
+            for q in ["", "n", "new", "open", "tab", "bases", "note", "x", "Ö"] {
+                let ranked = |order: &[&'static str]| rank(order.iter().map(|n| (*n, String::new(), *n)).collect(), q).into_iter().map(|(_, _, n)| n).collect::<Vec<_>>();
+                let want = ranked(&names);
+                // a total order sorts every arrangement alike: reversed, rotated, swapped in pairs
+                let mut rev = names.clone();
+                rev.reverse();
+                assert_eq!(ranked(&rev), want, "{q:?}");
+                for i in 0..names.len() {
+                    let mut rot = names.clone();
+                    rot.rotate_left(i);
+                    let mut swapped = names.clone();
+                    swapped.swap(i, (i + 1) % names.len());
+                    assert_eq!((ranked(&rot), ranked(&swapped)), (want.clone(), want.clone()), "{q:?}");
+                }
+                // and each pair in the order the score and the name shown say
+                let key = |n: &str| (fuzzy(q, crate::i18n::tr(n)).or_else(|| fuzzy(q, n)).unwrap(), crate::i18n::tr(n).to_lowercase(), crate::i18n::tr(n).to_string());
+                assert!(want.windows(2).all(|w| key(w[0]) <= key(w[1])), "{q:?}: {want:?}");
+            }
+        }
+        crate::i18n::set_lang(0);
     }
 
     /// A file moves into any folder but its own, a folder not into itself or what it holds.

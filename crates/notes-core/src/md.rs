@@ -3,6 +3,53 @@
 
 pub mod doc;
 
+use std::borrow::Cow;
+
+/// How the lines of a file end: `\n` or `\r\n`. A note is held with `\n` alone (see
+/// `crate::note::Note`) and written with the style its file was read with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Eol {
+    #[default]
+    Lf,
+    Crlf,
+}
+
+/// The line-ending style of `text`: the one most of its line breaks have; on a tie the one of
+/// its first. `None` where it has no line break. A break with one or more `\r` before its
+/// `\n` is a `\r\n` (a file converted twice has `\r\r\n`); a `\r` that ends no line (an old
+/// Mac line end) is no line break and is left as it is everywhere.
+pub fn line_ending(text: &str) -> Option<Eol> {
+    let (mut crlf, mut lf, mut first) = (0usize, 0usize, None);
+    for (i, _) in text.match_indices('\n') {
+        let eol = if text[..i].ends_with('\r') { Eol::Crlf } else { Eol::Lf };
+        *if eol == Eol::Crlf { &mut crlf } else { &mut lf } += 1;
+        first.get_or_insert(eol);
+    }
+    first.map(|first| if crlf == lf { first } else if crlf > lf { Eol::Crlf } else { Eol::Lf })
+}
+
+/// `text` with every line break in the style `eol` (each `\r` right before a `\n` goes with
+/// it); the same text, not copied, where it has that style throughout.
+pub fn unify(text: &str, eol: Eol) -> Cow<'_, str> {
+    if eol == Eol::Lf && !text.contains("\r\n") {
+        return Cow::Borrowed(text);
+    }
+    let nl = if eol == Eol::Lf { "\n" } else { "\r\n" };
+    let (mut out, mut rest, mut same) = (String::with_capacity(text.len() + text.len() / 32), text, true);
+    while let Some(i) = rest.find('\n') {
+        let line = rest[..i].trim_end_matches('\r');
+        same &= rest[line.len()..=i] == *nl;
+        out.push_str(line);
+        out.push_str(nl);
+        rest = &rest[i + 1..];
+    }
+    if same {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
 /// The words and the characters of a note's text, as the status bar counts them.
 pub fn counts(text: &str) -> (usize, usize) {
     (text.split_whitespace().count(), text.chars().count())
@@ -707,6 +754,45 @@ fn inline_marks(s: &str) -> Vec<(usize, usize, Mark)> {
 
 #[cfg(test)]
 mod tests {
+    use super::{Eol, line_ending, unify};
+    use std::borrow::Cow;
+
+    /// The style is the one of most line breaks, of the first on a tie, none without a
+    /// break; `\r` before a `\n` (also several) makes a `\r\n`, a `\r` elsewhere is no break.
+    #[test]
+    fn the_line_ending_style_is_the_majority() {
+        let cases: [(&str, Option<Eol>); 10] = [
+            ("", None),
+            ("one line", None),
+            ("old\rmac\r", None),
+            ("a\nb\n", Some(Eol::Lf)),
+            ("a\r\nb\r\n", Some(Eol::Crlf)),
+            ("a\r\nb\r\nc\nd", Some(Eol::Crlf)),
+            ("a\nb\nc\r\nd", Some(Eol::Lf)),
+            ("a\r\nb\nc", Some(Eol::Crlf)),
+            ("a\nb\r\nc", Some(Eol::Lf)),
+            ("a\r\r\nb\r\r\n", Some(Eol::Crlf)),
+        ];
+        for (t, eol) in cases {
+            assert_eq!(line_ending(t), eol, "{t:?}");
+        }
+    }
+
+    /// Every break in the one style, each `\r` right before a `\n` with it; a lone `\r`
+    /// stays; a text already in that style is not copied.
+    #[test]
+    fn unify_puts_every_break_in_one_style() {
+        assert_eq!(unify("a\r\nb\nc\r\r\nd\re", Eol::Lf), "a\nb\nc\nd\re");
+        assert_eq!(unify("a\r\nb\nc\r\r\nd\re\n", Eol::Crlf), "a\r\nb\r\nc\r\nd\re\r\n");
+        for (t, eol) in [("a\nb\n", Eol::Lf), ("a\r\nb", Eol::Crlf), ("x\ry", Eol::Lf), ("x\ry", Eol::Crlf), ("", Eol::Crlf)] {
+            assert!(matches!(unify(t, eol), Cow::Borrowed(b) if b == t), "{t:?}");
+        }
+        // back and forth: a text in one style comes back byte for byte
+        for t in ["a\r\nb\r\n", "\r\n\r\n", "ä\r\n😀"] {
+            assert_eq!(unify(&unify(t, Eol::Lf), Eol::Crlf), t);
+        }
+    }
+
     /// What folds, a fold one step further and back, and a link opening the folds over it.
     #[test]
     fn folds_step_and_open() {

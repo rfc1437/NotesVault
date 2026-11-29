@@ -82,7 +82,7 @@ fn a_rename_follows_links_and_refuses_a_name_taken() {
     assert!(welcome.contains("[[Renamed]]") && !welcome.contains("[[Sample]]"), "{welcome}");
     assert_eq!(app.core.ws.tab(), note("Renamed.md"));
     // a folder, from the tree
-    typ(&mut app, "<Tab>g");
+    typ(&mut app, "<Tab>gg");
     typ(&mut app, "r");
     assert_eq!(asked(&app).map(|a| a.1), Some("Projects".into()));
     typ(&mut app, "Work<Enter>");

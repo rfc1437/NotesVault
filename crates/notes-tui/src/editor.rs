@@ -3,12 +3,17 @@
 //! and a text the core changed otherwise (a reload from disk, a command, a conflict answered)
 //! is taken over (`App::pull`). The editor keeps only what the core has no place for: the
 //! cursor, the vim mode, the undo history, the viewport. One per tab, while the tab shows
-//! that note. A note whose every line ends in `\r\n` is edited without the `\r`s, which come
-//! back on each line when the text goes to the core (`Ed::crlf`): one that is not edited is
-//! the same text, byte for byte, and is not written.
+//! that note. edtui is the patched copy in `vendor/edtui` (lines wrap at words; vim's
+//! operators, motions, text objects and counts); the app's own edits in insert mode go
+//! through it (`EditorState::host_edit`), so `u` and `.` take them with the insert session
+//! they are in, and `>>`/`<<` shift a line as Tab does a list item (`edit::indent_line`). The core holds a note's text with `\n` alone and writes it with the line ends
+//! of its file (`notes_core::note::Note::eol`): the buffer holds no `\r` at a line's end, and
+//! a note that is only looked at here is the same text and is not written.
 use edtui::actions::SwitchMode;
 use edtui::clipboard::ClipboardTrait;
 use edtui::{EditorEventHandler, EditorMode, EditorState, Index2, Lines};
+use notes_core::edit;
+use notes_core::md::{Eol, unify};
 use notes_core::vault::Made;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -62,37 +67,43 @@ pub struct Ed {
     pub dismissed: Option<String>,
     /// the entry selected in the completion
     pub pick: usize,
-    /// the note's lines end in `\r\n`: the buffer holds them without the `\r`
-    pub crlf: bool,
+}
+
+/// edtui's state for `text`: the clipboard shared, `>>`/`<<` as Tab on a list item.
+fn state_of(text: &str, clip: &Clip) -> EditorState {
+    let mut st = EditorState::new(rows(text));
+    st.set_clipboard(clip.clone());
+    st.set_line_shift(|line, more| {
+        let mut l = line.to_string();
+        edit::indent_line(&mut l, 0, more);
+        l
+    });
+    st
 }
 
 impl Ed {
     pub fn new(rel: PathBuf, text: &str, made: Made, clip: &Clip) -> Ed {
-        let crlf = crlf(text);
-        let mut st = EditorState::new(rows(text, crlf));
-        st.set_clipboard(clip.clone());
-        Ed { rel, state: RefCell::new(st), keys: EditorEventHandler::vim_mode(), on: false, made, dismissed: None, pick: 0, crlf }
+        Ed { rel, state: RefCell::new(state_of(text, clip)), keys: EditorEventHandler::vim_mode(), on: false, made, dismissed: None, pick: 0 }
     }
 
-    /// The buffer holds `text` (`same`, its line ends as this editor holds them).
+    /// The buffer holds `text`, whatever its line ends (`same`).
     pub fn holds(&self, text: &str) -> bool {
-        same_rows(&self.state.borrow().lines, text, self.crlf)
+        same(&self.state.borrow().lines, &unify(text, Eol::Lf))
     }
 
-    /// The text of the buffer, its line ends as the note has them.
+    /// The text of the buffer, with `\n` alone: the core writes it in the note's style.
     pub fn text(&self) -> String {
-        text_rows(&self.state.borrow().lines, self.crlf)
+        text_of(&self.state.borrow().lines)
     }
 
     pub fn vim(&self) -> Vim {
         Vim::of(self.state.borrow().mode)
     }
 
-    /// The cursor, as a char of the text (where the buffer leaves out the `\r`s, one for each
-    /// line above it).
+    /// The cursor, as a char of the text (the core's has no `\r` at a line's end either).
     pub fn ci(&self) -> usize {
         let st = self.state.borrow();
-        ci_of(&st.lines, st.cursor) + if self.crlf { st.cursor.row.min(st.lines.len().saturating_sub(1)) } else { 0 }
+        ci_of(&st.lines, st.cursor)
     }
 
     /// Take `text` over (the core's, changed elsewhere): the cursor stays on its line and
@@ -102,24 +113,29 @@ impl Ed {
     pub fn reload(&mut self, text: &str, clip: &Clip) {
         let st = self.state.get_mut();
         let (cur, mode, view) = (st.cursor, st.mode, st.viewport_offset());
-        self.crlf = crlf(text);
-        let mut new = EditorState::new(rows(text, self.crlf));
-        new.set_clipboard(clip.clone());
-        new.mode = if mode == EditorMode::Visual { EditorMode::Normal } else { mode };
+        let mut new = state_of(text, clip);
         new.cursor = clamp(&new.lines, cur);
         new.set_viewport_offset(view.0, view.1);
+        match mode {
+            // (an insert session of its own: one undo step back to the text taken over)
+            EditorMode::Insert => new.execute(SwitchMode(EditorMode::Insert)),
+            EditorMode::Visual => {}
+            m => new.mode = m,
+        }
         *st = new;
     }
 
-    /// Put `text` in the buffer with the cursor at char `ci`: an edit the app made itself
-    /// (`edit::on_enter`, a completion…). The undo history stays: in insert mode the step
-    /// taken when it began covers it.
-    pub fn set(&mut self, text: &str, ci: usize) {
-        let st = self.state.get_mut();
-        // (the row and column of the char in the text as it is, the column inside the buffer's row)
-        let at = pos_of(&lines_of(text), ci);
-        st.lines = rows(text, self.crlf);
-        st.cursor = clamp(&st.lines, at);
+    /// An edit the app makes itself (`edit::on_enter`, a completion…): `f` changes the text
+    /// at the cursor (a char of it) and gives the new cursor, or none where it changed
+    /// nothing. It is done as an edit of edtui's host: in insert mode part of the session's
+    /// undo step, and replayed with it by `.` (`f` runs again where the cursor is then).
+    pub fn edit(&mut self, f: impl Fn(&mut String, usize) -> Option<usize> + 'static) {
+        self.state.get_mut().host_edit(move |st| {
+            let mut text = text_of(&st.lines);
+            if let Some(ci) = f(&mut text, ci_of(&st.lines, st.cursor)) {
+                put(st, &text, ci);
+            }
+        });
     }
 
     /// Back to normal mode, with nothing half typed of a key sequence (a `d` that waits for
@@ -133,6 +149,14 @@ impl Ed {
     }
 }
 
+/// `text` in the buffer with the cursor at char `ci` (the row and column of the char in the
+/// text as it is, the column inside the buffer's row).
+fn put(st: &mut EditorState, text: &str, ci: usize) {
+    let at = pos_of(&lines_of(text), ci);
+    st.lines = rows(text);
+    st.cursor = clamp(&st.lines, at);
+}
+
 /// The text as edtui holds it: a row per line, split at `\n` alone (a `\r` stays in its row,
 /// so the text comes back byte for byte); an empty text is one empty row.
 pub fn lines_of(text: &str) -> Lines {
@@ -144,52 +168,9 @@ pub fn text_of(lines: &Lines) -> String {
     lines.to_string()
 }
 
-/// Every line of `text` ends in `\r\n` (and there is a line break).
-pub fn crlf(text: &str) -> bool {
-    text.contains('\n') && text.match_indices('\n').all(|(i, _)| text[..i].ends_with('\r'))
-}
-
-/// The buffer of `text`: `lines_of`, and where `crlf`, without the `\r` before each `\n`.
-pub fn rows(text: &str, crlf: bool) -> Lines {
-    if !crlf {
-        return lines_of(text);
-    }
-    let parts: Vec<&str> = text.split('\n').collect();
-    let n = parts.len();
-    Lines::new(parts.into_iter().enumerate().map(|(i, l)| if i + 1 < n { l.strip_suffix('\r').unwrap_or(l) } else { l }.chars().collect()).collect::<Vec<Vec<char>>>())
-}
-
-/// The text of a buffer made by `rows`.
-pub fn text_rows(lines: &Lines, crlf: bool) -> String {
-    if !crlf {
-        return text_of(lines);
-    }
-    lines.iter_row().map(|r| r.iter().collect::<String>()).collect::<Vec<_>>().join("\r\n")
-}
-
-/// The buffer made by `rows` holds `text`: every line but the last one with its `\r`.
-pub fn same_rows(lines: &Lines, text: &str, crlf: bool) -> bool {
-    if !crlf {
-        return same(lines, text);
-    }
-    let parts: Vec<&str> = text.split('\n').collect();
-    let n = parts.len();
-    let mut rows = lines.iter_row();
-    for (i, l) in parts.into_iter().enumerate() {
-        let l = if i + 1 < n {
-            match l.strip_suffix('\r') {
-                Some(l) => l,
-                None => return false,
-            }
-        } else {
-            l
-        };
-        match rows.next() {
-            Some(r) if r.iter().copied().eq(l.chars()) => {}
-            _ => return false,
-        }
-    }
-    rows.next().is_none()
+/// The buffer of a note's `text`: `lines_of` it with `\n` alone, whatever line ends it has.
+pub fn rows(text: &str) -> Lines {
+    lines_of(&unify(text, Eol::Lf))
 }
 
 /// The buffer holds `text`. Compared row by row without making a text of the buffer: what a

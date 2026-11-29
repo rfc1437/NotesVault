@@ -34,8 +34,10 @@ base you can browse, search and see as a graph.
 - Pictures and files dragged into the window or pasted from the clipboard are copied into
   the vault and embedded with `![[…]]`. Embedded notes are shown inline.
 - PDFs open in a page viewer and audio files in a player, as tabs or embedded in notes.
-- Notes save automatically as you type. File recovery keeps snapshots of edited notes
-  (every few minutes, kept for a week by default) that you can look at and restore.
+- Notes save automatically as you type, with the line endings their file has (`\r\n` or `\n`;
+  mixed ones become the kind most lines have, once the note is edited). File recovery keeps
+  snapshots of edited notes (every few minutes, kept for a week by default) that you can look
+  at and restore.
 - Changes that other programs (an editor, a sync tool) make to the vault show up at once: the
   system reports them, and open notes are reloaded in place with the cursor, selection and
   scroll position kept. If a note was edited here at the same time, a dialog asks whether to
@@ -113,7 +115,7 @@ notes-vault --tui [VAULT_DIR]    # the same, from the window's program
 
 Without a folder it opens the vault that was open last. `notes-vault-tui --keys` prints all
 keys; `?` shows them in the app. A note opens in the reading view; `i` or `e` edits it in a
-vim-style editor.
+vim-style editor (lines wrap at words; vim's operators, motions, text objects and counts).
 
 ```text
  Ideas
@@ -146,15 +148,15 @@ vim-style editor.
 | --- | --- |
 | `?` / `F1` | all keys for where you are |
 | `q` | quit (saves first) |
-| `Tab` / `Shift-Tab` | next / previous panel (file tree, note, right sidebar) |
+| `Tab` / `Shift-Tab`, `Ctrl-w` `h` / `l` | next / previous panel (file tree, note, right sidebar), the panel to the left / right |
 | `Ctrl-o` | quick switcher: open or create a note |
 | `:` / `Ctrl-p` | command palette |
-| `/` | search in all files |
-| `j` `k` `g` `G` `Space` | move and scroll |
+| `S` | search in all files (`/` too, but in the note `/` finds in the note) |
+| `j` `k` `h` `l` `gg` `G` `Ctrl-d` `Ctrl-u` `Ctrl-f` `Ctrl-b` | move, the same in every list and view (the arrows and `PgDn` `PgUp` `Home` `End` too); in a line typed into `Ctrl-j` `Ctrl-k` |
 | `n` / `N`, `Enter` | next / previous link, task or property; follow, check or edit it |
 | `i` / `e` | edit in insert / normal mode; `Esc` back to the reading view |
 | `Ctrl-s` | save now (edits are also saved as you type) |
-| `]` / `[`, `x` | next / previous tab, close the tab |
+| `gt` / `gT`, `]` / `[`, `x` | next / previous tab, close the tab |
 | `B` / `O` | right sidebar: backlinks / outline |
 | `Ctrl-z` | suspend (`fg` comes back) |
 
@@ -176,6 +178,11 @@ crates:
   canvas files, snapshots, settings, commands.
 - `crates/notes-tui`: the terminal frontend (ratatui, crossterm, edtui) and the
   `notes-vault-tui` program.
+
+The terminal's editor is a patched copy of the `edtui` crate in `vendor/edtui` (word wrap, more
+of vim), used through `[patch.crates-io]`; it is not a workspace member, its own tests run with
+`cargo test --manifest-path vendor/edtui/Cargo.toml`. `vendor/edtui/VENDORED.md` says what was
+changed and how to take a new upstream version.
 
 ```sh
 cargo run --release        # start the app
@@ -273,9 +280,14 @@ makes from it:
 | `src/icons.rs` | line icons drawn in code |
 | `crates/notes-core/` | the core of both frontends; `i18n.rs` the interface language, `mathtext.rs` math as Unicode text, `demo.rs` the sample vault |
 | `crates/notes-tui/` | the terminal frontend and `notes-vault-tui` |
+| `vendor/edtui/` | the terminal's editor: edtui 0.11.9, patched (third-party, MIT) |
 | `packaging/` | icon and the macOS and Windows release scripts |
 | `TUIGAP.md` | what the terminal frontend supports, and its keys |
 
 ## License
 
 [MIT](LICENSE)
+
+`vendor/edtui` is third-party code: edtui by Philipp Reiter, MIT licensed
+([vendor/edtui/LICENSE.md](vendor/edtui/LICENSE.md)), with patches of its forks and of this
+project.

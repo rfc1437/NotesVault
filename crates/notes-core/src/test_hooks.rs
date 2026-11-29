@@ -55,6 +55,49 @@ thread_local! {
     pub static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
+/// Held exclusively while a child process of a test lives (`spawn`, `output`), shared while
+/// the lock of a stage folder is tried (`stage::claim`): one for the whole process, not per
+/// thread. A child holds a copy of every file the process has open from its fork until its
+/// exec has closed them, so a lock one test let go meanwhile still looks held
+/// (`Claim::Live`) to that test's next claim, as if another program were running. Waiting
+/// for the spawn is not enough: it returns once the child has begun its exec, and the copies
+/// go a little later (measured: up to 9 ms for the test binary). When the child has ended,
+/// they are gone.
+pub static FORKS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// A child of a test, and the gate (`FORKS`) it holds until it is dropped.
+pub struct Gated {
+    pub child: std::process::Child,
+    _gate: std::sync::RwLockWriteGuard<'static, ()>,
+}
+
+impl std::ops::Deref for Gated {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for Gated {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        &mut self.child
+    }
+}
+
+/// `cmd` started under the gate (`FORKS`), which stays shut until the `Gated` is dropped
+/// (after `wait`): a test that starts a child does it through this or `output`.
+pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<Gated> {
+    let gate = FORKS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(Gated { child: cmd.spawn()?, _gate: gate })
+}
+
+/// `cmd` run to its end under the gate, its output kept (as `Command::output`).
+pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    let Gated { child, _gate } = spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    child.wait_with_output()
+}
+
 /// The record in a stage folder that says it is ours (`stage::Stage`), and the first line of
 /// the record an earlier version wrote: tests lay out folders as that version left them.
 pub const OWNER: &str = crate::stage::OWNER;

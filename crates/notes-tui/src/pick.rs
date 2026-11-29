@@ -59,7 +59,14 @@ impl Field {
         let before = self.text.clone();
         let n = self.text.chars().count();
         let all = std::mem::take(&mut self.all);
-        match k.code {
+        // Ctrl-h is Backspace where a terminal sends `^H` for it (crossterm reports Ctrl-h
+        // then), Ctrl-d the char under the cursor, as in a shell
+        let code = match k.code {
+            KeyCode::Char('h') if ctrl => KeyCode::Backspace,
+            KeyCode::Char('d') if ctrl => KeyCode::Delete,
+            c => c,
+        };
+        match code {
             KeyCode::Char(c) if !ctrl && !k.modifiers.contains(KeyModifiers::ALT) => {
                 self.all = all;
                 self.insert(&c.to_string());

@@ -318,13 +318,14 @@ impl Vault {
         }
         // what another program wrote in the meantime is shown first: nothing is merged into,
         // or out of, a text that was never seen
-        if let Some(r) = [&cur, &target].into_iter().find(|r| read_text(&v.join(r)).ok() != self.note(r).map(|n| n.text.clone())) {
+        if let Some(r) = [&cur, &target].into_iter().find(|r| read_text(&v.join(r)).ok() != self.note(r).map(|n| n.file_text().into_owned())) {
             let why = tr("“{}” was changed by another program").replace("{}", &rel_str(r));
             self.refresh_into(docs, &mut fx);
             fx.push(fail(&why));
             return fx;
         }
         let src = self.note(&cur).map(|n| n.text.clone()).unwrap_or_default();
+        let src_file = self.note(&cur).map(|n| n.file_text().into_owned()).unwrap_or_default();
         let body = &src[crate::props::parse(&src).map_or(0, |(_, s)| src.split('\n').take(s).map(|l| l.len() + 1).sum::<usize>().min(src.len()))..];
         let mut t = self.note(&target).map(|n| n.text.clone()).unwrap_or_default();
         if !t.is_empty() && !t.ends_with('\n') {
@@ -341,6 +342,9 @@ impl Vault {
         if let Some(linked) = crate::md::retarget(&t, &*relink) {
             t = linked;
         }
+        // what the target's file is to hold: the merged text in the target's style, the
+        // source's lines with it
+        let t = crate::md::unify(&t, self.note(&target).map(|n| n.eol).unwrap_or_default()).into_owned();
         let unread = self.unread_referrer(&*relink, &*docs);
         drop(relink);
         if let Some(unread) = unread {
@@ -352,7 +356,7 @@ impl Vault {
         // goes down) is finished or undone from that when the vault is opened again: see
         // `recover`.
         let at = v.join(&target);
-        let old_target = self.note(&target).map(|n| n.text.clone());
+        let old_target = self.note(&target).map(|n| n.file_text().into_owned());
         let changed = |rel: &Path| tr("“{}” was changed by another program").replace("{}", &rel_str(rel));
         let kept_in = |rel: &Path| tr("a version is kept in “{}”").replace("{}", &rel_str(rel));
         // A target that is a link is merged into the file the link leads to, and the links
@@ -402,7 +406,7 @@ impl Vault {
         // Both notes must still be what was read: another program may have written either
         // one meanwhile (see `Stage::publish_with` for the target, which must also still be
         // there: one that was moved away is not made anew).
-        let (published, kept) = if read_text(&binned).ok().as_deref() != Some(src.as_str()) {
+        let (published, kept) = if read_text(&binned).ok().as_deref() != Some(src_file.as_str()) {
             (Published::Failed(changed(&cur)), None)
         } else {
             #[cfg(any(test, feature = "test-hooks"))]

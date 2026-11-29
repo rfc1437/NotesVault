@@ -275,7 +275,7 @@ fn window_keys_move_the_focus() {
     typ(&mut app, "i<Esc>");
     typ(&mut app, "<C-w>");
     assert_eq!(app.ctx(), Ctx::Window);
-    assert!(screen(&app).contains("Ctrl-w: h tree"));
+    assert!(screen(&app).contains("Ctrl-w: h left, l right"));
     typ(&mut app, "h");
     assert_eq!((app.focus, app.editor().is_some()), (Focus::Tree, true));
     assert!(screen(&app).lines().last().unwrap().starts_with(" NORMAL"));
@@ -393,4 +393,161 @@ fn the_editor_on_the_screen() {
     │ r Reload    o Overwrite                                      │
  NOR└──────────────────────────────────────────────────────────────┘  V",
     );
+}
+
+
+const PROSE: &str = "Notes are prose: a paragraph is one long line, and the editor wraps it at the blanks between words, never inside a word, so that it reads as the reading view does.";
+
+/// The cursor on the screen as last drawn (column, row).
+fn on_screen(app: &App) -> (u16, u16) {
+    let _ = screen(app);
+    let p = app.editor().unwrap().state.borrow().cursor_screen_position().expect("drawn");
+    (p.x, p.y)
+}
+
+/// A long line of prose wraps at the blanks between words, in the column of the note; the
+/// text stays one line (nothing is written for it). `$`, `gj`, `gk` move over the rows as
+/// shown, `j` to the next line of the text, and the wheel three rows.
+#[test]
+fn a_long_line_wraps_at_words() {
+    let note = format!("# Wrap\n\n{PROSE}\n\n- one\n");
+    let (d, mut app) = app("ed-wrap", &[("Welcome.md", &note)], 60, 12);
+    typ(&mut app, "e");
+    let s = screen(&app);
+    let rows: Vec<&str> = s.lines().skip(4).take(5).map(|l| l.split_once('│').map_or("", |(_, r)| r.trim())).collect();
+    assert_eq!(rows, ["Notes are prose: a paragraph is one", "long line, and the editor wraps it", "at the blanks between words, never", "inside a word, so that it reads as", "the reading view does."], "{s}");
+    assert_eq!(text(&app, "Welcome.md"), note, "the text is not changed");
+    app.tick(Instant::now() + AUTOSAVE * 3);
+    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), note);
+    // `$`: the last char of the line, on the last row
+    typ(&mut app, "jj$");
+    assert_eq!(cursor(&app), Index2::new(2, PROSE.chars().count() - 1));
+    let b = super::buffer(&app);
+    let (x, y) = find(&b, "the reading view does.").unwrap();
+    assert_eq!(on_screen(&app), (x + 21, y));
+    // screen rows: the same column a row up and down; `j` the next line of the text
+    typ(&mut app, "0gj");
+    assert_eq!(cursor(&app), Index2::new(2, PROSE.find("long").unwrap()));
+    typ(&mut app, "3lgjgj");
+    assert_eq!(cursor(&app), Index2::new(2, PROSE.find("ide a word").unwrap()));
+    typ(&mut app, "gk");
+    assert_eq!(cursor(&app), Index2::new(2, PROSE.find("the blanks").unwrap()));
+    typ(&mut app, "g0");
+    assert_eq!(cursor(&app), Index2::new(2, PROSE.find("at the blanks").unwrap()));
+    typ(&mut app, "j");
+    assert_eq!(cursor(&app).row, 3);
+    // the wheel: three screen rows of the wrapped line
+    typ(&mut app, "k0");
+    let (_, y) = on_screen(&app);
+    app.apply(Act::Wheel { x: 30, y, down: true });
+    assert_eq!(cursor(&app), Index2::new(2, PROSE.find("inside a word").unwrap()));
+}
+
+/// The completion opens under what is typed also on a wrapped row of a long line.
+#[test]
+fn the_completion_goes_with_a_wrapped_row() {
+    let (_d, mut app) = app("ed-wrap-complete", &[("Welcome.md", PROSE), ("Plan.md", "plan")], 60, 16);
+    typ(&mut app, "eA [[Pl");
+    assert_eq!(app.ctx(), Ctx::Complete);
+    let (cx, cy) = on_screen(&app);
+    let b = super::buffer(&app);
+    assert_eq!(find(&b, "the reading view does. [[Pl").map(|(_, y)| y), Some(cy), "the cursor on the line's last row");
+    let (bx, by) = find(&b, "┌").expect("the list");
+    assert_eq!(by, cy + 1, "under the cursor's row");
+    assert!(bx <= cx && cx - bx <= 6, "under what is typed: {bx} {cx}");
+    assert_eq!(find(&b, "│ Plan").map(|(_, y)| y), Some(cy + 2));
+    // taken: the link is marked where it is, on the wrapped row (`md::source_marks`)
+    typ(&mut app, "<Enter> and #tag<Esc>");
+    let b = super::buffer(&app);
+    let (lx, ly) = find(&b, "[[Plan]]").unwrap();
+    assert_eq!(ly, cy, "{}", screen(&app));
+    let underlined = |x: u16| b[(x, ly)].modifier.contains(ratatui::style::Modifier::UNDERLINED);
+    assert!((lx..lx + 8).all(underlined) && !underlined(lx - 2) && !underlined(lx + 9));
+    // (and the selection of visual mode, over rows)
+    typ(&mut app, "0vgj");
+    let b = super::buffer(&app);
+    let (sx, sy) = find(&b, "Notes are prose").unwrap();
+    let marked = |x: u16, y: u16| b[(x, y)].modifier.contains(ratatui::style::Modifier::REVERSED);
+    assert!(marked(sx, sy) && marked(sx + 20, sy) && marked(sx + 34, sy), "the first row whole");
+}
+
+/// Counts, operators and text objects through the app's keys: what they do is the core's text
+/// at once, and `u` takes it back.
+#[test]
+fn vim_changes_with_counts() {
+    let (_d, mut app) = app("ed-vim", &[("Welcome.md", "abcdef ghi\none\ntwo\nthree\n- item\nfirst\n   second")], 80, 12);
+    typ(&mut app, "e3x");
+    assert!(text(&app, "Welcome.md").starts_with("def ghi\n"));
+    typ(&mut app, "j2dd");
+    assert_eq!(text(&app, "Welcome.md"), "def ghi\nthree\n- item\nfirst\n   second");
+    typ(&mut app, "u");
+    assert_eq!(text(&app, "Welcome.md"), "def ghi\none\ntwo\nthree\n- item\nfirst\n   second");
+    typ(&mut app, "ggwciwxyz<Esc>");
+    assert!(text(&app, "Welcome.md").starts_with("def xyz\n"), "{}", text(&app, "Welcome.md"));
+    // `>>` shifts a list item as Tab does (`edit::indent_line`), `<<` back
+    typ(&mut app, "4j>>");
+    assert!(text(&app, "Welcome.md").contains("\n\t- item\n"), "{}", text(&app, "Welcome.md"));
+    typ(&mut app, "<<><<>");
+    assert!(text(&app, "Welcome.md").contains("\n- item\n"));
+    // J joins with one space, the next line's indent gone
+    typ(&mut app, "jJ");
+    assert!(text(&app, "Welcome.md").ends_with("\nfirst second"), "{}", text(&app, "Welcome.md"));
+    // (the cursor is on the space J put in)
+    typ(&mut app, "d3w");
+    assert!(text(&app, "Welcome.md").ends_with("\nfirst"), "d3w past the end: to the line's end");
+}
+
+/// `.` repeats an insert with what the app did in it (Enter continuing the list, Tab
+/// indenting the item, a completion taken), and `u` takes such an insert back in one step.
+#[test]
+fn dot_and_undo_take_the_apps_own_edits() {
+    let (_d, mut app) = app("ed-dot", &[("Welcome.md", "- one\n- two"), ("Plan.md", "plan")], 80, 12);
+    typ(&mut app, "eA<Enter>new<Esc>");
+    assert_eq!(text(&app, "Welcome.md"), "- one\n- new\n- two");
+    typ(&mut app, "j.");
+    assert_eq!(text(&app, "Welcome.md"), "- one\n- new\n- two\n- new");
+    typ(&mut app, "u");
+    assert_eq!(text(&app, "Welcome.md"), "- one\n- new\n- two", "the insert in one step");
+    typ(&mut app, "u");
+    assert_eq!(text(&app, "Welcome.md"), "- one\n- two");
+    typ(&mut app, "ggA<Enter><Tab>x<Esc>");
+    assert_eq!(text(&app, "Welcome.md"), "- one\n\t- x\n- two");
+    typ(&mut app, "G.");
+    assert_eq!(text(&app, "Welcome.md"), "- one\n\t- x\n- two\n\t- x");
+    // a completion taken
+    typ(&mut app, "ggA see [[Pl<Enter><Esc>");
+    assert_eq!(text(&app, "Welcome.md"), "- one see [[Plan]]\n\t- x\n- two\n\t- x");
+    typ(&mut app, "j.");
+    assert_eq!(text(&app, "Welcome.md"), "- one see [[Plan]]\n\t- x see [[Plan]]\n- two\n\t- x");
+    typ(&mut app, "u");
+    assert_eq!(text(&app, "Welcome.md"), "- one see [[Plan]]\n\t- x\n- two\n\t- x");
+}
+
+/// In a short view the cursor's row stays in sight, over lines that wrap to more rows than
+/// the view has.
+#[test]
+fn a_short_view_follows_the_cursor() {
+    let note = format!("# Top\n\n{PROSE}\n\n{PROSE}\n\nend");
+    let (_d, mut app) = app("ed-scroll", &[("Welcome.md", &note)], 60, 7);
+    typ(&mut app, "e");
+    let row_of_cursor = |app: &App| {
+        let (_, y) = on_screen(app);
+        screen(app).lines().nth(y as usize).unwrap().split_once('│').map_or(String::new(), |(_, r)| r.trim().to_string())
+    };
+    typ(&mut app, "G");
+    assert_eq!(row_of_cursor(&app), "end");
+    typ(&mut app, "kk$");
+    assert_eq!(row_of_cursor(&app), "the reading view does.");
+    typ(&mut app, "0");
+    assert_eq!(row_of_cursor(&app), "Notes are prose: a paragraph is one");
+    typ(&mut app, "gg");
+    assert_eq!(row_of_cursor(&app), "# Top");
+    for _ in 0..12 {
+        typ(&mut app, "gj");
+        let (_, y) = on_screen(&app);
+        assert!((2..6).contains(&y), "in the view: {y}\n{}", screen(&app));
+    }
+    typ(&mut app, "<C-d><C-u><C-f><C-b>");
+    let (_, y) = on_screen(&app);
+    assert!((2..6).contains(&y));
 }

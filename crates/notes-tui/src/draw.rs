@@ -669,7 +669,14 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     let (text, st) = match (&app.msg, app.core.vault.watch_error()) {
         (Some(m), _) => (m.text.clone(), if m.error { th.error() } else { th.bold() }),
         (None, Some(w)) => (w.to_string(), th.error()),
-        (None, None) if app.window_key => (tr("Ctrl-w: h tree, l right sidebar, w next panel, c close tab").to_string(), th.bold()),
+        (None, None) if app.prefix.is_some() => {
+            let hint = match app.prefix {
+                Some(keys::Pre::Window) => tr("Ctrl-w: h left, l right, w next, W previous, p last panel, c close tab"),
+                Some(keys::Pre::G) => tr("g: g first, t next tab, T previous tab"),
+                _ => tr("z: a fold, M fold all, R unfold all, z t b: the link to the middle, top, bottom"),
+            };
+            (hint.to_string(), th.bold())
+        }
         (None, None) if ed.is_some() => (tr("F1 keys, Esc reading view").to_string(), th.dim()),
         (None, None) => (tr("? keys").to_string(), th.dim()),
     };
@@ -736,6 +743,8 @@ fn help(f: &mut Frame, app: &App, area: Rect, scroll: usize) {
         }
     }
     let max = lines.len().saturating_sub(h.saturating_sub(2) as usize);
+    // (the keys scroll it no further: `App::apply`)
+    app.help_max.set(Some(max));
     f.render_widget(Clear, r);
     let title = format!(" {} ", tr("Keys — Esc, q or ? closes"));
     // (the notes of the editor are long: they wrap, and may scroll a little less far)

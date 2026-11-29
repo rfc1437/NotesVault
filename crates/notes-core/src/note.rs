@@ -1,6 +1,8 @@
 //! Notes as the app holds them, and the scan that reads a vault folder into them.
 use crate::fs::read_text;
+use crate::md::{Eol, line_ending, unify};
 use crate::{md, props};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,8 +15,16 @@ pub struct Note {
     pub rel: PathBuf,
     /// its file name without `.md`
     pub name: String,
-    /// the whole text, front matter included
+    /// the whole text, front matter included, its lines ending in `\n` alone whatever its
+    /// file has (`take_file`): what every frontend, search and parse sees
     pub text: String,
+    /// how the lines of its file end, and so how it is written (`file_text`): the style most
+    /// of them had when it was read (`md::line_ending`), kept through every edit
+    pub eol: Eol,
+    /// what its file holds where that is not `text` written in `eol` (its line endings were
+    /// mixed): the file as it is, until the note is edited. A note that is not edited is
+    /// never written in another form.
+    pub raw: Option<String>,
     /// the targets of its wiki links
     pub links: Vec<String>,
     /// its tags as "#tag": from the properties, then from the body
@@ -30,12 +40,48 @@ pub struct Note {
 }
 
 impl Note {
-    /// A note of the text `text` at `rel`, read through (`reparse`).
-    pub fn new(rel: PathBuf, text: String) -> Self {
+    /// A note of the file text `file` at `rel` (`take_file`), read through (`reparse`).
+    pub fn new(rel: PathBuf, file: String) -> Self {
+        Self::with_eol(rel, file, Eol::Lf)
+    }
+    /// As `new`, the style `eol` where `file` has no line break (it was the note's before).
+    pub fn with_eol(rel: PathBuf, file: String, eol: Eol) -> Self {
         let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut n = Note { rel, name, text, links: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None };
+        let mut n = Note { rel, name, text: String::new(), eol, raw: None, links: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None };
+        n.take_file(file);
         n.reparse();
         n
+    }
+    /// Take `file`, what the note's file holds now: its style is the one most of its lines
+    /// have (one without a line break keeps the style the note had), and the text is held
+    /// with `\n` alone. (`reparse` is the caller's.)
+    pub fn take_file(&mut self, file: String) {
+        self.eol = line_ending(&file).unwrap_or(self.eol);
+        // (a file without `\r\n` is the same text in its style: `\n`, or no line break at all)
+        (self.text, self.raw) = match unify(&file, Eol::Lf) {
+            Cow::Borrowed(_) => (file, None),
+            Cow::Owned(text) => {
+                let raw = (*unify(&text, self.eol) != *file).then_some(file);
+                (text, raw)
+            }
+        };
+    }
+    /// The note holds `text` now, an edit: with `\n` alone, as every text it holds, and
+    /// written in its style from now on. (`reparse` is the caller's.)
+    pub fn take_edit(&mut self, text: String) {
+        self.raw = None;
+        self.text = match unify(&text, Eol::Lf) {
+            Cow::Borrowed(_) => text,
+            Cow::Owned(t) => t,
+        };
+    }
+    /// The text its file holds while the note is as it was read, and the text it is written
+    /// as: `text` with its lines ending in its style (`eol`).
+    pub fn file_text(&self) -> Cow<'_, str> {
+        match &self.raw {
+            Some(raw) => Cow::Borrowed(raw),
+            None => unify(&self.text, self.eol),
+        }
     }
     /// Read links, tags, headings and aliases from the text. What of them is another one
     /// now: the aliases, the headings (their texts), the links. Most edits change none.
@@ -130,14 +176,14 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<N
             let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
             match had.remove(&rel) {
                 Some(n) if n.stamp.is_some() && n.stamp == stamp => notes.push(n),
-                _ => {
+                before => {
                     // a note that cannot be read (not UTF-8, no permission) is listed, but never written
                     let text = read_text(&p);
                     let readable = text.is_ok();
                     if !readable {
                         unreadable.push(rel.clone());
                     }
-                    let mut n = Note::new(rel, text.unwrap_or_default());
+                    let mut n = Note::with_eol(rel, text.unwrap_or_default(), before.map_or(Eol::Lf, |b| b.eol));
                     // Remembered only for a file that had been at rest for a while: one
                     // written this very moment can be written again without its time
                     // changing, where the file system keeps time in whole seconds.
@@ -165,7 +211,7 @@ pub struct Folder {
 /// differs from what a rescan read is no longer on disk, and is forgotten.
 pub fn reconcile_saved_notes<'a>(written: &mut HashMap<PathBuf, (String, Instant)>, notes: impl Iterator<Item = &'a Note>) {
     for n in notes {
-        if written.get(&n.rel).is_some_and(|(w, _)| *w != n.text) {
+        if written.get(&n.rel).is_some_and(|(w, _)| **w != *n.file_text()) {
             written.remove(&n.rel);
         }
     }

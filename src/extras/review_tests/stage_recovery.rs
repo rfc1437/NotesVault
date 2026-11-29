@@ -9,6 +9,8 @@ fn child_root(name: &str) -> Option<PathBuf> {
     Some(std::env::temp_dir().join(format!("nv-review-{name}-{pid}")))
 }
 
+/// The test `test` in a child process of this test binary, run under the gate of the claims
+/// (`notes_core::test_hooks::FORKS`: `output`, `spawn`), which stays shut while it lives.
 fn child(test: &str) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     let module = module_path!().split_once("::").unwrap().1;
@@ -18,7 +20,7 @@ fn child(test: &str) -> Command {
 }
 
 fn crash(test: &str) {
-    let output = child(test).output().unwrap();
+    let output = notes_core::test_hooks::output(&mut child(test)).unwrap();
     assert_eq!(
         output.status.code(),
         Some(73),
@@ -213,7 +215,7 @@ fn opening_a_vault_does_not_take_an_active_writers_stage() {
     let (v, app) = Vault::open(test, &[("A.md", b"initial")]);
     let at = v.0.join("A.md");
     let stage = watch::Stage::new(&at, "writer's edit").unwrap();
-    let mut reader = child(test).stdout(Stdio::piped()).spawn().unwrap();
+    let mut reader = notes_core::test_hooks::spawn(child(test).stdout(Stdio::piped())).unwrap();
     let mut stdout = std::io::BufReader::new(reader.stdout.take().unwrap());
     let mut line = String::new();
     loop {
@@ -679,7 +681,7 @@ fn symlink_merge_restart(test: &str, before_publication: bool) {
     fs::create_dir(v.0.join("folder")).unwrap();
     fs::write(v.0.join("folder/Real.md"), b"target").unwrap();
     std::os::unix::fs::symlink("folder/Real.md", v.0.join("Alias.md")).unwrap();
-    let status = child(test).output().unwrap().status.code();
+    let status = notes_core::test_hooks::output(&mut child(test)).unwrap().status.code();
     assert!(matches!(status, Some(73 | 74)));
     for _ in 0..2 {
         let app = reopen(&v.0);
@@ -927,7 +929,7 @@ fn merge_through_a_linked_folder_out_of_the_vault_is_not_begun() {
     fs::write(external.0.join("T.md"), "target").unwrap();
     std::os::unix::fs::symlink(&external.0, v.0.join("Linked")).unwrap();
     let before = (files(&v.0), files(&external.0));
-    let output = child(test).output().unwrap();
+    let output = notes_core::test_hooks::output(&mut child(test)).unwrap();
     assert_eq!(output.status.code(), Some(74), "the merge was begun: {output:?}");
     for _ in 0..2 {
         let app = reopen(&v.0);

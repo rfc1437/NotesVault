@@ -61,24 +61,29 @@ whether that is a limit of a terminal or something not built yet.
   shown in place, one level deep as in the window; deeper ones are a line that names them.
   An embedded canvas is its outline, an embedded base its view (see Bases).
 - **Partial — editing.** `i` (insert mode) or `e` (normal mode) edits the note in a vim-style
-  editor (edtui), on its Markdown source with headings, links, code and tags coloured. There is
+  editor (edtui, a patched copy in `vendor/edtui`), on its Markdown source with headings, links,
+  code and tags coloured. Long lines wrap at words (a word wider than the column at its
+  characters); the text itself is not changed. There is
   no Live Preview and no Source mode of its own: the window's two editing modes are both this
   editor here, and the setting "Default editing mode" only affects the window. `Esc` in normal
   mode goes back to the reading view. In insert mode `Enter` continues a list, task or quote and
-  `Tab`/`Shift-Tab` indent and outdent a list item, as in the window. Smart quotes, smart
-  dashes and text replacement apply as set. What vim keys there are, and what they lack, is
-  under Known limitations.
+  `Tab`/`Shift-Tab` indent and outdent a list item, as in the window (and `>>`/`<<` in normal
+  mode shift a line the same way). Smart quotes, smart dashes and text replacement apply as
+  set. The vim keys are listed with the editor's keys below; what they lack is under Known
+  limitations.
 - **Partial — completion.** `[[` offers notes, aliases, files and, after `[[Note#`, the
   note's headings; `/` at the start of a word offers the core's slash commands (headings,
   lists, task, quote, callout, code block, table, divider, math block, Mermaid diagram,
   footnote, internal link, embed, bold, italic, highlight, base, today's date, current time).
   It is a list under the cursor, taken with `Enter` or `Tab`.
-- **Partial — find.** `Ctrl-f` finds in the note shown, with the matches marked and counted;
-  in the editor vim's `/`, `n`, `N` search the buffer. There is no replace (the window's
+- **Partial — find.** `/` in the reading view finds in the note shown (as vim's and less's
+  `/`), with the matches marked and counted; in the editor vim's `/`, `n`, `N` search the
+  buffer. There is no replace (the window's
   "Search and replace in current file" is not in the palette).
-- **Partial — folding.** `z` folds or unfolds the heading, list item or callout at the top of
-  what is shown, `Z` folds or unfolds all (also "Fold all headings and lists" and "Unfold all
-  headings and lists" in the palette). Folds apply to the reading view; the editor shows all
+- **Partial — folding.** `za` folds or unfolds the heading, list item or callout at the top of
+  what is shown (vim's key), `Z` folds or unfolds all, `zM` folds all, `zR` unfolds all (also
+  "Fold all headings and lists" and "Unfold all headings and lists" in the palette); `zz`,
+  `zt`, `zb` put the link selected in the middle, at the top, at the bottom. Folds apply to the reading view; the editor shows all
   lines. Fold more / fold less by level is not there.
 - **Partial — properties.** The front matter is shown typed (lists, tags, dates as the window
   writes them, checkboxes). `n`/`N` move to a property; `Enter` ticks a checkbox at once and
@@ -91,7 +96,10 @@ whether that is a limit of a terminal or something not built yet.
   note that could not be read. Properties of an embedded note are shown but cannot be moved to.
 - **Supported — saving.** Edits go to the core at once and are saved shortly after typing
   (`Ctrl-s` saves now). In the editor the status bar says `saved`, `● unsaved` or `● held` (the
-  note changed on disk too, and its save waits for the answer below).
+  note changed on disk too, and its save waits for the answer below). Line endings are the
+  core's rule, as in the window: a note is saved with the line endings its file has (`\r\n` or
+  `\n`; where they are mixed, the kind most of its lines have), and the editor shows no `\r`.
+  A note that is not edited is never written.
 - **Supported — changes made outside.** The vault is watched as in the window; open notes are
   reloaded in place (the editor keeps its line and column, drops a visual selection, and starts
   its undo history anew). Where a note changed on disk while it was edited here, the dialog
@@ -113,25 +121,31 @@ whether that is a limit of a terminal or something not built yet.
 
 ## Organizing and finding
 
-- **Supported — the file tree.** Folders open and close (`h`, `l`, `Enter`, `Z` for all);
+- **Supported — the file tree.** Folders open and close (`h`, `l`, `Enter`, `Z` for all; `l`
+  on a file opens it and goes to the note, `h` there comes back);
   `a` makes a note and `A` a folder in the folder selected, named at once; `r` (or `F2` for
   the file shown) renames, and links to a renamed note are updated by the core; `d` moves to
   the vault's `.trash` after asking; `b` bookmarks; `f` reveals the file shown in the tree.
   Files that are not notes carry their extension as a badge (`CANVAS`, `BASE`, `PDF`…).
 - **Partial — moving files.** `m` opens a picker of the folders to move the file or folder
   into (links with folder paths follow, as in the window). Dragging is not there.
-- **Supported — tabs and history.** `Ctrl-t` new tab, `]`/`[` or `Ctrl-PgDn`/`Ctrl-PgUp`
-  next/previous, `Ctrl-w` or `x` close, `H`/`L` or `Alt-←`/`Alt-→` back and forward. The open
+- **Supported — tabs and history.** `Ctrl-t` new tab, `gt`/`gT`, `]`/`[` or
+  `Ctrl-PgDn`/`Ctrl-PgUp` next/previous (`gt`/`gT` in the editor's normal mode too), `x` or
+  `Ctrl-w c` close, `H`/`L` or `Alt-←`/`Alt-→` back and forward. The open
   tabs are the window's: what one frontend leaves open the other opens next time.
 - **Not supported — reordering tabs** (not built: the core has the command, no key calls it).
-- **Supported — search, quick switcher, command palette.** `/` searches all files (results
+- **Supported — search, quick switcher, command palette.** `S` (and `/` anywhere but the
+  note, where `/` finds in it) searches all files (results
   with their lines, `#tag` finds a tag), `Ctrl-o` is the quick switcher (aliases included; a
   name that is no note offers to create it), `:` or `Ctrl-p` the command palette, which lists
   the core's commands under the window's names with their terminal keys.
 - **Supported — the right sidebar** (`B`, `O` for the outline): backlinks with the line they
   are in and unlinked mentions, outgoing links (missing ones marked), all tags with their
-  counts (a tag opens the search), the outline (a heading scrolls to it). `h`/`l` switch views.
-- **Supported — bookmarks** in the left sidebar (`M`): open, rename, move, remove.
+  counts (a tag opens the search), the outline (a heading scrolls to it). `h`/`l` switch views;
+  `l` in the note goes there (`Ctrl-w l`), `Ctrl-w h` or `Esc` back.
+- **Supported — bookmarks** in the left sidebar (`M`): open, rename, move, remove. `F`, `S`
+  and `M` show the left sidebar on its views and hide it again (`Ctrl-b` is vim's page up
+  here; "Toggle left sidebar" is in the palette).
 - **Supported — daily notes, unique notes, random note, templates with `{{title}}`,
   `{{date}}`, `{{time}}`**, from the palette (the core makes them).
 - **Supported — aliases** in links and the quick switcher.
@@ -246,9 +260,20 @@ What the terminal has and the window does not:
 
 - **Snapshot changes.** `D` in the file recovery shows a snapshot against the note as it is
   now, line by line (`"− only in the snapshot   + only in the note now"`).
-- **Vim keys** in the editor (edtui's vim mode), and one-letter keys everywhere else
-  (`j`/`k`, `g`/`G`, `n`/`N`, …). `Ctrl-w` then `h`, `l`, `w`, `W`, `c` moves between panels
-  from the editor.
+- **Vim keys** in the editor (operators, motions, text objects and counts), and the same
+  movement in every other place that is not typed into (one group of the key table, "Movement
+  (everywhere)", that each list and view takes): `j`/`k`, `h`/`l` (what left and right are
+  there: a folder closed or opened, the view before or after, the columns of a base, back or
+  into in the file recovery, from the note to the sidebar beside it), `gg`/`G`, `Ctrl-d`/`Ctrl-u`
+  half a page, `Ctrl-f`/`Ctrl-b` a page; the arrows, `PgDn`/`PgUp`, `Home`/`End` do the same.
+  `g` and `z` wait for the key after them, as in vim (any other key: nothing). `Ctrl-w` then
+  `h`, `l`, `w`, `W`, `p`, `c` moves between panels (or closes the tab) from everywhere but a
+  line typed into. Where a line is typed into (a picker, a prompt, the search, the find) no
+  letter is a key: its list moves with `Ctrl-j`/`Ctrl-k` (as in fzf), `Ctrl-n`/`Ctrl-p` or the
+  arrows and pages with `Ctrl-f`/`Ctrl-b`; `Ctrl-u` stays the shell's, and `Ctrl-h` is
+  Backspace (some terminals send `^H` for it). A picker stays on its line: what is typed
+  narrows the list, so there is no list mode to leave it for. In raw mode Enter comes as `\r`
+  and `Ctrl-j` as `\n`, which crossterm tells apart (checked in tmux).
 - **The system clipboard over SSH.** A yank (and `y` in the file recovery, "Copy NotesVault
   URL") is sent to the terminal as OSC 52, which puts it on the clipboard of the machine the
   terminal runs on.
@@ -260,26 +285,20 @@ What the terminal has and the window does not:
 
 ## Known limitations and caveats
 
-- **The editor wraps at characters, not words**: a long line breaks inside a word at the edge
-  of the column (`nea|r`). The reading view wraps at words.
-- **vim keys are edtui's**, not vim's: `h j k l w b e 0 $ gg G { } %`, `i a A I o O`, `x dd
-  dw D J`, `yy p P`, `u Ctrl-r`, `v V`, `/ n N`, `f t`, `.` (and, by edtui's documentation,
-  `ciw`, `di(` and the like). There are no counts (`3x` deletes one character), no `>>`, no `:`
-  commands (`:` opens the palette), and edtui documents no registers, macros or marks. `gg`
-  keeps the column.
-- **`.` repeats `x`, `dd`, `dw`, `cw`, `i…Esc` and `A…Esc`**, but after an insert in which
-  `Enter` was pressed it repeats the typed text without the line break (in insert mode `Enter`
-  is the app's, which continues lists, and edtui does not record it), and `u` takes such an
-  insert back in more than one step.
-- **Mixed line endings.** A note whose every line ends in `\r\n` is edited without the `\r`s
-  and keeps them. In a note with mixed line endings the `\r`s are characters of their lines in
-  the editor, not shown: `$` and `A` go after them, so text appended there lands between `\r`
-  and `\n`. The reading view and the window are not affected.
-- **The clipboard is write-only and needs the terminal's help.** Yanks, `dd` and `dw` (edtui
-  deletes into the register, as vim does) go out as OSC 52 and replace the system clipboard;
-  `x` does not. Reading the system clipboard is not asked (few terminals answer): `p` pastes the
-  editor's own register, and the terminal's paste (e.g. `Ctrl-Shift-v`) comes in as a bracketed
-  paste. The terminal must allow OSC 52 (some ignore it or ask first). In **tmux** set
+- **The editor's vim is a subset of vim.** It has the operators, motions, text objects and
+  counts listed with its keys, `.` and undo as vim's (an insert is one undo step and one change
+  for `.`, together with what `Enter`, `Tab` and a completion did in it), visual and visual-line
+  mode. It has no `:` commands (`:` opens the palette), no named registers (one register for
+  yanks and deletes), no macros, no marks, no folds (folding is the reading view's), no
+  replace mode (`R`), no block selection (`Ctrl-v`), no `*`/`#`, no sentence motions and
+  objects (`(`, `)`, `is`), no tag objects (`it`), no `Ctrl-a`/`Ctrl-x`, no `gq` and no
+  `Ctrl-e`/`Ctrl-y` scrolling (`Ctrl-e` is the reading view). A count on an insert (`3ix`)
+  inserts once, and `.` after a visual change repeats it on as many lines (or characters of
+  one line) only, not on a selection over several lines.
+- **The clipboard is write-only and needs the terminal's help.** Yanks and deletes (into the
+  one register, as vim does) go out as OSC 52 and replace the system clipboard. Reading the
+  system clipboard is not asked (few terminals answer): `p` pastes the editor's own register,
+  and the terminal's paste (e.g. `Ctrl-Shift-v`) comes in as a bracketed paste. The terminal must allow OSC 52 (some ignore it or ask first). In **tmux** set
   `set -g set-clipboard on`: with tmux's default (`external`) the sequence is dropped (both
   checked with tmux 3.4).
 - **Both frontends at once.** The window and the terminal can run on the same vault at the
@@ -322,18 +341,18 @@ of `notes-vault-tui --keys` between the markers.
 | `Ctrl-z` | Suspend (fg comes back) |
 | `Tab` | Next panel |
 | `Shift-Tab` | Previous panel |
+| `Ctrl-w` | Window keys: then h, l, w, W, p, c |
 | `Esc` | Close the message, back to the note |
 | `:`, `Ctrl-p` | Command palette |
 | `Ctrl-o` | Quick switcher: open or create a note |
-| `Ctrl-b` | Toggle left sidebar |
 | `F` | Files in the left sidebar |
-| `/` | Search in all files |
+| `S`, `/` | Search in all files |
 | `M` | Bookmarks in the left sidebar |
 | `B` | Toggle right sidebar |
 | `O` | Outline in the right sidebar |
 | `]`, `Ctrl-PgDn` | Next tab |
 | `[`, `Ctrl-PgUp` | Previous tab |
-| `Ctrl-w`, `x` | Close current tab |
+| `x` | Close current tab |
 | `H`, `Alt-←` | Navigate back |
 | `L`, `Alt-→` | Navigate forward |
 | `R` | Read the vault again |
@@ -344,18 +363,40 @@ of `notes-vault-tui --keys` between the markers.
 | `F2` | Rename file |
 | `m` | Move file to… |
 
+### Movement (everywhere)
+
+In every list and view that is not typed into: the file tree, the search results, the bookmarks, the right sidebar, the note, a base, the file recovery, this help. h and l are left and right as each place has them (below). Where a line is typed into, no letter moves: Ctrl-j Ctrl-k (or Ctrl-n Ctrl-p, ↓ ↑) and Ctrl-f Ctrl-b do.
+
+| Keys | What they do |
+| --- | --- |
+| `j`, `↓` | Down a line, an entry |
+| `k`, `↑` | Up a line, an entry |
+| `h`, `←` | Left (each place below) |
+| `l`, `→` | Right (each place below) |
+| `g` | Then g: first; t, T: next, previous tab |
+| `Home` | First |
+| `G`, `End` | Last |
+| `Ctrl-d` | Half a page down |
+| `Ctrl-u` | Half a page up |
+| `Ctrl-f`, `PgDn` | Page down |
+| `Ctrl-b`, `PgUp` | Page up |
+
+### After g
+
+Any other key: nothing.
+
+| Keys | What they do |
+| --- | --- |
+| `g` | First |
+| `t` | Next tab |
+| `T` | Previous tab |
+
 ### File tree
 
 | Keys | What they do |
 | --- | --- |
-| `j`, `↓` | Down |
-| `k`, `↑` | Up |
-| `g`, `Home` | First |
-| `G`, `End` | Last |
-| `PgDn` | Page down |
-| `PgUp` | Page up |
 | `h`, `←` | Close folder, go to its folder |
-| `l`, `→` | Open folder or file |
+| `l`, `→` | Open folder; a file: open it, to the note |
 | `Enter` | Open file, open/close folder |
 | `t` | Open in new tab |
 | `a` | New note in the selected folder |
@@ -371,23 +412,17 @@ of `notes-vault-tui --keys` between the markers.
 
 | Keys | What they do |
 | --- | --- |
-| `j`, `↓` | Down |
-| `k`, `↑` | Up |
-| `g` | First |
-| `G` | Last |
-| `PgDn` | Page down |
-| `PgUp` | Page up |
-| `Enter` | Open the note at the line found |
+| `l`, `→`, `Enter` | Open the note at the line found |
 | `t` | Open it in a new tab |
 | `i` | Edit the search |
 
 ### Search line
 
-All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w as in a shell.
 
 | Keys | What they do |
 | --- | --- |
-| `Enter`, `↓`, `Ctrl-n` | To the results |
+| `Enter`, `Ctrl-j`, `Ctrl-n`, `↓` | To the results |
 | `Esc`, `Ctrl-c` | Stop typing (to the results) |
 | `Tab` | Next panel |
 | `Shift-Tab` | Previous panel |
@@ -396,11 +431,7 @@ All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl
 
 | Keys | What they do |
 | --- | --- |
-| `j`, `↓` | Down |
-| `k`, `↑` | Up |
-| `g` | First |
-| `G` | Last |
-| `Enter` | Open the file |
+| `l`, `→`, `Enter` | Open the file |
 | `t` | Open the file in a new tab |
 | `b` | Remove the bookmark |
 | `r` | Rename the file |
@@ -410,30 +441,38 @@ All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl
 
 | Keys | What they do |
 | --- | --- |
-| `j`, `↓` | Scroll down |
-| `k`, `↑` | Scroll up |
-| `Ctrl-d` | Half a page down |
-| `Ctrl-u` | Half a page up |
-| `PgDn`, `Space` | Page down |
-| `PgUp` | Page up |
-| `g`, `Home` | Top |
-| `G`, `End` | Bottom |
+| `h`, `←` | To the left sidebar (as Ctrl-w h) |
+| `l`, `→` | To the right sidebar (as Ctrl-w l) |
+| `Space` | Page down |
 | `n` | Next link or task |
 | `N` | Previous link or task |
 | `Enter` | Follow link, check task, edit property |
 | `i` | Edit, in insert mode |
 | `e` | Edit, in normal mode |
 | `Ctrl-e` | Edit / reading view |
-| `Ctrl-f` | Search current file |
-| `z` | Fold/unfold heading, list item, callout |
+| `/` | Search current file |
+| `z` | Folds and scrolling: then a, M, R, z, t, b |
 | `Z` | Fold all / unfold all headings and lists |
 | `P` | Add file property |
 | `T` | Change the type of the property selected |
 | `d`, `Delete` | Delete property selected, else the file |
 
+### After z (note)
+
+Any other key: nothing.
+
+| Keys | What they do |
+| --- | --- |
+| `a` | Fold/unfold heading, list item, callout |
+| `M` | Fold all headings and lists |
+| `R` | Unfold all headings and lists |
+| `z` | The link selected to the middle |
+| `t` | The link selected to the top |
+| `b` | The link selected to the bottom |
+
 ### Base
 
-Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note.
+Read-only. The rows move as everywhere, h and l are the columns.
 
 | Keys | What they do |
 | --- | --- |
@@ -444,26 +483,29 @@ Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note.
 | `Enter` | Open the row's note |
 | `t` | Open the row's note in a new tab |
 
-### Find in note (Ctrl-f)
+### Find in note (/)
 
-All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w as in a shell.
 
 | Keys | What they do |
 | --- | --- |
-| `Enter`, `↓`, `Ctrl-n` | Next match |
-| `↑`, `Ctrl-p` | Previous match |
+| `Enter`, `Ctrl-j`, `Ctrl-n`, `↓` | Next match |
+| `Ctrl-k`, `Ctrl-p`, `↑` | Previous match |
+| `Ctrl-f`, `PgDn` | Page down |
+| `Ctrl-b`, `PgUp` | Page up |
 | `Tab` | Next panel |
 | `Shift-Tab` | Previous panel |
-| `Esc`, `Ctrl-c`, `Ctrl-f` | Close the find |
+| `Esc`, `Ctrl-c` | Close the find |
 
 ### File recovery
 
-j k g G move, PgUp PgDn Ctrl-d Ctrl-u scroll the snapshot.
+j k gg G choose a file or a snapshot; Ctrl-d Ctrl-u Ctrl-f Ctrl-b scroll the snapshot shown, Ctrl-e Ctrl-y by a line.
 
 | Keys | What they do |
 | --- | --- |
 | `l`, `→`, `Enter` | The snapshots of the file |
 | `h`, `←` | Back to the files |
+| `Ctrl-e`, `Ctrl-y` | Scroll the snapshot a line |
 | `r` | Restore the snapshot (asks first) |
 | `y` | Copy to clipboard |
 | `D` | Snapshot, or what changed since |
@@ -475,10 +517,6 @@ Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline.
 
 | Keys | What they do |
 | --- | --- |
-| `j`, `↓` | Down |
-| `k`, `↑` | Up |
-| `g` | First |
-| `G` | Last |
 | `h`, `←` | View before |
 | `l`, `→` | Next view |
 | `Enter` | Open the entry (a tag: search for it) |
@@ -486,7 +524,7 @@ Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline.
 
 ### Editor, normal mode
 
-All other keys are vim's: h j k l w b e 0 $ gg G { } %, i a A I o O, x dd dw D J, yy p P, u Ctrl-r, v V, / n N, f t, .
+All other keys are vim's. Motions: h j k l, gj gk (screen rows: lines wrap at words), w W b B e E ge gE, 0 ^ $ g0 g$ |, gg G, f F t T ; ,, % { }, H M L. Operators d c y > < g~ gu gU with a motion or a text object (iw aw iW aW ip ap i( a( i[ i{ i< i" i' i`, ib iB). Counts before both (3dw, d3w, 5j, 10G, 3p). Also dd cc yy >> << (> and < indent as Tab does a list item), x X s S C D Y r ~ J gJ p P, . (the last change again, with its insert), u Ctrl-r, i a A I o O, v V gv, / n N, Ctrl-d Ctrl-u Ctrl-f Ctrl-b zz zt zb. gt gT: the next, the previous tab.
 
 | Keys | What they do |
 | --- | --- |
@@ -495,7 +533,7 @@ All other keys are vim's: h j k l w b e 0 $ gg G { } %, i a A I o O, x dd dw D J
 | `Ctrl-s` | Save now |
 | `Tab` | Next panel |
 | `Shift-Tab` | Previous panel |
-| `Ctrl-w` | Window keys: then h, l, w, W, c |
+| `Ctrl-w` | Window keys: then h, l, w, W, p, c |
 | `Ctrl-PgDn` | Next tab |
 | `Ctrl-PgUp` | Previous tab |
 | `F1` | Show the keys |
@@ -506,7 +544,7 @@ All other keys are vim's: h j k l w b e 0 $ gg G { } %, i a A I o O, x dd dw D J
 
 ### Editor, insert mode
 
-All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes.
+All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes. One insert is one undo step and one change for ., with what Enter, Tab and the completion did in it.
 
 | Keys | What they do |
 | --- | --- |
@@ -521,6 +559,8 @@ All other keys type, Backspace and the arrows as usual. Yanks go to the system c
 | `F1` | Show the keys |
 
 ### Editor, visual mode
+
+All other keys are vim's: the motions, a text object to select (iw ap i( …), o to the other end, v V, then d x c s y > < ~ u U J r p (X D C S Y: whole lines).
 
 | Keys | What they do |
 | --- | --- |
@@ -541,19 +581,22 @@ All other keys type, Backspace and the arrows as usual. Yanks go to the system c
 
 | Keys | What they do |
 | --- | --- |
-| `↓`, `Ctrl-n` | Next entry |
-| `↑`, `Ctrl-p` | Previous entry |
+| `Ctrl-j`, `Ctrl-n`, `↓` | Next entry |
+| `Ctrl-k`, `Ctrl-p`, `↑` | Previous entry |
 | `Enter`, `Tab` | Take it |
 | `Esc` | Close it |
 
-### After Ctrl-w (editor)
+### After Ctrl-w
+
+Any other key: nothing.
 
 | Keys | What they do |
 | --- | --- |
-| `h`, `←` | File tree |
-| `l`, `→` | Right sidebar |
+| `h`, `←` | The panel to the left |
+| `l`, `→` | The panel to the right |
 | `w`, `Ctrl-w` | Next panel |
 | `W` | Previous panel |
+| `p` | The panel that had the focus before |
 | `c` | Close current tab |
 
 ### File changed on disk
@@ -566,21 +609,21 @@ All other keys type, Backspace and the arrows as usual. Yanks go to the system c
 
 ### Picker (command palette, quick switcher…)
 
-All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w as in a shell.
 
 | Keys | What they do |
 | --- | --- |
-| `↓`, `Ctrl-n` | Next entry |
-| `↑`, `Ctrl-p` | Previous entry |
-| `PgDn` | Page down |
-| `PgUp` | Page up |
+| `Ctrl-j`, `Ctrl-n`, `↓` | Next entry |
+| `Ctrl-k`, `Ctrl-p`, `↑` | Previous entry |
+| `Ctrl-f`, `PgDn` | Page down |
+| `Ctrl-b`, `PgUp` | Page up |
 | `Enter` | Take it |
 | `Alt-Enter`, `Ctrl-t` | Take it; a file opens in a new tab |
 | `Esc`, `Ctrl-c` | Close |
 
 ### Prompt (a name, a folder)
 
-All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+All other keys type: Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
 
 | Keys | What they do |
 | --- | --- |
@@ -599,5 +642,5 @@ All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl
 | Keys | What they do |
 | --- | --- |
 | `Esc`, `q`, `?` | Close |
-| `j`, `↓`, `k`, `↑`, `PgDn`, `PgUp` | Scroll |
+| `Ctrl-e`, `Ctrl-y` | Scroll a line |
 <!-- keys:end -->

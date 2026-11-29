@@ -40,7 +40,7 @@ fn asked(app: &App) -> Option<(Ask, String, Option<String>)> {
     }
 }
 
-const BOOKS: &[(&str, &str)] = &[
+pub(super) const BOOKS: &[(&str, &str)] = &[
     ("Books/Dune.md", "---\nauthor: Frank Herbert\nstatus: reading\npages: 612\nrating: 5\ntags: [book]\n---\nDune\n"),
     ("Books/Emma.md", "---\nauthor: Jane Austen\nstatus: done\npages: 400\nrating: 4\ntags: [book]\n---\nEmma\n"),
     ("Books/Ubik.md", "---\nauthor: Philip K. Dick\nstatus: done\npages: 200\nrating: 4\ntags: [book]\n---\nUbik\n"),
@@ -244,14 +244,14 @@ fn a_snapshot_is_previewed_and_restored() {
     assert!(app.recovery.is_none() && app.ctx() == Ctx::Main);
 }
 
-/// Ctrl-f finds in the note: what is typed is marked where the reading view shows it (case
+/// `/` finds in the note (as vim's and less's): what is typed is marked where the reading view shows it (case
 /// and accents as the window's find takes them), the count and the match moved to shown;
 /// Enter and ↓ go to the next, ↑ to the one before, scrolling to it; Esc closes it.
 #[test]
 fn find_in_the_note_marks_and_moves_to_the_matches() {
     let text = format!("Alpha beta\n\n{}ÄLPHA and alpha\n", "filler\n".repeat(30));
     let (_d, mut app) = app("find", &[("Welcome.md", &text)], 80, 12);
-    typ(&mut app, "<C-f>");
+    typ(&mut app, "/");
     assert_eq!(app.ctx(), Ctx::Find);
     typ(&mut app, "alpha");
     assert!(!app.quit, "the letters are typed");
@@ -270,23 +270,27 @@ fn find_in_the_note_marks_and_moves_to_the_matches() {
     assert!(app.find.is_none() && app.ctx() == Ctx::Main && !screen(&app).contains("Find:"));
 }
 
-/// `z` folds the heading (or list item, or callout) looked at, and opens it again; `Z` folds
-/// all headings and lists, and opens all; a link into a fold opens it.
+/// `za` folds the heading (or list item, or callout) looked at, and opens it again (vim's);
+/// `Z` folds all headings and lists, and opens all (`zM`, `zR`); a link into a fold opens it.
 #[test]
 fn headings_lists_and_callouts_fold() {
     let text = "# A\n\ntext a\n\n## B\n\n- item\n  - sub\n\n# C\n\nc\n\n> [!note]- Closed\n> hidden\n";
     let (_d, mut app) = app("fold", &[("Welcome.md", text)], 80, 30);
     let shown = |app: &App| screen(app);
-    typ(&mut app, "z");
+    typ(&mut app, "za");
     let s = shown(&app);
     assert!(s.contains("A …") && !s.contains("text a") && !s.contains("item") && s.contains("C"), "{s}");
-    typ(&mut app, "z");
+    typ(&mut app, "za");
     assert!(shown(&app).contains("text a"));
     typ(&mut app, "Z");
     let s = shown(&app);
     assert!(s.contains("A …") && s.contains("C …") && !s.contains("c\n"), "{s}");
     typ(&mut app, "Z");
     assert!(shown(&app).contains("sub"));
+    typ(&mut app, "zM");
+    assert!(shown(&app).contains("C …"));
+    typ(&mut app, "zMzR");
+    assert!(shown(&app).contains("sub"), "zM again folds all, zR opens all");
     // a list item with what is under it
     app.folds.insert("Welcome.md".into(), vec![6]);
     let s = shown(&app);
@@ -466,7 +470,7 @@ fn the_note_shown_is_deleted_with_a_key() {
 #[test]
 fn the_mouse_opens_entries_of_the_lists() {
     let (_d, mut app) = app("mouselists", &[("Welcome.md", "see [[Plan]]"), ("Plan.md", "# Plan\n\nback [[Welcome]]"), ("Other.md", "plan here")], 100, 20);
-    typ(&mut app, "/plan<Esc>");
+    typ(&mut app, "Splan<Esc>");
     let b = buffer(&app);
     let (x, y) = find(&b, "Other").expect("a result");
     app.apply(crate::keys::Act::Click(x, y));
@@ -503,7 +507,29 @@ fn a_crlf_note_is_edited_without_carriage_returns() {
     typ(&mut app, "eA!<Enter>new<Esc>");
     saved(&mut app);
     assert_eq!(read(&d, "Welcome.md"), "one!\r\nnew\r\ntwo\r\n");
-    // the cursor's place in the text counts the `\r`s (a completion there finds what is typed)
+    // the cursor's place is the one in the core's text (a completion there finds what is typed)
     typ(&mut app, "jA [[We");
     assert!(app.offer().is_some_and(|o| o.query == "We"), "{:?}", app.offer());
+}
+
+/// A note with mixed line ends shows no `\r` in the editor; looked at and moved through it
+/// is not written; text appended to a line goes at its visible end, and the note is saved
+/// in the style most of its lines had (before, the text went in between `\r` and `\n`).
+#[test]
+fn a_mixed_note_is_edited_without_carriage_returns_and_saved_in_one_style() {
+    let file = "one\r\ntwo\nthree\r\nfour\r\n";
+    let (d, mut app) = app("mixed", &[("Welcome.md", file)], 80, 12);
+    typ(&mut app, "e");
+    let rows = |app: &App| app.editor().unwrap().state.borrow().lines.iter_row().map(|r| r.iter().collect::<String>()).collect::<Vec<_>>();
+    assert_eq!(rows(&app), ["one", "two", "three", "four", ""]);
+    typ(&mut app, "jjlk");
+    typ(&mut app, "<Esc>");
+    saved(&mut app);
+    assert!(app.core.vault.dirty().is_empty() && read(&d, "Welcome.md") == file);
+    typ(&mut app, "e");
+    typ(&mut app, "ggA!<Esc>");
+    saved(&mut app);
+    assert_eq!(read(&d, "Welcome.md"), "one!\r\ntwo\r\nthree\r\nfour\r\n");
+    assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
+    assert_eq!(rows(&app), ["one!", "two", "three", "four", ""]);
 }

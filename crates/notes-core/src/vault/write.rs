@@ -7,6 +7,7 @@
 use super::*;
 use crate::canvas::file_reads;
 use crate::fs::read_text;
+use crate::md::{line_ending, unify};
 use crate::stage::{Published, Stage, put_back};
 use crate::watch::{Changes, SETTLE};
 
@@ -210,17 +211,20 @@ impl Vault {
     }
 
     /// The note at `rel` holds `text` now, typed here: pending until it is saved. A note
-    /// that could not be read takes no edit.
+    /// that could not be read takes no edit. The text is held with `\n` alone, and saved in
+    /// the note's style (`Note::eol`) whatever line ends it was handed with.
     pub fn set_text(&mut self, rel: &Path, text: String) {
         if self.unreadable.iter().any(|p| p == rel) {
             return; // what is on disk was never seen: no edit may replace it
         }
         self.edited(rel);
+        let first = !self.dirty.contains_key(rel);
         if let Some(n) = self.note_mut(rel) {
-            let old = std::mem::replace(&mut n.text, text);
+            let old = first.then(|| n.file_text().into_owned());
+            n.take_edit(text);
             let shape = n.reparse();
             self.reshaped(shape);
-            if !self.dirty.contains_key(rel) {
+            if let Some(old) = old {
                 self.seen.insert(rel.to_path_buf(), old); // what the file holds, until this is saved
             }
             self.dirty.insert(rel.to_path_buf(), Instant::now());
@@ -263,12 +267,14 @@ impl Vault {
     }
 
     /// The text a file with a pending edit is saved as: a note's text, or an open canvas or
-    /// base written out.
+    /// base written out; its lines ending as its file's do (`Note::file_text`).
     pub fn pending_text(&self, rel: &Path, docs: &dyn Docs) -> Option<String> {
         if let Some(n) = self.note(rel) {
-            return Some(n.text.clone());
+            return Some(n.file_text().into_owned());
         }
-        docs.text(rel)
+        // a canvas or base keeps the line ends of its file as well (JSON and YAML read either)
+        let eol = self.known.get(rel).and_then(|k| line_ending(k)).unwrap_or_default();
+        docs.text(rel).map(|t| unify(&t, eol).into_owned())
     }
 
     /// Write one pending edit to disk. When the write fails it stays pending (the user is
@@ -559,7 +565,7 @@ impl Vault {
             };
             self.unreadable.retain(|p| p != rel);
             let Some(n) = self.note(rel) else { return true };
-            if n.text == text || self.written.get(rel).is_some_and(|(w, _)| *w == text) || self.seen.get(rel) == Some(&text) {
+            if *n.file_text() == text || self.written.get(rel).is_some_and(|(w, _)| *w == text) || self.seen.get(rel) == Some(&text) {
                 self.edited(rel); // the row Bases has of it: its time may be another one
                 return false; // our own write, or only the metadata changed: also under a pending edit
             }
@@ -622,7 +628,8 @@ impl Vault {
         self.unreadable.retain(|k| !k.starts_with(rel));
     }
 
-    /// Take the new text of a note, keeping the editor as it is (`Effect::NoteReloaded`).
+    /// Take the new text of a note, `text` as its file holds it (`Note::take_file`: its line
+    /// ends say its style from now on), keeping the editor as it is (`Effect::NoteReloaded`).
     pub fn reload_note(&mut self, rel: &Path, text: String) -> Vec<Effect> {
         let mut fx = vec![];
         self.reload_note_into(rel, text, &mut fx);
@@ -632,7 +639,7 @@ impl Vault {
     pub(super) fn reload_note_into(&mut self, rel: &Path, text: String, fx: &mut Vec<Effect>) {
         fx.push(Effect::NoteReloaded(rel.to_path_buf()));
         if let Some(n) = self.note_mut(rel) {
-            n.text = text;
+            n.take_file(text);
             let shape = n.reparse();
             self.reshaped(shape);
         }

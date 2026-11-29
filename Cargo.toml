@@ -49,6 +49,8 @@ winresource = "0.1.34"
 
 [workspace]
 members = ["crates/notes-core", "crates/notes-tui"]
+# the patched editor (`[patch.crates-io]` below) is third-party code kept in the repo, not ours
+exclude = ["vendor/edtui"]
 # `cargo build` makes both programs (the window's and `notes-vault-tui`), `cargo test` tests all
 # three crates; `cargo run` starts the window (`default-run`)
 default-members = [".", "crates/notes-core", "crates/notes-tui"]
@@ -75,3 +77,8 @@ ron = "0.12"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 yaml-rust2 = "0.13.2"
+
+# edtui with word-boundary soft wrap and more of vim (counts, operators, text objects…): a
+# patched copy in the repo, see vendor/edtui/VENDORED.md
+[patch.crates-io]
+edtui = { path = "vendor/edtui" }

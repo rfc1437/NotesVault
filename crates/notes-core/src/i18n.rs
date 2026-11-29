@@ -1,19 +1,21 @@
 //! Interface language. English is the source text; `tr` looks up the German one.
 use std::sync::atomic::{AtomicU8, Ordering};
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-hooks")))]
 static LANG: AtomicU8 = AtomicU8::new(0);
-// In the tests of the core each test has its own: one that starts the app takes the language
-// of its settings (`crate::app::Core::open_store`).
-#[cfg(test)]
+// In tests each test has its own: one that starts the app takes the language of its settings
+// (`crate::app::Core::open_store`). That holds for the tests of the frontends too (the
+// feature): one process-wide language let a test that switches to German turn the texts of
+// the tests running beside it German halfway.
+#[cfg(any(test, feature = "test-hooks"))]
 thread_local! {
     static LANG: AtomicU8 = const { AtomicU8::new(0) };
 }
 
 fn with_lang<R>(f: impl FnOnce(&AtomicU8) -> R) -> R {
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-hooks")))]
     return f(&LANG);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     LANG.with(f)
 }
 
@@ -73,10 +75,14 @@ static DE: &[(&str, &str)] = &[
     ("Add item", "Eintrag hinzufügen"),
     ("Add link", "Link hinzufügen"),
     ("Add tag", "Tag hinzufügen"),
-    ("After Ctrl-w (editor)", "Nach Ctrl-w (Editor)"),
-    ("All other keys are vim's: h j k l w b e 0 $ gg G { } %, i a A I o O, x dd dw D J, yy p P, u Ctrl-r, v V, / n N, f t, .", "Alle anderen Tasten sind die von vim: h j k l w b e 0 $ gg G { } %, i a A I o O, x dd dw D J, yy p P, u Ctrl-r, v V, / n N, f t, ."),
-    ("All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes.", "Alle anderen Tasten schreiben, Rücktaste und Pfeile wie gewohnt. Kopiertes (yank) geht in die Zwischenablage des Systems (OSC 52); das Terminal fügt ein."),
-    ("All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.", "Alle anderen Tasten schreiben: Rücktaste, Entf, ← →, Pos1, Ende, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k wie in einer Shell."),
+    ("After Ctrl-w", "Nach Ctrl-w"),
+    ("After g", "Nach g"),
+    ("After z (note)", "Nach z (Notiz)"),
+    ("All other keys are vim's. Motions: h j k l, gj gk (screen rows: lines wrap at words), w W b B e E ge gE, 0 ^ $ g0 g$ |, gg G, f F t T ; ,, % { }, H M L. Operators d c y > < g~ gu gU with a motion or a text object (iw aw iW aW ip ap i( a( i[ i{ i< i\" i' i`, ib iB). Counts before both (3dw, d3w, 5j, 10G, 3p). Also dd cc yy >> << (> and < indent as Tab does a list item), x X s S C D Y r ~ J gJ p P, . (the last change again, with its insert), u Ctrl-r, i a A I o O, v V gv, / n N, Ctrl-d Ctrl-u Ctrl-f Ctrl-b zz zt zb. gt gT: the next, the previous tab.", "Alle anderen Tasten sind die von vim. Bewegungen: h j k l, gj gk (Bildschirmzeilen: Zeilen brechen an Wörtern um), w W b B e E ge gE, 0 ^ $ g0 g$ |, gg G, f F t T ; ,, % { }, H M L. Operatoren d c y > < g~ gu gU mit einer Bewegung oder einem Textobjekt (iw aw iW aW ip ap i( a( i[ i{ i< i\" i' i`, ib iB). Zähler vor beiden (3dw, d3w, 5j, 10G, 3p). Dazu dd cc yy >> << (> und < rücken ein, wie Tab einen Listenpunkt), x X s S C D Y r ~ J gJ p P, . (die letzte Änderung noch einmal, mit ihrer Eingabe), u Ctrl-r, i a A I o O, v V gv, / n N, Ctrl-d Ctrl-u Ctrl-f Ctrl-b zz zt zb. gt gT: der nächste, der vorige Tab."),
+    ("All other keys are vim's: the motions, a text object to select (iw ap i( …), o to the other end, v V, then d x c s y > < ~ u U J r p (X D C S Y: whole lines).", "Alle anderen Tasten sind die von vim: die Bewegungen, ein Textobjekt zum Auswählen (iw ap i( …), o zum anderen Ende, v V, dann d x c s y > < ~ u U J r p (X D C S Y: ganze Zeilen)."),
+    ("All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w as in a shell.", "Alle anderen Tasten schreiben (kein Buchstabe ist hier ein Befehl): Rücktaste oder Ctrl-h, Entf, Ctrl-d, ← →, Pos1, Ende, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w wie in einer Shell."),
+    ("All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes. One insert is one undo step and one change for ., with what Enter, Tab and the completion did in it.", "Alle anderen Tasten schreiben, Rücktaste und Pfeile wie gewohnt. Kopiertes (yank) geht in die Zwischenablage des Systems (OSC 52); das Terminal fügt ein. Eine Eingabe ist ein Schritt für u und eine Änderung für ., mit dem, was Enter, Tab und die Vervollständigung darin taten."),
+    ("All other keys type: Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.", "Alle anderen Tasten schreiben: Rücktaste oder Ctrl-h, Entf, Ctrl-d, ← →, Pos1, Ende, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k wie in einer Shell."),
     ("All saved.", "Alles gespeichert."),
     ("All the following are true", "Alle folgenden treffen zu"),
     ("Always on Top", "Immer im Vordergrund"),
@@ -84,6 +90,7 @@ static DE: &[(&str, &str)] = &[
     ("An edit could be saved nowhere. Press q again to quit without it.", "Eine Änderung konnte nirgends gespeichert werden. Drücke noch einmal q, um ohne sie zu beenden."),
     ("An interrupted save was left as it is in “{}”.", "Ein unterbrochenes Speichern wurde unverändert belassen in „{}“."),
     ("Any of the following are true", "Eine der folgenden trifft zu"),
+    ("Any other key: nothing.", "Jede andere Taste: nichts."),
     ("Appearance", "Darstellung"),
     ("Arrows", "Pfeile"),
     ("Attachment", "Anhang"),
@@ -183,7 +190,7 @@ static DE: &[(&str, &str)] = &[
     ("Create “{}”", "„{}“ erstellen"),
     ("Create, open or remove a vault…", "Tresor erstellen, öffnen oder entfernen…"),
     ("Ctrl+{k}", "Strg+{k}"),
-    ("Ctrl-w: h tree, l right sidebar, w next panel, c close tab", "Ctrl-w: h Dateibaum, l rechte Seitenleiste, w nächster Bereich, c Tab schließen"),
+    ("Ctrl-w: h left, l right, w next, W previous, p last panel, c close tab", "Ctrl-w: h links, l rechts, w nächster, W voriger, p letzter Bereich, c Tab schließen"),
     ("Current date", "Aktuelles Datum"),
     ("Current time", "Aktuelle Uhrzeit"),
     ("Current vault", "Aktueller Tresor"),
@@ -207,6 +214,7 @@ static DE: &[(&str, &str)] = &[
     ("Done", "Fertig"),
     ("Double-click to add a card", "Doppelklicken, um eine Karte anzulegen"),
     ("Down", "Nach unten"),
+    ("Down a line, an entry", "Eine Zeile, einen Eintrag nach unten"),
     ("Edit", "Bearbeiten"),
     ("Edit / reading view", "Bearbeiten / Leseansicht"),
     ("Edit property", "Eigenschaft bearbeiten"),
@@ -245,7 +253,7 @@ static DE: &[(&str, &str)] = &[
     ("Find", "Suchen"),
     ("Find a setting…", "Einstellung suchen…"),
     ("Find and replace…", "Suchen und ersetzen…"),
-    ("Find in note (Ctrl-f)", "In der Notiz suchen (Ctrl-f)"),
+    ("Find in note (/)", "In der Notiz suchen (/)"),
     ("Find or create a note…", "Datei suchen oder erstellen …"),
     ("Find:", "Suchen:"),
     ("Find…", "Suchen…"),
@@ -259,6 +267,7 @@ static DE: &[(&str, &str)] = &[
     ("Fold/unfold heading, list item, callout", "Überschrift, Listeneintrag, Hinweisbox ein-/ausklappen"),
     ("Folder for unique notes", "Ordner für eindeutige Notizen"),
     ("Folding", "Einklappen"),
+    ("Folds and scrolling: then a, M, R, z, t, b", "Falten und Blättern: dann a, M, R, z, t, b"),
     ("Follow link, check task, edit property", "Link folgen, Aufgabe abhaken, Eigenschaft bearbeiten"),
     ("Font size", "Schriftgröße"),
     ("Font size of the note text.", "Schriftgröße des Notiztexts."),
@@ -289,6 +298,7 @@ static DE: &[(&str, &str)] = &[
     ("Image", "Bild"),
     ("Image aspect ratio", "Seitenverhältnis des Bildes"),
     ("Image property", "Bild-Eigenschaft"),
+    ("In every list and view that is not typed into: the file tree, the search results, the bookmarks, the right sidebar, the note, a base, the file recovery, this help. h and l are left and right as each place has them (below). Where a line is typed into, no letter moves: Ctrl-j Ctrl-k (or Ctrl-n Ctrl-p, ↓ ↑) and Ctrl-f Ctrl-b do.", "In jeder Liste und Ansicht, in die nicht geschrieben wird: im Dateibaum, in den Suchergebnissen, den Lesezeichen, der rechten Seitenleiste, der Notiz, einer Base, der Dateiwiederherstellung, dieser Hilfe. h und l sind links und rechts, wie es jeder Ort hat (unten). Wo in eine Zeile geschrieben wird, bewegt kein Buchstabe: das tun Ctrl-j Ctrl-k (oder Ctrl-n Ctrl-p, ↓ ↑) und Ctrl-f Ctrl-b."),
     ("Indent properties", "Eigenschaften einrücken"),
     ("Indent the list item (else a tab)", "Listeneintrag einrücken (sonst ein Tabulator)"),
     ("Insert", "Einfügen"),
@@ -310,6 +320,7 @@ static DE: &[(&str, &str)] = &[
     ("Language of the app…", "Sprache der App…"),
     ("Last", "Letzter Eintrag"),
     ("Layout", "Darstellung"),
+    ("Left (each place below)", "Links (jeder Ort unten)"),
     ("Left Sidebar", "Linke Seitenleiste"),
     ("Light", "Hell"),
     ("Limit", "Begrenzung"),
@@ -353,6 +364,7 @@ static DE: &[(&str, &str)] = &[
     ("Move to a link or a task first (n, N).", "Gehe zuerst zu einem Link oder einer Aufgabe (n, N)."),
     ("Move to a property first (n, N).", "Gehe zuerst zu einer Eigenschaft (n, N)."),
     ("Move “{}” to the vault's trash?", "„{}“ in den Papierkorb des Tresors verschieben?"),
+    ("Movement (everywhere)", "Bewegen (überall)"),
     ("My vault", "Mein Tresor"),
     ("Name", "Name"),
     ("Name of the layout to save…", "Name des zu speichernden Layouts…"),
@@ -434,7 +446,7 @@ static DE: &[(&str, &str)] = &[
     ("Open current tab in new window", "Aktuellen Tab in neuem Fenster öffnen"),
     ("Open file, open/close folder", "Datei öffnen, Ordner öffnen/schließen"),
     ("Open folder as vault", "Ordner als Tresor öffnen."),
-    ("Open folder or file", "Ordner oder Datei öffnen"),
+    ("Open folder; a file: open it, to the note", "Ordner öffnen; eine Datei: öffnen, zur Notiz"),
     ("Open folder…", "Ordner öffnen…"),
     ("Open graph view", "Graphansicht öffnen"),
     ("Open in browser", "Im Browser öffnen"),
@@ -503,7 +515,7 @@ static DE: &[(&str, &str)] = &[
     ("Quote", "Zitat"),
     ("Quotes", "Anführungszeichen"),
     ("Read the vault again", "Tresor neu einlesen"),
-    ("Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note.", "Nur lesen. j k g G PgUp PgDn Ctrl-d Ctrl-u bewegen wie in der Notiz."),
+    ("Read-only. The rows move as everywhere, h and l are the columns.", "Nur lesen. Die Zeilen bewegen sich wie überall, h und l sind die Spalten."),
     ("Readable line length", "Lesbare Zeilenlänge"),
     ("Reading View", "Leseansicht"),
     ("Reading view", "Leseansicht"),
@@ -542,6 +554,7 @@ static DE: &[(&str, &str)] = &[
     ("Reveal file in navigation", "Zeige Datei im Dateiexplorer"),
     ("Reveal in Finder", "Im Finder anzeigen"),
     ("Ribbon", "Menüband"),
+    ("Right (each place below)", "Rechts (jeder Ort unten)"),
     ("Right Sidebar", "Rechte Seitenleiste"),
     ("Right sidebar", "Rechte Seitenleiste"),
     ("Row height", "Zeilenhöhe"),
@@ -550,7 +563,9 @@ static DE: &[(&str, &str)] = &[
     ("Save layout…", "Layout speichern…"),
     ("Save now", "Jetzt speichern"),
     ("Scroll", "Blättern"),
+    ("Scroll a line", "Eine Zeile blättern"),
     ("Scroll down", "Nach unten blättern"),
+    ("Scroll the snapshot a line", "Den Stand eine Zeile blättern"),
     ("Scroll up", "Nach oben blättern"),
     ("Search", "Suche"),
     ("Search and replace in current file", "In aktueller Datei suchen und ersetzen"),
@@ -633,16 +648,25 @@ static DE: &[(&str, &str)] = &[
     ("The link leads to a file that is not in the vault: “{}”.", "Der Link führt zu einer Datei, die nicht im Tresor ist: „{}“."),
     ("The link leads to a vault that is not available: “{}”.", "Der Link führt zu einem Tresor, der nicht verfügbar ist: „{}“."),
     ("The link names no vault, and none is open. Open a vault, then follow the link again.", "Der Link nennt keinen Tresor, und keiner ist geöffnet. Öffne einen Tresor und folge dem Link dann erneut."),
+    ("The link selected to the bottom", "Den gewählten Link nach unten"),
+    ("The link selected to the middle", "Den gewählten Link in die Mitte"),
+    ("The link selected to the top", "Den gewählten Link nach oben"),
     ("The open vault stays in the list.", "Der geöffnete Tresor bleibt in der Liste."),
+    ("The panel that had the focus before", "Der Bereich, der vorher den Fokus hatte"),
+    ("The panel to the left", "Der Bereich links"),
+    ("The panel to the right", "Der Bereich rechts"),
     ("The pasted picture could not be saved.", "Das eingefügte Bild konnte nicht gespeichert werden."),
     ("The properties of this note are not valid YAML. They are kept as they are.", "Die Eigenschaften dieser Notiz sind kein gültiges YAML. Sie bleiben unverändert."),
     ("The snapshots of the file", "Die Stände der Datei"),
     ("The terminal cannot show this yet.", "Das Terminal kann das noch nicht zeigen."),
     ("Theme", "Farbschema"),
+    ("Then g: first; t, T: next, previous tab", "Dann g: erster Eintrag; t, T: nächster, voriger Tab"),
     ("This canvas could not be read. It is left as it is.", "Diese Leinwand konnte nicht gelesen werden. Sie bleibt, wie sie ist."),
     ("This property cannot be edited here.", "Diese Eigenschaft kann hier nicht bearbeitet werden."),
     ("Tip: #tag finds notes with that tag.", "Tipp: #tag findet Notizen mit diesem Tag."),
+    ("To the left sidebar (as Ctrl-w h)", "Zur linken Seitenleiste (wie Ctrl-w h)"),
     ("To the results", "Zu den Ergebnissen"),
+    ("To the right sidebar (as Ctrl-w l)", "Zur rechten Seitenleiste (wie Ctrl-w l)"),
     ("Toggle Developer Tools", "Entwicklerwerkzeuge ein/aus"),
     ("Toggle Live Preview / Source mode", "Live-Vorschau / Quelltextmodus umschalten"),
     ("Toggle Live Preview/Source mode", "Live-Vorschau / Quelltextmodus umschalten"),
@@ -671,6 +695,7 @@ static DE: &[(&str, &str)] = &[
     ("Untitled", "Unbenannt"),
     ("Untitled folder", "Unbenannter Ordner"),
     ("Up", "Nach oben"),
+    ("Up a line, an entry", "Eine Zeile, einen Eintrag nach oben"),
     ("Vault", "Tresor"),
     ("View", "Darstellung"),
     ("View before", "Vorherige Ansicht"),
@@ -682,7 +707,7 @@ static DE: &[(&str, &str)] = &[
     ("Welcome", "Willkommen"),
     ("Welcome.md", "Willkommen.md"),
     ("Window", "Fenster"),
-    ("Window keys: then h, l, w, W, c", "Fenstertasten: dann h, l, w, W, c"),
+    ("Window keys: then h, l, w, W, p, c", "Fenstertasten: dann h, l, w, W, p, c"),
     ("Workspaces: Load layout…", "Arbeitsbereiche: Layout laden…"),
     ("Workspaces: Save layout…", "Arbeitsbereiche: Layout speichern…"),
     ("Yes (Delete)", "Ja (Löschen)"),
@@ -711,13 +736,14 @@ static DE: &[(&str, &str)] = &[
     ("done", "fertig"),
     ("file", "Datei"),
     ("files", "Dateien"),
+    ("g: g first, t next tab, T previous tab", "g: g erster Eintrag, t nächster Tab, T voriger Tab"),
     ("image", "Bild"),
     ("it could not be read, so it is left untouched", "sie konnte nicht gelesen werden und bleibt deshalb unverändert"),
     ("it holds another text by now", "sie enthält inzwischen einen anderen Text"),
     ("it is a link that leads out of the vault", "sie ist eine Verknüpfung, die aus dem Vault hinausführt"),
     ("it is not a regular file", "es ist keine gewöhnliche Datei"),
     ("it was changed while it was being moved", "sie wurde geändert, während sie verschoben wurde"),
-    ("j k g G move, PgUp PgDn Ctrl-d Ctrl-u scroll the snapshot.", "j k g G bewegen, PgUp PgDn Ctrl-d Ctrl-u blättern im Stand."),
+    ("j k gg G choose a file or a snapshot; Ctrl-d Ctrl-u Ctrl-f Ctrl-b scroll the snapshot shown, Ctrl-e Ctrl-y by a line.", "j k gg G wählen eine Datei oder einen Stand; Ctrl-d Ctrl-u Ctrl-f Ctrl-b blättern im gezeigten Stand, Ctrl-e Ctrl-y um eine Zeile."),
     ("mermaid flowchart ({}, {})", "Mermaid-Flussdiagramm ({}, {})"),
     ("more lines", "weitere Zeilen"),
     ("new tab", "neuer Tab"),
@@ -735,6 +761,7 @@ static DE: &[(&str, &str)] = &[
     ("the path leaves the vault", "der Pfad führt aus dem Tresor hinaus"),
     ("value", "Wert"),
     ("words", "Wörter"),
+    ("z: a fold, M fold all, R unfold all, z t b: the link to the middle, top, bottom", "z: a falten, M alle falten, R alle entfalten, z t b: den Link in die Mitte, nach oben, nach unten"),
     ("{back} backlinks", "{back} Rückverweise"),
     ("{l}  (not created yet)", "{l}  (noch nicht erstellt)"),
     ("{} (kept by an earlier version)", "{} (von einer früheren Version abgelegt)"),

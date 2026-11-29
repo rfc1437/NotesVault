@@ -175,7 +175,7 @@ fn merge_and_move_pick_their_target() {
     assert!(d.vault().join("Archive/Welcome.md").exists() && !d.vault().join("Welcome.md").exists());
     assert_eq!(app.core.ws.tab(), note("Archive/Welcome.md"));
     // from the tree: the row selected (a folder here)
-    typ(&mut app, "<Tab>g");
+    typ(&mut app, "<Tab>gg");
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("Archive")));
     typ(&mut app, "m");
     assert_eq!(kind(&app), Some(PKind::MoveTo("Archive".into())));
@@ -234,7 +234,7 @@ fn layouts_are_saved_and_loaded() {
     typ(&mut app, "Writing<Enter>");
     assert!(app.core.workspaces.contains_key("Writing"));
     app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
-    typ(&mut app, "<C-b>");
+    typ(&mut app, "F");
     assert!(!app.left);
     typ(&mut app, ":load layout<Enter>Wri<Enter>");
     assert!(app.left && app.core.ws.tabs.len() == 1 && app.core.ws.tab() == note("Welcome.md"));

@@ -12,7 +12,8 @@ fn note(rel: &str) -> Tab {
     Tab::Note(rel.into())
 }
 
-/// `/` shows the search and takes what is typed (letters are no commands there); Enter goes
+/// `S` (or `/` outside the note) shows the search and takes what is typed (letters are no
+/// commands there); Enter (or Ctrl-j, ↓) goes
 /// to the results: each note found and its lines, the search marked in them; Enter opens a
 /// line's note at that line, `t` in a new tab; Esc goes back to the note.
 #[test]
@@ -20,7 +21,7 @@ fn the_search_finds_marks_and_opens_at_the_line() {
     let long = format!("# Long\n\n{}the Needle is here\n{}", "filler\n".repeat(40), "more\n".repeat(40));
     let files = [("Welcome.md", "no match"), ("Long.md", long.as_str()), ("Projects/Hay.md", "needle one\nneedle two\nneedle three\nneedle four")];
     let (_d, mut app) = app("search", &files, 100, 20);
-    typ(&mut app, "/");
+    typ(&mut app, "S");
     assert_eq!((app.left, app.left_view, app.focus, app.ctx()), (true, LeftView::Search, Focus::Tree, Ctx::Query));
     assert_eq!(app.search_rows()[0].text, "Tip: #tag finds notes with that tag.");
     assert!(screen(&app).contains("Tip: #tag finds notes"), "wrapped in the sidebar");
@@ -47,7 +48,7 @@ fn the_search_finds_marks_and_opens_at_the_line() {
     assert_eq!(app.ctx(), Ctx::Search);
     typ(&mut app, "jjt");
     assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len()), (note("Projects/Hay.md"), 2));
-    typ(&mut app, "/");
+    typ(&mut app, "S");
     assert_eq!(app.ctx(), Ctx::Query);
     typ(&mut app, "<C-u>zzz<Esc>");
     assert_eq!(app.ctx(), Ctx::Search);
@@ -93,7 +94,7 @@ fn the_right_sidebar_lists_links_tags_and_mentions() {
 #[test]
 fn the_left_sidebar_views_on_the_screen() {
     let (_d, mut app) = app("leftscreen", &[("Welcome.md", "Hello there\n"), ("Plan.md", "say hello\n")], 72, 10);
-    typ(&mut app, "/hello");
+    typ(&mut app, "Shello");
     same(
         &screen(&app),
         "
