@@ -61,20 +61,7 @@ pub(crate) fn read_snap(path: &Path) -> std::io::Result<String> {
     if snapshot_meta(path).is_none() {
         return Err(no_file());
     }
-    let mut open = fs::OpenOptions::new();
-    open.read(true);
-    // O_NOFOLLOW | O_NONBLOCK, <fcntl.h>: for what took the name after the look above
-    // ponytail: other systems have the look alone; give them their flags when they matter
-    #[cfg(target_os = "macos")]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, 0x100 | 0x4);
-    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, 0x20000 | 0x800);
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, 0x8000 | 0x800);
-    let mut file = open.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(no_file());
-    }
+    let mut file = open_regular(path, fs::OpenOptions::new().read(true), false)?;
     let mut text = String::new();
     file.read_to_string(&mut text)?;
     Ok(text)
@@ -990,7 +977,7 @@ impl App {
         }
         // what another program wrote in the meantime is shown first: nothing is merged into,
         // or out of, a text that was never seen
-        if let Some(r) = [&cur, &target].into_iter().find(|r| fs::read_to_string(v.join(r)).ok() != self.note(r).map(|n| n.text.clone())) {
+        if let Some(r) = [&cur, &target].into_iter().find(|r| read_text(&v.join(r)).ok() != self.note(r).map(|n| n.text.clone())) {
             let why = crate::i18n::tr("“{}” was changed by another program").replace("{}", &rel_str(r));
             self.rescan();
             self.fail("“{}” could not be written, so nothing was changed.", &target, why);
@@ -1075,7 +1062,7 @@ impl App {
         // Both notes must still be what was read: another program may have written either
         // one meanwhile (see `Stage::publish_with` for the target, which must also still be
         // there: one that was moved away is not made anew).
-        let (published, kept) = if fs::read_to_string(&binned).ok().as_deref() != Some(src.as_str()) {
+        let (published, kept) = if read_text(&binned).ok().as_deref() != Some(src.as_str()) {
             (watch::Published::Failed(changed(&cur)), None)
         } else {
             #[cfg(test)]
@@ -1569,7 +1556,7 @@ impl App {
         }
         let mut unread = vec![];
         for rel in closed {
-            let text = match fs::read_to_string(v.join(&rel)) {
+            let text = match read_text(&v.join(&rel)) {
                 Ok(text) => text,
                 Err(e) => {
                     if e.kind() != std::io::ErrorKind::InvalidData {
@@ -1602,7 +1589,7 @@ impl App {
         if let Some(folder) = self.blind.first() {
             return Some(if folder.as_os_str().is_empty() { v.clone() } else { folder.clone() });
         }
-        let unread = |rel: &Path| matches!(fs::read_to_string(v.join(rel)), Err(e) if e.kind() != std::io::ErrorKind::InvalidData);
+        let unread = |rel: &Path| matches!(read_text(&v.join(rel)), Err(e) if e.kind() != std::io::ErrorKind::InvalidData);
         let notes = self.notes.iter().filter(|n| self.unreadable.contains(&n.rel) || (!n.links.is_empty() && md::retarget(&n.text, links).is_some())).map(|n| &n.rel);
         let canvases = self.files.iter().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) && !self.canvases.contains_key(*f));
         notes.chain(canvases).find(|rel| unread(rel)).cloned()

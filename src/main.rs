@@ -93,6 +93,49 @@ impl Note {
     }
 }
 
+/// Open what stands at `path` only if it is a regular file, and without ever waiting for it.
+/// A named pipe, a socket or a device, also one a link leads to (links are followed unless
+/// `follow` is off), lets an open or a read wait for another program: for ever, if none
+/// comes. It is asked before the open, and once more of the open file: the name may be
+/// another thing's by then.
+fn open_regular(path: &Path, open: &mut fs::OpenOptions, follow: bool) -> std::io::Result<fs::File> {
+    let no_file = || std::io::Error::other(i18n::tr("it is not a regular file"));
+    if !(if follow { fs::metadata(path) } else { fs::symlink_metadata(path) })?.is_file() {
+        return Err(no_file());
+    }
+    // (O_NONBLOCK, O_NOFOLLOW) of <fcntl.h>: for what took the name after the look above
+    // ponytail: other systems have the look alone; give them their flags when they matter
+    #[cfg(unix)]
+    {
+        let flags = if cfg!(target_os = "macos") {
+            Some((0x4, 0x100))
+        } else if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86"))) {
+            Some((0x800, 0x20000))
+        } else if cfg!(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm"))) {
+            Some((0x800, 0x8000))
+        } else {
+            None
+        };
+        if let Some((no_wait, no_follow)) = flags {
+            std::os::unix::fs::OpenOptionsExt::custom_flags(open, no_wait | if follow { 0 } else { no_follow });
+        }
+    }
+    let file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(no_file());
+    }
+    Ok(file)
+}
+
+/// The text of a file of the vault, as `fs::read_to_string` reads it, but only of a regular
+/// file (`open_regular`): whatever else has the name by now is an error, at once.
+fn read_text(path: &Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    open_regular(path, fs::OpenOptions::new().read(true), true)?.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// Move a file or folder to a place that must be free: what stands there by now is never
 /// replaced, and nothing half-written ever stands there. An error of the kind
 /// `AlreadyExists` where the place is taken.
@@ -665,9 +708,11 @@ fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>
         let p = e.path();
         let name = e.file_name();
         let name = name.to_string_lossy();
-        // what kind of entry it is comes with the listing; only a link must be followed
+        // what kind of entry it is comes with the listing; only a link must be followed, and
+        // where it leads is asked without opening anything
         let linked = e.file_type().is_ok_and(|t| t.is_symlink());
-        let is_dir = if linked { p.is_dir() } else { e.file_type().is_ok_and(|t| t.is_dir()) };
+        let kind = if linked { fs::metadata(&p).map(|m| m.file_type()) } else { e.file_type() };
+        let is_dir = kind.as_ref().is_ok_and(|t| t.is_dir());
         if name.starts_with('.') {
             // .trash, .git, app settings; and what a save left behind that was cut short
             if is_dir && watch::stage_number(&name).is_some() {
@@ -684,13 +729,18 @@ fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>
             above.push(real);
             scan(root, &p, above, notes, files, folders, unreadable, stages, blind, had);
             above.pop();
+        } else if kind.is_ok_and(|t| !t.is_file()) {
+            // A named pipe, a socket, a device, also at the end of a link: no note and no
+            // attachment, whatever its name. Reading one waits for another program, for
+            // ever if none comes. (A link that leads nowhere, or an entry that does not say
+            // what it is, is listed as before: a note of that name is one that cannot be read.)
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
             let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
             match had.remove(&rel) {
                 Some(n) if n.stamp.is_some() && n.stamp == stamp => notes.push(n),
                 _ => {
                     // a note that cannot be read (not UTF-8, no permission) is listed, but never written
-                    let text = fs::read_to_string(&p);
+                    let text = read_text(&p);
                     let readable = text.is_ok();
                     if !readable {
                         unreadable.push(rel.clone());
@@ -1305,6 +1355,8 @@ struct App {
     recent: Vec<PathBuf>,
     /// system change notifications for the vault folder (see watch.rs)
     watch: Option<watch::Watch>,
+    /// why the open vault is not watched, until the user has seen it (`watch_vault`)
+    watch_error: Option<String>,
     /// the text last written per file, and when: our own changes are not outside changes
     written: HashMap<PathBuf, (String, Instant)>,
     /// open canvases and bases as last read from or written to disk
@@ -1462,6 +1514,7 @@ impl App {
             reveal: None,
             recent: vec![],
             watch: None,
+            watch_error: None,
             written: HashMap::new(),
             known: HashMap::new(),
             seen: HashMap::new(),
@@ -1572,7 +1625,7 @@ impl App {
     /// Text of a canvas or base being opened. One that cannot be read is marked, so nothing overwrites it.
     fn read_open(&mut self, rel: &Path) -> String {
         self.unreadable.retain(|p| p != rel);
-        match self.vault.as_ref().map(|v| fs::read_to_string(v.join(rel))) {
+        match self.vault.as_ref().map(|v| read_text(&v.join(rel))) {
             Some(Ok(t)) => t,
             _ => {
                 self.unreadable.push(rel.to_path_buf());
@@ -1875,9 +1928,12 @@ impl App {
             "split_right" => acts.push(Act::Split(false)),
             "split_down" => acts.push(Act::Split(true)),
             "reload" => {
+                // a vault that could not be watched gets its watcher now, if the system allows
+                if let (None, Some(v)) = (&self.watch, self.vault.clone()) {
+                    self.watch_vault(&v);
+                }
                 // Rescan checks every cached base and canvas against disk, preserving its editor.
-                self.notes.iter_mut().for_each(|n| n.stamp = None);
-                self.rescan();
+                self.reread();
                 let t = self.tab();
                 self.show_tab(t, false, false);
             }
@@ -2096,7 +2152,7 @@ impl App {
             // at the folder stays as it is, and is the note that opens
             let _ = write_new(&dir.join("Welcome.md"), demo::WELCOME.as_bytes());
         }
-        self.watch = watch::Watch::new(&dir);
+        self.watch_vault(&dir);
         self.written.clear();
         self.known.clear();
         self.held.clear();
@@ -2140,6 +2196,14 @@ impl App {
             None => self.tabs.push(TabS::new(Tab::Empty, self.default_mode)),
         }
         true
+    }
+
+    /// `rescan`, trusting nothing that is remembered of the files: every note is read again,
+    /// also one whose file has the time and length it had when it was read. Another program
+    /// can have replaced it with a text as long and put its time back.
+    fn reread(&mut self) {
+        self.notes.iter_mut().for_each(|n| n.stamp = None);
+        self.rescan();
     }
 
     fn rescan(&mut self) {
@@ -2226,12 +2290,12 @@ impl App {
         // a file that is gone leaves its tab, in every pane and window; it keeps it while an
         // edit of it waits to be saved
         // (so does one in a folder that could not be listed: whether it is gone is not known.
-        // A folder that took the place of a file is no file to show.)
+        // A folder, a pipe or a device that took the place of a file is no file to show.)
         let (dirty, blind) = (std::mem::take(&mut self.dirty), std::mem::take(&mut self.blind));
         self.each_shown_tab(&mut |tab| {
             if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = tab {
                 let abs = v.join(&*p);
-                if !dirty.contains_key(p) && !under_blind(&blind, p) && (!abs.exists() || abs.is_dir()) {
+                if !dirty.contains_key(p) && !under_blind(&blind, p) && !abs.is_file() {
                     *tab = Tab::Empty;
                 }
             }

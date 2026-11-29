@@ -773,7 +773,7 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
         ui.add(egui::Image::new(format!("file://{}", rx.vault.join(&rel).display())).max_width(380.0));
         return;
     }
-    let text = std::fs::read_to_string(rx.vault.join(&rel)).unwrap_or_default();
+    let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
     let ls: Vec<&str> = text.split('\n').collect();
     let body = crate::props::parse(&text).map_or(0, |(_, s)| s).min(ls.len());
     let (s, e) = if frag.is_empty() { None } else { section(&ls, frag) }.unwrap_or((body, ls.len()));
@@ -1060,7 +1060,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             if file_part.to_lowercase().ends_with(".base") {
                 match ((rx.resolve)(&file_part), rx.base) {
                     (Some(rel), Some(b)) => {
-                        let text = std::fs::read_to_string(rx.vault.join(&rel)).unwrap_or_default();
+                        let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
                         egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             b(ui, &text, frag.as_deref(), out);
@@ -1083,7 +1083,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     crate::media::embed(ui, &rx.vault.join(&rel), p);
                 }
                 Some(rel) if rel.extension().is_some_and(|e| e == "md") && rx.depth < 1 => {
-                    let text = std::fs::read_to_string(rx.vault.join(&rel)).unwrap_or_default();
+                    let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
                     let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
                         let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                         let title = match &frag {

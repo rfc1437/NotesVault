@@ -732,7 +732,7 @@ impl App {
     fn web_covered(&self, ctx: &egui::Context) -> bool {
         (self.vault.is_none() || self.manage)
             || (self.settings || self.help || self.release_notes || self.debug_info || self.devtools || self.quit_ask)
-            || (self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some() || self.error.is_some())
+            || (self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some() || self.error.is_some() || self.watch_error.is_some())
             || !(self.conflicts.is_empty() && self.link_choices.is_empty())
             || egui::Popup::is_any_open(ctx)
     }
@@ -1282,7 +1282,7 @@ mod tests {
         };
         assert_eq!(shown(&mut app), page);
 
-        let covers: [(&str, fn(&mut App, bool)); 13] = [
+        let covers: [(&str, fn(&mut App, bool)); 14] = [
             ("vault manager", |a, on| a.manage = on),
             ("settings", |a, on| a.settings = on),
             ("shortcuts", |a, on| a.help = on),
@@ -1294,6 +1294,7 @@ mod tests {
             ("presentation", |a, on| a.slides = on.then(|| ("A.md".into(), 0))),
             ("delete question", |a, on| a.confirm_delete = on.then(|| "B.md".into())),
             ("message", |a, on| a.error = on.then(|| ("said".into(), None))),
+            ("watcher unavailable", |a, on| a.watch_error = on.then(|| "Reload".into())),
             ("changed elsewhere", |a, on| a.conflicts = if on { vec!["A.md".into()] } else { vec![] }),
             ("which vault", |a, on| a.link_choices = if on { vec![("notesvault://open?vault=x".into(), vec![])] } else { vec![] }),
         ];

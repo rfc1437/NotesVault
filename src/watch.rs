@@ -41,14 +41,18 @@ fn report(res: notify::Result<notify::Event>, queue: &Mutex<Vec<PathBuf>>, resca
 }
 
 impl Watch {
-    /// Watch the vault folder recursively; `None` when the system refuses.
-    pub fn new(root: &Path) -> Option<Self> {
+    /// Watch the vault folder recursively; the system's reason when it refuses.
+    pub fn new(root: &Path) -> notify::Result<Self> {
+        #[cfg(test)]
+        if crate::extras::review_tests::DENY_WATCH.get() {
+            return Err(notify::Error::generic("no watches left"));
+        }
         let queue: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let rescan: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let (q, r) = (queue.clone(), rescan.clone());
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| report(res, &q, &r)).ok()?;
-        watcher.watch(root, notify::RecursiveMode::Recursive).ok()?;
-        Some(Watch { _watcher: watcher, queue, pending: HashMap::new(), rescan })
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| report(res, &q, &r))?;
+        watcher.watch(root, notify::RecursiveMode::Recursive)?;
+        Ok(Watch { _watcher: watcher, queue, pending: HashMap::new(), rescan })
     }
 }
 
@@ -289,7 +293,9 @@ impl Stage {
         };
         // Only a file that could be written where it is gets replaced: not one that is
         // read-only or locked by another program, and not a folder.
-        match fs::OpenOptions::new().write(true).open(at) {
+        // (Nor a pipe or a device: opening one waits for another program, and so would
+        // reading what was displaced.)
+        match open_regular(at, fs::OpenOptions::new().write(true), true) {
             Ok(_) => {}
             Err(e) if e.kind() == NotFound && must_exist => return (Published::Changed, None),
             Err(e) if e.kind() == NotFound => {
@@ -307,7 +313,7 @@ impl Stage {
             Err(e) => return (Published::Failed(e.to_string()), None),
         }
         // what was displaced: a text that is accepted; without `expect`, any file
-        let fits = || match (fs::read_to_string(&old), expect) {
+        let fits = || match (read_text(&old), expect) {
             (Ok(text), Some(accepts)) => accepts(&text),
             (Ok(_), None) => true,
             (Err(e), None) => e.kind() == InvalidData,
@@ -360,6 +366,16 @@ fn hidden(rel: &Path) -> bool {
 }
 
 impl App {
+    /// Watch the vault at `dir`, which is being opened or read again. Where the system
+    /// refuses, the vault is shown and edited all the same: the user is told why changes
+    /// made by other programs do not show up, and how they are read (`error_ui`).
+    pub(crate) fn watch_vault(&mut self, dir: &Path) {
+        (self.watch, self.watch_error) = match Watch::new(dir) {
+            Ok(w) => (Some(w), None),
+            Err(e) => (None, Some(crate::i18n::tr("Changes made by other programs do not show up in this vault: the folder could not be watched ({}). View > Force Reload reads the vault again.").replace("{}", &e.to_string()))),
+        };
+    }
+
     /// `write_checked` whatever the file holds now, as the tests ask for it.
     #[cfg(test)]
     pub(crate) fn write_vault(&mut self, rel: &Path, text: &str) -> bool {
@@ -452,19 +468,32 @@ impl App {
         folder.join(kept.parent().map(inside).unwrap_or_default()).join(inside(kept))
     }
 
-    /// Whatever failed (a save, a move, creating a note), until the user has seen it.
+    /// Whatever failed (a save, a move, creating a note), until the user has seen it. Then,
+    /// in its turn, that the vault is not watched: no other message takes its place.
     pub(crate) fn error_ui(&mut self, ctx: &egui::Context, p: &Pal) {
-        let Some((msg, _)) = self.error.clone() else { return };
+        let Some(msg) = self.shown_error() else { return };
         egui::Area::new(Id::new("error")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.accent)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
                 ui.set_max_width(380.0);
                 ui.label(msg);
                 ui.add_space(6.0);
                 if ui.button("OK").clicked() {
-                    self.error = None;
+                    self.dismiss_error();
                 }
             });
         });
+    }
+
+    /// The message `error_ui` shows now.
+    pub(crate) fn shown_error(&self) -> Option<String> {
+        self.error.as_ref().map(|(msg, _)| msg.clone()).or_else(|| self.watch_error.clone())
+    }
+
+    /// The user has seen the message that is shown.
+    pub(crate) fn dismiss_error(&mut self) {
+        if self.error.take().is_none() {
+            self.watch_error = None;
+        }
     }
 
     /// Act on the change notifications the system delivered (once a burst has settled).
@@ -483,9 +512,16 @@ impl App {
         }
         if all {
             // Every file is looked at again, as when the vault is opened: the single paths
-            // that still wait are among them.
+            // that still wait are among them. And every note is read, whatever time and
+            // length its file has: what was missed may be a file put in its place with both.
             w.pending.clear();
-            self.rescan();
+            // A file saved here a moment ago is asked first, as if its own report had come:
+            // another version of it is a conflict, here as there, and not taken silently.
+            let just_saved: Vec<PathBuf> = self.written.iter().filter(|(_, (_, at))| at.elapsed() < JUST_SAVED).map(|(rel, _)| rel.clone()).collect();
+            for rel in just_saved {
+                self.outside_change(&rel, ctx);
+            }
+            self.reread();
             // ponytail: every attachment is shown anew, changed or not; compare time and
             // length per file if a large vault shows it
             for abs in self.files.iter().map(|f| v.join(f)) {
@@ -535,7 +571,7 @@ impl App {
         }
         let s = rel_str(rel).to_lowercase();
         if s.ends_with(".md") {
-            let Ok(text) = fs::read_to_string(&abs) else {
+            let Ok(text) = read_text(&abs) else {
                 self.mark_unreadable(rel); // what is there now was never seen: no edit may replace it
                 return false;
             };
@@ -629,7 +665,7 @@ impl App {
         if !self.known.contains_key(rel) {
             return;
         }
-        let Ok(text) = fs::read_to_string(v.join(rel)) else {
+        let Ok(text) = read_text(&v.join(rel)) else {
             self.mark_unreadable(rel); // what is there now was never seen: no edit may replace it
             return;
         };
@@ -696,7 +732,7 @@ impl App {
     /// Take the version on disk, dropping the changes made here.
     fn take_disk(&mut self, rel: &Path) {
         let Some(v) = self.vault.clone() else { return };
-        match fs::read_to_string(v.join(rel)) {
+        match read_text(&v.join(rel)) {
             Ok(text) if self.note(rel).is_some() => {
                 self.unreadable.retain(|p| p != rel);
                 self.reload_note(rel, text);
@@ -1739,5 +1775,296 @@ mod reconcile_tests {
             assert_eq!(size(&mut app), Some(round as f64 + 1.0));
             assert!(!app.watch.as_ref().unwrap().rescan.load(Ordering::SeqCst));
         }
+    }
+}
+
+/// What is no regular file is never read; a lapse in the reports trusts no remembered file;
+/// a vault that cannot be watched says so.
+#[cfg(test)]
+mod special_files_and_lapses {
+    use super::*;
+    use crate::extras::review_tests::{DENY_WATCH, Vault};
+    use std::sync::atomic::Ordering;
+
+    /// `work` on a thread of its own: a read that waits for a pipe fails the test, and does
+    /// not hold it for ever.
+    #[cfg(unix)]
+    fn within_seconds(work: impl FnOnce() + Send + 'static) {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            work();
+            let _ = done.send(());
+        });
+        wait.recv_timeout(Duration::from_secs(20)).expect("it failed (see above), or it waits for a pipe that no one writes to");
+    }
+
+    #[cfg(unix)]
+    fn pipe(at: &Path) {
+        assert!(std::process::Command::new("mkfifo").arg(at).status().unwrap().success());
+        assert!(std::os::unix::fs::FileTypeExt::is_fifo(&fs::metadata(at).unwrap().file_type()));
+    }
+
+    /// The reports for `rels` arrive and settle, as from the watcher thread.
+    fn reported(app: &mut App, rels: &[&str]) {
+        let ctx = egui::Context::default();
+        let root = app.vault.clone().unwrap();
+        app.watch.as_ref().unwrap().queue.lock().unwrap().extend(rels.iter().map(|r| root.join(r)));
+        app.take_fs_events(&ctx);
+        app.watch.as_mut().unwrap().pending.values_mut().for_each(|at| *at -= SETTLE);
+        app.take_fs_events(&ctx);
+    }
+
+    /// Put `text` into the file with the time `at`, as a sync tool that keeps times does.
+    fn replace(file: &Path, text: &str, at: SystemTime) {
+        fs::write(file, text).unwrap();
+        fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_with_pipes_and_devices_opens_and_lists_none_of_them() {
+        within_seconds(|| {
+            use std::os::unix::fs::{PermissionsExt as _, symlink};
+            let all = Vault(std::env::temp_dir().join(format!("nv-special-scan-{}", std::process::id())));
+            let (v, out) = (all.0.join("vault"), all.0.join("outside"));
+            fs::create_dir_all(out.join("Folder")).unwrap();
+            fs::create_dir_all(v.join("Sub")).unwrap();
+            // what is no file to read: by its own name, in a folder, and at the end of a link
+            pipe(&v.join("events.md"));
+            pipe(&v.join("Sub/queue.md"));
+            pipe(&v.join("pipe.png"));
+            pipe(&out.join("fifo"));
+            symlink(out.join("fifo"), v.join("linked pipe.md")).unwrap();
+            symlink("/dev/zero", v.join("zero.md")).unwrap();
+            symlink("/dev/null", v.join("null.canvas")).unwrap();
+            // and what stays as it was: files, links to a file and to a folder, a link that
+            // leads nowhere, and notes that cannot be read
+            fs::write(v.join("A.md"), "a [[linked]]").unwrap();
+            fs::write(v.join("pic.png"), "png").unwrap();
+            fs::write(out.join("target.md"), "behind a link").unwrap();
+            fs::write(out.join("target.png"), "png").unwrap();
+            fs::write(out.join("Folder/Inner.md"), "inner").unwrap();
+            symlink(out.join("target.md"), v.join("linked.md")).unwrap();
+            symlink(out.join("target.png"), v.join("linked.png")).unwrap();
+            symlink(out.join("Folder"), v.join("Linked folder")).unwrap();
+            symlink(out.join("nothing"), v.join("dangling.md")).unwrap();
+            fs::write(v.join("bytes.md"), [0xff, 0xfe, b'x']).unwrap();
+            fs::write(v.join("closed.md"), "secret").unwrap();
+            fs::set_permissions(v.join("closed.md"), fs::Permissions::from_mode(0o000)).unwrap();
+            let closed = fs::read(v.join("closed.md")).is_err(); // (not for root)
+
+            let mut app = App::new();
+            assert!(app.open_vault(v.clone()));
+            let notes: Vec<String> = app.notes.iter().map(|n| rel_str(&n.rel)).collect();
+            assert_eq!(notes, ["A.md", "bytes.md", "closed.md", "dangling.md", "Linked folder/Inner.md", "linked.md"]);
+            assert_eq!(app.files, [PathBuf::from("linked.png"), "pic.png".into()]);
+            assert_eq!(app.folders, [PathBuf::from("Linked folder"), "Sub".into()]);
+            assert_eq!(app.note(Path::new("linked.md")).unwrap().text, "behind a link");
+            assert_eq!(app.note(Path::new("Linked folder/Inner.md")).unwrap().text, "inner");
+            let mut unreadable = app.unreadable.clone();
+            unreadable.sort();
+            let expected: Vec<PathBuf> = ["bytes.md", "closed.md", "dangling.md"].iter().filter(|n| closed || **n != "closed.md").map(PathBuf::from).collect();
+            assert_eq!(unreadable, expected);
+            assert_eq!(app.shown_error(), None);
+            // read again, by the menu and after a lapse of the watcher: the same
+            app.menu_command("reload", &egui::Context::default(), &mut vec![]);
+            app.watch.as_ref().unwrap().rescan.store(true, Ordering::SeqCst);
+            app.take_fs_events(&egui::Context::default());
+            assert_eq!(app.notes.iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(), notes);
+            // a note behind a link is written through the link, as before
+            app.set_text(Path::new("linked.md"), "edited".into());
+            app.flush();
+            assert_eq!(fs::read_to_string(out.join("target.md")).unwrap(), "edited");
+            assert!(fs::symlink_metadata(v.join("linked.md")).unwrap().is_symlink() && app.dirty.is_empty());
+            fs::set_permissions(v.join("closed.md"), fs::Permissions::from_mode(0o600)).unwrap();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_replaced_by_a_pipe_keeps_its_edit_and_is_never_read_or_written() {
+        within_seconds(|| {
+            let (v, mut app) = Vault::open("special-swap", &[("A.md", b"a"), ("B.md", b"b"), ("C.canvas", b"{}")]);
+            let (a, b, c) = (Path::new("A.md"), Path::new("B.md"), Path::new("C.canvas"));
+            app.watch = Some(Watch::new(&v.0).expect("the system watches a folder"));
+            app.open(a.into(), false);
+            app.open(b.into(), true);
+            app.open(c.into(), true);
+            app.set_text(a, "typed".into()); // not saved yet
+            let is_pipe = |name: &Path| std::os::unix::fs::FileTypeExt::is_fifo(&fs::metadata(v.0.join(name)).unwrap().file_type());
+            for name in [a, b, c] {
+                fs::remove_file(v.0.join(name)).unwrap();
+                pipe(&v.0.join(name));
+            }
+            // the reports of the three files; then a lapse; then the menu: each reads the vault
+            reported(&mut app, &["A.md", "B.md", "C.canvas"]);
+            for round in 0..3 {
+                // the edit is held, with its tab, and the user is told why it is not saved
+                assert_eq!(app.note(a).unwrap().text, "typed", "{round}");
+                assert!(app.dirty.contains_key(a) && is_pipe(a) && app.tabs.iter().any(|t| t.tab == Tab::Note(a.into())));
+                assert!(app.error.take().is_some_and(|(msg, at)| msg.contains("it is not a regular file") && at.as_deref() == Some(a)));
+                // the clean note and the canvas are no files of the vault any more
+                assert!(app.note(b).is_none() && app.files.is_empty() && is_pipe(b) && is_pipe(c));
+                assert!(!app.tabs.iter().any(|t| matches!(&t.tab, Tab::Note(p) | Tab::Canvas(p) if p == b || p == c)));
+                assert!(!app.canvases.contains_key(c) && !app.known.contains_key(c));
+                if round == 0 {
+                    app.watch.as_ref().unwrap().rescan.store(true, Ordering::SeqCst);
+                    app.take_fs_events(&egui::Context::default());
+                } else {
+                    app.menu_command("reload", &egui::Context::default(), &mut vec![]);
+                }
+            }
+            app.error = None;
+            // a save, and either answer to a conflict that was open: the pipe is not opened
+            app.flush();
+            assert!(app.dirty.contains_key(a) && app.error.take().is_some());
+            app.add_conflict(a);
+            app.answer_conflict(a, true); // Reload: nothing to take
+            assert!(app.error.take().is_some() && app.conflicts == [a] && app.note(a).unwrap().text == "typed");
+            app.answer_conflict(a, false); // Overwrite: not over a pipe
+            assert!(app.error.take().is_some() && app.dirty.contains_key(a) && is_pipe(a));
+            assert_eq!(app.note(a).unwrap().text, "typed");
+            // once the pipe is gone the edit is saved; had the app been left, it was a draft
+            fs::remove_file(v.0.join(a)).unwrap();
+            app.flush();
+            assert_eq!(fs::read_to_string(v.0.join(a)).unwrap(), "typed");
+            assert!(app.dirty.is_empty() && app.error.is_none());
+            app.set_text(a, "typed more".into());
+            fs::remove_file(v.0.join(a)).unwrap();
+            pipe(&v.0.join(a));
+            assert!(app.stash_draft());
+            assert_eq!(fs::read_to_string(v.0.join("A (unsaved draft).md")).unwrap(), "typed more");
+            assert!(is_pipe(a));
+        });
+    }
+
+    /// The watcher lost reports (an error, a request to look again, a report of the vault
+    /// folder itself) while a note was replaced by a text as long, with the time it had.
+    #[test]
+    fn a_lapse_reads_a_note_again_whose_file_kept_its_time_and_length() {
+        use notify::event::{Event, EventKind, Flag};
+        let (v, mut app) = Vault::open("lapse-stamp", &[("B.md", b"b"), ("C.md", b"c")]);
+        let (a, ctx) = (Path::new("A.md"), egui::Context::default());
+        let at = SystemTime::now() - Duration::from_secs(3600);
+        replace(&v.0.join(a), "see [[B]] #one", at);
+        app.rescan();
+        assert_eq!(app.note(a).unwrap().stamp, Some((at, 14)), "the note is remembered by time and length");
+        let linked = |app: &App, to: &str| app.backlinks(Path::new(to)).iter().any(|n| n.rel == a);
+        assert!(linked(&app, "B.md") && !linked(&app, "C.md"));
+        app.watch = Some(Watch::new(&v.0).expect("the system watches a folder"));
+        let lapses: [&dyn Fn() -> notify::Result<Event>; 3] = [
+            &|| Err(notify::Error::generic("the queue ran over")),
+            &|| Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)),
+            &|| Ok(Event::new(EventKind::Any).add_path(v.0.clone())),
+        ];
+        for (round, lapse) in lapses.into_iter().enumerate() {
+            let (to, other, tag) = if round % 2 == 0 { ("C.md", "B.md", "#two") } else { ("B.md", "C.md", "#one") };
+            let text = format!("see [[{}]] {tag}", &to[..1]);
+            replace(&v.0.join(a), &text, at);
+            assert_eq!(fs::metadata(v.0.join(a)).map(|m| (m.modified().unwrap(), m.len())).unwrap(), (at, 14));
+            // (this is what a scan that trusts its memory makes of it)
+            app.rescan();
+            assert_ne!(app.note(a).unwrap().text, text, "{round}");
+            let w = app.watch.as_mut().unwrap();
+            w.queue.lock().unwrap().clear(); // none of the single reports arrived
+            w.pending.clear();
+            report(lapse(), &w.queue, &w.rescan);
+            app.take_fs_events(&ctx);
+            let n = app.note(a).unwrap();
+            assert_eq!((n.text.as_str(), n.links.as_slice(), n.tags.as_slice()), (text.as_str(), &[to[..1].to_string()][..], &[tag.to_string()][..]), "{round}");
+            assert!(linked(&app, to) && !linked(&app, other), "{round}");
+            assert!(app.search_hits(&tag[1..]).len() == 1 && app.conflicts.is_empty() && app.dirty.is_empty(), "{round}");
+        }
+    }
+
+    /// The same replacement under an edit that is not saved, and right after a save: the
+    /// lapse takes neither version away. The user is asked.
+    #[test]
+    fn a_lapse_over_an_edit_is_a_conflict() {
+        for saved in [false, true] {
+            let (v, mut app) = Vault::open(if saved { "lapse-saved" } else { "lapse-edit" }, &[("B.md", b"b")]);
+            let (a, ctx) = (Path::new("A.md"), egui::Context::default());
+            let at = SystemTime::now() - Duration::from_secs(3600);
+            replace(&v.0.join(a), "first", at);
+            app.rescan();
+            app.set_text(a, "mine!".into());
+            if saved {
+                app.flush();
+                assert!(app.dirty.is_empty());
+            } else {
+                assert!(app.note(a).unwrap().stamp.is_some());
+            }
+            let at = fs::metadata(v.0.join(a)).unwrap().modified().unwrap();
+            replace(&v.0.join(a), "other", at);
+            app.watch = Some(Watch::new(&v.0).expect("the system watches a folder"));
+            let w = app.watch.as_mut().unwrap();
+            w.queue.lock().unwrap().clear();
+            w.rescan.store(true, Ordering::SeqCst);
+            app.take_fs_events(&ctx);
+            assert_eq!(app.conflicts, [a], "{saved}");
+            assert_eq!(app.note(a).unwrap().text, "mine!", "{saved}");
+            assert_eq!(fs::read_to_string(v.0.join(a)).unwrap(), "other", "{saved}");
+            // and it stays so over the next lapse, until there is an answer
+            app.watch.as_ref().unwrap().rescan.store(true, Ordering::SeqCst);
+            app.take_fs_events(&ctx);
+            assert_eq!((app.note(a).unwrap().text.as_str(), fs::read_to_string(v.0.join(a)).unwrap().as_str()), ("mine!", "other"));
+            app.answer_conflict(a, true);
+            assert_eq!(app.note(a).unwrap().text, "other");
+            assert!(app.dirty.is_empty() && app.conflicts.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_vault_that_cannot_be_watched_is_open_and_says_why() {
+        // the reason is the system's own
+        let missing = std::env::temp_dir().join(format!("nv-no-such-folder-{}", std::process::id()));
+        assert!(Watch::new(&missing).is_err_and(|e| !e.to_string().is_empty()));
+
+        let (v, mut app) = Vault::open("unwatched", &[("A.md", b"a")]);
+        let other = Vault(v.0.with_extension("other"));
+        fs::create_dir(&other.0).unwrap();
+        fs::write(other.0.join("O.md"), "o").unwrap();
+        let (a, ctx) = (Path::new("A.md"), egui::Context::default());
+        let told = |app: &App| app.shown_error().is_some_and(|msg| msg.contains("could not be watched (no watches left)") && msg.contains("View > Force Reload"));
+        DENY_WATCH.set(true);
+        // at the start and on a switch (both `switch_vault`), and on opening a vault
+        for dir in [&other.0, &v.0, &other.0] {
+            assert!(app.switch_vault(dir.clone()));
+            assert!(app.watch.is_none() && told(&app) && !app.notes.is_empty());
+        }
+        assert!(app.open_vault(v.0.clone()));
+        assert!(app.watch.is_none() && told(&app));
+        // the vault works: a note is edited and saved
+        app.set_text(a, "typed".into());
+        app.flush();
+        assert_eq!(fs::read_to_string(v.0.join(a)).unwrap(), "typed");
+        assert!(app.dirty.is_empty() && told(&app));
+        // another failure is shown first, and the notice after it, until it has been seen
+        app.error = Some(("something else".into(), None));
+        assert_eq!(app.shown_error().as_deref(), Some("something else"));
+        app.dismiss_error();
+        assert!(told(&app));
+        app.dismiss_error();
+        assert_eq!(app.shown_error(), None);
+        // nothing arrives of an outside change, and nothing waits for it
+        fs::write(v.0.join(a), "outside").unwrap();
+        fs::write(v.0.join("New.md"), "new").unwrap();
+        app.take_fs_events(&ctx);
+        assert_eq!(app.note(a).unwrap().text, "typed");
+        // Force Reload reads it, and says again that the vault is still not watched
+        app.written.clear(); // (the save above was a while ago)
+        app.menu_command("reload", &ctx, &mut vec![]);
+        assert_eq!(app.note(a).unwrap().text, "outside");
+        assert!(app.note(Path::new("New.md")).is_some() && app.watch.is_none() && told(&app));
+        // once the system allows it, Force Reload watches the vault, and the notice goes
+        DENY_WATCH.set(false);
+        app.menu_command("reload", &ctx, &mut vec![]);
+        assert!(app.watch.is_some() && app.shown_error().is_none());
+        // a notice that was not looked at does not follow into a vault that is watched
+        DENY_WATCH.set(true);
+        assert!(app.switch_vault(other.0.clone()) && told(&app));
+        DENY_WATCH.set(false);
+        assert!(app.switch_vault(v.0.clone()));
+        assert!(app.watch.is_some() && app.shown_error().is_none());
     }
 }

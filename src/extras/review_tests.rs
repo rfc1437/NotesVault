@@ -18,6 +18,8 @@ thread_local! {
     pub(crate) static OBSERVE_CLAIM: std::cell::Cell<Option<fn(&Path, &watch::Claim)>> = const { std::cell::Cell::new(None) };
     // Files that recovery cannot read, as with a disk that does not answer.
     pub(crate) static DENY_READ: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    // A system that refuses to watch a folder.
+    pub(crate) static DENY_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static DENY_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // One-shot external action after the last comparison, at the save or merge publication boundary.
     pub(crate) static AFTER_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };

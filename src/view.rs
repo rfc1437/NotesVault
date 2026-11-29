@@ -618,7 +618,7 @@ impl App {
     /// The notes a search for `q` (lower case) finds, each with its first three matching
     /// lines as they are shown. Worked out once for a query and a state of the vault: the
     /// search panel is drawn on every frame.
-    fn search_hits(&self, q: &str) -> std::rc::Rc<Vec<(usize, Vec<String>)>> {
+    pub(crate) fn search_hits(&self, q: &str) -> std::rc::Rc<Vec<(usize, Vec<String>)>> {
         let mut cache = self.search_cache.borrow_mut();
         if let Some((made, query, found)) = &*cache {
             if *made == self.made_from() && query == q {
