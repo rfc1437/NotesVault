@@ -1,0 +1,231 @@
+//! What the user can ask of the app, whatever the frontend: a `Command` is run by
+//! `crate::app::Core::run`, and what came of it is told by the `Effect`s it returns. The
+//! frontends turn keys, clicks and menu items into commands; the command palette of each lists
+//! the same ones (`catalogue`) under the same names, and finds them the same way (`rank`), as
+//! the quick switcher finds files (`candidates`).
+use crate::index::fuzzy_rank;
+use crate::md::{fuzzy, is_image};
+use crate::paths::rel_str;
+use crate::vault::Vault;
+use crate::workspace::{Mode, Tab};
+use std::path::PathBuf;
+
+/// Something the user asked for. Plain data: paths relative to the vault, names, lines, byte
+/// ranges.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// Show a file of the vault, in a new tab or in the active one. A file the app does not
+    /// show itself is handed to the system.
+    Open { rel: PathBuf, new_tab: bool },
+    /// Show the note at `rel` (in a new tab or the active one) at its line `line`
+    /// (`Effect::ShowLine`): a search result.
+    OpenAt { rel: PathBuf, line: usize, new_tab: bool },
+    /// Follow a link: `Note`, `Note#Heading`, `Note#^block`, `#Heading`. Where it means no
+    /// note, a note of that name is made.
+    OpenLink(String),
+    /// Show a tab that is no file (the graph, a web page, an empty tab).
+    Show { tab: Tab, new_tab: bool },
+    /// A new note in this folder (empty: the vault's own).
+    NewNote(PathBuf),
+    NewCanvas,
+    /// A new folder in this one; `Core::new_folder` also tells which.
+    NewFolder(PathBuf),
+    /// A new base in this folder; none: the folder of the file shown.
+    NewBase(Option<PathBuf>),
+    NewTab,
+    /// Today's daily note.
+    Daily,
+    RandomNote,
+    /// A note named by the current time.
+    UniqueNote,
+    Rename { rel: PathBuf, name: String },
+    /// Move a file or folder into another folder.
+    Move { from: PathBuf, to_folder: PathBuf },
+    /// Move a file or folder to the vault's trash.
+    Trash(PathBuf),
+    /// Check or uncheck the task in line `line` of the note.
+    ToggleTask { rel: PathBuf, line: usize },
+    /// The note holds `text` now, as typed.
+    SetText { rel: PathBuf, text: String },
+    /// Insert `text` into the note before line `at` (none: at the end).
+    InsertText { rel: PathBuf, at: Option<usize>, text: String },
+    /// Insert the template into the note shown, before line `at` (none: at the end).
+    InsertTemplate { template: PathBuf, at: Option<usize> },
+    /// Insert a new base into the note shown, before line `at` (none: at the end).
+    InsertBase { at: Option<usize> },
+    /// Append the file shown to this note, point links at it, and trash the file shown.
+    MergeInto(PathBuf),
+    /// Move the bytes `range` of the note into a new note, linked from where they were.
+    Extract { rel: PathBuf, range: (usize, usize) },
+    /// Bookmark this file, or take the bookmark away; none: the file shown.
+    ToggleBookmark(Option<PathBuf>),
+    SelectTab(usize),
+    /// Close this tab; none: the active one.
+    CloseTab(Option<usize>),
+    /// Put the tab at `from` into slot `to` (before the tab now at that index).
+    MoveTab { from: usize, to: usize },
+    Back,
+    Forward,
+    ToggleReading,
+    ToggleLiveSource,
+    SetMode(Mode),
+    /// Leave the open vault for the one in this folder, with the tabs it had.
+    SwitchVault(PathBuf),
+    /// The vault is no longer listed; its tabs are forgotten.
+    ForgetVault(PathBuf),
+    /// Make a vault folder `name` in `parent` and open it.
+    CreateVault { parent: PathBuf, name: String },
+    /// Keep the open tabs and the side panels shown as a layout of this name.
+    SaveLayout { name: String, left: bool, right: bool },
+    /// Bring back the layout of this name (`Core::load_layout` also tells the side panels).
+    LoadLayout(String),
+    ClearRecent,
+    /// Read the whole vault again, watching it where it was not watched.
+    Reload,
+    /// Set the property `key` of the note to `value`, or remove it (none), by the rules of
+    /// the property editor (`props::edit`): what it does not understand stays as it is.
+    SetProperty { rel: PathBuf, key: String, value: Option<crate::props::Val> },
+    /// Add the property `key` to the note, empty (`props::blank`).
+    AddProperty { rel: PathBuf, key: String },
+    /// Give the property `key` another type (`props::convert`).
+    RetypeProperty { rel: PathBuf, key: String, to: crate::props::Kind },
+    /// Put this text (a snapshot's) in place of the note (`Vault::restore_snapshot`).
+    RestoreSnapshot { rel: PathBuf, text: String },
+    /// Change a preference, and save the settings.
+    SetPref(crate::settings::Pref),
+}
+
+/// The key a command is on, as shown: ⌘ on macOS, Ctrl elsewhere.
+pub fn key_hint(k: &str) -> String {
+    if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Ctrl+{k}") }
+}
+
+/// A command as the palette lists it: its name (English, `crate::i18n::tr` gives the one
+/// shown), the keys it is on by default (empty: none), and what it runs.
+pub struct Entry {
+    pub name: &'static str,
+    pub keys: String,
+    pub command: Command,
+}
+
+/// The commands every frontend lists. A frontend adds what only it can do.
+pub fn catalogue() -> Vec<Entry> {
+    let e = |name, keys: String, command| Entry { name, keys, command };
+    vec![
+        e("Create new note", key_hint("N"), Command::NewNote(PathBuf::new())),
+        e("Create new canvas", String::new(), Command::NewCanvas),
+        e("Toggle reading view", key_hint("E"), Command::ToggleReading),
+        e("Toggle Live Preview/Source mode", String::new(), Command::ToggleLiveSource),
+        e("Open graph view", key_hint("G"), Command::Show { tab: Tab::Graph, new_tab: true }),
+        e("Open today's daily note", String::new(), Command::Daily),
+        e("New tab", key_hint("T"), Command::NewTab),
+        e("Close current tab", key_hint("W"), Command::CloseTab(None)),
+        e("Navigate back", String::new(), Command::Back),
+        e("Navigate forward", String::new(), Command::Forward),
+        e("Bookmark/unbookmark current file", String::new(), Command::ToggleBookmark(None)),
+        e("Bases: Create new base", String::new(), Command::NewBase(None)),
+        e("Bases: Insert new base", String::new(), Command::InsertBase { at: None }),
+        e("Open random note", String::new(), Command::RandomNote),
+        e("Create new unique note", String::new(), Command::UniqueNote),
+    ]
+}
+
+/// The palette's list for the search `q`: the entries (name, keys, what it runs) whose name,
+/// as shown or in English, matches; the best match first, equal matches (and all of them for
+/// an empty search) in the alphabetical order of the names shown. The names come back as shown.
+pub fn rank<T>(entries: Vec<(&'static str, String, T)>, q: &str) -> Vec<(String, String, T)> {
+    let tr = crate::i18n::tr;
+    let mut v: Vec<(usize, (&str, String, T))> = entries.into_iter().filter_map(|c| fuzzy(q, tr(c.0)).or_else(|| fuzzy(q, c.0)).map(|s| (s, c))).collect();
+    // best match first; equal matches (and an empty search) in alphabetical order
+    v.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then_with(|| tr(a.0).to_lowercase().cmp(&tr(b.0).to_lowercase())));
+    v.into_iter().map(|(_, (n, k, a))| (tr(n).to_string(), k, a)).collect()
+}
+
+/// The files a picker offers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pool {
+    /// notes and files (the quick switcher)
+    Files,
+    /// notes, each also by its aliases (shown as `alias → name`), and files
+    Switcher,
+    /// the templates
+    Templates,
+    /// the notes
+    Notes,
+    /// notes and pictures (cards of a canvas)
+    Cards,
+}
+
+/// What a picker lists for the search `q`: the name shown and the file, the best match first,
+/// at most 60.
+pub fn candidates(vault: &Vault, pool: Pool, q: &str) -> Vec<(String, PathBuf)> {
+    let pool: Vec<(String, PathBuf)> = match pool {
+        Pool::Templates => vault.templates().into_iter().map(|n| (n.name.clone(), n.rel.clone())).collect(),
+        Pool::Notes => vault.notes().iter().map(|n| (n.name.clone(), n.rel.clone())).collect(),
+        Pool::Cards => vault.notes().iter().map(|n| (n.name.clone(), n.rel.clone())).chain(vault.files.iter().filter(|f| is_image(&rel_str(f))).map(|f| (rel_str(f), f.clone()))).collect(),
+        Pool::Files | Pool::Switcher => {
+            let by_alias = pool == Pool::Switcher;
+            let aliases = |n: &crate::note::Note| n.aliases.iter().filter(|_| by_alias).map(|a| (format!("{a} → {}", n.name), n.rel.clone())).collect::<Vec<_>>();
+            vault.notes().iter().flat_map(|n| std::iter::once((n.name.clone(), n.rel.clone())).chain(aliases(n))).chain(vault.files.iter().map(|f| (f.file_name().unwrap_or_default().to_string_lossy().into_owned(), f.clone()))).collect()
+        }
+    };
+    let mut v: Vec<(usize, (String, PathBuf))> = pool.into_iter().filter_map(|(n, r)| fuzzy_rank(q, &n, &r).map(|s| (s, (n, r)))).collect();
+    v.sort_by_key(|(s, _)| *s);
+    v.into_iter().take(60).map(|(_, x)| x).collect()
+}
+
+/// The folders a file or folder at `from` can be moved into for the search `q`: the vault's
+/// own (shown as `/`) and every other folder, but not the one it is in nor itself and what is
+/// inside it; the best match first, equal ones in alphabetical order.
+pub fn move_targets(vault: &Vault, from: &std::path::Path, q: &str) -> Vec<(String, PathBuf)> {
+    let here = from.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let mut v: Vec<(usize, (String, PathBuf))> = std::iter::once(PathBuf::new())
+        .chain(vault.folders.iter().cloned())
+        .filter(|f| *f != here && !f.starts_with(from))
+        .filter_map(|f| {
+            let shown = if f.as_os_str().is_empty() { "/".to_string() } else { rel_str(&f) };
+            fuzzy(q, &shown).map(|s| (s, (shown, f)))
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.to_lowercase().cmp(&b.1.0.to_lowercase())));
+    v.into_iter().map(|(_, x)| x).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn vault(name: &str, files: &[(&str, &str)]) -> (PathBuf, Vault) {
+        let d = std::env::temp_dir().join(format!("nv-core-cmd-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for (f, t) in files {
+            fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            fs::write(d.join(f), t).unwrap();
+        }
+        let v = Vault::open(d.clone());
+        (d, v)
+    }
+
+    /// The quick switcher finds a note by its aliases too; the other pickers by name alone.
+    #[test]
+    fn the_switcher_finds_notes_by_alias() {
+        let (d, v) = vault("alias", &[("Plan.md", "---\naliases: [Roadmap]\n---\nplan"), ("Other.md", "o")]);
+        assert_eq!(candidates(&v, Pool::Switcher, "roadm"), [("Roadmap → Plan".to_string(), PathBuf::from("Plan.md"))]);
+        assert!(candidates(&v, Pool::Files, "roadm").is_empty() && candidates(&v, Pool::Notes, "roadm").is_empty());
+        assert_eq!(candidates(&v, Pool::Switcher, "oth")[0].1, PathBuf::from("Other.md"));
+        let _ = fs::remove_dir_all(d);
+    }
+
+    /// A file moves into any folder but its own, a folder not into itself or what it holds.
+    #[test]
+    fn move_targets_leave_out_where_it_is() {
+        let (d, v) = vault("move", &[("A/Note.md", "n"), ("A/Deep/x.md", "x"), ("B/y.md", "y")]);
+        let names = |from: &str, q: &str| move_targets(&v, std::path::Path::new(from), q).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+        assert_eq!(names("A/Note.md", ""), ["/", "A/Deep", "B"]);
+        assert_eq!(names("A", ""), ["B"]);
+        assert_eq!(names("B/y.md", "deep"), ["A/Deep"]);
+        assert_eq!(move_targets(&v, std::path::Path::new("Top.md"), "")[0].1, PathBuf::from("A"));
+        let _ = fs::remove_dir_all(d);
+    }
+}

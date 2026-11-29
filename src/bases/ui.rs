@@ -2,6 +2,9 @@
 //! and the table, cards, list and kanban layouts.
 use super::expr::{Index, Value, display};
 use super::*;
+// what a cell shows, and the exports, are the core's
+pub use super::table::{csv, markdown_table};
+use super::table::{fmt_value, head};
 use crate::icons;
 use crate::md::{Pal, bold};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Id, Layout, PopupCloseBehavior, Rect, RichText, Sense, Stroke, Vec2};
@@ -244,7 +247,7 @@ pub(crate) fn list_item(v: &Value) -> String {
 #[test]
 fn editing_a_base_cell_preserves_commas_inside_list_items() {
     let (vault, mut app) = crate::extras::review_tests::Vault::open("base-list-edit", &[("Trip.md", b"---\ncities: [\"Berlin, Germany\", Paris]\n---\nbody")]);
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let (key, value) = &ix.rows[0].props[0];
     assert_eq!(key, "cities");
     let original = edit_text(value, &ix);
@@ -293,17 +296,6 @@ fn menu<R>(resp: &egui::Response, add: impl FnOnce(&mut egui::Ui) -> R) -> Optio
         .map(|r| r.inner);
     ctx.data_mut(|d| d.insert_temp(key, open));
     r
-}
-
-fn fmt_value(v: &Value, ix: &Index) -> String {
-    match v {
-        Value::Date(d, t) => {
-            let date = d.date().strftime("%b %-d, %Y").to_string();
-            if *t { format!("{date} {}", d.strftime("%H:%M")) } else { date }
-        }
-        Value::Bool(b) => if *b { "Yes".into() } else { "No".into() },
-        _ => display(ix, v),
-    }
 }
 
 /// Draw a value; links and file names are clickable.
@@ -890,11 +882,7 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
         for c in cols {
             h.col(|ui| {
                 let sort = view.sort.first().filter(|(x, _)| x == c).map(|(_, d)| *d);
-                let label = format!("{}{}", base.label(c), match sort {
-                    Some(true) => "  ↓",
-                    Some(false) => "  ↑",
-                    None => "",
-                });
+                let label = head(base, &view, c);
                 let r = ui.add(egui::Label::new(RichText::new(label).size(13.0).color(p.muted)).sense(Sense::click()).truncate());
                 if embedded {
                     return;
@@ -1540,33 +1528,6 @@ fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index
     });
     let _ = Align2::CENTER_CENTER;
     let _ = FontId::default();
-}
-
-fn cell_text(v: &Value, ix: &Index) -> String {
-    fmt_value(v, ix)
-}
-
-pub fn markdown_table(base: &Base, res: &Results, ix: &Index) -> String {
-    let mut s = format!("| {} |\n|{}|\n", res.cols.iter().map(|c| base.label(c)).collect::<Vec<_>>().join(" | "), res.cols.iter().map(|_| " --- ").collect::<Vec<_>>().join("|"));
-    for g in &res.groups {
-        for r in &g.rows {
-            let cells: Vec<String> = r.cells.iter().enumerate().map(|(i, v)| if res.cols[i] == "file.name" { format!("[[{}]]", ix.rows[r.row].basename) } else { cell_text(v, ix).replace('|', "\\|") }).collect();
-            s.push_str(&format!("| {} |\n", cells.join(" | ")));
-        }
-    }
-    s
-}
-
-pub fn csv(base: &Base, res: &Results, ix: &Index) -> String {
-    let q = |s: String| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s };
-    let mut s = res.cols.iter().map(|c| q(base.label(c))).collect::<Vec<_>>().join(",") + "\n";
-    for g in &res.groups {
-        for r in &g.rows {
-            let cells: Vec<String> = r.cells.iter().enumerate().map(|(i, v)| q(if res.cols[i] == "file.name" { ix.rows[r.row].basename.clone() } else { display(ix, v) })).collect();
-            s.push_str(&(cells.join(",") + "\n"));
-        }
-    }
-    s
 }
 
 #[cfg(test)]

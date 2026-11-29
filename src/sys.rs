@@ -1,28 +1,6 @@
 //! Small OS helpers.
 use std::path::Path;
 
-/// Open an attachment (PDF, audio, …) in the system's default app.
-pub fn open_external(p: &Path) {
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(p).spawn();
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(p).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let r = std::process::Command::new("xdg-open").arg(p).spawn();
-    let _ = r;
-}
-
-/// Show a file selected in Finder / Explorer (its folder elsewhere).
-pub fn reveal(p: &Path) {
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg("-R").arg(p).spawn();
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let r = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).spawn();
-    let _ = r;
-}
-
 /// An RGBA image as the bytes of a PNG file.
 pub fn png_bytes(img: &eframe::egui::ColorImage) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
@@ -96,44 +74,13 @@ pub fn install_url_handler() {
 #[cfg(not(target_os = "macos"))]
 pub fn install_url_handler() {}
 
-/// Percent-encode a URL query value.
-pub fn pct_encode(s: &str) -> String {
-    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
-
-/// Undo `pct_encode`. An escape that is not `%` and two hex digits stays as it is written.
-pub fn pct_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    // by bytes: an escape can stand right before a character of several bytes
-    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push(h << 4 | l);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(if b[i] == b'+' { b' ' } else { b[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
+pub use notes_core::paths::pct_encode;
+#[cfg(test)]
+pub use notes_core::paths::pct_decode;
+pub use notes_core::sys::{open_external, reveal, speak};
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn percent() {
-        let s = "Notes/Café plan & more.md";
-        assert_eq!(super::pct_decode(&super::pct_encode(s)), s);
-        assert_eq!(super::pct_decode("a%20b+c"), "a b c");
-        // an escape cut short by a character of several bytes is no escape, and no panic
-        assert_eq!(super::pct_decode("%aé%é%"), "%aé%é%");
-        assert_eq!(super::pct_decode("%C3%A9%2x%+f"), "é%2x% f");
-        assert_eq!(super::pct_decode("%ff"), "\u{fffd}");
-    }
     /// A new folder of this test alone (never one that was there), removed when dropped.
     struct Own(std::path::PathBuf);
     impl Own {
@@ -321,33 +268,6 @@ pub fn share(title: &str, path: &Path) {
 #[cfg(not(target_os = "macos"))]
 pub fn share(_title: &str, _path: &Path) {}
 
-/// Read text aloud with the system voice; the returned process can be stopped.
-pub fn speak(text: &str) -> Option<std::process::Child> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    #[cfg(target_os = "macos")]
-    let mut cmd = Command::new("say");
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("powershell");
-        c.args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak([Console]::In.ReadToEnd())"]);
-        c
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut cmd = {
-        let mut c = Command::new("espeak");
-        c.arg("--stdin");
-        c
-    };
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let text = text.to_string();
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(text.as_bytes());
-    });
-    Some(child)
-}
-
 /// Let the window be dragged onto a monitor with another scale.
 ///
 /// When Windows reports a new DPI for a window being dragged, winit 0.30 moves and resizes the
@@ -450,144 +370,7 @@ mod dpi_drag {
     }
 }
 
-/// Give the file at `to` what the one at `from` has besides its bytes, as far as the system
-/// lets a program do that: the creation time (macOS, Windows), extended attributes such as
-/// Finder tags and the access list (macOS), and the permissions. A file that takes the place
-/// of another stays the same note to the eye that way.
-pub fn keep_meta(from: &Path, to: &Path) {
-    let Ok(meta) = std::fs::metadata(from) else { return };
-    #[cfg(any(target_os = "macos", windows))]
-    if let (Ok(created), Ok(file)) = (meta.created(), std::fs::OpenOptions::new().write(true).open(to)) {
-        #[cfg(target_os = "macos")]
-        use std::os::macos::fs::FileTimesExt as _;
-        #[cfg(windows)]
-        use std::os::windows::fs::FileTimesExt as _;
-        let _ = file.set_times(std::fs::FileTimes::new().set_created(created));
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        // copyfile(3), <copyfile.h>: COPYFILE_ACL (1 << 0) | COPYFILE_XATTR (1 << 2), no data
-        unsafe extern "C" {
-            fn copyfile(from: *const std::ffi::c_char, to: *const std::ffi::c_char, state: *mut std::ffi::c_void, flags: u32) -> std::ffi::c_int;
-        }
-        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes());
-        if let (Ok(from), Ok(to)) = (c(from), c(to)) {
-            // SAFETY: both are NUL-terminated paths that live through the call; a null state is allowed
-            unsafe { copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), 1 | 4) };
-        }
-    }
-    let _ = std::fs::set_permissions(to, meta.permissions()); // last: it may take the right to write
-}
-
-/// What the system says an open file is: its volume and its file index.
-#[cfg(windows)]
-fn file_id(file: &std::fs::File) -> Option<(u32, u32, u32)> {
-    use std::os::windows::io::AsRawHandle as _;
-    // BY_HANDLE_FILE_INFORMATION, <fileapi.h>: thirteen DWORDs, of which the eighth is
-    // dwVolumeSerialNumber and the last two are nFileIndexHigh and nFileIndexLow
-    unsafe extern "system" {
-        fn GetFileInformationByHandle(file: *mut std::ffi::c_void, info: *mut [u32; 13]) -> i32;
-    }
-    let mut info = [0u32; 13];
-    // SAFETY: the handle is open for the call, and `info` has the size of the structure
-    (unsafe { GetFileInformationByHandle(file.as_raw_handle() as *mut _, &mut info) } != 0).then_some((info[7], info[11], info[12]))
-}
-
-/// True when both paths name the same file: one file under two names (a hard link), not two
-/// files with the same bytes. Told by what the file system says the file is (device and file
-/// number; on Windows volume and file index), never by comparing contents: two files that
-/// were made independently can hold the same bytes. False where that cannot be asked, so a
-/// file whose identity is unknown is never taken for ours.
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let (Ok(ma), Ok(mb)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else { return false };
-        ma.dev() == mb.dev() && ma.ino() == mb.ino()
-    }
-    #[cfg(windows)]
-    {
-        let id = |p: &Path| file_id(&std::fs::File::open(p).ok()?);
-        matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (a, b);
-        false
-    }
-}
-
-/// Whether `path` names the file that is open as `file`: the very file, as `same_file` tells
-/// it. `None` where that cannot be asked.
-pub fn is_open_file(file: &std::fs::File, path: &Path) -> Option<bool> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let (open, there) = (file.metadata().ok()?, std::fs::symlink_metadata(path).ok()?);
-        Some(open.dev() == there.dev() && open.ino() == there.ino())
-    }
-    #[cfg(windows)]
-    {
-        // (a link is not followed: it is another file than the one it leads to)
-        if std::fs::symlink_metadata(path).ok()?.is_symlink() {
-            return Some(false);
-        }
-        Some(file_id(file)? == file_id(&std::fs::File::open(path).ok()?)?)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (file, path);
-        None
-    }
-}
-
-/// Move a file or folder to a place that must be free, in one step of the file system: there
-/// is no moment with two names or with none, the thing moved is the one that stood at
-/// `from` (not a later one of that name), and what stands at `to` is never replaced. An
-/// error of the kind `AlreadyExists` where the place is taken; another error where the
-/// system or the file system has no such step, or the move fails for a reason of its own.
-pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
-        let (from, to) = (c(from)?, c(to)?);
-        #[cfg(target_os = "macos")]
-        let done = {
-            // renamex_np(2), <sys/stdio.h>: RENAME_EXCL is 0x4
-            unsafe extern "C" {
-                fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
-            }
-            // SAFETY: both are NUL-terminated paths that live through the call
-            unsafe { renamex_np(from.as_ptr(), to.as_ptr(), 0x4) }
-        };
-        #[cfg(target_os = "linux")]
-        let done = {
-            // renameat2(2): AT_FDCWD is -100, RENAME_NOREPLACE is 1
-            unsafe extern "C" {
-                fn renameat2(from_dir: std::ffi::c_int, from: *const std::ffi::c_char, to_dir: std::ffi::c_int, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
-            }
-            // SAFETY: both are NUL-terminated paths that live through the call
-            unsafe { renameat2(-100, from.as_ptr(), -100, to.as_ptr(), 1) }
-        };
-        if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        // MoveFileExW without MOVEFILE_REPLACE_EXISTING and without MOVEFILE_COPY_ALLOWED
-        unsafe extern "system" {
-            fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
-        }
-        let w = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
-        let (from, to) = (w(from), w(to));
-        // SAFETY: both are NUL-terminated wide strings that live through the call
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    }
-    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"), windows)))]
-    {
-        let _ = (from, to);
-        Err(std::io::ErrorKind::Unsupported.into())
-    }
-}
+#[cfg(test)]
+pub use notes_core::fs::is_open_file;
+#[cfg(test)]
+pub use notes_core::fs::same_file;

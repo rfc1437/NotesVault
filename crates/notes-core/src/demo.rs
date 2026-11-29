@@ -47,9 +47,9 @@ const CANVAS: &str = r#"{"nodes":[{"id":"a1","type":"text","x":-300,"y":-120,"wi
 /// in it is there the next time. Sample files that are missing are put (back) in; a file
 /// that stands there is the user's and is not touched.
 pub fn vault() -> PathBuf {
-    #[cfg(test)]
-    let d = crate::extras::review_tests::SANDBOX_DIR.with_borrow(|d| d.clone()).expect("a test names its own sandbox");
-    #[cfg(not(test))]
+    #[cfg(any(test, feature = "test-hooks"))]
+    let d = crate::test_hooks::SANDBOX_DIR.with_borrow(|d| d.clone()).expect("a test names its own sandbox");
+    #[cfg(not(any(test, feature = "test-hooks")))]
     let d = std::env::temp_dir().join("notes-demo-vault");
     seed(&d);
     d
@@ -59,6 +59,8 @@ pub fn vault() -> PathBuf {
 /// under a name nothing has yet, so it is neither the user's sandbox nor the fixture of a run
 /// going on beside this one. The caller removes it when the run is over.
 pub fn fixture() -> std::io::Result<PathBuf> {
+    // (only Unix sets the mode of a folder made)
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut new = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
@@ -128,7 +130,7 @@ fn seed(d: &Path) {
     ];
     for (f, t) in files {
         if real_dir(d, f.rsplit_once('/').map_or("", |(dir, _)| dir)) {
-            let _ = crate::write_new(&d.join(f), t.as_bytes());
+            let _ = crate::fs::write_new(&d.join(f), t.as_bytes());
         }
     }
 }

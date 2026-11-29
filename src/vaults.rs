@@ -1,14 +1,11 @@
 //! Known vaults: the quick switcher under the file list and the "manage vaults" screen.
 use super::*;
-
-fn vault_name(v: &Path) -> String {
-    v.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| v.display().to_string())
-}
+use notes_core::paths::vault_name;
 
 impl App {
     /// The vault button at the bottom left: shows the vault list, switches with one click.
     pub(crate) fn vault_switcher(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
-        let vname = self.vault.as_deref().map(vault_name).unwrap_or_default();
+        let vname = self.core.vault.root.as_deref().map(vault_name).unwrap_or_default();
         let galley = ui.painter().layout_no_wrap(vname.clone(), FontId::proportional(14.5), p.text);
         let w = (galley.size().x + 40.0).min(ui.available_width() - 64.0).max(60.0);
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
@@ -30,8 +27,8 @@ impl App {
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(240.0);
             ui.set_max_width(240.0);
-            for v in self.vaults.clone() {
-                let current = self.vault.as_ref() == Some(&v);
+            for v in self.core.vaults.clone() {
+                let current = self.core.vault.root.as_ref() == Some(&v);
                 let (rr, rresp) = ui.allocate_exact_size(Vec2::new(240.0, 28.0), Sense::click());
                 if rresp.hovered() {
                     ui.painter().rect_filled(rr, 5.0, p.hover);
@@ -64,12 +61,12 @@ impl App {
     pub(crate) fn vault_manager(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
         let mac = cfg!(target_os = "macos");
         egui::Panel::left("vaultlist").exact_size(340.0).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin { left: 12, right: 12, top: if mac { 52 } else { 16 }, bottom: 12 })).show(ui, |ui| {
-            if self.vaults.is_empty() {
+            if self.core.vaults.is_empty() {
                 ui.label(RichText::new(crate::i18n::tr("No vaults yet. Create one or open a folder on the right.")).color(p.faint));
             }
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                for v in self.vaults.clone() {
-                    let current = self.vault.as_ref() == Some(&v);
+                for v in self.core.vaults.clone() {
+                    let current = self.core.vault.root.as_ref() == Some(&v);
                     let row = egui::Frame::new().fill(if current { p.hover } else { Color32::TRANSPARENT }).corner_radius(6.0).inner_margin(egui::Margin { left: 8, right: 4, top: 8, bottom: 8 }).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_top(|ui| {
@@ -102,7 +99,7 @@ impl App {
             });
         });
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
-            if self.vault.is_some() {
+            if self.core.vault.root.is_some() {
                 // close button in the top-right corner
                 let full = ui.max_rect();
                 let r = Rect::from_min_size(Pos2::new(full.right() - 44.0, full.top() + 12.0), Vec2::splat(28.0));
@@ -182,21 +179,11 @@ impl App {
         });
     }
 
-    /// Remember the open vault's tabs, then open `dir` and bring back its own tabs.
-    /// False when the open vault could not be left (see `open_vault`).
+    /// Remember the open vault's tabs, then open `dir` and bring back its own tabs
+    /// (`Core::switch_vault`). False when the open vault could not be left (see `open_vault`).
     pub(crate) fn switch_vault(&mut self, dir: PathBuf) -> bool {
-        if let Some(cur) = &self.vault {
-            self.sessions.insert(cur.clone(), self.session());
-        }
-        if !self.open_vault(dir.clone()) {
+        if !self.core_call(|c, d| c.switch_vault(dir, d), None) {
             return false;
-        }
-        if let Some(s) = self.sessions.get(&dir).cloned() {
-            self.restore_session(&s);
-        }
-        if !self.vaults.contains(&dir) {
-            self.vaults.push(dir);
-            self.vaults.sort_by_key(|v| vault_name(v).to_lowercase());
         }
         self.manage = false;
         self.new_vault = None;
@@ -205,12 +192,7 @@ impl App {
 
     pub(crate) fn create_vault(&mut self) {
         let Some((name, Some(parent))) = self.new_vault.clone() else { return };
-        let name = name.trim().replace(['/', '\\', ':'], "-");
-        if name.is_empty() {
-            return;
-        }
-        let dir = parent.join(name);
-        if fs::create_dir_all(&dir).is_ok() {
+        if let Some(dir) = notes_core::vaults::make(&parent, &name) {
             self.switch_vault(dir);
         }
     }

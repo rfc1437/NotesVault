@@ -314,7 +314,7 @@ pub fn format_date(d: &DateTime, fmt: &str) -> String {
 }
 
 pub fn now_local() -> DateTime {
-    crate::now().datetime()
+    crate::clock::now().datetime()
 }
 
 // ---------------- parser ----------------

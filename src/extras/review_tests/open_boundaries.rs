@@ -51,17 +51,17 @@ fn a_card_a_saved_tab_and_a_workspace_open_nothing_outside_the_vault() {
     for outside in [abs.clone(), up.join("secret.png"), up.join("Secret.md"), up.join("none.command"), PathBuf::from("/"), PathBuf::new()] {
         app.error = None;
         app.apply(Act::Open(outside.clone(), true), &ctx);
-        assert_eq!((app.tabs.len(), app.current(), app.error.is_some()), (1, Some("Board.canvas".into()), true), "{outside:?}");
-        assert!(app.recent.iter().all(|r| r.starts_with(&v.0) && !r.components().any(|c| c == std::path::Component::ParentDir)));
+        assert_eq!((app.core.ws.tabs.len(), app.current(), app.error.is_some()), (1, Some("Board.canvas".into()), true), "{outside:?}");
+        assert!(app.core.ws.recent.iter().all(|r| r.starts_with(&v.0) && !r.components().any(|c| c == std::path::Component::ParentDir)));
     }
     app.apply(Act::Open("In.md".into(), true), &ctx);
     assert_eq!(app.current(), Some("In.md".into()));
 
     // restored: a session or a workspace that names such a file brings back the tabs of the vault only
     let saved = format!("2\nlive\t{}\nlive\t{}\nlive\tIn.md\nlive\t{}", path_text(&abs), rel_text(&up.join("Secret.md")), rel_text(&up.join("secret.png")));
-    app.workspaces.insert("w".into(), format!("true\tfalse\n{saved}"));
+    app.core.workspaces.insert("w".into(), format!("true\tfalse\n{saved}"));
     app.load_workspace("w");
-    assert_eq!(app.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("In.md".into())]);
+    assert_eq!(app.core.ws.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("In.md".into())]);
 
     // the Recent menu: a path under the vault that leads out of it again
     app.error = None;
@@ -84,7 +84,7 @@ fn a_folder_linked_into_the_vault_is_still_opened_from() {
     assert_eq!((app.tab(), app.error.is_none()), (Tab::File("Linked/p.png".into()), true));
     let saved = app.session();
     app.restore_session(&saved);
-    assert_eq!(app.tabs.len(), 2);
+    assert_eq!(app.core.ws.tabs.len(), 2);
     // and the card of the linked note shows its text
     app.open("Board.canvas".into(), false);
     let mut w = links_and_titles::Window::new();
@@ -136,7 +136,7 @@ fn an_embed_names_the_attachment_that_was_saved() {
     let ctx = egui::Context::default();
     let asked = Arc::new(Asked::default());
     ctx.add_image_loader(asked.clone());
-    let text = |app: &App| app.note(Path::new("Plan.md")).unwrap().text.clone();
+    let text = |app: &App| app.core.vault.note(Path::new("Plan.md")).unwrap().text.clone();
     let mut count = 0;
     // the last line of the note is the embed of `bytes`: as links are read, as the line is
     // drawn, and as a click on it opens
@@ -147,16 +147,16 @@ fn an_embed_names_the_attachment_that_was_saved() {
         let (embeds, links) = (md::embeds(&note), md::wikilinks(&note));
         assert_eq!((embeds.len(), links.len()), (count, count), "{what}: {line:?} is not read as one embed");
         assert_eq!(line, format!("![[{}]]", embeds[count - 1]), "{what}");
-        let rel = app.resolve(&embeds[count - 1]).unwrap_or_else(|| panic!("{what}: {line:?} leads nowhere"));
-        assert_eq!((fs::read(v.0.join(&rel)).unwrap(), app.resolve(&links[count - 1].0)), (bytes.to_vec(), Some(rel.clone())), "{what}: {line:?} leads to {rel:?}");
+        let rel = app.core.vault.resolve(&embeds[count - 1]).unwrap_or_else(|| panic!("{what}: {line:?} leads nowhere"));
+        assert_eq!((fs::read(v.0.join(&rel)).unwrap(), app.core.vault.resolve(&links[count - 1].0)), (bytes.to_vec(), Some(rel.clone())), "{what}: {line:?} leads to {rel:?}");
         // drawn in the reading view: the picture that is asked for is that file
-        app.tabs[app.active].mode = Mode::Reading;
+        app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
         asked.0.lock().unwrap().clear();
         frame(app, &ctx, Default::default());
         let uri = format!("file://{}", v.0.join(&rel).display());
         let drawn = asked.0.lock().unwrap().clone();
         assert!(drawn.contains(&uri), "{what}: {line:?} draws {drawn:?}, not {uri}");
-        app.tabs[app.active].mode = Mode::Live;
+        app.core.ws.tabs[app.core.ws.active].mode = Mode::Live;
         // opened as a click on a link of that target does
         app.apply(Act::OpenLink(embeds[count - 1].clone()), &ctx);
         assert_eq!((app.tab(), app.error.is_none()), (Tab::File(rel), true), "{what}: {line:?}");
@@ -175,7 +175,7 @@ fn an_embed_names_the_attachment_that_was_saved() {
 
     // other files of the name, in folders listed before and after the new one; then the vault itself
     for (folder, by_menu) in [("Z", false), ("B", true), ("", false), ("", true)] {
-        app.attach_folder = folder.into();
+        app.core.vault.config.attach_folder = folder.into();
         if by_menu { insert(&mut app, &src.0.join("pic.png")) } else { drop(&mut app, &src.0.join("pic.png")) }
         check(&mut app, b"new pic", &format!("pic.png into {folder:?}"));
     }
@@ -190,13 +190,13 @@ fn an_embed_names_the_attachment_that_was_saved() {
 
     // a note answers to the name or to the path: by an alias, by its own name
     for (folder, name) in [("Z", "alias.png"), ("", "taken.png"), ("", "stem.png"), ("Z", "stem.png")] {
-        app.attach_folder = folder.into();
+        app.core.vault.config.attach_folder = folder.into();
         insert(&mut app, &src.0.join(name));
         check(&mut app, &sources.iter().find(|(n, _)| *n == name).unwrap().1.to_vec(), &format!("{name} into {folder:?}"));
     }
     // signs that a link reads as something else, alone and in a folder
     for folder in ["", "Z"] {
-        app.attach_folder = folder.into();
+        app.core.vault.config.attach_folder = folder.into();
         for (i, (name, bytes)) in sources.iter().enumerate().skip(5) {
             if i % 2 == 0 { insert(&mut app, &src.0.join(name)) } else { drop(&mut app, &src.0.join(name)) }
             check(&mut app, bytes, &format!("{name} into {folder:?}"));
@@ -209,25 +209,25 @@ fn an_embed_names_the_attachment_that_was_saved() {
         use std::os::unix::ffi::OsStrExt as _;
         let raw = src.0.join(std::ffi::OsStr::from_bytes(b"x\xff.png"));
         if fs::write(&raw, b"raw").is_ok() {
-            app.attach_folder = "Z".into();
+            app.core.vault.config.attach_folder = "Z".into();
             app.insert_attachment(&raw);
             frame(&mut app, &ctx, Default::default());
             let note = text(&app);
             let target = md::embeds(&note).pop().unwrap();
-            assert_eq!(app.resolve(&target).map(|rel| fs::read(v.0.join(rel)).unwrap()), Some(b"raw".to_vec()), "{target}");
+            assert_eq!(app.core.vault.resolve(&target).map(|rel| fs::read(v.0.join(rel)).unwrap()), Some(b"raw".to_vec()), "{target}");
         }
     }
 
     // pasted: two pictures of one moment, saved to two folders; each embed is of its own file
     let before = md::embeds(&text(&app)).len();
     for folder in ["Z", "Y"] {
-        app.attach_folder = folder.into();
+        app.core.vault.config.attach_folder = folder.into();
         let pixel = Arc::new(egui::ColorImage::filled([1, 1], Color32::WHITE));
         frame(&mut app, &ctx, egui::RawInput { events: vec![egui::Event::PasteImage(pixel)], ..Default::default() });
     }
     let all = md::embeds(&text(&app));
     assert_eq!(all.len(), before + 2);
-    let (z, y) = (app.resolve(&all[before]).unwrap(), app.resolve(&all[before + 1]).unwrap());
+    let (z, y) = (app.core.vault.resolve(&all[before]).unwrap(), app.core.vault.resolve(&all[before + 1]).unwrap());
     assert!(z.starts_with("Z") && y.starts_with("Y") && v.0.join(&z).is_file() && v.0.join(&y).is_file(), "{all:?}");
 
     // an exact embed follows its file when that is moved, and still means it
@@ -239,12 +239,12 @@ fn an_embed_names_the_attachment_that_was_saved() {
     app.rescan();
     app.move_path("pic.png".into(), "Moved".into());
     assert!(text(&app).contains("![[/Moved/pic.png]]") && !text(&app).contains("![[/pic.png]]"), "{}", text(&app));
-    assert_eq!(fs::read(v.0.join(app.resolve("/Moved/pic.png").unwrap())).unwrap(), b"new pic");
+    assert_eq!(fs::read(v.0.join(app.core.vault.resolve("/Moved/pic.png").unwrap())).unwrap(), b"new pic");
     // an exact path names its file or none: no other spelling, no file that is like it
     for none in ["/Pic.png", "/moved/pic.png", "/Moved/pic", "/A", "/../x", "/", "/%", "/Plan", "/Shadow"] {
-        assert_eq!(app.resolve(none), None, "{none}");
+        assert_eq!(app.core.vault.resolve(none), None, "{none}");
     }
-    assert_eq!((app.resolve("/Plan.md"), app.resolve("/Z/stem.png.md")), (Some("Plan.md".into()), Some("Z/stem.png.md".into())));
+    assert_eq!((app.core.vault.resolve("/Plan.md"), app.core.vault.resolve("/Z/stem.png.md")), (Some("Plan.md".into()), Some("Z/stem.png.md".into())));
 }
 
 /// "Copy NotesVault URL" gives a link that opens that file, whatever its name means in a
@@ -299,12 +299,12 @@ fn a_generated_link_opens_the_file_it_was_made_for() {
         assert_eq!((app.current(), app.error.is_none()), (Some(opens.into()), true), "{old}");
     }
     // the vault by its whole path, as a link has it where several vaults share the name
-    app.vaults = vec![v.0.clone(), v.0.with_extension("x").join(v.0.file_name().unwrap())];
+    app.core.vaults = vec![v.0.clone(), v.0.with_extension("x").join(v.0.file_name().unwrap())];
     let uri = app.uri_for(Path::new("Plan#2.md"));
     assert!(uri.contains(&sys::pct_encode(&path_text(&v.0))), "{uri}");
     app.handle_uri(&uri, &ctx);
     assert_eq!((app.current(), app.error.is_none()), (Some("Plan#2.md".into()), true));
-    app.vaults = vec![v.0.clone()];
+    app.core.vaults = vec![v.0.clone()];
 
     // an exact path that is no file of the vault opens nothing, makes nothing and says so:
     // also one that differs in upper and lower case only, or is escaped once too often
@@ -353,13 +353,13 @@ fn a_link_names_a_vault_whose_name_is_no_text_by_its_path() {
         return; // (this file system has no such names)
     }
     fs::write(raw.join("A.md"), "a").unwrap();
-    app.vaults = vec![base.0.clone(), raw.clone()];
+    app.core.vaults = vec![base.0.clone(), raw.clone()];
     assert!(app.switch_vault(raw.clone()));
     let uri = app.uri_for(Path::new("A.md"));
     assert!(uri.is_ascii() && uri.contains(&sys::pct_encode(&path_text(&raw))), "{uri}");
     assert!(app.switch_vault(base.0.clone()));
     app.handle_uri(&uri, &egui::Context::default());
-    assert_eq!((app.vault.clone(), app.current(), app.error.is_none()), (Some(raw), Some("A.md".into()), true));
+    assert_eq!((app.core.vault.root.clone(), app.current(), app.error.is_none()), (Some(raw), Some("A.md".into()), true));
 }
 
 /// File ▸ Open Recent opens the file of the entry, in the vault that holds it.
@@ -375,7 +375,7 @@ fn a_recent_entry_opens_its_file_in_its_own_vault() {
         let _ = fs::write(v.0.join(std::ffi::OsStr::from_bytes(b"x\xff.md")), "no text"); // (a file system may refuse the name)
     }
     app.rescan();
-    let names: Vec<PathBuf> = app.notes.iter().map(|n| n.rel.clone()).filter(|r| !r.starts_with("sub")).collect();
+    let names: Vec<PathBuf> = app.core.vault.notes().iter().map(|n| n.rel.clone()).filter(|r| !r.starts_with("sub")).collect();
     assert!(names.len() >= 3);
     for rel in &names {
         app.open(rel.clone(), false);
@@ -390,16 +390,16 @@ fn a_recent_entry_opens_its_file_in_its_own_vault() {
     }
 
     // a vault inside the vault: its file is opened in it, also when the outer one is known first or is open
-    app.vaults = vec![v.0.clone(), inner.clone()];
+    app.core.vaults = vec![v.0.clone(), inner.clone()];
     assert!(app.switch_vault(inner.clone()));
     app.open("N.md".into(), false);
     let entry = app.recent_items().remove(0).0;
     for from in [inner.clone(), v.0.clone()] {
         assert!(app.switch_vault(from));
         follow(&mut app, &entry);
-        assert_eq!((app.vault.clone(), app.current()), (Some(inner.clone()), Some("N.md".into())));
+        assert_eq!((app.core.vault.root.clone(), app.current()), (Some(inner.clone()), Some("N.md".into())));
     }
     // as an earlier version wrote the entry: the text of the path
     follow(&mut app, &format!("recent:{}", v.0.join("A.md").display()));
-    assert_eq!((app.vault.clone(), app.current()), (Some(v.0.clone()), Some("A.md".into())));
+    assert_eq!((app.core.vault.root.clone(), app.current()), (Some(v.0.clone()), Some("A.md".into())));
 }

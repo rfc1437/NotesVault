@@ -1,0 +1,153 @@
+//! The terminal app without a terminal: vaults in folders of the test's own, the settings in a
+//! data folder of its own (`test_hooks::DATA_DIR`), the screen drawn on ratatui's
+//! `TestBackend` and read back as text, keys made up as crossterm would deliver them.
+use crate::app::App;
+use crate::theme::Theme;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use notes_core::app::Core;
+use notes_core::test_hooks::DATA_DIR;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use std::fs;
+use std::path::PathBuf;
+
+mod docs;
+mod editor;
+mod effects;
+mod files;
+mod i18n;
+mod input;
+mod panels;
+mod pickers;
+mod screens;
+mod views;
+
+/// A vault for one test, and the data folder of its settings; gone again at its end.
+pub struct Dir(pub PathBuf);
+
+impl Dir {
+    pub fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("nv-tui-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("V")).unwrap();
+        DATA_DIR.set(Some(root.join("data")));
+        Dir(root)
+    }
+    pub fn vault(&self) -> PathBuf {
+        self.0.join("V")
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        DATA_DIR.set(None);
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The app on a vault of these files, the terminal `w`×`h`, without colours (the screen is
+/// compared as text) and without a watcher (only the test changes the vault).
+pub fn app(name: &str, files: &[(&str, &str)], w: u16, h: u16) -> (Dir, App) {
+    let dir = Dir::new(name);
+    for (f, text) in files {
+        let p = dir.vault().join(f);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    }
+    let mut core = Core::default();
+    core.hand_off = false;
+    let mut app = App::new(core, Theme { color: false });
+    app.size = (w, h);
+    let (_, fx) = app.core.open_vault(dir.vault(), &mut ());
+    app.take_in(fx);
+    *app.core.vault.watch_mut() = None;
+    (dir, app)
+}
+
+/// The screen as drawn now: its rows, blanks at their ends left out.
+pub fn screen(app: &App) -> String {
+    let mut t = Terminal::new(TestBackend::new(app.size.0, app.size.1)).unwrap();
+    t.draw(|f| crate::draw::draw(f, app)).unwrap();
+    let b = t.backend().buffer();
+    (0..b.area.height)
+        .map(|y| {
+            let row: String = (0..b.area.width).map(|x| b[(x, y)].symbol()).collect();
+            row.trim_end().to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+    KeyEvent { code, modifiers: mods, kind: KeyEventKind::Press, state: crossterm::event::KeyEventState::NONE }
+}
+
+/// Type the keys: each character a key, `<…>` a named one (`<Enter>`, `<Tab>`, `<Esc>`,
+/// `<C-w>`, `<S-Tab>`, `<A-Left>`, `<F2>`, `<Del>`, `<BS>`).
+pub fn typ(app: &mut App, keys: &str) {
+    let mut rest = keys;
+    while let Some(c) = rest.chars().next() {
+        if c == '<' {
+            let end = rest.find('>').expect("a closed key name");
+            let name = &rest[1..end];
+            rest = &rest[end + 1..];
+            let (mods, name) = match name.split_once('-') {
+                Some(("C", n)) => (KeyModifiers::CONTROL, n),
+                Some(("A", n)) => (KeyModifiers::ALT, n),
+                Some(("S", n)) => (KeyModifiers::SHIFT, n),
+                _ => (KeyModifiers::NONE, name),
+            };
+            let code = match name {
+                "Enter" => KeyCode::Enter,
+                "Tab" if mods == KeyModifiers::SHIFT => KeyCode::BackTab,
+                "Tab" => KeyCode::Tab,
+                "Esc" => KeyCode::Esc,
+                "Left" => KeyCode::Left,
+                "Right" => KeyCode::Right,
+                "Up" => KeyCode::Up,
+                "Down" => KeyCode::Down,
+                "PgDn" => KeyCode::PageDown,
+                "PgUp" => KeyCode::PageUp,
+                "Del" => KeyCode::Delete,
+                "Home" => KeyCode::Home,
+                "End" => KeyCode::End,
+                "BS" => KeyCode::Backspace,
+                n if n.len() > 1 && n.starts_with('F') => KeyCode::F(n[1..].parse().expect("an F key")),
+                n if n.chars().count() == 1 => KeyCode::Char(n.chars().next().unwrap()),
+                n => panic!("no key {n}"),
+            };
+            app.key(key(code, mods));
+        } else {
+            rest = &rest[c.len_utf8()..];
+            // (as a terminal reports a capital: with Shift)
+            let mods = if c.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
+            app.key(key(KeyCode::Char(c), mods));
+        }
+    }
+}
+
+/// The screen as drawn now, cell by cell (for how something is marked).
+pub fn buffer(app: &App) -> ratatui::buffer::Buffer {
+    let mut t = Terminal::new(TestBackend::new(app.size.0, app.size.1)).unwrap();
+    t.draw(|f| crate::draw::draw(f, app)).unwrap();
+    t.backend().buffer().clone()
+}
+
+/// Where `text` stands on the screen `b` (column, row) first.
+pub fn find(b: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
+    for y in 0..b.area.height {
+        let cells: Vec<(u16, String)> = (0..b.area.width).map(|x| (x, b[(x, y)].symbol().to_string())).collect();
+        let row: String = cells.iter().map(|(_, s)| s.as_str()).collect();
+        if let Some(i) = row.find(text) {
+            // (a cell may hold more than one byte: count cells up to the byte found)
+            let mut at = 0;
+            for (x, s) in &cells {
+                if at == i {
+                    return Some((*x, y));
+                }
+                at += s.len();
+            }
+        }
+    }
+    None
+}

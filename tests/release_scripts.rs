@@ -1,5 +1,6 @@
-//! The release scripts pack the executable Cargo reports, wherever the target directory is, and
-//! never a file an earlier build left in `target/release`. A stand-in `cargo` plays the build.
+//! The release scripts pack the executables Cargo reports (the app's and the terminal program's),
+//! wherever the target directory is, and never a file an earlier build left in `target/release`.
+//! A stand-in `cargo` plays the build.
 //! What they publish in `dist` is replaced only by a run that got through: one that fails leaves
 //! what was there as it was, and nothing half made.
 #![cfg(unix)]
@@ -57,11 +58,14 @@ fn version() -> String {
     toml.lines().find_map(|l| l.strip_prefix("version = \"")).unwrap().trim_end_matches('"').to_string()
 }
 
-/// What Cargo prints for a build script, another program and the program, as the JSON it is:
-/// a quote or a backslash in a path is escaped.
+/// What Cargo prints for a build script, another program, the program and the terminal program
+/// (`$tui`, left out with `FAKE_NO_TUI`), as the JSON it is: a quote or a backslash in a path is
+/// escaped.
 const REPORT: &str = r#"
 json() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
 exe_json=$(json "$exe")
+tui_json=$(json "$tui")
+[[ -n "$FAKE_NO_TUI" ]] || echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x/crates/notes-tui#0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault-tui\"},\"filenames\":[\"$tui_json\"],\"executable\":\"$tui_json\",\"fresh\":false}"
 echo '{"reason":"compiler-artifact","package_id":"path+file:///x#notes-vault@0.1.1","target":{"kind":["custom-build"],"crate_types":["bin"],"name":"build-script-build"},"filenames":["/x/build-script-build"],"executable":null,"fresh":false}'
 echo '{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#other@1.0.0","target":{"kind":["bin"],"crate_types":["bin"],"name":"other"},"filenames":["/x/other"],"executable":"/x/other","fresh":false}'
 echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x#notes-vault@0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault\"},\"filenames\":[\"$exe_json\"],\"executable\":\"$exe_json\",\"fresh\":false}"
@@ -80,7 +84,10 @@ while [[ $# -gt 0 ]]; do [[ "$1" == --target ]] && t="$2/"; shift; done
 out="$FAKE_TARGET/${t}release"
 mkdir -p "$out"
 exe="$out/notes-vault"
-case "$t" in aarch64*) cp "$FAKE_SLICES/arm" "$exe" ;; *) cp "$FAKE_SLICES/x86" "$exe" ;; esac
+tui="$out/notes-vault-tui"
+case "$t" in aarch64*) slice=arm ;; *) slice=x86 ;; esac
+cp "$FAKE_SLICES/$slice" "$exe"
+cp "$FAKE_SLICES/$slice" "$tui"
 "#;
 
     fn archs(file: &Path) -> String {
@@ -103,37 +110,56 @@ case "$t" in aarch64*) cp "$FAKE_SLICES/arm" "$exe" ;; *) cp "$FAKE_SLICES/x86" 
     /// A target directory as legal as any: spaces, quotes and a backslash in its name.
     const TARGET: &str = r#"custom "target" \dir's"#;
 
-    fn release(name: &str, universal: bool) -> (PathBuf, String) {
+    /// A release (universal or not); the folder of its fixture, and the architectures of the
+    /// app's executable and of the terminal program as packed.
+    fn release(name: &str, universal: bool) -> (PathBuf, String, String) {
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
         // what earlier builds left where the script used to look: the wrong architecture
         for stale in ["target/release", "target/aarch64-apple-darwin/release", "target/x86_64-apple-darwin/release", "target/universal"] {
             fs::create_dir_all(root.join(stale)).unwrap();
-            fs::copy(slices.join(if universal { "x86" } else { "arm" }), root.join(stale).join("notes-vault")).unwrap();
+            for bin in ["notes-vault", "notes-vault-tui"] {
+                fs::copy(slices.join(if universal { "x86" } else { "arm" }), root.join(stale).join(bin)).unwrap();
+            }
         }
         let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("UNIVERSAL", if universal { "1" } else { "0" }).env_remove("SIGN_IDENTITY").env_remove("NOTARY_PROFILE"));
         assert!(o.status.success(), "{}", said(&o));
         let app = root.join("dist/NotesVault.app");
         assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&app).status().unwrap().success());
         assert!(fs::metadata(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap().len() > 0);
+        let tui = app.join("Contents/MacOS/notes-vault-tui");
+        assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&tui).status().unwrap().success(), "the terminal program is signed on its own");
         let packed = archs(&app.join("Contents/MacOS/notes-vault"));
-        (root, packed)
+        (root, packed, archs(&tui))
     }
 
     #[test]
     fn app_holds_the_executable_cargo_built_not_a_stale_one() {
-        let (root, packed) = release("mac", false);
+        let (root, packed, tui) = release("mac", false);
         assert_eq!(packed, "x86_64", "the stale target/release/notes-vault is arm64");
+        assert_eq!(tui, "x86_64", "the stale target/release/notes-vault-tui is arm64");
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn universal_app_merges_what_cargo_built_in_a_custom_target_directory() {
-        let (root, packed) = release("mac universal", true);
-        let mut halves: Vec<&str> = packed.split(' ').collect();
-        halves.sort();
-        assert!(matches!(halves[..], [arm, "x86_64"] if arm.starts_with("arm64")), "{packed}");
+        let (root, packed, tui) = release("mac universal", true);
+        for packed in [packed, tui] {
+            let mut halves: Vec<&str> = packed.split(' ').collect();
+            halves.sort();
+            assert!(matches!(halves[..], [arm, "x86_64"] if arm.starts_with("arm64")), "{packed}");
+        }
         assert_eq!(archs(&root.join("target/universal/notes-vault")), "x86_64", "nothing is written under the default target directory");
+        assert_eq!(archs(&root.join("target/universal/notes-vault-tui")), "x86_64", "nothing is written under the default target directory");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_build_that_reports_no_terminal_program_packs_nothing() {
+        let root = fixture("mac no tui", &format!("{CARGO}{REPORT}"));
+        let slices = slices(&root);
+        let o = run(&root, TARGET, Command::new("bash").arg(root.join("packaging/release-macos.sh")).env("FAKE_SLICES", &slices).env("FAKE_NO_TUI", "1").env("UNIVERSAL", "0"));
+        assert!(!o.status.success() && said(&o).contains("did not report a usable notes-vault-tui") && !root.join("dist").exists(), "{}", said(&o));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -294,7 +320,9 @@ mod windows {
 out="$FAKE_TARGET/x86_64-pc-windows-gnu/release"
 mkdir -p "$out"
 exe="$out/notes-vault.exe"
+tui="$out/notes-vault-tui.exe"
 printf 'built now' > "$exe"
+printf 'terminal built now' > "$tui"
 case "$FAKE_LOADER" in beside | both) printf 'loader beside' > "$out/WebView2Loader.dll" ;; esac
 case "$FAKE_LOADER" in
     crate | both)
@@ -337,8 +365,8 @@ exec "$REAL_7Z" "$@"
 
     /// Run the script for the GNU target, over the archive of an earlier release (`prior` is
     /// `file`), a folder of that name (`dir`) or nothing, with a 7-Zip that fails at the step
-    /// `fail` (`a`, `t`, `l`, `gone`; none when empty). The files of the archive it made, or
-    /// what it said.
+    /// `fail` (`a`, `t`, `l`, `gone`; none when empty), or a build that reports no terminal
+    /// program (`no-tui`). The files of the archive it made, or what it said.
     fn release_over(name: &str, loader: &str, prior: &str, fail: &str) -> Option<Result<Vec<(String, String)>, String>> {
         let (Some(pwsh), Some(seven)) = (tool("NV_PWSH", &["pwsh"]), tool("NV_7Z", &["7zz", "7z"])) else {
             eprintln!("skipped: no PowerShell (NV_PWSH) or 7-Zip (NV_7Z) here");
@@ -349,6 +377,7 @@ exec "$REAL_7Z" "$@"
         let stale = root.join("target/x86_64-pc-windows-gnu/release");
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("notes-vault.exe"), "stale").unwrap();
+        fs::write(stale.join("notes-vault-tui.exe"), "stale").unwrap();
         fs::write(stale.join("WebView2Loader.dll"), "stale loader").unwrap();
         let folder = format!("NotesVault-{}-windows-x64", version());
         let archive = root.join(format!("dist/{folder}.7z"));
@@ -362,7 +391,12 @@ exec "$REAL_7Z" "$@"
             fs::write(&kept, OLD_ARCHIVE).unwrap();
         }
         let packer = stand_in(&root, "7z-stand-in", SEVEN);
-        let o = run(&root, "custom target dir", Command::new(&pwsh).args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&packer).env("FAKE_LOADER", loader).env("REAL_7Z", &seven).env("FAKE_FAIL", fail));
+        let mut cmd = Command::new(&pwsh);
+        cmd.args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&packer).env("FAKE_LOADER", loader).env("REAL_7Z", &seven).env("FAKE_FAIL", fail);
+        if fail == "no-tui" {
+            cmd.env("FAKE_NO_TUI", "1");
+        }
+        let o = run(&root, "custom target dir", &mut cmd);
         let result = if o.status.success() {
             assert_eq!(dist(&root), [format!("{folder}.7z")], "the archive and nothing half made");
             let out = root.join("unpacked");
@@ -393,9 +427,17 @@ exec "$REAL_7Z" "$@"
     fn archive_holds_the_executable_and_loader_cargo_built_not_stale_ones() {
         let Some(files) = release("win beside", "beside") else { return };
         let files = files.unwrap();
-        assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["LICENSE", "README.md", "WebView2Loader.dll", "notes-vault.exe"]);
+        assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["LICENSE", "README.md", "WebView2Loader.dll", "notes-vault-tui.exe", "notes-vault.exe"]);
         assert_eq!(packed(&files, "notes-vault.exe"), "built now");
+        assert_eq!(packed(&files, "notes-vault-tui.exe"), "terminal built now");
         assert_eq!(packed(&files, "WebView2Loader.dll"), "loader beside");
+    }
+
+    #[test]
+    fn a_build_that_reports_no_terminal_program_publishes_nothing() {
+        let Some(result) = release_over("win no tui", "beside", "file", "no-tui") else { return };
+        let said = result.unwrap_err();
+        assert!(said.contains("cargo reported no notes-vault-tui executable"), "{said}");
     }
 
     #[test]

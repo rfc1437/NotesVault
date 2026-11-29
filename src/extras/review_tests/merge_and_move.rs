@@ -16,7 +16,7 @@ fn merge_with_sync_change(hook: fn(&Path), source: &str, target: &str, name: &st
     app.merge_into("T.md".into());
     assert_eq!(read("T.md"), format!("{target}\n\n{source}"));
     assert!(!vault.0.join("S.md").exists());
-    assert_eq!(app.resolve(&md::wikilinks(&read("Refs.md"))[0].0), Some("T.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&read("Refs.md"))[0].0), Some("T.md".into()));
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn retry_board(external_edit: bool, name: &str) {
     }
     app.flush();
     let actual = board(&fs::read(&path).unwrap());
-    if external_edit && app.conflicts.iter().any(|p| p == rel) {
+    if external_edit && app.core.vault.conflicts().iter().any(|p| p == rel) {
         assert_eq!(actual, expected, "leave the external version intact during conflict resolution");
         let pending = app.pending_text(rel).expect("retain the pending card update");
         assert_eq!(board(pending.as_bytes())["nodes"][0]["file"], "New.md");
@@ -150,7 +150,7 @@ fn retry_board(external_edit: bool, name: &str) {
         app.flush();
         assert_eq!(board(&fs::read(&path).unwrap()), expected);
         assert!(
-            !app.canvases.contains_key(rel) && !app.known.contains_key(rel),
+            !app.canvases.contains_key(rel) && !app.core.vault.known().contains_key(rel),
             "a closed board that finished its retry should release its view and baseline"
         );
     }
@@ -173,17 +173,17 @@ fn folder_move_destination_checks_scale_with_notes_and_moved_paths() {
         for i in 0..n {
             for folder in ["Old", "Other"] {
                 let path = format!("{folder}/Item-{i}.md");
-                app.files.push(path.clone().into());
-                app.notes.push(Note::new(path.into(), String::new()));
+                app.core.vault.files.push(path.clone().into());
+                app.core.vault.notes_mut().push(Note::new(path.into(), String::new()));
             }
         }
         let last = n - 1;
-        app.notes
+        app.core.vault.notes_mut()
             .push(Note::new("Refs.md".into(), format!("[[Old/Item-0]] [[Old/Item-{last}]] [[Other/Item-{last}]]")));
         let remap = |p: &Path| p.strip_prefix("Old").ok().map(|tail| Path::new("New").join(tail));
-        let notes = app.notes.len();
+        let notes = app.core.vault.notes().len();
         NOTE_VISITS.set(0);
-        let edits = app.relinked(&remap);
+        let edits = app.core.vault.relinked(&remap);
         let visits = NOTE_VISITS.get();
         assert_eq!(
             edits,
@@ -218,7 +218,7 @@ fn check_staging_ownership(name: &str, abort: bool) {
         assert_eq!(fs::read(vault.0.join("T.md")).unwrap(), b"target\n\nsource");
         assert_eq!(fs::read(vault.0.join(".trash/S.md")).unwrap(), b"source");
         let refs = fs::read_to_string(vault.0.join("Refs.md")).unwrap();
-        assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+        assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
     }
 }
 
@@ -277,7 +277,7 @@ fn check_concurrent_merge(vault: &Vault, app: &mut App) {
         assert_eq!(read("T.md"), "latest\n\nsource");
     }
     assert!(!vault.0.join("S.md").exists());
-    assert_eq!(app.resolve(&md::wikilinks(&read("Refs.md"))[0].0), Some("T.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&read("Refs.md"))[0].0), Some("T.md".into()));
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn closed_board_preserves_sync_update_at_the_card_write_boundary() {
     sync(&mut expected);
     app.flush();
     let actual = board(&fs::read(vault.0.join(rel)).unwrap());
-    if app.conflicts.iter().any(|p| p == rel) {
+    if app.core.vault.conflicts().iter().any(|p| p == rel) {
         assert_eq!(actual, expected);
         let pending = app.pending_text(rel).expect("the local rename is still recoverable");
         assert_eq!(board(pending.as_bytes())["nodes"][0]["file"], "New.md");
@@ -317,13 +317,13 @@ fn leave_with_blocked_board(name: &str, switch: bool) {
     let (vault, mut app) = Vault::open(name, &[("Old.md", b"source"), ("Closed.canvas", BOARD)]);
     let (other, _) = Vault::open(&format!("{name}-other"), &[("Closed.canvas", BOARD)]);
     let rel = Path::new("Closed.canvas");
-    let snapshots = app.snap_dir(rel).unwrap();
-    let _cleanup = Vault(app.recovery_dir().unwrap());
+    let snapshots = app.core.vault.snap_dir(rel).unwrap();
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     block_board_write(&vault, &mut app);
     let left = if switch {
         let switched = app.switch_vault(other.0.clone());
         if switched {
-            assert_eq!(app.vault.as_ref(), Some(&other.0));
+            assert_eq!(app.core.vault.root.as_ref(), Some(&other.0));
             app.flush();
             assert_eq!(fs::read(other.0.join(rel)).unwrap(), BOARD);
         }
@@ -356,7 +356,7 @@ fn leave_with_blocked_board(name: &str, switch: bool) {
         app = App::new();
         assert!(app.open_vault(vault.0.clone()));
     }
-    assert_eq!(app.vault.as_ref(), Some(&vault.0));
+    assert_eq!(app.core.vault.root.as_ref(), Some(&vault.0));
     app.flush();
     let mut expected = board(BOARD);
     for i in [0, 1] {
@@ -421,7 +421,7 @@ fn idle_autosave_retries_card_repair_without_an_unrelated_dirty_note() {
 fn assert_reported_copy(vault: &Vault, app: &App, rel: &Path, bytes: &[u8]) {
     let (message, reported) = app.error.as_ref().expect("the save silently displaced a concurrent version");
     let mut dirs = vec![vault.0.clone()];
-    if let Some(dir) = app.snap_dir(rel) {
+    if let Some(dir) = app.core.vault.snap_dir(rel) {
         dirs.push(dir);
     }
     let mut found = false;
@@ -472,7 +472,7 @@ fn guarded_save_with_stage_access(name: &str, write: ExternalWrite, deny_stage: 
             app.bases.get_mut(rel).unwrap().0.edit(|h| {
                 h.insert(yaml_rust2::Yaml::String("local".into()), yaml_rust2::Yaml::String("my edit".into()));
             });
-            app.dirty.insert(rel.into(), Instant::now());
+            app.core.vault.dirty_mut().insert(rel.into(), Instant::now());
         }
         _ => unreachable!(),
     }
@@ -513,7 +513,7 @@ fn guarded_save_with_stage_access(name: &str, write: ExternalWrite, deny_stage: 
     app.flush();
     let disk = fs::read_to_string(path).unwrap();
     if disk == external {
-        assert!(app.conflicts.iter().any(|r| r == rel));
+        assert!(app.core.vault.conflicts().iter().any(|r| r == rel));
         assert_eq!(app.pending_text(rel).as_deref(), Some(local.as_str()));
     } else if disk == local {
         assert_reported_copy(&vault, &app, rel, external.as_bytes());
@@ -611,8 +611,8 @@ fn assert_merge_state(root: &Path, app: &App, committed: bool) {
         }
         let links = md::wikilinks(&text);
         assert_eq!(links.len(), 2, "{file}: {text}");
-        assert_eq!(app.resolve(&links[0].0).as_deref(), Some(Path::new(target)), "{file}: {text}");
-        assert_eq!(app.resolve(&links[1].0).as_deref(), Some(Path::new("Other.md")), "{file}: {text}");
+        assert_eq!(app.core.vault.resolve(&links[0].0).as_deref(), Some(Path::new(target)), "{file}: {text}");
+        assert_eq!(app.core.vault.resolve(&links[1].0).as_deref(), Some(Path::new("Other.md")), "{file}: {text}");
         assert_eq!(text, ORIGINAL_REFS.replacen("[[S#", &format!("[[{}#", links[0].0), 1));
     }
 }
@@ -708,13 +708,13 @@ fn repair_only_boards_are_released_after_each_rename_while_visible_boards_stay_o
         for name in &names {
             assert_canvas_eq(&board(&fs::read(vault.0.join(name)).unwrap()), &expected);
         }
-        assert!(app.dirty.is_empty() && app.conflicts.is_empty());
+        assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
         for open in &names[..3] {
             let rel = Path::new(open);
             assert_canvas_eq(&serde_json::to_value(&app.canvases[rel].doc).unwrap(), &expected);
-            assert_canvas_eq(&board(app.known[rel].as_bytes()), &expected);
+            assert_canvas_eq(&board(app.core.vault.known()[rel].as_bytes()), &expected);
         }
-        retained.push((app.canvases.len(), app.known.len()));
+        retained.push((app.canvases.len(), app.core.vault.known().len()));
     }
     assert_eq!(retained, [(3, 3); 2], "only boards open in a pane or pop-out need views and save baselines");
 }
@@ -741,9 +741,9 @@ fn case_only_rename_gives_the_file_its_new_name() {
     assert_eq!(names(&vault.0), ["Links.md", "Plan.md", "sub"]);
     assert_eq!(fs::read_to_string(vault.0.join("Plan.md")).unwrap(), "body");
     assert_eq!(app.current().as_deref(), Some(Path::new("Plan.md")));
-    assert!(app.note(Path::new("Plan.md")).is_some() && app.note(Path::new("plan.md")).is_none());
+    assert!(app.core.vault.note(Path::new("Plan.md")).is_some() && app.core.vault.note(Path::new("plan.md")).is_none());
     assert!(app.session().ends_with("\tPlan.md"), "{}", app.session());
-    assert_eq!(app.resolve("plan").as_deref(), Some(Path::new("Plan.md")));
+    assert_eq!(app.core.vault.resolve("plan").as_deref(), Some(Path::new("Plan.md")));
 
     // a folder, with an open note inside
     app.relocate(Path::new("sub"), Path::new("Sub"));
@@ -752,9 +752,9 @@ fn case_only_rename_gives_the_file_its_new_name() {
     assert!(app.session().contains("\tSub/inner.md\n"), "{}", app.session());
     assert_eq!(fs::read_to_string(vault.0.join("Sub/inner.md")).unwrap(), "inner");
     let links = fs::read_to_string(vault.0.join("Links.md")).unwrap();
-    assert_eq!(app.resolve("Sub/inner").as_deref(), Some(Path::new("Sub/inner.md")));
+    assert_eq!(app.core.vault.resolve("Sub/inner").as_deref(), Some(Path::new("Sub/inner.md")));
     for link in links.split("[[").skip(1).map(|l| l.split_once("]]").unwrap().0) {
-        assert!(app.resolve(link).is_some(), "{links}");
+        assert!(app.core.vault.resolve(link).is_some(), "{links}");
     }
 }
 
@@ -782,7 +782,7 @@ fn case_only_rename_replaces_nothing() {
         assert_eq!(fs::read_to_string(at("other.md")).unwrap(), "other");
         assert_eq!(fs::read_to_string(at("plan.md")).unwrap(), "body");
         assert!(fs::symlink_metadata(at("alias.md")).unwrap().is_symlink() && sys::same_file(&at("plan.md"), &at("hard.md")));
-        assert!(app.note(Path::new("plan.md")).is_some());
+        assert!(app.core.vault.note(Path::new("plan.md")).is_some());
     }
     // and the hard link's own name still changes in case
     app.rename("hard.md".into(), "Hard".into());

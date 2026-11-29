@@ -1,0 +1,812 @@
+//! Writing the vault: edits that wait to be saved, the checked write that never replaces
+//! unseen what another program wrote, and what becomes of each change the watcher reports.
+//! A file that is changed on disk while it has unsaved edits here, or right after it was
+//! saved, is a conflict: it is held back from every save until the user answers. What a
+//! frontend holds beside the vault (an open canvas, the pictures it drew, the message it
+//! shows) learns what happened from the `Effect`s these calls return.
+use super::*;
+use crate::canvas::file_reads;
+use crate::fs::read_text;
+use crate::stage::{Published, Stage, put_back};
+use crate::watch::{Changes, SETTLE};
+
+/// An edit is saved once it is this old (see `Vault::save_due`).
+pub const AUTOSAVE: Duration = Duration::from_millis(400);
+/// Outside changes within this time of our own save are concurrent edits, not a plain update.
+pub const JUST_SAVED: Duration = Duration::from_secs(2);
+
+/// What came of a call that writes the vault or takes in what changed on disk, in the order it
+/// happened. The vault is up to date already; these are for what a frontend holds beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    /// Something failed that the user must know about. `file`: the file whose save failed;
+    /// the message is over once that file is written (`Written`).
+    Error { msg: String, file: Option<PathBuf> },
+    /// The file holds what the vault has now: a message about a failed save of it is over.
+    Written(PathBuf),
+    /// A save wrote this note (a snapshot of it was taken, where one was due).
+    NoteSaved(PathBuf),
+    /// The file changed on disk and here at once. It waits for the user's answer
+    /// (`Vault::answer_conflict`, in the order of `Vault::conflicts`); no save writes it before.
+    Conflict(PathBuf),
+    /// The note took the text its file holds now: an editor of it follows.
+    NoteReloaded(PathBuf),
+    /// The open canvas or base took the text its file holds now (`known`): its view shows it,
+    /// and the changes made there are dropped (`Docs::reload`). Where that text is no canvas
+    /// or base, the view keeps what it shows; the file is marked unreadable and never written.
+    DocReloaded(PathBuf),
+    /// A file that is no note, canvas or base changed on disk: what is shown of it is read anew.
+    FileChanged(PathBuf),
+    /// The open canvases and bases at this path or inside it are gone from disk, and no edit
+    /// of them waits: nothing more is held of them, their views go too (`Docs::forget`).
+    Gone(PathBuf),
+    /// A canvas held without a tab for an edit made from outside it (`held`) is let go: that
+    /// edit is on disk (`Docs::release`).
+    Released(PathBuf),
+    /// Files appeared, vanished or were renamed: the vault is to be read again
+    /// (`Vault::refresh`).
+    Rescan,
+    /// The reports no longer tell what changed: every file is to be read again, also a note
+    /// whose file has the time and length it had (`Vault::forget_stamps`, then as `Rescan`),
+    /// and everything shown of the files anew.
+    Reread,
+    /// Look again after this long: changes are still settling.
+    WakeAfter(Duration),
+    /// The vault was read again (`Vault::refresh`): what is shown of notes and files that
+    /// are gone goes (their tabs, unless an edit of them waits; what is folded in them, their
+    /// editors, what a base holds of them), and a block being edited follows its note. Told
+    /// once per call, after its last read of the vault.
+    Rescanned,
+    /// The file or folder `from`, and all inside it, is at `to` now: tabs, bookmarks, what is
+    /// folded and the editors of its notes follow it. (The open canvases and bases were told
+    /// already: `Docs::moved`.)
+    Moved { from: PathBuf, to: PathBuf },
+    /// The file or folder at this path went to the trash: what is held of the notes it was
+    /// (a base's undo, an open cell) goes, as a note made there later is another one.
+    Trashed(PathBuf),
+    /// A note was changed by a command (not typed), or the tab shown is another one now
+    /// (`crate::app::Core`): a block being edited on its own (Live Preview) is left; an editor
+    /// of the whole text shows the new one.
+    StopEditing,
+    /// A file was made by a command (a new note, canvas or base): it is shown, in a new tab
+    /// unless the one shown is empty.
+    Created(PathBuf),
+    /// The command shows this file (`new_tab`: beside what is shown).
+    Open { rel: PathBuf, new_tab: bool },
+    /// Another vault is open and read: nothing shown of the last one stays (tabs, panes,
+    /// editors, what is folded, questions asked of its files). `first` is the note shown first;
+    /// none: an empty tab. (The open canvases and bases were let go already: `Docs::clear`.)
+    Opened { first: Option<PathBuf> },
+    /// A link led to line `line` of the note `rel`, shown now (a heading or block of it): it
+    /// is scrolled to, and what is folded over it opens (`crate::app::Core`).
+    ShowLine { rel: PathBuf, line: usize },
+}
+
+/// What a frontend holds of the open canvases and bases, as the vault asks for it and keeps
+/// it in step. The vault keeps their text as on disk (`known`); the documents as shown are
+/// the frontend's. Their changes become pending edits when they are handed over
+/// (`hand_over`). What the vault does to them is done at once, through these calls; the
+/// `Effect`s that tell of it (`DocReloaded`, `Gone`, `Released`) come after.
+pub trait Docs {
+    /// A canvas or base is open at `rel`.
+    fn open(&self, rel: &Path) -> bool;
+    /// The text the open canvas or base at `rel` is saved as now.
+    fn text(&self, rel: &Path) -> Option<String>;
+    /// It has changes that were not handed over yet.
+    fn unsaved(&self, rel: &Path) -> bool;
+    /// It holds what was typed and not handed over yet, also where that is no change of the
+    /// file yet (a cell of a base being edited): it is not let go (`Vault::let_go`).
+    fn busy(&self, rel: &Path) -> bool {
+        self.unsaved(rel)
+    }
+    /// The canvases and bases held now.
+    fn paths(&self) -> Vec<PathBuf> {
+        vec![]
+    }
+    /// The open canvases and bases with changes not handed over yet, which are pending edits
+    /// from now on: no longer marked as unsaved there.
+    fn hand_over(&mut self) -> Vec<PathBuf> {
+        vec![]
+    }
+    /// The open canvas or base at `rel` takes `text`, what its file holds now, keeping its view
+    /// (pan, zoom, selection); its changes are dropped. Text that is no canvas or base leaves
+    /// what it shows (the vault marked the file unreadable).
+    fn reload(&mut self, _rel: &Path, _text: &str) {}
+    /// Nothing more is held of the open canvases and bases at `rel` or inside it.
+    fn forget(&mut self, _rel: &Path) {}
+    /// Nothing more is held of the canvas or base at `rel`: no tab shows it (a canvas held
+    /// without one, `hold`, is let go once its edit is on disk).
+    fn release(&mut self, _rel: &Path) {}
+    /// Another vault is opened: nothing of the open canvases and bases stays.
+    fn clear(&mut self) {}
+    /// Files moved (`remap`: old path -> new path): the open canvases and bases are known by
+    /// their new paths, and what they hold of notes (a base's undo, its selection) follows.
+    fn moved(&mut self, _remap: &dyn Fn(&Path) -> Option<PathBuf>) {}
+    /// The file cards of the open canvases follow files that moved (`remap`, see
+    /// `crate::canvas::recard`): the canvases that have changed for it, their changes not
+    /// handed over yet.
+    fn recard(&mut self, _remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
+        vec![]
+    }
+    /// Hold `doc`, the canvas at `rel` that has no tab, changed (its cards followed a move):
+    /// as an open one with changes not handed over yet, until they are on disk.
+    fn hold(&mut self, _rel: &Path, _doc: crate::canvas::Doc) {}
+    /// A tab shows the canvas at `rel` from now on: `doc`, as read (`Vault::open_canvas`).
+    fn show_canvas(&mut self, _rel: &Path, _doc: crate::canvas::Doc) {}
+    /// A tab shows the base at `rel` from now on: `base`, as read (`Vault::open_base`).
+    fn show_base(&mut self, _rel: &Path, _base: crate::bases::Base) {}
+    /// The files the frontend shows besides the tabs of the workspace (`crate::app::Core`):
+    /// in other panes and windows. None while it cannot tell (a part of what it shows is
+    /// being drawn on its own): nothing is let go then (`crate::app::Core::release`).
+    fn shown_elsewhere(&self) -> Option<Vec<PathBuf>> {
+        Some(vec![])
+    }
+}
+
+/// A frontend that holds no canvases or bases.
+impl Docs for () {
+    fn open(&self, _: &Path) -> bool {
+        false
+    }
+    fn text(&self, _: &Path) -> Option<String> {
+        None
+    }
+    fn unsaved(&self, _: &Path) -> bool {
+        false
+    }
+}
+
+/// `msg` with “{}” for the file, and the system's reason.
+fn failed(msg: &str, rel: &Path, why: impl std::fmt::Display) -> Effect {
+    Effect::Error { msg: format!("{} ({why})", crate::i18n::tr(msg).replace("{}", &rel_str(rel))), file: None }
+}
+
+impl Vault {
+    /// The notes, canvases and bases whose text is not on disk yet, each with the time its
+    /// save is due.
+    pub fn dirty(&self) -> &HashMap<PathBuf, Instant> {
+        &self.dirty
+    }
+
+    /// The files changed on disk and here at the same time, in the order they were noticed.
+    pub fn conflicts(&self) -> &[PathBuf] {
+        &self.conflicts
+    }
+
+    /// The folders that could not be listed when the vault was last read.
+    pub fn blind(&self) -> &[PathBuf] {
+        &self.blind
+    }
+
+    /// A folder that could not be listed is due to be read again (by a rescan).
+    pub fn retry_due(&self, now: Instant) -> bool {
+        !self.blind.is_empty() && now >= self.blind_due
+    }
+
+    /// The system reports changes made to the vault by other programs.
+    pub fn is_watched(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    /// Why the open vault is not watched, until the user has seen it.
+    pub fn watch_error(&self) -> Option<&str> {
+        self.watch_error.as_deref()
+    }
+
+    /// The user has seen why the vault is not watched.
+    pub fn dismiss_watch_error(&mut self) {
+        self.watch_error = None;
+    }
+
+    /// Watch the vault at `dir`, which is being opened or read again; `wake` is called on the
+    /// watcher thread after each report. Where the system refuses, the vault is shown and
+    /// edited all the same: `watch_error` says why changes made by other programs do not show
+    /// up, and how they are read.
+    pub fn watch_folder(&mut self, dir: &Path, wake: impl Fn() + Send + 'static) {
+        (self.watch, self.watch_error) = match Watch::new(dir, wake) {
+            Ok(w) => (Some(w), None),
+            Err(e) => (None, Some(crate::i18n::tr("Changes made by other programs do not show up in this vault: the folder could not be watched ({}). View > Force Reload reads the vault again.").replace("{}", &e.to_string()))),
+        };
+    }
+
+    /// The note at `rel` holds `text` now, typed here: pending until it is saved. A note
+    /// that could not be read takes no edit.
+    pub fn set_text(&mut self, rel: &Path, text: String) {
+        if self.unreadable.iter().any(|p| p == rel) {
+            return; // what is on disk was never seen: no edit may replace it
+        }
+        self.edited(rel);
+        if let Some(n) = self.note_mut(rel) {
+            let old = std::mem::replace(&mut n.text, text);
+            let shape = n.reparse();
+            self.reshaped(shape);
+            if !self.dirty.contains_key(rel) {
+                self.seen.insert(rel.to_path_buf(), old); // what the file holds, until this is saved
+            }
+            self.dirty.insert(rel.to_path_buf(), Instant::now());
+        }
+    }
+
+    /// The file at `rel` has an edit that is not on disk yet; a save that was due already
+    /// stays due.
+    pub fn keep_pending(&mut self, rel: &Path) {
+        self.dirty.entry(rel.to_path_buf()).or_insert_with(Instant::now);
+    }
+
+    /// The open canvas or base at `rel` was changed just now: saved like any edit.
+    pub fn edit_doc(&mut self, rel: &Path) {
+        self.dirty.insert(rel.to_path_buf(), Instant::now());
+    }
+
+    /// The edit of `rel` is pending no more: it is kept elsewhere (a draft), or nothing of
+    /// it is held any more.
+    pub fn forget_edit(&mut self, rel: &Path) {
+        self.dirty.remove(rel);
+    }
+
+    /// An edit not held back by a conflict is old enough at `now` to be saved (`flush`).
+    pub fn save_due(&self, now: Instant) -> bool {
+        self.dirty.iter().filter(|(r, _)| !self.conflicts.contains(r)).map(|(_, t)| now.saturating_duration_since(*t)).max().is_some_and(|t| t > AUTOSAVE)
+    }
+
+    /// An edit not held back by a conflict waits to be saved: look again after `AUTOSAVE`.
+    pub fn saves_waiting(&self) -> bool {
+        self.dirty.keys().any(|r| !self.conflicts.contains(r))
+    }
+
+    /// The files a flush saves, in the order it saves them: the pending edits but those
+    /// held back by a conflict that waits for an answer.
+    pub fn pending_saves(&self) -> Vec<PathBuf> {
+        let mut rels: Vec<PathBuf> = self.dirty.keys().filter(|r| !self.conflicts.contains(r)).cloned().collect();
+        rels.sort(); // a fixed order: the message of the last failure stays the same one
+        rels
+    }
+
+    /// The text a file with a pending edit is saved as: a note's text, or an open canvas or
+    /// base written out.
+    pub fn pending_text(&self, rel: &Path, docs: &dyn Docs) -> Option<String> {
+        if let Some(n) = self.note(rel) {
+            return Some(n.text.clone());
+        }
+        docs.text(rel)
+    }
+
+    /// Write one pending edit to disk. When the write fails it stays pending (the user is
+    /// told, and the autosave tries again in a few seconds).
+    /// `guard`: not over a version another program wrote in the meantime (see `write_checked`).
+    pub fn save(&mut self, rel: &Path, guard: bool, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        let mut fx = vec![];
+        let saved = self.save_into(rel, guard, docs, &mut fx);
+        (saved, fx)
+    }
+
+    fn save_into(&mut self, rel: &Path, guard: bool, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> bool {
+        let Some(t) = self.pending_text(rel, &*docs) else {
+            self.dirty.remove(rel); // nothing is held of it any more
+            return true;
+        };
+        if self.write(rel, &t, guard, false, fx) {
+            self.dirty.remove(rel);
+            if self.note(rel).is_some() {
+                fx.push(Effect::NoteSaved(rel.to_path_buf()));
+                self.snapshot(rel, &t); // right after the write, before the next one
+            }
+            true
+        } else {
+            self.dirty.insert(rel.to_path_buf(), Instant::now() + Duration::from_secs(5));
+            false
+        }
+    }
+
+    /// What follows the saves of a flush (`pending_saves`, each `save`d).
+    fn after_flush(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        // the text a file held before an edit is kept only while that edit is pending
+        self.seen.retain(|rel, _| self.dirty.contains_key(rel));
+        // a canvas held only for such an edit goes with it; one that still waits (a failed
+        // save, a conflict without an answer) stays
+        if !self.held.is_empty() {
+            let done: Vec<PathBuf> = self.held.iter().filter(|rel| !self.dirty.contains_key(*rel)).cloned().collect();
+            for rel in done {
+                self.held.remove(&rel);
+                self.known.remove(&rel);
+                self.written.remove(&rel);
+                docs.release(&rel);
+                fx.push(Effect::Released(rel));
+            }
+        }
+    }
+
+    /// Write the pending edits to disk: notes, canvases and bases alike. One stays pending
+    /// while a conflict about its file waits for an answer, and when the write fails. A file
+    /// that another program changed in the meantime is not written over: that is a conflict.
+    pub fn flush(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.flush_into(docs, &mut fx);
+        fx
+    }
+
+    pub(super) fn flush_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        // a canvas marks its own changes; from here on they are pending edits like any other
+        for rel in docs.hand_over() {
+            self.keep_pending(&rel);
+        }
+        // each note's snapshot is taken right after its write, before the next one
+        for rel in self.pending_saves() {
+            // ponytail: one read of the file per save; compare mtime and size first if that ever shows
+            self.save_into(&rel, true, docs, fx);
+        }
+        self.after_flush(docs, fx);
+    }
+
+    /// Write a file of the vault, remembering the text so the watcher knows the change was ours.
+    /// False when it could not be written: the user is told, and nothing counts as saved.
+    /// With `guard` only where the file still holds what was last seen of it; a file changed
+    /// by another program is a conflict then, and not written. Without it the user has
+    /// decided that this text replaces what is there. See `Stage::publish` for how.
+    pub fn write_checked(&mut self, rel: &Path, text: &str, guard: bool) -> (bool, Vec<Effect>) {
+        let mut fx = vec![];
+        let written = self.write(rel, text, guard, false, &mut fx);
+        (written, fx)
+    }
+
+    /// `write_checked`; with `unread` also over a file that could not be read. That is for a
+    /// version the user picked to put in its place: the way out when a file went bad.
+    fn write(&mut self, rel: &Path, text: &str, guard: bool, unread: bool, fx: &mut Vec<Effect>) -> bool {
+        let Some(v) = self.root.clone() else { return false };
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(hook) = crate::test_hooks::BEFORE_VAULT_WRITE.get() {
+            hook(&v.join(rel));
+        }
+        let (published, kept) = if !unread && self.unreadable.iter().any(|p| p == rel) {
+            (Published::Failed(crate::i18n::tr("it could not be read, so it is left untouched").to_string()), None)
+        } else {
+            match Stage::new(&v.join(rel), text) {
+                Ok(stage) => {
+                    let ours = |disk: &str| disk == text || self.is_ours(rel, disk);
+                    let (published, kept) = stage.publish(guard.then_some(&ours as &dyn Fn(&str) -> bool));
+                    (published, kept.map(|k| self.keep_version(rel, &k))) // before the stage folder goes
+                }
+                // No stage folder can be made (the directory does not let us): then nothing
+                // can be moved out of the way either, and writing over the file where it
+                // stands could not keep what another program writes at that moment. The
+                // edit stays pending, and the save is tried again.
+                Err(e) => (Published::Failed(e.to_string()), None),
+            }
+        };
+        let tr = crate::i18n::tr;
+        let changed = || tr("“{}” was changed by another program").replace("{}", &rel_str(rel));
+        let kept = kept.map(|k| tr("a version is kept in “{}”").replace("{}", &rel_str(&k)));
+        match published {
+            Published::Done => {}
+            Published::Changed => {
+                self.conflict(rel, fx); // both versions stay, and the user is asked
+                if let Some(kept) = kept {
+                    fx.push(Effect::Error { msg: format!("{}; {kept}", changed()), file: None });
+                }
+                return false;
+            }
+            Published::Failed(e) => {
+                let msg = tr("“{}” could not be saved. The changes are kept here and saving is tried again.").replace("{}", &rel_str(rel));
+                let why = kept.map_or(e.clone(), |k| format!("{e}; {k}"));
+                fx.push(Effect::Error { msg: format!("{msg} ({why})"), file: Some(rel.to_path_buf()) });
+                return false;
+            }
+        }
+        if let Some(kept) = kept {
+            // saved, and the version that was written at the same moment is not lost
+            fx.push(Effect::Error { msg: format!("{}; {kept}", changed()), file: None });
+        }
+        fx.push(Effect::Written(rel.to_path_buf())); // the save that failed went through now
+        if let Some(k) = self.known.get_mut(rel) {
+            *k = text.to_string();
+        }
+        self.written.insert(rel.to_path_buf(), (text.to_string(), Instant::now()));
+        if self.note(rel).is_some() {
+            // the file has another size and time now: the row Bases made of this note before
+            // the write (the edit came first, the autosave later) is read anew
+            // (a saved .base or canvas gets its row anew when the watcher reports the write:
+            // see `outside_change`)
+            self.edited(rel);
+        }
+        true
+    }
+
+    /// Put `text`, a version the user chose (a snapshot), in place of the file at `rel`:
+    /// written like every save, the whole text or nothing, over whatever is there, also a
+    /// version another program wrote, and a file that could not be read. It replaces what
+    /// is being typed, too, but only once it is on disk: when the write fails (the user is
+    /// told why), the edit made here, and its conflict, are as they were.
+    pub fn restore(&mut self, rel: &Path, text: &str, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        let mut fx = vec![];
+        if !self.write(rel, text, false, true, &mut fx) {
+            return (false, fx);
+        }
+        // the version is the user's answer, also to a conflict that was still open
+        self.dirty.remove(rel);
+        self.conflicts.retain(|c| c != rel);
+        // what is on disk now is what was last saved and seen: no notification about this
+        // write, and no save after the next edit, may take it for an outside change
+        self.written.remove(rel);
+        if self.known.contains_key(rel) {
+            self.reload_doc(rel, text.to_string(), docs, &mut fx); // an open canvas or base shows it
+        }
+        (true, fx)
+    }
+
+    /// Give a version that must not be lost a place where it is seen: next to the file at
+    /// `rel`, under a name of its own. Where it is now, relative to the vault.
+    pub fn keep_version(&self, rel: &Path, kept: &Path) -> PathBuf {
+        let v = self.root.clone().unwrap_or_default();
+        let folder = rel.parent().unwrap_or(Path::new(""));
+        let dest = self.spare(rel, "other version");
+        if put_back(kept, &v.join(&dest)).is_none() {
+            return dest;
+        }
+        // it stays in the stage folder
+        let inside = |p: &Path| p.file_name().map(PathBuf::from).unwrap_or_default();
+        folder.join(kept.parent().map(inside).unwrap_or_default()).join(inside(kept))
+    }
+
+    /// A free name next to the file at `rel` for another file of it: "Note (label).md". A
+    /// name that is long already is shortened for it, so that the label still fits what a
+    /// file system takes as a name.
+    pub fn spare(&self, rel: &Path, label: &str) -> PathBuf {
+        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
+        // 255 bytes for a name, with room for the number `unique` may add
+        let room = 255usize.saturating_sub(ext.len() + label.len() + " ()".len() + " 9999".len());
+        let mut end = stem.len().min(room);
+        while !stem.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.unique(rel.parent().unwrap_or(Path::new("")), &format!("{} ({label})", &stem[..end]), &ext)
+    }
+
+    /// A name in `folder` that nothing stands at: "base.ext", else "base 1.ext", and so on.
+    pub fn unique(&self, folder: &Path, base: &str, ext: &str) -> PathBuf {
+        let v = self.root.clone().unwrap_or_default();
+        (0..).map(|i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") })).find(|p| fs::symlink_metadata(v.join(p)).is_err()).unwrap()
+    }
+
+    /// Text of a canvas or base being opened. One that cannot be read is marked, so nothing overwrites it.
+    pub fn read_open(&mut self, rel: &Path) -> String {
+        self.unreadable.retain(|p| p != rel);
+        match self.root.as_ref().map(|v| read_text(&v.join(rel))) {
+            Some(Ok(t)) => t,
+            _ => {
+                self.unreadable.push(rel.to_path_buf());
+                String::new()
+            }
+        }
+    }
+
+    /// The file at `rel` holds what cannot be shown and edited: it is never written.
+    pub fn mark_unreadable(&mut self, rel: &Path) {
+        if !self.unreadable.iter().any(|p| p == rel) {
+            self.unreadable.push(rel.to_path_buf());
+        }
+    }
+
+    /// Trust nothing that is remembered of the notes' files: the next rescan reads every
+    /// note again, also one whose file has the time and length it had when it was read.
+    /// Another program can have replaced it with a text as long and put its time back.
+    pub fn forget_stamps(&mut self) {
+        self.notes.iter_mut().for_each(|n| n.stamp = None);
+    }
+
+    /// Take the change notifications the system delivered, once a burst has settled, and
+    /// act on each path. Nothing here scans the disk: what needs that is asked for
+    /// (`Effect::Rescan`, `Effect::Reread`).
+    pub fn take_changes(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        let (Some(w), Some(v)) = (&mut self.watch, self.root.clone()) else { return fx };
+        let Changes::Settled { due, waiting } = w.take(&v) else {
+            // Every file is looked at again, as when the vault is opened: the single paths
+            // that still wait are among them. And every note is read, whatever time and
+            // length its file has: what was missed may be a file put in its place with both.
+            // A file saved here a moment ago is asked first, as if its own report had come:
+            // another version of it is a conflict, here as there, and not taken silently.
+            let just_saved: Vec<PathBuf> = self.written.iter().filter(|(_, (_, at))| at.elapsed() < JUST_SAVED).map(|(rel, _)| rel.clone()).collect();
+            for rel in just_saved {
+                self.changed_on_disk(&rel, docs, &mut fx);
+            }
+            fx.push(Effect::Reread);
+            return fx;
+        };
+        if waiting {
+            fx.push(Effect::WakeAfter(SETTLE));
+        }
+        let mut rescan = false;
+        for rel in due {
+            rescan |= self.changed_on_disk(&rel, docs, &mut fx);
+        }
+        if rescan {
+            fx.push(Effect::Rescan);
+        }
+        fx
+    }
+
+    /// A path changed on disk. True when the file list must be read again (something
+    /// appeared, vanished or was renamed).
+    pub fn outside_change(&mut self, rel: &Path, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        let mut fx = vec![];
+        let rescan = self.changed_on_disk(rel, docs, &mut fx);
+        (rescan, fx)
+    }
+
+    fn changed_on_disk(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> bool {
+        let Some(v) = self.root.clone() else { return false };
+        let abs = v.join(rel);
+        // looked up: the notes by their index, files and folders in their sorted lists
+        let listed = |paths: &[PathBuf]| paths.binary_search_by(|p| p.as_path().cmp(rel)).is_ok();
+        let folder = listed(&self.folders);
+        let known = self.note(rel).is_some() || listed(&self.files) || folder;
+        // a folder where a file was listed, or a file where a folder was, is another entry
+        if abs.is_dir() {
+            return !folder;
+        }
+        if !abs.is_file() {
+            return known;
+        }
+        if !known || folder {
+            return true;
+        }
+        let s = rel_str(rel).to_lowercase();
+        if s.ends_with(".md") {
+            let Ok(text) = read_text(&abs) else {
+                self.mark_unreadable(rel); // what is there now was never seen: no edit may replace it
+                return false;
+            };
+            self.unreadable.retain(|p| p != rel);
+            let Some(n) = self.note(rel) else { return true };
+            if n.text == text || self.written.get(rel).is_some_and(|(w, _)| *w == text) || self.seen.get(rel) == Some(&text) {
+                self.edited(rel); // the row Bases has of it: its time may be another one
+                return false; // our own write, or only the metadata changed: also under a pending edit
+            }
+            let editing_here = self.dirty.contains_key(rel) || self.written.get(rel).is_some_and(|(_, t)| t.elapsed() < JUST_SAVED);
+            if editing_here {
+                self.conflict(rel, fx);
+            } else {
+                self.reload_note_into(rel, text, fx);
+            }
+        } else {
+            if s.ends_with(".canvas") || s.ends_with(".base") {
+                self.check_doc(rel, docs, fx);
+            } else {
+                // a picture or other attachment: show the new one next time
+                fx.push(Effect::FileChanged(rel.to_path_buf()));
+            }
+            // Bases list it with its size and times, which are other ones now.
+            // ponytail: the whole index is read anew for one file that is no note; patch its
+            // row in `base_index` if attachments change often
+            self.file_changed();
+        }
+        false
+    }
+
+    /// The open canvases and bases after the vault was read again: what is held of them
+    /// must still be what is on disk. One whose file is gone is let go, unless an edit of it
+    /// waits or its folder could not be listed; a file put there later is read anew.
+    pub fn check_open_docs(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        let Some(v) = self.root.clone() else { return fx };
+        let under_blind = |blind: &[PathBuf], p: &Path| blind.iter().any(|b| p.starts_with(b));
+        let mut open: Vec<PathBuf> = self.known.keys().cloned().collect();
+        open.sort();
+        for rel in open {
+            if v.join(&rel).is_file() {
+                self.check_doc(&rel, docs, &mut fx);
+            } else if !self.dirty.contains_key(&rel) && !under_blind(&self.blind, &rel) {
+                self.forget_under(&rel, docs, &mut fx); // a file put there later is read anew
+            }
+        }
+        fx
+    }
+
+    /// The file at `rel` is gone, and nothing of it waits here: no edit of it is pending, and
+    /// its folder was listed (what could not be listed may still be there). A folder, a pipe
+    /// or a device that took the place of a file is no file to show.
+    pub fn lost(&self, rel: &Path) -> bool {
+        let Some(v) = &self.root else { return false };
+        let abs = v.join(rel);
+        !self.dirty.contains_key(rel) && !self.blind.iter().any(|b| rel.starts_with(b)) && !abs.is_file()
+    }
+
+    /// Drop what is held of the open canvases and bases at `rel` or inside it.
+    fn forget_under(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        docs.forget(rel);
+        fx.push(Effect::Gone(rel.to_path_buf()));
+        self.held.retain(|k| !k.starts_with(rel));
+        self.known.retain(|k, _| !k.starts_with(rel));
+        self.written.retain(|k, _| !k.starts_with(rel));
+        self.unreadable.retain(|k| !k.starts_with(rel));
+    }
+
+    /// Take the new text of a note, keeping the editor as it is (`Effect::NoteReloaded`).
+    pub fn reload_note(&mut self, rel: &Path, text: String) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.reload_note_into(rel, text, &mut fx);
+        fx
+    }
+
+    pub(super) fn reload_note_into(&mut self, rel: &Path, text: String, fx: &mut Vec<Effect>) {
+        fx.push(Effect::NoteReloaded(rel.to_path_buf()));
+        if let Some(n) = self.note_mut(rel) {
+            n.text = text;
+            let shape = n.reparse();
+            self.reshaped(shape);
+        }
+        // what we wrote before is no longer on disk: seeing that text again is an outside change
+        self.written.remove(rel);
+        self.edited(rel);
+        self.dirty.remove(rel);
+    }
+
+    /// True when `disk`, the text a file holds, is what was last seen of it or what the app
+    /// last wrote to it: no other program changed it since. (So it is when nothing was seen
+    /// of the file yet: there is nothing to compare.)
+    fn is_ours(&self, rel: &Path, disk: &str) -> bool {
+        let Some(seen) = self.known.get(rel).or_else(|| self.seen.get(rel)) else { return true };
+        disk == seen || self.written.get(rel).is_some_and(|(w, _)| w == disk)
+    }
+
+    /// The version here and the one on disk differ, and the user has not chosen yet. The one
+    /// here counts as unsaved until then: no save writes it, it survives a rescan, and it
+    /// becomes a draft when the app is left without an answer.
+    pub fn add_conflict(&mut self, rel: &Path) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.conflict(rel, &mut fx);
+        fx
+    }
+
+    fn conflict(&mut self, rel: &Path, fx: &mut Vec<Effect>) {
+        self.dirty.entry(rel.to_path_buf()).or_insert_with(Instant::now);
+        if !self.conflicts.iter().any(|c| c == rel) {
+            self.conflicts.push(rel.to_path_buf());
+            fx.push(Effect::Conflict(rel.to_path_buf()));
+        }
+    }
+
+    /// An open canvas or base (only open ones are held in memory) may have changed on disk:
+    /// take the new version, or ask when there are changes here as well.
+    fn check_doc(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        let Some(v) = self.root.clone() else { return };
+        if !self.known.contains_key(rel) {
+            return;
+        }
+        let Ok(text) = read_text(&v.join(rel)) else {
+            self.mark_unreadable(rel); // what is there now was never seen: no edit may replace it
+            return;
+        };
+        if self.unreadable.iter().any(|p| p == rel) {
+            // It can be read (again). Whether it can be shown and edited is for the text to
+            // say, and that is asked before anything else: also of the very text held from
+            // before the file went bad, which ends the lock, and of the text that was bad
+            // when the file was opened, which does not.
+            if !file_reads(rel, &text) {
+                return;
+            }
+            self.unreadable.retain(|p| p != rel);
+        }
+        if self.known.get(rel) == Some(&text) || self.written.get(rel).is_some_and(|(w, _)| *w == text) {
+            return; // our own write, or only the metadata changed
+        }
+        let editing_here = self.dirty.contains_key(rel) || docs.unsaved(rel) || self.written.get(rel).is_some_and(|(_, t)| t.elapsed() < JUST_SAVED);
+        if editing_here {
+            self.conflict(rel, fx);
+        } else {
+            self.reload_doc(rel, text, docs, fx);
+        }
+    }
+
+    /// Take the new text of an open canvas or base, keeping its view (pan, zoom, selection).
+    /// The changes made here are dropped. Text that is no canvas or base leaves the old one
+    /// in memory, marked: it is not shown, and nothing saves it over the new bytes.
+    pub fn reload_file(&mut self, rel: &Path, text: String, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.reload_doc(rel, text, docs, &mut fx);
+        fx
+    }
+
+    fn reload_doc(&mut self, rel: &Path, text: String, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        // (the view takes the text where it reads: `Effect::DocReloaded`)
+        let readable = !docs.open(rel) || file_reads(rel, &text);
+        self.unreadable.retain(|p| p != rel);
+        if !readable {
+            self.unreadable.push(rel.to_path_buf());
+        }
+        self.written.remove(rel);
+        self.dirty.remove(rel);
+        docs.reload(rel, &text);
+        self.known.insert(rel.to_path_buf(), text);
+        fx.push(Effect::DocReloaded(rel.to_path_buf()));
+    }
+
+    /// The user's answer for one conflict: take the version on disk (`reload`), or write the
+    /// one here over it. The others keep waiting for theirs. (A frontend hands over what its
+    /// open document holds before keeping its version: see `Docs`.)
+    pub fn answer_conflict(&mut self, rel: &Path, reload: bool, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.conflicts.retain(|c| c != rel);
+        if reload {
+            self.take_disk_into(rel, docs, &mut fx);
+        } else {
+            self.keep_mine_into(rel, docs, &mut fx);
+        }
+        fx
+    }
+
+    /// Write what is shown here over the version on disk. When that fails the edit stays
+    /// pending and is tried again, like any save.
+    pub fn keep_mine(&mut self, rel: &Path, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.keep_mine_into(rel, docs, &mut fx);
+        fx
+    }
+
+    fn keep_mine_into(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        self.dirty.entry(rel.to_path_buf()).or_insert_with(Instant::now);
+        self.save_into(rel, false, docs, fx);
+    }
+
+    /// Take the version on disk, dropping the changes made here.
+    pub fn take_disk(&mut self, rel: &Path, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.take_disk_into(rel, docs, &mut fx);
+        fx
+    }
+
+    fn take_disk_into(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
+        let Some(v) = self.root.clone() else { return };
+        match read_text(&v.join(rel)) {
+            Ok(text) if self.note(rel).is_some() => {
+                self.unreadable.retain(|p| p != rel);
+                self.reload_note_into(rel, text, fx);
+            }
+            Ok(text) => self.reload_doc(rel, text, docs, fx),
+            Err(e) => {
+                // nothing to take: the version here stays, held back, and the question stays open
+                fx.push(failed("“{}” could not be read, so nothing was changed.", rel, e));
+                self.conflict(rel, fx);
+            }
+        }
+    }
+}
+
+/// For tests of a frontend: the state its tests set by hand.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+impl Vault {
+    pub fn dirty_mut(&mut self) -> &mut HashMap<PathBuf, Instant> {
+        &mut self.dirty
+    }
+    pub fn conflicts_mut(&mut self) -> &mut Vec<PathBuf> {
+        &mut self.conflicts
+    }
+    /// `None`: the test feeds the changes by hand.
+    pub fn watch_mut(&mut self) -> &mut Option<Watch> {
+        &mut self.watch
+    }
+    pub fn watch_error_mut(&mut self) -> &mut Option<String> {
+        &mut self.watch_error
+    }
+    pub fn blind_due_mut(&mut self) -> &mut Instant {
+        &mut self.blind_due
+    }
+    pub fn watch(&self) -> &Option<Watch> {
+        &self.watch
+    }
+    /// The text a note's file held before its pending edit.
+    pub fn seen(&self) -> &HashMap<PathBuf, String> {
+        &self.seen
+    }
+    pub fn notes_mut(&mut self) -> &mut Vec<Note> {
+        &mut self.notes
+    }
+    pub fn written_mut(&mut self) -> &mut HashMap<PathBuf, (String, Instant)> {
+        &mut self.written
+    }
+    pub fn snapped_mut(&mut self) -> &mut HashMap<PathBuf, i64> {
+        self.snapped.get_mut()
+    }
+}

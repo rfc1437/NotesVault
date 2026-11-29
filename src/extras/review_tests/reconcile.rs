@@ -40,7 +40,7 @@ fn rename_waits_for_a_linking_note_that_cannot_be_read() {
         mode(&linking, 0o000);
         if !seen {
             app = reopen(&v.0); // (a scan of the open vault takes a note at rest as it was read)
-            assert!(app.unreadable.contains(&PathBuf::from("Ref.md")));
+            assert!(app.core.vault.unreadable().contains(&PathBuf::from("Ref.md")));
         }
         app.rename("Old.md".into(), "New".into());
         assert!(v.0.join("Old.md").is_file() && !v.0.join("New.md").exists(), "seen {seen}");
@@ -50,7 +50,7 @@ fn rename_waits_for_a_linking_note_that_cannot_be_read() {
         app.rename("Old.md".into(), "New".into());
         assert!(v.0.join("New.md").is_file() && app.error.is_none(), "{:?}", app.error);
         assert_eq!(fs::read_to_string(&linking).unwrap(), "[[New]]", "seen {seen}");
-        assert_eq!(reopen(&v.0).resolve("New"), Some("New.md".into()));
+        assert_eq!(reopen(&v.0).core.vault.resolve("New"), Some("New.md".into()));
         assert_eq!(fs::read(v.0.join("Bytes.md")).unwrap(), b"\xff\xfe");
     }
 }
@@ -108,13 +108,13 @@ fn a_vault_that_cannot_be_read_is_not_switched_to() {
     for other in [v.0.join("missing"), closed.clone()] {
         assert!(!app.switch_vault(other.clone()));
         assert!(told(&mut app, &other.display().to_string()));
-        assert_eq!(app.vault.as_ref(), Some(&v.0));
+        assert_eq!(app.core.vault.root.as_ref(), Some(&v.0));
         assert_eq!(app.current().as_deref(), Some(plan));
-        assert_eq!(app.note(plan).unwrap().text, "old");
+        assert_eq!(app.core.vault.note(plan).unwrap().text, "old");
     }
     mode(&closed, 0o700);
     assert!(app.switch_vault(closed.clone()));
-    assert_eq!(app.vault, Some(closed));
+    assert_eq!(app.core.vault.root, Some(closed));
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
     app.rescan();
     let (plan, ctx) = (Path::new("Sub/Plan.md"), egui::Context::default());
     app.open(plan.into(), false);
-    let lists = |app: &App| (app.notes.iter().map(|n| n.rel.clone()).collect::<Vec<_>>(), app.files.clone(), app.folders.clone());
+    let lists = |app: &App| (app.core.vault.notes().iter().map(|n| n.rel.clone()).collect::<Vec<_>>(), app.core.vault.files.clone(), app.core.vault.folders.clone());
     let before = lists(&app);
 
     mode(&sub, 0o000);
@@ -141,18 +141,18 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
     // an edit made meanwhile cannot be written, and waits
     app.set_text(plan, "work, edited".into());
     app.rescan();
-    assert!(app.dirty.contains_key(plan) && app.error.take().is_some());
-    assert_eq!(app.note(plan).unwrap().text, "work, edited");
+    assert!(app.core.vault.dirty().contains_key(plan) && app.error.take().is_some());
+    assert_eq!(app.core.vault.note(plan).unwrap().text, "work, edited");
     assert_eq!((lists(&app), app.current().as_deref()), (before.clone(), Some(plan)));
     // not read again before it is due
-    app.blind_due = Instant::now() + Duration::from_secs(60);
+    *app.core.vault.blind_due_mut() = Instant::now() + Duration::from_secs(60);
     mode(&sub, 0o700);
     app.retry_blind(&ctx);
-    assert_eq!(app.blind, [PathBuf::from("Sub")]);
+    assert_eq!(app.core.vault.blind(), [PathBuf::from("Sub")]);
 
-    app.blind_due = Instant::now();
+    *app.core.vault.blind_due_mut() = Instant::now();
     app.retry_blind(&ctx);
-    assert!(app.blind.is_empty() && app.dirty.is_empty(), "{:?}", app.error);
+    assert!(app.core.vault.blind().is_empty() && app.core.vault.dirty().is_empty(), "{:?}", app.error);
     assert_eq!(fs::read_to_string(sub.join("Plan.md")).unwrap(), "work, edited");
     assert_eq!((lists(&app), app.current().as_deref()), (before.clone(), Some(plan)));
 
@@ -160,17 +160,17 @@ fn a_folder_that_cannot_be_listed_keeps_its_notes_tabs_and_edits() {
     mode(&sub, 0o000);
     let mut again = App::new();
     assert!(again.open_vault(v.0.clone()));
-    again.watch = None;
+    *again.core.vault.watch_mut() = None;
     assert!(told(&mut again, "Sub"));
-    assert!(again.folders.contains(&PathBuf::from("Sub")) && again.note(plan).is_none());
+    assert!(again.core.vault.folders.contains(&PathBuf::from("Sub")) && again.core.vault.note(plan).is_none());
     mode(&sub, 0o700);
-    again.blind_due = Instant::now();
+    *again.core.vault.blind_due_mut() = Instant::now();
     again.retry_blind(&ctx);
     assert_eq!(lists(&again), before);
     // what is really gone goes, as before
     fs::remove_dir_all(&sub).unwrap();
     app.rescan();
-    assert!(app.note(plan).is_none() && app.current().is_none());
+    assert!(app.core.vault.note(plan).is_none() && app.current().is_none());
 }
 
 #[test]
@@ -200,9 +200,9 @@ fn an_unavailable_vault_root_keeps_the_current_note_until_it_returns() {
     app.rescan();
     fs::rename(&away, &v.0).unwrap();
     assert_eq!(app.current().as_deref(), Some(Path::new("Old.md")));
-    assert_eq!(app.note(Path::new("Old.md")).unwrap().text, "body");
-    assert!(!app.blind.is_empty());
+    assert_eq!(app.core.vault.note(Path::new("Old.md")).unwrap().text, "body");
+    assert!(!app.core.vault.blind().is_empty());
     app.rescan();
-    assert!(app.blind.is_empty());
+    assert!(app.core.vault.blind().is_empty());
     assert_eq!(app.current().as_deref(), Some(Path::new("Old.md")));
 }

@@ -100,15 +100,102 @@ Notes Vault is built with [eframe/egui](https://github.com/emilk/egui) and runs 
 Windows and Linux. Development and testing happen on macOS; the Windows and Linux builds
 are expected to work but are less tested.
 
+## Terminal (TUI)
+
+The same app also runs in a terminal, for a vault on a machine you reach over SSH (or when a
+window is not wanted). It works on the vault in place, with the same core as the window, and
+shares the settings, the list of vaults, the open tabs and the saved layouts with it.
+
+```sh
+notes-vault-tui [VAULT_DIR]      # the terminal program (needs none of the window's libraries)
+notes-vault --tui [VAULT_DIR]    # the same, from the window's program
+```
+
+Without a folder it opens the vault that was open last. `notes-vault-tui --keys` prints all
+keys; `?` shows them in the app. A note opens in the reading view; `i` or `e` edits it in a
+vim-style editor.
+
+```text
+ Ideas
+ ‹ ›  Ideas
+ ▤ Files  / ★           │ Ideas                                            │ ← Backlinks  → # ≡
+ ▾ Archive              │                                                  │ Linked mentions  5
+     2025 review        │ Ideas                                            │ Garden planner
+ ▾ Books                │                                                  │   Beds, sowing times …
+     Dune               │ Loose thoughts. See Welcome and Reading list.    │ Reading list
+     Klara and the Sun  │                                                  │   Related: [[Ideas]] …
+     Piranesi           │ • Garden planner #idea                           │ Website relaunch
+     Project Hail Mary  │ • Weekend at the lake #travel                    │   After the launch we…
+     The Left Hand of D │                                                  │ Study notes
+     The Overstory      │ ▌ ▾ Remember                                     │   See [[Ideas#Ideas]]…
+ ▾ Notes                │ ▌ Write good ideas down right away.              │ Welcome
+     Meeting            │                                                  │   - Link notes by typ…
+ ▾ Projects             │ Idea   │ Status                                  │
+     Garden planner     │ ───────┼────────────                             │ Unlinked mentions  0
+     Household budget   │ Garden │ in progress                             │
+     Move 2027          │ Lake   │ planned                                 │
+     Reading list       │                                                  │
+     Website relaunch   │                                                  │
+     Weekly planning    │                                                  │
+ ▾ Templates            │                                                  │
+     Daily note         │                                                  │
+ READ   ? keys                                         5 backlinks  50 words  253 characters  vault
+```
+
+| Key | What it does |
+| --- | --- |
+| `?` / `F1` | all keys for where you are |
+| `q` | quit (saves first) |
+| `Tab` / `Shift-Tab` | next / previous panel (file tree, note, right sidebar) |
+| `Ctrl-o` | quick switcher: open or create a note |
+| `:` / `Ctrl-p` | command palette |
+| `/` | search in all files |
+| `j` `k` `g` `G` `Space` | move and scroll |
+| `n` / `N`, `Enter` | next / previous link, task or property; follow, check or edit it |
+| `i` / `e` | edit in insert / normal mode; `Esc` back to the reading view |
+| `Ctrl-s` | save now (edits are also saved as you type) |
+| `]` / `[`, `x` | next / previous tab, close the tab |
+| `B` / `O` | right sidebar: backlinks / outline |
+| `Ctrl-z` | suspend (`fg` comes back) |
+
+Over SSH it needs nothing but the terminal. A yank goes to the clipboard of the machine
+you sit at as OSC 52, where the terminal allows it; inside tmux, set `set -g
+set-clipboard on`. A hangup (the connection lost, the terminal closed) saves pending edits
+before the program ends.
+
+What the terminal does not do (the graph, pictures, PDFs, the canvas board, editing bases,
+split panes…) and how it differs from the window is listed in [TUIGAP.md](TUIGAP.md).
+
 ## Build and run
 
-You need a recent Rust toolchain (edition 2024).
+You need a recent Rust toolchain (edition 2024). The project is a Cargo workspace of three
+crates:
+
+- `notes-vault` (the top folder, `src/`): the window (eframe/egui) and the `notes-vault` program.
+- `crates/notes-core`: everything that is not drawing: vault, notes, links, search, Bases,
+  canvas files, snapshots, settings, commands.
+- `crates/notes-tui`: the terminal frontend (ratatui, crossterm, edtui) and the
+  `notes-vault-tui` program.
 
 ```sh
 cargo run --release        # start the app
-cargo test                 # unit tests
+cargo build --release      # both programs: target/release/notes-vault and notes-vault-tui
+cargo test                 # the tests of all three crates
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
+cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```
+
+On Linux the window needs a C toolchain and a few libraries to build; on Ubuntu 24.04:
+`sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev
+libfontconfig1-dev`. The terminal program alone (`cargo build --release -p notes-tui`) needs
+none of them, only Rust. At run time `notes-vault-tui` needs only the C runtime (`libc`,
+`libm`, `libgcc_s`);
+`notes-vault` needs ALSA's `libasound.so.2` even for `--tui` (display and GPU libraries are
+loaded only when a window opens).
+
+On Windows `notes-vault.exe` is a GUI program, so the shell does not wait for
+`notes-vault --tui`: use `notes-vault-tui.exe`, a console program, or `start /wait notes-vault
+--tui` (cmd) or `Start-Process -Wait -NoNewWindow notes-vault -ArgumentList --tui` (PowerShell).
 
 On Windows the web viewer uses WebView2. With the GNU toolchain (`x86_64-pc-windows-gnu`)
 the build script copies `WebView2Loader.dll` next to the executable; ship that DLL together
@@ -124,8 +211,13 @@ This produces in `dist/`:
 
 | Artifact | What it is |
 | --- | --- |
-| `NotesVault.app` | app bundle (`de.rfc1437.notesvault`), icon, version from `Cargo.toml` |
+| `NotesVault.app` | app bundle (`de.rfc1437.notesvault`), icon, version from `Cargo.toml`; the terminal program is `Contents/MacOS/notes-vault-tui` |
 | `NotesVault-<version>.dmg` | compressed disk image with the app and an Applications shortcut |
+
+The terminal program sits inside the bundle (where macOS bundles keep their helper tools, and
+signed with the app), so the app and its terminal program are always the same version. Put
+it on the PATH with `ln -s /Applications/NotesVault.app/Contents/MacOS/notes-vault-tui
+/usr/local/bin/`.
 
 Options (environment variables):
 
@@ -143,8 +235,9 @@ Options (environment variables):
 
 Run in the project folder, this makes the release build and packs it with [7-Zip](https://www.7-zip.org) into
 `dist/NotesVault-<version>-windows-<arch>.7z`. The archive holds one folder with
-`notes-vault.exe`, `WebView2Loader.dll` (GNU toolchain only), `LICENSE` and `README.md`:
-unpack it anywhere on the other machine and start `notes-vault.exe`. Options:
+`notes-vault.exe`, `notes-vault-tui.exe` (the terminal program), `WebView2Loader.dll` (GNU
+toolchain only), `LICENSE` and `README.md`: unpack it anywhere on the other machine and start
+`notes-vault.exe`. Options:
 
 - `-Target <triple>`: build for another toolchain, e.g. `x86_64-pc-windows-msvc`.
 - `-KeepSymbols`: leave the debug symbols in the executable (they are stripped by default).
@@ -168,19 +261,20 @@ makes from it:
 | `src/view.rs` | window layout: title bar, tabs, sidebars, note area, pickers |
 | `src/md.rs` | Markdown parsing, highlighting and rendering |
 | `src/complete.rs` | Markdown editor, `[[` and slash completion, Format/Insert actions |
-| `src/mathtext.rs`, `src/mermaid.rs` | math as Unicode text, flowchart diagrams |
+| `src/mermaid.rs` | flowchart diagrams |
 | `src/extras.rs` | find & replace, slides, file recovery, hotkeys, note composer, workspaces, links |
 | `src/panes.rs` | split panes, stacked tabs, pop-out windows, web viewer |
 | `src/media.rs` | PDF viewer and audio player |
-| `src/i18n.rs` | interface language |
 | `src/bases/` | Bases: file format, formulas, views, filter editor, map |
 | `src/props.rs` | properties (front matter) parsing, writing and editor |
 | `src/canvas.rs` | JSON Canvas board |
 | `src/vaults.rs` | vault switcher and vault manager |
 | `src/menu.rs` | menu bar |
 | `src/icons.rs` | line icons drawn in code |
-| `src/demo.rs` | sample vault for the screenshot check |
+| `crates/notes-core/` | the core of both frontends; `i18n.rs` the interface language, `mathtext.rs` math as Unicode text, `demo.rs` the sample vault |
+| `crates/notes-tui/` | the terminal frontend and `notes-vault-tui` |
 | `packaging/` | icon and the macOS and Windows release scripts |
+| `TUIGAP.md` | what the terminal frontend supports, and its keys |
 
 ## License
 

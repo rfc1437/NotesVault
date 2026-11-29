@@ -1,0 +1,382 @@
+//! The commands on the files of a vault, with no frontend: new notes and folders, renames and
+//! moves with their links, the trash, merges, a selection moved into a note of its own, daily
+//! and unique notes and templates, snapshots, recovery, attachments.
+use super::*;
+use crate::clock::TEST_NOW;
+use crate::stage::Stage;
+use crate::test_hooks::SNAP_SECOND;
+
+fn disk(dir: &Dir, rel: &str) -> String {
+    fs::read_to_string(dir.0.join(rel)).unwrap()
+}
+
+/// The vault in `dir`, opened, its snapshots in a folder of this test.
+fn opened(dir: &Dir) -> Vault {
+    let v = dir.open();
+    let _ = fs::remove_dir_all(v.recovery_dir().unwrap());
+    v
+}
+
+/// Its snapshots go with the test.
+fn forget_snapshots(v: &Vault) {
+    let _ = fs::remove_dir_all(v.recovery_dir().unwrap());
+}
+
+/// The time the commands take as "now".
+fn at(time: &str) {
+    TEST_NOW.with(|n| *n.borrow_mut() = Some(time.parse().unwrap()));
+}
+
+fn errors(fx: &[Effect]) -> Vec<&str> {
+    fx.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.as_str()) } else { None }).collect()
+}
+
+#[test]
+fn new_notes_and_folders_take_a_free_name_and_are_shown() {
+    let dir = Dir::new("c-create", &[("Untitled.md", "taken"), ("Sub/x.md", "")]);
+    let mut v = opened(&dir);
+    let fx = v.new_note(Path::new(""), &mut ());
+    assert_eq!(fx.last(), Some(&Effect::Created("Untitled 1.md".into())));
+    assert!(fx.contains(&Effect::Rescanned) && errors(&fx).is_empty());
+    assert_eq!((disk(&dir, "Untitled.md"), disk(&dir, "Untitled 1.md")), ("taken".into(), String::new()));
+    assert!(v.note(Path::new("Untitled 1.md")).is_some(), "it is listed at once");
+    // in a folder, and a canvas and a base hold what an empty one does
+    assert_eq!(v.new_note(Path::new("Sub"), &mut ()).last(), Some(&Effect::Created("Sub/Untitled.md".into())));
+    assert_eq!(v.new_canvas(&mut ()).last(), Some(&Effect::Created("Untitled.canvas".into())));
+    assert_eq!(disk(&dir, "Untitled.canvas"), "{\"nodes\":[],\"edges\":[]}");
+    assert_eq!(v.new_base(Path::new("Sub"), &mut ()).last(), Some(&Effect::Created("Sub/Untitled.base".into())));
+    assert_eq!(disk(&dir, "Sub/Untitled.base"), crate::bases::NEW_BASE);
+    // folders, also where a file has the name
+    fs::write(dir.0.join("Untitled folder"), "a file").unwrap();
+    let (made, _) = v.new_folder(Path::new(""), &mut ());
+    assert_eq!(made.as_deref(), Some(Path::new("Untitled folder 1")));
+    assert!(dir.0.join("Untitled folder 1").is_dir() && v.folders.contains(&PathBuf::from("Untitled folder 1")));
+    // a path that leaves the vault, or a file that is there, is never written
+    for rel in ["../out.md", "Untitled.md"] {
+        let fx = v.create(Path::new(rel), "x", &mut ());
+        assert_eq!(errors(&fx).len(), 1, "{rel}");
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Created(_))), "{rel}");
+    }
+    assert_eq!(disk(&dir, "Untitled.md"), "taken");
+    assert!(!dir.0.parent().unwrap().join("out.md").exists());
+    // a link to a note that is not there makes it; one that is there shows it
+    assert_eq!(v.open_link("Fresh", &mut ()).last(), Some(&Effect::Created("Fresh.md".into())));
+    assert_eq!(v.open_link("fresh", &mut ()), [Effect::Open { rel: "Fresh.md".into(), new_tab: false }]);
+    forget_snapshots(&v);
+}
+
+#[test]
+fn a_rename_takes_links_embeds_aliases_and_folder_paths_along() {
+    let dir = Dir::new(
+        "c-rename",
+        &[
+            ("Plan.md", "---\naliases: [Roadmap]\n---\nplan"),
+            ("Projects/Deep.md", "deep"),
+            ("pic.png", "png"),
+            ("A.md", "[[Plan]] [[Plan#Goals|the plan]] [[Roadmap]] ![[pic.png]] [[Projects/Deep]] ![[Projects/Deep#x]]"),
+        ],
+    );
+    let mut v = opened(&dir);
+    let fx = v.rename(Path::new("Plan.md"), "Strategy", &mut ());
+    assert!(errors(&fx).is_empty(), "{fx:?}");
+    assert!(fx.contains(&Effect::Moved { from: "Plan.md".into(), to: "Strategy.md".into() }));
+    assert!(dir.0.join("Strategy.md").is_file() && !dir.0.join("Plan.md").exists());
+    // a link by an alias stays as written: the alias went along
+    assert_eq!(disk(&dir, "A.md"), "[[Strategy]] [[Strategy#Goals|the plan]] [[Roadmap]] ![[pic.png]] [[Projects/Deep]] ![[Projects/Deep#x]]");
+    v.rename(Path::new("pic.png"), "photo", &mut ());
+    assert!(dir.0.join("photo.png").is_file());
+    // a folder: the links that name its path follow
+    let fx = v.rename(Path::new("Projects"), "Archive", &mut ());
+    assert!(fx.contains(&Effect::Moved { from: "Projects".into(), to: "Archive".into() }));
+    assert_eq!(disk(&dir, "A.md"), "[[Strategy]] [[Strategy#Goals|the plan]] [[Roadmap]] ![[photo.png]] [[Archive/Deep]] ![[Archive/Deep#x]]");
+    assert_eq!(v.resolve("Roadmap"), Some("Strategy.md".into()));
+    assert_eq!(v.resolve("Archive/Deep"), Some("Archive/Deep.md".into()));
+    // a blank name, or the same one, changes nothing
+    assert!(v.rename(Path::new("Strategy.md"), " ", &mut ()).is_empty());
+    assert!(v.rename(Path::new("Strategy.md"), "Strategy", &mut ()).is_empty());
+    forget_snapshots(&v);
+}
+
+#[test]
+fn a_move_into_a_folder_keeps_what_waits_and_is_refused_over_a_pending_edit() {
+    let dir = Dir::new("c-move", &[("N.md", "n"), ("B.md", "see [[N]]"), ("Box/keep.md", "")]);
+    let mut v = opened(&dir);
+    let fx = v.move_path(Path::new("N.md"), Path::new("Box"), &mut ());
+    assert!(errors(&fx).is_empty(), "{fx:?}");
+    assert!(dir.0.join("Box/N.md").is_file());
+    assert_eq!(disk(&dir, "B.md"), "see [[N]]", "the bare name still means it");
+    assert_eq!(v.resolve("N"), Some("Box/N.md".into()));
+    // an edit that cannot be saved holds the note where it is
+    v.set_text(Path::new("Box/N.md"), "typed".into());
+    v.conflicts_mut().push("Box/N.md".into());
+    let fx = v.move_path(Path::new("Box/N.md"), Path::new(""), &mut ());
+    assert_eq!(errors(&fx).len(), 1);
+    assert!(dir.0.join("Box/N.md").is_file() && !dir.0.join("N.md").exists());
+    // a folder is not moved into itself
+    assert!(v.move_path(Path::new("Box"), Path::new("Box"), &mut ()).is_empty());
+    forget_snapshots(&v);
+}
+
+#[test]
+fn trash_takes_a_free_name_there_and_waits_for_a_pending_edit() {
+    let dir = Dir::new("c-trash", &[("N.md", "new"), (".trash/N.md", "older"), ("M.md", "m")]);
+    let mut v = opened(&dir);
+    let fx = v.trash(Path::new("N.md"), &mut ());
+    assert!(fx.contains(&Effect::Trashed("N.md".into())) && fx.contains(&Effect::Rescanned), "{fx:?}");
+    assert!(!dir.0.join("N.md").exists() && v.note(Path::new("N.md")).is_none());
+    assert_eq!(disk(&dir, ".trash/N.md"), "older", "what was in the trash stays");
+    let binned: Vec<String> = fs::read_dir(dir.0.join(".trash")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    assert!(binned.contains(&"new".to_string()) && binned.len() == 2, "{binned:?}");
+    // an edit that waits is not in the file: the file stays
+    v.set_text(Path::new("M.md"), "typed".into());
+    v.conflicts_mut().push("M.md".into());
+    let (at, fx) = v.to_trash(Path::new("M.md"), None, &mut ());
+    assert!(at.is_none() && errors(&fx).len() == 1);
+    assert_eq!(disk(&dir, "M.md"), "m");
+    forget_snapshots(&v);
+}
+
+#[test]
+fn a_merge_keeps_the_source_when_the_target_fails() {
+    let dir = Dir::new("c-merge-fail", &[("A.md", "a"), ("B.md", "b"), ("L.md", "[[A]]")]);
+    let mut v = opened(&dir);
+    // B cannot be written: a folder took its place
+    fs::remove_file(dir.0.join("B.md")).unwrap();
+    fs::create_dir(dir.0.join("B.md")).unwrap();
+    let fx = v.merge_into(Path::new("A.md"), Path::new("B.md"), &mut ());
+    assert_eq!(errors(&fx).len(), 1, "{fx:?}");
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Open { .. })));
+    assert_eq!((disk(&dir, "A.md"), disk(&dir, "L.md")), ("a".into(), "[[A]]".into()));
+    assert!(fs::read_dir(dir.0.join(".trash")).map_or(true, |mut r| r.next().is_none()), "nothing stays in the trash");
+    forget_snapshots(&v);
+}
+
+#[test]
+fn a_merge_appends_the_source_points_its_links_at_the_target_and_trashes_it() {
+    let dir = Dir::new("c-merge", &[("A.md", "---\ntags: x\n---\nfrom a"), ("B.md", "b"), ("L.md", "[[A]] and [[B]]")]);
+    let mut v = opened(&dir);
+    let fx = v.merge_into(Path::new("A.md"), Path::new("B.md"), &mut ());
+    assert!(errors(&fx).is_empty(), "{fx:?}");
+    assert_eq!(fx.last(), Some(&Effect::Open { rel: "B.md".into(), new_tab: false }));
+    assert_eq!(disk(&dir, "B.md"), "b\n\nfrom a");
+    assert_eq!(disk(&dir, "L.md"), "[[B]] and [[B]]");
+    assert!(!dir.0.join("A.md").exists() && dir.0.join(".trash/A.md").is_file());
+    // nothing of the stage is left
+    let mut left: Vec<String> = fs::read_dir(&dir.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, [".trash", "B.md", "L.md"]);
+    assert!(v.dirty().is_empty());
+    forget_snapshots(&v);
+}
+
+#[test]
+fn a_selection_becomes_a_note_of_its_own_and_a_link_in_its_place() {
+    let dir = Dir::new("c-extract", &[("Sub/N.md", "intro\n## .Ideas: more\nbody\nend"), ("Sub/Ideas more.md", "taken")]);
+    let mut v = opened(&dir);
+    let text = v.note(Path::new("Sub/N.md")).unwrap().text.clone();
+    let (a, b) = (text.find("##").unwrap(), text.find("end").unwrap());
+    let (link, fx) = v.extract(Path::new("Sub/N.md"), (a, b), &mut ());
+    assert!(errors(&fx).is_empty(), "{fx:?}");
+    assert_eq!(disk(&dir, "Sub/Ideas more 1.md"), "## .Ideas: more\nbody\n");
+    let now = disk(&dir, "Sub/N.md");
+    assert_eq!(now, "intro\n[[Ideas more 1]]end");
+    assert_eq!(&now[link.unwrap()], "[[Ideas more 1]]");
+    // a range that is no selection of the text changes nothing
+    assert!(v.extract(Path::new("Sub/N.md"), (3, 3), &mut ()).0.is_none());
+    assert!(v.extract(Path::new("Sub/N.md"), (0, 999), &mut ()).0.is_none());
+    forget_snapshots(&v);
+}
+
+#[test]
+fn daily_and_unique_notes_and_templates_take_the_time() {
+    let dir = Dir::new("c-daily", &[("Templates/Day.md", "# {{title}}\n{{date}} {{time}}"), ("Inbox/x.md", "")]);
+    let mut v = opened(&dir);
+    at("2026-03-04T05:06:07[UTC]");
+    assert_eq!(v.daily_note(&mut ()).last(), Some(&Effect::Created("2026-03-04.md".into())));
+    // there by now: shown, in a tab of its own
+    assert_eq!(v.daily_note(&mut ()), [Effect::Open { rel: "2026-03-04.md".into(), new_tab: true }]);
+    v.config.unique_folder = "Inbox".into();
+    assert_eq!(v.unique_note(&mut ()).last(), Some(&Effect::Created("Inbox/202603040506.md".into())));
+    assert_eq!(v.unique_note(&mut ()).last(), Some(&Effect::Created("Inbox/202603040506 1.md".into())));
+    // the templates are the notes of the folder the settings name
+    assert_eq!(v.templates().iter().map(|n| n.rel.clone()).collect::<Vec<_>>(), [PathBuf::from("Templates/Day.md")]);
+    let day = Path::new("2026-03-04.md");
+    v.set_text(day, "first\nlast".into());
+    let fx = v.insert_template(day, Path::new("Templates/Day.md"), Some(1), &mut ());
+    assert_eq!(fx.first(), Some(&Effect::StopEditing));
+    assert_eq!(disk(&dir, "2026-03-04.md"), "first\n# 2026-03-04\n2026-03-04 05:06\nlast");
+    // a task is ticked and cleared where its box is
+    v.set_text(day, "- [ ] a [ ] b".into());
+    v.toggle_task(day, 0, &mut ());
+    assert_eq!(disk(&dir, "2026-03-04.md"), "- [x] a [ ] b");
+    assert!(v.toggle_task(day, 3, &mut ()).is_empty());
+    TEST_NOW.with(|n| *n.borrow_mut() = None);
+    forget_snapshots(&v);
+}
+
+#[test]
+fn a_saved_note_is_snapshotted_listed_and_restored() {
+    let dir = Dir::new("c-snap", &[("N.md", "one")]);
+    let mut v = opened(&dir);
+    let n = Path::new("N.md");
+    SNAP_SECOND.set(Some(1_000_000));
+    v.set_text(n, "two".into());
+    let _ = v.flush(&mut ());
+    let made = v.snaps_made();
+    assert!(made > 0);
+    // the next save is too soon for another one
+    SNAP_SECOND.set(Some(1_000_010));
+    v.set_text(n, "three".into());
+    let _ = v.flush(&mut ());
+    assert_eq!(v.snaps_made(), made);
+    SNAP_SECOND.set(Some(1_000_000 + 60 * 5 + 1));
+    v.set_text(n, "four".into());
+    let _ = v.flush(&mut ());
+    let snaps = v.snapshots(n);
+    assert_eq!(snaps.iter().map(|s| fs::read_to_string(&s.path).unwrap()).collect::<Vec<_>>(), ["four", "two"]);
+    let files = v.snapshot_files();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].dests, [PathBuf::from("N.md")]);
+    // restored over what is being typed
+    v.set_text(n, "typed".into());
+    let fx = v.restore_snapshot(n, "two", &mut ());
+    assert!(errors(&fx).is_empty() && fx.last() == Some(&Effect::StopEditing), "{fx:?}");
+    assert_eq!(disk(&dir, "N.md"), "two");
+    assert_eq!(v.note(n).unwrap().text, "two");
+    assert!(v.dirty().is_empty());
+    // no snapshots in a screenshot run
+    v.config.snapshots = false;
+    SNAP_SECOND.set(Some(2_000_000));
+    v.set_text(n, "five".into());
+    let _ = v.flush(&mut ());
+    assert_eq!(v.snapshots(n).len(), 2);
+    SNAP_SECOND.set(None);
+    forget_snapshots(&v);
+}
+
+#[test]
+fn a_save_cut_short_is_recovered_as_a_draft_when_the_vault_is_opened() {
+    let dir = Dir::new("c-recover", &[("N.md", "on disk")]);
+    let mut stage = Stage::new(&dir.0.join("N.md"), "staged").unwrap();
+    drop(stage.lock_mut().take());
+    let staged = stage.dir().to_path_buf();
+    std::mem::forget(stage); // as a program that ended leaves it
+    let mut v = Vault::default();
+    let (opened, fx) = v.open_folder(dir.0.clone(), || {}, &mut ());
+    assert!(opened && errors(&fx).is_empty(), "{fx:?}");
+    assert!(matches!(fx.last(), Some(Effect::Opened { first: Some(_) })));
+    assert!(!staged.exists());
+    assert_eq!(disk(&dir, "N.md"), "on disk");
+    assert_eq!(disk(&dir, "N (unsaved draft).md"), "staged");
+    forget_snapshots(&v);
+}
+
+#[test]
+fn an_empty_folder_opens_with_a_welcome_note_and_the_last_vault_keeps_nothing() {
+    let (a, b) = (Dir::new("c-open-a", &[("A.md", "a")]), Dir::new("c-open-b", &[]));
+    let mut v = Vault::default();
+    let (opened, _) = v.open_folder(a.0.clone(), || {}, &mut ());
+    assert!(opened && v.note(Path::new("A.md")).is_some());
+    v.set_text(Path::new("A.md"), "typed".into());
+    let (opened, fx) = v.open_folder(b.0.clone(), || {}, &mut ());
+    assert!(opened);
+    assert_eq!(disk(&a, "A.md"), "typed", "the edit was saved before the vault was left");
+    assert_eq!(disk(&b, "Welcome.md"), crate::demo::WELCOME);
+    assert_eq!(fx.last(), Some(&Effect::Opened { first: Some("Welcome.md".into()) }));
+    assert!(v.note(Path::new("A.md")).is_none());
+    // a folder that cannot be read is not opened, and the open vault stays
+    let (opened, fx) = v.open_folder(b.0.join("missing"), || {}, &mut ());
+    assert!(!opened && errors(&fx).len() == 1 && v.root.as_deref() == Some(b.0.as_path()));
+    forget_snapshots(&v);
+}
+
+#[test]
+fn an_attachment_is_copied_under_a_free_name_into_its_folder() {
+    let (dir, outside) = (Dir::new("c-attach", &[("assets/photo.png", "old")]), Dir::new("c-attach-src", &[("photo.png", "new")]));
+    let mut v = opened(&dir);
+    v.config.attach_folder = "assets".into();
+    let (embed, fx) = v.attach(&outside.0.join("photo.png"), &mut ());
+    assert!(errors(&fx).is_empty(), "{fx:?}");
+    assert_eq!(embed.as_deref(), Some("![[photo 1.png]]"));
+    assert_eq!((disk(&dir, "assets/photo.png"), disk(&dir, "assets/photo 1.png")), ("old".into(), "new".into()));
+    assert!(v.files.contains(&PathBuf::from("assets/photo 1.png")));
+    // a folder outside the vault is refused, and nothing is made for it
+    v.config.attach_folder = "../elsewhere".into();
+    let (at, fx) = v.import_file(&outside.0.join("photo.png"));
+    assert!(at.is_none() && errors(&fx).len() == 1);
+    assert!(!dir.0.parent().unwrap().join("elsewhere").exists());
+    // a pasted picture
+    v.config.attach_folder = String::new();
+    at_noon();
+    let (rel, fx) = v.save_pasted(|| Ok(b"png".to_vec()));
+    assert!(errors(&fx).is_empty());
+    assert_eq!(rel.as_deref(), Some(Path::new("Pasted image 2026-01-02 12.00.png")));
+    TEST_NOW.with(|n| *n.borrow_mut() = None);
+    forget_snapshots(&v);
+}
+
+fn at_noon() {
+    at("2026-01-02T12:00:00[UTC]");
+}
+
+#[test]
+fn a_legacy_recovery_path_offers_its_nested_destination() {
+    let path = format!("{}Note.md", "sub/".repeat(40));
+    assert_eq!(Vault::default().legacy_readings(&path), [PathBuf::from(path)]);
+}
+
+#[test]
+fn bookmarks_follow_a_move_of_their_vault_only() {
+    use crate::bookmarks::{marked, moved, toggle};
+    let (a, b) = (Path::new("/v/a"), Path::new("/v/b"));
+    let mut marks = vec![];
+    toggle(&mut marks, a, Path::new("Old/N.md"));
+    toggle(&mut marks, b, Path::new("Old/N.md"));
+    moved(&mut marks, a, &|p| crate::paths::moved(p, Path::new("Old"), Path::new("New")));
+    assert!(marked(&marks, a, Path::new("New/N.md")) && marked(&marks, b, Path::new("Old/N.md")));
+    toggle(&mut marks, a, Path::new("New/N.md"));
+    assert!(!marked(&marks, a, Path::new("New/N.md")) && marks.len() == 1);
+}
+
+#[test]
+fn a_link_names_its_vault_and_file() {
+    use crate::vaults::{Link, LinkVault, uri_for};
+    let base = Dir::new("c-links", &[("One/A.md", ""), ("Two/One/B.md", "")]);
+    let (one, other) = (base.0.join("One"), base.0.join("Two/One"));
+    let known = vec![one.clone(), other.clone()];
+    // two vaults of one name: the link gives the whole path
+    let uri = uri_for(Some(&one), &known, Path::new("A.md"));
+    assert!(uri.ends_with("&file=A&exact=A.md") && !uri.contains("vault=One&"), "{uri}");
+    let link = Link::parse(&uri).unwrap();
+    assert_eq!(link.action, "open");
+    assert_eq!(link.vault(&known, None, None), (LinkVault::Dir(one.clone()), Some("A".into())));
+    // by the name alone: asked, unless the user chose
+    let link = Link::parse("notesvault://open?vault=one&file=B").unwrap();
+    assert_eq!(link.vault(&known, None, None).0, LinkVault::Ask(known.clone()));
+    assert_eq!(link.vault(&known, None, Some(other.clone())).0, LinkVault::Dir(other.clone()));
+    assert_eq!(Link::parse("notesvault://open?vault=Gone").unwrap().vault(&known, None, None).0, LinkVault::Missing("Gone".into()));
+    assert_eq!(Link::parse("notesvault://search?query=x").unwrap().vault(&known, None, None).0, LinkVault::Open);
+    assert!(Link::parse("https://example.org").is_none());
+    // a path picks the innermost known vault that holds it
+    let path = crate::paths::pct_encode(&other.join("B.md").to_string_lossy());
+    assert_eq!(Link::parse(&format!("notesvault://open?path={path}")).unwrap().vault(&known, None, None), (LinkVault::Dir(other.clone()), Some("B.md".into())));
+    let mut list = vec![other.clone()];
+    crate::vaults::remember(&mut list, &one);
+    crate::vaults::remember(&mut list, &one);
+    assert_eq!(list.len(), 2);
+    assert_eq!(crate::vaults::make(&base.0, " New/Vault "), Some(base.0.join("New-Vault")));
+    assert_eq!(crate::vaults::make(&base.0, "  "), None);
+}
+
+#[test]
+fn a_move_tells_of_one_read_of_the_vault_after_it() {
+    let dir = Dir::new("c-move-read", &[("N.md", "n")]);
+    fs::write(dir.0.join("Bad.md"), [0xff, 0xfe]).unwrap(); // no text: read again before the move
+    let mut v = opened(&dir);
+    assert!(v.unreadable().contains(&PathBuf::from("Bad.md")));
+    let fx = v.rename(Path::new("N.md"), "M", &mut ());
+    let moved = fx.iter().position(|e| matches!(e, Effect::Moved { .. })).unwrap();
+    let read: Vec<usize> = fx.iter().enumerate().filter(|(_, e)| **e == Effect::Rescanned).map(|(i, _)| i).collect();
+    assert!(read.len() == 1 && read[0] > moved, "{fx:?}");
+    forget_snapshots(&v);
+}

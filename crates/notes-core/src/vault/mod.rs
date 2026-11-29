@@ -1,0 +1,353 @@
+//! The open vault: its notes, files and folders as last read, what is made from them for
+//! every frame (link index, backlinks, search, names, file tree, the index for Bases), and the
+//! state its saves and the watcher keep. Reading it is here, writing it in write.rs, the
+//! commands on its files in files.rs, snapshots, drafts, merges and recovery in recover.rs;
+//! the frontend keeps what it shows beside it (open canvases and bases: see `Docs`) up to date
+//! from what that tells (`Effect`).
+use crate::index::{NoteIndex, find_note};
+use crate::note::{Note, reconcile_saved_notes, scan};
+use crate::paths::rel_str;
+use crate::watch::Watch;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+mod bases;
+mod files;
+mod read;
+mod recover;
+#[cfg(test)]
+mod tests;
+mod write;
+
+pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
+pub use read::SearchLines;
+
+/// For `Vault::made_of`.
+pub const ALIASES: usize = 0;
+pub const NAMES: usize = 1;
+pub const LINKS: usize = 2;
+
+/// What a cache made from the notes and files was made from (see `Vault::made_from`).
+pub type Made = (u64, usize, usize);
+
+/// What the settings say of where commands put files and of the snapshots
+/// (`crate::settings::Settings`): kept from one vault to the next.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    /// the folder of the notes `Vault::insert_template` offers
+    pub template_folder: String,
+    /// the folder new attachments go to (`Vault::attach_dir`); empty: the vault's own
+    pub attach_folder: String,
+    /// the folder of the notes `Vault::unique_note` makes
+    pub unique_folder: String,
+    /// a snapshot of a note is kept at most this often while it is edited
+    pub snap_minutes: u32,
+    /// and kept this long
+    pub snap_days: u32,
+    /// no snapshots are kept (a screenshot run)
+    pub snapshots: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config { template_folder: "Templates".into(), attach_folder: String::new(), unique_folder: String::new(), snap_minutes: 5, snap_days: 7, snapshots: true }
+    }
+}
+
+impl Config {
+    /// Take what the settings say.
+    pub fn take(&mut self, s: &crate::settings::Settings) {
+        self.template_folder = s.template_folder.clone();
+        self.attach_folder = s.attachment_folder.clone();
+        self.unique_folder = s.unique_folder.clone();
+        self.snap_minutes = s.snapshot_minutes;
+        self.snap_days = s.snapshot_days;
+    }
+
+    /// Put it into the settings.
+    pub fn keep(&self, s: &mut crate::settings::Settings) {
+        s.template_folder = self.template_folder.clone();
+        s.attachment_folder = self.attach_folder.clone();
+        s.unique_folder = self.unique_folder.clone();
+        s.snapshot_minutes = self.snap_minutes;
+        s.snapshot_days = self.snap_days;
+    }
+}
+
+/// One vault, or none (`root` is `None`): what is known of its files, and the caches of what
+/// is read from them.
+pub struct Vault {
+    pub root: Option<PathBuf>,
+    /// what the settings say for the commands (folders, snapshots)
+    pub config: Config,
+    notes: Vec<Note>,
+    pub files: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+    /// notes, canvases and bases whose text is not on disk yet, each with the time its save is
+    /// due. An entry leaves only when the text is written, put into a draft, or given up by
+    /// the user (Reload in a conflict, a restored snapshot).
+    dirty: HashMap<PathBuf, Instant>,
+    /// system change notifications for the vault folder (see watch.rs)
+    watch: Option<Watch>,
+    /// why the open vault is not watched, until the user has seen it (`watch_vault`)
+    watch_error: Option<String>,
+    /// the text last written per file, and when: our own changes are not outside changes
+    written: HashMap<PathBuf, (String, Instant)>,
+    /// open canvases and bases as last read from or written to disk
+    known: HashMap<PathBuf, String>,
+    /// notes with a pending edit: the text their file held before it (see `is_ours`)
+    seen: HashMap<PathBuf, String>,
+    /// files changed on disk and here at the same time, in the order they were noticed: the
+    /// user is asked about one after the other, and none is written before its answer
+    conflicts: Vec<PathBuf>,
+    /// files that could not be read (not UTF-8, a broken canvas): shown as such and never written
+    unreadable: Vec<PathBuf>,
+    /// folders that could not be listed when the vault was last read (see `scan`): what was
+    /// seen of them before stays, and they are read again at `blind_due`
+    blind: Vec<PathBuf>,
+    blind_due: Instant,
+    /// when the last snapshot of a note was made, as far as that was asked (see `snapshot`)
+    snapped: RefCell<HashMap<PathBuf, i64>>,
+    /// counts the snapshots kept: what is shown of them is listed anew (`snaps_made`)
+    snaps_made: std::cell::Cell<u64>,
+    /// stage folders the last scan found: of a save or merge that was cut short (see `recover`)
+    stages: Vec<PathBuf>,
+    /// canvases held without a tab, for an edit made from outside them (their cards followed
+    /// a move): they go again once that edit is on disk
+    held: HashSet<PathBuf>,
+    /// bumped whenever note contents or the file list change
+    data_gen: u64,
+    index_cache: Option<(Made, Rc<crate::bases::expr::Index>)>,
+    /// the notes edited since `index_cache` was made, while nothing else changed (`None`:
+    /// something else did, and the index is read anew): see `base_index`
+    index_touched: Option<Vec<PathBuf>>,
+    /// counts the changes of the notes' aliases, of their headings or aliases, and of their
+    /// links or aliases (see `reshaped`)
+    shape_gen: [u64; 3],
+    /// counts the scans of the vault: what is made from the lists of files alone depends on it
+    lists_gen: u64,
+    /// what each folder holds, as the file tree shows it
+    tree_cache: RefCell<Option<((u64, usize, usize, usize), Rc<HashMap<PathBuf, crate::note::Folder>>)>>,
+    /// the names `[[` completes to
+    names_cache: RefCell<Option<(Made, Rc<Vec<String>>)>>,
+    link_cache: RefCell<Option<(Made, Rc<crate::index::LinkIndex>)>>,
+    back_cache: RefCell<Option<(Made, Rc<HashMap<PathBuf, Vec<usize>>>)>>,
+    /// the notes that name the given note without linking to it (where they stand in `notes`)
+    mention_cache: RefCell<Option<(Made, PathBuf, Rc<Vec<usize>>)>>,
+    /// the notes a search finds, each with its first matching lines
+    search_cache: RefCell<Option<(Made, String, Rc<Vec<(usize, Vec<String>)>>)>>,
+    /// the same, each matching line with its number (`search_lines`)
+    lines_cache: RefCell<Option<(Made, String, Rc<SearchLines>)>>,
+    /// where each note stands in `notes`, and how long that list was when this was read
+    /// (`usize::MAX`: to be read again; see `note_at`)
+    note_ix: NoteIndex,
+}
+
+impl Default for Vault {
+    fn default() -> Self {
+        Vault {
+            root: None,
+            config: Config::default(),
+            notes: vec![],
+            files: vec![],
+            folders: vec![],
+            dirty: HashMap::new(),
+            watch: None,
+            watch_error: None,
+            written: HashMap::new(),
+            known: HashMap::new(),
+            seen: HashMap::new(),
+            conflicts: vec![],
+            unreadable: vec![],
+            blind: vec![],
+            blind_due: Instant::now(),
+            snapped: Default::default(),
+            snaps_made: Default::default(),
+            stages: vec![],
+            held: HashSet::new(),
+            data_gen: 0,
+            index_cache: None,
+            index_touched: None,
+            shape_gen: [0; 3],
+            lists_gen: 0,
+            tree_cache: Default::default(),
+            names_cache: Default::default(),
+            link_cache: Default::default(),
+            back_cache: Default::default(),
+            mention_cache: Default::default(),
+            search_cache: Default::default(),
+            lines_cache: Default::default(),
+            note_ix: RefCell::new((usize::MAX, HashMap::new())),
+        }
+    }
+}
+
+impl Vault {
+    /// The vault at `root`, read (not watched).
+    pub fn open(root: PathBuf) -> Self {
+        let mut v = Vault::default();
+        v.reset(root);
+        v.rescan();
+        v
+    }
+
+    /// Leave the vault that is open for the one at `root`, not read yet: nothing of the old
+    /// one stays, a relative path means another file here. The pending edits are not dropped
+    /// (the caller saved them or put them into drafts), nor is the watcher.
+    pub fn reset(&mut self, root: PathBuf) {
+        self.written.clear();
+        self.known.clear();
+        self.held.clear();
+        self.conflicts.clear();
+        self.root = Some(root);
+        self.snapped.borrow_mut().clear();
+        self.notes.clear(); // another vault's notes: none of them is this vault's, whatever its path
+        self.unreadable.clear();
+        self.blind.clear();
+        self.files.clear(); // (a folder of this vault that cannot be listed keeps nothing of the last one)
+        self.folders.clear();
+    }
+
+    /// The open vault's folder, or an empty path: what settings and bookmarks are kept under.
+    pub fn key(&self) -> PathBuf {
+        self.root.clone().unwrap_or_default()
+    }
+
+    /// Read the lists of notes, files and folders again. A note whose file has the time and
+    /// length it had is not read again. An edit that is not on disk yet (`dirty`) survives,
+    /// also when its file is gone. A folder that cannot be listed keeps what was last seen of
+    /// it and is read again at `blind_due`: the first such folder that was readable before
+    /// is returned, for the user to be told.
+    pub fn rescan(&mut self) -> Option<PathBuf> {
+        let v = self.root.clone()?;
+        let keep: Vec<(PathBuf, String)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone())).collect();
+        let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.rel.clone(), n)).collect();
+        let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));
+        let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.unreadable).into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
+        self.unreadable = other;
+        self.stages.clear();
+        let mut blind = vec![];
+        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut blind, &mut had);
+        // What could not be listed this time stays as it was last seen: its notes with their
+        // text, its files and folders, and so their tabs and what is held of them.
+        // The user is told once, and the folder is read again shortly (`retry_blind`).
+        let mut new_blind = None;
+        if !blind.is_empty() {
+            let under = |p: &Path| blind.iter().any(|b| p.starts_with(b));
+            self.notes.extend(had.drain().map(|(_, n)| n).filter(|n| under(&n.rel)));
+            self.files.extend(old_files.into_iter().filter(|f| under(f)));
+            self.folders.extend(old_folders.into_iter().filter(|f| under(f) && !blind.contains(f)));
+            self.unreadable.extend(old_unread.into_iter().filter(|p| under(p)));
+            new_blind = blind.iter().find(|b| !self.blind.contains(b)).cloned();
+            self.blind_due = Instant::now() + Duration::from_secs(5);
+        }
+        self.blind = blind;
+        drop(had); // the notes whose files are gone
+        self.lists_gen += 1;
+        self.changed_all();
+        self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
+        self.note_ix.get_mut().0 = usize::MAX; // other notes now, whatever their number
+        reconcile_saved_notes(&mut self.written, self.notes.iter());
+        let mut added = false;
+        for (rel, text) in keep {
+            match self.note_mut(&rel) {
+                Some(n) if n.text != text => {
+                    n.text = text;
+                    n.reparse();
+                }
+                Some(_) => {}
+                // the file is gone (its folder was removed, say) and the edit could not be
+                // written: the note stays, with its text, until that is saved or put into a draft
+                None => {
+                    self.notes.push(Note::new(rel, text));
+                    added = true;
+                }
+            }
+        }
+        if added {
+            self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
+        }
+        self.files.sort();
+        self.folders.sort();
+        new_blind
+    }
+
+    /// The notes, sorted by their paths (lower case).
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+
+    /// The open canvases and bases as last read from or written to disk.
+    pub fn known(&self) -> &HashMap<PathBuf, String> {
+        &self.known
+    }
+
+    /// The text last written per file, and when.
+    pub fn written(&self) -> &HashMap<PathBuf, (String, Instant)> {
+        &self.written
+    }
+
+    /// The files that could not be read: shown as such and never written.
+    pub fn unreadable(&self) -> &[PathBuf] {
+        &self.unreadable
+    }
+
+    /// Where the note at `rel` stands in `notes`.
+    pub fn note_at(&self, rel: &Path) -> Option<usize> {
+        find_note(&self.notes, &self.note_ix, rel)
+    }
+    pub fn note(&self, rel: &Path) -> Option<&Note> {
+        self.note_at(rel).map(|i| &self.notes[i])
+    }
+    fn note_mut(&mut self, rel: &Path) -> Option<&mut Note> {
+        self.note_at(rel).map(|i| &mut self.notes[i])
+    }
+
+    /// Everything may be another thing now (the vault was read again): all that is made from
+    /// the notes and files is made anew.
+    fn changed_all(&mut self) {
+        self.data_gen += 1;
+        self.shape_gen.iter_mut().for_each(|g| *g += 1);
+        self.index_touched = None;
+    }
+
+    /// An edit changed the aliases, headings or links of a note (see `Note::reparse`): what
+    /// is made from those is made anew. An edit that changed none of them, as most do,
+    /// leaves the link index, the names for completion and the backlinks as they are.
+    fn reshaped(&mut self, [aliases, headings, links]: [bool; 3]) {
+        for (g, changed) in self.shape_gen.iter_mut().zip([aliases, aliases || headings, aliases || links]) {
+            *g += changed as u64;
+        }
+    }
+
+    /// The text of this one note changed, and nothing else: what is made from the notes is
+    /// made anew, and the index for Bases only as far as this note goes.
+    fn edited(&mut self, rel: &Path) {
+        self.data_gen += 1;
+        if let Some(touched) = &mut self.index_touched {
+            touched.push(rel.to_path_buf());
+        }
+    }
+
+    /// A file that is no note changed on disk: Bases list it with its size and times, which
+    /// are other ones now.
+    fn file_changed(&mut self) {
+        self.data_gen += 1;
+        self.index_touched = None;
+    }
+
+    /// What the caches made from the notes and files depend on: any edit, and the lists.
+    pub fn made_from(&self) -> Made {
+        (self.data_gen, self.notes.len(), self.files.len())
+    }
+
+    /// What a cache was made from that reads only the aliases (`ALIASES`), also the headings
+    /// (`NAMES`), or the links (`LINKS`) of the notes.
+    pub fn made_of(&self, what: usize) -> Made {
+        (self.shape_gen[what], self.notes.len(), self.files.len())
+    }
+}

@@ -1,0 +1,98 @@
+//! The styles of the terminal: the terminal's own 16 colours and attributes only, so the app
+//! looks right on a light or dark theme and over SSH; no colour at all where `NO_COLOR` is set
+//! (https://no-color.org), the attributes (bold, reverse, underline) staying.
+use ratatui::style::{Color, Modifier, Style};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    pub color: bool,
+}
+
+impl Theme {
+    /// Colour unless `NO_COLOR` is set to anything but the empty text.
+    pub fn from_env() -> Self {
+        Theme { color: std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) }
+    }
+
+    /// `s`, without its colours where there are none.
+    fn s(&self, s: Style) -> Style {
+        if self.color { s } else { Style { fg: None, bg: None, ..s } }
+    }
+    fn fg(&self, c: Color) -> Style {
+        self.s(Style::new().fg(c))
+    }
+
+    pub fn dim(&self) -> Style {
+        Style::new().add_modifier(Modifier::DIM)
+    }
+    pub fn bold(&self) -> Style {
+        Style::new().add_modifier(Modifier::BOLD)
+    }
+    pub fn accent(&self) -> Style {
+        self.fg(Color::Cyan)
+    }
+    pub fn heading(&self, level: usize) -> Style {
+        let b = Style::new().add_modifier(Modifier::BOLD);
+        self.s(match level {
+            1 => b.fg(Color::Magenta).add_modifier(Modifier::UNDERLINED),
+            2 => b.fg(Color::Magenta),
+            3 => b.fg(Color::Blue),
+            _ => b,
+        })
+    }
+    pub fn title(&self) -> Style {
+        Style::new().add_modifier(Modifier::BOLD)
+    }
+    /// a wiki link; `exists`: its note or file is there (else it is made when followed)
+    pub fn link(&self, exists: bool) -> Style {
+        let s = self.fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+        if exists { s } else { s.add_modifier(Modifier::DIM) }
+    }
+    pub fn url(&self) -> Style {
+        self.fg(Color::Blue).add_modifier(Modifier::UNDERLINED)
+    }
+    pub fn tag(&self) -> Style {
+        self.fg(Color::Magenta)
+    }
+    pub fn code(&self) -> Style {
+        self.fg(Color::Yellow)
+    }
+    pub fn mark(&self) -> Style {
+        if self.color { Style::new().fg(Color::Black).bg(Color::Yellow) } else { Style::new().add_modifier(Modifier::REVERSED) }
+    }
+    pub fn strike(&self) -> Style {
+        Style::new().add_modifier(Modifier::CROSSED_OUT | Modifier::DIM)
+    }
+    /// the link the user moved to (`n`/`N`), and the row selected in a list that has the focus
+    pub fn selected(&self) -> Style {
+        Style::new().add_modifier(Modifier::REVERSED)
+    }
+    /// the row selected in a list without the focus
+    pub fn selected_idle(&self) -> Style {
+        Style::new().add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    }
+    pub fn placeholder(&self) -> Style {
+        self.fg(Color::Yellow).add_modifier(Modifier::DIM)
+    }
+    pub fn error(&self) -> Style {
+        if self.color { Style::new().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD) } else { Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD) }
+    }
+    pub fn bar(&self) -> Style {
+        Style::new().add_modifier(Modifier::REVERSED)
+    }
+    pub fn badge(&self) -> Style {
+        self.fg(Color::Yellow).add_modifier(Modifier::DIM)
+    }
+    /// the bar and title of a callout of this kind
+    pub fn callout(&self, kind: &str) -> Style {
+        let c = match kind.to_lowercase().as_str() {
+            "tip" | "hint" | "important" | "success" | "check" | "done" => Color::Green,
+            "warning" | "caution" | "attention" | "question" | "help" | "faq" => Color::Yellow,
+            "danger" | "error" | "bug" | "failure" | "fail" | "missing" => Color::Red,
+            "example" => Color::Magenta,
+            "quote" | "cite" => Color::Reset,
+            _ => Color::Blue,
+        };
+        self.fg(c).add_modifier(Modifier::BOLD)
+    }
+}

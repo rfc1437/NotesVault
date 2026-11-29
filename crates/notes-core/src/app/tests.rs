@@ -1,0 +1,374 @@
+//! The app run by commands alone, with no frontend: vaults in folders of the test's own, and
+//! the settings in a data folder of its own (`test_hooks::DATA_DIR`).
+use super::*;
+use crate::command::catalogue;
+use crate::test_hooks::DATA_DIR;
+use std::fs;
+
+/// A folder for one test (vaults and the data folder), gone again at its end.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("nv-core-app-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        DATA_DIR.set(Some(root.join("data")));
+        Dir(root)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        DATA_DIR.set(None);
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn read(v: &Path, rel: &str) -> String {
+    fs::read_to_string(v.join(rel)).unwrap()
+}
+
+fn tabs(core: &Core) -> Vec<(Tab, Mode)> {
+    core.ws.tabs.iter().map(|t| (t.tab.clone(), t.mode)).collect()
+}
+
+fn note(rel: &str) -> Tab {
+    Tab::Note(rel.into())
+}
+
+/// Started with no settings, a vault is made and worked in by commands; the next start brings
+/// back the vault, its tabs, the active one and their modes, the bookmarks.
+#[test]
+fn a_session_of_commands_is_back_at_the_next_start() {
+    let dir = Dir::new("session");
+    let docs = &mut ();
+    let mut core = Core::default();
+    assert!(core.start(docs).is_empty());
+    assert!(core.vault.root.is_none() && core.store.is_some() && core.vaults.is_empty());
+
+    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    let v = dir.0.join("Notes");
+    assert_eq!((core.vault.root.clone(), core.vaults.clone()), (Some(v.clone()), vec![v.clone()]));
+    *core.vault.watch_mut() = None; // (only the commands change the vault)
+    // an empty folder gets a note to start with, shown first
+    assert_eq!(tabs(&core), [(note("Welcome.md"), Mode::Live)]);
+
+    // a new note opens beside the one shown
+    let fx = core.run(Command::NewNote(PathBuf::new()), docs);
+    assert!(fx.contains(&Effect::Created("Untitled.md".into())) && fx.contains(&Effect::StopEditing), "{fx:?}");
+    assert_eq!((core.ws.tabs.len(), core.ws.current()), (2, Some("Untitled.md".into())));
+
+    // typed, and saved once the autosave is due
+    core.run(Command::SetText { rel: "Untitled.md".into(), text: "See [[Target]]\n".into() }, docs);
+    assert!(core.vault.saves_waiting() && read(&v, "Untitled.md").is_empty());
+    let fx = core.tick(Instant::now(), docs);
+    assert!(read(&v, "Untitled.md").is_empty() && fx.contains(&Effect::WakeAfter(AUTOSAVE)), "{fx:?}");
+    core.tick(Instant::now() + AUTOSAVE * 3, docs);
+    assert_eq!(read(&v, "Untitled.md"), "See [[Target]]\n");
+    assert!(!core.vault.saves_waiting());
+
+    // a link to a note that is not there makes it, in a new tab; it is bookmarked
+    core.run(Command::OpenLink("Target".into()), docs);
+    assert_eq!((core.ws.tabs.len(), core.ws.active, core.ws.current()), (3, 2, Some("Target.md".into())));
+    core.run(Command::ToggleBookmark(None), docs);
+    assert!(core.bookmarked(Path::new("Target.md")));
+
+    // renamed: the link, the tab, the history and the bookmark follow
+    let fx = core.run(Command::Rename { rel: "Target.md".into(), name: "Goal".into() }, docs);
+    assert!(fx.contains(&Effect::Moved { from: "Target.md".into(), to: "Goal.md".into() }), "{fx:?}");
+    assert_eq!(read(&v, "Untitled.md"), "See [[Goal]]\n");
+    assert_eq!(core.ws.current(), Some("Goal.md".into()));
+    assert_eq!(core.ws.hist, [note("Welcome.md"), note("Untitled.md"), note("Goal.md")]);
+    assert!(core.bookmarked(Path::new("Goal.md")) && !core.bookmarked(Path::new("Target.md")));
+    assert_eq!(core.ws.recent.first(), Some(&v.join("Target.md")), "(the recent files keep what was opened)");
+
+    // back and forward go through the history, to the tabs that show it
+    core.run(Command::Back, docs);
+    assert_eq!((core.ws.active, core.ws.hist_pos), (1, 1));
+    core.run(Command::Back, docs);
+    assert_eq!((core.ws.active, core.ws.current()), (0, Some("Welcome.md".into())));
+    core.run(Command::Back, docs);
+    assert_eq!(core.ws.hist_pos, 0, "(nothing before the first)");
+    core.run(Command::Forward, docs);
+    core.run(Command::Forward, docs);
+    assert_eq!((core.ws.active, core.ws.current(), core.ws.hist_pos), (2, Some("Goal.md".into()), 2));
+
+    // closing the active tab makes the one before it active
+    core.run(Command::CloseTab(None), docs);
+    assert_eq!((tabs(&core), core.ws.active), (vec![(note("Welcome.md"), Mode::Live), (note("Untitled.md"), Mode::Live)], 1));
+
+    // the note of a tab goes to the trash: the tab shows nothing from now on
+    core.run(Command::Trash("Welcome.md".into()), docs);
+    assert!(!v.join("Welcome.md").exists() && core.vault.note(Path::new("Welcome.md")).is_none());
+    assert_eq!(core.ws.tabs[0].tab, Tab::Empty);
+
+    // modes, and a graph
+    core.run(Command::SetMode(Mode::Reading), docs);
+    core.run(Command::Show { tab: Tab::Graph, new_tab: true }, docs);
+    core.run(Command::ToggleLiveSource, docs);
+    core.run(Command::SelectTab(1), docs);
+    let (shown, active) = (tabs(&core), core.ws.active);
+    assert_eq!(shown, [(Tab::Empty, Mode::Live), (note("Untitled.md"), Mode::Reading), (Tab::Graph, Mode::Source)]);
+    let marks = core.ws.bookmarks.clone();
+
+    // an edit not saved yet is saved when the app quits
+    core.run(Command::SetText { rel: "Untitled.md".into(), text: "See [[Goal]]\nlast\n".into() }, docs);
+    let (quit, _) = core.shutdown(docs);
+    assert!(quit);
+    assert_eq!(read(&v, "Untitled.md"), "See [[Goal]]\nlast\n");
+    assert!(dir.0.join("data").join("settings.json").is_file());
+
+    let mut next = Core::default();
+    next.start(docs);
+    *next.vault.watch_mut() = None;
+    assert_eq!((next.vault.root.clone(), next.vaults.clone()), (Some(v.clone()), vec![v.clone()]));
+    assert_eq!((tabs(&next), next.ws.active), (shown, active));
+    assert_eq!(next.ws.session(), core.ws.session());
+    assert_eq!(next.ws.bookmarks, marks);
+    assert_eq!(next.ws.recent.first(), Some(&v.join("Untitled.md")));
+    assert_eq!(next.vault.note(Path::new("Untitled.md")).map(|n| n.text.as_str()), Some("See [[Goal]]\nlast\n"));
+}
+
+/// The session text is the one the window wrote before (see `session_roundtrip` in its tests),
+/// and reads back as it did: what is gone is left out, the active tab stays the one it was
+/// or the nearest one before it.
+#[test]
+fn the_session_text_is_the_one_of_before() {
+    let dir = Dir::new("session-text");
+    let v = dir.0.join("V");
+    fs::create_dir_all(v.join("sub")).unwrap();
+    for f in ["a.md", "sub/b.md"] {
+        fs::write(v.join(f), "x").unwrap();
+    }
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.open_vault(v.clone(), docs);
+    *core.vault.watch_mut() = None;
+    core.run(Command::Open { rel: "sub/b.md".into(), new_tab: true }, docs);
+    core.run(Command::SetMode(Mode::Reading), docs);
+    core.run(Command::Show { tab: Tab::Graph, new_tab: true }, docs);
+    core.run(Command::SelectTab(1), docs);
+    assert_eq!(core.ws.session(), "1\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph");
+    core.run(Command::Show { tab: Tab::Web("https://example.com/x".into()), new_tab: true }, docs);
+    core.run(Command::NewTab, docs);
+    core.run(Command::SetMode(Mode::Source), docs);
+    assert_eq!(core.ws.session(), "4\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph\nlive\t\u{1}web:https://example.com/x\nsource\t\u{1}empty");
+
+    let mut fresh = Core::default();
+    fresh.open_vault(v.clone(), docs);
+    *fresh.vault.watch_mut() = None;
+    let s = core.ws.session();
+    fresh.restore_session(&(s.clone() + "\nlive\tgone.md"), docs);
+    assert_eq!(fresh.ws.session(), s);
+    fresh.restore_session("1\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph", docs);
+    assert_eq!(fresh.ws.tabs.len(), 3);
+    assert!(fresh.ws.tab() == note("sub/b.md") && fresh.ws.mode() == Mode::Reading);
+    // tabs before the active one are gone: it is still the active one
+    fresh.restore_session("2\nlive\tgone.md\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph", docs);
+    assert_eq!(fresh.ws.tabs.len(), 3);
+    assert!(fresh.ws.tab() == note("sub/b.md") && fresh.ws.mode() == Mode::Reading);
+    // the active one itself is gone: the nearest one before it
+    fresh.restore_session("1\nlive\ta.md\nlive\tgone.md\nreading\tsub/b.md", docs);
+    assert!(fresh.ws.tab() == note("a.md"));
+    // an index past the end, as an older session may hold: the last tab
+    fresh.restore_session("9\nlive\ta.md\nreading\tsub/b.md", docs);
+    assert!(fresh.ws.tab() == note("sub/b.md"));
+    // nothing that is left: the tabs stay as they are
+    fresh.restore_session("0\nlive\tgone.md\nlive\t../a.md", docs);
+    assert_eq!(fresh.ws.session(), "1\nlive\ta.md\nreading\tsub/b.md");
+}
+
+/// Every command the palettes list runs on a vault with nothing in it, and with no vault.
+#[test]
+fn every_catalogue_command_runs_on_an_empty_vault() {
+    let dir = Dir::new("catalogue");
+    let v = dir.0.join("Empty");
+    fs::create_dir_all(&v).unwrap();
+    let docs = &mut ();
+    let mut none = Core::default();
+    for e in catalogue() {
+        none.run(e.command, docs);
+    }
+    let mut core = Core::default();
+    core.open_vault(v.clone(), docs);
+    *core.vault.watch_mut() = None;
+    core.run(Command::Trash("Welcome.md".into()), docs);
+    assert!(core.vault.notes().is_empty());
+    for e in catalogue() {
+        assert!(!e.name.is_empty());
+        core.run(e.command, docs);
+    }
+    // twice, now that there are notes
+    for e in catalogue() {
+        core.run(e.command, docs);
+    }
+    assert!(!core.vault.notes().is_empty());
+    // the palette finds them by name
+    let entries: Vec<_> = catalogue().into_iter().map(|e| (e.name, e.keys, e.command)).collect();
+    let found = crate::command::rank(entries, "daily");
+    assert_eq!(found.first().map(|(n, _, c)| (n.as_str(), c.clone())), Some(("Open today's daily note", Command::Daily)));
+}
+
+/// The language the settings name is the one of the interface from the start.
+#[test]
+fn the_stored_language_is_applied_at_the_start() {
+    let dir = Dir::new("language");
+    let mut s = Settings::default();
+    s.language = 1;
+    Store::at(dir.0.join("data")).save(&s).unwrap();
+    i18n::set_lang(0);
+    let mut core = Core::default();
+    core.start(&mut ());
+    assert_eq!(i18n::lang(), 1);
+    assert_eq!(crate::workspace::tab_title(&Tab::Graph), tr("Graph view"));
+    core.keep();
+    assert_eq!(core.stored.language, 1);
+    i18n::set_lang(0);
+}
+
+/// A link with a heading opens the note and tells the line of the heading; a note shown as
+/// source is shown in Live Preview for it.
+#[test]
+fn a_link_to_a_heading_shows_its_line() {
+    let dir = Dir::new("heading");
+    let v = dir.0.join("V");
+    fs::create_dir_all(&v).unwrap();
+    fs::write(v.join("A.md"), "intro\n\n# Part\ntext").unwrap();
+    fs::write(v.join("B.md"), "b").unwrap();
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.open_vault(v, docs);
+    *core.vault.watch_mut() = None;
+    core.run(Command::Open { rel: "B.md".into(), new_tab: false }, docs);
+    core.run(Command::SetMode(Mode::Source), docs);
+    let fx = core.run(Command::OpenLink("A#Part".into()), docs);
+    assert!(fx.contains(&Effect::ShowLine { rel: "A.md".into(), line: 2 }), "{fx:?}");
+    assert_eq!((core.ws.current(), core.ws.mode()), (Some("A.md".into()), Mode::Live));
+    // a heading that is not there: the note is shown all the same
+    let fx = core.run(Command::OpenLink("B#Nothing".into()), docs);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::ShowLine { .. })) && core.ws.current() == Some("B.md".into()));
+}
+
+/// A search result opens its note at its line, in a new tab where asked; a line past the end
+/// is the last one, and a note that is not there shows no line.
+#[test]
+fn a_note_opens_at_a_line() {
+    let dir = Dir::new("openat");
+    let v = dir.0.join("V");
+    fs::create_dir_all(&v).unwrap();
+    fs::write(v.join("A.md"), "one\ntwo\nthree").unwrap();
+    fs::write(v.join("B.md"), "b").unwrap();
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.open_vault(v, docs);
+    *core.vault.watch_mut() = None;
+    core.run(Command::Open { rel: "B.md".into(), new_tab: false }, docs);
+    core.run(Command::SetMode(Mode::Source), docs);
+    let fx = core.run(Command::OpenAt { rel: "A.md".into(), line: 2, new_tab: true }, docs);
+    assert!(fx.contains(&Effect::ShowLine { rel: "A.md".into(), line: 2 }), "{fx:?}");
+    assert_eq!((core.ws.tabs.len(), core.ws.current()), (2, Some("A.md".into())));
+    let fx = core.run(Command::OpenAt { rel: "A.md".into(), line: 9, new_tab: false }, docs);
+    assert!(fx.contains(&Effect::ShowLine { rel: "A.md".into(), line: 2 }), "{fx:?}");
+    let fx = core.run(Command::OpenAt { rel: "Gone.md".into(), line: 1, new_tab: false }, docs);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::ShowLine { .. })), "{fx:?}");
+}
+
+/// A frontend that cannot hand a file to the system's app for it (the terminal) is told so,
+/// and nothing is opened; pictures and media are shown in a tab all the same.
+#[test]
+fn a_file_is_not_handed_off_where_the_frontend_says_so() {
+    let dir = Dir::new("handoff");
+    let v = dir.0.join("V");
+    fs::create_dir_all(&v).unwrap();
+    for f in ["A.md", "data.zip", "Pic.png"] {
+        fs::write(v.join(f), "x").unwrap();
+    }
+    let docs = &mut ();
+    let mut core = Core { hand_off: false, ..Core::default() };
+    core.open_vault(v, docs);
+    *core.vault.watch_mut() = None;
+    core.run(Command::Open { rel: "A.md".into(), new_tab: false }, docs);
+    let fx = core.run(Command::Open { rel: "data.zip".into(), new_tab: false }, docs);
+    assert!(matches!(&fx[..], [Effect::Error { msg, file: None }] if msg.contains("data.zip")), "{fx:?}");
+    assert_eq!(core.ws.tab(), note("A.md"));
+    core.run(Command::Open { rel: "Pic.png".into(), new_tab: false }, docs);
+    assert_eq!(core.ws.tab(), Tab::File("Pic.png".into()));
+}
+
+/// The property commands edit one property by the rules of the property editor: what it does
+/// not understand (a nested map, comments) stays as it is; a property that cannot be changed
+/// so, or a name taken, is said.
+#[test]
+fn property_commands_keep_what_they_do_not_understand() {
+    let dir = Dir::new("props");
+    let v = dir.0.join("V");
+    fs::create_dir_all(&v).unwrap();
+    let text = "---\ntitle: Trip # the name\nnested:\n  deep: [1, 2]   # odd\n# between\ntags:\n  - a\n---\nBody\n";
+    fs::write(v.join("Trip.md"), text).unwrap();
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.open_vault(v.clone(), docs);
+    *core.vault.watch_mut() = None;
+    let rel = PathBuf::from("Trip.md");
+    let run = |core: &mut Core, c: Command| core.run(c, &mut ());
+    run(&mut core, Command::SetProperty { rel: rel.clone(), key: "title".into(), value: Some(crate::props::Val::Text("Lake".into(), false)) });
+    run(&mut core, Command::AddProperty { rel: rel.clone(), key: "status".into() });
+    run(&mut core, Command::SetProperty { rel: rel.clone(), key: "status".into(), value: Some(crate::props::Val::Text("5".into(), false)) });
+    run(&mut core, Command::RetypeProperty { rel: rel.clone(), key: "status".into(), to: crate::props::Kind::List });
+    run(&mut core, Command::SetProperty { rel: rel.clone(), key: "tags".into(), value: None });
+    core.flush(docs);
+    assert_eq!(read(&v, "Trip.md"), "---\ntitle: Lake # the name\nnested:\n  deep: [1, 2]   # odd\n# between\nstatus:\n  - 5\n---\nBody\n");
+    let said = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::Error { .. }));
+    assert!(said(&run(&mut core, Command::SetProperty { rel: rel.clone(), key: "nested".into(), value: Some(crate::props::Val::Text("x".into(), false)) })));
+    assert!(said(&run(&mut core, Command::AddProperty { rel: rel.clone(), key: "title".into() })));
+    assert!(said(&run(&mut core, Command::AddProperty { rel: rel.clone(), key: " ".into() })));
+    core.flush(docs);
+    assert!(read(&v, "Trip.md").contains("nested:\n  deep: [1, 2]   # odd\n"));
+}
+
+/// A preference set by a command is where the core keeps it at once and in the settings
+/// file, as the next start (of either frontend) reads them.
+#[test]
+fn preferences_are_saved_at_once() {
+    use crate::settings::Pref;
+    let dir = Dir::new("prefs");
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.start(docs);
+    for p in [Pref::Reading(true), Pref::SourceMode(true), Pref::Readable(false), Pref::SmartQuotes(true), Pref::SmartDashes(true), Pref::TextReplace(true), Pref::TemplateFolder(" T ".into()), Pref::AttachmentFolder("A".into()), Pref::UniqueFolder("U".into()), Pref::SnapshotMinutes(500), Pref::SnapshotDays(0), Pref::Language(1)] {
+        assert!(core.run(Command::SetPref(p), docs).is_empty());
+    }
+    assert_eq!((i18n::lang(), core.ws.default_mode, core.vault.config.snap_minutes), (1, Mode::Source, 120));
+    let (s, _) = Store::at(dir.0.join("data")).load();
+    assert!(s.reading && s.source_mode && !s.readable && s.smart_quotes && s.smart_dashes && s.text_replace);
+    assert_eq!((s.template_folder.as_str(), s.attachment_folder.as_str(), s.unique_folder.as_str(), s.snapshot_minutes, s.snapshot_days, s.language), ("T", "A", "U", 120, 1, 1));
+    // the next start has them
+    i18n::set_lang(0);
+    let mut again = Core::default();
+    again.start(docs);
+    assert_eq!((again.ws.default_reading, again.vault.config.template_folder.as_str(), i18n::lang()), (true, "T", 1));
+    i18n::set_lang(0);
+}
+
+/// A vault that cannot be made is said, and nothing else is opened; a snapshot restored is
+/// the note's text on disk.
+#[test]
+fn a_vault_not_made_is_said_and_a_snapshot_is_restored() {
+    let dir = Dir::new("mkvault");
+    let docs = &mut ();
+    let mut core = Core::default();
+    fs::write(dir.0.join("file"), "x").unwrap();
+    let fx = core.run(Command::CreateVault { parent: dir.0.join("file"), name: "New".into() }, docs);
+    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("could not be made"))) && core.vault.root.is_none());
+    assert!(core.run(Command::CreateVault { parent: dir.0.clone(), name: "  ".into() }, docs).is_empty());
+    core.run(Command::CreateVault { parent: dir.0.clone(), name: "New".into() }, docs);
+    *core.vault.watch_mut() = None;
+    core.run(Command::RestoreSnapshot { rel: "Welcome.md".into(), text: "as it was\n".into() }, docs);
+    assert_eq!(read(&dir.0.join("New"), "Welcome.md"), "as it was\n");
+    // what a frontend that holds no documents reads of a base: from the disk; the index as kept
+    fs::write(dir.0.join("New/L.base"), "views: []\n").unwrap();
+    assert_eq!(core.vault.doc_text(Path::new("L.base")).as_deref(), Some("views: []\n"));
+    let kept = core.vault.base_index();
+    assert!(std::rc::Rc::ptr_eq(&kept, &core.vault.base_index_now()));
+}

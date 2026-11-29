@@ -1,16 +1,13 @@
 //! PDF viewer and audio player, as tabs and as embeds in notes.
 use crate::md::Pal;
 use eframe::egui::{self, Color32, ColorImage, RichText, Sense, Stroke, TextureHandle, Vec2};
+use notes_core::md::is_audio;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-pub fn is_audio(p: &Path) -> bool {
-    p.extension().is_some_and(|e| ["mp3", "wav", "m4a", "ogg", "flac", "webm", "3gp", "aac"].iter().any(|x| e.eq_ignore_ascii_case(x)))
-}
 
 // ---------- PDF ----------
 
@@ -326,14 +323,6 @@ mod tests {
         assert!(v.tex.is_empty());
         v.page_seen(1, true, true);
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1]);
-    }
-
-    #[test]
-    fn kinds() {
-        use std::path::Path;
-        assert!(super::is_audio(Path::new("rec.m4a")) && !super::is_audio(Path::new("x.md")));
-        // FIXES 14: every audio format is shown here, as a tab and as an embed
-        assert!(crate::md::is_media("a.AAC") && crate::md::is_media("a.pdf") && !crate::md::is_media("a.png"));
     }
 }
 

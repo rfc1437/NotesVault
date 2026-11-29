@@ -58,7 +58,7 @@ fn tabs_bookmarks_and_workspaces_keep_a_backslash_name_apart_from_a_folder() {
     app.open(flat.clone(), false);
     app.open(broken.clone(), true);
     app.open("Other.md".into(), true);
-    app.active = 0;
+    app.core.ws.active = 0;
     let ctx = egui::Context::default();
     for rel in [&flat, &broken] {
         app.apply(Act::ToggleBookmark(rel.clone()), &ctx);
@@ -67,19 +67,19 @@ fn tabs_bookmarks_and_workspaces_keep_a_backslash_name_apart_from_a_folder() {
     app.save_workspace("w");
 
     // as after a restart: the settings are text
-    let files = |app: &App| -> Vec<PathBuf> { app.tabs.iter().filter_map(|t| if let Tab::Note(p) = &t.tab { Some(p.clone()) } else { None }).collect() };
-    let (session, marks) = (app.session(), bookmarks_text(&app.bookmarks));
+    let files = |app: &App| -> Vec<PathBuf> { app.core.ws.tabs.iter().filter_map(|t| if let Tab::Note(p) = &t.tab { Some(p.clone()) } else { None }).collect() };
+    let (session, marks) = (app.session(), bookmarks_text(&app.core.ws.bookmarks));
     assert_eq!(session.lines().count(), 4);
     let mut fresh = App::new();
     fresh.open_vault(v.0.clone());
-    fresh.watch = None;
+    *fresh.core.vault.watch_mut() = None;
     fresh.restore_session(&session);
-    fresh.bookmarks = bookmarks_from(&marks);
+    fresh.core.ws.bookmarks = bookmarks_from(&marks);
     assert_eq!(files(&fresh), [flat.clone(), broken.clone(), "Other.md".into()]);
     assert_eq!(fresh.current(), Some(flat.clone()));
-    assert_eq!(fresh.bookmarks, app.bookmarks);
+    assert_eq!(fresh.core.ws.bookmarks, app.core.ws.bookmarks);
     assert!(fresh.bookmarked(&flat) && fresh.bookmarked(&broken) && !fresh.bookmarked(&nested));
-    fresh.workspaces = serde_json::from_str(&serde_json::to_string(&app.workspaces).unwrap()).unwrap();
+    fresh.core.workspaces = serde_json::from_str(&serde_json::to_string(&app.core.workspaces).unwrap()).unwrap();
     fresh.open(nested.clone(), false);
     fresh.load_workspace("w");
     assert_eq!((files(&fresh), fresh.current()), (vec![flat.clone(), broken.clone(), "Other.md".into()], Some(flat.clone())));
@@ -93,9 +93,9 @@ fn tabs_bookmarks_and_workspaces_keep_a_backslash_name_apart_from_a_folder() {
     fresh.relocate(&flat, &moved);
     fresh.relocate(&broken, &moved_line);
     assert_eq!(files(&fresh), [moved.clone(), moved_line.clone(), "Other.md".into()]);
-    let again = bookmarks_from(&bookmarks_text(&fresh.bookmarks));
-    assert_eq!(again, fresh.bookmarks);
-    let vault = fresh.vault_key();
+    let again = bookmarks_from(&bookmarks_text(&fresh.core.ws.bookmarks));
+    assert_eq!(again, fresh.core.ws.bookmarks);
+    let vault = fresh.core.vault.key();
     assert_eq!(again, [(vault.clone(), moved), (vault.clone(), moved_line), (vault, "Z/B.md".into())]);
 }
 
@@ -115,7 +115,7 @@ fn an_attachment_folder_outside_the_vault_is_refused_before_anything_is_written(
     let up = format!("../{}", other.0.file_name().unwrap().to_str().unwrap());
     let settings = [other.0.to_str().unwrap().to_string(), new_abs.to_str().unwrap().to_string(), up.clone(), format!("{up}/made"), "Media/../../made".into(), "..".into(), "Media/..".into()];
     for setting in settings {
-        app.attach_folder = setting.clone();
+        app.core.vault.config.attach_folder = setting.clone();
         for paste in [false, true] {
             app.error = None;
             let made = if paste { app.save_pasted(&picture) } else { app.import_file(&source) };
@@ -127,7 +127,7 @@ fn an_attachment_folder_outside_the_vault_is_refused_before_anything_is_written(
         }
     }
     // a file that cannot be copied is reported as well, once the folder is a good one
-    app.attach_folder = "Media".into();
+    app.core.vault.config.attach_folder = "Media".into();
     app.error = None;
     assert_eq!(app.import_file(&other.0.join("gone.bin")), None);
     assert!(app.error.is_some());
@@ -145,7 +145,7 @@ fn attachments_go_to_the_vault_or_a_folder_in_it_and_replace_nothing() {
     assert_eq!(fs::read(v.0.join("asset.txt")).unwrap(), b"already here");
     assert_eq!(fs::read(v.0.join("asset 1.txt")).unwrap(), b"imported");
     for (setting, folder) in [("Media/Images", "Media/Images"), ("./Files/", "Files")] {
-        app.attach_folder = setting.into();
+        app.core.vault.config.attach_folder = setting.into();
         assert_eq!(app.import_file(&source), Some(Path::new(folder).join("asset.txt")));
         assert_eq!(app.import_file(&source), Some(Path::new(folder).join("asset 1.txt")));
         let (first, second) = (app.save_pasted(&picture).unwrap(), app.save_pasted(&picture).unwrap());
@@ -157,7 +157,7 @@ fn attachments_go_to_the_vault_or_a_folder_in_it_and_replace_nothing() {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&other.0, v.0.join("Linked")).unwrap();
-        app.attach_folder = "Linked".into();
+        app.core.vault.config.attach_folder = "Linked".into();
         assert_eq!(app.import_file(&source), Some("Linked/asset 1.txt".into()));
         assert_eq!(app.save_pasted(&picture).and_then(|p| p.parent().map(Path::to_path_buf)), Some("Linked".into()));
         assert_eq!(fs::read(other.0.join("asset.txt")).unwrap(), b"imported");
@@ -176,4 +176,110 @@ fn unpaired_windows_surrogates_and_the_replacement_character_remain_distinct() {
         assert_eq!(text_path(&rel_text(path)).as_ref(), Some(path));
     }
     assert_ne!(path_bytes(&a), path_bytes(&b));
+}
+
+/// Where eframe keeps the window's state, the settings and the snapshots are, without eframe.
+#[test]
+fn the_data_folder_is_the_one_eframe_has() {
+    for id in [APP_ID, settings::OLD_APP_ID, "Notes Vault"] {
+        assert_eq!(settings::storage_dir(id), eframe::storage_dir(id), "{id}");
+    }
+}
+
+/// The snapshots stay in the app's data folder; in a test, that is the test's own.
+#[test]
+fn snapshots_are_kept_in_the_data_folder() {
+    let data = Vault(std::env::temp_dir().join(format!("nv-review-data-{}", std::process::id())));
+    notes_core::test_hooks::DATA_DIR.set(Some(data.0.clone()));
+    let (_v, app) = Vault::open("snapshots-data", &[("A.md", b"a")]);
+    let root = app.core.vault.recovery_dir().unwrap();
+    notes_core::test_hooks::DATA_DIR.set(None);
+    assert!(root.starts_with(data.0.join("recovery")), "{root:?}");
+    assert_ne!(settings::data_dir(), settings::storage_dir(APP_ID));
+}
+
+struct NoStorage;
+
+impl eframe::Storage for NoStorage {
+    fn get_string(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_string(&mut self, key: &str, _: String) {
+        panic!("{key} belongs to the shared settings, not to eframe's storage");
+    }
+    fn remove_string(&mut self, _: &str) {}
+    fn flush(&mut self) {}
+}
+
+/// What one run saves (`eframe::App::save`) is what the next one starts with, through the
+/// settings both frontends share; the session of a vault that is not there at the start is
+/// kept, as eframe's storage kept it.
+#[test]
+fn the_settings_of_one_run_are_those_of_the_next() {
+    let (v, _) = Vault::open("settings-store", &[("A.md", b"a"), ("B.md", b"b")]);
+    let data = Vault(std::env::temp_dir().join(format!("nv-review-settings-data-{}", std::process::id())));
+    let gone = v.0.join("gone vault");
+    let mut first = settings::Settings::default();
+    first.vaults = vec![gone.clone(), v.0.clone()];
+    first.vault = Some(v.0.clone());
+    first.sessions.insert(gone.clone(), "0\nlive\tX.md".into());
+    settings::Store::at(&data.0).save(&first).unwrap();
+
+    let start = |app: &mut App| {
+        let mut store = settings::Store::at(&data.0);
+        let (s, origin) = store.load();
+        assert_eq!(origin, settings::Origin::File);
+        app.core.store = Some(store);
+        app.restore_settings(s);
+        *app.core.vault.watch_mut() = None;
+    };
+    let mut app = App::new();
+    start(&mut app);
+    assert_eq!((app.core.vaults.clone(), app.core.vault.root.clone()), (vec![v.0.clone()], Some(v.0.clone())));
+    let ctx = egui::Context::default();
+    app.open("A.md".into(), false);
+    app.open("B.md".into(), true);
+    app.apply(Act::ToggleBookmark("B.md".into()), &ctx);
+    app.save_workspace("w");
+    app.dark = false;
+    app.font_size = 13.7;
+    app.readable = false;
+    app.core.ws.default_mode = Mode::Source;
+    app.core.ws.default_reading = true;
+    app.core.vault.config.template_folder = "T".into();
+    app.core.vault.config.attach_folder = "Media".into();
+    app.core.vault.config.unique_folder = "Inbox".into();
+    app.core.vault.config.snap_minutes = 1;
+    app.core.vault.config.snap_days = 3;
+    app.theme = 1;
+    app.accent = Some(Color32::from_rgb(10, 20, 30));
+    app.hotkeys = vec![("Graph view".into(), Modifiers::COMMAND | Modifiers::SHIFT, Key::G)];
+    (app.web_links, app.doc_backlinks, app.smart_quotes, app.smart_dashes, app.text_replace, app.ribbon) = (true, true, true, true, true, false);
+    eframe::App::save(&mut app, &mut NoStorage);
+
+    let mut next = App::new();
+    start(&mut next);
+    assert_eq!(next.core.stored.sessions.get(&gone).map(String::as_str), Some("0\nlive\tX.md"));
+    // (the list keeps the vaults that were there, as it did)
+    assert_eq!(next.core.stored.vaults, [v.0.clone()]);
+    assert_eq!(next.session(), app.session());
+    assert_eq!(next.core.ws.bookmarks, app.core.ws.bookmarks);
+    assert_eq!(next.core.workspaces, app.core.workspaces);
+    assert_eq!(extras::hotkeys_to_text(&next.hotkeys), extras::hotkeys_to_text(&app.hotkeys));
+    assert_eq!((next.dark, next.font_size, next.readable, next.core.ws.default_mode == Mode::Source, next.core.ws.default_reading), (false, 13.7, false, true, true));
+    assert_eq!((next.core.vault.config.template_folder.as_str(), next.core.vault.config.attach_folder.as_str(), next.core.vault.config.unique_folder.as_str()), ("T", "Media", "Inbox"));
+    assert_eq!((next.core.vault.config.snap_minutes, next.core.vault.config.snap_days, next.theme, next.accent), (1, 3, 1, app.accent));
+    assert_eq!((next.web_links, next.doc_backlinks, next.smart_quotes, next.smart_dashes, next.text_replace, next.ribbon), (true, true, true, true, true, false));
+    // a save of what was loaded writes nothing
+    assert!(!next.core.store.as_mut().unwrap().save(&next.core.stored.clone()).unwrap());
+}
+
+/// The accent colour an earlier version kept as text is read as egui read it.
+#[test]
+fn the_accent_of_before_is_read_as_egui_read_it() {
+    for hex in ["#12abff80", "#12abff", "#1af", "#1af8", "#ffffff00", "#00000000", "", "red", "#12abfg", "12abff80"] {
+        let map = HashMap::from([("accent".to_string(), hex.to_string())]);
+        let ours = settings::Settings::from_legacy(&map).accent.map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a));
+        assert_eq!(ours, Color32::from_hex(hex).ok(), "{hex}");
+    }
 }

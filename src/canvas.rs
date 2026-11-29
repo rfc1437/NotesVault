@@ -1,112 +1,10 @@
-//! Canvas: cards on an infinite board, stored as JSON Canvas (`.canvas`).
+//! Canvas: cards on an infinite board, stored as JSON Canvas (`.canvas`). The document and
+//! how it is read and written are the core's; here it is drawn and edited.
 use crate::md::{self, Pal, Rx};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2, epaint::CubicBezierShape};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-
-#[derive(Serialize, Deserialize, Clone, Default)]
-pub struct Doc {
-    #[serde(default)]
-    pub nodes: Vec<Node>,
-    #[serde(default)]
-    pub edges: Vec<Edge>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-#[derive(Deserialize, Clone)]
-pub struct Node {
-    pub id: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    #[serde(default)]
-    pub text: Option<String>,
-    #[serde(default)]
-    pub file: Option<String>,
-    #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default)]
-    pub label: Option<String>,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-    /// x, y, width and height as the file spells them (see `Doc::parse`): drawing works with
-    /// less precision, and a card that was not moved or resized is saved as it was read
-    #[serde(skip)]
-    pub(crate) disk: [Option<serde_json::Number>; 4],
-}
-
-impl Serialize for Node {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut m = s.serialize_map(None)?;
-        m.serialize_entry("id", &self.id)?;
-        m.serialize_entry("type", &self.kind)?;
-        for (i, (key, v)) in [("x", self.x), ("y", self.y), ("width", self.width), ("height", self.height)].into_iter().enumerate() {
-            match self.disk[i].as_ref().filter(|n| n.as_f64().map(|f| f as f32) == Some(v)) {
-                Some(n) => m.serialize_entry(key, n)?,
-                None => m.serialize_entry(key, &(v.round() as i64))?, // set here: whole numbers
-            }
-        }
-        for (key, v) in [("text", &self.text), ("file", &self.file), ("url", &self.url), ("label", &self.label), ("color", &self.color)] {
-            if let Some(v) = v {
-                m.serialize_entry(key, v)?;
-            }
-        }
-        for (key, v) in &self.extra {
-            m.serialize_entry(key, v)?;
-        }
-        m.end()
-    }
-}
-
-impl Doc {
-    /// Read a canvas. `None` for what is no canvas.
-    pub fn parse(text: &str) -> Option<Doc> {
-        let raw: Value = serde_json::from_str(text).ok()?;
-        let mut doc: Doc = serde_json::from_value(raw.clone()).ok()?;
-        for (n, r) in doc.nodes.iter_mut().zip(raw["nodes"].as_array().into_iter().flatten()) {
-            n.disk = ["x", "y", "width", "height"].map(|k| r[k].as_number().cloned());
-        }
-        Some(doc)
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Edge {
-    pub id: String,
-    pub from_node: String,
-    pub to_node: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_side: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to_side: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-pub fn new_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
-    format!("{:016x}", t ^ (N.fetch_add(1, Ordering::Relaxed) << 48))
-}
-
-impl Node {
-    pub fn new(kind: &str, pos: Vec2, size: Vec2) -> Self {
-        Node { id: new_id(), kind: kind.into(), x: pos.x, y: pos.y, width: size.x, height: size.y, text: None, file: None, url: None, label: None, color: None, extra: Map::new(), disk: Default::default() }
-    }
-}
+pub use notes_core::canvas::{Doc, Edge, Node, new_id};
+use notes_core::canvas::by_id;
+use serde_json::Map;
 
 pub struct View {
     pub doc: Doc,
@@ -174,22 +72,6 @@ pub fn color_of(c: &Option<String>, p: &Pal) -> Color32 {
     named_color(c.as_deref()).unwrap_or(p.faint)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// Cards examined to find the ends of arrows (see `by_id`).
-    static NODE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Cards by id, for one drawing pass. Of cards sharing an id the first one counts.
-fn by_id(nodes: &[Node]) -> std::collections::HashMap<&str, &Node> {
-    let mut m = std::collections::HashMap::with_capacity(nodes.len());
-    for n in nodes {
-        #[cfg(test)]
-        NODE_VISITS.with(|c| c.set(c.get() + 1));
-        m.entry(n.id.as_str()).or_insert(n);
-    }
-    m
-}
 
 const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
 
@@ -568,14 +450,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn roundtrip_keeps_unknown_fields() {
-        let src = r#"{"nodes":[{"id":"a","type":"text","x":1,"y":2,"width":3,"height":4,"text":"hi","styleAttributes":{}}],"edges":[{"id":"e","fromNode":"a","toNode":"a","toEnd":"arrow"}]}"#;
-        let d: Doc = serde_json::from_str(src).unwrap();
-        let back = serde_json::to_string(&d).unwrap();
-        assert!(back.contains("\"x\":1") && back.contains("styleAttributes") && back.contains("toEnd") && back.contains("fromNode"));
-    }
-
+    use crate::extras::review_tests::NODE_VISITS;
     fn card(id: &str, x: f32, y: f32, color: Option<&str>) -> Node {
         Node { id: id.into(), color: color.map(Into::into), ..Node::new("text", Vec2::new(x, y), Vec2::new(200.0, 60.0)) }
     }

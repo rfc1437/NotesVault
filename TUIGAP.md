@@ -1,0 +1,603 @@
+# Notes Vault in the terminal: what it does and what it does not
+
+The terminal frontend (TUI) runs Notes Vault in a terminal, for a vault on a machine you reach
+over SSH as much as for one at hand. Start it with either of
+
+```sh
+notes-vault-tui [VAULT_DIR]      # the terminal program alone (no window libraries needed)
+notes-vault --tui [VAULT_DIR]    # the same app, from the window's program
+```
+
+Without `VAULT_DIR` it opens the vault that was open last. `--keys` prints the key table
+below, `--help` and `--version` what they say. In the app, `?` (`F1` in the editor) shows the
+keys and `q` quits, saving first.
+
+Both frontends are thin shells over the same core (`crates/notes-core`: `app::Core`,
+`command::Command`, `vault::Vault`). Opening, saving, renaming, linking, searching, Bases
+formulas, snapshots and the settings are the core's in both, so the files they write are the
+same. The two share the settings, the list of vaults, the open tabs and the saved layouts
+(`settings.json` in the app's data folder). What differs is only what each can show and how
+it is driven.
+
+This document lists, area by area, what the terminal supports. It was written from the code
+(`crates/notes-tui`) and checked by running the terminal program on the sample vault; where a
+row says what the screen shows, the words are quoted from the code (a test,
+`what_tuigap_quotes_of_the_screen_is_in_the_code`, keeps them so). The key reference at the
+end is generated from the key table (`notes-vault-tui --keys`), and a test fails when it
+differs.
+
+**Supported** works as in the window. **Partial / different** works, but differently or in
+part: the row says how. **Not supported** is not there: the row says what is shown instead and
+whether that is a limit of a terminal or something not built yet.
+
+## Summary
+
+| Area | Supported | Partial / different | Not supported |
+| --- | --- | --- | --- |
+| Writing | Markdown in the reading view (headings, emphasis, lists, tasks, quotes, callouts, code, tables, links, tags, footnotes, math as text); autosave; reloading changes made outside, with the conflict question; templates; note composer (merge, extract) | Editing is a vim-style editor on the Markdown source (no Live Preview); link and slash completion; find but no replace; folding in the reading view only; properties edited as one line of text each | Mermaid diagrams (a line names them); hover previews; Format/Insert menus; dropping or pasting files; slides; speech |
+| Organizing and finding | File tree with new, rename, delete to `.trash`, bookmarks; tabs with back/forward and the session restored; full-text search; quick switcher; command palette; backlinks, unlinked mentions, outgoing links, tags, outline; daily, unique and random notes; aliases | Moving a file is a picker (`m`), not a drag | Reordering tabs |
+| Bases | Every view computed by the core: filters, formulas, sorting, grouping, limits, summaries; new base, insert base | Read-only text tables: cards, list and kanban views are shown as tables, a map view as the table of its rows; embedded bases show one view, narrowed to the width | Editing cells, filters, views or properties of a base; selecting and copying cells; the map itself |
+| Canvas | New canvas; file and link cards followed | A canvas is shown as a read-only outline of its cards and arrows | Its layout, and any editing of cards or arrows |
+| Graph | | | The graph view: a placeholder box |
+| Media / PDF | | Embedded pictures, PDFs, audio and other files are a line that names them | Showing pictures and PDFs, playing audio: a placeholder box |
+| Vaults & settings | Switching, opening, creating vaults and taking them off the list; saved layouts; the language | The settings a terminal can use (12 of them), as a picker | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
+| Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
+| Platform | Linux (run here); hangup and terminal loss save pending edits; Ctrl-z suspends (Unix); mouse clicks and the wheel; `NO_COLOR` | Windows and macOS: compiled for Windows only, run on neither (see Platform); the clipboard is OSC 52, write-only | `notesvault://` links; split panes, stacked tabs, extra windows, the menu bar, the web viewer |
+
+## Writing
+
+- **Supported — reading view.** A note opens in the reading view: headings, bold, italic,
+  strikethrough, highlight, inline code, bullet, numbered and task lists, quotes, callouts
+  (folded or not), code blocks in a frame (without syntax colours), tables (columns narrowed
+  and wrapped to fit), horizontal rules, wiki and Markdown links, `#tags`, footnotes
+  (`[^1]` numbered, inline `^[…]` shown in parentheses after the mark), math (`$…$`, `$$…$$`)
+  as Unicode text, as the window does. A note that could not be read is shown as far as it
+  was read, under `"“{}” could not be read. It is shown as far as it was read, and stays untouched: it cannot be edited."`
+- **Supported — links and tasks.** `n` and `N` move from link to link (and task box and
+  property), `Enter` follows a wiki link (making the note where there is none), checks or
+  unchecks a task, or edits a property. A web link is not opened (the browser could be on
+  another machine than you): the status bar shows `"Web link:"` and the address.
+- **Supported — embedded notes** (`![[Note]]`, `![[Note#Heading]]`, `![[Note#^block]]`) are
+  shown in place, one level deep as in the window; deeper ones are a line that names them.
+  An embedded canvas is its outline, an embedded base its view (see Bases).
+- **Partial — editing.** `i` (insert mode) or `e` (normal mode) edits the note in a vim-style
+  editor (edtui), on its Markdown source with headings, links, code and tags coloured. There is
+  no Live Preview and no Source mode of its own: the window's two editing modes are both this
+  editor here, and the setting "Default editing mode" only affects the window. `Esc` in normal
+  mode goes back to the reading view. In insert mode `Enter` continues a list, task or quote and
+  `Tab`/`Shift-Tab` indent and outdent a list item, as in the window. Smart quotes, smart
+  dashes and text replacement apply as set. What vim keys there are, and what they lack, is
+  under Known limitations.
+- **Partial — completion.** `[[` offers notes, aliases, files and, after `[[Note#`, the
+  note's headings; `/` at the start of a word offers the core's slash commands (headings,
+  lists, task, quote, callout, code block, table, divider, math block, Mermaid diagram,
+  footnote, internal link, embed, bold, italic, highlight, base, today's date, current time).
+  It is a list under the cursor, taken with `Enter` or `Tab`.
+- **Partial — find.** `Ctrl-f` finds in the note shown, with the matches marked and counted;
+  in the editor vim's `/`, `n`, `N` search the buffer. There is no replace (the window's
+  "Search and replace in current file" is not in the palette).
+- **Partial — folding.** `z` folds or unfolds the heading, list item or callout at the top of
+  what is shown, `Z` folds or unfolds all (also "Fold all headings and lists" and "Unfold all
+  headings and lists" in the palette). Folds apply to the reading view; the editor shows all
+  lines. Fold more / fold less by level is not there.
+- **Partial — properties.** The front matter is shown typed (lists, tags, dates as the window
+  writes them, checkboxes). `n`/`N` move to a property; `Enter` ticks a checkbox at once and
+  asks for anything else as one line of text: a list or tags as their items between commas, a
+  date as `YYYY-MM-DD` (no calendar), a date-time and a number as plain text (a number is not
+  checked). `P` adds a property (its value asked next), `T` gives the property selected another
+  type, `d` removes it (asked first). Refused, with the reason in the prompt or the status bar:
+  a value the editor does not understand (`"This property cannot be edited here."`, as the
+  window leaves such parts as they are), a date that is not `YYYY-MM-DD`, any property of a
+  note that could not be read. Properties of an embedded note are shown but cannot be moved to.
+- **Supported — saving.** Edits go to the core at once and are saved shortly after typing
+  (`Ctrl-s` saves now). In the editor the status bar says `saved`, `● unsaved` or `● held` (the
+  note changed on disk too, and its save waits for the answer below).
+- **Supported — changes made outside.** The vault is watched as in the window; open notes are
+  reloaded in place (the editor keeps its line and column, drops a visual selection, and starts
+  its undo history anew). Where a note changed on disk while it was edited here, the dialog
+  "File changed on disk" asks: `r` reloads, `o` overwrites; no other key is taken meanwhile.
+- **Supported — templates and the note composer.** "Insert template" (inserted after the
+  editor's cursor line, or at the end in the reading view); "Note composer: Merge current file
+  with another file…"; "Note composer: Extract current selection" (select in the editor with
+  `v` or `V`, then `:` for the palette; elsewhere it says `"Select text in the editor first (v, V)."`).
+- **Not supported — Mermaid diagrams** (terminal limit; a text rendering is not built). A line
+  stands for the diagram, e.g. `▢ diagram: mermaid flowchart (2 boxes, 1 arrow)`.
+- **Not supported — hover previews** (a terminal has no hover).
+- **Not supported — the Format and Insert menus** (not built). The slash commands cover
+  headings, lists, callouts, code, tables, math, footnotes, links and the date and time; bold
+  and the rest are typed as Markdown. Inserting an attachment from a file dialog is not there.
+- **Not supported — dropping or pasting files** (terminal limit: a terminal pastes text only).
+  A paste is inserted as text into the editor or the line typed into.
+- **Not supported — slides** (not built; a full-screen text presentation would be possible)
+  and **speech** (the window's Edit ▸ Speech).
+
+## Organizing and finding
+
+- **Supported — the file tree.** Folders open and close (`h`, `l`, `Enter`, `Z` for all);
+  `a` makes a note and `A` a folder in the folder selected, named at once; `r` (or `F2` for
+  the file shown) renames, and links to a renamed note are updated by the core; `d` moves to
+  the vault's `.trash` after asking; `b` bookmarks; `f` reveals the file shown in the tree.
+  Files that are not notes carry their extension as a badge (`CANVAS`, `BASE`, `PDF`…).
+- **Partial — moving files.** `m` opens a picker of the folders to move the file or folder
+  into (links with folder paths follow, as in the window). Dragging is not there.
+- **Supported — tabs and history.** `Ctrl-t` new tab, `]`/`[` or `Ctrl-PgDn`/`Ctrl-PgUp`
+  next/previous, `Ctrl-w` or `x` close, `H`/`L` or `Alt-←`/`Alt-→` back and forward. The open
+  tabs are the window's: what one frontend leaves open the other opens next time.
+- **Not supported — reordering tabs** (not built: the core has the command, no key calls it).
+- **Supported — search, quick switcher, command palette.** `/` searches all files (results
+  with their lines, `#tag` finds a tag), `Ctrl-o` is the quick switcher (aliases included; a
+  name that is no note offers to create it), `:` or `Ctrl-p` the command palette, which lists
+  the core's commands under the window's names with their terminal keys.
+- **Supported — the right sidebar** (`B`, `O` for the outline): backlinks with the line they
+  are in and unlinked mentions, outgoing links (missing ones marked), all tags with their
+  counts (a tag opens the search), the outline (a heading scrolls to it). `h`/`l` switch views.
+- **Supported — bookmarks** in the left sidebar (`M`): open, rename, move, remove.
+- **Supported — daily notes, unique notes, random note, templates with `{{title}}`,
+  `{{date}}`, `{{time}}`**, from the palette (the core makes them).
+- **Supported — aliases** in links and the quick switcher.
+
+## Bases
+
+- **Supported — computing.** A `.base` file opens in its tab as the view the core computes:
+  filtered, sorted, grouped, limited, with formulas and the summary row. `>`/`<` switch views,
+  `h`/`l` scroll the columns sideways, `Enter` opens a row's note. "Bases: Create new base" and
+  "Bases: Insert new base" are in the palette.
+- **Partial — views.** All views are text tables. A cards view says `"Cards view, shown as a table."`,
+  a list view `"List view, shown as a table."`, a kanban view `"Kanban view, shown as a table by its groups."`
+  (a heading row per group), a map view `"▢ Map view: the map is not shown in the terminal. Its rows:"`
+  over its rows (the map is a terminal limit; its tiles come from the web).
+- **Partial — embedded bases** (```` ```base ```` blocks and `![[x.base#View]]`) show the view
+  named, else the first, with its columns made narrower until all fit; they do not scroll
+  sideways and their views cannot be switched in place (open the `.base` file for that). Their
+  rows are links (`n`, `Enter`).
+- **Not supported — editing a base** (not built): cells, the filter editor, sorting and
+  grouping controls, new views, column widths, row selection and copying cells. The tab says
+  `"Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note."` in the help.
+
+## Canvas
+
+- **Partial — reading.** A `.canvas` opens as an outline: `"Outline of a canvas — its layout is not shown."`,
+  then its groups as headings, text cards as Markdown, file cards and web cards as links (`n`,
+  `Enter`), and the arrows as `from → to (label)`. "Create new canvas" makes one (empty).
+- **Not supported — the board** (terminal limit for the free layout; editing cards or arrows
+  in the outline is not built).
+
+## Graph
+
+- **Not supported** (terminal limit; a text graph is not built). "Open graph view" opens a tab
+  that shows a box `▢ Graph view` with `"The terminal cannot show this yet."` and
+  `"Open it in the window: notes-vault without --tui."`
+
+## Media and PDF
+
+- **Not supported — showing them** (terminal limit; no image protocol such as Sixel or the
+  kitty protocol is used, as it would not work in every terminal or over every SSH setup). A
+  picture, PDF, audio file or other file opened in a tab shows the same box as the graph, with
+  its kind (`Image`, `PDF`, `Audio`, `Attachment`) and its path. Embedded in a note, it is a line
+  such as `▢ image: Pic.png` or `▢ PDF: Report.pdf`; embedded in the middle of a line it is a
+  link that opens that tab. Files are never handed to another program (it might be on another
+  machine than you).
+
+## Vaults and settings
+
+- **Supported — vaults.** "Switch vault" and "Manage vaults" pickers: switch, "Create new
+  vault" (name, then the folder it goes into), "Open folder as vault", "Remove from list".
+  `notes-vault-tui DIR` opens or adds a vault from the command line.
+- **Supported — saved layouts.** "Workspaces: Save layout…" and "Workspaces: Load layout…"
+  save and bring back the tabs and which sidebars are shown.
+- **Partial — settings.** "Open settings" is a picker of the settings a terminal uses: default
+  view for new tabs, default editing mode (the window's), readable line length (80 columns
+  here), smart quotes, smart dashes, text replacement, language (English, Deutsch), template
+  folder, folder for new attachments, folder for unique notes, snapshot interval and how long
+  snapshots are kept. A switch turns over on `Enter`; a text or number is asked for.
+- **Not supported** (terminal limits): colour scheme, theme presets, accent colour, font size,
+  zoom, the ribbon. The terminal uses its own 16 colours (`NO_COLOR` turns them off).
+  **Custom hotkeys** (not built: the terminal's keys are its own table, below; the window's
+  hotkeys do not apply). **Open web links in the app** has nothing to do here.
+
+## Recovery
+
+- **Supported — file recovery.** "File recovery: Open saved snapshots" lists the notes with
+  snapshots, then a note's snapshots, newest first, with the snapshot shown; `r` restores it
+  (asked first), `y` copies it (OSC 52), `D` shows what changed since (terminal only). Entries
+  that an earlier version stored under an ambiguous name ask which file to restore to.
+
+## Platform
+
+- **Linux (aarch64, Ubuntu): built and run.** All the behaviour above was run in tmux on
+  this machine, both entry points. `notes-vault-tui` links only `libc`, `libm` and `libgcc_s`;
+  `notes-vault` also needs `libasound.so.2` at load time (the window's sound), and loads the
+  display, GPU and font libraries only when it opens a window, so `notes-vault --tui` works on
+  a headless server where ALSA's library is installed.
+- **Windows: compiled, not run.** `cargo check --target x86_64-pc-windows-gnu -p notes-core
+  -p notes-tui --all-targets --bins` passes without warnings, so `notes-vault-tui.exe` and the
+  Windows code of the terminal (console events, the console of `notes-vault --tui`) compile.
+  The window's package (`notes-vault`, with its `--tui` entry) was not compiled for Windows
+  (its `ring` dependency needs a MinGW C compiler this machine lacks), and nothing was run on
+  Windows. The release script was not run either (no PowerShell or 7-Zip here; its tests skip).
+- **macOS: neither compiled nor run.** The terminal code has nothing macOS-specific beyond
+  what crossterm does; the release script's new steps were only exercised on Linux with
+  stand-ins for Apple's tools, and its tests in `tests/release_scripts.rs` were compiled on
+  Linux, not run.
+- **Supported — losing the terminal.** A hangup, `SIGTERM`, `SIGINT`, `SIGQUIT` (Unix) or the
+  console closed, a logoff or a shutdown (Windows) saves all pending edits, tabs and settings
+  before the program ends; so does input that ends. Checked over tmux: an edit typed less than
+  the autosave delay before the session was killed was on disk afterwards. Where the signals
+  cannot be caught, the status bar says `"Signals cannot be caught: a lost connection may lose the last edits."`
+- **Supported — suspend.** `Ctrl-z` (or `SIGTSTP`) saves, gives the terminal back and stops;
+  `fg` continues. On Windows it says `"A program cannot be suspended on this system."`
+- **Partial — the mouse.** A click selects a tab, opens a row of the tree, the search, the
+  bookmarks or the right sidebar, and focuses the note; the wheel scrolls what is under it (in
+  the editor it moves the cursor). There is no dragging, no right-click menu, no click on a
+  link or into the editor's text, and no mouse selection (hold `Shift` for the terminal's own).
+- **Partial — size.** From 100 columns both sidebars fit beside the note; below that one
+  sidebar does (the one with the focus); below 60 only the panel with the focus is shown;
+  below 30×6 the screen says `"Terminal too small"`.
+- **Not supported — `notesvault://` links** (not built): there is no URL handler; a link given
+  on the command line is taken as a folder and refused.
+- **Not supported — split panes, stacked tabs, a tab in its own window, the menu bar, the
+  web viewer, Export to PDF, Share, Help ▸ Release notes and Homepage, Show Debug Info, Open
+  Sandbox Vault, Clear Recent.** The panes and windows are a terminal limit (one screen); the
+  others are not built. The menu bar's commands that exist here are in the palette.
+
+## Terminal-only features
+
+What the terminal has and the window does not:
+
+- **Snapshot changes.** `D` in the file recovery shows a snapshot against the note as it is
+  now, line by line (`"− only in the snapshot   + only in the note now"`).
+- **Vim keys** in the editor (edtui's vim mode), and one-letter keys everywhere else
+  (`j`/`k`, `g`/`G`, `n`/`N`, …). `Ctrl-w` then `h`, `l`, `w`, `W`, `c` moves between panels
+  from the editor.
+- **The system clipboard over SSH.** A yank (and `y` in the file recovery, "Copy NotesVault
+  URL") is sent to the terminal as OSC 52, which puts it on the clipboard of the machine the
+  terminal runs on.
+- **Suspend and resume** with `Ctrl-z` and `fg`, saving first.
+- **Saving on hangup**: a dropped SSH connection does not lose an edit (see Platform).
+- `Ctrl-l` redraws the screen after another program wrote over it.
+- `notes-vault-tui --keys` prints the key table as Markdown.
+- `NO_COLOR` turns colours off (bold, reverse and underline stay).
+
+## Known limitations and caveats
+
+- **The editor wraps at characters, not words**: a long line breaks inside a word at the edge
+  of the column (`nea|r`). The reading view wraps at words.
+- **vim keys are edtui's**, not vim's: `h j k l w b e 0 $ gg G { } %`, `i a A I o O`, `x dd
+  dw D J`, `yy p P`, `u Ctrl-r`, `v V`, `/ n N`, `f t`, `.` (and, by edtui's documentation,
+  `ciw`, `di(` and the like). There are no counts (`3x` deletes one character), no `>>`, no `:`
+  commands (`:` opens the palette), and edtui documents no registers, macros or marks. `gg`
+  keeps the column.
+- **`.` repeats `x`, `dd`, `dw`, `cw`, `i…Esc` and `A…Esc`**, but after an insert in which
+  `Enter` was pressed it repeats the typed text without the line break (in insert mode `Enter`
+  is the app's, which continues lists, and edtui does not record it), and `u` takes such an
+  insert back in more than one step.
+- **Mixed line endings.** A note whose every line ends in `\r\n` is edited without the `\r`s
+  and keeps them. In a note with mixed line endings the `\r`s are characters of their lines in
+  the editor, not shown: `$` and `A` go after them, so text appended there lands between `\r`
+  and `\n`. The reading view and the window are not affected.
+- **The clipboard is write-only and needs the terminal's help.** Yanks, `dd` and `dw` (edtui
+  deletes into the register, as vim does) go out as OSC 52 and replace the system clipboard;
+  `x` does not. Reading the system clipboard is not asked (few terminals answer): `p` pastes the
+  editor's own register, and the terminal's paste (e.g. `Ctrl-Shift-v`) comes in as a bracketed
+  paste. The terminal must allow OSC 52 (some ignore it or ask first). In **tmux** set
+  `set -g set-clipboard on`: with tmux's default (`external`) the sequence is dropped (both
+  checked with tmux 3.4).
+- **Both frontends at once.** The window and the terminal can run on the same vault at the
+  same time: each watches the vault and reloads the other's saves, and an edit made in both is
+  a conflict that the dialog asks about. But `settings.json` (settings, vaults, open tabs,
+  layouts) is written whole by whichever saves last, so a setting changed in one can be
+  overwritten by the other quitting later.
+- **Windows console.** `notes-vault.exe` is a GUI program: started with `--tui` from `cmd` or
+  PowerShell it takes the shell's console, but the shell does not wait for it and reads the
+  same console. Use `notes-vault-tui.exe`, a console program the shell waits for (also over
+  SSH into Windows), or `start /wait notes-vault --tui` (cmd) or `Start-Process -Wait
+  -NoNewWindow notes-vault -ArgumentList --tui` (PowerShell). Started from Explorer, `--tui`
+  opens a console window of its own (so the code says; not run, see Platform).
+- **Embedded bases** show one view narrowed to the width, without sideways scrolling or view
+  switching (see Bases); like any embed, one inside a note that is itself embedded two levels
+  deep is not shown.
+- **Properties** are edited one at a time as a line of text; a list is its items between
+  commas, not item by item as in the window. The refusals are listed under Writing.
+- **The mouse** does little (see Platform); everything has a key.
+- **Untranslated.** The interface follows the language setting (English, German). The names
+  of the vim modes in the status bar (`NORMAL`, `INSERT`, `VISUAL`, `SEARCH`, `READ`) stay
+  English on purpose, as does what the program prints on the command line (`--help`, `--keys`,
+  errors before the settings are read).
+
+## Key reference
+
+Generated from the key table (`crates/notes-tui/src/keys.rs`). To regenerate after changing
+it: `UPDATE_TUIGAP=1 cargo test -p notes-tui the_key_reference_of_tuigap`, or paste the output
+of `notes-vault-tui --keys` between the markers.
+
+<!-- keys:begin (made by `notes-vault-tui --keys`; do not edit by hand) -->
+
+### Everywhere
+
+| Keys | What they do |
+| --- | --- |
+| `q`, `Ctrl-c` | Quit (saves first) |
+| `?`, `F1` | Show the keys |
+| `Ctrl-s` | Save now |
+| `Ctrl-z` | Suspend (fg comes back) |
+| `Tab` | Next panel |
+| `Shift-Tab` | Previous panel |
+| `Esc` | Close the message, back to the note |
+| `:`, `Ctrl-p` | Command palette |
+| `Ctrl-o` | Quick switcher: open or create a note |
+| `Ctrl-b` | Toggle left sidebar |
+| `F` | Files in the left sidebar |
+| `/` | Search in all files |
+| `M` | Bookmarks in the left sidebar |
+| `B` | Toggle right sidebar |
+| `O` | Outline in the right sidebar |
+| `]`, `Ctrl-PgDn` | Next tab |
+| `[`, `Ctrl-PgUp` | Previous tab |
+| `Ctrl-w`, `x` | Close current tab |
+| `H`, `Alt-←` | Navigate back |
+| `L`, `Alt-→` | Navigate forward |
+| `R` | Read the vault again |
+| `Ctrl-l` | Redraw the screen |
+| `Ctrl-n` | Create new note |
+| `Ctrl-t` | New tab |
+| `b` | Bookmark/unbookmark current file |
+| `F2` | Rename file |
+| `m` | Move file to… |
+
+### File tree
+
+| Keys | What they do |
+| --- | --- |
+| `j`, `↓` | Down |
+| `k`, `↑` | Up |
+| `g`, `Home` | First |
+| `G`, `End` | Last |
+| `PgDn` | Page down |
+| `PgUp` | Page up |
+| `h`, `←` | Close folder, go to its folder |
+| `l`, `→` | Open folder or file |
+| `Enter` | Open file, open/close folder |
+| `t` | Open in new tab |
+| `a` | New note in the selected folder |
+| `A` | New folder in the selected folder |
+| `r` | Rename the selected file or folder |
+| `d`, `Delete` | Delete the selected file or folder |
+| `m` | Move the selected file or folder to… |
+| `b` | Bookmark/unbookmark the selected file |
+| `Z` | Collapse/expand all |
+| `f` | Reveal file in navigation |
+
+### Search results
+
+| Keys | What they do |
+| --- | --- |
+| `j`, `↓` | Down |
+| `k`, `↑` | Up |
+| `g` | First |
+| `G` | Last |
+| `PgDn` | Page down |
+| `PgUp` | Page up |
+| `Enter` | Open the note at the line found |
+| `t` | Open it in a new tab |
+| `i` | Edit the search |
+
+### Search line
+
+All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+
+| Keys | What they do |
+| --- | --- |
+| `Enter`, `↓`, `Ctrl-n` | To the results |
+| `Esc`, `Ctrl-c` | Stop typing (to the results) |
+| `Tab` | Next panel |
+| `Shift-Tab` | Previous panel |
+
+### Bookmarks
+
+| Keys | What they do |
+| --- | --- |
+| `j`, `↓` | Down |
+| `k`, `↑` | Up |
+| `g` | First |
+| `G` | Last |
+| `Enter` | Open the file |
+| `t` | Open the file in a new tab |
+| `b` | Remove the bookmark |
+| `r` | Rename the file |
+| `m` | Move the file to… |
+
+### Note
+
+| Keys | What they do |
+| --- | --- |
+| `j`, `↓` | Scroll down |
+| `k`, `↑` | Scroll up |
+| `Ctrl-d` | Half a page down |
+| `Ctrl-u` | Half a page up |
+| `PgDn`, `Space` | Page down |
+| `PgUp` | Page up |
+| `g`, `Home` | Top |
+| `G`, `End` | Bottom |
+| `n` | Next link or task |
+| `N` | Previous link or task |
+| `Enter` | Follow link, check task, edit property |
+| `i` | Edit, in insert mode |
+| `e` | Edit, in normal mode |
+| `Ctrl-e` | Edit / reading view |
+| `Ctrl-f` | Search current file |
+| `z` | Fold/unfold heading, list item, callout |
+| `Z` | Fold all / unfold all headings and lists |
+| `P` | Add file property |
+| `T` | Change the type of the property selected |
+| `d`, `Delete` | Delete property selected, else the file |
+
+### Base
+
+Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note.
+
+| Keys | What they do |
+| --- | --- |
+| `h`, `←` | Columns to the left |
+| `l`, `→` | Columns to the right |
+| `>` | Next view |
+| `<` | Previous view |
+| `Enter` | Open the row's note |
+| `t` | Open the row's note in a new tab |
+
+### Find in note (Ctrl-f)
+
+All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+
+| Keys | What they do |
+| --- | --- |
+| `Enter`, `↓`, `Ctrl-n` | Next match |
+| `↑`, `Ctrl-p` | Previous match |
+| `Tab` | Next panel |
+| `Shift-Tab` | Previous panel |
+| `Esc`, `Ctrl-c`, `Ctrl-f` | Close the find |
+
+### File recovery
+
+j k g G move, PgUp PgDn Ctrl-d Ctrl-u scroll the snapshot.
+
+| Keys | What they do |
+| --- | --- |
+| `l`, `→`, `Enter` | The snapshots of the file |
+| `h`, `←` | Back to the files |
+| `r` | Restore the snapshot (asks first) |
+| `y` | Copy to clipboard |
+| `D` | Snapshot, or what changed since |
+| `Esc` | Close the file recovery |
+
+### Right sidebar
+
+Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline.
+
+| Keys | What they do |
+| --- | --- |
+| `j`, `↓` | Down |
+| `k`, `↑` | Up |
+| `g` | First |
+| `G` | Last |
+| `h`, `←` | View before |
+| `l`, `→` | Next view |
+| `Enter` | Open the entry (a tag: search for it) |
+| `t` | Open the note in a new tab |
+
+### Editor, normal mode
+
+All other keys are vim's: h j k l w b e 0 $ gg G { } %, i a A I o O, x dd dw D J, yy p P, u Ctrl-r, v V, / n N, f t, .
+
+| Keys | What they do |
+| --- | --- |
+| `Esc` | Back to the reading view |
+| `Ctrl-e` | Reading view for the tab, as in the window |
+| `Ctrl-s` | Save now |
+| `Tab` | Next panel |
+| `Shift-Tab` | Previous panel |
+| `Ctrl-w` | Window keys: then h, l, w, W, c |
+| `Ctrl-PgDn` | Next tab |
+| `Ctrl-PgUp` | Previous tab |
+| `F1` | Show the keys |
+| `Ctrl-c` | Quit (saves first) |
+| `Ctrl-z` | Suspend (fg comes back) |
+| `Ctrl-l` | Redraw the screen |
+| `:` | Command palette |
+
+### Editor, insert mode
+
+All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes.
+
+| Keys | What they do |
+| --- | --- |
+| `Enter` | New line, the list or quote continued |
+| `Tab` | Indent the list item (else a tab) |
+| `Shift-Tab` | Outdent the list item |
+| `Ctrl-c` | Normal mode (as Esc) |
+| `Ctrl-e` | Reading view for the tab, as in the window |
+| `Ctrl-s` | Save now |
+| `Ctrl-PgDn` | Next tab |
+| `Ctrl-PgUp` | Previous tab |
+| `F1` | Show the keys |
+
+### Editor, visual mode
+
+| Keys | What they do |
+| --- | --- |
+| `Ctrl-c` | Normal mode (as Esc) |
+| `Ctrl-e` | Reading view for the tab, as in the window |
+| `Ctrl-s` | Save now |
+| `F1` | Show the keys |
+| `:` | Command palette (for Extract) |
+
+### Editor, search
+
+| Keys | What they do |
+| --- | --- |
+| `Ctrl-c` | Stop the search (as Esc) |
+| `F1` | Show the keys |
+
+### Completion ([[ or /)
+
+| Keys | What they do |
+| --- | --- |
+| `↓`, `Ctrl-n` | Next entry |
+| `↑`, `Ctrl-p` | Previous entry |
+| `Enter`, `Tab` | Take it |
+| `Esc` | Close it |
+
+### After Ctrl-w (editor)
+
+| Keys | What they do |
+| --- | --- |
+| `h`, `←` | File tree |
+| `l`, `→` | Right sidebar |
+| `w`, `Ctrl-w` | Next panel |
+| `W` | Previous panel |
+| `c` | Close current tab |
+
+### File changed on disk
+
+| Keys | What they do |
+| --- | --- |
+| `r` | Reload: take the version on disk |
+| `o` | Overwrite: keep the version here |
+| `Ctrl-c` | Quit (the edit goes into a draft) |
+
+### Picker (command palette, quick switcher…)
+
+All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+
+| Keys | What they do |
+| --- | --- |
+| `↓`, `Ctrl-n` | Next entry |
+| `↑`, `Ctrl-p` | Previous entry |
+| `PgDn` | Page down |
+| `PgUp` | Page up |
+| `Enter` | Take it |
+| `Alt-Enter`, `Ctrl-t` | Take it; a file opens in a new tab |
+| `Esc`, `Ctrl-c` | Close |
+
+### Prompt (a name, a folder)
+
+All other keys type: Backspace, Delete, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell.
+
+| Keys | What they do |
+| --- | --- |
+| `Enter` | Done |
+| `Esc`, `Ctrl-c` | Cancel |
+
+### Question (delete)
+
+| Keys | What they do |
+| --- | --- |
+| `y`, `Enter` | Yes (Delete) |
+| `n`, `Esc`, `Ctrl-c` | No (Cancel) |
+
+### Help
+
+| Keys | What they do |
+| --- | --- |
+| `Esc`, `q`, `?` | Close |
+| `j`, `↓`, `k`, `↑`, `PgDn`, `PgUp` | Scroll |
+<!-- keys:end -->

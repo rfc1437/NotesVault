@@ -11,7 +11,7 @@ fn sandbox(name: &str) -> Vault {
 
 fn open_sandbox(app: &mut App) {
     app.menu_command("sandbox", &egui::Context::default(), &mut vec![]);
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -28,7 +28,7 @@ fn sandbox_opened_again_keeps_what_the_user_wrote() {
     fs::write(outside.0.join("kept.md"), "outside").unwrap();
     let mut app = App::new();
     open_sandbox(&mut app);
-    assert_eq!(app.vault.as_deref(), Some(&*dir.0));
+    assert_eq!(app.core.vault.root.as_deref(), Some(&*dir.0));
     assert_eq!(fs::read_to_string(dir.0.join("Welcome.md")).unwrap(), demo::WELCOME);
     let ideas = fs::read_to_string(dir.0.join("Ideas.md")).unwrap();
     let before = names(&dir.0);
@@ -50,7 +50,7 @@ fn sandbox_opened_again_keeps_what_the_user_wrote() {
     }
     for _ in 0..3 {
         open_sandbox(&mut app);
-        assert_eq!(app.vault.as_deref(), Some(&*dir.0));
+        assert_eq!(app.core.vault.root.as_deref(), Some(&*dir.0));
         assert_eq!(fs::read_to_string(dir.0.join("Welcome.md")).unwrap(), "mine");
         assert_eq!(fs::read_to_string(dir.0.join("Own.md")).unwrap(), "own");
         assert_eq!(fs::read_to_string(dir.0.join("Projects/Garden planner.md")).unwrap(), "");
@@ -90,13 +90,14 @@ fn screenshot_runs_have_a_sample_vault_of_their_own() {
         assert_eq!(fs::read_to_string(d.join("Welcome.md")).unwrap(), demo::WELCOME, "{view}");
         let mut app = App::new();
         app.shot = Some((d.join("shot.png"), 0));
+        app.core.vault.config.snapshots = false;
         app.shot_scene(d.clone(), view, &ctx);
-        app.watch = None;
-        assert_eq!(app.vault.as_deref(), Some(&*d), "{view}");
-        assert!(!app.tabs.is_empty(), "{view}");
+        *app.core.vault.watch_mut() = None;
+        assert_eq!(app.core.vault.root.as_deref(), Some(&*d), "{view}");
+        assert!(!app.core.ws.tabs.is_empty(), "{view}");
         if matches!(view, "vaults" | "switcher") {
-            assert_eq!(app.vaults[0], d, "{view}");
-            assert!(app.vaults.iter().all(|v| *v != dir.0 && !v.ends_with("notes-demo-vault")), "{view}: {:?}", app.vaults);
+            assert_eq!(app.core.vaults[0], d, "{view}");
+            assert!(app.core.vaults.iter().all(|v| *v != dir.0 && !v.ends_with("notes-demo-vault")), "{view}: {:?}", app.core.vaults);
         }
         // the run changes its vault, and stays beside the ones still there
         fs::write(d.join("Welcome.md"), format!("run {view}")).unwrap();
@@ -115,14 +116,14 @@ fn only_files_the_writer_named_are_snapshots() {
     fs::create_dir(v.0.join("Dir")).unwrap();
     fs::write(v.0.join(nested), "nested live").unwrap();
     app.rescan();
-    let root = app.recovery_dir().unwrap();
+    let root = app.core.vault.recovery_dir().unwrap();
     let _cleanup = Vault(root.clone());
     // the folder of a note: a snapshot the writer makes now, one an earlier version made
     SNAP_SECOND.set(Some(150));
-    let own = app.snap_new(rel, b"own 150").unwrap();
+    let own = app.core.vault.snap_new(rel, b"own 150").unwrap();
     SNAP_SECOND.set(None);
     assert_eq!(own.file_name().unwrap(), "150.md");
-    let dir = app.snap_dir(rel).unwrap();
+    let dir = app.core.vault.snap_dir(rel).unwrap();
     fs::write(dir.join("100.md"), "old 100").unwrap();
     // and a folder as an earlier version named it, with its snapshot
     let old = root.join("Dir%2FN.md");
@@ -147,7 +148,7 @@ fn only_files_the_writer_named_are_snapshots() {
     assert!(junk_own.len() > junk.len() && junk_own == junk_old, "{junk_own:?} {junk_old:?}");
 
     // listed: the snapshots, newest first, and nothing else
-    let times = |app: &App| app.snapshots(rel).iter().map(|s| s.ts).collect::<Vec<_>>();
+    let times = |app: &App| app.core.vault.snapshots(rel).iter().map(|s| s.ts).collect::<Vec<_>>();
     assert_eq!(times(&app), [150, 100]);
     let files = app.snapshot_files();
     let id = entry(&files, "50%.md").id.clone();
@@ -175,11 +176,11 @@ fn only_files_the_writer_named_are_snapshots() {
 
     // pruned: the snapshots past their days, and nothing else
     app.shot = None;
-    (app.snap_minutes, app.snap_days) = (5, 7);
-    app.snapped.borrow_mut().clear();
+    (app.core.vault.config.snap_minutes, app.core.vault.config.snap_days) = (5, 7);
+    app.core.vault.snapped_mut().clear();
     let later = 150 + 8 * 86400;
     SNAP_SECOND.set(Some(later));
-    app.snapshot(rel, "edited");
+    app.core.vault.snapshot(rel, "edited");
     SNAP_SECOND.set(None);
     assert_eq!(times(&app), [later]);
     let new = format!("{later}.md");
@@ -196,9 +197,9 @@ fn only_files_the_writer_named_are_snapshots() {
 fn snapshot_swapped_while_listed_is_not_followed() {
     let rel = Path::new("N.md");
     let (v, mut app) = Vault::open("snap-swapped", &[("N.md", b"live"), ("Secret.md", b"secret")]);
-    let _cleanup = Vault(app.recovery_dir().unwrap());
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     SNAP_SECOND.set(Some(100));
-    let snap = app.snap_new(rel, b"saved").unwrap();
+    let snap = app.core.vault.snap_new(rel, b"saved").unwrap();
     SNAP_SECOND.set(None);
     let ctx = egui::Context::default();
     let draw = |app: &mut App, label: &str| frame(&ctx, vec![], label, &mut |ui| app.recovery_ui(ui, &md::pal(false))).is_some();
@@ -229,10 +230,10 @@ fn snapshot_swapped_while_listed_is_not_followed() {
     // nor is it what the next snapshot is compared with, or a snapshot to remove
     app.shot = None;
     SNAP_SECOND.set(Some(100 + 30 * 86400));
-    app.snapshot(rel, "edited");
+    app.core.vault.snapshot(rel, "edited");
     SNAP_SECOND.set(None);
     assert!(fs::symlink_metadata(&snap).is_ok_and(|m| !m.is_file()));
-    assert_eq!(app.snapshots(rel).len(), 1);
+    assert_eq!(app.core.vault.snapshots(rel).len(), 1);
 
     // the file back as it was: read and restored again
     fs::remove_file(&snap).unwrap();
@@ -250,37 +251,37 @@ fn snapshot_swapped_while_listed_is_not_followed() {
 fn linked_snapshot_folder_is_nobodys() {
     let rel = Path::new("N.md");
     let (v, mut app) = Vault::open("snap-linked-dir", &[("N.md", b"live"), ("Kept.md", b"kept")]);
-    let root = app.recovery_dir().unwrap();
+    let root = app.core.vault.recovery_dir().unwrap();
     let _cleanup = Vault(root.clone());
     let foreign = Vault(v.0.with_extension("foreign"));
     fs::create_dir(&foreign.0).unwrap();
     fs::write(foreign.0.join("100.md"), "theirs").unwrap();
     fs::create_dir_all(&root).unwrap();
-    std::os::unix::fs::symlink(&foreign.0, app.snap_dir(rel).unwrap()).unwrap();
+    std::os::unix::fs::symlink(&foreign.0, app.core.vault.snap_dir(rel).unwrap()).unwrap();
     // beside it, a note with a folder of its own: as ever
     SNAP_SECOND.set(Some(100));
-    app.snap_new(Path::new("Kept.md"), b"kept saved").unwrap();
+    app.core.vault.snap_new(Path::new("Kept.md"), b"kept saved").unwrap();
 
-    assert!(app.snapshots(rel).is_empty());
+    assert!(app.core.vault.snapshots(rel).is_empty());
     let ctx = egui::Context::default();
     app.recovery_sel = Some(("N.md".into(), Some(100)));
     assert!(!click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false))));
     assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "live");
     // the writer, asked directly and after a save, long after the days are over
-    assert!(app.snap_new(rel, b"mine").is_none());
+    assert!(app.core.vault.snap_new(rel, b"mine").is_none());
     app.shot = None;
-    (app.snap_minutes, app.snap_days) = (5, 7);
+    (app.core.vault.config.snap_minutes, app.core.vault.config.snap_days) = (5, 7);
     for day in [30, 60] {
         SNAP_SECOND.set(Some(100 + day * 86400));
-        app.snapped.borrow_mut().clear();
-        app.snapshot(rel, "edited");
-        app.snapshot(Path::new("Kept.md"), &format!("kept day {day}"));
+        app.core.vault.snapped_mut().clear();
+        app.core.vault.snapshot(rel, "edited");
+        app.core.vault.snapshot(Path::new("Kept.md"), &format!("kept day {day}"));
     }
     SNAP_SECOND.set(None);
     assert_eq!(names(&foreign.0), ["100.md"]);
     assert_eq!(fs::read_to_string(foreign.0.join("100.md")).unwrap(), "theirs");
     // retention goes on where the folder is the note's own
-    let kept: Vec<i64> = app.snapshots(Path::new("Kept.md")).iter().map(|s| s.ts).collect();
+    let kept: Vec<i64> = app.core.vault.snapshots(Path::new("Kept.md")).iter().map(|s| s.ts).collect();
     assert_eq!(kept, [100 + 60 * 86400]);
     *app.snap_shown.borrow_mut() = None;
     restore_in_picker(&mut app, "Kept.md", kept[0]);

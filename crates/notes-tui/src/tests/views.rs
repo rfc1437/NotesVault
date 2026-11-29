@@ -1,0 +1,509 @@
+//! What the note's place shows besides a note, and what is done in the reading view beyond
+//! moving around: a base as a table (in its tab and embedded), the properties edited, the
+//! file recovery, the find, the folds, the vaults and the settings, a canvas as an outline,
+//! the tree's collapse and reveal, the mouse in the lists, a note with CRLF line ends.
+use super::*;
+use crate::app::{Focus, LeftView, Overlay, Question};
+use crate::keys::Ctx;
+use crate::pick::{Ask, PKind};
+use notes_core::command::Command;
+use notes_core::settings::Store;
+use notes_core::vault::AUTOSAVE;
+use notes_core::workspace::Tab;
+use ratatui::style::Modifier;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+fn note(rel: &str) -> Tab {
+    Tab::Note(rel.into())
+}
+
+fn read(d: &Dir, rel: &str) -> String {
+    fs::read_to_string(d.vault().join(rel)).unwrap()
+}
+
+fn saved(app: &mut App) {
+    app.tick(Instant::now() + AUTOSAVE * 3);
+}
+
+fn picker(app: &App) -> Option<PKind> {
+    match &app.overlay {
+        Some(Overlay::Picker(p)) => Some(p.kind.clone()),
+        _ => None,
+    }
+}
+
+fn asked(app: &App) -> Option<(Ask, String, Option<String>)> {
+    match &app.overlay {
+        Some(Overlay::Prompt(p)) => Some((p.ask.clone(), p.field.text.clone(), p.error.clone())),
+        _ => None,
+    }
+}
+
+const BOOKS: &[(&str, &str)] = &[
+    ("Books/Dune.md", "---\nauthor: Frank Herbert\nstatus: reading\npages: 612\nrating: 5\ntags: [book]\n---\nDune\n"),
+    ("Books/Emma.md", "---\nauthor: Jane Austen\nstatus: done\npages: 400\nrating: 4\ntags: [book]\n---\nEmma\n"),
+    ("Books/Ubik.md", "---\nauthor: Philip K. Dick\nstatus: done\npages: 200\nrating: 4\ntags: [book]\n---\nUbik\n"),
+    (
+        "Library.base",
+        "filters:\n  and:\n    - file.hasTag(\"book\")\nformulas:\n  ppr: \"(pages / rating).toFixed(0)\"\nproperties:\n  formula.ppr:\n    displayName: Pages per star\nviews:\n  - type: table\n    name: All\n    order: [file.name, author, status, pages, formula.ppr, rating, file.folder]\n    sort:\n      - property: pages\n        direction: DESC\n    summaries:\n      pages: Sum\n  - type: kanban\n    name: By status\n    groupBy: status\n    order: [file.name, author]\n  - type: map\n    name: Where\n",
+    ),
+    ("Reading.md", "# Reading\n\n![[Library.base#By status]]\n\n```base\nfilters: file.hasTag(\"book\")\nviews:\n  - type: table\n    name: Short\n    order: [file.name, pages]\n    limit: 1\n```\n"),
+];
+
+/// A base's tab is its view as a table: the views on top, the columns with their headings
+/// (the sort marked), the rows as the core computes them (filtered, sorted, a formula, the
+/// summary under them); `j` and `k` move the row, Enter opens its note, `t` in a new tab;
+/// `h` and `l` scroll the columns where they do not fit; `>` and `<` go to the other views.
+#[test]
+fn a_base_tab_is_a_table() {
+    let (_d, mut app) = app("basetab", BOOKS, 100, 16);
+    app.left = false;
+    app.run(Command::Open { rel: "Library.base".into(), new_tab: false });
+    assert_eq!(app.ctx(), Ctx::Base);
+    let s = screen(&app);
+    assert!(s.contains(" All  · By status · Where"), "{s}");
+    let head = s.lines().find(|l| l.contains("file name")).expect("the headings");
+    assert!(head.contains("author") && head.contains("pages  ↓") && head.contains("Pages per star"), "{head}");
+    let names: Vec<&str> = s.lines().filter_map(|l| ["Dune", "Emma", "Ubik"].into_iter().find(|n| l.trim_start().starts_with(n))).collect();
+    assert_eq!(names, ["Dune", "Emma", "Ubik"], "{s}");
+    let dune = s.lines().find(|l| l.contains("Dune")).unwrap();
+    assert!(dune.contains("Frank Herbert") && dune.contains("612") && dune.contains("122") && dune.contains("Books"), "{dune}");
+    assert!(s.lines().any(|l| l.contains("1212")), "the sum of the pages: {s}");
+    // the row selected is shown so
+    let b = buffer(&app);
+    let (x, y) = find(&b, "Dune").unwrap();
+    assert!(b[(x, y)].modifier.contains(Modifier::REVERSED));
+    typ(&mut app, "j<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Books/Emma.md"));
+    typ(&mut app, "H");
+    assert_eq!((app.core.ws.tab(), app.base_view().unwrap().sel), (Tab::Base("Library.base".into()), 1), "the tab keeps its row");
+    typ(&mut app, "Gt");
+    assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len()), (note("Books/Ubik.md"), 2));
+    typ(&mut app, "[");
+    // narrow: the columns scroll
+    app.size = (40, 16);
+    assert!(screen(&app).contains("columns 1–"), "{}", screen(&app));
+    typ(&mut app, "ll");
+    let s = screen(&app);
+    assert!(s.contains("columns 3–") && !s.contains("file name"), "{s}");
+    typ(&mut app, "hh");
+    assert!(screen(&app).contains("file name"));
+    app.size = (100, 16);
+    // the other views: the kanban board by its groups, the map's rows
+    typ(&mut app, ">");
+    let s = screen(&app);
+    assert!(s.contains("Kanban view, shown as a table") && s.contains("▾ done  2") && s.contains("▾ reading  1"), "{s}");
+    typ(&mut app, ">");
+    assert!(screen(&app).contains("Map view: the map is not shown in the terminal"));
+    typ(&mut app, "><<>");
+    assert!(screen(&app).contains("Map view"), "round to the first and back");
+}
+
+/// A base embedded in a note, as a code block or `![[x.base#View]]`, is its view as a
+/// table that fits the note; its rows are moved to as links (`n`) and open their notes.
+#[test]
+fn an_embedded_base_is_a_table_of_links() {
+    let (_d, mut app) = app("baseembed", BOOKS, 100, 30);
+    app.left = false;
+    app.run(Command::Open { rel: "Reading.md".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("▦ Library.base › By status") && s.contains("▾ done  2") && s.contains(" Short"), "{s}");
+    // the code block's view: one row (its limit)
+    let short = s.split(" Short").nth(1).unwrap();
+    assert!(short.contains("Dune") && !short.contains("Emma"), "{short}");
+    for w in [12, 30, 60] {
+        let p = crate::read::page(&app.core.vault, Path::new("Reading.md"), w, app.theme, None);
+        assert!(p.lines.iter().all(|l| l.width() <= w), "{w}");
+    }
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Books/Emma.md"), "the first row of the first group");
+}
+
+const TRIP: &str = "---\ntitle: Trip\nstart: 2026-10-09\ntags:\n  - travel\n  - lake\nbooked: false\nnested:\n  x: 1   # keep\n# a comment\ncities: [\"Berlin, Germany\", Paris]\n---\nBody\n";
+
+/// The properties: shown by type (a date as the window writes it, a checkbox, the tags);
+/// `n` moves to each; Enter edits one as a line (a date checked, a list's items between
+/// commas, a checkbox ticked at once); `P` adds one, `T` changes its type, `d` removes it
+/// (asked first). What the editor does not understand stays as it is in the file.
+#[test]
+fn properties_are_edited_added_retyped_and_removed() {
+    let (d, mut app) = app("props", &[("Trip.md", TRIP)], 100, 30);
+    app.run(Command::Open { rel: "Trip.md".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("start   Oct 9, 2026") && s.contains("booked  [ ]") && s.contains("tags    travel, lake"), "{s}");
+    let keep = |d: &Dir| {
+        let t = read(d, "Trip.md");
+        assert!(t.contains("nested:\n  x: 1   # keep\n# a comment\n") && t.ends_with("---\nBody\n"), "{t}");
+        t
+    };
+    // the date: refused as no date, taken as one
+    typ(&mut app, "nn<Enter>");
+    assert_eq!(asked(&app), Some((Ask::Prop("Trip.md".into(), "start".into()), "2026-10-09".into(), None)));
+    typ(&mut app, "<C-u>soon<Enter>");
+    assert_eq!(asked(&app).and_then(|a| a.2).as_deref(), Some("Type a date as YYYY-MM-DD."));
+    typ(&mut app, "<C-u>2026-10-12<Enter>");
+    assert!(app.overlay.is_none());
+    saved(&mut app);
+    assert!(keep(&d).contains("start: 2026-10-12\n"));
+    // the tags, as their items
+    typ(&mut app, "n<Enter>");
+    assert_eq!(asked(&app).map(|a| a.1).as_deref(), Some("travel, lake"));
+    typ(&mut app, "<C-u>#travel, hiking<Enter>");
+    saved(&mut app);
+    assert!(keep(&d).contains("tags:\n  - travel\n  - hiking\n"));
+    // a checkbox is ticked at once
+    typ(&mut app, "n<Enter>");
+    assert!(app.overlay.is_none());
+    saved(&mut app);
+    assert!(keep(&d).contains("booked: true\n"));
+    assert!(screen(&app).contains("booked  [x]"));
+    // a value the editor has no form for is not edited
+    typ(&mut app, "n<Enter>");
+    assert!(app.overlay.is_none() && app.msg.as_ref().is_some_and(|m| m.text.contains("cannot be edited")));
+    // a list's item with a comma stays whole
+    typ(&mut app, "n<Enter>");
+    assert_eq!(asked(&app).map(|a| a.1).as_deref(), Some("\"Berlin, Germany\", Paris"));
+    typ(&mut app, "<BS><BS><BS><BS><BS>Rome<Enter>");
+    saved(&mut app);
+    assert!(keep(&d).contains("cities: [\"Berlin, Germany\", Rome]\n") || keep(&d).contains("- \"Berlin, Germany\"\n  - Rome"), "{}", read(&d, "Trip.md"));
+    // a new one: its name, then its value
+    typ(&mut app, "P");
+    assert_eq!(asked(&app).map(|a| a.0), Some(Ask::NewProp("Trip.md".into())));
+    typ(&mut app, "title<Enter>");
+    assert!(asked(&app).and_then(|a| a.2).is_some_and(|e| e.contains("already")), "a name taken");
+    typ(&mut app, "<C-u>status<Enter>");
+    assert_eq!(asked(&app).map(|a| a.0), Some(Ask::Prop("Trip.md".into(), "status".into())));
+    typ(&mut app, "open<Enter>");
+    saved(&mut app);
+    assert!(keep(&d).contains("status: open\n---"));
+    // another type: the new one is the one selected
+    typ(&mut app, "T");
+    assert_eq!(picker(&app), Some(PKind::PropType("Trip.md".into(), "status".into())));
+    typ(&mut app, "checkbox<Enter>");
+    saved(&mut app);
+    assert!(keep(&d).contains("status: false\n"));
+    // removed, asked first
+    typ(&mut app, "d");
+    assert_eq!(app.overlay, Some(Overlay::Ask(Question::RemoveProp("Trip.md".into(), "status".into()))));
+    assert!(screen(&app).contains("Remove the property “status”"));
+    typ(&mut app, "n");
+    assert!(app.overlay.is_none() && read(&d, "Trip.md").contains("status:"));
+    typ(&mut app, "dy");
+    saved(&mut app);
+    assert!(!keep(&d).contains("status:"));
+    // a note whose front matter is no list of properties takes no edit, and stays
+    let bad = "---\n- a\n- b\n---\nx\n";
+    fs::write(d.vault().join("Bad.md"), bad).unwrap();
+    app.run(Command::Reload);
+    app.run(Command::Open { rel: "Bad.md".into(), new_tab: false });
+    typ(&mut app, "P");
+    typ(&mut app, "k<Enter>");
+    saved(&mut app);
+    assert_eq!(read(&d, "Bad.md"), bad);
+}
+
+/// The file recovery lists the notes with snapshots; Enter shows a note's snapshots, the one
+/// selected beside them (`D`: against the note now); `r` restores it, asked first. A
+/// snapshot kept by an earlier version is restored where the user says.
+#[test]
+fn a_snapshot_is_previewed_and_restored() {
+    let (d, mut app) = app("recovery", &[("Plan.md", "now\n"), ("Welcome.md", "w")], 100, 20);
+    let snap1 = app.core.vault.snap_new(Path::new("Plan.md"), b"first version\n").unwrap();
+    app.core.vault.snap_new(Path::new("Plan.md"), b"second version\n").unwrap();
+    typ(&mut app, ":file recovery<Enter>");
+    assert_eq!(app.ctx(), Ctx::Recovery);
+    let s = screen(&app);
+    assert!(s.contains("File recovery") && s.contains("Plan.md") && s.contains("Enter shows the snapshots"), "{s}");
+    typ(&mut app, "<Enter>");
+    let s = screen(&app);
+    assert!(s.contains("‹ Plan.md") && s.contains("second version"), "the newest first: {s}");
+    typ(&mut app, "j");
+    assert!(screen(&app).contains("first version"));
+    typ(&mut app, "D");
+    let s = screen(&app);
+    assert!(s.contains("− first version") && s.contains("+ now"), "{s}");
+    typ(&mut app, "r");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::Restore { rel, .. })) if rel == Path::new("Plan.md")));
+    typ(&mut app, "y");
+    assert_eq!(read(&d, "Plan.md"), "first version\n");
+    assert!(app.recovery.is_none() && app.msg.as_ref().is_some_and(|m| m.text.contains("is back as it was")));
+    // an earlier version's folder, whose name more than one file can mean
+    let dests: Vec<PathBuf> = vec!["Plan.md".into(), "Other.md".into()];
+    let entry = notes_core::snapshots::SnapEntry { id: "old".into(), label: "Plan.md (kept by an earlier version)".into(), dests: dests.clone(), legacy: true, dirs: vec![snap1.parent().unwrap().to_path_buf()] };
+    app.recovery = Some(crate::views::Rec { files: vec![entry], ..Default::default() });
+    typ(&mut app, "<Enter>jr");
+    assert_eq!(picker(&app), Some(PKind::RestoreTo(dests)));
+    typ(&mut app, "other<Enter>");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::Restore { rel, .. })) if rel == Path::new("Other.md")));
+    typ(&mut app, "y");
+    assert_eq!(read(&d, "Other.md"), "first version\n");
+    // Esc closes it; nothing to show is said so
+    typ(&mut app, ":file recovery<Enter>");
+    typ(&mut app, "<Esc>");
+    assert!(app.recovery.is_none() && app.ctx() == Ctx::Main);
+}
+
+/// Ctrl-f finds in the note: what is typed is marked where the reading view shows it (case
+/// and accents as the window's find takes them), the count and the match moved to shown;
+/// Enter and ↓ go to the next, ↑ to the one before, scrolling to it; Esc closes it.
+#[test]
+fn find_in_the_note_marks_and_moves_to_the_matches() {
+    let text = format!("Alpha beta\n\n{}ÄLPHA and alpha\n", "filler\n".repeat(30));
+    let (_d, mut app) = app("find", &[("Welcome.md", &text)], 80, 12);
+    typ(&mut app, "<C-f>");
+    assert_eq!(app.ctx(), Ctx::Find);
+    typ(&mut app, "alpha");
+    assert!(!app.quit, "the letters are typed");
+    assert_eq!(app.find_hits().len(), 2);
+    assert!(screen(&app).contains("Find: alpha") && screen(&app).contains("1 / 2"));
+    let b = buffer(&app);
+    let (x, y) = find(&b, "Alpha").unwrap();
+    assert!(b[(x, y)].modifier.contains(Modifier::REVERSED), "the match moved to is marked");
+    typ(&mut app, "<Enter>");
+    assert!(screen(&app).contains("2 / 2") && app.view().scroll > 20, "scrolled to it");
+    typ(&mut app, "<Up>");
+    assert!(screen(&app).contains("1 / 2"));
+    typ(&mut app, "<C-u>älpha");
+    assert_eq!(app.find_hits().len(), 1, "ä is no a");
+    typ(&mut app, "<Esc>");
+    assert!(app.find.is_none() && app.ctx() == Ctx::Main && !screen(&app).contains("Find:"));
+}
+
+/// `z` folds the heading (or list item, or callout) looked at, and opens it again; `Z` folds
+/// all headings and lists, and opens all; a link into a fold opens it.
+#[test]
+fn headings_lists_and_callouts_fold() {
+    let text = "# A\n\ntext a\n\n## B\n\n- item\n  - sub\n\n# C\n\nc\n\n> [!note]- Closed\n> hidden\n";
+    let (_d, mut app) = app("fold", &[("Welcome.md", text)], 80, 30);
+    let shown = |app: &App| screen(app);
+    typ(&mut app, "z");
+    let s = shown(&app);
+    assert!(s.contains("A …") && !s.contains("text a") && !s.contains("item") && s.contains("C"), "{s}");
+    typ(&mut app, "z");
+    assert!(shown(&app).contains("text a"));
+    typ(&mut app, "Z");
+    let s = shown(&app);
+    assert!(s.contains("A …") && s.contains("C …") && !s.contains("c\n"), "{s}");
+    typ(&mut app, "Z");
+    assert!(shown(&app).contains("sub"));
+    // a list item with what is under it
+    app.folds.insert("Welcome.md".into(), vec![6]);
+    let s = shown(&app);
+    assert!(s.contains("item …") && !s.contains("sub"), "{s}");
+    // a callout written closed opens
+    assert!(!shown(&app).contains("hidden"));
+    app.folds.insert("Welcome.md".into(), vec![13]);
+    assert!(shown(&app).contains("hidden"));
+    // a link into a fold opens it
+    app.folds.insert("Welcome.md".into(), vec![0]);
+    app.run(Command::OpenLink("Welcome#B".into()));
+    assert!(shown(&app).contains("text a") && app.folds[Path::new("Welcome.md")].is_empty());
+    // the palette's names
+    typ(&mut app, ":fold all headings<Enter>");
+    assert!(!app.folds[Path::new("Welcome.md")].is_empty());
+    typ(&mut app, ":unfold all<Enter>");
+    assert!(app.folds[Path::new("Welcome.md")].is_empty());
+}
+
+/// The vault manager: a new vault (its name, then where it goes), made and opened; one that
+/// cannot be made says why; a known vault taken off the list (not the open one).
+#[test]
+fn vaults_are_created_and_forgotten() {
+    let (d, mut app) = app("manage", &[("Welcome.md", "w")], 100, 20);
+    let old = d.vault();
+    app.core.vaults.push(old.clone());
+    typ(&mut app, ":manage vaults<Enter>");
+    assert_eq!(picker(&app), Some(PKind::ManageVaults));
+    typ(&mut app, "create new<Enter>");
+    assert_eq!(asked(&app).map(|a| a.0), Some(Ask::VaultName));
+    typ(&mut app, "<Enter>");
+    assert!(asked(&app).and_then(|a| a.2).is_some(), "a name is needed");
+    typ(&mut app, "Fresh<Enter>");
+    assert_eq!(asked(&app).map(|a| a.0), Some(Ask::VaultParent("Fresh".into())));
+    // a file is no place for a vault
+    fs::write(d.0.join("afile"), "x").unwrap();
+    typ(&mut app, &format!("<C-u>{}<Enter>", d.0.join("afile").display()));
+    assert!(asked(&app).and_then(|a| a.2).is_some_and(|e| e.contains("could not be made")), "{:?}", asked(&app));
+    typ(&mut app, &format!("<C-u>{}<Enter>", d.0.display()));
+    *app.core.vault.watch_mut() = None;
+    assert!(app.overlay.is_none());
+    assert_eq!(app.core.vault.root.as_deref(), Some(d.0.join("Fresh").as_path()));
+    assert!(app.core.vaults.contains(&old) && app.core.vaults.contains(&d.0.join("Fresh")));
+    typ(&mut app, ":manage vaults<Enter>");
+    let names: Vec<String> = match &app.overlay {
+        Some(Overlay::Picker(p)) => crate::pick::items(&app, p).into_iter().map(|i| i.name).collect(),
+        _ => vec![],
+    };
+    assert!(names.contains(&"Remove from list: V".to_string()) && !names.contains(&"Remove from list: Fresh".to_string()), "{names:?}");
+    typ(&mut app, "remove from<Enter>");
+    assert!(!app.core.vaults.contains(&old) && picker(&app) == Some(PKind::ManageVaults), "the list stays");
+}
+
+/// The settings the terminal offers: each changed from the list (a switch at once, a text
+/// asked for, a number checked), applied, and written to the settings file at once, where
+/// the window reads them on its next start.
+#[test]
+fn settings_are_changed_and_saved() {
+    let (d, mut app) = app("settings", &[("Welcome.md", "w")], 100, 24);
+    app.core.store = Some(Store::at(d.0.join("data")));
+    let stored = |d: &Dir| Store::at(d.0.join("data")).load().0;
+    typ(&mut app, ":open settings<Enter>");
+    assert_eq!(picker(&app), Some(PKind::Settings));
+    let s = screen(&app);
+    assert!(s.lines().any(|l| l.contains("Readable line length") && l.contains("on")), "{s}");
+    for (name, check) in [
+        ("default view", Box::new(|s: &notes_core::settings::Settings| s.reading) as Box<dyn Fn(&notes_core::settings::Settings) -> bool>),
+        ("default editing", Box::new(|s| s.source_mode)),
+        ("readable", Box::new(|s| !s.readable)),
+        ("smart quotes", Box::new(|s| s.smart_quotes)),
+        ("smart dashes", Box::new(|s| s.smart_dashes)),
+        ("text replacement", Box::new(|s| s.text_replace)),
+    ] {
+        typ(&mut app, &format!("<C-u>{name}<Enter>"));
+        assert_eq!(picker(&app), Some(PKind::Settings), "{name}: the list stays");
+        assert!(check(&stored(&d)), "{name} saved");
+    }
+    assert!(app.core.ws.default_reading && app.core.stored.smart_quotes);
+    // texts and numbers
+    typ(&mut app, "<C-u>template folder<Enter>");
+    assert_eq!(asked(&app).map(|a| (a.0, a.1)), Some((Ask::Pref(crate::pick::PrefText::TemplateFolder), "Templates".into())));
+    typ(&mut app, "Tpl<Enter>");
+    assert_eq!((stored(&d).template_folder, app.core.vault.config.template_folder.clone()), ("Tpl".to_string(), "Tpl".to_string()));
+    assert_eq!(picker(&app), Some(PKind::Settings));
+    typ(&mut app, "<C-u>snapshot interval<Enter>0<Enter>");
+    assert!(asked(&app).and_then(|a| a.2).is_some_and(|e| e.contains("1 to 120")));
+    typ(&mut app, "<C-u>15<Enter>");
+    assert_eq!(stored(&d).snapshot_minutes, 15);
+    typ(&mut app, "<C-u>keep for<Enter>30<Enter><C-u>attachments<Enter>files<Enter><C-u>unique<Enter>Inbox<Enter>");
+    let s = stored(&d);
+    assert_eq!((s.snapshot_days, s.attachment_folder.as_str(), s.unique_folder.as_str()), (30, "files", "Inbox"));
+    // the language, at once
+    typ(&mut app, "<C-u>language<Enter>");
+    assert_eq!(picker(&app), Some(PKind::Language));
+    typ(&mut app, "deutsch<Enter>");
+    assert_eq!((notes_core::i18n::lang(), stored(&d).language, picker(&app)), (1, 1, Some(PKind::Settings)));
+    typ(&mut app, "<C-u>sprache<Enter>english<Enter>");
+    assert_eq!(notes_core::i18n::lang(), 0);
+    typ(&mut app, "<Esc>");
+}
+
+/// A readable line length (the default) keeps the note in a column of its own width in the
+/// middle; without it the note takes the whole width.
+#[test]
+fn a_readable_line_length_caps_the_column() {
+    let long = "word ".repeat(60);
+    let (_d, mut app) = app("readable", &[("Welcome.md", long.as_str())], 140, 10);
+    app.left = false;
+    assert_eq!(app.main_size().0, crate::views::READABLE);
+    let s = screen(&app);
+    assert!(s.lines().nth(4).unwrap().starts_with(&" ".repeat(20)), "in the middle: {s}");
+    app.run(Command::SetPref(notes_core::settings::Pref::Readable(false)));
+    assert_eq!(app.main_size().0, 138);
+}
+
+const BOARD: &str = r##"{"nodes":[
+{"id":"g","type":"group","x":0,"y":200,"width":600,"height":400,"label":"Later"},
+{"id":"t","type":"text","x":0,"y":0,"width":200,"height":100,"text":"# Start\nSome **bold** and [[Plan]]"},
+{"id":"f","type":"file","x":20,"y":250,"width":200,"height":100,"file":"Plan.md"},
+{"id":"u","type":"link","x":300,"y":250,"width":200,"height":100,"url":"https://example.org"}],
+"edges":[{"id":"e","fromNode":"t","toNode":"f","label":"next"}]}"##;
+
+/// A canvas is an outline of its cards, said to be one: text cards as Markdown, groups as
+/// headings over their cards, file cards and web cards as links, then the arrows. In its
+/// tab and embedded in a note.
+#[test]
+fn a_canvas_is_an_outline() {
+    let (_d, mut app) = app("canvas", &[("Board.canvas", BOARD), ("Plan.md", "plan"), ("Welcome.md", "![[Board.canvas]]\n")], 100, 30);
+    app.left = false;
+    app.run(Command::Open { rel: "Board.canvas".into(), new_tab: false });
+    let s = screen(&app);
+    for want in ["Outline of a canvas — its layout is not shown.", "│ Start", "│ Some bold and Plan", "▣ Later", "  ▤ Plan.md", "  ↗ https://example.org", "Arrows", "Start → Plan (next)"] {
+        assert!(s.contains(want), "{want}: {s}");
+    }
+    assert!(!s.contains("**"), "the Markdown is read");
+    // the links: the one in the text, the file card, the web card
+    typ(&mut app, "nn<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Plan.md"));
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("┃ ▦ Board.canvas") && s.contains("▣ Later"), "{s}");
+}
+
+/// In the tree `Z` closes all folders (and opens all again); `f` shows the file of the note
+/// in the tree, its folders opened.
+#[test]
+fn the_tree_collapses_and_reveals_the_file_shown() {
+    let (_d, mut app) = app("reveal", &[("Welcome.md", "w"), ("A/B/Deep.md", "d"), ("C/x.md", "x")], 100, 20);
+    app.run(Command::Open { rel: "A/B/Deep.md".into(), new_tab: false });
+    typ(&mut app, "<Tab>Z");
+    let rows: Vec<String> = app.tree_rows().into_iter().map(|r| r.name).collect();
+    assert_eq!(rows, ["A", "C", "Welcome"]);
+    typ(&mut app, "f");
+    assert_eq!((app.tree_sel.as_deref(), app.focus), (Some(Path::new("A/B/Deep.md")), Focus::Tree));
+    assert!(app.tree_rows().iter().any(|r| r.name == "Deep") && !app.tree_rows().iter().any(|r| r.name == "x"));
+    typ(&mut app, "Z");
+    assert!(app.collapsed.is_empty());
+    typ(&mut app, ":reveal file<Enter>");
+    assert_eq!(app.left_view, LeftView::Files);
+}
+
+/// In the note `d` (or Delete) asks before the file goes to the trash.
+#[test]
+fn the_note_shown_is_deleted_with_a_key() {
+    let (d, mut app) = app("delkey", &[("Welcome.md", "w"), ("Other.md", "o")], 100, 20);
+    assert_eq!(app.core.ws.tab(), note("Welcome.md"));
+    typ(&mut app, "d");
+    assert_eq!(app.overlay, Some(Overlay::Confirm("Welcome.md".into())));
+    typ(&mut app, "n<Del>");
+    assert_eq!(app.overlay, Some(Overlay::Confirm("Welcome.md".into())));
+    typ(&mut app, "y");
+    assert!(!d.vault().join("Welcome.md").exists() && d.vault().join("Other.md").exists());
+}
+
+/// A click in the search, the bookmarks and the right sidebar opens the entry under it; the
+/// wheel moves through those lists.
+#[test]
+fn the_mouse_opens_entries_of_the_lists() {
+    let (_d, mut app) = app("mouselists", &[("Welcome.md", "see [[Plan]]"), ("Plan.md", "# Plan\n\nback [[Welcome]]"), ("Other.md", "plan here")], 100, 20);
+    typ(&mut app, "/plan<Esc>");
+    let b = buffer(&app);
+    let (x, y) = find(&b, "Other").expect("a result");
+    app.apply(crate::keys::Act::Click(x, y));
+    assert_eq!(app.core.ws.tab(), note("Other.md"));
+    app.run(Command::ToggleBookmark(Some("Plan.md".into())));
+    typ(&mut app, "M");
+    let b = buffer(&app);
+    let (x, y) = find(&b, "Plan").unwrap();
+    app.apply(crate::keys::Act::Click(x, y));
+    assert_eq!(app.core.ws.tab(), note("Plan.md"));
+    typ(&mut app, "B");
+    // the right sidebar: "Linked mentions 1", then the note that links here
+    let list = crate::draw::list_area(app.areas().unwrap().right.unwrap(), false);
+    let (x, y) = (list.x + 1, list.y + 1);
+    assert!(screen(&app).lines().nth(y as usize).unwrap().contains("Welcome"), "{}", screen(&app));
+    app.apply(crate::keys::Act::Wheel { x, y, down: true });
+    assert_eq!(app.right_sel, 1);
+    app.apply(crate::keys::Act::Wheel { x, y, down: false });
+    app.apply(crate::keys::Act::Click(x, y));
+    assert_eq!(app.core.ws.tab(), note("Welcome.md"));
+}
+
+/// A note whose lines end in CRLF is edited without the `\r`s; left unedited it is not
+/// written, edited it keeps CRLF on every line.
+#[test]
+fn a_crlf_note_is_edited_without_carriage_returns() {
+    let (d, mut app) = app("crlf", &[("Welcome.md", "one\r\ntwo\r\n")], 80, 12);
+    typ(&mut app, "e");
+    let rows: Vec<String> = app.editor().unwrap().state.borrow().lines.iter_row().map(|r| r.iter().collect()).collect();
+    assert_eq!(rows, ["one", "two", ""]);
+    typ(&mut app, "<Esc>");
+    saved(&mut app);
+    assert!(app.core.vault.dirty().is_empty() && read(&d, "Welcome.md") == "one\r\ntwo\r\n");
+    typ(&mut app, "eA!<Enter>new<Esc>");
+    saved(&mut app);
+    assert_eq!(read(&d, "Welcome.md"), "one!\r\nnew\r\ntwo\r\n");
+    // the cursor's place in the text counts the `\r`s (a completion there finds what is typed)
+    typ(&mut app, "jA [[We");
+    assert!(app.offer().is_some_and(|o| o.query == "We"), "{:?}", app.offer());
+}

@@ -1,8 +1,9 @@
 //! Split panes, stacked tabs, pop-out windows and the web viewer.
 //!
-//! The focused pane's tabs live in `App::tabs`/`active`/`hist`; the others wait in `App::panes`.
+//! The focused pane's tabs are the core's (`Workspace::tabs`/`active`/`hist`); the others wait
+//! in `App::panes`.
 //! To draw or change another pane its state is swapped in, so all tab code keeps working on
-//! `self.tabs`.
+//! `self.core.ws.tabs`.
 use super::*;
 
 pub(crate) const POPOUT_PANE: usize = usize::MAX;
@@ -31,21 +32,14 @@ pub struct PopOut {
     pane: Pane,
 }
 
-pub fn tab_title(t: &Tab) -> String {
-    match t {
-        Tab::Note(r) | Tab::Canvas(r) | Tab::Base(r) | Tab::File(r) => r.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-        Tab::Graph => crate::i18n::tr("Graph view").into(),
-        Tab::Empty => crate::i18n::tr("New tab").into(),
-        Tab::Web(u) => u.split("://").nth(1).unwrap_or(u).split('/').next().unwrap_or(u).to_string(),
-    }
-}
+pub use notes_core::workspace::tab_title;
 
 impl App {
     fn swap_with(&mut self, p: &mut Pane) {
-        std::mem::swap(&mut self.tabs, &mut p.tabs);
-        std::mem::swap(&mut self.active, &mut p.active);
-        std::mem::swap(&mut self.hist, &mut p.hist);
-        std::mem::swap(&mut self.hist_pos, &mut p.hist_pos);
+        std::mem::swap(&mut self.core.ws.tabs, &mut p.tabs);
+        std::mem::swap(&mut self.core.ws.active, &mut p.active);
+        std::mem::swap(&mut self.core.ws.hist, &mut p.hist);
+        std::mem::swap(&mut self.core.ws.hist_pos, &mut p.hist_pos);
         std::mem::swap(&mut self.stacked, &mut p.stacked);
     }
 
@@ -56,16 +50,40 @@ impl App {
     }
 
     /// Every tab that is shown: in all panes and windows.
+    #[cfg(test)]
     pub(crate) fn each_shown_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
         let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
-        self.tabs.iter_mut().chain(panes.flat_map(|p| p.tabs.iter_mut())).map(|t| &mut t.tab).for_each(f);
+        self.core.ws.tabs.iter_mut().chain(panes.flat_map(|p| p.tabs.iter_mut())).map(|t| &mut t.tab).for_each(f);
     }
 
     /// Every tab there is: in all panes and windows, shown or in a history.
+    #[cfg(test)]
     pub(crate) fn each_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
+        self.core.ws.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.core.ws.hist).for_each(&mut *f);
+        self.each_other_tab(f);
+    }
+
+    /// Every tab of the other panes and windows (those of the core's `Workspace` aside),
+    /// shown or in a history.
+    pub(crate) fn each_other_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
         let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
-        let tabs = panes.flat_map(|p| p.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut p.hist));
-        self.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.hist).chain(tabs).for_each(f);
+        panes.flat_map(|p| p.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut p.hist)).for_each(f);
+    }
+
+    /// Every tab shown in the other panes and windows.
+    pub(crate) fn each_other_shown_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
+        let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
+        panes.flat_map(|p| p.tabs.iter_mut()).map(|t| &mut t.tab).for_each(f);
+    }
+
+    /// The files shown in the other panes and windows (`Docs::shown_elsewhere`); none while a
+    /// pop-out is drawn: the main pane and the other pop-outs are off `App` meanwhile.
+    pub(crate) fn shown_elsewhere(&self) -> Option<Vec<PathBuf>> {
+        if self.pane_key == POPOUT_PANE {
+            return None;
+        }
+        let panes = self.panes.iter().chain(self.popouts.iter().map(|w| &w.pane));
+        Some(panes.flat_map(|p| p.tabs.iter()).filter_map(|t| t.tab.file().cloned()).collect())
     }
 
     /// Make pane `i` the one that menus, shortcuts and commands work on.
@@ -94,10 +112,10 @@ impl App {
             return;
         }
         self.panes.remove(self.focus);
-        self.tabs.clear();
-        self.hist.clear();
-        self.active = 0;
-        self.hist_pos = 0;
+        self.core.ws.tabs.clear();
+        self.core.ws.hist.clear();
+        self.core.ws.active = 0;
+        self.core.ws.hist_pos = 0;
         self.stacked = false;
         self.focus = self.focus.min(self.panes.len() - 1);
         // the pane at `focus` holds real tabs now; take them in, leaving a placeholder
@@ -108,7 +126,7 @@ impl App {
     /// File ▸ New Window: an empty tab in a window of its own.
     pub(crate) fn new_window(&mut self) {
         self.popout_n += 1;
-        self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::single(Tab::Empty, self.default_mode) });
+        self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::single(Tab::Empty, self.core.ws.default_mode) });
     }
 
     /// Move the current tab into its own window.
@@ -117,111 +135,62 @@ impl App {
             return;
         }
         // the tab itself moves: what it holds (an address being typed) goes along
-        let Some(tab) = self.apply_close(self.active) else { return };
+        let Some(tab) = self.apply_close(self.core.ws.active) else { return };
         self.popout_n += 1;
         self.popouts.push(PopOut { id: egui::ViewportId::from_hash_of(("popout", self.popout_n)), pane: Pane::of(tab) });
     }
 
-    /// Take the tab at `i` out of the focused pane.
+    /// Take the tab at `i` out of the focused pane (`Workspace::take`); its last one closes
+    /// the pane, where there are others.
     fn apply_close(&mut self, i: usize) -> Option<TabS> {
-        if i >= self.tabs.len() {
-            return None;
+        if self.last_of_panes(i) {
+            let tab = self.core.ws.tabs.remove(i);
+            self.close_pane();
+            return Some(tab);
         }
-        let tab = self.tabs.remove(i);
-        if self.tabs.is_empty() {
-            if self.panes.len() > 1 {
-                self.close_pane();
-                return Some(tab);
-            }
-            self.tabs.push(TabS::new(Tab::Empty, self.default_mode));
-        }
-        if self.active >= i && self.active > 0 {
-            self.active -= 1;
-        }
-        self.active = self.active.min(self.tabs.len() - 1);
-        Some(tab)
+        self.core.ws.take(i)
     }
 
-    /// Let go of the canvases and bases no tab shows any more, in any pane or window: the
-    /// document, the text its file was known to hold, and what else is kept per file. A tab
-    /// opened on the file later reads it anew. One stays while it is still needed without a
-    /// tab: an edit of it is not on disk yet (also one its canvas has not handed on yet), a
-    /// conflict about it waits for an answer, a cell of it holds typed text, or it is held
-    /// for an edit made from outside it (`held`). It goes once that is settled. Called
-    /// whenever tabs went, and once a frame for what was settled meanwhile (a save that went
-    /// through on a later try).
+    /// The tab at `i` is the last one of the focused pane, and there are other panes.
+    fn last_of_panes(&self, i: usize) -> bool {
+        i < self.core.ws.tabs.len() && self.core.ws.tabs.len() == 1 && self.panes.len() > 1
+    }
+
+    /// Let go of the canvases and bases no tab shows any more, in any pane or window
+    /// (`Core::release`). Called whenever tabs went, and once a frame for what was settled
+    /// meanwhile (a save that went through on a later try).
     pub(crate) fn release_closed(&mut self) {
-        // While drawing a pop-out the main pane and the other pop-outs are temporarily off App.
-        // The end-of-frame sweep sees all of them again.
-        if self.pane_key == POPOUT_PANE {
-            return;
-        }
-        if self.known.is_empty() && self.written.is_empty() && self.canvases.is_empty() && self.bases.is_empty() {
-            return;
-        }
-        let mut shown: HashSet<PathBuf> = HashSet::new();
-        self.each_shown_tab(&mut |t| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = t {
-                shown.insert(p.clone());
-            }
-        });
-        let gone: Vec<PathBuf> = (self.known.keys().chain(self.canvases.keys()).chain(self.bases.keys()))
-            .filter(|rel| !shown.contains(*rel) && !self.dirty.contains_key(*rel) && !self.conflicts.contains(rel) && !self.held.contains(*rel))
-            .filter(|rel| !self.canvases.get(*rel).is_some_and(|c| c.dirty))
-            .filter(|rel| !self.bases.get(*rel).is_some_and(|(_, st)| st.edit.is_some() || st.draft.is_some()))
-            .cloned()
-            .collect();
-        for rel in gone {
-            self.canvases.remove(&rel);
-            self.bases.remove(&rel);
-            self.known.remove(&rel);
-            self.unreadable.retain(|p| *p != rel); // asked of the file again when it is opened
-        }
-        // the copy of a saved file is kept for the watcher only while the file is shown or held
-        self.written.retain(|rel, _| shown.contains(rel) || self.known.contains_key(rel));
+        self.with_core(|c, d| c.release(d));
     }
 
+    /// Close the tab at `i` (`usize::MAX`: the active one): `Command::CloseTab`, unless it is
+    /// the last one of a pane among others, which closes the pane.
     pub(crate) fn close_tab(&mut self, i: usize) {
+        let i = if i == usize::MAX { self.core.ws.active } else { i };
+        if !self.last_of_panes(i) {
+            return self.run_cmd(Command::CloseTab(Some(i)));
+        }
         self.flush();
         self.live_edit = None;
-        let i = if i == usize::MAX { self.active } else { i };
         self.apply_close(i);
         self.release_closed();
     }
 
-    /// Put the tab at `from` into slot `to` of the current order (0 = first, `tabs.len()` = last).
-    /// The active tab stays active.
+    /// Put the tab at `from` into slot `to` of the current order (`Command::MoveTab`).
+    #[cfg(test)]
     pub(crate) fn move_tab(&mut self, from: usize, to: usize) {
-        let n = self.tabs.len();
-        if from >= n || to > n {
-            return;
-        }
-        let to = if to > from { to - 1 } else { to };
-        if to == from {
-            return;
-        }
-        let t = self.tabs.remove(from);
-        self.tabs.insert(to, t);
-        self.active = if self.active == from {
-            to
-        } else if from < self.active && self.active <= to {
-            self.active - 1
-        } else if to <= self.active && self.active < from {
-            self.active + 1
-        } else {
-            self.active
-        };
+        self.run_cmd(Command::MoveTab { from, to });
     }
 
-    /// Tab headers of the pane whose tabs are in `self.tabs`.
+    /// Tab headers of the pane whose tabs are in `self.core.ws.tabs`.
     pub(crate) fn tab_strip(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>, avail: f32, h: f32, salt: usize) {
-        let tw = (avail.max(100.0) / self.tabs.len().max(1) as f32).clamp(60.0, 230.0);
-        let mut rects = Vec::with_capacity(self.tabs.len());
+        let tw = (avail.max(100.0) / self.core.ws.tabs.len().max(1) as f32).clamp(60.0, 230.0);
+        let mut rects = Vec::with_capacity(self.core.ws.tabs.len());
         // the tab being dragged along the strip, and whether it was dropped this frame
         let mut drag: Option<(usize, bool)> = None;
-        for (i, t) in self.tabs.iter().enumerate() {
+        for (i, t) in self.core.ws.tabs.iter().enumerate() {
             let title = tab_title(&t.tab);
-            let on = i == self.active;
+            let on = i == self.core.ws.active;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, h), Sense::click_and_drag());
             rects.push(r);
             if resp.dragged() || resp.drag_stopped() {
@@ -282,7 +251,7 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 egui::Area::new(Id::new(("tabdrag", salt))).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(ui.ctx(), |ui| {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-                        ui.label(tab_title(&self.tabs[from].tab));
+                        ui.label(tab_title(&self.core.ws.tabs[from].tab));
                     });
                 });
             }
@@ -356,17 +325,17 @@ impl App {
 
     /// One pane: the active tab, or all its tabs side by side when stacked.
     fn pane_body(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
-        if !self.stacked || self.tabs.len() < 2 {
+        if !self.stacked || self.core.ws.tabs.len() < 2 {
             self.main_area(ui, acts, p);
             return;
         }
         // stacked tabs: every tab is a column with its title on a vertical spine
-        let n = self.tabs.len();
+        let n = self.core.ws.tabs.len();
         let avail = ui.available_width();
         let spine = 30.0;
         let colw = ((avail - spine * n as f32) / n as f32).max(480.0);
         let height = ui.available_height();
-        let (keep, pane_keys) = (self.active, self.keys_here);
+        let (keep, pane_keys) = (self.core.ws.active, self.keys_here);
         egui::ScrollArea::horizontal().id_salt("stack").auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -374,7 +343,7 @@ impl App {
                     let (sr, sresp) = ui.allocate_exact_size(Vec2::new(spine, height), Sense::click());
                     ui.painter().rect_filled(sr, 0.0, if j == keep { p.bg } else { p.side });
                     ui.painter().vline(sr.left(), sr.y_range(), Stroke::new(1.0, p.border));
-                    let g = ui.painter().layout_no_wrap(tab_title(&self.tabs[j].tab), FontId::proportional(13.0), if j == keep { p.text } else { p.muted });
+                    let g = ui.painter().layout_no_wrap(tab_title(&self.core.ws.tabs[j].tab), FontId::proportional(13.0), if j == keep { p.text } else { p.muted });
                     let pos = Pos2::new(sr.center().x + g.size().y / 2.0, sr.top() + 12.0);
                     ui.painter().add(egui::epaint::TextShape::new(pos, g, p.text).with_angle(std::f32::consts::FRAC_PI_2));
                     if sresp.clicked() {
@@ -383,7 +352,7 @@ impl App {
                     let (cr, _) = ui.allocate_exact_size(Vec2::new(colw, height), Sense::hover());
                     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(cr).id_salt(("stackcol", j)).layout(egui::Layout::top_down(Align::Min)));
                     cui.set_clip_rect(cr.intersect(ui.clip_rect()));
-                    self.active = j;
+                    self.core.ws.active = j;
                     self.keys_here = pane_keys && j == keep;
                     let mut a = vec![];
                     self.main_area(&mut cui, &mut a, p);
@@ -395,7 +364,7 @@ impl App {
                 }
             });
         });
-        self.active = keep;
+        self.core.ws.active = keep;
         self.keys_here = pane_keys;
     }
 
@@ -428,16 +397,16 @@ impl App {
                 let ctx2 = ui.ctx().clone();
                 for a in acts {
                     if let Act::CloseTab(i) = a {
-                        let i = if i == usize::MAX { self.active } else { i };
-                        if i < self.tabs.len() {
-                            self.tabs.remove(i);
+                        let i = if i == usize::MAX { self.core.ws.active } else { i };
+                        if i < self.core.ws.tabs.len() {
+                            self.core.ws.tabs.remove(i);
                         }
-                        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+                        self.core.ws.active = self.core.ws.active.min(self.core.ws.tabs.len().saturating_sub(1));
                         continue;
                     }
                     self.apply(a, &ctx2);
                 }
-                if ui.input(|i| i.viewport().close_requested()) || self.tabs.is_empty() {
+                if ui.input(|i| i.viewport().close_requested()) || self.core.ws.tabs.is_empty() {
                     open = false;
                 }
                 self.swap_with(&mut pane);
@@ -520,7 +489,7 @@ impl App {
                         }
                         ui.separator();
                         ui.menu_button(tr("Copy path"), |ui| {
-                            let vault = self.vault.clone().unwrap_or_default();
+                            let vault = self.core.vault.root.clone().unwrap_or_default();
                             for (label, text) in [
                                 ("Copy NotesVault URL", self.uri_for(&cur)),
                                 ("Copy relative path", rel_str(&cur)),
@@ -561,7 +530,7 @@ impl App {
             });
         });
 
-        let vault = self.vault.clone().unwrap_or_default();
+        let vault = self.core.vault.root.clone().unwrap_or_default();
         let size = self.font_size;
         match tab.clone() {
             Tab::Empty => {
@@ -583,7 +552,7 @@ impl App {
                     }
                 });
             }
-            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Base(rel) if self.unreadable.contains(&rel) => {
+            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Base(rel) if self.core.vault.unreadable().contains(&rel) => {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("“{}” could not be read. It is not shown and stays untouched.").replace("{}", &rel_str(&rel))).color(p.muted)));
             }
@@ -599,7 +568,7 @@ impl App {
                 });
             }
             Tab::Base(rel) => {
-                let ix = self.base_index();
+                let ix = self.core.vault.base_index();
                 let this = ix.rel_index(&rel);
                 let folder = rel.parent().map(rel_str).unwrap_or_default();
                 bases::ui::set_vault(&vault);
@@ -618,11 +587,11 @@ impl App {
                 let mut outs = vec![];
                 let mut save = false;
                 {
-                    let ix = self.link_index();
+                    let ix = self.core.vault.link_index();
                     let resolve = |t: &str| ix.resolve(t);
                     let rx = Rx::new(p, size, &vault, &resolve);
-                    let (notes, note_ix) = (&self.notes, &self.note_ix);
-                    let note_text = |f: &str| find_note(notes, note_ix, Path::new(f)).map(|i| notes[i].text.clone());
+                    let vault = &self.core.vault;
+                    let note_text = |f: &str| vault.note(Path::new(f)).map(|n| n.text.clone());
                     if let Some(view) = self.canvases.get_mut(&rel) {
                         outs = canvas::show(ui, view, &rx, &note_text);
                         // a change is saved once the pointer lets go, not in the middle of a drag
@@ -653,7 +622,7 @@ impl App {
     /// Both belong to the tab (`TabS::id`), not to where it is drawn: they stay with it when
     /// tabs around it close, when it is moved along the strip or into a window of its own.
     fn web_view(&mut self, ui: &mut egui::Ui, url: &str, p: &Pal) {
-        let Some(key) = self.tabs.get(self.active).map(|t| t.id) else { return };
+        let Some(key) = self.core.ws.tabs.get(self.core.ws.active).map(|t| t.id) else { return };
         let buf = self.web_buf(key, url);
         let mut go = None;
         ui.horizontal(|ui| {
@@ -676,7 +645,7 @@ impl App {
         let rect = ui.available_rect_before_wrap();
         ui.allocate_rect(rect, Sense::hover());
         if let Some(u) = go {
-            self.web_go(self.active, &u);
+            self.web_go(self.core.ws.active, &u);
         }
         let url = match self.tab() {
             Tab::Web(u) => u,
@@ -708,7 +677,7 @@ impl App {
     /// Enter in the address field of the tab at `i`: that tab goes to what was typed.
     fn web_go(&mut self, i: usize, typed: &str) {
         let u = web_address(typed);
-        if let Some(t) = self.tabs.get_mut(i) {
+        if let Some(t) = self.core.ws.tabs.get_mut(i) {
             self.web_bufs.insert(t.id, (u.clone(), u.clone()));
             t.tab = Tab::Web(u);
         }
@@ -718,7 +687,7 @@ impl App {
     /// What is kept for a tab that is not among them is let go: typed text, the native view.
     fn web_tabs(&self) -> (HashSet<u64>, HashSet<u64>) {
         let web = |tabs: &[TabS]| tabs.iter().filter(|t| matches!(t.tab, Tab::Web(_))).map(|t| t.id).collect::<Vec<_>>();
-        let main: HashSet<u64> = web(&self.tabs).into_iter().chain(self.panes.iter().flat_map(|p| web(&p.tabs))).collect();
+        let main: HashSet<u64> = web(&self.core.ws.tabs).into_iter().chain(self.panes.iter().flat_map(|p| web(&p.tabs))).collect();
         let all = main.iter().copied().chain(self.popouts.iter().flat_map(|w| web(&w.pane.tabs))).collect();
         (all, main)
     }
@@ -730,10 +699,10 @@ impl App {
     // ponytail: hidden whole, wherever the thing on top stands; compare the rectangles if a
     // page should stay visible beside a small menu
     fn web_covered(&self, ctx: &egui::Context) -> bool {
-        (self.vault.is_none() || self.manage)
+        (self.core.vault.root.is_none() || self.manage)
             || (self.settings || self.help || self.release_notes || self.debug_info || self.devtools || self.quit_ask)
-            || (self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some() || self.error.is_some() || self.watch_error.is_some())
-            || !(self.conflicts.is_empty() && self.link_choices.is_empty())
+            || (self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some() || self.error.is_some() || self.core.vault.watch_error().is_some())
+            || !(self.core.vault.conflicts().is_empty() && self.link_choices.is_empty())
             || egui::Popup::is_any_open(ctx)
     }
 
@@ -873,22 +842,22 @@ mod tests {
         app.open(PathBuf::from("a.md"), false);
         app.open(PathBuf::from("b.md"), true);
         app.open(PathBuf::from("c.md"), true);
-        let order = |app: &App| app.tabs.iter().map(|t| tab_title(&t.tab)).collect::<Vec<_>>();
-        assert_eq!((order(&app), app.active), (vec!["a".to_string(), "b".into(), "c".into()], 2));
+        let order = |app: &App| app.core.ws.tabs.iter().map(|t| tab_title(&t.tab)).collect::<Vec<_>>();
+        assert_eq!((order(&app), app.core.ws.active), (vec!["a".to_string(), "b".into(), "c".into()], 2));
         // the active tab moves to the front and stays active
         app.move_tab(2, 0);
-        assert_eq!((order(&app), app.active), (vec!["c".to_string(), "a".into(), "b".into()], 0));
+        assert_eq!((order(&app), app.core.ws.active), (vec!["c".to_string(), "a".into(), "b".into()], 0));
         // another tab moves past the active one, which keeps its identity
         app.move_tab(1, 3);
         assert_eq!((order(&app), app.tab()), (vec!["c".to_string(), "b".into(), "a".into()], Tab::Note(PathBuf::from("c.md"))));
-        app.active = 2;
+        app.core.ws.active = 2;
         app.move_tab(0, 2);
         assert_eq!((order(&app), app.tab()), (vec!["b".to_string(), "c".into(), "a".into()], Tab::Note(PathBuf::from("a.md"))));
         // dropping on its own slot or out of range changes nothing
         app.move_tab(1, 1);
         app.move_tab(1, 2);
         app.move_tab(7, 0);
-        assert_eq!((order(&app), app.active), (vec!["b".to_string(), "c".into(), "a".into()], 2));
+        assert_eq!((order(&app), app.core.ws.active), (vec!["b".to_string(), "c".into(), "a".into()], 2));
         // the saved session carries the new order
         let session = app.session();
         let lines: Vec<&str> = session.lines().map(|l| l.split('\t').last().unwrap_or("")).collect();
@@ -914,14 +883,14 @@ mod tests {
         }
         let mut app = App::new();
         app.open_vault(dir.clone());
-        app.watch = None;
+        *app.core.vault.watch_mut() = None;
         app.open("A.md".into(), false);
         (dir, app)
     }
 
     /// How many canvases, bases, known file texts and saved copies are held.
     fn held(app: &App) -> [usize; 4] {
-        [app.canvases.len(), app.bases.len(), app.known.len(), app.written.len()]
+        [app.canvases.len(), app.bases.len(), app.core.vault.known().len(), app.core.vault.written().len()]
     }
 
     fn cards(app: &App) -> Vec<String> {
@@ -994,12 +963,12 @@ mod tests {
         // an unreadable file is asked again when it is opened, not remembered as bad
         fs::write(dir.join(&c), "no canvas").unwrap();
         app.open(c.clone(), false);
-        assert!(app.unreadable.contains(&c));
+        assert!(app.core.vault.unreadable().contains(&c));
         app.open("B.md".into(), false);
-        assert!(app.unreadable.is_empty());
+        assert!(app.core.vault.unreadable().is_empty());
         fs::write(dir.join(&c), card("mended")).unwrap();
         app.open(c.clone(), false);
-        assert!(app.unreadable.is_empty());
+        assert!(app.core.vault.unreadable().is_empty());
         assert_eq!(cards(&app), ["mended"]);
         let _ = fs::remove_dir_all(dir);
     }
@@ -1050,17 +1019,17 @@ mod tests {
         assert!(disk(&c).contains("mine") && disk(&l).contains("mine"));
         frame(&mut app, &ctx, vec![]); // every frame looks for what was settled
         assert_eq!(held(&app), [0, 0, 0, 0]);
-        assert!(app.dirty.is_empty() && app.error.is_none());
+        assert!(app.core.vault.dirty().is_empty() && app.error.is_none());
 
         // a conflict without an answer: held until the answer, then let go
         app.open(c.clone(), true);
         add_card(&mut app, "here");
         fs::write(dir.join(&c), card("elsewhere")).unwrap();
         app.close_tab(usize::MAX);
-        assert!(app.conflicts.contains(&c));
+        assert!(app.core.vault.conflicts().contains(&c));
         app.release_closed();
         assert_eq!(held(&app)[..3], [1, 0, 1]);
-        app.conflicts.clear();
+        app.core.vault.conflicts_mut().clear();
         app.reload_file(&c, disk(&c)); // "Reload": the version on disk
         app.release_closed();
         assert_eq!(held(&app), [0, 0, 0, 0]);
@@ -1121,7 +1090,7 @@ mod tests {
         app.load_workspace("all");
         assert_eq!((held(&app), app.canvases[&c].zoom), ([1, 1, 2, 0], 3.0));
         app.load_workspace("note");
-        assert_eq!((app.tabs.len(), held(&app)), (1, [0, 0, 0, 0]));
+        assert_eq!((app.core.ws.tabs.len(), held(&app)), (1, [0, 0, 0, 0]));
 
         // a canvas held without a tab for cards that follow a move goes once they are saved
         fs::write(dir.join(&c), "{\"nodes\":[{\"id\":\"1\",\"type\":\"file\",\"file\":\"A.md\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}],\"edges\":[]}").unwrap();
@@ -1148,7 +1117,7 @@ mod tests {
     /// Click into the address field of the shown web tab and type `text` over what it holds.
     fn type_address(app: &mut App, ctx: &egui::Context, text: &str) {
         frame(app, ctx, vec![]);
-        let id = app.tabs[app.active].id;
+        let id = app.core.ws.tabs[app.core.ws.active].id;
         let pos = ctx.read_response(Id::new(("webaddr", id))).expect("the address field of the tab").rect.center();
         let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
@@ -1164,7 +1133,7 @@ mod tests {
     /// Click "Open in browser" of the shown web tab; what the system was asked to open.
     fn open_in_browser(app: &mut App, ctx: &egui::Context) -> Vec<String> {
         frame(app, ctx, vec![]);
-        let field = ctx.read_response(Id::new(("webaddr", app.tabs[app.active].id))).unwrap().rect;
+        let field = ctx.read_response(Id::new(("webaddr", app.core.ws.tabs[app.core.ws.active].id))).unwrap().rect;
         let pos = Pos2::new(field.right() + 40.0, field.center().y);
         let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
@@ -1186,15 +1155,15 @@ mod tests {
             type_address(&mut app, &ctx, "example.org");
             enter(&mut app, &ctx);
         }
-        assert_eq!(app.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("A.md".into()), Tab::Web(page.clone()), Tab::Web(page.clone())]);
+        assert_eq!(app.core.ws.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("A.md".into()), Tab::Web(page.clone()), Tab::Web(page.clone())]);
         let mut restored = App::new();
-        restored.vault = app.vault.clone();
+        restored.core.vault.root = app.core.vault.root.clone();
         restored.restore_session(&app.session());
-        assert_eq!(restored.tabs[1].tab, Tab::Web(page.clone()));
-        assert_eq!(restored.tabs[2].tab, Tab::Web(page.clone()));
-        assert_ne!(restored.tabs[1].id, restored.tabs[2].id);
-        assert_eq!(restored.active, 2);
-        let (one, two) = (app.tabs[1].id, app.tabs[2].id);
+        assert_eq!(restored.core.ws.tabs[1].tab, Tab::Web(page.clone()));
+        assert_eq!(restored.core.ws.tabs[2].tab, Tab::Web(page.clone()));
+        assert_ne!(restored.core.ws.tabs[1].id, restored.core.ws.tabs[2].id);
+        assert_eq!(restored.core.ws.active, 2);
+        let (one, two) = (app.core.ws.tabs[1].id, app.core.ws.tabs[2].id);
         assert_ne!(one, two);
 
         // each holds what was typed into it and not entered yet
@@ -1210,7 +1179,7 @@ mod tests {
         // moved along the strip, each is still itself
         app.move_tab(2, 0);
         frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.tabs[0].id, typed(&app, two), typed(&app, one)), (two, Some("two.example"), Some("one.example")));
+        assert_eq!((app.core.ws.tabs[0].id, typed(&app, two), typed(&app, one)), (two, Some("two.example"), Some("one.example")));
         assert_eq!(open_in_browser(&mut app, &ctx), ["https://two.example"]);
 
         // the tab before the other closes: the other moves into its slot with its own text,
@@ -1218,13 +1187,13 @@ mod tests {
         app.close_tab(0);
         app.apply(Act::SelectTab(1), &ctx);
         frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.tabs[1].id, typed(&app, one), typed(&app, two)), (one, Some("one.example"), None));
+        assert_eq!((app.core.ws.tabs[1].id, typed(&app, one), typed(&app, two)), (one, Some("one.example"), None));
         let (all, main) = app.web_tabs();
         assert_eq!((all.clone(), main), (HashSet::from([one]), HashSet::from([one])));
 
         // a tab opened in the freed slot starts from its own address, not from the old text
         app.apply(Act::OpenWeb("rust-lang.org".into()), &ctx);
-        let three = app.tabs[2].id;
+        let three = app.core.ws.tabs[2].id;
         frame(&mut app, &ctx, vec![]);
         assert_eq!(typed(&app, three), Some("https://rust-lang.org"));
         // Enter takes this tab to the address, the other one with the same page stays
@@ -1232,17 +1201,17 @@ mod tests {
         enter(&mut app, &ctx); // the field is not focused: nothing is entered
         type_address(&mut app, &ctx, "one.example");
         enter(&mut app, &ctx);
-        assert_eq!((app.tabs[1].tab.clone(), app.tabs[2].tab.clone()), (Tab::Web("https://one.example".into()), Tab::Web("https://rust-lang.org".into())));
+        assert_eq!((app.core.ws.tabs[1].tab.clone(), app.core.ws.tabs[2].tab.clone()), (Tab::Web("https://one.example".into()), Tab::Web("https://rust-lang.org".into())));
 
         // back in the history the tab shows the page before, and the field that page's address
         type_address(&mut app, &ctx, "never entered");
         app.apply(Act::Back, &ctx);
         frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.tabs[1].id, app.tabs[1].tab.clone(), typed(&app, one)), (one, Tab::Web(String::new()), Some("")));
+        assert_eq!((app.core.ws.tabs[1].id, app.core.ws.tabs[1].tab.clone(), typed(&app, one)), (one, Tab::Web(String::new()), Some("")));
         // a note takes the place of the page: nothing of the page is kept for the tab
         app.open("B.md".into(), false);
         frame(&mut app, &ctx, vec![]);
-        assert_eq!((app.tabs[1].id, typed(&app, one)), (one, None));
+        assert_eq!((app.core.ws.tabs[1].id, typed(&app, one)), (one, None));
         app.apply(Act::SelectTab(2), &ctx);
 
         // in a window of its own the tab keeps its text; its page is not drawn there
@@ -1273,7 +1242,7 @@ mod tests {
         let (dir, mut app) = docs("webcover");
         let ctx = egui::Context::default();
         app.apply(Act::OpenWeb("example.org".into()), &ctx);
-        let id = app.tabs[app.active].id;
+        let id = app.core.ws.tabs[app.core.ws.active].id;
         let native = cfg!(any(target_os = "macos", target_os = "windows"));
         let page = if native { HashSet::from([id]) } else { HashSet::new() };
         let shown = |app: &mut App| {
@@ -1294,8 +1263,8 @@ mod tests {
             ("presentation", |a, on| a.slides = on.then(|| ("A.md".into(), 0))),
             ("delete question", |a, on| a.confirm_delete = on.then(|| "B.md".into())),
             ("message", |a, on| a.error = on.then(|| ("said".into(), None))),
-            ("watcher unavailable", |a, on| a.watch_error = on.then(|| "Reload".into())),
-            ("changed elsewhere", |a, on| a.conflicts = if on { vec!["A.md".into()] } else { vec![] }),
+            ("watcher unavailable", |a, on| *a.core.vault.watch_error_mut() = on.then(|| "Reload".into())),
+            ("changed elsewhere", |a, on| *a.core.vault.conflicts_mut() = if on { vec!["A.md".into()] } else { vec![] }),
             ("which vault", |a, on| a.link_choices = if on { vec![("notesvault://open?vault=x".into(), vec![])] } else { vec![] }),
         ];
         for (what, set) in covers {
@@ -1352,7 +1321,7 @@ mod tests {
         let native = cfg!(any(target_os = "macos", target_os = "windows"));
         assert_eq!(want.len(), if native { 2 } else { 0 });
         if native {
-            let right = app.tabs[app.active].id;
+            let right = app.core.ws.tabs[app.core.ws.active].id;
             assert!(want[0].0 != want[1].0 && want[1].0 == right && want[0].2.left() < want[1].2.left());
             // the left pane closes: the page of the right one is still that tab's, in the left place now
             app.focus_pane(0);

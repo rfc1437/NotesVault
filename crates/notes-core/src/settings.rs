@@ -1,0 +1,459 @@
+//! The settings both frontends share: the vaults, the open tabs of each, bookmarks, folders,
+//! theme and the other preferences. They live in `settings.json` in the data folder of the
+//! app, the folder the window's own state (`app.ron`, egui's memory, the window geometry)
+//! and the recovery snapshots are in. JSON because the core reads and writes it already, a
+//! person can read and mend it, and nested values (sessions, layouts) need no escaping of
+//! their own. Read and written whole by each frontend: at its start, and when it saves.
+use crate::paths::{bookmarks_from, path_text, rel_text, text_path};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+
+/// The name of the app's data folder (`storage_dir`), the one eframe was given.
+pub const APP_ID: &str = "NotesVault";
+/// The name the app had before: its settings are taken over once (`adopt_old_name`).
+pub const OLD_APP_ID: &str = "Notizen";
+const FILE: &str = "settings.json";
+/// What a damaged `settings.json` is kept as before the next save replaces it.
+const DAMAGED: &str = "settings.json.damaged";
+/// The file of eframe's own storage, which held these settings before.
+const LEGACY: &str = "app.ron";
+
+/// The folder eframe keeps the state of the app `app_id` in, worked out exactly as
+/// `eframe::storage_dir` does (eframe 0.37), without eframe. On Windows the roaming
+/// application data folder is taken from `%APPDATA%`, which eframe asks the shell for.
+pub fn storage_dir(app_id: &str) -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    if cfg!(target_arch = "wasm32") {
+        None
+    } else if cfg!(target_os = "macos") {
+        std::env::home_dir().map(|p| p.join("Library").join("Application Support").join(app_id.replace(|c: char| c.is_ascii_whitespace(), "-")))
+    } else if cfg!(all(target_os = "windows", not(target_vendor = "uwp"))) {
+        var("APPDATA").filter(|p| p.is_absolute()).or_else(|| std::env::home_dir().map(|p| p.join("AppData").join("Roaming"))).map(|p| p.join(app_id).join("data"))
+    } else if cfg!(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd")) {
+        var("XDG_DATA_HOME").filter(|p| p.is_absolute()).or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share"))).map(|p| p.join(app_id.to_lowercase().replace(|c: char| c.is_ascii_whitespace(), "")))
+    } else {
+        None
+    }
+}
+
+/// The data folder of the app (`storage_dir(APP_ID)`). In tests, the folder the test named
+/// (`test_hooks::DATA_DIR`) or one of the test run's own: never the developer's.
+pub fn data_dir() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    {
+        let named = crate::test_hooks::DATA_DIR.with_borrow(|d| d.clone());
+        Some(named.unwrap_or_else(|| std::env::temp_dir().join(format!("notesvault-test-data-{}", std::process::id()))))
+    }
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    storage_dir(APP_ID)
+}
+
+/// Settings used to live under the old name "Notizen": copy its `app.ron` into the data
+/// folder `new` once, while there is none there yet.
+pub fn adopt_old_name(old: &Path, new: &Path) {
+    let (from, to) = (old.join(LEGACY), new.join(LEGACY));
+    if from.is_file() && !to.exists() && std::fs::create_dir_all(new).is_ok() {
+        let _ = crate::fs::copy_in(&from, &to);
+    }
+}
+
+/// The shared settings, as plain values. What a frontend does not know (written by a later
+/// version) is kept and written back as it was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// the vaults the app knows, and the one open last
+    pub vaults: Vec<PathBuf>,
+    pub vault: Option<PathBuf>,
+    /// the open tabs of each vault (`Workspace::session` text); kept for vaults out of the list too
+    pub sessions: BTreeMap<PathBuf, String>,
+    /// recently opened files (absolute paths), the newest first
+    pub recent: Vec<PathBuf>,
+    /// (vault, file of the vault)
+    pub bookmarks: Vec<(PathBuf, PathBuf)>,
+    /// saved layouts by name
+    pub workspaces: BTreeMap<String, String>,
+    pub dark: bool,
+    /// a theme of the list `md::THEMES`, and its accent colour (sRGB with alpha, not premultiplied)
+    pub theme: usize,
+    pub accent: Option<[u8; 4]>,
+    pub font_size: f32,
+    pub readable: bool,
+    /// new tabs open in Source mode (else Live Preview), and in Reading view
+    pub source_mode: bool,
+    pub reading: bool,
+    pub ribbon: bool,
+    pub template_folder: String,
+    pub attachment_folder: String,
+    pub unique_folder: String,
+    pub snapshot_minutes: u32,
+    pub snapshot_days: u32,
+    pub smart_quotes: bool,
+    pub smart_dashes: bool,
+    pub text_replace: bool,
+    pub web_links: bool,
+    pub doc_backlinks: bool,
+    /// an entry of `i18n::LANGUAGES`
+    pub language: usize,
+    /// the custom hotkeys, a line each: command, tab, modifiers, tab, key
+    pub hotkeys: String,
+    unknown: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            vaults: vec![],
+            vault: None,
+            sessions: BTreeMap::new(),
+            recent: vec![],
+            bookmarks: vec![],
+            workspaces: BTreeMap::new(),
+            dark: true,
+            theme: 0,
+            accent: None,
+            font_size: 16.0,
+            readable: true,
+            source_mode: false,
+            reading: false,
+            ribbon: true,
+            template_folder: "Templates".into(),
+            attachment_folder: String::new(),
+            unique_folder: String::new(),
+            snapshot_minutes: 5,
+            snapshot_days: 7,
+            smart_quotes: false,
+            smart_dashes: false,
+            text_replace: false,
+            web_links: false,
+            doc_backlinks: false,
+            language: 0,
+            hotkeys: String::new(),
+            unknown: Map::new(),
+        }
+    }
+}
+
+/// One preference changed by the user (`crate::command::Command::SetPref`), of those both
+/// frontends offer: where it lives in the core (the workspace, the vault's config, the
+/// settings, the language) it is put, and the settings are saved at once.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pref {
+    /// new tabs open in Reading view
+    Reading(bool),
+    /// new tabs are edited in Source mode (else Live Preview)
+    SourceMode(bool),
+    /// the note is shown in a column of a readable width
+    Readable(bool),
+    SmartQuotes(bool),
+    SmartDashes(bool),
+    TextReplace(bool),
+    /// an entry of `i18n::LANGUAGES`
+    Language(usize),
+    TemplateFolder(String),
+    AttachmentFolder(String),
+    UniqueFolder(String),
+    /// minutes between two snapshots of a note (1 to 120, as the window allows)
+    SnapshotMinutes(u32),
+    /// days a snapshot is kept (1 to 365)
+    SnapshotDays(u32),
+}
+
+/// Where the settings a `Store` loaded came from.
+#[derive(Debug, PartialEq)]
+pub enum Origin {
+    /// `settings.json`, whole
+    File,
+    /// eframe's `app.ron` of an earlier version; `settings.json` is written from it at once
+    Legacy,
+    /// neither is there: the defaults
+    Fresh,
+    /// `settings.json` was damaged: it is kept as `kept`, and what of it could be read is
+    /// used (`keys` names what could not; empty when none of it could, and then the values
+    /// come from `app.ron` where there is one, else the defaults)
+    Damaged { kept: Option<PathBuf>, keys: Vec<String> },
+    /// `settings.json` could not be read at all: the defaults, and this store never writes
+    /// it, so that what is in it is not replaced
+    Unreadable(String),
+}
+
+impl Origin {
+    /// What a person should be told about the settings at the start, if anything.
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            Origin::Damaged { kept, keys } => {
+                let what = if keys.is_empty() { "could not be read; the settings of before or the defaults are used".to_string() } else { format!("has values that could not be read ({}); the defaults stand in for them", keys.join(", ")) };
+                let kept = kept.as_ref().map_or("it could not be kept aside".to_string(), |k| format!("it is kept as {}", k.display()));
+                Some(format!("Notes Vault: {FILE} {what}; {kept}."))
+            }
+            Origin::Unreadable(e) => Some(format!("Notes Vault: {FILE} could not be read ({e}); the defaults are used and it is not written.")),
+            _ => None,
+        }
+    }
+}
+
+/// `settings.json` in one folder: loads it, and saves settings there whole.
+#[derive(Debug)]
+pub struct Store {
+    dir: PathBuf,
+    /// the text last read or written: a save of the same text writes nothing
+    last: Option<String>,
+    frozen: bool,
+}
+
+impl Store {
+    pub fn at(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into(), last: None, frozen: false }
+    }
+
+    /// The store in the app's data folder (`data_dir`).
+    pub fn app() -> Option<Store> {
+        data_dir().map(Store::at)
+    }
+
+    /// The settings of this folder: `settings.json`, or where it is not there yet, the
+    /// settings eframe's `app.ron` holds (written to `settings.json` at once), or the
+    /// defaults. Unknown and missing keys are no error. A damaged file is never silently
+    /// replaced: it is kept aside first (`Origin::Damaged`).
+    pub fn load(&mut self) -> (Settings, Origin) {
+        let path = self.dir.join(FILE);
+        let bytes = match read_bytes(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(map) = read_legacy(&self.dir.join(LEGACY)) else { return (Settings::default(), Origin::Fresh) };
+                let s = Settings::from_legacy(&map);
+                let _ = self.save(&s);
+                return (s, Origin::Legacy);
+            }
+            Err(e) => {
+                self.frozen = true;
+                return (Settings::default(), Origin::Unreadable(e.to_string()));
+            }
+        };
+        let parsed = std::str::from_utf8(&bytes).ok().and_then(|t| Some((t, serde_json::from_str::<Value>(t).ok()?)));
+        let (s, keys) = match &parsed {
+            Some((_, Value::Object(map))) => Settings::from_json(map),
+            _ => (read_legacy(&self.dir.join(LEGACY)).map(|m| Settings::from_legacy(&m)).unwrap_or_default(), vec![]),
+        };
+        match parsed {
+            Some((text, Value::Object(_))) if keys.is_empty() => {
+                self.last = Some(text.to_string());
+                (s, Origin::File)
+            }
+            _ => {
+                let aside = self.dir.join(DAMAGED);
+                let kept = crate::fs::write_replacing(&aside, &bytes).is_ok().then_some(aside);
+                (s, Origin::Damaged { kept, keys })
+            }
+        }
+    }
+
+    /// Write `s` to `settings.json`, whole (`fs::write_replacing`): another frontend saving
+    /// at the same time leaves its file or this one, never a mix. `false` where nothing was
+    /// written: the same text as last time, or a store that may not write (`Origin::Unreadable`).
+    pub fn save(&mut self, s: &Settings) -> std::io::Result<bool> {
+        let text = s.to_json();
+        if self.frozen || self.last.as_ref() == Some(&text) {
+            return Ok(false);
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        crate::fs::write_replacing(&self.dir.join(FILE), text.as_bytes())?;
+        self.last = Some(text);
+        Ok(true)
+    }
+}
+
+/// The bytes of a regular file (`fs::open_regular`).
+fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = vec![];
+    crate::fs::open_regular(path, std::fs::OpenOptions::new().read(true), true)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The keys and values of eframe's `app.ron` (a RON map of text to text), as eframe reads it.
+fn read_legacy(path: &Path) -> Option<HashMap<String, String>> {
+    ron::from_str(&crate::fs::read_text(path).ok()?).ok()
+}
+
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`, as egui reads a colour (`Color32::from_hex`).
+fn hex_color(s: &str) -> Option<[u8; 4]> {
+    let digits = s.strip_prefix('#')?;
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n: Vec<u8> = digits.bytes().map(|b| (b as char).to_digit(16).unwrap() as u8).collect();
+    let pair = |i: usize| n[i] << 4 | n[i + 1];
+    match n.len() {
+        3 | 4 => Some([n[0] * 17, n[1] * 17, n[2] * 17, n.get(3).map_or(255, |a| a * 17)]),
+        6 => Some([pair(0), pair(2), pair(4), 255]),
+        8 => Some([pair(0), pair(2), pair(4), pair(6)]),
+        _ => None,
+    }
+}
+
+fn hex_text([r, g, b, a]: [u8; 4]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+}
+
+impl Settings {
+    /// The settings an earlier version kept in eframe's storage, read as it read them.
+    pub fn from_legacy(map: &HashMap<String, String>) -> Settings {
+        let get = |k: &str| map.get(k).cloned();
+        let on = |k: &str| get(k).is_some_and(|v| v == "true");
+        let not_off = |k: &str| get(k).is_none_or(|v| v == "true");
+        let paths = |k: &str| -> Vec<PathBuf> { get(k).unwrap_or_default().lines().filter_map(text_path).collect() };
+        Settings {
+            vaults: paths("vaults"),
+            vault: get("vault").and_then(|v| text_path(&v)),
+            // (an earlier version kept them under the text of the path, whatever the path)
+            sessions: map.iter().filter_map(|(k, v)| Some((text_path(k.strip_prefix("session:")?)?, v.clone()))).collect(),
+            recent: paths("recent"),
+            bookmarks: bookmarks_from(&get("bookmarks").unwrap_or_default()),
+            workspaces: get("workspaces").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default(),
+            dark: not_off("dark"),
+            theme: get("theme").and_then(|v| v.parse().ok()).unwrap_or(0),
+            accent: get("accent").and_then(|v| hex_color(&v)),
+            font_size: get("font").and_then(|v| v.parse().ok()).unwrap_or(16.0),
+            readable: not_off("readable"),
+            source_mode: on("source"),
+            reading: on("reading"),
+            ribbon: not_off("ribbon"),
+            template_folder: get("templates").unwrap_or_else(|| "Templates".into()),
+            attachment_folder: get("attach").unwrap_or_default(),
+            unique_folder: get("unique").unwrap_or_default(),
+            snapshot_minutes: get("snap_minutes").and_then(|v| v.parse().ok()).unwrap_or(5),
+            snapshot_days: get("snap_days").and_then(|v| v.parse().ok()).unwrap_or(7),
+            smart_quotes: on("smart_quotes"),
+            smart_dashes: on("smart_dashes"),
+            text_replace: on("text_replace"),
+            web_links: on("web_links"),
+            doc_backlinks: on("doc_backlinks"),
+            language: get("lang").and_then(|v| v.parse().ok()).unwrap_or(0),
+            hotkeys: get("hotkeys").unwrap_or_default(),
+            unknown: Map::new(),
+        }
+    }
+
+    /// The settings as `settings.json` holds them. Paths are written as the settings always
+    /// wrote them (`path_text`): as they are, and exactly where their text would not give them back.
+    pub fn to_json(&self) -> String {
+        let paths = |ps: &[PathBuf]| Value::from(ps.iter().map(|p| path_text(p)).collect::<Vec<_>>());
+        let mut m = self.unknown.clone();
+        let mut put = |k: &str, v: Value| {
+            m.insert(k.into(), v);
+        };
+        put("version", 1.into());
+        put("vaults", paths(&self.vaults));
+        put("vault", self.vault.as_deref().map_or(Value::Null, |v| path_text(v).into()));
+        put("sessions", Value::Object(self.sessions.iter().map(|(k, v)| (path_text(k), Value::from(v.as_str()))).collect()));
+        put("recent", paths(&self.recent));
+        put("bookmarks", Value::from(self.bookmarks.iter().map(|(v, r)| Value::from(vec![path_text(v), rel_text(r)])).collect::<Vec<_>>()));
+        put("workspaces", Value::Object(self.workspaces.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect()));
+        put("dark", self.dark.into());
+        put("theme", self.theme.into());
+        put("accent", self.accent.map_or(Value::Null, |c| hex_text(c).into()));
+        // (as the shortest text that gives back this f32, not its value as an f64)
+        put("font_size", self.font_size.to_string().parse::<f64>().map_or(Value::Null, Value::from));
+        put("readable", self.readable.into());
+        put("source_mode", self.source_mode.into());
+        put("reading", self.reading.into());
+        put("ribbon", self.ribbon.into());
+        put("template_folder", self.template_folder.as_str().into());
+        put("attachment_folder", self.attachment_folder.as_str().into());
+        put("unique_folder", self.unique_folder.as_str().into());
+        put("snapshot_minutes", self.snapshot_minutes.into());
+        put("snapshot_days", self.snapshot_days.into());
+        put("smart_quotes", self.smart_quotes.into());
+        put("smart_dashes", self.smart_dashes.into());
+        put("text_replace", self.text_replace.into());
+        put("web_links", self.web_links.into());
+        put("doc_backlinks", self.doc_backlinks.into());
+        put("language", self.language.into());
+        put("hotkeys", self.hotkeys.as_str().into());
+        let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
+        text.push('\n');
+        text
+    }
+
+    /// The settings `to_json` wrote, and the keys whose values could not be read (those
+    /// keep what could be read of them, else their defaults). Keys it does not know are kept.
+    fn from_json(map: &Map<String, Value>) -> (Settings, Vec<String>) {
+        let mut s = Settings::default();
+        let mut bad = vec![];
+        for (k, v) in map {
+            let ok = match k.as_str() {
+                "version" => v.is_u64(),
+                "vaults" => list(v, &mut s.vaults, |e| text_path(e.as_str()?)),
+                "recent" => list(v, &mut s.recent, |e| text_path(e.as_str()?)),
+                "bookmarks" => list(v, &mut s.bookmarks, |e| match e.as_array()?.as_slice() {
+                    [a, b] => Some((text_path(a.as_str()?)?, text_path(b.as_str()?)?)),
+                    _ => None,
+                }),
+                "vault" => v.is_null() || set(&mut s.vault, v.as_str().and_then(text_path).map(Some)),
+                "sessions" => entries(v, &mut s.sessions, |k, v| Some((text_path(k)?, v.as_str()?.to_string()))),
+                "workspaces" => entries(v, &mut s.workspaces, |k, v| Some((k.to_string(), v.as_str()?.to_string()))),
+                "accent" => v.is_null() || set(&mut s.accent, v.as_str().and_then(hex_color).map(Some)),
+                "font_size" => set(&mut s.font_size, v.as_number().and_then(|n| n.to_string().parse().ok())),
+                "theme" => set(&mut s.theme, v.as_u64().and_then(|n| n.try_into().ok())),
+                "language" => set(&mut s.language, v.as_u64().and_then(|n| n.try_into().ok())),
+                "snapshot_minutes" => set(&mut s.snapshot_minutes, v.as_u64().and_then(|n| n.try_into().ok())),
+                "snapshot_days" => set(&mut s.snapshot_days, v.as_u64().and_then(|n| n.try_into().ok())),
+                "template_folder" => set(&mut s.template_folder, v.as_str().map(str::to_string)),
+                "attachment_folder" => set(&mut s.attachment_folder, v.as_str().map(str::to_string)),
+                "unique_folder" => set(&mut s.unique_folder, v.as_str().map(str::to_string)),
+                "hotkeys" => set(&mut s.hotkeys, v.as_str().map(str::to_string)),
+                "dark" => set(&mut s.dark, v.as_bool()),
+                "readable" => set(&mut s.readable, v.as_bool()),
+                "source_mode" => set(&mut s.source_mode, v.as_bool()),
+                "reading" => set(&mut s.reading, v.as_bool()),
+                "ribbon" => set(&mut s.ribbon, v.as_bool()),
+                "smart_quotes" => set(&mut s.smart_quotes, v.as_bool()),
+                "smart_dashes" => set(&mut s.smart_dashes, v.as_bool()),
+                "text_replace" => set(&mut s.text_replace, v.as_bool()),
+                "web_links" => set(&mut s.web_links, v.as_bool()),
+                "doc_backlinks" => set(&mut s.doc_backlinks, v.as_bool()),
+                _ => {
+                    s.unknown.insert(k.clone(), v.clone());
+                    true
+                }
+            };
+            if !ok {
+                bad.push(k.clone());
+            }
+        }
+        (s, bad)
+    }
+}
+
+/// `v` in place of `to`; whether there was one.
+fn set<T>(to: &mut T, v: Option<T>) -> bool {
+    let some = v.is_some();
+    if let Some(v) = v {
+        *to = v;
+    }
+    some
+}
+
+/// The entries of the object `v` that `read` can read, into `to`; whether all of them could be.
+fn entries<K: Ord, V>(v: &Value, to: &mut BTreeMap<K, V>, read: impl Fn(&str, &Value) -> Option<(K, V)>) -> bool {
+    let Some(items) = v.as_object() else { return false };
+    items.iter().fold(true, |all, (k, v)| match read(k, v) {
+        Some((k, v)) => {
+            to.insert(k, v);
+            all
+        }
+        None => false,
+    })
+}
+
+/// The entries of the array `v` that `read` can read, into `to`; whether all of them could be.
+fn list<T>(v: &Value, to: &mut Vec<T>, read: impl Fn(&Value) -> Option<T>) -> bool {
+    let Some(items) = v.as_array() else { return false };
+    let before = to.len();
+    to.extend(items.iter().filter_map(read));
+    to.len() - before == items.len()
+}
+
+#[cfg(test)]
+mod tests;

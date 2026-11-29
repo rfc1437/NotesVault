@@ -1,0 +1,26 @@
+[package]
+name = "notes-core"
+version = "0.1.1"
+edition = "2024"
+description = "The notes, files and documents of Notes Vault, without any user interface"
+license = "MIT"
+publish = false
+
+[lib]
+name = "notes_core"
+
+[features]
+# Hooks for tests of the frontends: injected failures and counters in the file operations
+# and parsers. Never enabled in a release build.
+test-hooks = []
+
+[dependencies]
+jiff.workspace = true
+notify.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+yaml-rust2.workspace = true
+
+[dev-dependencies]
+hayro.workspace = true

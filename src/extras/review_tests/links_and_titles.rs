@@ -96,8 +96,8 @@ impl Drop for Dirs {
 
 pub(super) fn app_with(vaults: &[&PathBuf]) -> App {
     let mut app = App::new();
-    app.vaults = vaults.iter().map(|v| (*v).clone()).collect();
-    app.sessions.clear();
+    app.core.vaults = vaults.iter().map(|v| (*v).clone()).collect();
+    app.core.sessions.clear();
     app
 }
 
@@ -117,7 +117,7 @@ fn copied_link_returns_to_its_own_vault_among_vaults_of_one_name() {
         let link = app.uri_for(Path::new("A.md"));
         assert!(app.switch_vault(there.clone()));
         app.handle_uri(&link, &ctx);
-        assert_eq!((app.vault.as_ref(), app.current()), (Some(here), Some(PathBuf::from("A.md"))), "{link}");
+        assert_eq!((app.core.vault.root.as_ref(), app.current()), (Some(here), Some(PathBuf::from("A.md"))), "{link}");
         assert!(app.link_choices.is_empty() && app.error.is_none(), "{link}");
     }
     // a name only one vault has stays the movable link it was: what an earlier version wrote,
@@ -128,15 +128,15 @@ fn copied_link_returns_to_its_own_vault_among_vaults_of_one_name() {
     for followed in [link.as_str(), "notesvault://open?vault=Lone&file=A"] {
         assert!(app.switch_vault(one.clone()));
         app.handle_uri(followed, &ctx);
-        assert_eq!((app.vault.as_ref(), app.current(), app.error.is_none()), (Some(&lone), Some(PathBuf::from("A.md")), true), "{followed}");
+        assert_eq!((app.core.vault.root.as_ref(), app.current(), app.error.is_none()), (Some(&lone), Some(PathBuf::from("A.md")), true), "{followed}");
     }
     // the open vault shares its name with a known one though it is in no list itself
-    app.vaults.retain(|v| *v != two);
+    app.core.vaults.retain(|v| *v != two);
     assert!(app.open_vault(two.clone()));
     app.open("A.md".into(), false);
     let link = app.uri_for(Path::new("A.md"));
     app.handle_uri(&link, &ctx);
-    assert_eq!((app.vault.as_ref(), app.link_choices.len(), app.error.is_none()), (Some(&two), 0, true), "{link}");
+    assert_eq!((app.core.vault.root.as_ref(), app.link_choices.len(), app.error.is_none()), (Some(&two), 0, true), "{link}");
 }
 
 /// An older link gives only the name two vaults have: the app asks which one, and until the
@@ -150,7 +150,7 @@ fn link_by_a_shared_vault_name_asks_first_and_cancel_does_nothing() {
     app.open("A.md".into(), false);
     let mut win = Window::new();
     let untouched = |app: &App, why: &str| {
-        assert_eq!((app.vault.as_ref(), app.current()), (Some(&one), Some(PathBuf::from("A.md"))), "{why}");
+        assert_eq!((app.core.vault.root.as_ref(), app.current()), (Some(&one), Some(PathBuf::from("A.md"))), "{why}");
         for v in [&one, &two] {
             assert_eq!(fs::read_dir(v).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "md")).count(), 2, "{why}");
         }
@@ -173,7 +173,7 @@ fn link_by_a_shared_vault_name_asks_first_and_cancel_does_nothing() {
     win.run(&mut app, vec![]);
     untouched(&app, "before the choice");
     win.click_text(&mut app, &two.display().to_string());
-    assert_eq!((app.vault.as_ref(), app.current()), (Some(&two), Some(PathBuf::from("Made.md"))));
+    assert_eq!((app.core.vault.root.as_ref(), app.current()), (Some(&two), Some(PathBuf::from("Made.md"))));
     assert_eq!(fs::read_to_string(two.join("Made.md")).unwrap(), "x");
     assert!(!one.join("Made.md").exists() && app.link_choices.is_empty());
 
@@ -182,16 +182,16 @@ fn link_by_a_shared_vault_name_asks_first_and_cancel_does_nothing() {
     win.run(&mut app, vec![]);
     assert_eq!(app.current(), Some(PathBuf::from("Made.md")));
     win.click_text(&mut app, &two.display().to_string());
-    assert_eq!((app.vault.as_ref(), app.current()), (Some(&two), Some(PathBuf::from("B.md"))));
+    assert_eq!((app.core.vault.root.as_ref(), app.current()), (Some(&two), Some(PathBuf::from("B.md"))));
 
     // two such links at once are asked about one after the other
     app.links.extend(["notesvault://open?vault=Notes&file=A".to_string(), "notesvault://open?vault=Notes&file=B".to_string()]);
     win.run(&mut app, vec![]);
     assert_eq!(app.link_choices.len(), 2);
     win.click_text(&mut app, &one.display().to_string());
-    assert_eq!((app.vault.as_ref(), app.current(), app.link_choices.len()), (Some(&one), Some(PathBuf::from("A.md")), 1));
+    assert_eq!((app.core.vault.root.as_ref(), app.current(), app.link_choices.len()), (Some(&one), Some(PathBuf::from("A.md")), 1));
     win.click_text(&mut app, "Cancel");
-    assert_eq!((app.vault.as_ref(), app.current(), app.link_choices.len()), (Some(&one), Some(PathBuf::from("A.md")), 0));
+    assert_eq!((app.core.vault.root.as_ref(), app.current(), app.link_choices.len()), (Some(&one), Some(PathBuf::from("A.md")), 0));
 }
 
 /// What led somewhere before still does: a name only one vault has, a whole path as the
@@ -206,7 +206,7 @@ fn links_by_name_and_path_keep_their_vault() {
     let mut app = app_with(&[&one, &two, &outer, &inner]);
     assert!(app.switch_vault(one.clone()));
     let ctx = egui::Context::default();
-    let at = |app: &App| (app.vault.clone().unwrap(), app.current().unwrap(), app.link_choices.len(), app.error.is_none());
+    let at = |app: &App| (app.core.vault.root.clone().unwrap(), app.current().unwrap(), app.link_choices.len(), app.error.is_none());
     let note = |n: &str| PathBuf::from(n);
 
     app.handle_uri("notesvault://open?vault=outer&file=Sub/S", &ctx);
@@ -235,16 +235,16 @@ fn links_queued_at_the_vault_manager_are_followed_there() {
     let dirs = Dirs::new("manager");
     let (one, two, lone) = (dirs.vault("One/Notes", &["A"]), dirs.vault("Two/Notes", &["A"]), dirs.vault("Lone", &["A", "B"]));
     let mut app = app_with(&[&one, &two, &lone]);
-    assert!(app.vault.is_none());
+    assert!(app.core.vault.root.is_none());
     let mut win = Window::new();
     win.run(&mut app, vec![]);
-    assert!(app.vault.is_none() && !win.shows("error"));
+    assert!(app.core.vault.root.is_none() && !win.shows("error"));
 
     // a link that names no vault cannot be followed yet, and says what to do
     app.links.push("notesvault://new?name=Made&content=x".into());
     win.run(&mut app, vec![]);
     win.run(&mut app, vec![]);
-    assert!(app.links.is_empty() && app.vault.is_none());
+    assert!(app.links.is_empty() && app.core.vault.root.is_none());
     assert!(app.error.as_ref().is_some_and(|(m, _)| m.contains("Open a vault")) && win.shows("error"), "the reason is not shown on the manager");
     win.click_text(&mut app, "OK");
     assert!(app.error.is_none(), "the reason cannot be put away");
@@ -253,20 +253,20 @@ fn links_queued_at_the_vault_manager_are_followed_there() {
     app.links.push("notesvault://open?vault=Nowhere&file=A".into());
     win.run(&mut app, vec![]);
     win.run(&mut app, vec![]);
-    assert!(app.vault.is_none() && app.error.is_some() && win.shows("error"));
+    assert!(app.core.vault.root.is_none() && app.error.is_some() && win.shows("error"));
     app.error = None;
 
     // a name two vaults have: the question is asked on the manager, and can be cancelled
     app.links.push("notesvault://new?vault=Notes&name=Made&content=x".into());
     win.run(&mut app, vec![]);
     win.run(&mut app, vec![]);
-    assert!(app.vault.is_none() && win.shows("linkchoice"), "the question is not shown on the manager");
+    assert!(app.core.vault.root.is_none() && win.shows("linkchoice"), "the question is not shown on the manager");
     win.click_text(&mut app, "Cancel");
-    assert!(app.vault.is_none() && app.link_choices.is_empty() && !one.join("Made.md").exists() && !two.join("Made.md").exists());
+    assert!(app.core.vault.root.is_none() && app.link_choices.is_empty() && !one.join("Made.md").exists() && !two.join("Made.md").exists());
     app.links.push("notesvault://new?vault=Notes&name=Made&content=x".into());
     win.run(&mut app, vec![]);
     win.click_text(&mut app, &two.display().to_string());
-    assert_eq!((app.vault.as_ref(), app.current(), app.manage), (Some(&two), Some(PathBuf::from("Made.md")), false));
+    assert_eq!((app.core.vault.root.as_ref(), app.current(), app.manage), (Some(&two), Some(PathBuf::from("Made.md")), false));
     assert!(!one.join("Made.md").exists());
 
     // straight from the first screen into the vault the link names
@@ -274,20 +274,20 @@ fn links_queued_at_the_vault_manager_are_followed_there() {
     let mut win = Window::new();
     app.links.push("notesvault://open?vault=Lone&file=B".into());
     win.run(&mut app, vec![]);
-    assert_eq!((app.vault.as_ref(), app.current(), app.manage), (Some(&lone), Some(PathBuf::from("B.md")), false));
+    assert_eq!((app.core.vault.root.as_ref(), app.current(), app.manage), (Some(&lone), Some(PathBuf::from("B.md")), false));
 
     // with "Manage vaults" open over a vault, a link is followed and seen
     app.manage = true;
     app.links.push("notesvault://open?file=A".into());
     win.run(&mut app, vec![]);
-    assert_eq!((app.vault.as_ref(), app.current(), app.manage), (Some(&lone), Some(PathBuf::from("A.md")), false));
+    assert_eq!((app.core.vault.root.as_ref(), app.current(), app.manage), (Some(&lone), Some(PathBuf::from("A.md")), false));
     // one that fails leaves the manager where it is, with the reason
     app.manage = true;
     app.links.push("notesvault://open?vault=Nowhere&file=B".into());
     win.run(&mut app, vec![]);
     win.run(&mut app, vec![]);
     assert!(app.manage && win.shows("error"));
-    assert_eq!((app.vault.as_ref(), app.current()), (Some(&lone), Some(PathBuf::from("A.md"))));
+    assert_eq!((app.core.vault.root.as_ref(), app.current()), (Some(&lone), Some(PathBuf::from("A.md"))));
 }
 
 /// Two notes on screen: the title typed in one stays what was typed while the other is drawn,
@@ -297,7 +297,7 @@ fn titles_keep_their_own_text(name: &str, arrange: fn(&mut App), second_by_comma
     let dir = dirs.vault("Vault", &["Alpha", "Beta", "Gamma"]);
     let mut app = app_with(&[&dir]);
     assert!(app.open_vault(dir.clone()));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     arrange(&mut app);
     let mut win = Window::new();
     let files = |dir: &Path| {
@@ -384,7 +384,7 @@ fn rename_command_focuses_the_title_of_the_focused_pane() {
     let dir = dirs.vault("Vault", &["Alpha", "Beta"]);
     let mut app = app_with(&[&dir]);
     assert!(app.open_vault(dir.clone()));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     app.open("Alpha.md".into(), false);
     app.split(false);
     app.open("Beta.md".into(), false);
@@ -421,7 +421,7 @@ fn undo_key() -> egui::Event {
 }
 
 fn text(app: &App, rel: &str) -> String {
-    app.note(Path::new(rel)).unwrap().text.clone()
+    app.core.vault.note(Path::new(rel)).unwrap().text.clone()
 }
 
 /// What an editor holds of a note (its undo history, its selection) and what is folded in the
@@ -433,7 +433,7 @@ fn editor_state_does_not_pass_to_the_same_path_in_another_vault() {
         let (two, _) = Vault::open(&format!("editor-vault-two-{i}"), &[("Plan.md", b"second and longer body")]);
         let p = Path::new("Plan.md");
         app.open(p.into(), false);
-        app.tabs[app.active].mode = mode;
+        app.core.ws.tabs[app.core.ws.active].mode = mode;
         let mut win = Window::new();
         let ctx = win.ctx.clone();
         win.click_text(&mut app, "first body");
@@ -449,9 +449,9 @@ fn editor_state_does_not_pass_to_the_same_path_in_another_vault() {
         assert!(!app.folds.is_empty());
 
         assert!(app.switch_vault(two.0.clone()));
-        app.watch = None;
+        *app.core.vault.watch_mut() = None;
         app.open(p.into(), false);
-        app.tabs[app.active].mode = mode;
+        app.core.ws.tabs[app.core.ws.active].mode = mode;
         assert!(app.folds.is_empty(), "nothing is folded in the other vault's note");
         win.run(&mut app, vec![]);
         win.run(&mut app, vec![]);
@@ -471,7 +471,7 @@ fn editor_state_does_not_pass_to_the_same_path_in_another_vault() {
 fn editor_state_follows_a_renamed_note_and_ends_with_a_removed_one() {
     let (vault, mut app) = Vault::open("editor-rename", &[("Plan.md", b"# Head\nfirst body")]);
     app.open("Plan.md".into(), false);
-    app.tabs[app.active].mode = Mode::Source;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Source;
     let mut win = Window::new();
     let ctx = win.ctx.clone();
     win.click_text(&mut app, "# Head\nfirst body");
@@ -490,7 +490,7 @@ fn editor_state_follows_a_renamed_note_and_ends_with_a_removed_one() {
         fs::write(vault.0.join(rel), body).unwrap();
         app.rescan();
         app.open(rel.into(), false);
-        app.tabs[app.active].mode = Mode::Source;
+        app.core.ws.tabs[app.core.ws.active].mode = Mode::Source;
         assert!(!app.folds.contains_key(Path::new(rel)), "{rel}");
         win.click_text(app, body);
         for _ in 0..3 {
@@ -514,7 +514,7 @@ fn editor_state_follows_a_renamed_note_and_ends_with_a_removed_one() {
 fn panes_on_one_note_have_their_own_selection_and_undo_leaves_the_other_panes_edits() {
     let (_vault, mut app) = Vault::open("editor-panes", &[("Plan.md", b"body")]);
     app.open("Plan.md".into(), false);
-    app.tabs[app.active].mode = Mode::Source;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Source;
     app.split(false);
     let mut win = Window::new();
     let ctx = win.ctx.clone();
@@ -560,7 +560,7 @@ fn panes_on_one_note_have_their_own_selection_and_undo_leaves_the_other_panes_ed
 fn live_panes_on_one_note_each_select_and_type_in_their_own_block() {
     let (vault, mut app) = Vault::open("live-panes", &[("Plan.md", b"alpha line\n\nbeta line")]);
     app.open("Plan.md".into(), false);
-    app.tabs[app.active].mode = Mode::Live;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Live;
     app.split(false);
     let mut win = Window::new();
     let ctx = win.ctx.clone();

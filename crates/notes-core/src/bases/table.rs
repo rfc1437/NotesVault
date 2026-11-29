@@ -1,0 +1,220 @@
+//! A view of a base as text: the rows `run` computes (filtered, sorted, grouped, limited,
+//! with their formulas and summaries), each cell as the text the window's views show in it
+//! (`fmt_value`) and the file it leads to. For a frontend that draws no cells of its own
+//! (the terminal), and for what the window exports (Markdown, CSV).
+use super::expr::{Index, Value, display};
+use super::{Base, Results, View, note_key, run};
+use std::path::PathBuf;
+
+/// How a cell is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Look {
+    Text,
+    /// the name of the row's file (`file.name`): it opens the file
+    Name,
+    /// a link or a file of the vault (it opens it where it is there)
+    Link,
+    /// a web address
+    Url,
+    /// a checkbox of a note's property (the window ticks it there)
+    Check(bool),
+    /// the items of a list, each shown as its own value
+    List(Vec<String>),
+}
+
+/// One cell: the text shown, how, and the file of the vault it leads to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub text: String,
+    pub look: Look,
+    pub open: Option<PathBuf>,
+}
+
+/// One row: the file it is, its cells in the order of the columns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub rel: PathBuf,
+    pub cells: Vec<Cell>,
+}
+
+/// The rows of one group: its label where the view is grouped ("None" for the group
+/// without a value, as the window names it), and the summary of each column that has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub label: Option<String>,
+    pub rows: Vec<Row>,
+    pub summaries: Vec<Option<String>>,
+}
+
+/// A view of a base, ready to be shown as text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    /// the names of the views, and the one shown
+    pub views: Vec<String>,
+    pub view: usize,
+    /// its layout as the file names it (`table`, `cards`, `list`, `kanban`, `map`)
+    pub kind: String,
+    /// the column headings (`head`)
+    pub heads: Vec<String>,
+    pub parts: Vec<Part>,
+    pub total: usize,
+    /// what cannot be read or failed, as the window lists it above the view
+    pub errors: Vec<String>,
+}
+
+/// A value as the views show it in a cell: a date as `Jan 5, 2025` (with its time where it
+/// has one), a checkbox's value as Yes or No, anything else as `display` writes it.
+pub fn fmt_value(v: &Value, ix: &Index) -> String {
+    match v {
+        Value::Date(d, t) => {
+            let date = d.date().strftime("%b %-d, %Y").to_string();
+            if *t { format!("{date} {}", d.strftime("%H:%M")) } else { date }
+        }
+        Value::Bool(b) => if *b { "Yes".into() } else { "No".into() },
+        _ => display(ix, v),
+    }
+}
+
+/// The heading of the column `col` of `view`: its label, and an arrow where the view is
+/// sorted by it first (↓ descending, ↑ ascending).
+pub fn head(base: &Base, view: &View, col: &str) -> String {
+    let sort = view.sort.first().filter(|(x, _)| x == col).map(|(_, d)| *d);
+    format!("{}{}", base.label(col), match sort {
+        Some(true) => "  ↓",
+        Some(false) => "  ↑",
+        None => "",
+    })
+}
+
+/// A value as a cell shows it, as the window's table draws it (`value_ui`): links and files
+/// by their names, leading to them; the items of a list each as such a value.
+fn cell_of(v: &Value, ix: &Index) -> Cell {
+    let cell = |text: String, look: Look, open: Option<PathBuf>| Cell { text, look, open };
+    match v {
+        Value::Link(t, _) => cell(display(ix, v), Look::Link, ix.resolve(t).map(|i| ix.rows[i].rel.clone())),
+        Value::File(i) => cell(ix.rows[*i].basename.clone(), Look::Link, Some(ix.rows[*i].rel.clone())),
+        Value::List(l) => {
+            let items: Vec<String> = l.iter().map(|x| cell_of(x, ix).text).collect();
+            cell(items.join(", "), Look::List(items), None)
+        }
+        Value::Str(s) if s.starts_with("http://") || s.starts_with("https://") => cell(s.clone(), Look::Url, None),
+        _ => cell(fmt_value(v, ix), Look::Text, None),
+    }
+}
+
+/// The view `vi` of `base` as text (`run`, for the note `this` it is embedded in, if any).
+/// `embedded`: shown inside a note, where no property is ticked (the window shows Yes or No).
+pub fn table(base: &Base, vi: usize, ix: &Index, this: Option<usize>, embedded: bool) -> Table {
+    let vi = vi.min(base.views.len().saturating_sub(1));
+    let res = run(base, vi, ix, this, "");
+    let view = base.views.get(vi).cloned().unwrap_or_default();
+    let parts = res
+        .groups
+        .iter()
+        .map(|g| Part {
+            label: g.key.as_ref().map(|_| if g.label.is_empty() { "None".to_string() } else { g.label.clone() }),
+            rows: g
+                .rows
+                .iter()
+                .map(|o| {
+                    let row = &ix.rows[o.row];
+                    let cells = res
+                        .cols
+                        .iter()
+                        .zip(&o.cells)
+                        .map(|(c, v)| match v {
+                            _ if c == "file.name" || c == "file.basename" => Cell { text: row.basename.clone(), look: Look::Name, open: Some(row.rel.clone()) },
+                            Value::Bool(b) if !embedded && row.ext == "md" && note_key(c).is_some() => Cell { text: fmt_value(v, ix), look: Look::Check(*b), open: None },
+                            _ => cell_of(v, ix),
+                        })
+                        .collect();
+                    Row { rel: row.rel.clone(), cells }
+                })
+                .collect(),
+            summaries: g.summaries.clone(),
+        })
+        .collect();
+    Table { views: base.views.iter().map(|v| v.name.clone()).collect(), view: vi, kind: view.kind.clone(), heads: res.cols.iter().map(|c| head(base, &view, c)).collect(), parts, total: res.total, errors: res.errors }
+}
+
+/// The rows of a view as a Markdown table (the window's "Copy as Markdown table").
+pub fn markdown_table(base: &Base, res: &Results, ix: &Index) -> String {
+    let mut s = format!("| {} |\n|{}|\n", res.cols.iter().map(|c| base.label(c)).collect::<Vec<_>>().join(" | "), res.cols.iter().map(|_| " --- ").collect::<Vec<_>>().join("|"));
+    for g in &res.groups {
+        for r in &g.rows {
+            let cells: Vec<String> = r.cells.iter().enumerate().map(|(i, v)| if res.cols[i] == "file.name" { format!("[[{}]]", ix.rows[r.row].basename) } else { fmt_value(v, ix).replace('|', "\\|") }).collect();
+            s.push_str(&format!("| {} |\n", cells.join(" | ")));
+        }
+    }
+    s
+}
+
+/// The rows of a view as CSV (the window's "Export CSV").
+pub fn csv(base: &Base, res: &Results, ix: &Index) -> String {
+    let q = |s: String| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s };
+    let mut s = res.cols.iter().map(|c| q(base.label(c))).collect::<Vec<_>>().join(",") + "\n";
+    for g in &res.groups {
+        for r in &g.rows {
+            let cells: Vec<String> = r.cells.iter().enumerate().map(|(i, v)| q(if res.cols[i] == "file.name" { ix.rows[r.row].basename.clone() } else { display(ix, v) })).collect();
+            s.push_str(&(cells.join(",") + "\n"));
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bases::expr::{self, Row as IxRow};
+
+    fn row(n: &str, folder: &str, props: Vec<(&str, Value)>) -> IxRow {
+        let path = if folder.is_empty() { format!("{n}.md") } else { format!("{folder}/{n}.md") };
+        IxRow { rel: PathBuf::from(&path), path: path.clone(), name: format!("{n}.md"), basename: n.into(), folder: folder.into(), ext: "md".into(), props: props.into_iter().map(|(k, v)| (k.to_string(), v)).collect(), ..Default::default() }
+    }
+
+    /// A sample base: a filter, a sort, groups, a formula, a summary; each cell as the window
+    /// shows it, and where it leads.
+    #[test]
+    fn a_view_becomes_rows_of_text() {
+        let s = |t: &str| Value::Str(t.into());
+        let ix = Index::new(vec![
+            row("Dune", "Books", vec![("status", s("done")), ("pages", Value::Num(600.0)), ("rating", Value::Num(5.0)), ("read", Value::Bool(true)), ("author", Value::Link("Herbert".into(), None)), ("tags", Value::List(vec![s("sf"), s("classic")]))]),
+            row("Emma", "Books", vec![("status", s("open")), ("pages", Value::Num(400.0)), ("rating", Value::Num(4.0)), ("read", Value::Bool(false))]),
+            row("Ubik", "Books", vec![("status", s("done")), ("pages", Value::Num(200.0)), ("rating", Value::Num(2.0)), ("url", s("https://example.org"))]),
+            row("Herbert", "People", vec![]),
+            row("Notes", "", vec![("status", s("done")), ("pages", Value::Num(1.0))]),
+        ]);
+        let src = "filters:\n  and:\n    - file.folder == \"Books\"\nformulas:\n  per: \"(pages / rating).toFixed(0)\"\nproperties:\n  formula.per:\n    displayName: Pages per star\nviews:\n  - type: table\n    name: All\n    order: [file.name, status, formula.per, read, author, tags, url]\n    sort:\n      - property: pages\n        direction: DESC\n    groupBy: status\n    summaries:\n      formula.per: Sum\n  - type: map\n    name: Where\n";
+        let b = Base::parse(src);
+        let t = table(&b, 0, &ix, None, false);
+        assert_eq!((t.views.clone(), t.view, t.kind.as_str(), t.total), (vec!["All".to_string(), "Where".to_string()], 0, "table", 3));
+        assert_eq!(t.heads, ["file name", "status", "Pages per star", "read", "author", "tags", "url"]);
+        let labels: Vec<Option<&str>> = t.parts.iter().map(|p| p.label.as_deref()).collect();
+        assert_eq!(labels, [Some("done"), Some("open")]);
+        let names = |p: &Part| p.rows.iter().map(|r| r.cells[0].text.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&t.parts[0]), names(&t.parts[1])), (vec!["Dune".to_string(), "Ubik".to_string()], vec!["Emma".to_string()]));
+        let dune = &t.parts[0].rows[0];
+        assert_eq!(dune.rel, PathBuf::from("Books/Dune.md"));
+        assert_eq!(dune.cells[0], Cell { text: "Dune".into(), look: Look::Name, open: Some("Books/Dune.md".into()) });
+        assert_eq!(dune.cells[2].text, "120");
+        assert_eq!(dune.cells[3], Cell { text: "Yes".into(), look: Look::Check(true), open: None });
+        assert_eq!(dune.cells[4], Cell { text: "Herbert".into(), look: Look::Link, open: Some("People/Herbert.md".into()) });
+        assert_eq!(dune.cells[5].look, Look::List(vec!["sf".into(), "classic".into()]));
+        assert_eq!(t.parts[0].rows[1].cells[6].look, Look::Url);
+        // the sum of the formula over each group; none for the other columns
+        assert_eq!(t.parts[0].summaries, [None, None, Some("220".to_string()), None, None, None, None]);
+        // embedded, a checkbox is its value; another view, another layout
+        assert_eq!(table(&b, 0, &ix, None, true).parts[0].rows[0].cells[3].look, Look::Text);
+        let m = table(&b, 1, &ix, None, true);
+        assert_eq!((m.kind.as_str(), m.view, m.parts.len(), m.parts[0].label.clone(), m.total), ("map", 1, 1, None, 3));
+        assert_eq!(table(&b, 9, &ix, None, true).view, 1, "a view past the last is the last");
+        // the arrow of the sort, a date as the window writes it
+        let sorted = Base::parse("views:\n  - type: table\n    order: [pages, file.name]\n    sort:\n      - property: pages\n        direction: ASC\n");
+        assert_eq!(table(&sorted, 0, &ix, None, true).heads, ["pages  ↑", "file name"]);
+        let d = Value::Date(expr::parse_date("2025-01-05").unwrap().0, false);
+        assert_eq!(fmt_value(&d, &ix), "Jan 5, 2025");
+        // a base that cannot be read: its error, no rows
+        let bad = table(&Base::parse("views: soon\n"), 0, &ix, None, true);
+        assert!(bad.parts.is_empty() && bad.total == 0 && !bad.errors.is_empty());
+    }
+}

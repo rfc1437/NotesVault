@@ -25,25 +25,25 @@ fn twins(name: &str) -> (Vault, App, [PathBuf; 2]) {
 #[test]
 fn backslash_name_and_nested_path_have_their_own_snapshots() {
     let (v, app, [name, nested]) = twins("snap-twins");
-    let _cleanup = Vault(app.recovery_dir().unwrap());
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     SNAP_SECOND.set(Some(100));
-    app.snap_new(&name, b"name saved").unwrap();
-    app.snap_new(&nested, b"nested saved").unwrap();
+    app.core.vault.snap_new(&name, b"name saved").unwrap();
+    app.core.vault.snap_new(&nested, b"nested saved").unwrap();
     SNAP_SECOND.set(None);
-    assert_ne!(app.snap_dir(&name), app.snap_dir(&nested));
+    assert_ne!(app.core.vault.snap_dir(&name), app.core.vault.snap_dir(&nested));
     drop(app);
 
     // after a restart the picker tells them apart, by name and by where they restore
     let mut app = App::new();
     assert!(app.open_vault(v.0.clone()));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     let files = app.snapshot_files();
     assert_eq!(files.len(), 2, "{files:?}");
     for (rel, label, saved) in [(&name, "A\\B.md", "name saved"), (&nested, "A/B.md", "nested saved")] {
         let line = entry(&files, label);
         assert!(!line.legacy);
         assert_eq!(line.dests, [rel.clone()]);
-        let snaps = app.snapshots(rel);
+        let snaps = app.core.vault.snapshots(rel);
         assert_eq!(snaps.len(), 1);
         assert_eq!(fs::read_to_string(&snaps[0].path).unwrap(), saved);
     }
@@ -62,7 +62,7 @@ fn backslash_name_and_nested_path_have_their_own_snapshots() {
 fn legacy_snapshot_is_restored_only_where_the_user_chose() {
     let (v, mut app, [name, nested]) = twins("snap-legacy-choice");
     app.rescan();
-    let root = app.recovery_dir().unwrap();
+    let root = app.core.vault.recovery_dir().unwrap();
     let _cleanup = Vault(root.clone());
     // as an earlier version kept it: one folder for both paths
     let old = root.join("A%2FB.md");
@@ -77,7 +77,7 @@ fn legacy_snapshot_is_restored_only_where_the_user_chose() {
     dests.sort();
     assert_eq!(dests, [nested.clone(), name.clone()]);
     // it is taken for neither note
-    assert!(app.snapshots(&name).is_empty() && app.snapshots(&nested).is_empty());
+    assert!(app.core.vault.snapshots(&name).is_empty() && app.core.vault.snapshots(&nested).is_empty());
 
     // no destination, no restore
     restore_in_picker(&mut app, &line.id, 100);
@@ -101,7 +101,7 @@ fn legacy_snapshot_is_restored_only_where_the_user_chose() {
 
     // the old snapshot is still there, and new ones do not join it
     SNAP_SECOND.set(Some(200));
-    app.snap_new(&nested, b"nested saved").unwrap();
+    app.core.vault.snap_new(&nested, b"nested saved").unwrap();
     SNAP_SECOND.set(None);
     assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
     *app.snap_list.borrow_mut() = None;
@@ -114,7 +114,7 @@ fn legacy_snapshot_is_restored_only_where_the_user_chose() {
 #[test]
 fn old_snapshots_of_a_plain_name_restore_as_before() {
     let (v, mut app) = Vault::open("snap-legacy-plain", &[("N.md", b"live"), ("50%.md", b"live")]);
-    let root = app.recovery_dir().unwrap();
+    let root = app.core.vault.recovery_dir().unwrap();
     let _cleanup = Vault(root.clone());
     for folder in ["N.md", "50%25.md"] {
         fs::create_dir_all(root.join(folder)).unwrap();
@@ -132,7 +132,7 @@ fn old_snapshots_of_a_plain_name_restore_as_before() {
     for (rel, folder) in [("N.md", "N.md"), ("50%.md", "50%25.md")] {
         let line = entry(&files, rel);
         assert!(!line.legacy);
-        assert_eq!(app.snapshots(Path::new(rel)).len(), 1);
+        assert_eq!(app.core.vault.snapshots(Path::new(rel)).len(), 1);
         restore_in_picker(&mut app, &line.id, 100);
         assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), format!("old {folder}"));
     }
@@ -146,13 +146,13 @@ fn names_that_are_no_text_keep_their_bytes() {
     let raw = |bytes: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
     let rels = [raw(b"x\xff.md"), raw(b"x\xfe.md"), raw("x\u{FFFD}.md".as_bytes()), raw(b"D/x\xff.md"), raw(b"D\\x\xff.md")];
     let (_v, app) = Vault::open("snap-bytes", &[]);
-    let root = app.recovery_dir().unwrap();
+    let root = app.core.vault.recovery_dir().unwrap();
     let _cleanup = Vault(root.clone());
     for (i, rel) in rels.iter().enumerate() {
         let name = snap_name(rel);
         assert!(name.is_ascii(), "{name}");
         assert_eq!(snap_rel(&name).as_ref(), Some(rel));
-        app.snap_new(rel, format!("saved {i}").as_bytes()).unwrap();
+        app.core.vault.snap_new(rel, format!("saved {i}").as_bytes()).unwrap();
     }
     // what an earlier version made of all three `x` names
     fs::create_dir_all(root.join("x\u{FFFD}.md")).unwrap();
@@ -163,7 +163,7 @@ fn names_that_are_no_text_keep_their_bytes() {
     for (i, rel) in rels.iter().enumerate() {
         let line = files.iter().find(|f| f.dests == [rel.clone()] && !f.legacy).unwrap();
         assert_eq!(line.id, snap_name(rel));
-        let snaps = app.snapshots(rel);
+        let snaps = app.core.vault.snapshots(rel);
         assert_eq!(snaps.len(), 1);
         assert_eq!(fs::read_to_string(&snaps[0].path).unwrap(), format!("saved {i}"));
     }
@@ -177,7 +177,7 @@ fn names_that_are_no_text_keep_their_bytes() {
 #[test]
 fn drafts_of_twin_paths_are_kept_and_restored_apart() {
     let (v, mut app) = Vault::open("snap-draft-twins", &[]);
-    let _cleanup = Vault(app.recovery_dir().unwrap());
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     let (name, nested) = (PathBuf::from("Dir/A\\B.md"), PathBuf::from("Dir/A/B.md"));
     let make = |text: [&str; 2]| {
         fs::create_dir_all(v.0.join("Dir/A")).unwrap();
@@ -193,7 +193,7 @@ fn drafts_of_twin_paths_are_kept_and_restored_apart() {
     fs::remove_dir_all(v.0.join("Dir")).unwrap();
     app.rescan();
     app.flush();
-    assert!(app.dirty.contains_key(&name) && app.dirty.contains_key(&nested));
+    assert!(app.core.vault.dirty().contains_key(&name) && app.core.vault.dirty().contains_key(&nested));
     SNAP_SECOND.set(Some(100));
     assert!(app.stash_draft());
     SNAP_SECOND.set(None);
@@ -224,7 +224,7 @@ fn at_half_past_ten() {
 #[test]
 fn pasted_picture_takes_the_next_name_when_one_is_taken_at_the_last_moment() {
     let (v, mut app) = Vault::open("paste-collision", &[("N.md", b"n")]);
-    app.attach_folder = "assets".into();
+    app.core.vault.config.attach_folder = "assets".into();
     let assets = v.0.join("assets");
     fs::create_dir(&assets).unwrap();
     let base = "Pasted image 2026-11-28 10.30";
@@ -263,14 +263,14 @@ fn pasted_picture_that_cannot_be_saved_is_reported_and_leaves_no_file() {
     assert_eq!(fs::read_dir(&v.0).unwrap().count(), 2, "no part of a picture is left");
 
     // the attachment folder cannot be made
-    app.attach_folder = "taken".into();
+    app.core.vault.config.attach_folder = "taken".into();
     assert_eq!(app.save_pasted(&picture()), None);
     assert!(app.error.take().is_some());
     assert_eq!(fs::read(v.0.join("taken")).unwrap(), b"a file, not a folder");
     assert_eq!(fs::read_dir(&v.0).unwrap().count(), 2);
 
     // and the next one is saved again
-    app.attach_folder = String::new();
+    app.core.vault.config.attach_folder = String::new();
     let rel = app.save_pasted(&picture()).unwrap();
     TEST_NOW.with(|n| *n.borrow_mut() = None);
     assert_eq!(fs::read(v.0.join(rel)).unwrap(), sys::png_bytes(&picture()).unwrap());
@@ -296,7 +296,7 @@ fn welcome_note_leaves_a_file_that_got_there_first() {
     assert_eq!(fs::read_dir(&v.0).unwrap().count(), 1, "nothing of ours is left next to it");
     // that file is the note that opens
     assert_eq!(app.current(), Some(PathBuf::from("Welcome.md")));
-    assert_eq!(app.note(Path::new("Welcome.md")).unwrap().text, "synced from elsewhere");
+    assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "synced from elsewhere");
     drop(app);
 
     // a vault that holds anything gets no welcome note

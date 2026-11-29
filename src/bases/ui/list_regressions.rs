@@ -77,7 +77,7 @@ fn cell_history(name: &str, yaml: &str, event: egui::Event, remaining: Yaml) {
         (undo(true), &remaining),
         (undo(false), &initial),
     ] {
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         let result = run(&base, 0, &ix, None, "");
         let mut actions = vec![];
         ctx.run_ui(
@@ -105,7 +105,7 @@ fn editing_one_item_preserves_yaml_types_empty_strings_and_literal_hashes() {
         "typed-cell",
         &[("A.md", b"---\nvalues: [\"true\", \"\", \"#tag\", '7', 7, false, 0.123456789, \"~\", 2026-11-27T12:34:56, old]\n---\nbody")],
     );
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let mut expected = saved_values(&vault);
     *expected.as_mut_vec().unwrap().last_mut().unwrap() = Yaml::String("new".into());
     let (key, value) = &ix.rows[0].props[0];
@@ -180,7 +180,7 @@ fn ordinary_list_edit_allocations_scale_with_item_count() {
         let items: Vec<_> = (0..n).map(|i| format!("city-{i:03}")).collect();
         let source = format!("---\nvalues: [{}]\n---\nbody", items.join(", "));
         let (vault, mut app) = Vault::open("cell-work", &[("A.md", source.as_bytes())]);
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         let (key, value) = &ix.rows[0].props[0];
         let edited = edit_text(value, &ix).replace("city-000", "changed");
         COUNT.set(Some(0));
@@ -208,7 +208,7 @@ fn first_item_of_an_empty_list_survives_save_and_rescan() {
         let (vault, mut app) = Vault::open("first-list-item", &[("A.md", src.as_bytes())]);
         app.set_note_prop("A.md".as_ref(), key, Some("first".into()));
         app.rescan();
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         let (_, value) = ix.rows[0].props.iter().find(|(k, _)| k == key).unwrap();
         assert!(matches!(value, Value::List(items) if matches!(items.as_slice(), [Value::Str(s)] if s == "first")));
         let file = std::fs::read_to_string(vault.0.join("A.md")).unwrap();
@@ -223,7 +223,7 @@ fn first_item_of_an_empty_list_survives_save_and_rescan() {
 fn base_index_preserves_unicode_scalars_alongside_real_dates() {
     let src = "---\nlabel: 日本語日本語\nother: 🦊🦊🦊\nwhen: 2025-01-01T12:34:56\n---\nbody";
     let (_vault, mut app) = Vault::open("unicode-base-index", &[("A.md", src.as_bytes())]);
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let props = &ix.rows[0].props;
     let get = |name| &props.iter().find(|(k, _)| k == name).unwrap().1;
     assert!(matches!(get("label"), Value::Str(s) if s == "日本語日本語"));
@@ -237,7 +237,7 @@ fn base_list_editor_round_trips_multibyte_strings() {
     let (vault, mut app) = Vault::open("unicode-base-cell", &[("A.md", src.as_bytes())]);
     let mut expected = saved_values(&vault);
     *expected.as_mut_vec().unwrap().last_mut().unwrap() = Yaml::String("new".into());
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let (key, value) = &ix.rows[0].props[0];
     let edited = edit_text(value, &ix).replace("old", "new");
     app.set_note_prop("A.md".as_ref(), key, Some(edited));
@@ -252,7 +252,7 @@ fn multirow_list_paste_visits_at_most_one_vault_of_index_rows() {
         let original = b"---\nvalues: [keep, old]\n---\nbody";
         let files: Vec<_> = names.iter().map(|s| (s.as_str(), original.as_slice())).collect();
         let (vault, mut app) = Vault::open("list-paste-work", &files);
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         let mut base = Base::parse("views:\n  - type: table\n    order: [note.values]");
         if descending {
             base.views[0].sort = vec![("file.name".into(), true)];
@@ -312,7 +312,7 @@ fn checking_if_a_table_cell_is_editable_has_constant_allocation_cost() {
         };
         let text = format!("---\nvalues:\n{property}---\nbody");
         let (_vault, mut app) = Vault::open("cell-eligibility", &[("A.md", text.as_bytes())]);
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         COUNT.set(Some(0));
         let editable = cell_key(&ix.rows[0], "note.values", false);
         let calls = COUNT.replace(None).unwrap();
@@ -334,7 +334,7 @@ fn inline_editor_commits_explicit_type_changes_but_preserves_unedited_values() {
     let command = egui::Modifiers { command: true, ctrl: true, mac_cmd: true, ..Default::default() };
     let enter = || key(egui::Key::Enter, Default::default());
     let mut frame = |events, state: &mut BaseUi| {
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         let result = run(&base, 0, &ix, None, "");
         let mut actions = vec![];
         let input = egui::RawInput { focused: true, events, ..Default::default() };
@@ -378,7 +378,7 @@ fn clicking_a_checkbox_cell_records_undo_and_clears_redo() {
     let pal = crate::md::pal(false);
     // one frame of the real table with these events; what it asks for is done as the app does it
     let mut frame = |state: &mut BaseUi, events: Vec<Event>| -> usize {
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         let result = run(&base, 0, &ix, None, "");
         let mut actions = vec![];
         ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
@@ -436,7 +436,7 @@ const COMMAND: egui::Modifiers = egui::Modifiers { alt: false, ctrl: true, shift
 /// One frame of the base as the app draws it (`show`), with these events; what it asks for is
 /// carried out as the app does. Returns how many actions there were and what was copied.
 fn base_frame(app: &mut crate::App, ctx: &egui::Context, base: &mut Base, state: &mut BaseUi, events: Vec<egui::Event>) -> (usize, Option<String>) {
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let mut actions = vec![];
     let mut output = ctx.run_ui(egui::RawInput { focused: true, events, ..Default::default() }, |ui| {
         actions = show(ui, base, state, &ix, None, "", &crate::md::pal(false), false, true);
@@ -459,7 +459,7 @@ fn an_open_cell_editor_stays_with_its_note_when_rows_and_columns_shift() {
     let (vault, mut app) = Vault::open("edit-insert", &[("B.md", b"---\nstatus: b\n---\nbody"), ("C.md", b"---\nstatus: c\n---\nbody")]);
     let ctx = egui::Context::default();
     let mut base = Base::parse("views:\n  - type: table\n    order: [note.status]");
-    let at = app.base_index().rel_index("C.md".as_ref()).unwrap();
+    let at = app.core.vault.base_index().rel_index("C.md".as_ref()).unwrap();
     let mut state = BaseUi { sel: Some((0, (at, 0), (at, 0))), ..Default::default() };
     let enter = || key(egui::Key::Enter, Default::default());
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
@@ -470,7 +470,7 @@ fn an_open_cell_editor_stays_with_its_note_when_rows_and_columns_shift() {
     // column is put before the edited one
     std::fs::write(vault.0.join("A.md"), "---\nstatus: a\n---\nbody").unwrap();
     app.rescan();
-    let moved = app.base_index().rel_index("C.md".as_ref()).unwrap();
+    let moved = app.core.vault.base_index().rel_index("C.md".as_ref()).unwrap();
     assert_ne!(moved, at, "the new note must shift the edited row");
     base = Base::parse("views:\n  - type: table\n    order: [file.name, note.status]");
     base_frame(&mut app, &ctx, &mut base, &mut state, vec![]);
@@ -548,7 +548,7 @@ fn undo_goes_to_the_base_of_the_active_pane_or_stacked_tab() {
         if stacked {
             app.open("Two.base".into(), true);
             app.stacked = true;
-            assert_eq!((app.panes.len(), app.tabs.len(), app.active), (1, 2, 1));
+            assert_eq!((app.panes.len(), app.core.ws.tabs.len(), app.core.ws.active), (1, 2, 1));
         } else {
             app.split(false);
             app.open("Two.base".into(), false);
@@ -573,7 +573,7 @@ fn undo_goes_to_the_base_of_the_active_pane_or_stacked_tab() {
         assert_eq!([on_disk(&vault, "A.md", "done"), on_disk(&vault, "A.md", "other")], [Some("true".into()), Some("new".into())]);
         assert_eq!((history(&app, one), history(&app, two)), ((1, 0), (0, 2)));
         // the other base becomes the active one: now the key is its own
-        if stacked { app.active = 0 } else { app.focus_pane(0) }
+        if stacked { app.core.ws.active = 0 } else { app.focus_pane(0) }
         z(&mut app);
         assert_eq!([on_disk(&vault, "A.md", "done"), on_disk(&vault, "A.md", "other")], [Some("true".into()), Some("old".into())]);
         assert_eq!((history(&app, one), history(&app, two)), ((0, 1), (0, 2)));
@@ -639,7 +639,7 @@ fn undo_reaches_a_checked_task_that_left_the_filter_or_its_group() {
             click(&mut state, pos2(14.0, 44.0 + 3.0 * n as f32));
             done() == "true"
         }), "a click must reach the checkbox");
-        let shown = run(&base, 0, &app.base_index(), None, "");
+        let shown = run(&base, 0, &app.core.vault.base_index(), None, "");
         if i == 0 {
             assert_eq!(shown.total, 0, "the checked task left the filter");
         } else {
@@ -704,15 +704,15 @@ fn file_size_and_time_in_the_index_follow_an_autosave_that_came_after_it() {
     let file = vault.0.join("A.md");
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3 * 86400)).unwrap();
     let rel = std::path::Path::new("A.md");
-    let old = app.base_index().rows[0].mtime.unwrap();
+    let old = app.core.vault.base_index().rows[0].mtime.unwrap();
     // typed in the editor; a base is drawn before the autosave has written it
     app.set_text(rel, "a much longer text".into());
-    let before = app.base_index();
+    let before = app.core.vault.base_index();
     assert_eq!((before.rows[0].size, before.rows[0].mtime), (5.0, Some(old)), "the file is not written yet");
     drop(before);
     app.flush();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "a much longer text");
-    let after = app.base_index();
+    let after = app.core.vault.base_index();
     assert_eq!(after.rows[0].size, 18.0);
     assert!(after.rows[0].mtime.unwrap() > old);
 }
@@ -740,7 +740,7 @@ fn ui_of(app: &mut crate::App) -> &mut BaseUi {
 
 /// Select cells of the notes `from` to `to` (no filter, no sort: the notes stand as in the index).
 fn pick(app: &mut crate::App, from: &Path, to: &Path, col: usize) {
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let at = |rel| ix.rel_index(rel).unwrap();
     let st = ui_of(app);
     (st.sel, st.sel_ids) = (Some((0, (at(from), col), (at(to), col))), None);
@@ -780,7 +780,7 @@ fn a_name_with_a_backslash_and_a_nested_note_are_two_notes_to_a_base() {
     let both = || [bytes(flat), bytes(nested)];
     {
         // they are shown alike, as before; each row is its own file
-        let ix = app.base_index();
+        let ix = app.core.vault.base_index();
         let (f, n) = (ix.rel_index(flat).unwrap(), ix.rel_index(nested).unwrap());
         assert_ne!(f, n);
         assert_eq!([&ix.rows[f].path, &ix.rows[n].path], ["A/B.md", "A/B.md"]);
@@ -816,8 +816,8 @@ fn a_name_with_a_backslash_and_a_nested_note_are_two_notes_to_a_base() {
     }
     // one paste over both rows, undone and made again as one
     let before = both();
-    let first = app.base_index().rel_index(flat).unwrap().min(app.base_index().rel_index(nested).unwrap());
-    let (top, bottom) = if app.base_index().rel_index(flat) == Some(first) { (flat, nested) } else { (nested, flat) };
+    let first = app.core.vault.base_index().rel_index(flat).unwrap().min(app.core.vault.base_index().rel_index(nested).unwrap());
+    let (top, bottom) = if app.core.vault.base_index().rel_index(flat) == Some(first) { (flat, nested) } else { (nested, flat) };
     pick(&mut app, top, bottom, 0);
     app_frame(&mut app, &ctx, vec![egui::Event::Paste("p\nq".into())]);
     let pasted = both();
@@ -851,7 +851,7 @@ fn names_that_are_no_utf8_are_notes_of_their_own_to_a_base() {
     app.open("T.base".into(), false);
     let ctx = egui::Context::default();
     let bytes = |rel: &Path| std::fs::read(vault.0.join(rel)).unwrap();
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     assert_eq!(ix.rows[ix.rel_index(&one).unwrap()].path, ix.rows[ix.rel_index(&two).unwrap()].path, "shown alike");
     drop(ix);
     for (mine, other) in [(&one, &two), (&two, &one)] {
@@ -1101,7 +1101,7 @@ fn board(embedded: bool, gesture: &str) -> Vec<&'static str> {
     let ctx = egui::Context::default();
     let mut base = Base::parse("views:\n  - type: kanban\n    name: Board\n    groupBy:\n      property: note.status\n      direction: DESC\n    order: [file.name]\n");
     let mut state = BaseUi::default();
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let mut asked = vec![];
     let mut draw = |ui: &mut egui::Ui| {
         for o in show(ui, &mut base, &mut state, &ix, None, "", &crate::md::pal(false), embedded, true) {
@@ -1144,7 +1144,7 @@ fn export_csv_of_an_embedded_base_writes_the_file_the_user_chose() {
     let note = b"```base\nviews:\n  - type: table\n    name: Notes\n    order: [file.name]\n```\n";
     let (vault, mut app) = Vault::open("embedded-csv", &[("A.md", b"a"), ("N.md", note)]);
     let ctx = egui::Context::default();
-    app.default_mode = crate::Mode::Reading;
+    app.core.ws.default_mode = crate::Mode::Reading;
     app.open("N.md".into(), false);
     let mut draw = |ui: &mut egui::Ui| app.panes_ui(ui, &mut vec![], &crate::md::pal(false));
     let seen = seen_frame(&ctx, vec![], &mut draw);
@@ -1165,7 +1165,7 @@ fn file_embeds_are_the_embeds_markdown_draws_and_a_base_finds_notes_by_them() {
     let real = "![[Real.png]] and [[Plain]]\n\\`![[After escape.png|200]]\\` ![[Note#Heading]]\n\n| ![[Cell.png\\|100]] |\n";
     let code = "`![[Real.png]]` and ``a ` ![[Real.png]]``\n\n```md\n![[Real.png]]\n```\n\n~~~~\n![[Real.png]]\n~~~\n![[Real.png]]\n~~~~\n\n\\![[Real.png]] [[Real.png]] ![[ ]]\n";
     let (_vault, mut app) = Vault::open("file-embeds", &[("Code.md", code.as_bytes()), ("Real.md", real.as_bytes())]);
-    let ix = app.base_index();
+    let ix = app.core.vault.base_index();
     let row = |name: &str| &ix.rows[ix.rel_index(Path::new(name)).unwrap()];
     assert_eq!(row("Real.md").embeds, ["Real.png", "After escape.png", "Note", "Cell.png"]);
     assert_eq!(row("Code.md").embeds, [""; 0]);

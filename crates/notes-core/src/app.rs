@@ -1,0 +1,774 @@
+//! The app without its frontend: the settings, the open vault, what is open in it
+//! (`Workspace`) and the vaults the app knows. A frontend makes one `Core`, starts it
+//! (`start`), runs the user's commands on it (`run`), lets it look at the disk and save once a
+//! frame (`tick`), and saves it when it quits (`save`, `shutdown`); what it shows beside the
+//! core follows the `Effect`s these return. What it holds of the open canvases and bases it
+//! lends to each call (`Docs`).
+use crate::command::Command;
+use crate::i18n::{self, tr};
+use crate::md;
+use crate::paths::inside;
+use crate::settings::{self, Settings, Store};
+use crate::vault::{AUTOSAVE, Docs, Effect, Vault};
+use crate::workspace::{Mode, Tab, TabS, Workspace};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod tests;
+
+pub struct Core {
+    /// the open vault (none: `root` is `None`): its files, what is read from them, and what
+    /// its saves keep
+    pub vault: Vault,
+    /// the tabs of the open vault, their history, recent files and bookmarks
+    pub ws: Workspace,
+    /// known vaults (shown in the vault switcher and manager)
+    pub vaults: Vec<PathBuf>,
+    /// the open tabs of each vault (`Workspace::session`)
+    pub sessions: HashMap<PathBuf, String>,
+    /// saved layouts by name
+    pub workspaces: BTreeMap<String, String>,
+    /// the layout loaded or saved last
+    pub workspace: String,
+    /// the shared settings as last loaded or saved (`restore`), and where they are saved:
+    /// none in a test or a screenshot run
+    pub stored: Settings,
+    pub store: Option<Store>,
+    /// called on the watcher thread when the vault changed on disk: wakes the frontend
+    pub wake: fn(),
+    /// a file the app does not show itself is handed to the system's app for it. Not from a
+    /// terminal, which can be on another machine than its user (over SSH) and whose screen
+    /// the other app's output would write over: the user is told instead.
+    pub hand_off: bool,
+    /// another vault was opened in this call: the frontend shows nothing more of the last one
+    /// (`Effect::Opened`), so what it shows elsewhere keeps nothing open
+    fresh: bool,
+}
+
+impl Default for Core {
+    fn default() -> Self {
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, hand_off: true, fresh: false }
+    }
+}
+
+/// The data folder the app had under its old name. In tests, one inside the test's own.
+fn old_data_dir() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    return settings::data_dir().map(|d| d.join(settings::OLD_APP_ID));
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    settings::storage_dir(settings::OLD_APP_ID)
+}
+
+impl Core {
+    /// Settings used to live under the old name "Notizen"; copy them over once.
+    pub fn adopt_old_name() {
+        if let (Some(new), Some(old)) = (settings::data_dir(), old_data_dir()) {
+            settings::adopt_old_name(&old, &new);
+        }
+    }
+
+    /// The settings of the last run and where they are kept: a warning about a damaged file
+    /// printed, and the language they name made the one of the interface.
+    pub fn open_store() -> (Option<Store>, Settings) {
+        let (store, stored) = match Store::app() {
+            Some(mut store) => {
+                let (stored, origin) = store.load();
+                if let Some(w) = origin.warning() {
+                    eprintln!("{w}");
+                }
+                (Some(store), stored)
+            }
+            None => (None, Settings::default()),
+        };
+        i18n::set_lang(stored.language);
+        (store, stored)
+    }
+
+    /// Start: the settings of the last run (`adopt_old_name`, `open_store`), and the vault
+    /// open then with its tabs.
+    pub fn start(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        Core::adopt_old_name();
+        let (store, stored) = Core::open_store();
+        self.store = store;
+        self.restore(stored, docs)
+    }
+
+    /// Take the shared settings loaded at the start, and open the vault they name with its tabs.
+    pub fn restore(&mut self, s: Settings, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.restore_into(s, docs, out)).1
+    }
+
+    fn restore_into(&mut self, s: Settings, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        self.ws.default_mode = if s.source_mode { Mode::Source } else { Mode::Live };
+        self.ws.default_reading = s.reading;
+        self.vault.config.take(&s);
+        self.workspaces = s.workspaces.clone();
+        self.ws.recent = s.recent.iter().filter(|p| p.exists()).cloned().collect();
+        self.ws.bookmarks = s.bookmarks.clone();
+        self.vaults = s.vaults.iter().filter(|v| v.is_dir()).cloned().collect();
+        let last = s.vault.clone().filter(|v| v.is_dir());
+        if let Some(v) = &last {
+            if !self.vaults.contains(v) {
+                self.vaults.push(v.clone());
+            }
+        }
+        for v in &self.vaults {
+            // (an earlier version kept them under the text of the path, whatever the path)
+            if let Some(text) = s.sessions.get(v).or_else(|| s.sessions.get(Path::new(&*v.to_string_lossy()))) {
+                self.sessions.insert(v.clone(), text.clone());
+            }
+        }
+        self.stored = s;
+        if let Some(v) = last {
+            self.switch_into(v, docs, out);
+        }
+    }
+
+    /// What the core holds put into the settings as loaded (`stored`): the sessions of vaults
+    /// that are not open in this run stay, as do the keys this version does not know.
+    pub fn keep(&mut self) {
+        let s = &mut self.stored;
+        if let Some(v) = &self.vault.root {
+            s.vault = Some(v.clone());
+        }
+        s.vaults = self.vaults.clone();
+        s.sessions.extend(self.sessions.iter().map(|(k, v)| (k.clone(), v.clone())));
+        s.source_mode = self.ws.default_mode == Mode::Source;
+        s.reading = self.ws.default_reading;
+        self.vault.config.keep(s);
+        s.workspaces = self.workspaces.clone();
+        s.language = i18n::lang();
+        s.recent = self.ws.recent.clone();
+        s.bookmarks = self.ws.bookmarks.clone();
+    }
+
+    /// Save: the pending edits, the tabs of the open vault, and the settings (`keep`, then
+    /// the store).
+    pub fn save(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        let out = self.flush(docs);
+        if let Some(v) = &self.vault.root {
+            // open tabs of this vault, restored on the next start
+            self.sessions.insert(v.clone(), self.ws.session());
+        }
+        self.keep();
+        if let Some(Err(e)) = self.store.as_mut().map(|store| store.save(&self.stored)) {
+            eprintln!("Notes Vault: the settings could not be saved: {e}");
+        }
+        out
+    }
+
+    /// Quit: what cannot be saved goes into drafts (`stash_draft`), then all is saved (`save`).
+    /// False when an edit could be saved nowhere: the user is told, and the frontend stays.
+    pub fn shutdown(&mut self, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        let (stashed, mut out) = self.stash_draft(docs);
+        if stashed {
+            out.extend(self.save(docs));
+        }
+        (stashed, out)
+    }
+
+    /// Put what cannot be saved into drafts (`Vault::stash_draft`). False when an edit could
+    /// be saved nowhere.
+    pub fn stash_draft(&mut self, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        self.call(|c, out| {
+            let (stashed, fx) = c.vault.stash_draft(docs);
+            c.settle_into(fx, docs, out);
+            stashed
+        })
+    }
+
+    /// Once a frame: what other programs changed in the vault (once a burst has settled), a
+    /// folder that could not be listed read again when that is due, and the edits saved that
+    /// are due by `now` (autosave shortly after the last keystroke; an edit whose conflict
+    /// waits for a choice is held back, the others are saved meanwhile). `WakeAfter` says
+    /// when to look again.
+    pub fn tick(&mut self, now: Instant, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| {
+            let fx = c.vault.take_changes(docs);
+            c.settle_into(fx, docs, out);
+            c.blind_into(docs, out);
+            if c.vault.save_due(now) {
+                c.flush_into(docs, out);
+            }
+            if c.vault.saves_waiting() {
+                out.push(Effect::WakeAfter(AUTOSAVE));
+            }
+        })
+        .1
+    }
+
+    /// Read the vault again once a folder that could not be listed is due for it; while one
+    /// is left, look again in a while (`WakeAfter`).
+    pub fn retry_blind(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.blind_into(docs, out)).1
+    }
+
+    fn blind_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if self.vault.blind().is_empty() {
+            return;
+        }
+        if self.vault.retry_due(Instant::now()) {
+            self.rescan_into(docs, out);
+        }
+        if !self.vault.blind().is_empty() {
+            out.push(Effect::WakeAfter(Duration::from_secs(5)));
+        }
+    }
+
+    /// Run a command; what came of it, in the order it happened.
+    pub fn run(&mut self, cmd: Command, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.run_into(cmd, docs, out)).1
+    }
+
+    /// What came of a call of the vault made by the frontend itself, with what follows of it
+    /// in the core (tabs open what was made or asked for, follow moves, leave files that are
+    /// gone; the vault is read again where it says so): for the frontend to take in.
+    pub fn settle(&mut self, fx: Vec<Effect>, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.settle_into(fx, docs, out)).1
+    }
+
+    /// A call from the frontend: what came of it, in order. A vault opened in it leaves
+    /// nothing shown elsewhere (`fresh`) for this call only.
+    fn call<R>(&mut self, f: impl FnOnce(&mut Core, &mut Vec<Effect>) -> R) -> (R, Vec<Effect>) {
+        let mut out = vec![];
+        let r = f(self, &mut out);
+        self.fresh = false;
+        (r, out)
+    }
+
+    fn settle_into(&mut self, fx: Vec<Effect>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        for e in fx {
+            out.push(e.clone());
+            match e {
+                Effect::Rescan => self.rescan_into(docs, out),
+                Effect::Reread => self.reread_into(docs, out),
+                Effect::Rescanned => {
+                    // a file that is gone leaves its tab; it keeps it while an edit of it
+                    // waits to be saved (so does one in a folder that could not be listed:
+                    // whether it is gone is not known. A folder, a pipe or a device that took
+                    // the place of a file is no file to show.)
+                    let vault = &self.vault;
+                    self.ws.lose(&|p| vault.lost(p));
+                }
+                Effect::Moved { from, to } => {
+                    let remap = |p: &Path| crate::paths::moved(p, &from, &to);
+                    self.ws.moved(&remap);
+                    crate::bookmarks::moved(&mut self.ws.bookmarks, &self.vault.key(), &remap);
+                }
+                Effect::Created(rel) => {
+                    let new_tab = !matches!(self.ws.tab(), Tab::Empty);
+                    self.open_into(rel, new_tab, docs, out);
+                }
+                Effect::Open { rel, new_tab } => self.open_into(rel, new_tab, docs, out),
+                Effect::Opened { first } => {
+                    self.fresh = true;
+                    // ponytail: the session brings back the focused pane's tabs only; save the panes and windows with it if they should return
+                    self.ws.tabs.clear();
+                    self.ws.hist.clear();
+                    (self.ws.active, self.ws.hist_pos) = (0, 0);
+                    match first {
+                        Some(rel) => self.open_into(rel, false, docs, out),
+                        None => self.ws.tabs.push(TabS::new(Tab::Empty, self.ws.default_mode)),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn run_into(&mut self, cmd: Command, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        match cmd {
+            Command::Open { rel, new_tab } => self.open_into(rel, new_tab, docs, out),
+            Command::OpenAt { rel, line, new_tab } => {
+                self.open_into(rel.clone(), new_tab, docs, out);
+                // (a line past the end shows the end; a note that did not open shows nothing)
+                if let Some(n) = self.vault.note(&rel).filter(|_| self.ws.tab() == Tab::Note(rel.clone())) {
+                    let line = line.min(n.text.split('\n').count() - 1);
+                    self.line_into(&rel, line, out);
+                }
+            }
+            Command::OpenLink(t) if t.contains('#') => {
+                // [[Note#Heading]], [[Note#^block]], [[#Heading]]
+                let (file, frag) = t.split_once('#').unwrap_or((&t, ""));
+                let rel = if file.trim().is_empty() { self.ws.current() } else { self.vault.resolve(file) };
+                match rel {
+                    Some(rel) => {
+                        self.open_into(rel.clone(), false, docs, out);
+                        self.goto_section(&rel, frag, out);
+                    }
+                    None => self.run_into(Command::OpenLink(file.to_string()), docs, out),
+                }
+            }
+            Command::OpenLink(t) => {
+                let fx = self.vault.open_link(&t, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::Show { tab, new_tab } => self.show_into(tab, new_tab, true, docs, out),
+            Command::NewNote(folder) => {
+                let fx = self.vault.new_note(&folder, docs);
+                self.settle_into(fx, docs, out);
+                let dm = self.ws.default_mode;
+                if let Some(t) = self.ws.tabs.get_mut(self.ws.active) {
+                    if t.mode == Mode::Reading {
+                        t.mode = dm;
+                    }
+                }
+            }
+            Command::NewCanvas => {
+                let fx = self.vault.new_canvas(docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::NewFolder(parent) => {
+                let (_, fx) = self.vault.new_folder(&parent, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::NewBase(folder) => {
+                let folder = folder.unwrap_or_else(|| self.ws.current().and_then(|c| c.parent().map(Path::to_path_buf)).unwrap_or_default());
+                let fx = self.vault.new_base(&folder, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::NewTab => {
+                self.flush_into(docs, out);
+                self.ws.tabs.push(TabS::new(Tab::Empty, self.ws.default_mode));
+                self.ws.active = self.ws.tabs.len() - 1;
+            }
+            Command::Daily => {
+                let fx = self.vault.daily_note(docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::RandomNote => {
+                let cur = self.ws.current();
+                let fx = self.vault.random_note(cur.as_deref());
+                self.settle_into(fx, docs, out);
+            }
+            Command::UniqueNote => {
+                let fx = self.vault.unique_note(docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::Rename { rel, name } => {
+                let fx = self.vault.rename(&rel, &name, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::Move { from, to_folder } => {
+                let fx = self.vault.move_path(&from, &to_folder, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::Trash(rel) => {
+                let fx = self.vault.trash(&rel, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::ToggleTask { rel, line } => {
+                let fx = self.vault.toggle_task(&rel, line, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::SetText { rel, text } => self.vault.set_text(&rel, text),
+            Command::InsertText { rel, at, text } => {
+                let fx = self.vault.insert_text(&rel, at, &text, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::InsertTemplate { template, at } => {
+                if let Some(rel) = self.ws.current() {
+                    let fx = self.vault.insert_template(&rel, &template, at, docs);
+                    self.settle_into(fx, docs, out);
+                }
+            }
+            Command::InsertBase { at } => {
+                if let Tab::Note(rel) = self.ws.tab() {
+                    let body = format!("```base\n{}```", crate::bases::NEW_BASE);
+                    let fx = self.vault.insert_text(&rel, at, &body, docs);
+                    self.settle_into(fx, docs, out);
+                }
+            }
+            Command::MergeInto(target) => {
+                let Some(cur) = self.ws.current() else { return };
+                let fx = self.vault.merge_into(&cur, &target, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::Extract { rel, range } => {
+                if self.vault.note(&rel).is_none() {
+                    return;
+                }
+                let (_, fx) = self.vault.extract(&rel, range, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::ToggleBookmark(p) => {
+                let p = p.or_else(|| self.ws.current()).unwrap_or_default();
+                if p.as_os_str().is_empty() {
+                    return;
+                }
+                crate::bookmarks::toggle(&mut self.ws.bookmarks, &self.vault.key(), &p);
+            }
+            Command::SelectTab(i) => {
+                self.flush_into(docs, out);
+                out.push(Effect::StopEditing);
+                self.ws.active = i.min(self.ws.tabs.len().saturating_sub(1));
+            }
+            Command::CloseTab(i) => {
+                self.flush_into(docs, out);
+                out.push(Effect::StopEditing);
+                let i = i.unwrap_or(self.ws.active);
+                self.ws.take(i);
+                self.release(docs);
+            }
+            Command::MoveTab { from, to } => self.ws.move_tab(from, to),
+            Command::Back | Command::Forward => {
+                let ws = &self.ws;
+                let to = if cmd == Command::Back { ws.hist_pos.checked_sub(1) } else { Some(ws.hist_pos + 1).filter(|i| *i < ws.hist.len()) };
+                if let Some(i) = to {
+                    self.ws.hist_pos = i;
+                    let t = self.ws.hist[i].clone();
+                    self.show_into(t, false, false, docs, out);
+                }
+            }
+            Command::ToggleReading => {
+                let dm = self.ws.default_mode;
+                if let Some(t) = self.ws.tabs.get_mut(self.ws.active) {
+                    t.mode = if t.mode == Mode::Reading { dm } else { Mode::Reading };
+                }
+            }
+            Command::ToggleLiveSource => {
+                if let Some(t) = self.ws.tabs.get_mut(self.ws.active) {
+                    t.mode = if t.mode == Mode::Live { Mode::Source } else { Mode::Live };
+                }
+            }
+            Command::SetMode(m) => {
+                if let Some(t) = self.ws.tabs.get_mut(self.ws.active) {
+                    t.mode = m;
+                }
+            }
+            Command::SwitchVault(d) => {
+                if d.is_dir() {
+                    self.switch_into(d, docs, out);
+                }
+            }
+            Command::ForgetVault(d) => {
+                self.vaults.retain(|v| *v != d);
+                self.sessions.remove(&d);
+            }
+            Command::CreateVault { parent, name } => match crate::vaults::make(&parent, &name) {
+                Some(dir) => {
+                    self.switch_into(dir, docs, out);
+                }
+                None if !name.trim().is_empty() => out.push(Effect::Error { msg: tr("The vault “{}” could not be made there.").replace("{}", name.trim()), file: None }),
+                None => {}
+            },
+            Command::SaveLayout { name, left, right } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return;
+                }
+                let w = format!("{left}\t{right}\n{}", self.ws.session());
+                self.workspaces.insert(name.to_string(), w);
+                self.workspace = name.to_string();
+            }
+            Command::LoadLayout(name) => {
+                self.layout_into(&name, docs, out);
+            }
+            Command::ClearRecent => self.ws.recent.clear(),
+            Command::Reload => {
+                // a vault that could not be watched gets its watcher now, if the system allows
+                if let (false, Some(v)) = (self.vault.is_watched(), self.vault.root.clone()) {
+                    self.vault.watch_folder(&v, self.wake);
+                }
+                // Rescan checks every cached base and canvas against disk, preserving its editor.
+                self.reread_into(docs, out);
+                let t = self.ws.tab();
+                self.show_into(t, false, false, docs, out);
+            }
+            Command::SetProperty { rel, key, value } => self.prop_into(&rel, &key, |_| Some(value), docs, out),
+            Command::AddProperty { rel, key } => {
+                let key = key.trim().to_string();
+                let taken = self.vault.note(&rel).and_then(|n| crate::props::parse(&n.text)).is_some_and(|(ps, _)| ps.iter().any(|p| p.key == key));
+                if key.is_empty() || taken {
+                    let msg = if key.is_empty() { tr("Type the name of the property.").to_string() } else { tr("The note has a property “{}” already.").replace("{}", &key) };
+                    return out.push(Effect::Error { msg, file: None });
+                }
+                let val = crate::props::blank(&key);
+                self.prop_into(&rel, &key, |_| Some(Some(val)), docs, out);
+            }
+            Command::RetypeProperty { rel, key, to } => self.prop_into(&rel, &key, |old| old.map(|v| Some(crate::props::convert(v, to))), docs, out),
+            Command::RestoreSnapshot { rel, text } => {
+                let fx = self.vault.restore_snapshot(&rel, &text, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::SetPref(p) => self.pref_into(p, out),
+        }
+    }
+
+    /// A property of a note changed as `change` says (`Vault::edit_prop`); where the note
+    /// stays as it is, the user is told: its properties are kept as they are.
+    fn prop_into(&mut self, rel: &Path, key: &str, change: impl FnOnce(Option<&crate::props::Val>) -> Option<Option<crate::props::Val>>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let (edited, fx) = self.vault.edit_prop(rel, key, change, docs);
+        self.settle_into(fx, docs, out);
+        if !edited {
+            out.push(Effect::Error { msg: tr("“{}” cannot be changed here: the properties of this note are kept as they are.").replace("{}", key), file: None });
+        }
+    }
+
+    /// A preference put where it lives, and the settings saved.
+    fn pref_into(&mut self, p: crate::settings::Pref, out: &mut Vec<Effect>) {
+        use crate::settings::Pref;
+        let c = &mut self.vault.config;
+        match p {
+            Pref::Reading(on) => self.ws.default_reading = on,
+            Pref::SourceMode(on) => self.ws.default_mode = if on { Mode::Source } else { Mode::Live },
+            Pref::Readable(on) => self.stored.readable = on,
+            Pref::SmartQuotes(on) => self.stored.smart_quotes = on,
+            Pref::SmartDashes(on) => self.stored.smart_dashes = on,
+            Pref::TextReplace(on) => self.stored.text_replace = on,
+            Pref::Language(i) => i18n::set_lang(i.min(i18n::LANGUAGES.len() - 1)),
+            Pref::TemplateFolder(f) => c.template_folder = f.trim().to_string(),
+            Pref::AttachmentFolder(f) => c.attach_folder = f.trim().to_string(),
+            Pref::UniqueFolder(f) => c.unique_folder = f.trim().to_string(),
+            Pref::SnapshotMinutes(n) => c.snap_minutes = n.clamp(1, 120),
+            Pref::SnapshotDays(n) => c.snap_days = n.clamp(1, 365),
+        }
+        self.keep();
+        if let Some(Err(e)) = self.store.as_mut().map(|store| store.save(&self.stored)) {
+            out.push(Effect::Error { msg: format!("{} ({e})", tr("The settings could not be saved.")), file: None });
+        }
+    }
+
+    /// A new folder in `parent` (`Command::NewFolder`): the folder made, if one was.
+    pub fn new_folder(&mut self, parent: &Path, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
+        self.call(|c, out| {
+            let (made, fx) = c.vault.new_folder(parent, docs);
+            c.settle_into(fx, docs, out);
+            made
+        })
+    }
+
+    /// Bring back the layout `name` (`Command::LoadLayout`): whether the left and the right
+    /// side panel are shown in it, where there is one.
+    pub fn load_layout(&mut self, name: &str, docs: &mut dyn Docs) -> (Option<(bool, bool)>, Vec<Effect>) {
+        self.call(|c, out| c.layout_into(name, docs, out))
+    }
+
+    fn layout_into(&mut self, name: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Option<(bool, bool)> {
+        let w = self.workspaces.get(name).cloned()?;
+        let (head, session) = w.split_once('\n').unwrap_or((&w, ""));
+        let (l, r) = head.split_once('\t').unwrap_or(("true", "false"));
+        self.session_into(session, docs, out);
+        self.workspace = name.to_string();
+        Some((l == "true", r == "true"))
+    }
+
+    /// Open the vault at `dir` (`Vault::open_folder`). False when the open vault still holds
+    /// changes that could be saved nowhere: it stays open. Also when `dir` cannot be read.
+    pub fn open_vault(&mut self, dir: PathBuf, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        self.call(|c, out| {
+            let (opened, fx) = c.vault.open_folder(dir, c.wake, docs);
+            c.settle_into(fx, docs, out);
+            opened
+        })
+    }
+
+    /// Remember the open vault's tabs, then open `dir` and bring back its own tabs
+    /// (`Command::SwitchVault`, whose folder is not looked at first). False when the open
+    /// vault could not be left (see `open_vault`).
+    pub fn switch_vault(&mut self, dir: PathBuf, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        self.call(|c, out| c.switch_into(dir, docs, out))
+    }
+
+    fn switch_into(&mut self, dir: PathBuf, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> bool {
+        if let Some(cur) = &self.vault.root {
+            self.sessions.insert(cur.clone(), self.ws.session());
+        }
+        let (opened, fx) = self.vault.open_folder(dir.clone(), self.wake, docs);
+        self.settle_into(fx, docs, out);
+        if !opened {
+            return false;
+        }
+        if let Some(s) = self.sessions.get(&dir).cloned() {
+            self.session_into(&s, docs, out);
+        }
+        crate::vaults::remember(&mut self.vaults, &dir);
+        true
+    }
+
+    /// Reopen the tabs saved by `Workspace::session`; files that no longer exist are skipped.
+    pub fn restore_session(&mut self, s: &str, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.session_into(s, docs, out)).1
+    }
+
+    fn session_into(&mut self, s: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let Some(v) = self.vault.root.clone() else { return };
+        let Some((tabs, active)) = Workspace::read_session(s, &v) else { return };
+        self.ws.tabs.clear();
+        self.ws.hist.clear();
+        for (tab, mode) in tabs {
+            self.ws.tabs.push(TabS::new(tab.clone(), mode));
+            self.ws.active = self.ws.tabs.len() - 1;
+            // what the tabs before held stays for those that come back: view, undo, typed text
+            self.place(tab, false, true, docs, out);
+        }
+        self.ws.active = active;
+        let t = self.ws.tab();
+        self.show_into(t, false, true, docs, out);
+    }
+
+    /// Show `tab`, in the active tab or a new one (`record`: in the history), and let go of
+    /// what the tab it took the place of held.
+    pub fn show_tab(&mut self, tab: Tab, new_tab: bool, record: bool, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.show_into(tab, new_tab, record, docs, out)).1
+    }
+
+    /// Open a file in the current tab (or a new one).
+    fn open_into(&mut self, rel: PathBuf, new_tab: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if !inside(&rel) {
+            // a file card, a menu entry or a link that leads out of the vault (`/etc/hosts`,
+            // `../other/app`): nothing is read, shown or handed to the system
+            out.push(Effect::Error { msg: tr("“{}” is not a file in the vault. It was not opened.").replace("{}", &rel.display().to_string()), file: None });
+            return;
+        }
+        let tab = Tab::of_file(rel.clone());
+        if let Tab::File(_) = tab {
+            let name = crate::paths::rel_str(&rel);
+            if !md::is_image(&name) && !md::is_media(&name) {
+                if !self.hand_off {
+                    out.push(Effect::Error { msg: tr("“{}” can only be opened by another program, which is not possible here.").replace("{}", &name), file: None });
+                } else if let Some(v) = &self.vault.root {
+                    crate::sys::open_external(&v.join(&rel));
+                }
+                return;
+            }
+        }
+        self.show_into(tab, new_tab, true, docs, out);
+    }
+
+    fn show_into(&mut self, tab: Tab, new_tab: bool, record: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        self.place(tab, new_tab, record, docs, out);
+        self.release(docs); // of the tab this one took the place of
+    }
+
+    /// Read the canvas or base of `tab`, unless it is held already.
+    fn load_doc(&mut self, tab: &Tab, docs: &mut dyn Docs) {
+        if let Tab::Base(p) = tab {
+            if !docs.open(p) {
+                let base = self.vault.open_base(p);
+                docs.show_base(p, base);
+            }
+        }
+        if let Tab::Canvas(p) = tab {
+            if let Some(doc) = self.vault.open_canvas(p, docs.open(p)) {
+                docs.show_canvas(p, doc);
+            }
+        }
+    }
+
+    /// `show_into`, keeping what the tabs that are gone held: for the caller to let go.
+    fn place(&mut self, tab: Tab, new_tab: bool, record: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        self.flush_into(docs, out);
+        if let (Some(p), Some(v)) = (tab.file(), &self.vault.root) {
+            let abs = v.join(p);
+            let recent = &mut self.ws.recent;
+            if recent.first() != Some(&abs) {
+                recent.retain(|r| *r != abs);
+                recent.insert(0, abs);
+                recent.truncate(10);
+            }
+        }
+        out.push(Effect::StopEditing);
+        self.load_doc(&tab, docs);
+        let ws = &mut self.ws;
+        let existing = ws.tabs.get(ws.active).filter(|t| t.tab == tab).map(|_| ws.active).or_else(|| ws.tabs.iter().position(|t| t.tab == tab));
+        if let Some(i) = existing {
+            ws.active = i;
+        } else if new_tab || ws.tabs.is_empty() {
+            let mode = ws.new_mode();
+            ws.tabs.push(TabS::new(tab.clone(), mode));
+            ws.active = ws.tabs.len() - 1;
+        } else {
+            ws.tabs[ws.active].tab = tab.clone();
+        }
+        if record {
+            ws.hist.truncate(ws.hist_pos + 1);
+            if ws.hist.last() != Some(&tab) {
+                ws.hist.push(tab);
+            }
+            ws.hist_pos = ws.hist.len() - 1;
+        }
+    }
+
+    /// Show a heading or block of a note (`Effect::ShowLine`), in Live Preview where the note
+    /// is shown as source.
+    fn goto_section(&mut self, rel: &Path, frag: &str, out: &mut Vec<Effect>) {
+        let Some(text) = self.vault.note(rel).map(|n| n.text.clone()) else { return };
+        let lines: Vec<&str> = text.split('\n').collect();
+        if let Some((s, _)) = md::section(&lines, frag) {
+            self.line_into(rel, s, out);
+        }
+    }
+
+    /// Show line `line` of the note `rel` the active tab shows (`Effect::ShowLine`), in Live
+    /// Preview where the note is shown as source.
+    fn line_into(&mut self, rel: &Path, line: usize, out: &mut Vec<Effect>) {
+        out.push(Effect::ShowLine { rel: rel.to_path_buf(), line });
+        if let Some(t) = self.ws.tabs.get_mut(self.ws.active)
+            && t.mode == Mode::Source
+        {
+            t.mode = Mode::Live;
+        }
+    }
+
+    /// Let go of the canvases and bases no tab shows any more, here or elsewhere in the
+    /// frontend (`Docs::shown_elsewhere`): the document, the text its file was known to hold,
+    /// and what else is kept per file (`Vault::let_go`). A tab opened on the file later reads
+    /// it anew. Called whenever tabs went; a frontend also calls it once a frame for what
+    /// was settled meanwhile (a save that went through on a later try).
+    pub fn release(&mut self, docs: &mut dyn Docs) {
+        let elsewhere = if self.fresh { Some(vec![]) } else { docs.shown_elsewhere() };
+        // (the frontend cannot tell now what it shows: nothing is let go)
+        let Some(elsewhere) = elsewhere else { return };
+        if self.vault.known().is_empty() && self.vault.written().is_empty() && docs.paths().is_empty() {
+            return;
+        }
+        let mut shown: HashSet<PathBuf> = elsewhere.into_iter().collect();
+        shown.extend(self.ws.tabs.iter().filter_map(|t| t.tab.file().cloned()));
+        self.vault.let_go(&shown, docs);
+    }
+
+    /// Write the pending edits to disk (`Vault::flush`): notes, canvases and bases alike.
+    pub fn flush(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.flush_into(docs, out)).1
+    }
+
+    fn flush_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let fx = self.vault.flush(docs);
+        self.settle_into(fx, docs, out);
+    }
+
+    /// Read the vault again (`Vault::refresh`).
+    pub fn rescan(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.rescan_into(docs, out)).1
+    }
+
+    fn rescan_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let fx = self.vault.refresh(docs);
+        self.settle_into(fx, docs, out);
+    }
+
+    /// `rescan`, trusting nothing that is remembered of the files: every note is read again,
+    /// also one whose file has the time and length it had when it was read. Another program
+    /// can have replaced it with a text as long and put its time back.
+    pub fn reread(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.call(|c, out| c.reread_into(docs, out)).1
+    }
+
+    fn reread_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        self.vault.forget_stamps();
+        self.rescan_into(docs, out);
+    }
+
+    /// The file `rel` of the open vault is bookmarked.
+    pub fn bookmarked(&self, rel: &Path) -> bool {
+        crate::bookmarks::marked(&self.ws.bookmarks, &self.vault.key(), rel)
+    }
+
+    /// Link that opens the file `rel` from anywhere (`vaults::uri_for`).
+    pub fn uri_for(&self, rel: &Path) -> String {
+        crate::vaults::uri_for(self.vault.root.as_deref(), &self.vaults, rel)
+    }
+}

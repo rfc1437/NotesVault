@@ -28,23 +28,14 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
 
-        // changes other programs made to the vault (the watcher thread wakes us for them)
-        self.take_fs_events(&ctx);
-        self.retry_blind(&ctx);
-
-        // autosave shortly after the last keystroke. An edit whose conflict waits for a choice
-        // is held back; the others are saved meanwhile.
+        // changes other programs made to the vault (the watcher thread wakes us for them), a
+        // folder that could not be listed read again, and autosave shortly after the last
+        // keystroke (`Core::tick`)
         #[cfg(not(test))]
-        let elapsed = Instant::elapsed;
+        let now = Instant::now();
         #[cfg(test)]
-        let elapsed = |t: &Instant| crate::extras::review_tests::AUTOSAVE_NOW.get().unwrap_or_else(Instant::now).saturating_duration_since(*t);
-        let waiting = |app: &App| app.dirty.iter().filter(|(r, _)| !app.conflicts.contains(r)).map(|(_, t)| elapsed(t)).max();
-        if waiting(self).is_some_and(|t| t > Duration::from_millis(400)) {
-            self.flush();
-        }
-        if waiting(self).is_some() {
-            ctx.request_repaint_after(Duration::from_millis(400));
-        }
+        let now = crate::extras::review_tests::AUTOSAVE_NOW.get().unwrap_or_else(Instant::now);
+        self.core_call(|c, d| ((), c.tick(now, d)), Some(&ctx));
 
         // quitting: an edit that cannot be saved goes into a draft; when even that fails the
         // window stays open, so the text is still there to copy
@@ -61,7 +52,7 @@ impl eframe::App for App {
         }
 
         // no vault yet, or "manage vaults" chosen: the vault manager fills the window
-        if self.vault.is_none() || self.manage {
+        if self.core.vault.root.is_none() || self.manage {
             self.vault_manager(ui, &p, &mut acts);
             for a in acts {
                 self.apply(a, &ctx);
@@ -139,7 +130,7 @@ impl eframe::App for App {
         for src in dropped {
             if let Some(rel) = self.import_file(&src) {
                 self.rescan();
-                let name = self.link_to(&rel);
+                let name = self.core.vault.link_to(&rel);
                 match self.tab() {
                     Tab::Note(n) => self.insert_text(&n, &format!("![[{name}]]")),
                     Tab::Canvas(_) => acts.push(Act::CanvasAddNote(rel)),
@@ -153,7 +144,7 @@ impl eframe::App for App {
         for img in pasted {
             if let Some(rel) = self.save_pasted(&img) {
                 self.rescan();
-                let name = self.link_to(&rel);
+                let name = self.core.vault.link_to(&rel);
                 match self.tab() {
                     Tab::Note(n) => self.insert_text(&n, &format!("![[{name}]]")),
                     Tab::Canvas(_) => acts.push(Act::CanvasAddNote(rel)),
@@ -286,9 +277,9 @@ impl eframe::App for App {
                         });
                     }
                     LeftView::Bookmarks => {
-                        let vk = self.vault_key();
+                        let vk = self.core.vault.key();
                         let cur = self.current();
-                        let marks: Vec<PathBuf> = self.bookmarks.iter().filter(|(bv, _)| *bv == vk).map(|(_, r)| r.clone()).collect();
+                        let marks: Vec<PathBuf> = self.core.ws.bookmarks.iter().filter(|(bv, _)| *bv == vk).map(|(_, r)| r.clone()).collect();
                         if marks.is_empty() {
                             ui.add_space(6.0);
                             ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
@@ -325,9 +316,9 @@ impl eframe::App for App {
                             return;
                         }
                         egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
-                            let found = self.search_hits(&q);
+                            let found = self.core.vault.search_hits(&q);
                             for (i, hits) in found.iter() {
-                                let n = &self.notes[*i];
+                                let n = &self.core.vault.notes()[*i];
                                 if ui.add(egui::Label::new(bold(RichText::new(&n.name).size(14.0))).sense(Sense::click())).clicked() {
                                     acts.push(Act::Open(n.rel.clone(), false));
                                 }
@@ -363,28 +354,28 @@ impl eframe::App for App {
                 });
                 ui.add_space(6.0);
                 let cur = match self.tab() {
-                    Tab::Note(c) => self.note(&c).cloned(),
+                    Tab::Note(c) => self.core.vault.note(&c).cloned(),
                     _ => None,
                 };
                 egui::ScrollArea::vertical().id_salt("right").auto_shrink(false).show(ui, |ui| match self.right_view {
                     RightView::Backlinks => {
                         let Some(cur) = cur else { return };
-                        let back = self.backlinks(&cur.rel);
+                        let back = self.core.vault.backlinks(&cur.rel);
                         ui.label(bold(RichText::new(format!("Linked mentions  {}", back.len()))));
                         ui.add_space(4.0);
                         for n in &back {
                             if ui.add(egui::Label::new(RichText::new(&n.name).color(p.accent)).sense(Sense::click())).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
                             }
-                            for l in md::link_lines(&n.text, &|t| self.resolve(t).as_ref() == Some(&cur.rel)).into_iter().take(2) {
+                            for l in md::link_lines(&n.text, &|t| self.core.vault.resolve(t).as_ref() == Some(&cur.rel)).into_iter().take(2) {
                                 ui.label(RichText::new(l.trim().chars().take(140).collect::<String>()).size(12.5).color(p.muted));
                             }
                             ui.add_space(6.0);
                         }
                         ui.add_space(10.0);
-                        let unl = self.unlinked_mentions(&cur.rel, &cur.name);
+                        let unl = self.core.vault.unlinked_mentions(&cur.rel, &cur.name);
                         ui.label(bold(RichText::new(format!("Unlinked mentions  {}", unl.len()))));
-                        for n in unl.iter().map(|i| &self.notes[*i]) {
+                        for n in unl.iter().map(|i| &self.core.vault.notes()[*i]) {
                             if ui.add(egui::Label::new(RichText::new(&n.name)).sense(Sense::click())).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
                             }
@@ -394,13 +385,8 @@ impl eframe::App for App {
                         let Some(cur) = cur else { return };
                         ui.label(bold(RichText::new(crate::i18n::tr("Outgoing links"))));
                         ui.add_space(4.0);
-                        let mut seen = vec![];
-                        for l in &cur.links {
-                            if seen.contains(l) {
-                                continue;
-                            }
-                            seen.push(l.clone());
-                            let exists = self.resolve(l).is_some();
+                        for (l, to) in self.core.vault.outgoing(&cur.rel) {
+                            let exists = to.is_some();
                             let txt = RichText::new(if exists { l.clone() } else { format!("{l}  (not created yet)") }).color(if exists { p.accent } else { p.muted });
                             if ui.add(egui::Label::new(txt).sense(Sense::click())).clicked() {
                                 acts.push(Act::OpenLink(l.clone()));
@@ -422,12 +408,7 @@ impl eframe::App for App {
                         }
                     }
                     RightView::Tags => {
-                        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-                        for n in &self.notes {
-                            for t in &n.tags {
-                                *counts.entry(t.to_lowercase()).or_default() += 1;
-                            }
-                        }
+                        let counts = self.core.vault.tags();
                         if counts.is_empty() {
                             ui.label(RichText::new(crate::i18n::tr("No tags yet. Write #tag in a note.")).color(p.muted));
                         }
@@ -452,10 +433,9 @@ impl eframe::App for App {
 
         // ---- floating status bar ----
         if let Tab::Note(rel) = &tab {
-            if let Some(n) = self.note(rel) {
-                let words = n.text.split_whitespace().count();
-                let chars = n.text.chars().count();
-                let back = self.backlinks(rel).len();
+            if let Some(n) = self.core.vault.note(rel) {
+                let (words, chars) = notes_core::md::counts(&n.text);
+                let back = self.core.vault.backlinks(rel).len();
                 egui::Area::new(Id::new("status")).anchor(Align2::RIGHT_BOTTOM, [0.0, 0.0]).order(egui::Order::Foreground).show(&ctx, |ui| {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -526,7 +506,7 @@ impl eframe::App for App {
 
         self.conflict_ui(&ctx, &p);
         self.error_ui(&ctx, &p);
-        let action_vault = self.vault.clone();
+        let action_vault = self.core.vault.root.clone();
         self.link_choice_ui(&ctx, &p);
         self.quit_ui(&ctx, &p);
 
@@ -570,43 +550,14 @@ impl eframe::App for App {
         media::gc(&ctx);
     }
 
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        self.flush();
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
         if self.shot.is_some() {
+            self.flush();
             return;
         }
-        if let Some(v) = &self.vault {
-            storage.set_string("vault", path_text(v));
-            // open tabs of this vault, restored on the next start
-            self.sessions.insert(v.clone(), self.session());
-        }
-        storage.set_string("vaults", self.vaults.iter().map(|v| path_text(v)).collect::<Vec<_>>().join("\n"));
-        for (k, s) in &self.sessions {
-            storage.set_string(&format!("session:{}", path_text(k)), s.clone());
-        }
-        storage.set_string("dark", self.dark.to_string());
-        storage.set_string("font", self.font_size.to_string());
-        storage.set_string("readable", self.readable.to_string());
-        storage.set_string("source", (self.default_mode == Mode::Source).to_string());
-        storage.set_string("reading", self.default_reading.to_string());
-        storage.set_string("templates", self.template_folder.clone());
-        storage.set_string("attach", self.attach_folder.clone());
-        storage.set_string("hotkeys", extras::hotkeys_to_text(&self.hotkeys));
-        storage.set_string("unique", self.unique_folder.clone());
-        storage.set_string("snap_minutes", self.snap_minutes.to_string());
-        storage.set_string("snap_days", self.snap_days.to_string());
-        storage.set_string("workspaces", serde_json::to_string(&self.workspaces).unwrap_or_default());
-        storage.set_string("theme", self.theme.to_string());
-        storage.set_string("lang", i18n::lang().to_string());
-        storage.set_string("web_links", self.web_links.to_string());
-        storage.set_string("doc_backlinks", self.doc_backlinks.to_string());
-        storage.set_string("smart_quotes", self.smart_quotes.to_string());
-        storage.set_string("smart_dashes", self.smart_dashes.to_string());
-        storage.set_string("text_replace", self.text_replace.to_string());
-        storage.set_string("ribbon", self.ribbon.to_string());
-        storage.set_string("recent", self.recent.iter().map(|p| path_text(p)).collect::<Vec<_>>().join("\n"));
-        storage.set_string("accent", self.accent.map(|c| c.to_hex()).unwrap_or_default());
-        storage.set_string("bookmarks", bookmarks_text(&self.bookmarks));
+        // the window's settings, then the core's with its edits and tabs (`Core::save`)
+        self.keep_settings();
+        self.core_call(|c, d| ((), c.save(d)), None);
     }
 
     fn on_exit(&mut self) {
@@ -615,44 +566,41 @@ impl eframe::App for App {
 }
 
 impl App {
-    /// The notes a search for `q` (lower case) finds, each with its first three matching
-    /// lines as they are shown. Worked out once for a query and a state of the vault: the
-    /// search panel is drawn on every frame.
-    pub(crate) fn search_hits(&self, q: &str) -> std::rc::Rc<Vec<(usize, Vec<String>)>> {
-        let mut cache = self.search_cache.borrow_mut();
-        if let Some((made, query, found)) = &*cache {
-            if *made == self.made_from() && query == q {
-                return found.clone();
-            }
-        }
-        let mut found = vec![];
-        for (i, n) in self.notes.iter().enumerate() {
-            let hits: Vec<String> = n.text.lines().filter(|l| l.to_lowercase().contains(q)).take(3).map(|l| l.trim().chars().take(140).collect()).collect();
-            if !hits.is_empty() || n.name.to_lowercase().contains(q) {
-                found.push((i, hits));
-            }
-        }
-        let found = std::rc::Rc::new(found);
-        *cache = Some((self.made_from(), q.to_string(), found.clone()));
-        found
+    /// Take the shared settings loaded at the start (`notes_core::settings`): the window's,
+    /// then the core's (`Core::restore`), which opens the vault open last.
+    pub(crate) fn restore_settings(&mut self, s: settings::Settings) {
+        self.dark = s.dark;
+        self.font_size = s.font_size;
+        self.readable = s.readable;
+        self.hotkeys = extras::hotkeys_from_text(&s.hotkeys);
+        self.web_links = s.web_links;
+        self.doc_backlinks = s.doc_backlinks;
+        self.smart_quotes = s.smart_quotes;
+        self.smart_dashes = s.smart_dashes;
+        self.text_replace = s.text_replace;
+        self.ribbon = s.ribbon;
+        self.theme = s.theme.min(md::THEMES.len() - 1);
+        self.accent = s.accent.map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a));
+        md::set_theme(self.theme, self.accent);
+        self.core_call(|c, d| ((), c.restore(s, d)), None);
     }
 
-    /// The notes that name the note at `rel` without linking to it (where they stand in
-    /// `notes`). Worked out once for a note and a state of the vault, like `search_hits`.
-    fn unlinked_mentions(&self, rel: &Path, name: &str) -> std::rc::Rc<Vec<usize>> {
-        let mut cache = self.mention_cache.borrow_mut();
-        if let Some((made, of, found)) = &*cache {
-            if *made == self.made_from() && of == rel {
-                return found.clone();
-            }
-        }
-        let name = name.to_lowercase();
-        let back = self.back_index();
-        let linked: HashSet<usize> = back.get(rel).into_iter().flatten().copied().collect();
-        let found: Vec<usize> = self.notes.iter().enumerate().filter(|(i, o)| o.rel != rel && !linked.contains(i) && o.text.to_lowercase().contains(&name)).map(|(i, _)| i).collect();
-        let found = std::rc::Rc::new(found);
-        *cache = Some((self.made_from(), rel.to_path_buf(), found.clone()));
-        found
+    /// The window's settings as they are now, over those loaded (`Core::stored`); the core
+    /// puts in its own when it saves (`Core::keep`).
+    pub(crate) fn keep_settings(&mut self) {
+        let s = &mut self.core.stored;
+        s.dark = self.dark;
+        s.font_size = self.font_size;
+        s.readable = self.readable;
+        s.hotkeys = extras::hotkeys_to_text(&self.hotkeys);
+        s.theme = self.theme;
+        s.web_links = self.web_links;
+        s.doc_backlinks = self.doc_backlinks;
+        s.smart_quotes = self.smart_quotes;
+        s.smart_dashes = self.smart_dashes;
+        s.text_replace = self.text_replace;
+        s.ribbon = self.ribbon;
+        s.accent = self.accent.map(|c| c.to_srgba_unmultiplied());
     }
 
     pub(crate) fn note_view(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
@@ -708,9 +656,9 @@ impl App {
                         Mode::Reading => {
                             self.properties_ui(ui, &rel, true, p, acts);
                             let embed = self.embed_base_fn(&rel, vault, p);
-                            let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                            let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                             let lines: Vec<&str> = text.split('\n').collect();
-                            let resolve = |t: &str| self.resolve(t);
+                            let resolve = |t: &str| self.core.vault.resolve(t);
                             let folded = self.folds.get(&rel).cloned().unwrap_or_default();
                             let rx = Rx { base: Some(&embed), lines: &lines, folded: &folded, scroll_line: scroll_to, ..Rx::new(p, size, vault, &resolve) };
                             let body = props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
@@ -718,7 +666,7 @@ impl App {
                             ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
                         }
                         Mode::Live => {
-                            let ix = self.link_index(); // not a copy of every note on each frame
+                            let ix = self.core.vault.link_index(); // not a copy of every note on each frame
                             let resolve = |t: &str| ix.resolve(t);
                             let embed = self.embed_base_fn(&rel, vault, p);
                             let rx = Rx { base: Some(&embed), ..Rx::new(p, size, vault, &resolve) };
@@ -726,8 +674,8 @@ impl App {
                             self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
                         }
                         Mode::Source => {
-                            let names = self.link_names();
-                            let mut text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                            let names = self.core.vault.link_names();
+                            let mut text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                             let mut ac = std::mem::take(&mut self.ac);
                             let mut op = self.edit_op.take();
                             let id = self.editor_id(ui.ctx(), "src", &rel);
@@ -771,7 +719,7 @@ impl App {
 
     /// "Backlinks in document": the notes linking here, with the lines that link, below the note.
     fn doc_backlinks_ui(&self, ui: &mut egui::Ui, rel: &Path, p: &Pal, acts: &mut Vec<Act>) {
-        let back = self.backlinks(rel);
+        let back = self.core.vault.backlinks(rel);
         ui.add_space(24.0);
         ui.separator();
         ui.add_space(8.0);
@@ -784,7 +732,7 @@ impl App {
             if ui.add(egui::Label::new(RichText::new(&n.name).size(15.0).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 acts.push(Act::Open(n.rel.clone(), false));
             }
-            for l in md::link_lines(&n.text, &|t| self.resolve(t).as_deref() == Some(rel)).into_iter().take(3) {
+            for l in md::link_lines(&n.text, &|t| self.core.vault.resolve(t).as_deref() == Some(rel)).into_iter().take(3) {
                 egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(RichText::new(l.trim()).size(13.5).color(p.muted)).wrap());
@@ -799,19 +747,19 @@ impl App {
     fn palette_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
         let Some((kind, mut q, mut sel)) = self.palette.take() else { return };
         let mut keep = true;
-        let tf = self.template_folder.trim_matches('/').to_lowercase();
         let items: Vec<(String, String, Act)> = match kind {
             PKind::SaveWorkspace | PKind::Workspaces => {
                 let mut v: Vec<(String, String, Act)> = self
+                    .core
                     .workspaces
                     .keys()
                     .filter(|n| md::fuzzy(&q, n).is_some())
                     .map(|n| {
                         let act = if kind == PKind::Workspaces { Act::LoadWorkspace(n.clone()) } else { Act::SaveWorkspace(n.clone()) };
-                        (n.clone(), if *n == self.workspace { "current".into() } else { String::new() }, act)
+                        (n.clone(), if *n == self.core.workspace { "current".into() } else { String::new() }, act)
                     })
                     .collect();
-                if kind == PKind::SaveWorkspace && !q.trim().is_empty() && !self.workspaces.contains_key(q.trim()) {
+                if kind == PKind::SaveWorkspace && !q.trim().is_empty() && !self.core.workspaces.contains_key(q.trim()) {
                     v.insert(0, (format!("Save as “{}”", q.trim()), "Enter".into(), Act::SaveWorkspace(q.trim().to_string())));
                 }
                 if v.is_empty() {
@@ -821,37 +769,22 @@ impl App {
             }
             PKind::MoveTo => {
                 let cur = self.current().unwrap_or_default();
-                let here = cur.parent().map(Path::to_path_buf).unwrap_or_default();
-                let mut v: Vec<(usize, (String, String, Act))> = std::iter::once(PathBuf::new())
-                    .chain(self.folders.iter().cloned())
-                    .filter(|f| *f != here && !f.starts_with(&cur))
-                    .filter_map(|f| {
-                        let shown = if f.as_os_str().is_empty() { "/".to_string() } else { rel_str(&f) };
-                        md::fuzzy(&q, &shown).map(|s| (s, (shown, String::new(), Act::Move(cur.clone(), f))))
-                    })
-                    .collect();
-                v.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.0.to_lowercase().cmp(&b.1.0.to_lowercase())));
-                v.into_iter().map(|(_, x)| x).collect()
+                notes_core::command::move_targets(&self.core.vault, &cur, &q).into_iter().map(|(shown, f)| (shown, String::new(), Act::Move(cur.clone(), f))).collect()
             }
-            PKind::Commands => {
-                let mut v: Vec<(usize, (&str, String, Act))> = commands().into_iter().filter_map(|c| md::fuzzy(&q, crate::i18n::tr(c.0)).or_else(|| md::fuzzy(&q, c.0)).map(|s| (s, c))).collect();
-                // best match first; equal matches (and an empty search) in alphabetical order
-                v.sort_by(|(sa, a), (sb, b)| sa.cmp(sb).then_with(|| crate::i18n::tr(a.0).to_lowercase().cmp(&crate::i18n::tr(b.0).to_lowercase())));
-                v.into_iter().map(|(_, (n, k, a))| (crate::i18n::tr(n).to_string(), k, a)).collect()
-            }
+            PKind::Commands => notes_core::command::rank(commands(), &q),
             _ => {
-                let pool: Vec<(String, PathBuf)> = match kind {
-                    PKind::Templates => self.notes.iter().filter(|n| rel_str(&n.rel).to_lowercase().starts_with(&format!("{tf}/"))).map(|n| (n.name.clone(), n.rel.clone())).collect(),
-                    PKind::Merge => self.notes.iter().map(|n| (n.name.clone(), n.rel.clone())).collect(),
-                    PKind::CanvasNote => self.notes.iter().map(|n| (n.name.clone(), n.rel.clone())).chain(self.files.iter().filter(|f| md::is_image(&rel_str(f))).map(|f| (rel_str(f), f.clone()))).collect(),
-                    _ => self.notes.iter().map(|n| (n.name.clone(), n.rel.clone())).chain(self.files.iter().map(|f| (f.file_name().unwrap_or_default().to_string_lossy().into_owned(), f.clone()))).collect(),
+                use notes_core::command::Pool;
+                let pool = match kind {
+                    PKind::Templates => Pool::Templates,
+                    PKind::Merge => Pool::Notes,
+                    PKind::CanvasNote => Pool::Cards,
+                    // (the aliases of a note find it too, as the README says)
+                    PKind::Switcher => Pool::Switcher,
+                    _ => Pool::Files,
                 };
-                let mut v: Vec<(usize, (String, PathBuf))> = pool.into_iter().filter_map(|(n, r)| fuzzy_rank(&q, &n, &r).map(|s| (s, (n, r)))).collect();
-                v.sort_by_key(|(s, _)| *s);
-                let mut items: Vec<_> = v
+                let mut items: Vec<_> = notes_core::command::candidates(&self.core.vault, pool, &q)
                     .into_iter()
-                    .take(60)
-                    .map(|(_, (n, r))| {
+                    .map(|(n, r)| {
                         let folder = r.parent().map(rel_str).unwrap_or_default();
                         let act = match kind {
                             PKind::Templates => Act::InsertTemplate(r.clone()),
@@ -862,11 +795,11 @@ impl App {
                         (n, folder, act)
                     })
                     .collect();
-                if kind == PKind::Switcher && !q.trim().is_empty() && self.resolve(&q).is_none() {
+                if kind == PKind::Switcher && !q.trim().is_empty() && self.core.vault.resolve(&q).is_none() {
                     items.push((format!("Create “{}”", q.trim()), "Enter".into(), Act::OpenLink(q.trim().to_string())));
                 }
                 if kind == PKind::Templates && items.is_empty() && q.is_empty() {
-                    items.push((format!("No templates in folder “{}” — add notes there.", self.template_folder), String::new(), Act::Settings));
+                    items.push((format!("No templates in folder “{}” — add notes there.", self.core.vault.config.template_folder), String::new(), Act::Settings));
                 }
                 items
             }
@@ -984,7 +917,7 @@ impl App {
 impl App {
     fn apply_vault_actions(&mut self, vault: Option<&Path>, actions: Vec<Act>, ctx: &egui::Context) {
         for action in actions {
-            if self.vault.as_deref() != vault {
+            if self.core.vault.root.as_deref() != vault {
                 break; // the remaining actions came from the view of the previous vault
             }
             self.apply(action, ctx);
@@ -1002,7 +935,7 @@ mod vault_action_tests {
         let (two, _) = extras::review_tests::Vault::open("frame-rename-two", &[("Plan.md", b"two")]);
         let actions = vec![Act::SwitchVault(two.0.clone()), Act::Rename("Plan.md".into(), "Other".into())];
         app.apply_vault_actions(Some(&one.0), actions, &egui::Context::default());
-        assert_eq!(app.vault, Some(two.0.clone()));
+        assert_eq!(app.core.vault.root, Some(two.0.clone()));
         assert_eq!(fs::read(two.0.join("Plan.md")).unwrap(), b"two");
         assert!(!two.0.join("Other.md").exists());
     }

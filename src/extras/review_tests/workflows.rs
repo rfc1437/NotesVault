@@ -45,8 +45,8 @@ fn live_rescan(before: &str, after: &str, start: usize, edited_line: usize) {
     assert_eq!(disk.replace('!', ""), after);
     assert!(disk.lines().nth(edited_line).unwrap().contains('!'), "{disk}");
     assert_eq!(disk.matches('!').count(), 1);
-    assert_eq!(app.note(&rel).unwrap().text, disk);
-    assert!(app.conflicts.is_empty());
+    assert_eq!(app.core.vault.note(&rel).unwrap().text, disk);
+    assert!(app.core.vault.conflicts().is_empty());
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn vault_scan_accepts_unicode_text_alongside_dates() {
     app.rescan();
     let rel = Path::new("Z.md");
     app.open(rel.into(), false);
-    let text = &app.note(rel).unwrap().text;
+    let text = &app.core.vault.note(rel).unwrap().text;
     let (properties, _) = props::parse(text).unwrap();
     let kinds: Vec<_> = properties.iter().map(props::kind).collect();
     assert!(kinds == [props::Kind::Text, props::Kind::Text, props::Kind::DateTime]);
@@ -96,7 +96,7 @@ fn base_edits_preserve_unsupported_front_matter_verbatim() {
         let (vault, mut app) = Vault::open("raw-base", &[("A.md", source.as_bytes())]);
         base_edit(&mut app, "done");
         app.rescan();
-        assert_eq!(app.note(Path::new("A.md")).unwrap().text, source);
+        assert_eq!(app.core.vault.note(Path::new("A.md")).unwrap().text, source);
         assert_eq!(fs::read(vault.0.join("A.md")).unwrap(), source.as_bytes());
     }
 }
@@ -126,7 +126,7 @@ fn failed_merge_can_be_retried_exactly_once() {
     assert_eq!(read("Target.md"), "original\n\nunique body");
     assert_eq!(read(".trash/Source.md"), "unique body");
     assert!(!vault.0.join("Source.md").exists());
-    assert_eq!(app.resolve(&md::wikilinks(&read("Links.md"))[0].0), Some("Target.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&read("Links.md"))[0].0), Some("Target.md".into()));
     assert_eq!(after_failure, ("original".into(), "see [[Source]]".into()));
 }
 
@@ -145,11 +145,11 @@ fn source_alias_links_follow_a_merge_after_reopen() {
     app.merge_into("Target.md".into());
     let mut fresh = App::new();
     assert!(fresh.open_vault(vault.0.clone()));
-    let text = &fresh.note(Path::new("Links.md")).unwrap().text;
+    let text = &fresh.core.vault.note(Path::new("Links.md")).unwrap().text;
     assert!(text.contains("#Heading|shown]]"));
-    let targets: Vec<_> = md::wikilinks(text).iter().map(|(t, _)| fresh.resolve(t)).collect();
+    let targets: Vec<_> = md::wikilinks(text).iter().map(|(t, _)| fresh.core.vault.resolve(t)).collect();
     assert_eq!(targets, [Some("Target.md".into()), Some("Target.md".into()), Some("Other.md".into())]);
-    assert!(fresh.note(Path::new("Target.md")).unwrap().text.contains("# Heading"));
+    assert!(fresh.core.vault.note(Path::new("Target.md")).unwrap().text.contains("# Heading"));
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn extracted_selection_links_to_the_new_file_even_with_a_name_collision() {
     fs::write(vault.0.join(&rel), "before Heading after").unwrap();
     app.rescan();
     app.open(rel.clone(), false);
-    app.tabs[app.active].mode = Mode::Source;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Source;
     let ctx = egui::Context::default();
     let mut state = egui::text_edit::TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(7), CCursor::new(14))));
@@ -172,7 +172,7 @@ fn extracted_selection_links_to_the_new_file_even_with_a_name_collision() {
     assert!(source.starts_with("before [[") && source.ends_with("]] after"));
     assert_eq!(fs::read_to_string(vault.0.join("Sub/Heading.md")).unwrap(), "Heading");
     assert_eq!(fs::read_to_string(vault.0.join("Heading.md")).unwrap(), "unrelated");
-    assert_eq!(app.resolve(&md::wikilinks(&source)[0].0), Some("Sub/Heading.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&source)[0].0), Some("Sub/Heading.md".into()));
 }
 
 /// Extract the bytes `sel` of the note `rel` (made here, with what stands in `files` already),
@@ -186,24 +186,24 @@ fn extract(name: &str, files: &[(&str, &[u8])], rel: &str, source: &str, sel: st
     fs::write(vault.0.join(&rel), source).unwrap();
     app.rescan();
     app.open(rel.clone(), false);
-    app.tabs[app.active].mode = Mode::Source;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Source;
     let ctx = egui::Context::default();
     let mut state = egui::text_edit::TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(source[..sel.start].chars().count()), CCursor::new(source[..sel.end].chars().count()))));
     state.store(&ctx, app.editor_id(&ctx, "src", &rel));
     app.extract_selection(&ctx);
     let after = fs::read_to_string(vault.0.join(&rel)).unwrap();
-    assert_eq!(after, app.note(&rel).unwrap().text);
+    assert_eq!(after, app.core.vault.note(&rel).unwrap().text);
     let links = md::wikilinks(&after);
     assert_eq!(links.len(), 1, "{after:?}");
     assert_eq!(after, format!("{}[[{}]]{}", &source[..sel.start], links[0].0, &source[sel.end..]));
-    let made = app.resolve(&links[0].0).expect("the link leads to a note");
-    assert!(app.note(&made).is_some(), "the new note is listed");
+    let made = app.core.vault.resolve(&links[0].0).expect("the link leads to a note");
+    assert!(app.core.vault.note(&made).is_some(), "the new note is listed");
     assert_eq!(fs::read_to_string(vault.0.join(&made)).unwrap(), &source[sel]);
     let mut fresh = App::new();
     assert!(fresh.open_vault(vault.0.clone()));
-    assert_eq!(fresh.resolve(&links[0].0), Some(made.clone()), "after the vault is opened again");
-    assert!(fresh.note(&made).is_some());
+    assert_eq!(fresh.core.vault.resolve(&links[0].0), Some(made.clone()), "after the vault is opened again");
+    assert!(fresh.core.vault.note(&made).is_some());
     (vault, app, links[0].0.clone(), made)
 }
 
@@ -242,7 +242,7 @@ fn extracted_selection_stays_in_a_source_that_changed_on_disk() {
     let (vault, mut app) = Vault::open("extract-changed", &[("Source.md", b"before Heading after")]);
     let rel = PathBuf::from("Source.md");
     app.open(rel.clone(), false);
-    app.tabs[app.active].mode = Mode::Source;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Source;
     let ctx = egui::Context::default();
     let mut state = egui::text_edit::TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(7), CCursor::new(14))));
@@ -261,7 +261,7 @@ fn extracting_keeps_the_source_when_the_new_file_changes_during_rescan() {
     let rel = Path::new("Source.md");
     let ctx = egui::Context::default();
     app.open(rel.into(), false);
-    app.tabs[app.active].mode = Mode::Source;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Source;
     app.set_text(rel, "hello world".into());
     let mut state = egui::text_edit::TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(5))));
@@ -279,13 +279,13 @@ fn tags_in_headings_are_indexed_and_the_front_matter_is_read_once() {
     let text = "---\ntags: [yaml]\naliases: [Other]\n---\n# Plan #work\n\ntext #body\n\n```\n# code #not\n```\n## Next #work #sub/tag";
     let (_vault, mut app) = Vault::open("heading-tags", &[("Note.md", text.as_bytes()), ("B.md", b"# Plain #only")]);
     let rel = Path::new("Note.md");
-    let n = app.note(rel).unwrap().clone();
+    let n = app.core.vault.note(rel).unwrap().clone();
     assert_eq!(n.tags, ["#yaml", "#work", "#body", "#sub/tag"]);
     assert_eq!(n.headings, [(1, "Plan #work".to_string(), 4), (2, "Next #work #sub/tag".to_string(), 11)]);
     assert_eq!(n.aliases, ["Other"]);
-    assert_eq!(app.note(Path::new("B.md")).unwrap().tags, ["#only"]);
+    assert_eq!(app.core.vault.note(Path::new("B.md")).unwrap().tags, ["#only"]);
     // the row a base shows has them
-    assert_eq!(app.base_index().rows.iter().find(|r| r.rel == rel).unwrap().tags, n.tags);
+    assert_eq!(app.core.vault.base_index().rows.iter().find(|r| r.rel == rel).unwrap().tags, n.tags);
 
     // one reading of the front matter for each reading of a note: made, opened with the vault, edited
     let parses = |f: &mut dyn FnMut()| {
@@ -297,9 +297,9 @@ fn tags_in_headings_are_indexed_and_the_front_matter_is_read_once() {
     let mut again = n.clone();
     assert_eq!(parses(&mut || _ = again.reparse()), 1);
     let mut fresh = App::new();
-    assert_eq!(parses(&mut || assert!(fresh.open_vault(app.vault.clone().unwrap()))), 2, "two notes");
+    assert_eq!(parses(&mut || assert!(fresh.open_vault(app.core.vault.root.clone().unwrap()))), 2, "two notes");
     assert_eq!(parses(&mut || app.set_text(rel, text.replace("#body", "#edited"))), 1);
-    assert_eq!(app.note(rel).unwrap().tags, ["#yaml", "#work", "#edited", "#sub/tag"]);
+    assert_eq!(app.core.vault.note(rel).unwrap().tags, ["#yaml", "#work", "#edited", "#sub/tag"]);
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn merge_retry_after_final_trash_move_fails_preserves_preexisting_identical_text
     assert_eq!(fs::read(vault.0.join(".trash/1 S.md")).unwrap(), b"same");
     let refs = fs::read_to_string(vault.0.join("Refs.md")).unwrap();
     assert!(refs.ends_with("|source]]"));
-    assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
 }
 
 /// Run `f` with the clock at `local` (an RFC 9557 time), the way every "now" in the app reads it.
@@ -406,7 +406,7 @@ fn current_time_is_the_local_one_on_both_sides_of_the_utc_day() {
             assert_eq!(app.current(), Some(PathBuf::from(format!("{date}.md"))));
 
             app.apply(Act::InsertTemplate("T.md".into()), &ctx);
-            assert_eq!(app.note(Path::new(&format!("{date}.md"))).unwrap().text, format!("\n{date} {date} {time}"), "template in the new, empty daily note");
+            assert_eq!(app.core.vault.note(Path::new(&format!("{date}.md"))).unwrap().text, format!("\n{date} {date} {time}"), "template in the new, empty daily note");
 
             app.unique_note();
             assert!(vault.0.join(format!("{id}.md")).exists(), "unique note, {local}");
@@ -483,13 +483,13 @@ fn editing_a_value_converted_to_text_keeps_it_text() {
     let rel = Path::new("A.md");
     let src = "---\nn: 5\n---\nbody";
     let mut app = App::new();
-    app.notes.push(Note::new(rel.into(), props::replace(src, &props::retyped(src, &[props::Kind::Text]))));
-    assert_eq!(app.note(rel).unwrap().text, "---\nn: \"5\"\n---\nbody");
+    app.core.vault.notes_mut().push(Note::new(rel.into(), props::replace(src, &props::retyped(src, &[props::Kind::Text]))));
+    assert_eq!(app.core.vault.note(rel).unwrap().text, "---\nn: \"5\"\n---\nbody");
     let ctx = egui::Context::default();
     let mut draw = |ui: &mut egui::Ui| app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
     assert!(click_label(&ctx, "5", &mut draw));
     frame(&ctx, vec![egui::Event::Text("7".into())], "", &mut draw);
-    let text = app.note(rel).unwrap().text.clone();
+    let text = app.core.vault.note(rel).unwrap().text.clone();
     let (ps, _) = props::parse(&text).unwrap();
     assert!(matches!(&ps[0].val, props::Val::Text(s, true) if s.len() == 2 && s.contains('7')), "the edit happened and kept the quotes: {text}");
     assert!(props::kind(&ps[0]) == props::Kind::Text, "{text}");

@@ -7,12 +7,8 @@ mod base_glue;
 mod bases;
 mod canvas;
 mod complete;
-mod demo;
-mod export;
 mod extras;
-mod i18n;
 mod icons;
-mod mathtext;
 mod md;
 mod media;
 mod menu;
@@ -28,748 +24,35 @@ use eframe::egui::{
     text::LayoutJob,
 };
 use md::{Click, Pal, Rx, bold, pal};
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
+use notes_core::clock::TEST_NOW;
+use notes_core::clock::date_time;
+use notes_core::fs::read_text;
+#[cfg(test)]
+use notes_core::fs::{copy_in, move_new, retire, temp_beside};
+#[cfg(test)]
+use notes_core::note::Note;
+#[cfg(test)]
+use notes_core::paths::{bookmarks_from, bookmarks_text};
+use notes_core::paths::{path_text, rel_str, text_path, thousands};
+#[cfg(test)]
+use notes_core::paths::rel_text;
+use notes_core::canvas::canvas_doc;
+#[cfg(test)]
+use notes_core::canvas::file_reads;
+use notes_core::vault::{LINKS, Made};
+use notes_core::command::{Command, key_hint};
+use notes_core::workspace::{Mode, Tab, TabS};
+use notes_core::{demo, export, i18n, mathtext, settings};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 // ---------- notes ----------
-
-#[derive(Clone)]
-struct Note {
-    rel: PathBuf,
-    name: String,
-    text: String,
-    links: Vec<String>,
-    tags: Vec<String>,
-    /// (level, text, line)
-    headings: Vec<(usize, String, usize)>,
-    aliases: Vec<String>,
-    /// When its file was last changed and how long it was, when the note was read from it:
-    /// a scan that finds both unchanged keeps the note as it is (see `scan`). `None` for
-    /// what must be read again in any case.
-    stamp: Option<(SystemTime, u64)>,
-}
-
-impl Note {
-    fn new(rel: PathBuf, text: String) -> Self {
-        let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut n = Note { rel, name, text, links: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None };
-        n.reparse();
-        n
-    }
-    /// Read links, tags, headings and aliases from the text. What of them is another one
-    /// now: the aliases, the headings (their texts), the links. Most edits change none.
-    fn reparse(&mut self) -> [bool; 3] {
-        let was = (std::mem::take(&mut self.aliases), std::mem::take(&mut self.headings), std::mem::take(&mut self.links));
-        self.read();
-        let titles = |h: &[(usize, String, usize)]| h.iter().map(|(_, t, _)| t.clone()).collect::<Vec<_>>();
-        [was.0 != self.aliases, titles(&was.1) != titles(&self.headings), was.2 != self.links]
-    }
-    fn read(&mut self) {
-        self.links = md::wikilinks(&self.text).into_iter().map(|(t, _)| t).collect();
-        self.headings.clear();
-        // the properties are read once: the tags, the aliases and where the body starts are of that one reading
-        let (properties, body_start) = props::parse(&self.text).unwrap_or_default();
-        // tags from the properties first, then #tags in the body
-        self.tags = props::tags_of(&properties);
-        self.aliases = properties.iter().filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias")).flat_map(|p| props::items(&p.val)).filter(|a| !a.is_empty()).collect();
-        let mut fence = false;
-        for (ln, line) in self.text.split('\n').enumerate().skip(body_start) {
-            if line.trim_start().starts_with("```") {
-                fence = !fence;
-                continue;
-            } else if fence {
-                continue;
-            }
-            // a heading is a heading and has its tags: "# Plan #work" is tagged as a line of text is
-            let heading = md::heading(line);
-            if let Some((lvl, h)) = heading {
-                self.headings.push((lvl, h.to_string(), ln));
-            }
-            for t in md::tags_in(heading.map_or(line, |(_, h)| h)) {
-                if !self.tags.contains(&t) {
-                    self.tags.push(t);
-                }
-            }
-        }
-    }
-}
-
-/// Open what stands at `path` only if it is a regular file, and without ever waiting for it.
-/// A named pipe, a socket or a device, also one a link leads to (links are followed unless
-/// `follow` is off), lets an open or a read wait for another program: for ever, if none
-/// comes. It is asked before the open, and once more of the open file: the name may be
-/// another thing's by then.
-fn open_regular(path: &Path, open: &mut fs::OpenOptions, follow: bool) -> std::io::Result<fs::File> {
-    let no_file = || std::io::Error::other(i18n::tr("it is not a regular file"));
-    if !(if follow { fs::metadata(path) } else { fs::symlink_metadata(path) })?.is_file() {
-        return Err(no_file());
-    }
-    // (O_NONBLOCK, O_NOFOLLOW) of <fcntl.h>: for what took the name after the look above
-    // ponytail: other systems have the look alone; give them their flags when they matter
-    #[cfg(unix)]
-    {
-        let flags = if cfg!(target_os = "macos") {
-            Some((0x4, 0x100))
-        } else if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86"))) {
-            Some((0x800, 0x20000))
-        } else if cfg!(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm"))) {
-            Some((0x800, 0x8000))
-        } else {
-            None
-        };
-        if let Some((no_wait, no_follow)) = flags {
-            std::os::unix::fs::OpenOptionsExt::custom_flags(open, no_wait | if follow { 0 } else { no_follow });
-        }
-    }
-    let file = open.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(no_file());
-    }
-    Ok(file)
-}
-
-/// The text of a file of the vault, as `fs::read_to_string` reads it, but only of a regular
-/// file (`open_regular`): whatever else has the name by now is an error, at once.
-fn read_text(path: &Path) -> std::io::Result<String> {
-    use std::io::Read as _;
-    let mut text = String::new();
-    open_regular(path, fs::OpenOptions::new().read(true), true)?.read_to_string(&mut text)?;
-    Ok(text)
-}
-
-/// Move a file or folder to a place that must be free: what stands there by now is never
-/// replaced, and nothing half-written ever stands there. An error of the kind
-/// `AlreadyExists` where the place is taken.
-///
-/// Within one file system that is one step (`sys::rename_new`). Where there is no such step,
-/// `place_new` does the next best thing; across file systems the bytes are copied
-/// (`copy_new`), which is a write and a removal with something that can fail in between.
-fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(test)]
-    if extras::review_tests::DENY_DRAFT_MOVE.get() && from.parent().and_then(Path::parent) == to.parent() {
-        return Err(std::io::ErrorKind::PermissionDenied.into());
-    }
-    #[cfg(test)]
-    if extras::review_tests::SHORT_COPY.get().is_some() {
-        return copy_new(from, to); // as on a file system that can only copy
-    }
-    match place_new(from, to) {
-        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => copy_new(from, to),
-        done => done,
-    }
-}
-
-#[cfg(not(test))]
-use std::fs::remove_file as remove_move_source;
-#[cfg(test)]
-use extras::review_tests::remove_move_source;
-
-/// `move_new` within one file system.
-fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::io::ErrorKind::{AlreadyExists, CrossesDevices};
-    #[cfg(test)]
-    let rename = extras::review_tests::MOVE_BACKEND.take().map_or_else(|| sys::rename_new(from, to), |error| Err(error.into()));
-    #[cfg(not(test))]
-    let rename = sys::rename_new(from, to);
-    match rename {
-        Ok(()) => return Ok(()),
-        Err(e) if matches!(e.kind(), AlreadyExists | CrossesDevices) => return Err(e),
-        Err(_) => {} // no such step here; or a failure the next try will report as well
-    }
-    // A second name for the same file, which fails where that name is taken. Then the first
-    // name goes: taken out of its place first (`retire`), so that what is removed is this
-    // file, and not one that another program put under the name meanwhile.
-    //
-    // Both names can become another program's while this goes on. A regular file is
-    // therefore held open from before it gets its second name: whatever the names lead to
-    // later, the open file is the one that was asked for, and each name is asked whether it
-    // still is that file (`is`: `None` where there is nothing to ask, as for a link, which is
-    // moved as it always was).
-    let pin = fs::symlink_metadata(from).is_ok_and(|m| m.is_file()).then(|| fs::File::open(from).ok()).flatten();
-    let is = |p: &Path| pin.as_ref().and_then(|file| sys::is_open_file(file, p));
-    match fs::hard_link(from, to) {
-        Ok(()) => {
-            #[cfg(test)]
-            if let Some(sync) = extras::review_tests::BEFORE_MOVE_UNLINK.take() {
-                sync(from);
-            }
-            // (the file is out of its place, and the new name is not a name of it: another
-            // program put a file of its own there)
-            let displaced = std::cell::Cell::new(false);
-            let retired = retire(from, |held| {
-                let moved = sys::same_file(held, to);
-                displaced.set(!moved && is(held) == Some(true));
-                Ok(moved)
-            });
-            #[cfg(test)]
-            if let Some(sync) = extras::review_tests::AFTER_MOVE_UNLINK.take() {
-                sync(from);
-            }
-            match retired {
-                // The file is back where it stood, and the new name is another program's:
-                // nothing moved, and that name is taken.
-                Ok(false) if displaced.get() => Err(AlreadyExists.into()),
-                // gone from its place; or another file stood there by then, which is back:
-                // the one that was asked for is at its new place either way
-                Ok(_) => Ok(()),
-                // It could not be taken out of its place. Where another file stands there by
-                // now and the new name is the one that was asked for, that is its only name:
-                // it stays, moved.
-                Err(_) if is(from) == Some(false) && is(to) == Some(true) => Ok(()),
-                // Else the second name is given up, nothing moved. Given up as the first
-                // name would be (`withdraw`): what goes is a second name of the file that
-                // still stands at the first, and is the one held open; a file another
-                // program put under the new name meanwhile stays.
-                Err(e) => {
-                    let _ = withdraw(to, |held| Ok(sys::same_file(held, from) && is(held) != Some(false)), |held| fs::remove_file(held));
-                    Err(e)
-                }
-            }
-        }
-        Err(e) if matches!(e.kind(), AlreadyExists | CrossesDevices) => Err(e),
-        // ponytail: no second names either (or a folder): a look and a plain move, which are
-        // two steps; a file put there between them would be replaced
-        Err(_) if fs::symlink_metadata(to).is_ok() => Err(AlreadyExists.into()),
-        Err(_) => fs::rename(from, to),
-    }
-}
-
-/// Take the file at `from` out of its place for good, after it got its new place by other
-/// means. It is moved into a folder of our own first, in one step: from then on its old name
-/// is free, and whatever appears under that name is another file. Only then `ours` looks at
-/// what was taken out. If it is the file that was moved, it is removed (`true`). If it is
-/// another one, which a program put there in the meantime, it goes back to its place and
-/// stays (`false`). Looking first and removing by name afterwards could remove the wrong
-/// file, however short the time between the two.
-// ponytail: a crash between the two steps leaves the file in the hidden folder next to its
-// place; give that folder an ownership record like a stage's if this ever has to be recovered
-fn retire(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>) -> std::io::Result<bool> {
-    withdraw(from, ours, |held| remove_move_source(held))
-}
-
-/// `retire`, with the step that removes the file once it is known to be ours. Also for a
-/// move that is undone: the name it gave is taken back the same way, so that what is removed
-/// is the file that was put there, and never one that another program put there since.
-fn withdraw(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>, remove: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<bool> {
-    let (dir, held) = loop {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = from.with_file_name(format!(".nv-{}-{n}.out", std::process::id()));
-        match fs::create_dir(&dir) {
-            Ok(()) => break (dir.clone(), dir.join("retired")),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
-    let out = fs::rename(from, &held).and_then(|_| match ours(&held) {
-        Ok(true) => {
-            // It has left its place and stands at its new one. If this last name of it
-            // cannot be removed, that is a spare name left in a hidden folder, not a move
-            // that failed.
-            let _ = remove(&held);
-            Ok(true)
-        }
-        // another file, or one that could not be looked at: back where it stood
-        other => place_new(&held, from).and(other),
-    });
-    let _ = fs::remove_dir(&dir);
-    out
-}
-
-/// A new, empty file of our own next to `beside`, under a name no one else has. A `private`
-/// one is made for its owner alone, in the one step that makes it: there is no moment at
-/// which another user could open it. (It gets the permissions it is meant to have later.)
-fn temp_beside(beside: &Path, private: bool) -> std::io::Result<(PathBuf, fs::File)> {
-    let mut new = fs::OpenOptions::new();
-    new.write(true).create_new(true);
-    #[cfg(unix)]
-    if private {
-        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
-    }
-    let _ = private;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    loop {
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = beside.with_file_name(format!(".nv-{}-{n}.tmp", std::process::id()));
-        match new.open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-/// Write a new file, whole: the bytes go into a file of our own next to it, which takes the
-/// name only when all of them are written, and only if the name is still free. Whatever
-/// fails, nothing half-written stands under the name, and nothing was replaced.
-fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_whole(to, bytes, None, place_new)
-}
-
-/// Write a file the user chose to replace (an export), whole: as `write_new`, but the
-/// finished file takes the name over from what stands there. Whatever fails, what stood
-/// there stays as it was. As a plain write would: a link is written through (it stays, the
-/// file it leads to is replaced), a file that may not be written is not, and the new file
-/// has the permissions of the old one from before the first byte is in it.
-// ponytail: owner, ACLs, extended attributes and other hard links of the old file do not
-// carry over; that would take writing in place, which cannot be whole-or-nothing
-fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut to = to.to_path_buf();
-    for hops in 0.. {
-        let Ok(target) = fs::read_link(&to) else { break };
-        if hops == 40 {
-            return Err(std::io::Error::other("too many levels of symbolic links"));
-        }
-        to = to.parent().unwrap_or(Path::new("")).join(target);
-    }
-    let old = match fs::metadata(&to) {
-        Ok(meta) => {
-            fs::OpenOptions::new().write(true).open(&to)?; // may it be written at all?
-            Some(meta.permissions())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    write_whole(&to, bytes, old, |tmp, to| fs::rename(tmp, to))
-}
-
-/// The bytes go into a file of our own next to `to`, which gets `permissions` while it is
-/// still empty; `place` gives it the name once all of the bytes are written.
-fn write_whole(to: &Path, bytes: &[u8], permissions: Option<fs::Permissions>, place: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let (tmp, mut file) = temp_beside(to, permissions.is_some())?;
-    if let Some(Err(e)) = permissions.map(|p| file.set_permissions(p)) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    let written = (|| {
-        #[cfg(test)]
-        if let Some(count) = extras::review_tests::SHORT_COPY.take() {
-            file.write_all(&bytes[..count.min(bytes.len())])?;
-            return Err(std::io::ErrorKind::StorageFull.into());
-        }
-        file.write_all(bytes)
-    })();
-    drop(file);
-    #[cfg(test)]
-    if let Some(hook) = extras::review_tests::BEFORE_NEW_FILE.get() {
-        hook(to);
-    }
-    let placed = written.and_then(|_| place(&tmp, to));
-    if placed.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    placed
-}
-
-/// Pass the bytes of one open file on to another: a piece at a time, however large the file
-/// is. (The tests count what is read from the source, and can cut the copy short.)
-fn stream(from: &fs::File, to: &mut fs::File) -> std::io::Result<u64> {
-    #[cfg(test)]
-    {
-        use std::io::Read as _;
-        let mut from = extras::review_tests::MeasuredRead(from.try_clone()?);
-        if let Some(count) = extras::review_tests::SHORT_COPY.take() {
-            std::io::copy(&mut from.take(count as u64), to)?;
-            return Err(std::io::ErrorKind::StorageFull.into());
-        }
-        std::io::copy(&mut from, to)
-    }
-    #[cfg(not(test))]
-    {
-        let mut from = from;
-        std::io::copy(&mut from, to)
-    }
-}
-
-/// Copy the open file `source` to the first of the places `names` gives that is free: whole
-/// and without replacing anything, as `write_new` writes a file. The copy is made once, out
-/// of sight; where a name is taken at the moment the copy is to get it, the same copy gets
-/// the next one. A name counts as taken whatever stands under it, also a link that leads
-/// nowhere. Where the copy is; `AlreadyExists` when no name was free.
-fn copy_to_free(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
-    copy_held(source, names).map(|(to, _)| to)
-}
-
-/// Give the open file `to` the permissions of the open file `from`: a copy lets no one read
-/// or write whom the file it is a copy of does not. An error where that cannot be had.
-fn keep_permissions(from: &fs::File, to: &fs::File) -> std::io::Result<()> {
-    let want = from.metadata()?.permissions();
-    #[cfg(test)]
-    let set = if extras::review_tests::DENY_COPY_MODE.get() {
-        // as where every file is open to everyone, whatever it was made with
-        #[cfg(unix)]
-        to.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
-        Err(std::io::ErrorKind::PermissionDenied.into())
-    } else {
-        to.set_permissions(want.clone())
-    };
-    #[cfg(not(test))]
-    let set = to.set_permissions(want.clone());
-    // A file system that keeps no permissions of its own refuses: that is no failure while
-    // what the copy has there opens it to no one the source is closed to.
-    #[cfg(unix)]
-    if set.is_err() {
-        use std::os::unix::fs::PermissionsExt as _;
-        if to.metadata()?.permissions().mode() & !want.mode() & 0o066 == 0 {
-            return Ok(());
-        }
-    }
-    set
-}
-
-/// `copy_to_free`; also the copy itself, still open: by that it is told later whether the
-/// file under the name is still this one (`copy_new`).
-///
-/// The copy is made for its owner alone (`temp_beside`), has the permissions of the source
-/// from before the first byte is in it, and gets them once more when all bytes are there (the source may have been closed to others
-/// meanwhile). Where it cannot have them nothing is copied, or the copy is given up: what
-/// only its owner may read never stands anywhere for others to read.
-fn copy_held(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<(PathBuf, fs::File)> {
-    let mut names = names.filter(|to| fs::symlink_metadata(to).is_err());
-    let Some(first) = names.next() else { return Err(std::io::ErrorKind::AlreadyExists.into()) };
-    let (tmp, mut file) = temp_beside(&first, true)?;
-    if let Err(e) = keep_permissions(source, &file) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    #[cfg(test)]
-    if let Some(observe) = extras::review_tests::COPY_ATTEMPT.get() {
-        observe(&first);
-    }
-    let copied = stream(source, &mut file).and_then(|_| keep_permissions(source, &file));
-    let placed = copied.and_then(|_| {
-        for to in std::iter::once(first).chain(names) {
-            match place_new(&tmp, &to) {
-                Ok(()) => return Ok((to, file)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(std::io::ErrorKind::AlreadyExists.into())
-    });
-    if placed.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    placed
-}
-
-/// Copy a file to a new place, whole and without replacing anything (see `copy_to_free`).
-fn copy_in(src: &Path, to: &Path) -> std::io::Result<()> {
-    copy_to_free(&fs::File::open(src)?, std::iter::once(to.to_path_buf())).map(|_| ())
-}
-
-/// True when two files hold the same bytes, read a piece at a time. The first one is the
-/// source of a copy, as in `stream`.
-fn same_bytes(source: &Path, copy: &Path) -> std::io::Result<bool> {
-    let (a, mut b) = (fs::File::open(source)?, fs::File::open(copy)?);
-    #[cfg(test)]
-    let mut a = extras::review_tests::MeasuredRead(a);
-    #[cfg(not(test))]
-    let mut a = a;
-    // one piece of each: filled as far as the file goes, then compared
-    fn fill(from: &mut impl std::io::Read, piece: &mut [u8]) -> std::io::Result<usize> {
-        let mut got = 0;
-        while got < piece.len() {
-            match from.read(&mut piece[got..])? {
-                0 => break,
-                n => got += n,
-            }
-        }
-        Ok(got)
-    }
-    let (mut pa, mut pb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
-    loop {
-        let (na, nb) = (fill(&mut a, &mut pa)?, fill(&mut b, &mut pb)?);
-        if na != nb || pa[..na] != pb[..nb] {
-            return Ok(false);
-        }
-        if na == 0 {
-            return Ok(true);
-        }
-    }
-}
-
-/// `move_new` where the bytes must be copied (another file system). The copy is finished
-/// out of sight before it takes the name. Then the source is taken out of its place
-/// (`retire`) and goes if it is, byte for byte, what was copied. A file that another program
-/// put there meanwhile goes back and stays: the one that was asked for has been moved. A
-/// source that was written to while it was copied goes back as well, and the copy, which is
-/// not what the file holds any more, is given up: that move did not happen.
-///
-/// The new name may be another program's by then as well (it moved the copy away, or
-/// replaced it). Then the source stays, too: it is not removed for a file that is not its
-/// copy. And giving the copy up never removes by name: the file under the name is taken out
-/// of its place and goes only if it is the very file that was written here (`withdraw`);
-/// any other one is back in its place and stays. Where that cannot be told, it stays.
-fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    let source = fs::File::open(from)?;
-    let (_, copy) = copy_held(&source, std::iter::once(to.to_path_buf()))?;
-    #[cfg(test)]
-    if let Some(sync) = extras::review_tests::AFTER_COPY_PLACED.take() {
-        sync(to);
-    }
-    let another = std::cell::Cell::new(false);
-    let retired = retire(from, |held| {
-        another.set(sys::is_open_file(&source, held) == Some(false));
-        Ok(!another.get() && sys::is_open_file(&copy, to) != Some(false) && same_bytes(held, to)?)
-    });
-    match retired {
-        Ok(true) => Ok(()),
-        Ok(false) if another.get() => Ok(()),
-        gone => {
-            let _ = withdraw(to, |held| Ok(sys::is_open_file(&copy, held) == Some(true)), |held| fs::remove_file(held));
-            gone.and(Err(std::io::Error::other(i18n::tr("it was changed while it was being moved"))))
-        }
-    }
-}
-
-/// The name a file gets in the trash: its own, or with a number in front where that is
-/// taken. A name that is as long as a name may be is shortened for the number, keeping its
-/// ending.
-fn trash_name(name: &str, i: usize) -> String {
-    if i == 0 {
-        return name.to_string();
-    }
-    let front = format!("{i} ");
-    let (stem, ext) = name.rfind('.').filter(|at| *at > 0).map_or((name, ""), |at| name.split_at(at));
-    let mut end = stem.len().min(255usize.saturating_sub(front.len() + ext.len()));
-    while !stem.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{front}{}{ext}", &stem[..end])
-}
-
-/// A saved version that differs from the rescan is no longer on disk.
-fn reconcile_saved_notes<'a>(written: &mut HashMap<PathBuf, (String, Instant)>, notes: impl Iterator<Item = &'a Note>) {
-    for n in notes {
-        if written.get(&n.rel).is_some_and(|(w, _)| *w != n.text) {
-            written.remove(&n.rel);
-        }
-    }
-}
-
-fn rel_str(p: &Path) -> String {
-    p.to_string_lossy().replace('\\', "/")
-}
-
-/// What stands before a path that is written out byte for byte (`coded`).
-const CODED: &str = "\u{1}path:";
-
-/// A path as one line of text for the settings, read back as exactly that path by
-/// `text_path`. Where the text of the path already is that (nearly every path), it is
-/// written as it always was, and an earlier version reads it as well. A path that its text
-/// does not give back, or whose text would not stay one field of one line (a `\` in a name
-/// where `/` parts the folders, bytes that are not UTF-8, a tab, a line break), is written
-/// byte for byte behind `CODED`: `%XX` for `%`, for every control character and for every
-/// byte that is no text.
-fn coded(p: &Path, plain: String) -> String {
-    if !plain.contains(char::is_control) && Path::new(&plain) == p {
-        return plain;
-    }
-    let hex = |out: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| out.push_str(&format!("%{b:02X}")));
-    let mut out = CODED.to_string();
-    for chunk in extras::native_path_bytes(p).utf8_chunks() {
-        for c in chunk.valid().chars() {
-            if c == '%' || c.is_control() {
-                hex(&mut out, c.encode_utf8(&mut [0; 4]).as_bytes());
-            } else {
-                out.push(c);
-            }
-        }
-        hex(&mut out, chunk.invalid());
-    }
-    out
-}
-
-/// `coded` for a vault or another place on the disk.
-fn path_text(p: &Path) -> String {
-    coded(p, p.to_string_lossy().into_owned())
-}
-
-/// `coded` for a file of the vault: with `/` between the folders on every system.
-fn rel_text(p: &Path) -> String {
-    coded(p, rel_str(p))
-}
-
-/// Whether `c` stands for itself in the target of a wiki link wherever the link is written:
-/// it ends no target (`|`, `#`, `]`), opens no code or formula, and is no escape.
-fn link_plain(c: char) -> bool {
-    c.is_alphanumeric() || " -_.,/()'&=@~!;".contains(c)
-}
-
-/// The exact target of a link to the file `rel` of the vault: `/` and its path as it is on
-/// disk (`rel_text`), with `%XX` for whatever a link would read as something else. It means
-/// that file and no other (`LinkIndex::resolve`), whatever names, aliases and other files
-/// there are: `[[/pic.png]]` is the picture at the top of the vault, `[[/a%23b.png]]` is
-/// `a#b.png`. Written where the name or the path alone would lead elsewhere (`App::link_to`).
-fn exact_link(rel: &Path) -> String {
-    let text = rel_text(rel);
-    let last = text.len() - text.chars().next_back().map_or(0, char::len_utf8);
-    let mut out = String::from("/");
-    for (i, c) in text.char_indices() {
-        // (a space at the end would be trimmed away)
-        if link_plain(c) && !(c == ' ' && i == last) {
-            out.push(c);
-        } else {
-            c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out.push_str(&format!("%{b:02X}")));
-        }
-    }
-    out
-}
-
-/// The file an exact target names (`exact_link`), `None` for a target that is not exact.
-fn exact_target(target: &str) -> Option<PathBuf> {
-    text_path(&sys::pct_decode(target.trim().strip_prefix('/')?))
-}
-
-/// The path that `path_text` or `rel_text` wrote, or an earlier version wrote as plain
-/// text. `None` for what stands behind `CODED` and is not what `coded` writes.
-fn text_path(text: &str) -> Option<PathBuf> {
-    let Some(mut rest) = text.strip_prefix(CODED).map(str::as_bytes) else { return Some(PathBuf::from(text)) };
-    let mut bytes = Vec::new();
-    while let Some((&b, tail)) = rest.split_first() {
-        if b != b'%' {
-            bytes.push(b);
-            rest = tail;
-            continue;
-        }
-        let digits = tail.get(..2).filter(|d| d.iter().all(u8::is_ascii_hexdigit))?;
-        bytes.push(u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()?);
-        rest = &tail[2..];
-    }
-    extras::native_bytes_path(&bytes)
-}
-
-/// The bookmarks as the settings hold them: a line each, the vault, a tab, the file.
-fn bookmarks_text(marks: &[(PathBuf, PathBuf)]) -> String {
-    marks.iter().map(|(v, r)| format!("{}\t{}", path_text(v), rel_text(r))).collect::<Vec<_>>().join("\n")
-}
-
-fn bookmarks_from(text: &str) -> Vec<(PathBuf, PathBuf)> {
-    text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(v, r)| Some((text_path(v)?, text_path(r)?))).collect()
-}
-
-#[cfg(test)]
-thread_local!(pub(crate) static TEST_NOW: std::cell::RefCell<Option<jiff::Zoned>> = const { std::cell::RefCell::new(None) });
-
-/// The local time of one operation. Read it once per operation, so its date and time agree;
-/// the zone offset is the one in force at that instant (never a cached one).
-pub(crate) fn now() -> jiff::Zoned {
-    #[cfg(test)]
-    if let Some(z) = TEST_NOW.with(|n| n.borrow().clone()) {
-        return z;
-    }
-    jiff::Zoned::now()
-}
-
-/// (YYYY-MM-DD, HH:MM) of one local "now".
-pub(crate) fn date_time() -> (String, String) {
-    let z = now();
-    (z.strftime("%Y-%m-%d").to_string(), z.strftime("%H:%M").to_string())
-}
-
-/// 2568 -> "2,568"
-fn thousands(n: usize) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
-/// Read the folder `dir` of the vault at `root` into the lists. `had` holds the notes as they
-/// were read before: one whose file has the same time and length as then is taken from
-/// there, not read and worked through again. That is most of a large vault on most scans.
-///
-/// `above` holds where `dir` and the folders above it really are, the vault first: a linked
-/// folder that leads back to one of them is left out, or the scan would never end. Only a
-/// link is asked where it leads; an ordinary folder is its parent's place and its name.
-///
-/// A folder that cannot be listed whole at this moment (no permission, a disk that does not
-/// answer) is not an empty one: it is put into `blind`, and nothing of it into the lists. One
-/// that is gone is gone.
-fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, blind: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
-    let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
-        Ok(entries) => entries,
-        Err(e) => {
-            if dir == root || e.kind() != std::io::ErrorKind::NotFound {
-                blind.push(dir.strip_prefix(root).unwrap().to_path_buf());
-            }
-            return;
-        }
-    };
-    for e in entries {
-        let p = e.path();
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        // what kind of entry it is comes with the listing; only a link must be followed, and
-        // where it leads is asked without opening anything
-        let linked = e.file_type().is_ok_and(|t| t.is_symlink());
-        let kind = if linked { fs::metadata(&p).map(|m| m.file_type()) } else { e.file_type() };
-        let is_dir = kind.as_ref().is_ok_and(|t| t.is_dir());
-        if name.starts_with('.') {
-            // .trash, .git, app settings; and what a save left behind that was cut short
-            if is_dir && watch::stage_number(&name).is_some() {
-                stages.push(p);
-            }
-            continue;
-        }
-        let rel = p.strip_prefix(root).unwrap().to_path_buf();
-        if is_dir {
-            let real = if linked { fs::canonicalize(&p).ok() } else { above.last().map(|a| a.join(e.file_name())) };
-            // ponytail: a folder linked into a loop is not shown at all; list it empty if it should be seen
-            let Some(real) = real.filter(|r| !above.contains(r)) else { continue };
-            folders.push(rel);
-            above.push(real);
-            scan(root, &p, above, notes, files, folders, unreadable, stages, blind, had);
-            above.pop();
-        } else if kind.is_ok_and(|t| !t.is_file()) {
-            // A named pipe, a socket, a device, also at the end of a link: no note and no
-            // attachment, whatever its name. Reading one waits for another program, for
-            // ever if none comes. (A link that leads nowhere, or an entry that does not say
-            // what it is, is listed as before: a note of that name is one that cannot be read.)
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
-            let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-            match had.remove(&rel) {
-                Some(n) if n.stamp.is_some() && n.stamp == stamp => notes.push(n),
-                _ => {
-                    // a note that cannot be read (not UTF-8, no permission) is listed, but never written
-                    let text = read_text(&p);
-                    let readable = text.is_ok();
-                    if !readable {
-                        unreadable.push(rel.clone());
-                    }
-                    let mut n = Note::new(rel, text.unwrap_or_default());
-                    // Remembered only for a file that had been at rest for a while: one
-                    // written this very moment can be written again without its time
-                    // changing, where the file system keeps time in whole seconds.
-                    n.stamp = stamp.filter(|(at, _)| readable && at.elapsed().is_ok_and(|age| age > Duration::from_secs(2)));
-                    notes.push(n);
-                }
-            }
-        } else {
-            files.push(rel);
-        }
-    }
-}
-
-/// What a folder holds, as the file tree shows it: its folders, and its notes and files with
-/// the name and the badge they are shown with, each in the order they are shown in.
-#[derive(Default)]
-struct Folder {
-    folders: Vec<PathBuf>,
-    items: Vec<(String, PathBuf, String)>,
-}
 
 /// The graph view: one dot per note, where it stands, and the links between them. Made once
 /// for a state of the notes and their links, then only moved: nothing is looked up by path
@@ -884,155 +167,7 @@ fn repulsion(pos: &[Vec2]) -> Vec<Vec2> {
     force
 }
 
-/// For `App::made_of`.
-const ALIASES: usize = 0;
-const NAMES: usize = 1;
-const LINKS: usize = 2;
-
-/// What a cache made from the notes and files was made from (see `App::made_from`).
-type Made = (u64, usize, usize);
-
-/// Where each note stands in a list of notes, and how long that list was when this was read
-/// (`usize::MAX`: to be read again).
-type NoteIndex = std::cell::RefCell<(usize, HashMap<PathBuf, usize>)>;
-
-/// Where the note at `rel` stands in `notes`. That is looked up, not searched for: the
-/// positions are read once, and again only when the list has another length or another
-/// order by now. (Whatever fills the list anew says so: see `rescan`.) The tests count every
-/// note that is looked at here.
-fn find_note(notes: &[Note], index: &NoteIndex, rel: &Path) -> Option<usize> {
-    let visit = || {
-        #[cfg(test)]
-        extras::review_tests::NOTE_VISITS.with(|visits| visits.set(visits.get() + 1));
-    };
-    let mut ix = index.borrow_mut();
-    let read = |ix: &mut (usize, HashMap<PathBuf, usize>)| {
-        ix.1.clear();
-        for (i, n) in notes.iter().enumerate() {
-            visit();
-            ix.1.entry(n.rel.clone()).or_insert(i); // the first one, as a search finds it
-        }
-        ix.0 = notes.len();
-    };
-    if ix.0 != notes.len() {
-        read(&mut ix);
-    }
-    let i = *ix.1.get(rel)?;
-    visit();
-    if notes[i].rel == rel {
-        return Some(i);
-    }
-    read(&mut ix); // the list was put into another order
-    ix.1.get(rel).copied()
-}
-
-/// The link targets of the vault without the note texts: resolves many links cheaply
-/// (every link drawn on every frame, rewriting links when files move). A link means the note
-/// of that path, else of that name, else of that alias, else the attachment of that path or
-/// name; of several, the first one in the list.
-#[derive(Default)]
-struct LinkIndex {
-    path: HashMap<String, PathBuf>,
-    name: HashMap<String, PathBuf>,
-    alias: HashMap<String, PathBuf>,
-    /// attachments by path and by file name
-    file: HashMap<String, PathBuf>,
-    /// how many notes share a name
-    names: HashMap<String, usize>,
-    /// every note and file, for a link that names one by its exact path (`exact_link`)
-    all: HashSet<PathBuf>,
-}
-
-impl LinkIndex {
-    fn new(notes: &[Note], files: &[PathBuf]) -> Self {
-        Self::build(notes.iter().map(|n| (&n.rel, &n.aliases)), files)
-    }
-    /// From the paths and aliases of the notes, in the order of the note list. This also
-    /// answers what links will mean in a vault that is not on disk yet (after a move).
-    fn build<'a>(notes: impl Iterator<Item = (&'a PathBuf, &'a Vec<String>)>, files: &[PathBuf]) -> Self {
-        let mut ix = LinkIndex::default();
-        // the first one in the list wins
-        for (rel, aliases) in notes {
-            ix.all.insert(rel.clone());
-            ix.path.entry(rel_str(&rel.with_extension("")).to_lowercase()).or_insert_with(|| rel.clone());
-            let name = rel.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
-            *ix.names.entry(name.clone()).or_default() += 1;
-            ix.name.entry(name).or_insert_with(|| rel.clone());
-            for a in aliases {
-                ix.alias.entry(a.to_lowercase()).or_insert_with(|| rel.clone());
-            }
-        }
-        for f in files {
-            ix.all.insert(f.clone());
-            ix.file.entry(rel_str(f).to_lowercase()).or_insert_with(|| f.clone());
-            if let Some(n) = f.file_name() {
-                ix.file.entry(n.to_string_lossy().to_lowercase()).or_insert_with(|| f.clone());
-            }
-        }
-        ix
-    }
-    fn resolve(&self, target: &str) -> Option<PathBuf> {
-        if target.trim().starts_with('/') {
-            // that very file, or none: nothing else answers to an exact path
-            return exact_target(target).filter(|rel| self.all.contains(rel));
-        }
-        let t = target.trim().to_lowercase();
-        let t_md = t.trim_end_matches(".md");
-        self.path.get(t_md).or_else(|| self.name.get(t_md)).or_else(|| self.alias.get(t_md)).or_else(|| self.file.get(&t)).cloned()
-    }
-}
-
-/// Rank a file for the switcher by its name, then by its path.
-fn fuzzy_rank(q: &str, name: &str, rel: &Path) -> Option<usize> {
-    md::fuzzy(q, name).or_else(|| md::fuzzy(q, &rel_str(rel)).map(|s| s + 50))
-}
-
-/// The document of a canvas file: an empty file is a new canvas, `None` is one that does not parse.
-fn canvas_doc(text: &str) -> Option<canvas::Doc> {
-    if text.trim().is_empty() { Some(Default::default()) } else { canvas::Doc::parse(text) }
-}
-
-/// Whether `text` is a canvas or a base the app can show and write back. What is not is left
-/// alone: saving the empty stand-in would replace it.
-fn file_reads(rel: &Path, text: &str) -> bool {
-    if rel.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) { canvas_doc(text).is_some() } else { bases::Base::parse(text).error.is_none() }
-}
-
 // ---------- app state ----------
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Live,
-    Source,
-    Reading,
-}
-
-#[derive(Clone, PartialEq, Debug)]
-enum Tab {
-    Empty,
-    Note(PathBuf),
-    Canvas(PathBuf),
-    Base(PathBuf),
-    File(PathBuf),
-    Graph,
-    /// web viewer with its address
-    Web(String),
-}
-
-struct TabS {
-    tab: Tab,
-    mode: Mode,
-    /// Which tab this is, whatever it shows and wherever it stands: what belongs to the tab
-    /// itself (the address being typed, the web page) is kept by it. No two tabs share one.
-    id: u64,
-}
-
-impl TabS {
-    fn new(tab: Tab, mode: Mode) -> Self {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        TabS { tab, mode, id: N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum LeftView {
@@ -1061,6 +196,9 @@ enum PKind {
 
 #[derive(Clone)]
 enum Act {
+    /// a command of the core (`notes_core::command`); many variants below are the window's
+    /// names for one of them (`App::apply` maps them), the others are the window's own
+    Cmd(Command),
     Open(PathBuf, bool),
     OpenLink(String),
     NewNote(PathBuf),
@@ -1136,40 +274,43 @@ enum Act {
     OpenWeb(String),
 }
 
-fn key_hint(k: &str) -> String {
-    if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Ctrl+{k}") }
-}
-
+/// The command palette: the core's commands (`notes_core::command::catalogue`) and the
+/// window's own, in the order they were always listed.
 fn commands() -> Vec<(&'static str, String, Act)> {
-    vec![
-        ("Create new note", key_hint("N"), Act::NewNote(PathBuf::new())),
-        ("Create new canvas", String::new(), Act::NewCanvas),
+    let mut core: Vec<Option<notes_core::command::Entry>> = notes_core::command::catalogue().into_iter().map(Some).collect();
+    let mut c = |name: &str| {
+        let e = core.iter_mut().find(|e| e.as_ref().is_some_and(|e| e.name == name)).and_then(Option::take).expect("a command of the core");
+        (e.name, e.keys, Act::Cmd(e.command))
+    };
+    let mut v = vec![
+        c("Create new note"),
+        c("Create new canvas"),
         ("Open quick switcher", key_hint("O"), Act::Palette(PKind::Switcher)),
-        ("Toggle reading view", key_hint("E"), Act::ToggleReading),
-        ("Toggle Live Preview/Source mode", String::new(), Act::ToggleLiveSource),
-        ("Open graph view", key_hint("G"), Act::Graph),
-        ("Open today's daily note", String::new(), Act::Daily),
+        c("Toggle reading view"),
+        c("Toggle Live Preview/Source mode"),
+        c("Open graph view"),
+        c("Open today's daily note"),
         ("Insert template", String::new(), Act::Palette(PKind::Templates)),
         ("Search in all files", key_hint("⇧F"), Act::Search(String::new())),
         ("Toggle left sidebar", String::new(), Act::ToggleLeft),
         ("Toggle right sidebar", String::new(), Act::ToggleRight),
-        ("New tab", key_hint("T"), Act::NewTab),
-        ("Close current tab", key_hint("W"), Act::CloseTab(usize::MAX)),
-        ("Navigate back", String::new(), Act::Back),
-        ("Navigate forward", String::new(), Act::Forward),
+        c("New tab"),
+        c("Close current tab"),
+        c("Navigate back"),
+        c("Navigate forward"),
         ("Rename file", String::new(), Act::RenameCurrent),
         ("Delete current file", String::new(), Act::DeleteCurrent),
-        ("Bookmark/unbookmark current file", String::new(), Act::ToggleBookmark(PathBuf::new())),
+        c("Bookmark/unbookmark current file"),
         ("Add file property", String::new(), Act::AddProperty),
-        ("Bases: Create new base", String::new(), Act::NewBase(PathBuf::from("\u{1}here"))),
-        ("Bases: Insert new base", String::new(), Act::InsertBase),
+        c("Bases: Create new base"),
+        c("Bases: Insert new base"),
         ("Search current file", key_hint("F"), Act::Find(false)),
         ("Search and replace in current file", if cfg!(target_os = "macos") { "⌥⌘F".into() } else { "Ctrl+H".into() }, Act::Find(true)),
         ("Fold all headings and lists", String::new(), Act::FoldAll(true)),
         ("Unfold all headings and lists", String::new(), Act::FoldAll(false)),
         ("Slides: Start presentation", String::new(), Act::Slides),
-        ("Open random note", String::new(), Act::RandomNote),
-        ("Create new unique note", String::new(), Act::UniqueNote),
+        c("Open random note"),
+        c("Create new unique note"),
         ("Note composer: Merge current file with another file…", String::new(), Act::Palette(PKind::Merge)),
         ("Note composer: Extract current selection", String::new(), Act::Extract),
         ("Workspaces: Save layout…", String::new(), Act::Palette(PKind::SaveWorkspace)),
@@ -1185,23 +326,17 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Manage vaults", String::new(), Act::ManageVaults(true)),
         ("Open settings", key_hint(","), Act::Settings),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
-    ]
+    ];
+    // (a command the core has that is not placed above comes last)
+    v.extend(core.into_iter().flatten().map(|e| (e.name, e.keys, Act::Cmd(e.command))));
+    v
 }
 
 struct App {
-    vault: Option<PathBuf>,
-    notes: Vec<Note>,
-    files: Vec<PathBuf>,
-    folders: Vec<PathBuf>,
+    /// the app without its window: settings, the open vault, its tabs and history, the known
+    /// vaults (`notes_core::app::Core`). The commands of the core change it (`App::command`).
+    core: notes_core::app::Core,
     collapsed: HashSet<PathBuf>,
-    tabs: Vec<TabS>,
-    active: usize,
-    hist: Vec<Tab>,
-    hist_pos: usize,
-    /// notes, canvases and bases whose text is not on disk yet, each with the time its save is
-    /// due. An entry leaves only when the text is written, put into a draft, or given up by
-    /// the user (Reload in a conflict, a restored snapshot).
-    dirty: HashMap<PathBuf, Instant>,
     /// the changes could be saved nowhere: quitting asks first
     quit_ask: bool,
     quit_anyway: bool,
@@ -1228,10 +363,6 @@ struct App {
     dark: bool,
     font_size: f32,
     readable: bool,
-    default_mode: Mode,
-    default_reading: bool,
-    template_folder: String,
-    attach_folder: String,
     scroll_to: Option<usize>,
     /// The note whose title field takes the keyboard next (where the keys go).
     focus_title: Option<PathBuf>,
@@ -1260,17 +391,9 @@ struct App {
     shot_done: Arc<Mutex<bool>>,
     ac: complete::Ac,
     edit_click: Option<Pos2>,
-    /// (vault path, file inside the vault)
-    /// (vault, file in it)
-    bookmarks: Vec<(PathBuf, PathBuf)>,
     menu_q: menu::Queue,
     edit_op: Option<complete::EditOp>,
     help: bool,
-    /// known vaults (shown in the vault switcher and manager)
-    vaults: Vec<PathBuf>,
-    /// saved tabs per vault path
-    /// the open tabs of each vault (`session`)
-    sessions: HashMap<PathBuf, String>,
     manage: bool,
     /// "create vault" form: name and parent folder
     new_vault: Option<(String, Option<PathBuf>)>,
@@ -1279,21 +402,6 @@ struct App {
     props: props::PropUi,
     /// open .base files with their view state
     bases: HashMap<PathBuf, (bases::Base, bases::ui::BaseUi)>,
-    /// bumped whenever note contents or the file list change
-    data_gen: u64,
-    index_cache: Option<(Made, std::rc::Rc<bases::expr::Index>)>,
-    /// the notes edited since `index_cache` was made, while nothing else changed (`None`:
-    /// something else did, and the index is read anew): see `base_index`
-    index_touched: Option<Vec<PathBuf>>,
-    /// counts the changes of the notes' aliases, of their headings or aliases, and of their
-    /// links or aliases (see `reshaped`)
-    shape_gen: [u64; 3],
-    /// counts the scans of the vault: what is made from the lists of files alone depends on it
-    lists_gen: u64,
-    /// what each folder holds, as the file tree shows it
-    tree_cache: std::cell::RefCell<Option<((u64, usize, usize, usize), std::rc::Rc<HashMap<PathBuf, Folder>>)>>,
-    /// the names `[[` completes to
-    names_cache: std::cell::RefCell<Option<(Made, std::rc::Rc<Vec<String>>)>>,
     /// view state of bases embedded in notes
     embed_states: std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>,
     /// folded lines per note
@@ -1302,8 +410,6 @@ struct App {
     find: Option<extras::FindBar>,
     /// presentation: note and slide number
     slides: Option<(PathBuf, usize)>,
-    snap_minutes: u32,
-    snap_days: u32,
     recovery_sel: Option<(String, Option<i64>)>,
     /// where the snapshots of an earlier version's folder go, as chosen for that folder (see `SnapEntry`)
     recovery_dest: Option<(String, PathBuf)>,
@@ -1311,10 +417,6 @@ struct App {
     hotkeys: Vec<(String, Modifiers, Key)>,
     recording: Option<String>,
     hotkey_filter: String,
-    unique_folder: String,
-    /// saved layouts by name
-    workspaces: BTreeMap<String, String>,
-    workspace: String,
     theme: usize,
     accent: Option<Color32>,
     /// all panes; the focused one's tabs are in `tabs` (see panes.rs)
@@ -1355,66 +457,29 @@ struct App {
     doc_backlinks: bool,
     /// file to scroll to in the file list
     reveal: Option<PathBuf>,
-    /// recently opened files (absolute paths), newest first
-    recent: Vec<PathBuf>,
-    /// system change notifications for the vault folder (see watch.rs)
-    watch: Option<watch::Watch>,
-    /// why the open vault is not watched, until the user has seen it (`watch_vault`)
-    watch_error: Option<String>,
-    /// the text last written per file, and when: our own changes are not outside changes
-    written: HashMap<PathBuf, (String, Instant)>,
-    /// open canvases and bases as last read from or written to disk
-    known: HashMap<PathBuf, String>,
-    /// notes with a pending edit: the text their file held before it (see `is_ours`)
-    seen: HashMap<PathBuf, String>,
-    /// files changed on disk and here at the same time, in the order they were noticed: the
-    /// user is asked about one after the other, and none is written before its answer
-    conflicts: Vec<PathBuf>,
-    /// files that could not be read (not UTF-8, a broken canvas): shown as such and never written
-    unreadable: Vec<PathBuf>,
-    /// folders that could not be listed when the vault was last read (see `scan`): what was
-    /// seen of them before stays, and they are read again at `blind_due`
-    blind: Vec<PathBuf>,
-    blind_due: Instant,
+    /// the recent files File ▸ Open Recent shows (`Workspace::recent` as last told)
+    recent_shown: Vec<PathBuf>,
     /// something failed that the user must know about: the message, and the file whose save failed
     error: Option<(String, Option<PathBuf>)>,
-    link_cache: std::cell::RefCell<Option<(Made, std::rc::Rc<LinkIndex>)>>,
-    back_cache: std::cell::RefCell<Option<(Made, std::rc::Rc<HashMap<PathBuf, Vec<usize>>>)>>,
-    /// the notes that name the given note without linking to it (where they stand in `notes`)
-    mention_cache: std::cell::RefCell<Option<(Made, PathBuf, std::rc::Rc<Vec<usize>>)>>,
-    /// the notes a search finds, each with its first matching lines
-    search_cache: std::cell::RefCell<Option<(Made, String, std::rc::Rc<Vec<(usize, Vec<String>)>>)>>,
-    /// where each note stands in `notes`, and how long that list was when this was read
-    /// (`usize::MAX`: to be read again; see `note_at`)
-    note_ix: NoteIndex,
     /// the snapshot page as last drawn: the note, when its snapshots were listed, the list
     /// (time and file), and the snapshot that is shown with the time and length of its file
     #[allow(clippy::type_complexity)]
     snap_shown: std::cell::RefCell<Option<(String, Instant, Vec<(i64, PathBuf)>, Option<((PathBuf, SystemTime, u64), Result<String, String>)>)>>,
     /// the notes that have snapshots, as last listed (see `snapshot_files`)
     snap_list: std::cell::RefCell<Option<(Instant, Vec<extras::SnapEntry>)>>,
-    /// when the last snapshot of a note was made, as far as that was asked (see `snapshot`)
-    snapped: std::cell::RefCell<HashMap<PathBuf, i64>>,
-    /// stage folders the last scan found: of a save or merge that was cut short (see `recover`)
-    stages: Vec<PathBuf>,
-    /// canvases held without a tab, for an edit made from outside them (their cards followed
-    /// a move): they go again once that edit is on disk
-    held: HashSet<PathBuf>,
+    /// how many snapshots the vault had kept when they were last listed (`Vault::snaps_made`)
+    snaps_seen: std::cell::Cell<u64>,
 }
 
 impl App {
     fn new() -> Self {
         App {
-            vault: None,
-            notes: vec![],
-            files: vec![],
-            folders: vec![],
+            core: {
+                let mut core = notes_core::app::Core::default();
+                core.wake = sys::wake;
+                core
+            },
             collapsed: HashSet::new(),
-            tabs: vec![],
-            active: 0,
-            hist: vec![],
-            hist_pos: 0,
-            dirty: HashMap::new(),
             quit_ask: false,
             quit_anyway: false,
             titles: HashMap::new(),
@@ -1436,10 +501,6 @@ impl App {
             dark: true,
             font_size: 16.0,
             readable: true,
-            default_mode: Mode::Live,
-            default_reading: false,
-            template_folder: "Templates".into(),
-            attach_folder: String::new(),
             scroll_to: None,
             focus_title: None,
             live_edit: None,
@@ -1457,38 +518,23 @@ impl App {
             shot_done: Arc::new(Mutex::new(false)),
             ac: complete::Ac::default(),
             edit_click: None,
-            bookmarks: vec![],
             menu_q: menu::Queue::default(),
             edit_op: None,
             help: false,
-            vaults: vec![],
-            sessions: HashMap::new(),
             manage: false,
             new_vault: None,
             show_switcher: false,
             props: props::PropUi::default(),
             bases: HashMap::new(),
-            data_gen: 0,
-            index_cache: None,
-            index_touched: None,
-            shape_gen: [0; 3],
-            lists_gen: 0,
-            tree_cache: Default::default(),
-            names_cache: Default::default(),
             embed_states: Default::default(),
             folds: HashMap::new(),
             find: None,
             slides: None,
-            snap_minutes: 5,
-            snap_days: 7,
             recovery_sel: None,
             recovery_dest: None,
             hotkeys: vec![],
             recording: None,
             hotkey_filter: String::new(),
-            unique_folder: String::new(),
-            workspaces: BTreeMap::new(),
-            workspace: String::new(),
             theme: 0,
             accent: None,
             panes: vec![panes::Pane::default()],
@@ -1516,218 +562,34 @@ impl App {
             speech: None,
             doc_backlinks: false,
             reveal: None,
-            recent: vec![],
-            watch: None,
-            watch_error: None,
-            written: HashMap::new(),
-            known: HashMap::new(),
-            seen: HashMap::new(),
-            conflicts: vec![],
-            unreadable: vec![],
-            blind: vec![],
-            blind_due: Instant::now(),
+            recent_shown: vec![],
             error: None,
-            link_cache: Default::default(),
-            back_cache: Default::default(),
-            mention_cache: Default::default(),
-            search_cache: Default::default(),
-            note_ix: std::cell::RefCell::new((usize::MAX, HashMap::new())),
             snap_shown: Default::default(),
             snap_list: Default::default(),
-            snapped: Default::default(),
-            stages: vec![],
-            held: HashSet::new(),
+            snaps_seen: Default::default(),
         }
     }
 
-    fn note_at(&self, rel: &Path) -> Option<usize> {
-        find_note(&self.notes, &self.note_ix, rel)
-    }
-    fn note(&self, rel: &Path) -> Option<&Note> {
-        self.note_at(rel).map(|i| &self.notes[i])
-    }
-    fn note_mut(&mut self, rel: &Path) -> Option<&mut Note> {
-        self.note_at(rel).map(|i| &mut self.notes[i])
-    }
-    fn resolve(&self, target: &str) -> Option<PathBuf> {
-        self.link_index().resolve(target)
-    }
-    /// What a link or an embed is given to mean the file `rel` and no other, as the lists
-    /// stand: its name, where no other file has that name; else its path in the vault; and
-    /// where neither is read back as this file (a note or an alias answers to it first,
-    /// another file of the name is listed first, a sign in it ends a link's target, it is
-    /// no text), its exact target (`exact_link`). A file at the top of the vault whose name
-    /// others have gets that as well: its path is its name.
-    // ponytail: a path with a folder can be taken later by a note or an alias of that very
-    // spelling; write the exact target always if that should never be
-    fn link_to(&self, rel: &Path) -> String {
-        let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let shared = self.files_named().get(&name.to_lowercase()).is_some_and(|n| *n > 1);
-        let path = rel_str(rel);
-        [Some(name).filter(|_| !shared), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(|t| self.reads_as(t, rel)).unwrap_or_else(|| exact_link(rel))
-    }
-    /// As `link_to`, for a note, whose name and path stand in a link without the `.md`: a
-    /// name that ends in `.md` itself, or that a note listed first answers to, or a folder
-    /// with a `#` in its name, leaves the exact target.
-    fn note_link(&self, rel: &Path) -> String {
-        let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let path = rel_str(&rel.with_extension(""));
-        [Some(name), Some(path).filter(|p| p.contains('/'))].into_iter().flatten().find(|t| self.reads_as(t, rel)).unwrap_or_else(|| exact_link(rel))
-    }
-    /// Whether the target `t`, written into a link as it is, is read back as the file `rel`.
-    fn reads_as(&self, t: &str, rel: &Path) -> bool {
-        t.chars().all(link_plain) && t.trim() == t && !t.starts_with('/') && self.resolve(t).as_deref() == Some(rel)
-    }
-    /// How many files of the vault (notes aside) have each name, as links read names.
-    fn files_named(&self) -> HashMap<String, usize> {
-        let mut names = HashMap::new();
-        for n in self.files.iter().filter_map(|f| f.file_name()) {
-            *names.entry(n.to_string_lossy().to_lowercase()).or_default() += 1;
-        }
-        names
-    }
-    /// What the caches made from the notes and files depend on: any edit, and the lists.
-    fn made_from(&self) -> Made {
-        (self.data_gen, self.notes.len(), self.files.len())
-    }
-    /// Link targets of the vault (rebuilt only after notes or files changed). Every link is
-    /// resolved through this: one lookup, where a search would go through all notes.
-    fn link_index(&self) -> std::rc::Rc<LinkIndex> {
-        let mut cache = self.link_cache.borrow_mut();
-        match &*cache {
-            Some((made, ix)) if *made == self.made_of(ALIASES) => ix.clone(),
-            _ => {
-                let ix = std::rc::Rc::new(LinkIndex::new(&self.notes, &self.files));
-                *cache = Some((self.made_of(ALIASES), ix.clone()));
-                ix
-            }
-        }
-    }
-    /// For each file the notes that link to it (where they stand in `notes`, in that order),
-    /// read from all links once after a change.
-    fn back_index(&self) -> std::rc::Rc<HashMap<PathBuf, Vec<usize>>> {
-        let mut cache = self.back_cache.borrow_mut();
-        if let Some((made, back)) = &*cache {
-            if *made == self.made_of(LINKS) {
-                return back.clone();
-            }
-        }
-        let ix = self.link_index();
-        let mut back: HashMap<PathBuf, Vec<usize>> = HashMap::new();
-        for (i, n) in self.notes.iter().enumerate() {
-            for to in n.links.iter().filter_map(|l| ix.resolve(l)).filter(|to| *to != n.rel) {
-                let from = back.entry(to).or_default();
-                if from.last() != Some(&i) {
-                    from.push(i);
-                }
-            }
-        }
-        let back = std::rc::Rc::new(back);
-        *cache = Some((self.made_of(LINKS), back.clone()));
-        back
-    }
-    /// Tell the user that something failed: `msg` with “{}” for the file, and the system's reason.
-    fn fail(&mut self, msg: &str, rel: &Path, why: impl std::fmt::Display) {
-        self.error = Some((format!("{} ({why})", i18n::tr(msg).replace("{}", &rel_str(rel))), None));
-    }
-    /// Write an export where the user asked for it: whole, or what stood there stays and the
-    /// user is told.
+    /// Write an export where the user asked for it (`Vault::write_out`).
     fn export(&mut self, out: &Path, bytes: &[u8]) {
-        if let Err(e) = write_replacing(out, bytes) {
-            self.fail("“{}” could not be written, so nothing was changed.", out, e);
-        }
-    }
-    /// Text of a canvas or base being opened. One that cannot be read is marked, so nothing overwrites it.
-    fn read_open(&mut self, rel: &Path) -> String {
-        self.unreadable.retain(|p| p != rel);
-        match self.vault.as_ref().map(|v| read_text(&v.join(rel))) {
-            Some(Ok(t)) => t,
-            _ => {
-                self.unreadable.push(rel.to_path_buf());
-                String::new()
-            }
-        }
-    }
-    /// Names offered by `[[` completion: notes by name, attachments by file name.
-    /// The names `[[` completes to. Collected once after a change: the editor asks on every frame.
-    fn link_names(&self) -> std::rc::Rc<Vec<String>> {
-        let mut cache = self.names_cache.borrow_mut();
-        if let Some((made, names)) = &*cache {
-            if *made == self.made_of(NAMES) {
-                return names.clone();
-            }
-        }
-        let names: Vec<String> = self
-            .notes
-            .iter()
-            .flat_map(|n| std::iter::once(n.name.clone()).chain(n.aliases.iter().cloned()).chain(n.headings.iter().map(move |(_, h, _)| format!("{}#{h}", n.name))))
-            .chain(self.files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()))
-            .collect();
-        let names = std::rc::Rc::new(names);
-        *cache = Some((self.made_of(NAMES), names.clone()));
-        names
-    }
-    fn vault_key(&self) -> PathBuf {
-        self.vault.clone().unwrap_or_default()
+        self.apply_effects(notes_core::vault::Vault::write_out(out, bytes), None);
     }
     fn bookmarked(&self, rel: &Path) -> bool {
-        let v = self.vault_key();
-        self.bookmarks.iter().any(|(bv, br)| *bv == v && br == rel)
+        self.core.bookmarked(rel)
     }
-    /// The folder for new attachments as the settings name it, relative to the vault, and
-    /// there by now. It is looked at before anything is made or written: a setting that
-    /// names another root or a way up (`/tmp`, `../elsewhere`, `C:\\`) is an error, and nothing
-    /// is made for it anywhere. The vault itself (nothing set) and folders inside folders are
-    /// fine.
-    // ponytail: a folder the user symlinked into the vault counts as inside, as it does for
-    // the file list and for new notes (`create`)
-    fn attach_dir(&self) -> std::io::Result<PathBuf> {
-        use std::path::Component::{CurDir, Normal};
-        let v = self.vault.clone().ok_or(std::io::ErrorKind::NotFound)?;
-        let set = Path::new(&self.attach_folder);
-        if !set.components().all(|c| matches!(c, Normal(_) | CurDir)) {
-            return Err(std::io::Error::other(i18n::tr("the attachment folder “{}” is not a folder inside the vault").replace("{}", &self.attach_folder)));
-        }
-        let folder: PathBuf = set.components().filter(|c| matches!(c, Normal(_))).collect();
-        fs::create_dir_all(v.join(&folder))?;
-        Ok(folder)
-    }
-    /// Save a pasted picture as an attachment: the whole file, under the first name that is
-    /// free at the moment it gets the name and that no other file of the vault is known to
-    /// have: the name is made up here, so it need not make an embed of that name in a note
-    /// mean another picture. Nothing that is there is replaced, also not a
-    /// file that appeared meanwhile; the picture gets the next name then. When it cannot be
-    /// saved the user is told, and no file of it is left.
+    /// Save a pasted picture as an attachment (`Vault::save_pasted`).
     fn save_pasted(&mut self, img: &egui::ColorImage) -> Option<PathBuf> {
-        let v = self.vault.clone()?;
-        let (d, t) = date_time();
-        let base = format!("Pasted image {d} {}", t.replace(':', "."));
-        let taken = self.files_named();
-        let saved = self.attach_dir().and_then(|folder| Ok((folder, sys::png_bytes(img)?))).and_then(|(folder, png)| {
-            let mut names = (0..).map(|i| if i == 0 { format!("{base}.png") } else { format!("{base} {i}.png") }).filter(|n| !taken.contains_key(&n.to_lowercase())).map(|n| folder.join(n));
-            loop {
-                let rel = names.next().unwrap_or_default();
-                match write_new(&v.join(&rel), &png) {
-                    Ok(()) => return Ok(rel),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(e),
-                }
-            }
-        });
-        match saved {
-            Ok(rel) => Some(rel),
-            Err(e) => {
-                self.error = Some((format!("{} ({e})", i18n::tr("The pasted picture could not be saved.")), None));
-                None
-            }
-        }
+        let (rel, fx) = self.core.vault.save_pasted(|| sys::png_bytes(img));
+        self.apply_effects(fx, None);
+        rel
     }
     /// Insert ▸ Attachment, once the file is picked: a copy of it in the vault, and its embed
     /// at the cursor (or at the end of the note, `ui`).
     fn insert_attachment(&mut self, picked: &Path) {
-        if let Some(rel) = self.import_file(picked) {
-            self.rescan();
-            self.edit_op = Some(complete::EditOp::Insert(format!("![[{}]]\u{0}", self.link_to(&rel))));
+        let (embed, fx) = self.with_docs(|v, d| v.attach(picked, d));
+        self.apply_effects(fx, None);
+        if let Some(embed) = embed {
+            self.edit_op = Some(complete::EditOp::Insert(format!("{embed}\u{0}")));
         }
     }
     /// Run a menu bar item (see menu.rs for the ids).
@@ -1819,8 +681,8 @@ impl App {
             "zoom_reset" => ctx.set_zoom_factor(1.0),
             "theme" => acts.push(Act::ToggleTheme),
             "next_tab" | "prev_tab" => {
-                let n = self.tabs.len().max(1);
-                let i = if id == "next_tab" { (self.active + 1) % n } else { (self.active + n - 1) % n };
+                let n = self.core.ws.tabs.len().max(1);
+                let i = if id == "next_tab" { (self.core.ws.active + 1) % n } else { (self.core.ws.active + n - 1) % n };
                 acts.push(Act::SelectTab(i));
             }
             "find" => acts.push(Act::Find(false)),
@@ -1843,7 +705,7 @@ impl App {
             }
             "new_window" => self.new_window(),
             "open_file" => {
-                let start = self.vault.clone().unwrap_or_default();
+                let start = self.core.vault.root.clone().unwrap_or_default();
                 if let Some(f) = rfd::FileDialog::new().set_title("Open file").set_directory(&start).pick_file() {
                     match f.strip_prefix(&start) {
                         Ok(rel) if !start.as_os_str().is_empty() => {
@@ -1859,17 +721,14 @@ impl App {
                     }
                 }
             }
-            "clear_recent" => {
-                self.recent.clear();
-                self.update_recent_menu();
-            }
+            "clear_recent" => self.run_cmd(Command::ClearRecent),
             r if r.starts_with("recent:") => {
                 // the path as it is on disk, in the vault that holds it most closely: an inner
                 // vault before the one around it
                 let path = text_path(&r["recent:".len()..]).unwrap_or_default();
-                let vault = self.vaults.iter().chain(self.vault.iter()).filter(|v| path.starts_with(v)).max_by_key(|v| v.components().count()).cloned();
+                let vault = self.core.vaults.iter().chain(self.core.vault.root.iter()).filter(|v| path.starts_with(v)).max_by_key(|v| v.components().count()).cloned();
                 if let Some(v) = vault {
-                    if self.vault.as_ref() == Some(&v) || self.switch_vault(v.clone()) {
+                    if self.core.vault.root.as_ref() == Some(&v) || self.switch_vault(v.clone()) {
                         if let Ok(rel) = path.strip_prefix(&v) {
                             acts.push(Act::Open(rel.to_path_buf(), false));
                         }
@@ -1878,7 +737,7 @@ impl App {
             }
             "close_window" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             s if s.starts_with("share:") => {
-                if let (Some(v), Some(c)) = (self.vault.clone(), self.current()) {
+                if let (Some(v), Some(c)) = (self.core.vault.root.clone(), self.current()) {
                     self.flush();
                     let i: usize = s[6..].parse().unwrap_or(usize::MAX);
                     if let Some(t) = sys::share_services().get(i) {
@@ -1887,10 +746,10 @@ impl App {
                 }
             }
             "export_pdf" => {
-                if let (Tab::Note(rel), Some(v)) = (self.tab(), self.vault.clone()) {
+                if let (Tab::Note(rel), Some(v)) = (self.tab(), self.core.vault.root.clone()) {
                     self.flush();
                     let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                     let dir = v.join(&rel).parent().map(Path::to_path_buf).unwrap_or(v);
                     if let Some(out) = rfd::FileDialog::new().set_title("Export To PDF").set_directory(dir).set_file_name(format!("{name}.pdf")).add_filter("PDF", &["pdf"]).save_file() {
                         self.export(&out, &export::pdf(&name, &text));
@@ -1912,8 +771,8 @@ impl App {
                     let _ = c.kill();
                 }
                 let text = match (self.selected_range(ctx), self.tab()) {
-                    (Some((a, b)), Tab::Note(rel)) => self.note(&rel).map(|n| n.text[a..b].to_string()),
-                    (None, Tab::Note(rel)) => self.note(&rel).map(|n| {
+                    (Some((a, b)), Tab::Note(rel)) => self.core.vault.note(&rel).map(|n| n.text[a..b].to_string()),
+                    (None, Tab::Note(rel)) => self.core.vault.note(&rel).map(|n| {
                         let body = props::parse(&n.text).map_or(0, |(_, s)| s);
                         n.text.split('\n').skip(body).collect::<Vec<_>>().join("\n")
                     }),
@@ -1930,7 +789,7 @@ impl App {
             }
             "ins_footnote" => {
                 if let Tab::Note(rel) = self.tab() {
-                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                     let n = (1..).find(|i| !text.contains(&format!("[^{i}]"))).unwrap_or(1);
                     let sep = if text.ends_with('\n') { "\n" } else { "\n\n" };
                     self.set_text(&rel, format!("{text}{sep}[^{n}]: "));
@@ -1942,16 +801,7 @@ impl App {
             "ribbon" => self.ribbon = !self.ribbon,
             "split_right" => acts.push(Act::Split(false)),
             "split_down" => acts.push(Act::Split(true)),
-            "reload" => {
-                // a vault that could not be watched gets its watcher now, if the system allows
-                if let (None, Some(v)) = (&self.watch, self.vault.clone()) {
-                    self.watch_vault(&v);
-                }
-                // Rescan checks every cached base and canvas against disk, preserving its editor.
-                self.reread();
-                let t = self.tab();
-                self.show_tab(t, false, false);
-            }
+            "reload" => self.run_cmd(Command::Reload),
             "devtools" => self.devtools = !self.devtools,
             "pop_out" => acts.push(Act::PopOut),
             "on_top" => {
@@ -1964,7 +814,7 @@ impl App {
             "help_center" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/src/branch/main/README.md"))),
             "debug_info" => self.debug_info = true,
             "open_default" | "reveal_os" => {
-                if let (Some(v), Some(c)) = (self.vault.clone(), self.current()) {
+                if let (Some(v), Some(c)) = (self.core.vault.root.clone(), self.current()) {
                     self.flush();
                     if id == "reveal_os" {
                         sys::reveal(&v.join(c));
@@ -1987,19 +837,19 @@ impl App {
     fn shot_scene(&mut self, d: PathBuf, view: &str, ctx: &egui::Context) {
         self.open_vault(d.clone());
         self.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
-        self.tabs.clear();
+        self.core.ws.tabs.clear();
         self.open(PathBuf::from("Projects/Website relaunch.md"), true);
         match view {
             "canvas" => self.open(PathBuf::from("Board.canvas"), false),
             "graph" => self.show_tab(Tab::Graph, false, true),
-            "reading" => self.tabs[0].mode = Mode::Reading,
-            "source" => self.tabs[0].mode = Mode::Source,
+            "reading" => self.core.ws.tabs[0].mode = Mode::Reading,
+            "source" => self.core.ws.tabs[0].mode = Mode::Source,
             "right" => self.right = true,
             "ideen" => self.open(PathBuf::from("Ideas.md"), false),
             "study" => self.open(PathBuf::from("Study notes.md"), false),
             "study-read" => {
                 self.open(PathBuf::from("Study notes.md"), false);
-                self.tabs[0].mode = Mode::Reading;
+                self.core.ws.tabs[0].mode = Mode::Reading;
             }
             "split" => {
                 self.split(false);
@@ -2039,17 +889,17 @@ impl App {
             }
             "base-embed" => {
                 self.open(PathBuf::from("Projects/Reading list.md"), false);
-                self.tabs[0].mode = Mode::Reading;
+                self.core.ws.tabs[0].mode = Mode::Reading;
             }
             "props" => self.open(PathBuf::from("Travel/Weekend at the lake.md"), false),
             "settings" => self.settings = true,
             "palette" => self.palette = Some((PKind::Commands, String::new(), 6)),
             "vaults" => {
-                self.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                self.core.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
                 self.manage = true;
             }
             "switcher" => {
-                self.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
+                self.core.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
                 self.show_switcher = true;
             }
             "complete" => {
@@ -2058,8 +908,8 @@ impl App {
                 self.edit_buf = "This folder is now your vault, see [[We".into();
             }
             "bookmarks" => {
-                let vk = self.vault_key();
-                self.bookmarks = vec![(vk.clone(), "Projects/Website relaunch.md".into()), (vk, "Ideas.md".into())];
+                let vk = self.core.vault.key();
+                self.core.ws.bookmarks = vec![(vk.clone(), "Projects/Website relaunch.md".into()), (vk, "Ideas.md".into())];
                 self.left_view = LeftView::Bookmarks;
             }
             "edithead" => {
@@ -2070,392 +920,54 @@ impl App {
         }
     }
 
-    /// Open tabs as text: first line the active index, then "mode<TAB>file" per tab.
+    /// Open tabs as text (`Workspace::session`).
+    #[cfg(test)]
     fn session(&self) -> String {
-        let mut out = vec![self.active.to_string()];
-        for t in &self.tabs {
-            let mode = match t.mode {
-                Mode::Live => "live",
-                Mode::Source => "source",
-                Mode::Reading => "reading",
-            };
-            let what = match &t.tab {
-                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => rel_text(p),
-                Tab::Graph => "\u{1}graph".into(),
-                Tab::Web(u) => format!("\u{1}web:{u}"),
-                Tab::Empty => "\u{1}empty".into(),
-            };
-            out.push(format!("{mode}\t{what}"));
-        }
-        out.join("\n")
+        self.core.ws.session()
     }
 
-    /// Reopen the tabs saved by `session`; files that no longer exist are skipped.
+    /// Reopen the tabs saved by `session` (`Core::restore_session`).
+    #[cfg(test)]
     fn restore_session(&mut self, s: &str) {
-        let Some(v) = self.vault.clone() else { return };
-        let mut lines = s.lines();
-        // the active index counts the saved lines: tabs before it may be gone by now
-        let saved: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
-        let (mut active, mut tabs) = (0, vec![]);
-        for (i, l) in lines.enumerate() {
-            let Some((mode, what)) = l.split_once('\t') else { continue };
-            let mode = match mode {
-                "source" => Mode::Source,
-                "reading" => Mode::Reading,
-                _ => Mode::Live,
-            };
-            let tab = match what {
-                "\u{1}graph" => Tab::Graph,
-                w if w.starts_with("\u{1}web:") => Tab::Web(w["\u{1}web:".len()..].to_string()),
-                "\u{1}empty" => Tab::Empty,
-                // (a line that names a file outside the vault is no tab of the vault)
-                f => match text_path(f).filter(|f| extras::inside(f) && v.join(f).is_file()) {
-                    Some(f) => self.tab_for(f),
-                    None => continue,
-                },
-            };
-            if i <= saved {
-                active = tabs.len(); // the saved tab itself, or the nearest one before it that is left
-            }
-            tabs.push((tab, mode));
-        }
-        if tabs.is_empty() {
-            return;
-        }
-        self.tabs.clear();
-        self.hist.clear();
-        for (tab, mode) in tabs {
-            self.tabs.push(TabS::new(tab.clone(), mode));
-            self.active = self.tabs.len() - 1;
-            // what the tabs before held stays for those that come back: view, undo, typed text
-            self.place_tab(tab, false, true);
-        }
-        self.active = active;
-        let t = self.tab();
-        self.show_tab(t, false, true);
+        self.core_call(|c, d| ((), c.restore_session(s, d)), None);
     }
 
     fn tab(&self) -> Tab {
-        self.tabs.get(self.active).map(|t| t.tab.clone()).unwrap_or(Tab::Empty)
+        self.core.ws.tab()
     }
     fn mode(&self) -> Mode {
-        self.tabs.get(self.active).map(|t| t.mode).unwrap_or(self.default_mode)
+        self.core.ws.mode()
     }
     fn current(&self) -> Option<PathBuf> {
-        match self.tab() {
-            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p),
-            _ => None,
-        }
-    }
-    fn backlinks(&self, rel: &Path) -> Vec<&Note> {
-        self.back_index().get(rel).map(|from| from.iter().map(|i| &self.notes[*i]).collect()).unwrap_or_default()
+        self.core.ws.current()
     }
 
-    /// False when the open vault still holds changes that could be saved nowhere: it stays open.
-    /// Also when `dir` cannot be read (it is gone, or may not be listed): nothing is left for
-    /// a vault that cannot be shown.
+    /// Open the vault at `dir` (`Core::open_vault`). False when the open vault still holds
+    /// changes that could be saved nowhere: it stays open. Also when `dir` cannot be read.
     fn open_vault(&mut self, dir: PathBuf) -> bool {
-        if let Err(e) = fs::read_dir(&dir) {
-            self.error = Some((format!("{} ({e})", i18n::tr("“{}” could not be opened as a vault.").replace("{}", &dir.display().to_string())), None));
-            return false;
-        }
-        if !self.stash_draft() {
-            return false;
-        }
-        if fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false) {
-            // whole, and only while the name is free: a file that got there since the look
-            // at the folder stays as it is, and is the note that opens
-            let _ = write_new(&dir.join("Welcome.md"), demo::WELCOME.as_bytes());
-        }
-        self.watch_vault(&dir);
-        self.written.clear();
-        self.known.clear();
-        self.held.clear();
-        self.conflicts.clear();
-        self.titles.clear();
-        self.focus_title = None;
-        // asked of the vault that is left: the same relative path is another file in the next one
-        self.confirm_delete = None;
-        self.renaming = None;
-        // the presentation and the property drafts are of a note of the vault that is left
-        self.slides = None;
-        self.props = Default::default();
-        self.vault = Some(dir);
-        self.snapped.borrow_mut().clear();
-        *self.snap_list.borrow_mut() = None;
-        *self.snap_shown.borrow_mut() = None;
-        self.notes.clear(); // another vault's notes: none of them is this vault's, whatever its path
-        // nothing of the old vault's layout stays: a relative path means another file here
-        // ponytail: the session brings back the focused pane's tabs only; save the panes and windows with it if they should return
-        self.tabs.clear();
-        self.hist.clear();
-        (self.active, self.hist_pos, self.focus) = (0, 0, 0);
-        self.panes = vec![panes::Pane::default()];
-        self.popouts.clear();
-        self.canvases.clear();
-        self.bases.clear(); // by relative path: another vault's "List.base" is another file
-        self.unreadable.clear();
-        self.blind.clear();
-        self.files.clear(); // (a folder of this vault that cannot be listed keeps nothing of the last one)
-        self.folders.clear();
-        self.graph = None;
-        self.live_edit = None;
-        // what is folded and what the editors hold is of the notes of the vault that is left
-        self.folds.clear();
-        self.doc_ids.clear();
-        self.rescan();
-        self.recover();
-        let first = self.resolve("Welcome").or_else(|| self.notes.first().map(|n| n.rel.clone()));
-        match first {
-            Some(rel) => self.open(rel, false),
-            None => self.tabs.push(TabS::new(Tab::Empty, self.default_mode)),
-        }
-        true
+        self.core_call(|c, d| c.open_vault(dir, d), None)
     }
 
-    /// `rescan`, trusting nothing that is remembered of the files: every note is read again,
-    /// also one whose file has the time and length it had when it was read. Another program
-    /// can have replaced it with a text as long and put its time back.
-    fn reread(&mut self) {
-        self.notes.iter_mut().for_each(|n| n.stamp = None);
-        self.rescan();
-    }
-
-    fn rescan(&mut self) {
-        let Some(v) = self.vault.clone() else { return };
-        // an edit that is not on disk yet (typed just now, or held back by a failed save or an
-        // unanswered conflict) must survive reading the vault again
-        self.flush();
-        let keep: Vec<(PathBuf, String)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone())).collect();
-        let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.rel.clone(), n)).collect();
-        let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));
-        let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.unreadable).into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
-        self.unreadable = other;
-        self.stages.clear();
-        let mut blind = vec![];
-        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut blind, &mut had);
-        // What could not be listed this time stays as it was last seen: its notes with their
-        // text, its files and folders, and so (below) their tabs and what is held of them.
-        // The user is told once, and the folder is read again shortly (`retry_blind`).
-        if !blind.is_empty() {
-            let under = |p: &Path| blind.iter().any(|b| p.starts_with(b));
-            self.notes.extend(had.drain().map(|(_, n)| n).filter(|n| under(&n.rel)));
-            self.files.extend(old_files.into_iter().filter(|f| under(f)));
-            self.folders.extend(old_folders.into_iter().filter(|f| under(f) && !blind.contains(f)));
-            self.unreadable.extend(old_unread.into_iter().filter(|p| under(p)));
-            if let Some(new) = blind.iter().find(|b| !self.blind.contains(b)) {
-                let shown = if new.as_os_str().is_empty() { v.display().to_string() } else { rel_str(new) };
-                self.error = Some((i18n::tr("The folder “{}” could not be read. What was last seen of it stays, and reading is tried again.").replace("{}", &shown), None));
-            }
-            self.blind_due = Instant::now() + Duration::from_secs(5);
-        }
-        self.blind = blind;
-        let under_blind = |blind: &[PathBuf], p: &Path| blind.iter().any(|b| p.starts_with(b));
-        drop(had); // the notes whose files are gone
-        self.lists_gen += 1;
-        self.changed_all();
-        self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
-        self.note_ix.get_mut().0 = usize::MAX; // other notes now, whatever their number
-        reconcile_saved_notes(&mut self.written, self.notes.iter());
-        let mut added = false;
-        for (rel, text) in keep {
-            match self.note_mut(&rel) {
-                Some(n) if n.text != text => {
-                    n.text = text;
-                    n.reparse();
-                }
-                Some(_) => {}
-                // the file is gone (its folder was removed, say) and the edit could not be
-                // written: the note stays, with its text, until that is saved or put into a draft
-                None => {
-                    self.notes.push(Note::new(rel, text));
-                    added = true;
-                }
-            }
-        }
-        if added {
-            self.notes.sort_by_cached_key(|n| rel_str(&n.rel).to_lowercase());
-        }
-        // a note that is gone takes along what the bases held of it (undo, an open cell, the
-        // selection): a note made at its path later is another one. So with what is folded
-        // in it and with its editors (their undo history, their selection).
-        let (mut folds, mut doc_ids) = (std::mem::take(&mut self.folds), std::mem::take(&mut self.doc_ids));
-        folds.retain(|rel, _| self.note(rel).is_some());
-        doc_ids.retain(|rel, _| self.note(rel).is_some());
-        (self.folds, self.doc_ids) = (folds, doc_ids);
-        self.files.sort();
-        let (notes, note_ix, files) = (&self.notes, &self.note_ix, &self.files);
-        self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| find_note(notes, note_ix, p).is_none() && files.binary_search_by(|f| f.as_path().cmp(p)).is_err()));
-        // the block being edited follows what the note holds now
-        if let Some(text) = self.live_edit.as_ref().and_then(|(r, ..)| self.note(r)).map(|n| n.text.clone()) {
-            let rel = self.live_edit.as_ref().unwrap().0.clone();
-            self.follow_edit(&rel, &text);
-        }
-        self.folders.sort();
-        // open canvases and bases: what is held of them must still be what is on disk
-        let mut open: Vec<PathBuf> = self.known.keys().cloned().collect();
-        open.sort();
-        for rel in open {
-            if v.join(&rel).is_file() {
-                self.check_open_file(&rel);
-            } else if !self.dirty.contains_key(&rel) && !under_blind(&self.blind, &rel) {
-                self.forget_under(&rel); // a file put there later is read anew
-            }
-        }
-        // a file that is gone leaves its tab, in every pane and window; it keeps it while an
-        // edit of it waits to be saved
-        // (so does one in a folder that could not be listed: whether it is gone is not known.
-        // A folder, a pipe or a device that took the place of a file is no file to show.)
-        let (dirty, blind) = (std::mem::take(&mut self.dirty), std::mem::take(&mut self.blind));
-        self.each_shown_tab(&mut |tab| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = tab {
-                let abs = v.join(&*p);
-                if !dirty.contains_key(p) && !under_blind(&blind, p) && !abs.is_file() {
-                    *tab = Tab::Empty;
-                }
-            }
-        });
-        (self.dirty, self.blind) = (dirty, blind);
-    }
-
-    /// Read the vault again once a folder that could not be listed is due for it.
+    /// Read the vault again once a folder that could not be listed is due for it
+    /// (`Core::retry_blind`, part of `Core::tick`).
+    #[cfg(test)]
     fn retry_blind(&mut self, ctx: &egui::Context) {
-        if self.blind.is_empty() {
-            return;
-        }
-        if Instant::now() >= self.blind_due {
-            self.rescan();
-        }
-        if !self.blind.is_empty() {
-            ctx.request_repaint_after(Duration::from_secs(5));
-        }
+        self.core_call(|c, d| ((), c.retry_blind(d)), Some(ctx));
     }
 
-    /// Drop what is held in memory of the open canvases and bases at `rel` or inside it.
-    fn forget_under(&mut self, rel: &Path) {
-        self.canvases.retain(|k, _| !k.starts_with(rel));
-        self.held.retain(|k| !k.starts_with(rel));
-        self.bases.retain(|k, _| !k.starts_with(rel));
-        self.known.retain(|k, _| !k.starts_with(rel));
-        self.written.retain(|k, _| !k.starts_with(rel));
-        self.unreadable.retain(|k| !k.starts_with(rel));
-    }
-
-    fn tab_for(&self, rel: PathBuf) -> Tab {
-        let s = rel_str(&rel).to_lowercase();
-        if s.ends_with(".md") {
-            Tab::Note(rel)
-        } else if s.ends_with(".canvas") {
-            Tab::Canvas(rel)
-        } else if s.ends_with(".base") {
-            Tab::Base(rel)
-        } else {
-            Tab::File(rel)
-        }
+    /// Read the vault again (`Core::rescan`).
+    fn rescan(&mut self) {
+        self.core_call(|c, d| ((), c.rescan(d)), None);
     }
 
     /// Open a file in the current tab (or a new one).
     fn open(&mut self, rel: PathBuf, new_tab: bool) {
-        if !extras::inside(&rel) {
-            // a file card, a menu entry or a link that leads out of the vault (`/etc/hosts`,
-            // `../other/app`): nothing is read, shown or handed to the system
-            self.error = Some((i18n::tr("“{}” is not a file in the vault. It was not opened.").replace("{}", &rel.display().to_string()), None));
-            return;
-        }
-        let tab = self.tab_for(rel.clone());
-        if let Tab::File(_) = tab {
-            if !md::is_image(&rel_str(&rel)) && !md::is_media(&rel_str(&rel)) {
-                if let Some(v) = &self.vault {
-                    sys::open_external(&v.join(&rel));
-                }
-                return;
-            }
-        }
-        self.show_tab(tab, new_tab, true);
+        self.run_cmd(Command::Open { rel, new_tab });
     }
 
+    /// Show `tab` (`Core::show_tab`).
     fn show_tab(&mut self, tab: Tab, new_tab: bool, record: bool) {
-        self.place_tab(tab, new_tab, record);
-        self.release_closed(); // of the tab this one took the place of
-    }
-
-    /// Read the canvas or base of `tab`, unless it is held already.
-    fn load_doc(&mut self, tab: &Tab) {
-        if let Tab::Base(p) = tab {
-            if !self.bases.contains_key(p) {
-                let txt = self.read_open(p);
-                let base = bases::Base::parse(&txt);
-                if base.error.is_some() {
-                    self.mark_unreadable(p); // not YAML: editing the empty stand-in would replace it
-                }
-                self.bases.insert(p.clone(), (base, bases::ui::BaseUi::default()));
-                self.known.insert(p.clone(), txt);
-            }
-        }
-        if let Tab::Canvas(p) = tab {
-            self.held.remove(p); // shown in a tab from now on
-            if !self.canvases.contains_key(p) {
-                let txt = self.read_open(p);
-                // an empty file is a new canvas; anything else that does not parse is left alone
-                let doc = canvas_doc(&txt);
-                if doc.is_none() {
-                    self.mark_unreadable(p);
-                }
-                self.canvases.insert(p.clone(), canvas::View::new(doc.unwrap_or_default()));
-                self.known.insert(p.clone(), txt);
-            }
-        }
-    }
-
-    /// `show_tab`, keeping what the tabs that are gone held: for the caller to let go.
-    fn place_tab(&mut self, tab: Tab, new_tab: bool, record: bool) {
-        self.flush();
-        if let (Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p), Some(v)) = (&tab, &self.vault) {
-            let abs = v.join(p);
-            if self.recent.first() != Some(&abs) {
-                self.recent.retain(|r| *r != abs);
-                self.recent.insert(0, abs);
-                self.recent.truncate(10);
-                self.update_recent_menu();
-            }
-        }
-        self.live_edit = None;
-        self.load_doc(&tab);
-        let existing = self.tabs.get(self.active).filter(|t| t.tab == tab).map(|_| self.active)
-            .or_else(|| self.tabs.iter().position(|t| t.tab == tab));
-        if let Some(i) = existing {
-            self.active = i;
-        } else if new_tab || self.tabs.is_empty() {
-            let mode = if self.default_reading { Mode::Reading } else { self.default_mode };
-            self.tabs.push(TabS::new(tab.clone(), mode));
-            self.active = self.tabs.len() - 1;
-        } else {
-            self.tabs[self.active].tab = tab.clone();
-        }
-        if record {
-            self.hist.truncate(self.hist_pos + 1);
-            if self.hist.last() != Some(&tab) {
-                self.hist.push(tab);
-            }
-            self.hist_pos = self.hist.len() - 1;
-        }
-    }
-
-    /// Scroll to a heading or block of a note (unfolding what hides it).
-    fn goto_section(&mut self, rel: &Path, frag: &str) {
-        let Some(text) = self.note(rel).map(|n| n.text.clone()) else { return };
-        let lines: Vec<&str> = text.split('\n').collect();
-        if let Some((s, _)) = md::section(&lines, frag) {
-            if let Some(f) = self.folds.get_mut(rel) {
-                f.retain(|l| !(*l < s && s < md::fold_end(&lines, *l)));
-            }
-            self.scroll_to = Some(s);
-            if let Some(t) = self.tabs.get_mut(self.active) {
-                if t.mode == Mode::Source {
-                    t.mode = Mode::Live;
-                }
-            }
-        }
+        self.core_call(|c, d| ((), c.show_tab(tab, new_tab, record, d)), None);
     }
 
     /// What the check-mark menu items show: (id, checked, enabled).
@@ -2482,7 +994,7 @@ impl App {
     /// The entries of that menu: what `menu_command` is given for one (the path as it is on
     /// disk, `path_text`), and the name it is shown with.
     fn recent_items(&self) -> Vec<(String, String)> {
-        self.recent.iter().filter(|p| p.exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
+        self.core.ws.recent.iter().filter(|p| p.exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
     }
 
     /// The pane or window that is drawn now, or, between frames, the one commands go to.
@@ -2515,7 +1027,7 @@ impl App {
         // (a note without a number had no editor yet)
         let doc = *self.doc_ids.get(&rel)?;
         let id = |kind: &str| Id::new((kind, doc, self.view_key(ctx)));
-        let text = &self.note(&rel)?.text;
+        let text = &self.core.vault.note(&rel)?.text;
         let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
         let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
         let sel = match (&self.live_edit, self.mode()) {
@@ -2533,336 +1045,79 @@ impl App {
 
     /// The text a file with a pending edit is saved as: a note's text, or an open canvas or
     /// base written out.
-    pub(crate) fn pending_text(&self, rel: &Path) -> Option<String> {
-        if let Some(n) = self.note(rel) {
-            return Some(n.text.clone());
-        }
-        if let Some(view) = self.canvases.get(rel) {
-            return serde_json::to_string_pretty(&view.doc).ok();
-        }
-        self.bases.get(rel).map(|(b, _)| b.to_text())
+    #[cfg(test)]
+    pub(crate) fn pending_text(&mut self, rel: &Path) -> Option<String> {
+        self.with_docs(|v, d| v.pending_text(rel, &*d))
     }
 
-    /// Write one pending edit to disk. When the write fails it stays pending (the user is
-    /// told, and the autosave tries again in a few seconds).
-    /// `guard`: not over a version another program wrote in the meantime (see `write_checked`).
-    pub(crate) fn save(&mut self, rel: &Path, guard: bool) -> bool {
-        let Some(t) = self.pending_text(rel) else {
-            self.dirty.remove(rel); // nothing is held of it any more
-            return true;
-        };
-        if self.write_checked(rel, &t, guard) {
-            self.dirty.remove(rel);
-            if self.note(rel).is_some() {
-                self.snapshot(rel, &t);
-            }
-            true
-        } else {
-            self.dirty.insert(rel.to_path_buf(), Instant::now() + Duration::from_secs(5));
-            false
-        }
-    }
-
-    /// Write the pending edits to disk: notes, canvases and bases alike. One stays pending
-    /// while a conflict about its file waits for an answer, and when the write fails. A file
-    /// that another program changed in the meantime is not written over: that is a conflict.
+    /// Write the pending edits to disk (`Core::flush`): notes, canvases and bases alike.
     fn flush(&mut self) {
-        // a canvas marks its own changes; from here on they are pending edits like any other
-        for (rel, view) in &mut self.canvases {
-            if std::mem::take(&mut view.dirty) {
-                self.dirty.entry(rel.clone()).or_insert_with(Instant::now);
-            }
-        }
-        let mut rels: Vec<PathBuf> = self.dirty.keys().filter(|r| !self.conflicts.contains(r)).cloned().collect();
-        rels.sort(); // a fixed order: the message of the last failure stays the same one
-        for rel in rels {
-            // ponytail: one read of the file per save; compare mtime and size first if that ever shows
-            self.save(&rel, true);
-        }
-        // the text a file held before an edit is kept only while that edit is pending
-        self.seen.retain(|rel, _| self.dirty.contains_key(rel));
-        // a canvas held only for such an edit goes with it; one that still waits (a failed
-        // save, a conflict without an answer) stays
-        if !self.held.is_empty() {
-            let done: Vec<PathBuf> = self.held.iter().filter(|rel| !self.dirty.contains_key(*rel)).cloned().collect();
-            for rel in done {
-                self.held.remove(&rel);
-                self.canvases.remove(&rel);
-                self.known.remove(&rel);
-                self.written.remove(&rel);
-            }
-        }
+        self.core_call(|c, d| ((), c.flush(d)), None);
     }
 
-    /// A free name next to the file at `rel` for another file of it: "Note (label).md". A
-    /// name that is long already is shortened for it, so that the label still fits what a
-    /// file system takes as a name.
-    fn spare(&self, rel: &Path, label: &str) -> PathBuf {
-        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
-        // 255 bytes for a name, with room for the number `unique` may add
-        let room = 255usize.saturating_sub(ext.len() + label.len() + " ()".len() + " 9999".len());
-        let mut end = stem.len().min(room);
-        while !stem.is_char_boundary(end) {
-            end -= 1;
-        }
-        self.unique(rel.parent().unwrap_or(Path::new("")), &format!("{} ({label})", &stem[..end]), &ext)
-    }
-
-    fn unique(&self, folder: &Path, base: &str, ext: &str) -> PathBuf {
-        let v = self.vault.clone().unwrap_or_default();
-        (0..).map(|i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") })).find(|p| fs::symlink_metadata(v.join(p)).is_err()).unwrap()
-    }
-
+    /// Make a file and show it (`Vault::create`).
+    #[cfg(test)]
     fn create(&mut self, rel: PathBuf, body: &str) {
-        let Some(v) = self.vault.clone() else { return };
-        // The path can come from a link or a notesvault:// address: it stays inside the vault,
-        // and a file that is already there (a hidden one, say) is never replaced.
-        // ponytail: a folder the user symlinked into the vault counts as inside, as it does for the file list
-        let made = if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
-            if let Some(parent) = v.join(&rel).parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            write_new(&v.join(&rel), body.as_bytes()).map_err(|e| e.to_string())
-        } else {
-            Err(i18n::tr("the path leaves the vault").to_string())
-        };
-        if let Err(e) = made {
-            self.fail("“{}” could not be created.", &rel, e);
-            return;
-        }
-        self.rescan();
-        let new_tab = !matches!(self.tab(), Tab::Empty);
-        self.open(rel, new_tab);
+        self.run(|v, d| v.create(&rel, body, d));
     }
 
-    /// Everything may be another thing now (the vault was read again): all that is made from
-    /// the notes and files is made anew.
-    fn changed_all(&mut self) {
-        self.data_gen += 1;
-        self.shape_gen.iter_mut().for_each(|g| *g += 1);
-        self.index_touched = None;
-    }
-
-    /// An edit changed the aliases, headings or links of a note (see `Note::reparse`): what
-    /// is made from those is made anew. An edit that changed none of them, as most do,
-    /// leaves the link index, the names for completion and the backlinks as they are.
-    fn reshaped(&mut self, [aliases, headings, links]: [bool; 3]) {
-        for (g, changed) in self.shape_gen.iter_mut().zip([aliases, aliases || headings, aliases || links]) {
-            *g += changed as u64;
-        }
-    }
-
-    /// What a cache was made from that reads only the aliases (`ALIASES`), also the headings
-    /// (`NAMES`), or the links (`LINKS`) of the notes.
-    fn made_of(&self, what: usize) -> Made {
-        (self.shape_gen[what], self.notes.len(), self.files.len())
-    }
-
-    /// The text of this one note changed, and nothing else: what is made from the notes is
-    /// made anew, and the index for Bases only as far as this note goes.
-    fn edited(&mut self, rel: &Path) {
-        self.data_gen += 1;
-        if let Some(touched) = &mut self.index_touched {
-            touched.push(rel.to_path_buf());
-        }
-    }
-
+    /// An edit of a note, typed here (`Command::SetText`).
     fn set_text(&mut self, rel: &Path, text: String) {
-        if self.unreadable.iter().any(|p| p == rel) {
-            return; // what is on disk was never seen: no edit may replace it
-        }
-        self.edited(rel);
-        if let Some(n) = self.note_mut(rel) {
-            let old = std::mem::replace(&mut n.text, text);
-            let shape = n.reparse();
-            self.reshaped(shape);
-            if !self.dirty.contains_key(rel) {
-                self.seen.insert(rel.to_path_buf(), old); // what the file holds, until this is saved
-            }
-            self.dirty.insert(rel.to_path_buf(), Instant::now());
-        }
+        self.run_cmd(Command::SetText { rel: rel.to_path_buf(), text });
     }
 
     /// Insert text after the block being edited, or at the end of the note.
     fn insert_text(&mut self, rel: &Path, ins: &str) {
-        let Some(n) = self.note(rel) else { return };
-        let mut lines: Vec<String> = n.text.split('\n').map(String::from).collect();
-        let at = match &self.live_edit {
-            Some((r, s, c)) if r == rel => s + c,
-            _ => lines.len(),
-        };
-        let at = at.min(lines.len());
-        lines.splice(at..at, ins.split('\n').map(String::from));
-        self.live_edit = None;
-        self.set_text(rel, lines.join("\n"));
-        self.flush();
+        let at = self.insert_at(rel);
+        self.run_cmd(Command::InsertText { rel: rel.to_path_buf(), at, text: ins.to_string() });
     }
 
-    fn rename(&mut self, rel: PathBuf, new_name: String) {
-        let new_name = new_name.trim().replace(['/', '\\', ':'], "-");
-        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        let old = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        if new_name.is_empty() || new_name == old {
-            return;
+    /// Where text goes into the note at `rel`: after the block being edited, else at the end.
+    fn insert_at(&self, rel: &Path) -> Option<usize> {
+        match &self.live_edit {
+            Some((r, s, c)) if r == rel => Some(s + c),
+            _ => None,
         }
-        self.relocate(&rel, &rel.with_file_name(format!("{new_name}{ext}")));
+    }
+
+    /// Rename a file or folder (`Command::Rename`).
+    #[cfg(test)]
+    fn rename(&mut self, rel: PathBuf, new_name: String) {
+        self.run_cmd(Command::Rename { rel, name: new_name });
     }
 
     /// Move a file into the vault's own `.trash` folder (recoverable).
     fn trash(&mut self, rel: PathBuf) {
-        if self.to_trash(&rel, None).is_some() {
-            self.live_edit = None;
-            // the rescan also drops what was held of an open canvas or base that went along
-            self.rescan();
-        }
+        self.run_cmd(Command::Trash(rel));
     }
 
-    /// The move itself: where the file is now, or `None` when it stays (the user is told).
-    /// What is held of it in memory is still here; a rescan drops that. `note` is told where
-    /// the file goes before it goes there, and can still stop the move; it is told again when
-    /// that name was taken at the last moment and another one is tried.
+    /// The move to the trash itself (`Vault::to_trash`), as the tests ask for it.
+    #[cfg(test)]
     fn to_trash(&mut self, rel: &Path, note: Option<&dyn Fn(&Path) -> std::io::Result<()>>) -> Option<PathBuf> {
-        let rel = rel.to_path_buf();
-        let v = self.vault.clone()?;
-        self.flush();
-        // an edit still waiting for this file (failed save, open conflict) is not in the file:
-        // it would go to the trash as the older text. It stays where it is, like for a rename.
-        if let Some(d) = self.dirty.keys().filter(|d| d.starts_with(&rel)).min().cloned() {
-            self.fail("“{}” could not be moved to the trash.", &rel, i18n::tr("“{}” has changes that are not saved yet").replace("{}", &rel_str(&d)));
-            return None;
-        }
-        let bin = v.join(".trash");
-        let _ = fs::create_dir_all(&bin);
-        let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let from = v.join(&rel);
-        // A free name is looked for, and the file is moved there in one step that cannot
-        // replace what another program put there in between: then the next name is tried.
-        // What is moved is the file that stood at the source at that instant. A file that
-        // stands there afterwards is another one, made since, and none of our business.
-        let mut i = 0;
-        let dest = loop {
-            let dest = bin.join(trash_name(&name, i));
-            i += 1;
-            if fs::symlink_metadata(&dest).is_ok() {
-                continue;
-            }
-            if let Some(Err(e)) = note.map(|note| note(&dest)) {
-                self.fail("“{}” could not be moved to the trash.", &rel, e);
-                return None;
-            }
-            // a file that stays where it is keeps its unsaved edit and its conflict
-            #[cfg(test)]
-            if let Some(interrupt) = extras::review_tests::BEFORE_TRASH_MOVE.take() {
-                interrupt(&dest);
-            }
-            match move_new(&from, &dest) {
-                Ok(()) => break dest,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => {
-                    self.fail("“{}” could not be moved to the trash.", &rel, e);
-                    return None;
-                }
-            }
-        };
-        // Undo in a base must not reach a file that stands at this path from now on, and be
-        // it there before the vault is read again: that is another note.
-        self.bases.values_mut().for_each(|(_, st)| st.gone(&|p| p.starts_with(&rel)));
-        #[cfg(test)]
-        if let Some(interrupt) = extras::review_tests::AFTER_TRASH_MOVE.take() {
-            interrupt(&dest);
-        }
-        Some(dest)
+        let (at, fx) = self.with_docs(|v, d| v.to_trash(rel, note, d));
+        self.apply_effects(fx, None);
+        at
     }
 
-    /// Copy a file into the attachment folder (`attach_dir`), under the first name that is
-    /// free there. When it cannot be done the user is told, and nothing of it is left.
+    /// Copy a file into the attachment folder (`Vault::import_file`).
     fn import_file(&mut self, src: &Path) -> Option<PathBuf> {
-        let v = self.vault.clone()?;
-        let name = src.file_name()?.to_string_lossy().into_owned();
-        let (stem, ext) = match name.rsplit_once('.') {
-            Some((s, e)) => (s.to_string(), format!(".{e}")),
-            None => (name.clone(), String::new()),
-        };
-        let copied = self.attach_dir().and_then(|folder| {
-            // one copy, under the first name that is free when the copy is done
-            let names = (0..).map(|i| v.join(&folder).join(if i == 0 { format!("{stem}{ext}") } else { format!("{stem} {i}{ext}") }));
-            copy_to_free(&fs::File::open(src)?, names)
-        });
-        match copied {
-            Ok(at) => at.strip_prefix(&v).ok().map(Path::to_path_buf),
-            Err(e) => {
-                self.fail("“{}” could not be added as an attachment.", src, e);
-                None
-            }
-        }
+        let (at, fx) = self.core.vault.import_file(src);
+        self.apply_effects(fx, None);
+        at
     }
 
     fn apply(&mut self, act: Act, ctx: &egui::Context) {
         match act {
-            Act::Open(p, new_tab) => self.open(p, new_tab),
-            Act::OpenLink(t) if t.contains('#') => {
-                // [[Note#Heading]], [[Note#^block]], [[#Heading]]
-                let (file, frag) = t.split_once('#').unwrap_or((&t, ""));
-                let rel = if file.trim().is_empty() { self.current() } else { self.resolve(file) };
-                match rel {
-                    Some(rel) => {
-                        self.open(rel.clone(), false);
-                        self.goto_section(&rel, frag);
-                    }
-                    None => self.apply(Act::OpenLink(file.to_string()), ctx),
-                }
-            }
-            Act::OpenLink(t) => match self.resolve(&t) {
-                Some(p) => self.open(p, false),
-                None => {
-                    let name = t.trim().trim_start_matches('/').replace(['\\', ':'], "-");
-                    let rel = if name.to_lowercase().ends_with(".md") { PathBuf::from(name) } else { PathBuf::from(format!("{name}.md")) };
-                    self.create(rel, "");
-                }
-            },
-            Act::NewNote(folder) => {
-                let rel = self.unique(&folder, "Untitled", ".md");
-                self.create(rel, "");
-                let dm = self.default_mode;
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    if t.mode == Mode::Reading {
-                        t.mode = dm;
-                    }
-                }
-                self.focus_title = self.current();
-            }
-            Act::NewCanvas => {
-                let rel = self.unique(Path::new(""), "Untitled", ".canvas");
-                self.create(rel, "{\"nodes\":[],\"edges\":[]}");
-            }
-            Act::NewFolder(parent) => {
-                if let Some(v) = self.vault.clone() {
-                    let rel = self.unique(&parent, "Untitled folder", "");
-                    let _ = fs::create_dir_all(v.join(&rel));
-                    self.rescan();
-                    let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    self.renaming = Some((rel, name));
-                }
-            }
-            Act::NewTab => {
-                self.flush();
-                self.tabs.push(TabS::new(Tab::Empty, self.default_mode));
-                self.active = self.tabs.len() - 1;
-            }
-            Act::Rename(p, n) => {
-                self.renaming = None;
-                if self.folders.contains(&p) {
-                    let n = n.trim().replace(['/', '\\', ':'], "-");
-                    if !n.is_empty() {
-                        self.relocate(&p, &p.with_file_name(n));
-                    }
-                } else {
-                    self.rename(p, n)
-                }
-            }
+            Act::Cmd(c) => self.command(c, ctx),
+            Act::Open(p, new_tab) => self.command(Command::Open { rel: p, new_tab }, ctx),
+            Act::OpenLink(t) => self.command(Command::OpenLink(t), ctx),
+            Act::NewNote(folder) => self.command(Command::NewNote(folder), ctx),
+            Act::NewCanvas => self.command(Command::NewCanvas, ctx),
+            Act::NewFolder(parent) => self.command(Command::NewFolder(parent), ctx),
+            Act::NewTab => self.command(Command::NewTab, ctx),
+            Act::Rename(p, n) => self.command(Command::Rename { rel: p, name: n }, ctx),
             Act::StartRename(rel) => {
-                let name = if self.folders.contains(&rel) { rel.file_name() } else { rel.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
+                let name = if self.core.vault.folders.contains(&rel) { rel.file_name() } else { rel.file_stem() }.unwrap_or_default().to_string_lossy().into_owned();
                 self.renaming = Some((rel, name));
                 self.left = true;
                 self.left_view = LeftView::Files;
@@ -2877,15 +1132,11 @@ impl App {
                     self.collapsed.insert(f);
                 }
             }
-            Act::SelectTab(i) => {
-                self.flush();
-                self.live_edit = None;
-                self.active = i.min(self.tabs.len().saturating_sub(1));
-            }
-            Act::MoveTab(from, to) => self.move_tab(from, to),
+            Act::SelectTab(i) => self.command(Command::SelectTab(i), ctx),
+            Act::MoveTab(from, to) => self.command(Command::MoveTab { from, to }, ctx),
             Act::AppendLine => {
                 if let Tab::Note(rel) = self.tab() {
-                    let mut t = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let mut t = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                     if !t.is_empty() {
                         t.push('\n');
                     }
@@ -2895,28 +1146,8 @@ impl App {
                 }
             }
             Act::AskDelete(p) => self.confirm_delete = Some(p),
-            Act::ToggleBookmark(p) => {
-                let p = if p.as_os_str().is_empty() { self.current().unwrap_or_default() } else { p };
-                if p.as_os_str().is_empty() {
-                    return;
-                }
-                let v = self.vault_key();
-                if self.bookmarked(&p) {
-                    self.bookmarks.retain(|(bv, br)| !(*bv == v && *br == p));
-                } else {
-                    self.bookmarks.push((v, p));
-                }
-            }
-            Act::ToggleTask(rel, line) => {
-                if let Some(note) = self.note(&rel) {
-                    let mut lines: Vec<&str> = note.text.split('\n').collect();
-                    if let Some(updated) = lines.get(line).and_then(|l| md::toggle_task(l)) {
-                        lines[line] = &updated;
-                        self.set_text(&rel, lines.join("\n"));
-                        self.flush();
-                    }
-                }
-            }
+            Act::ToggleBookmark(p) => self.command(Command::ToggleBookmark(Some(p).filter(|p| !p.as_os_str().is_empty())), ctx),
+            Act::ToggleTask(rel, line) => self.command(Command::ToggleTask { rel, line }, ctx),
             Act::Search(q) => {
                 self.left = true;
                 self.left_view = LeftView::Search;
@@ -2925,31 +1156,18 @@ impl App {
                 }
                 self.focus_search = true;
             }
-            Act::Graph => self.show_tab(Tab::Graph, true, true),
-            Act::Daily => {
-                let (d, _) = date_time();
-                match self.resolve(&d) {
-                    Some(p) => self.open(p, true),
-                    None => self.create(PathBuf::from(format!("{d}.md")), ""),
-                }
-            }
+            Act::Graph => self.command(Command::Show { tab: Tab::Graph, new_tab: true }, ctx),
+            Act::Daily => self.command(Command::Daily, ctx),
             Act::Palette(k) => {
                 if k == PKind::Templates && !matches!(self.tab(), Tab::Note(_)) {
                     return;
                 }
                 self.palette = Some((k, String::new(), 0));
             }
-            Act::InsertTemplate(t) => {
-                if let (Some(rel), Some(tpl)) = (self.current(), self.note(&t).map(|n| n.text.clone())) {
-                    let (d, time) = date_time();
-                    let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                    let body = tpl.replace("{{title}}", &title).replace("{{date}}", &d).replace("{{time}}", &time);
-                    self.insert_text(&rel, &body);
-                }
-            }
+            Act::InsertTemplate(t) => self.command(Command::InsertTemplate { template: t, at: None }, ctx),
             Act::CanvasAddNote(note) => {
                 if let Tab::Canvas(c) = self.tab() {
-                    if self.unreadable.contains(&c) {
+                    if self.core.vault.unreadable().contains(&c) {
                         return; // not shown, and never written
                     }
                     if let Some(view) = self.canvases.get_mut(&c) {
@@ -2960,28 +1178,12 @@ impl App {
                     }
                 }
             }
-            Act::ToggleReading => {
-                let dm = self.default_mode;
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    t.mode = if t.mode == Mode::Reading { dm } else { Mode::Reading };
-                }
-                self.live_edit = None;
-            }
-            Act::ToggleLiveSource => {
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    t.mode = if t.mode == Mode::Live { Mode::Source } else { Mode::Live };
-                }
-                self.live_edit = None;
-            }
-            Act::SetMode(m) => {
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    t.mode = m;
-                }
-                self.live_edit = None;
-            }
+            Act::ToggleReading => self.command(Command::ToggleReading, ctx),
+            Act::ToggleLiveSource => self.command(Command::ToggleLiveSource, ctx),
+            Act::SetMode(m) => self.command(Command::SetMode(m), ctx),
             Act::ToggleLeft => self.left = !self.left,
             Act::ToggleRight => self.right = !self.right,
-            Act::CloseTab(i) => self.close_tab(i),
+            Act::CloseTab(i) => self.command(Command::CloseTab(Some(i).filter(|i| *i != usize::MAX)), ctx),
             Act::Settings => self.settings = true,
             Act::ToggleTheme => {
                 self.dark = !self.dark;
@@ -2992,39 +1194,19 @@ impl App {
                     self.switch_vault(d);
                 }
             }
-            Act::SwitchVault(d) => {
-                if d.is_dir() {
-                    self.switch_vault(d);
-                }
-            }
+            Act::SwitchVault(d) => self.command(Command::SwitchVault(d), ctx),
             Act::ManageVaults(on) => {
                 self.manage = on;
                 self.new_vault = None;
             }
-            Act::ForgetVault(d) => {
-                self.vaults.retain(|v| *v != d);
-                self.sessions.remove(&d);
-            }
+            Act::ForgetVault(d) => self.command(Command::ForgetVault(d), ctx),
             Act::CreateVault => self.create_vault(),
-            Act::NewBase(folder) => {
-                let folder = if folder.as_os_str() == "\u{1}here" { self.current().and_then(|c| c.parent().map(Path::to_path_buf)).unwrap_or_default() } else { folder };
-                let rel = self.unique(&folder, "Untitled", ".base");
-                self.create(rel, bases::NEW_BASE);
-            }
-            Act::InsertBase => {
-                if let Tab::Note(rel) = self.tab() {
-                    let body = format!("```base\n{}```", bases::NEW_BASE);
-                    self.insert_text(&rel, &body);
-                }
-            }
+            Act::NewBase(folder) => self.command(Command::NewBase(Some(folder).filter(|f| f.as_os_str() != "\u{1}here")), ctx),
+            Act::InsertBase => self.command(Command::InsertBase { at: None }, ctx),
             Act::AddProperty => {
                 if let Tab::Note(rel) = self.tab() {
                     self.props.new_key = Some(props::NewKey::new(rel, None));
-                    if let Some(t) = self.tabs.get_mut(self.active) {
-                        if t.mode == Mode::Source {
-                            t.mode = Mode::Live;
-                        }
-                    }
+                    self.live_if_source();
                 }
             }
             Act::Fold(line) => {
@@ -3040,9 +1222,9 @@ impl App {
             }
             Act::FoldAll(on) => {
                 if let Some(rel) = self.current() {
-                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                     let lines: Vec<&str> = text.split('\n').collect();
-                    let all: Vec<usize> = if on { (0..lines.len()).filter(|&i| md::fold_end(&lines, i) > i + 1).collect() } else { vec![] };
+                    let all: Vec<usize> = if on { md::foldable(&lines) } else { vec![] };
                     self.folds.insert(rel, all);
                 }
             }
@@ -3059,13 +1241,13 @@ impl App {
                     self.slides = Some((rel, 0));
                 }
             }
-            Act::RandomNote => self.random_note(),
-            Act::UniqueNote => self.unique_note(),
-            Act::MergeInto(t) => self.merge_into(t),
+            Act::RandomNote => self.command(Command::RandomNote, ctx),
+            Act::UniqueNote => self.command(Command::UniqueNote, ctx),
+            Act::MergeInto(t) => self.command(Command::MergeInto(t), ctx),
             Act::Extract => self.extract_selection(ctx),
             Act::SaveWorkspace(n) => self.save_workspace(&n),
             Act::LoadWorkspace(n) => self.load_workspace(&n),
-            Act::Move(from, to) => self.move_path(from, to),
+            Act::Move(from, to) => self.command(Command::Move { from, to_folder: to }, ctx),
             Act::CopyUri => {
                 if let Some(c) = self.current() {
                     ctx.copy_text(self.uri_for(&c));
@@ -3094,26 +1276,14 @@ impl App {
             }
             Act::FoldStep(more) => {
                 if let Some(rel) = self.current() {
-                    let text = self.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                    let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
                     let lines: Vec<&str> = text.split('\n').collect();
-                    // level: headings 1–6, list items 7 + indent
-                    let level = |i: usize| md::heading(lines[i]).map_or(7 + lines[i].len() - lines[i].trim_start().len(), |(l, _)| l);
-                    let foldable: Vec<usize> = (0..lines.len()).filter(|&i| md::fold_end(&lines, i) > i + 1).collect();
-                    let f = self.folds.entry(rel).or_default();
-                    if more {
-                        // fold the deepest level that is still open
-                        if let Some(lv) = foldable.iter().filter(|i| !f.contains(i)).map(|&i| level(i)).max() {
-                            let add: Vec<usize> = foldable.iter().copied().filter(|i| level(*i) == lv && !f.contains(i)).collect();
-                            f.extend(add);
-                        }
-                    } else if let Some(lv) = f.iter().filter(|&&i| i < lines.len()).map(|&i| level(i)).min() {
-                        f.retain(|&i| i >= lines.len() || level(i) != lv);
-                    }
+                    md::fold_step(&lines, self.folds.entry(rel).or_default(), more);
                 }
             }
             Act::PopOut => self.pop_out(),
             Act::ToggleStacked => self.stacked = !self.stacked,
-            Act::OpenWeb(u) => self.show_tab(Tab::Web(panes::web_address(&u)), true, true),
+            Act::OpenWeb(u) => self.command(Command::Show { tab: Tab::Web(panes::web_address(&u)), new_tab: true }, ctx),
             Act::Recovery => {
                 self.settings = true;
                 self.settings_page = 6;
@@ -3122,24 +1292,14 @@ impl App {
             }
             Act::ScrollTo(i) => {
                 self.scroll_to = Some(i);
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    if t.mode == Mode::Source {
-                        t.mode = Mode::Live;
-                    }
-                }
+                self.live_if_source();
             }
             Act::RenameCurrent => self.focus_title = self.current(),
             Act::DeleteCurrent => self.confirm_delete = self.current(),
-            Act::Back | Act::Forward => {
-                let to = if matches!(act, Act::Back) { self.hist_pos.checked_sub(1) } else { Some(self.hist_pos + 1).filter(|i| *i < self.hist.len()) };
-                if let Some(i) = to {
-                    self.hist_pos = i;
-                    let t = self.hist[i].clone();
-                    self.show_tab(t, false, false);
-                }
-            }
+            Act::Back => self.command(Command::Back, ctx),
+            Act::Forward => self.command(Command::Forward, ctx),
             Act::StartEdit(rel, s, c) => {
-                if let Some(n) = self.note(&rel) {
+                if let Some(n) = self.core.vault.note(&rel) {
                     let lines: Vec<&str> = n.text.split('\n').collect();
                     self.edit_buf = lines[s.min(lines.len())..(s + c).min(lines.len())].join("\n");
                     // the undo history of the block edited before must not be replayed into this one
@@ -3160,11 +1320,70 @@ impl App {
             }
             Act::CollapseAll => {
                 if self.collapsed.is_empty() {
-                    self.collapsed = self.folders.iter().cloned().collect();
+                    self.collapsed = self.core.vault.folders.iter().cloned().collect();
                 } else {
                     self.collapsed.clear();
                 }
             }
+        }
+    }
+
+    /// Run a command of the core, with what the window does around it: the window's own part
+    /// of it (the title field that takes the keys, the name being typed, the vault manager)
+    /// and what the core cannot know (the cursor, the panes).
+    fn command(&mut self, c: Command, _ctx: &egui::Context) {
+        match c {
+            Command::NewNote(_) => {
+                self.run_cmd(c);
+                self.focus_title = self.current();
+            }
+            Command::NewFolder(parent) => {
+                if let Some(rel) = self.core_call(|core, d| core.new_folder(&parent, d), None) {
+                    let name = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.renaming = Some((rel, name));
+                }
+            }
+            Command::Rename { .. } => {
+                self.renaming = None;
+                self.run_cmd(c)
+            }
+            Command::InsertTemplate { template, .. } => {
+                if let Some(rel) = self.current() {
+                    let at = self.insert_at(&rel);
+                    self.run_cmd(Command::InsertTemplate { template, at });
+                }
+            }
+            Command::InsertBase { .. } => {
+                if let Tab::Note(rel) = self.tab() {
+                    let at = self.insert_at(&rel);
+                    self.run_cmd(Command::InsertBase { at });
+                }
+            }
+            Command::ToggleReading | Command::ToggleLiveSource | Command::SetMode(_) => {
+                self.run_cmd(c);
+                self.live_edit = None;
+            }
+            // the last tab of a pane closes the pane
+            Command::CloseTab(i) => self.close_tab(i.unwrap_or(usize::MAX)),
+            Command::SwitchVault(d) => {
+                if d.is_dir() {
+                    self.switch_vault(d);
+                }
+            }
+            Command::CreateVault { parent, name } => {
+                if let Some(dir) = notes_core::vaults::make(&parent, &name) {
+                    self.switch_vault(dir);
+                }
+            }
+            Command::LoadLayout(n) => self.load_workspace(&n),
+            _ => self.run_cmd(c),
+        }
+    }
+
+    /// The note shown as source is shown in Live Preview (to show a line or a property of it).
+    fn live_if_source(&mut self) {
+        if self.core.ws.tabs.get(self.core.ws.active).is_some_and(|t| t.mode == Mode::Source) {
+            self.run_cmd(Command::SetMode(Mode::Live));
         }
     }
 }
@@ -3288,41 +1507,9 @@ fn tree_row(ui: &mut egui::Ui, depth: usize, label: &str, badge: &str, folder: O
 // ---------- app UI parts ----------
 
 impl App {
-    /// What every folder holds (see `Folder`), sorted out once after a scan of the vault: the
-    /// file tree is drawn on every frame, folder by folder.
-    fn tree(&self) -> std::rc::Rc<HashMap<PathBuf, Folder>> {
-        let made = (self.lists_gen, self.notes.len(), self.files.len(), self.folders.len());
-        let mut cache = self.tree_cache.borrow_mut();
-        if let Some((m, tree)) = &*cache {
-            if *m == made {
-                return tree.clone();
-            }
-        }
-        let mut tree: HashMap<PathBuf, Folder> = HashMap::new();
-        let parent = |p: &Path| p.parent().unwrap_or(Path::new("")).to_path_buf();
-        for f in &self.folders {
-            tree.entry(parent(f)).or_default().folders.push(f.clone());
-        }
-        for n in &self.notes {
-            tree.entry(parent(&n.rel)).or_default().items.push((n.name.clone(), n.rel.clone(), String::new()));
-        }
-        for f in &self.files {
-            let stem = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let ext = f.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
-            tree.entry(parent(f)).or_default().items.push((stem, f.clone(), ext));
-        }
-        for held in tree.values_mut() {
-            held.folders.sort_by_cached_key(|f| rel_str(f).to_lowercase());
-            held.items.sort_by_cached_key(|(name, _, _)| name.to_lowercase());
-        }
-        let tree = std::rc::Rc::new(tree);
-        *cache = Some((made, tree.clone()));
-        tree
-    }
-
     fn file_tree(&self, ui: &mut egui::Ui, folder: &Path, depth: usize, acts: &mut Vec<Act>, p: &Pal) {
         let cur = self.current();
-        let tree = self.tree();
+        let tree = self.core.vault.tree();
         let Some(held) = tree.get(folder) else { return };
         for f in &held.folders {
             let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -3427,23 +1614,23 @@ impl App {
     fn graph(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         // made anew when the notes or their links changed; the dots stay where they stood
-        let made = self.made_of(LINKS);
+        let made = self.core.vault.made_of(LINKS);
         if self.graph.as_ref().is_none_or(|g| g.made != made) {
             let stood: HashMap<PathBuf, Vec2> = self.graph.take().map(|g| g.rels.into_iter().zip(g.pos).collect()).unwrap_or_default();
-            let n = self.notes.len().max(1);
-            let pos: Vec<Vec2> = self.notes.iter().enumerate().map(|(i, note)| stood.get(&note.rel).copied().unwrap_or_else(|| Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * (60.0 + 8.0 * i as f32))).collect();
-            let ix = self.link_index();
+            let n = self.core.vault.notes().len().max(1);
+            let pos: Vec<Vec2> = self.core.vault.notes().iter().enumerate().map(|(i, note)| stood.get(&note.rel).copied().unwrap_or_else(|| Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * (60.0 + 8.0 * i as f32))).collect();
+            let ix = self.core.vault.link_index();
             let (mut edges, mut deg) = (vec![], vec![0.0; pos.len()]);
-            for (i, note) in self.notes.iter().enumerate() {
-                for j in note.links.iter().filter_map(|l| ix.resolve(l)).filter_map(|to| self.note_at(&to)).filter(|j| *j != i) {
+            for (i, note) in self.core.vault.notes().iter().enumerate() {
+                for j in note.links.iter().filter_map(|l| ix.resolve(l)).filter_map(|to| self.core.vault.note_at(&to)).filter(|j| *j != i) {
                     edges.push((i as u32, j as u32));
                     deg[i] += 1.0;
                     deg[j] += 1.0;
                 }
             }
-            self.graph = Some(Graph { made, rels: self.notes.iter().map(|n| n.rel.clone()).collect(), vel: vec![Vec2::ZERO; pos.len()], pos, edges, deg, settled: false });
+            self.graph = Some(Graph { made, rels: self.core.vault.notes().iter().map(|n| n.rel.clone()).collect(), vel: vec![Vec2::ZERO; pos.len()], pos, edges, deg, settled: false });
         }
-        let cur = self.current().and_then(|c| self.note_at(&c));
+        let cur = self.current().and_then(|c| self.core.vault.note_at(&c));
         let g = self.graph.as_mut().unwrap();
         if !g.settled {
             let mut force = repulsion(&g.pos);
@@ -3503,7 +1690,7 @@ impl App {
             let c = if hl { p.accent } else { p.muted.gamma_multiply(if hover.is_some() { 0.15 } else { 0.4 }) };
             painter.line_segment([from, to], Stroke::new(1.0, c));
         }
-        for (i, note) in self.notes.iter().enumerate() {
+        for (i, note) in self.core.vault.notes().iter().enumerate() {
             let pt = at[i];
             if !sight.contains(pt) {
                 continue;
@@ -3519,14 +1706,14 @@ impl App {
         if let Some(h) = hover {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             if resp.clicked() {
-                acts.push(Act::Open(self.notes[h].rel.clone(), false));
+                acts.push(Act::Open(self.core.vault.notes()[h].rel.clone(), false));
             }
         }
     }
 
     /// Note body in Live Preview: rendered blocks; the clicked block turns into raw Markdown.
     fn live_preview(&mut self, ui: &mut egui::Ui, rel: &Path, rx: &Rx, acts: &mut Vec<Act>, clicks: &mut Vec<Click>, scroll_to: Option<usize>) {
-        let text = self.note(rel).map(|n| n.text.clone()).unwrap_or_default();
+        let text = self.core.vault.note(rel).map(|n| n.text.clone()).unwrap_or_default();
         let lines: Vec<&str> = text.split('\n').collect();
         let folded = self.folds.get(rel).cloned().unwrap_or_default();
         let rx = &Rx { lines: &lines, folded: &folded, scroll_line: scroll_to, ..*rx };
@@ -3542,7 +1729,7 @@ impl App {
         // (what waits for the editor is its own: another note or pane drawn first leaves it)
         let focus = editing.is_some() && std::mem::take(&mut self.edit_focus);
         let click = ui.input(|i| i.pointer.primary_clicked());
-        let names = self.link_names();
+        let names = self.core.vault.link_names();
         let edit_click = self.edit_click.take_if(|_| editing.is_some());
         let mut ac = std::mem::take(&mut self.ac);
         let mut op = self.edit_op.take();
@@ -3804,9 +1991,9 @@ impl App {
                             });
                             i18n::set_lang(lang);
                             row(ui, crate::i18n::tr("Default view for new tabs"), "New tabs open in editing or reading view.", &mut |ui| {
-                                egui::ComboBox::from_id_salt("dv").selected_text(if self.default_reading { "Reading view" } else { "Editing view" }).show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.default_reading, false, "Editing view");
-                                    ui.selectable_value(&mut self.default_reading, true, "Reading view");
+                                egui::ComboBox::from_id_salt("dv").selected_text(if self.core.ws.default_reading { "Reading view" } else { "Editing view" }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.core.ws.default_reading, false, "Editing view");
+                                    ui.selectable_value(&mut self.core.ws.default_reading, true, "Reading view");
                                 });
                             });
                             row(ui, crate::i18n::tr("Smart quotes and dashes"), crate::i18n::tr("Typing \" or ' gives curly quotes; -- gives an em dash."), &mut |ui| {
@@ -3817,9 +2004,9 @@ impl App {
                                 ui.checkbox(&mut self.text_replace, "");
                             });
                             row(ui, crate::i18n::tr("Default editing mode"), "Live Preview shows formatted text; Source mode shows plain Markdown.", &mut |ui| {
-                                egui::ComboBox::from_id_salt("dm").selected_text(if self.default_mode == Mode::Source { "Source mode" } else { "Live Preview" }).show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.default_mode, Mode::Live, "Live Preview");
-                                    ui.selectable_value(&mut self.default_mode, Mode::Source, "Source mode");
+                                egui::ComboBox::from_id_salt("dm").selected_text(if self.core.ws.default_mode == Mode::Source { "Source mode" } else { "Live Preview" }).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.core.ws.default_mode, Mode::Live, "Live Preview");
+                                    ui.selectable_value(&mut self.core.ws.default_mode, Mode::Source, "Source mode");
                                 });
                             });
                             row(ui, crate::i18n::tr("Readable line length"), "Limit the line length for easier reading.", &mut |ui| {
@@ -3866,7 +2053,7 @@ impl App {
                         }
                         2 => {
                             row(ui, crate::i18n::tr("Default location for new attachments"), "Files dropped or pasted into a note are copied here. Empty = vault root folder.", &mut |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.attach_folder).desired_width(160.0));
+                                ui.add(egui::TextEdit::singleline(&mut self.core.vault.config.attach_folder).desired_width(160.0));
                             });
                             row(ui, crate::i18n::tr("Automatically update internal links"), "Renaming a file updates [[links]] to it in all notes.", &mut |ui| {
                                 ui.label(RichText::new(crate::i18n::tr("always on")).color(p.muted));
@@ -3875,18 +2062,18 @@ impl App {
                                 ui.checkbox(&mut self.web_links, "");
                             });
                             row(ui, crate::i18n::tr("Folder for unique notes"), "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.", &mut |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.unique_folder).desired_width(160.0));
+                                ui.add(egui::TextEdit::singleline(&mut self.core.vault.config.unique_folder).desired_width(160.0));
                             });
                         }
                         3 => {
                             row(ui, crate::i18n::tr("Template folder location"), "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.", &mut |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.template_folder).desired_width(160.0));
+                                ui.add(egui::TextEdit::singleline(&mut self.core.vault.config.template_folder).desired_width(160.0));
                             });
                         }
                         5 => self.hotkeys_ui(ui, p),
                         6 => self.recovery_ui(ui, p),
                         _ => {
-                            let v = self.vault.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
+                            let v = self.core.vault.root.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
                             row(ui, crate::i18n::tr("Current vault"), &v, &mut |ui| {
                                 if ui.button(crate::i18n::tr("Open another vault…")).clicked() {
                                     acts.push(Act::OpenVault);
@@ -3933,21 +2120,34 @@ const RELEASE_NOTES: &str = "Version 0.1\n\n\
 • notesvault:// links and a menu bar like the original app.";
 
 /// Program name (settings folder) and the title people see.
-const APP_ID: &str = "NotesVault";
+const APP_ID: &str = settings::APP_ID;
 const APP_TITLE: &str = "Notes Vault";
 
-/// Settings used to live under the old name "Notizen"; copy them over once.
-fn migrate_settings() {
-    if let (Some(new), Some(old)) = (eframe::storage_dir(APP_ID), eframe::storage_dir("Notizen")) {
-        let (from, to) = (old.join("app.ron"), new.join("app.ron"));
-        if from.is_file() && !to.exists() && fs::create_dir_all(&new).is_ok() {
-            let _ = copy_in(&from, &to);
+fn main() -> eframe::Result {
+    // `--tui [VAULT_DIR]`: the app in the terminal (over SSH, say), before anything of the
+    // window is made; no display is needed for it. The rest of the line is the terminal app's
+    // (`notes_tui::main`, the entry of `notes-vault-tui` as well).
+    let os: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if os.iter().any(|a| a == "--tui") {
+        #[cfg(target_os = "windows")]
+        notes_tui::attach_console();
+        let rest: Vec<std::ffi::OsString> = os.into_iter().filter(|a| a != "--tui").collect();
+        match notes_tui::main(&rest, "notes-vault --tui") {
+            0 => return Ok(()),
+            code => std::process::exit(code.into()),
         }
     }
-}
-
-fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h" || a == "--version" || a == "-V") {
+        #[cfg(target_os = "windows")]
+        notes_tui::attach_console();
+        if args.iter().any(|a| a == "--version" || a == "-V") {
+            println!("notes-vault {}", env!("CARGO_PKG_VERSION"));
+        } else {
+            println!("{APP_TITLE}: Markdown notes in a folder (the vault).\n\nUsage: notes-vault [notesvault://…]\n       notes-vault --tui [VAULT_DIR]   the app in the terminal (as notes-vault-tui; --tui --help for more)\n       notes-vault --screenshot FILE.png [--view canvas|graph|reading|source]   the sample vault as a picture\n\n  -h, --help     print this help and exit\n  -V, --version  print the version and exit");
+        }
+        return Ok(());
+    }
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     // optional for checks: --view canvas|graph|reading|source
     let view = args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
@@ -4011,7 +2211,8 @@ fn main() -> eframe::Result {
     }
     options.viewport = viewport;
 
-    migrate_settings();
+    // settings used to live under the old name "Notizen"; copied over once
+    notes_core::app::Core::adopt_old_name();
     // the sample vault of this run alone, gone again when the run is over
     let fixture = match shot.as_ref().map(|_| demo::fixture()).transpose() {
         Ok(fixture) => fixture,
@@ -4026,12 +2227,20 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            #[cfg(target_os = "macos")]
-            if shot.is_none() {
-                // the menu bar is built once, so the language must be known first
-                i18n::set_lang(cc.storage.and_then(|s| s.get_string("lang")).and_then(|v| v.parse().ok()).unwrap_or(0));
-            }
-            let flag = |k: &str| shot.is_none() && cc.storage.and_then(|s| s.get_string(k)).is_some_and(|v| v == "true");
+            // the shared settings (`notes_core::settings`); eframe's storage keeps the window's own state
+            // (with the language they name: the menu bar is built once, so it must be known first)
+            let (store, stored) = if shot.is_none() { notes_core::app::Core::open_store() } else { (None, settings::Settings::default()) };
+            // (of the menu's checks, these are settings)
+            let flag = |k: &str| {
+                shot.is_none()
+                    && match k {
+                        "reading" => stored.reading,
+                        "smart_quotes" => stored.smart_quotes,
+                        "smart_dashes" => stored.smart_dashes,
+                        "text_replace" => stored.text_replace,
+                        _ => false,
+                    }
+            };
             // sidebars and ribbon start shown; the first frame's sync corrects everything
             let checks = |id: &str| matches!(id, "left" | "ribbon") || flag(id);
             #[cfg(target_os = "macos")]
@@ -4048,52 +2257,13 @@ fn main() -> eframe::Result {
                 // again, in case the app framework replaced the handler while starting up
                 sys::install_url_handler();
             }
-            let get = |k: &str| cc.storage.and_then(|s| s.get_string(k));
             let mut app = App::new();
             app.menu_q = menu_q;
             app.shot = shot.clone().map(|p| (p, 0));
+            app.core.vault.config.snapshots = shot.is_none();
             if shot.is_none() {
-                app.dark = get("dark").is_none_or(|v| v == "true");
-                app.font_size = get("font").and_then(|v| v.parse().ok()).unwrap_or(16.0);
-                app.readable = get("readable").is_none_or(|v| v == "true");
-                app.default_mode = if get("source").is_some_and(|v| v == "true") { Mode::Source } else { Mode::Live };
-                app.default_reading = get("reading").is_some_and(|v| v == "true");
-                app.template_folder = get("templates").unwrap_or_else(|| "Templates".into());
-                app.attach_folder = get("attach").unwrap_or_default();
-                app.hotkeys = extras::hotkeys_from_text(&get("hotkeys").unwrap_or_default());
-                app.unique_folder = get("unique").unwrap_or_default();
-                app.snap_minutes = get("snap_minutes").and_then(|v| v.parse().ok()).unwrap_or(5);
-                app.snap_days = get("snap_days").and_then(|v| v.parse().ok()).unwrap_or(7);
-                app.workspaces = get("workspaces").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-                app.web_links = get("web_links").is_some_and(|v| v == "true");
-                app.doc_backlinks = get("doc_backlinks").is_some_and(|v| v == "true");
-                app.smart_quotes = get("smart_quotes").is_some_and(|v| v == "true");
-                app.smart_dashes = get("smart_dashes").is_some_and(|v| v == "true");
-                app.text_replace = get("text_replace").is_some_and(|v| v == "true");
-                app.ribbon = get("ribbon").is_none_or(|v| v == "true");
-                let paths = |k: &str| -> Vec<PathBuf> { get(k).unwrap_or_default().lines().filter_map(text_path).collect() };
-                app.recent = paths("recent").into_iter().filter(|p| p.exists()).collect();
-                app.update_recent_menu();
-                app.theme = get("theme").and_then(|v| v.parse().ok()).unwrap_or(0).min(md::THEMES.len() - 1);
-                app.accent = get("accent").and_then(|v| Color32::from_hex(&v).ok());
-                md::set_theme(app.theme, app.accent);
-                app.bookmarks = bookmarks_from(&get("bookmarks").unwrap_or_default());
-                app.vaults = paths("vaults").into_iter().filter(|v| v.is_dir()).collect();
-                let last = get("vault").and_then(|v| text_path(&v)).filter(|v| v.is_dir());
-                if let Some(v) = &last {
-                    if !app.vaults.contains(v) {
-                        app.vaults.push(v.clone());
-                    }
-                }
-                for v in &app.vaults {
-                    // (an earlier version kept them under the text of the path, whatever the path)
-                    if let Some(s) = get(&format!("session:{}", path_text(v))).or_else(|| get(&format!("session:{}", v.to_string_lossy()))) {
-                        app.sessions.insert(v.clone(), s);
-                    }
-                }
-                if let Some(v) = last {
-                    app.switch_vault(v);
-                }
+                app.core.store = store;
+                app.restore_settings(stored);
             } else {
                 app.shot_scene(fixture.clone().expect("made before the window"), &view, &cc.egui_ctx);
             }
@@ -4110,6 +2280,14 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Moved here from the tests of `bases` (now in the core): a base that does not parse is
+    /// not read as a file the app can write back.
+    #[test]
+    fn a_malformed_base_is_not_read_as_a_file() {
+        for text in ["views: soon\n", "views:\n  type: cards\n  filters: onlyMine\n"] {
+            assert!(!file_reads(std::path::Path::new("T.base"), text));
+        }
+    }
     #[test]
     fn session_roundtrip() {
         let dir = std::env::temp_dir().join("notizen-session-test");
@@ -4120,18 +2298,18 @@ mod tests {
         let mut app = App::new();
         app.open_vault(dir.clone());
         app.open(PathBuf::from("sub/b.md"), true);
-        app.tabs[app.active].mode = Mode::Reading;
+        app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
         app.show_tab(Tab::Graph, true, true);
-        app.active = 1;
+        app.core.ws.active = 1;
         let s = app.session();
         let mut fresh = App::new();
         fresh.open_vault(dir);
         fresh.restore_session(&(s + "\nlive\tgone.md"));
-        assert_eq!(fresh.tabs.len(), 3);
+        assert_eq!(fresh.core.ws.tabs.len(), 3);
         assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
         // tabs before the active one are gone: it is still the active one
         fresh.restore_session("2\nlive\tgone.md\nlive\ta.md\nreading\tsub/b.md\nlive\t\u{1}graph");
-        assert_eq!(fresh.tabs.len(), 3);
+        assert_eq!(fresh.core.ws.tabs.len(), 3);
         assert!(fresh.tab() == Tab::Note(PathBuf::from("sub/b.md")) && fresh.mode() == Mode::Reading);
         // the active one itself is gone: the nearest one before it
         fresh.restore_session("1\nlive\ta.md\nlive\tgone.md\nreading\tsub/b.md");
@@ -4189,7 +2367,7 @@ mod tests {
                 app.apply(a, &ctx);
             }
         }
-        assert_eq!(app.note(&rel).unwrap().text, "");
+        assert_eq!(app.core.vault.note(&rel).unwrap().text, "");
     }
     /// Cursor keys walk out of the editor into the lines above and below it.
     #[test]
@@ -4251,7 +2429,7 @@ mod tests {
                 app.apply(a, &ctx);
             }
         }
-        assert_eq!(app.note(&rel).unwrap().text, "+\nsecond\nline\n\nthird?");
+        assert_eq!(app.core.vault.note(&rel).unwrap().text, "+\nsecond\nline\n\nthird?");
     }
     #[cfg(test)]
     fn drag_delete(start: &str, to: egui::Pos2) -> String {
@@ -4289,7 +2467,7 @@ mod tests {
                 app.apply(a, &ctx);
             }
         }
-        app.note(&rel).unwrap().text.clone()
+        app.core.vault.note(&rel).unwrap().text.clone()
     }
 
     #[test]

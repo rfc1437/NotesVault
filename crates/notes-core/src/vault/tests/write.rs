@@ -1,0 +1,336 @@
+//! The vault written with no frontend: edits saved when due, outside changes taken or asked
+//! about, and what is told of it (`Effect`).
+use super::*;
+use crate::watch::SETTLE;
+use std::sync::atomic::Ordering;
+
+/// Open canvases and bases as a frontend shows them: the text each is saved as, and whether
+/// it has changes not handed over yet.
+#[derive(Default)]
+struct Shown(HashMap<PathBuf, (String, bool)>);
+
+impl Docs for Shown {
+    fn open(&self, rel: &Path) -> bool {
+        self.0.contains_key(rel)
+    }
+    fn text(&self, rel: &Path) -> Option<String> {
+        self.0.get(rel).map(|(t, _)| t.clone())
+    }
+    fn unsaved(&self, rel: &Path) -> bool {
+        self.0.get(rel).is_some_and(|(_, u)| *u)
+    }
+}
+
+impl Shown {
+    /// Open the document at `rel` as a frontend does.
+    fn open_in(&mut self, v: &mut Vault, rel: &Path) {
+        let text = v.read_open(rel);
+        v.known.insert(rel.to_path_buf(), text.clone());
+        self.0.insert(rel.to_path_buf(), (text, false));
+    }
+}
+
+fn disk(dir: &Dir, rel: &Path) -> String {
+    fs::read_to_string(dir.0.join(rel)).unwrap()
+}
+
+fn card(text: &str) -> String {
+    format!(r#"{{"nodes":[{{"id":"a","type":"text","x":0,"y":0,"width":1,"height":1,"text":"{text}"}}],"edges":[]}}"#)
+}
+
+/// Reports for the vault, fed by hand: the watch is on a folder where nothing happens.
+fn hand_fed(v: &mut Vault, idle: &Dir) {
+    *v.watch_mut() = Some(Watch::new(&idle.0, || {}).unwrap());
+}
+
+/// The system reports `rels`, and (`settled`) a moment has passed since.
+fn report(v: &mut Vault, rels: &[&str]) {
+    let root = v.root.clone().unwrap();
+    let w = v.watch_mut().as_mut().unwrap();
+    w.queue().lock().unwrap().extend(rels.iter().map(|r| root.join(r)));
+}
+
+fn settled(v: &mut Vault) {
+    v.watch_mut().as_mut().unwrap().pending_mut().values_mut().for_each(|at| *at -= SETTLE);
+}
+
+#[test]
+fn an_edit_waits_until_its_save_is_due_and_is_then_written() {
+    let dir = Dir::new("w-autosave", &[("A.md", "old")]);
+    let mut v = dir.open();
+    let a = Path::new("A.md");
+    v.set_text(a, "new".into());
+    v.set_text(a, "newer".into());
+    let typed = v.dirty()[a];
+    // what the file holds until the edit is saved: what it held before the first keystroke
+    assert_eq!(v.seen()[a], "old");
+    assert!(v.saves_waiting() && v.pending_saves() == [a]);
+    assert!(!v.save_due(typed) && !v.save_due(typed + AUTOSAVE));
+    assert!(v.save_due(typed + AUTOSAVE + Duration::from_millis(1)));
+    assert_eq!(disk(&dir, a), "old");
+    assert_eq!(v.flush(&mut ()), [Effect::Written(a.into()), Effect::NoteSaved(a.into())]);
+    assert_eq!(disk(&dir, a), "newer");
+    assert!(v.dirty().is_empty() && v.seen().is_empty() && !v.saves_waiting());
+    assert_eq!(v.written[a].0, "newer");
+}
+
+#[test]
+fn a_failed_save_stays_pending_and_is_tried_again_later() {
+    let dir = Dir::new("w-retry", &[("A.md", "old")]);
+    let mut v = dir.open();
+    let a = Path::new("A.md");
+    v.set_text(a, "typed".into());
+    // the file cannot be written: a folder took its place
+    fs::remove_file(dir.0.join(a)).unwrap();
+    fs::create_dir(dir.0.join(a)).unwrap();
+    let now = Instant::now();
+    let fx = v.flush(&mut ());
+    assert!(matches!(&fx[..], [Effect::Error { file: Some(f), .. }] if f == a), "{fx:?}");
+    assert!(v.dirty()[a] > now + Duration::from_secs(4) && !v.save_due(now) && v.save_due(now + Duration::from_secs(6)));
+    fs::remove_dir(dir.0.join(a)).unwrap();
+    assert_eq!(v.flush(&mut ()), [Effect::Written(a.into()), Effect::NoteSaved(a.into())]);
+    assert_eq!(disk(&dir, a), "typed");
+    assert!(v.dirty().is_empty());
+}
+
+#[test]
+fn own_write_is_ignored() {
+    let dir = Dir::new("w-own", &[("A.md", "one\ntwo\nthree")]);
+    let mut v = dir.open();
+    let a = Path::new("A.md");
+    v.set_text(a, "one\ntwo\nthree\nfour".into());
+    let _ = v.flush(&mut ());
+    assert_eq!(v.outside_change(a, &mut ()), (false, vec![]));
+    assert!(v.conflicts().is_empty());
+    assert_eq!(v.note(a).unwrap().text, "one\ntwo\nthree\nfour");
+}
+
+/// Reports wait until a burst has settled; the report of our own save then is nothing new.
+#[test]
+fn reports_settle_and_the_report_of_an_own_save_is_nothing_new() {
+    let (dir, idle) = (Dir::new("w-settle", &[("A.md", "one")]), Dir::new("w-settle-idle", &[]));
+    let mut v = dir.open();
+    hand_fed(&mut v, &idle);
+    let a = Path::new("A.md");
+    v.set_text(a, "two".into());
+    let _ = v.flush(&mut ());
+    report(&mut v, &["A.md"]);
+    assert_eq!(v.take_changes(&mut ()), [Effect::WakeAfter(SETTLE)]);
+    settled(&mut v);
+    assert_eq!(v.take_changes(&mut ()), []);
+    assert!(v.conflicts().is_empty() && v.dirty().is_empty() && v.note(a).unwrap().text == "two");
+}
+
+#[test]
+fn an_outside_change_without_an_edit_here_is_taken() {
+    let (dir, idle) = (Dir::new("w-take", &[("A.md", "one"), ("B.md", "[[A]]")]), Dir::new("w-take-idle", &[]));
+    let mut v = dir.open();
+    hand_fed(&mut v, &idle);
+    let a = Path::new("A.md");
+    dir.write("A.md", "theirs");
+    report(&mut v, &["A.md"]);
+    let _ = v.take_changes(&mut ());
+    settled(&mut v);
+    assert_eq!(v.take_changes(&mut ()), [Effect::NoteReloaded(a.into())]);
+    assert_eq!(v.note(a).unwrap().text, "theirs");
+    assert!(v.dirty().is_empty() && v.conflicts().is_empty() && v.search_hits("theirs").len() == 1);
+}
+
+/// Local save A, outside B, outside A again: both outside changes are taken.
+#[test]
+fn outside_revert_is_seen() {
+    let dir = Dir::new("w-revert", &[("A.md", "one\ntwo\nthree")]);
+    let mut v = dir.open();
+    let rel = Path::new("A.md");
+    v.set_text(rel, "A".into());
+    let _ = v.flush(&mut ());
+    v.written.get_mut(rel).unwrap().1 -= JUST_SAVED; // not "just saved" any more
+    dir.write("A.md", "B");
+    let _ = v.outside_change(rel, &mut ());
+    assert_eq!(v.note(rel).unwrap().text, "B");
+    dir.write("A.md", "A");
+    let _ = v.outside_change(rel, &mut ());
+    assert_eq!(v.note(rel).unwrap().text, "A");
+}
+
+#[test]
+fn unsaved_edit_is_a_conflict() {
+    let dir = Dir::new("w-conflict", &[("A.md", "one\ntwo\nthree")]);
+    let mut v = dir.open();
+    let a = Path::new("A.md");
+    v.set_text(a, "one\ntwo\nthree\nmine".into());
+    dir.write("A.md", "one\ntwo\nthree\ntheirs");
+    assert_eq!(v.outside_change(a, &mut ()), (false, vec![Effect::Conflict(a.into())]));
+    assert_eq!(v.conflicts(), [a]);
+    // overwrite: ours lands on disk
+    let _ = v.keep_mine(a, &mut ());
+    assert_eq!(disk(&dir, a), "one\ntwo\nthree\nmine");
+    assert!(v.dirty().is_empty());
+    // and the other way round
+    dir.write("A.md", "theirs again");
+    v.set_text(a, "mine again".into());
+    let _ = v.take_disk(a, &mut ());
+    assert_eq!(v.note(a).unwrap().text, "theirs again");
+    assert!(v.dirty().is_empty());
+}
+
+/// Nothing writes over the outside version before the answer, also not a rescan; the other
+/// edits are saved meanwhile. Then each answer does what it says.
+#[test]
+fn a_conflict_holds_back_its_save_until_it_is_answered() {
+    for reload in [false, true] {
+        let dir = Dir::new(if reload { "w-answer-reload" } else { "w-answer-keep" }, &[("A.md", "one"), ("B.md", "b")]);
+        let mut v = dir.open();
+        let (a, b) = (Path::new("A.md"), Path::new("B.md"));
+        v.set_text(a, "mine".into());
+        v.set_text(b, "b mine".into());
+        dir.write("A.md", "theirs");
+        assert_eq!(v.outside_change(a, &mut ()).1, [Effect::Conflict(a.into())]);
+        assert_eq!(v.pending_saves(), [b]);
+        assert_eq!(v.flush(&mut ()), [Effect::Written(b.into()), Effect::NoteSaved(b.into())]);
+        assert!(!v.saves_waiting() && !v.save_due(Instant::now() + Duration::from_secs(60)));
+        assert_eq!(v.rescan(), None);
+        assert_eq!(v.flush(&mut ()), []);
+        assert_eq!((disk(&dir, a).as_str(), v.note(a).unwrap().text.as_str(), v.conflicts()), ("theirs", "mine", &[a.to_path_buf()][..]));
+        assert!(v.dirty().contains_key(a));
+        let fx = v.answer_conflict(a, reload, &mut ());
+        assert!(v.conflicts().is_empty() && v.dirty().is_empty());
+        if reload {
+            assert_eq!(fx, [Effect::NoteReloaded(a.into())]);
+            assert_eq!((v.note(a).unwrap().text.as_str(), disk(&dir, a).as_str()), ("theirs", "theirs"));
+        } else {
+            assert_eq!(fx, [Effect::Written(a.into()), Effect::NoteSaved(a.into())]);
+            assert_eq!((v.note(a).unwrap().text.as_str(), disk(&dir, a).as_str()), ("mine", "mine"));
+        }
+    }
+}
+
+/// Where the reports lapsed, a file saved a moment ago is asked about first; then every
+/// file is read again.
+#[test]
+fn a_lapse_in_the_reports_asks_about_what_was_just_saved_and_reads_everything_again() {
+    let (dir, idle) = (Dir::new("w-lapse", &[("A.md", "one")]), Dir::new("w-lapse-idle", &[]));
+    let mut v = dir.open();
+    hand_fed(&mut v, &idle);
+    let a = Path::new("A.md");
+    v.set_text(a, "mine".into());
+    let _ = v.flush(&mut ());
+    dir.write("A.md", "theirs");
+    report(&mut v, &["A.md"]);
+    v.watch_mut().as_ref().unwrap().rescan().store(true, Ordering::SeqCst);
+    assert_eq!(v.take_changes(&mut ()), [Effect::Conflict(a.into()), Effect::Reread]);
+    assert_eq!(v.take_changes(&mut ()), []); // the path that waited is among what is read again
+}
+
+#[test]
+fn a_vanished_file_is_read_again_and_what_is_open_of_it_is_gone() {
+    let dir = Dir::new("w-gone", &[("A.md", "a"), ("B.md", "b"), ("C.canvas", ""), ("D.canvas", ""), ("pic.png", "x")]);
+    let mut v = dir.open();
+    let (a, b, c, d, pic) = (Path::new("A.md"), Path::new("B.md"), Path::new("C.canvas"), Path::new("D.canvas"), Path::new("pic.png"));
+    let mut shown = Shown::default();
+    shown.open_in(&mut v, c);
+    shown.open_in(&mut v, d);
+    // edits that are not on disk: they keep their files' places
+    v.set_text(b, "typed".into());
+    v.keep_pending(d);
+    for rel in [a, b, c, d, pic] {
+        fs::remove_file(dir.0.join(rel)).unwrap();
+        assert_eq!(v.outside_change(rel, &mut shown), (true, vec![]), "{}", rel.display());
+    }
+    assert_eq!(v.rescan(), None);
+    assert!(v.note(a).is_none() && v.note(b).is_some_and(|n| n.text == "typed"));
+    assert_eq!([a, b, c, d, pic].map(|rel| v.lost(rel)), [true, false, true, false, true]);
+    assert_eq!(v.check_open_docs(&mut shown), [Effect::Gone(c.into())]);
+    assert!(!v.known.contains_key(c) && v.known.contains_key(d));
+}
+
+#[test]
+fn an_unreadable_file_takes_no_edit_and_is_never_written() {
+    let bytes = [0xff, 0xfe, b'x'];
+    let dir = Dir::new("w-unread", &[("A.md", "a")]);
+    fs::write(dir.0.join("Bad.md"), bytes).unwrap();
+    let mut v = dir.open();
+    let (a, bad) = (Path::new("A.md"), Path::new("Bad.md"));
+    assert!(v.unreadable.iter().any(|p| p == bad));
+    v.set_text(bad, "new".into());
+    assert!(v.dirty().is_empty());
+    let (written, fx) = v.write_checked(bad, "new", false);
+    assert!(!written && matches!(&fx[..], [Effect::Error { file: Some(f), .. }] if f == bad), "{fx:?}");
+    // a note that goes bad under an edit: what is there now was never seen, so the edit stays here
+    v.set_text(a, "mine".into());
+    fs::write(dir.0.join(a), bytes).unwrap();
+    assert_eq!(v.outside_change(a, &mut ()), (false, vec![]));
+    assert!(v.unreadable.iter().any(|p| p == a));
+    let fx = v.flush(&mut ());
+    assert!(matches!(&fx[..], [Effect::Error { file: Some(f), .. }] if f == a), "{fx:?}");
+    assert!(v.dirty().contains_key(a) && v.note(a).unwrap().text == "mine");
+    assert_eq!([fs::read(dir.0.join(bad)).unwrap(), fs::read(dir.0.join(a)).unwrap()], [bytes, bytes]);
+}
+
+/// A canvas is saved as its view writes it out, and follows its file as a note does: its
+/// own save is nothing new, a change with changes in the view is asked about, and text that
+/// is no canvas is taken in as known but locks the file.
+#[test]
+fn an_open_canvas_is_saved_from_its_view_and_follows_its_file() {
+    let dir = Dir::new("w-doc", &[("C.canvas", "")]);
+    let mut v = dir.open();
+    let c = Path::new("C.canvas");
+    let mut shown = Shown::default();
+    shown.open_in(&mut v, c);
+    shown.0.get_mut(c).unwrap().0 = card("mine");
+    v.edit_doc(c);
+    assert_eq!(v.flush(&mut shown), [Effect::Written(c.into())]);
+    assert_eq!((disk(&dir, c), v.known[c].clone()), (card("mine"), card("mine")));
+    assert_eq!(v.outside_change(c, &mut shown), (false, vec![]));
+    // changed elsewhere, long after that save, while the view has changes not handed over
+    v.written.get_mut(c).unwrap().1 -= JUST_SAVED;
+    dir.write("C.canvas", &card("theirs"));
+    shown.0.get_mut(c).unwrap().1 = true;
+    assert_eq!(v.outside_change(c, &mut shown), (false, vec![Effect::Conflict(c.into())]));
+    assert_eq!(v.flush(&mut shown), []);
+    assert_eq!(v.answer_conflict(c, true, &mut shown), [Effect::DocReloaded(c.into())]);
+    assert!(v.known[c] == card("theirs") && v.dirty().is_empty() && v.conflicts().is_empty());
+    shown.0.insert(c.into(), (card("theirs"), false));
+    // no canvas: known as it is, and never written over
+    dir.write("C.canvas", "{ not json");
+    assert_eq!(v.outside_change(c, &mut shown), (false, vec![Effect::DocReloaded(c.into())]));
+    assert!(v.known[c] == "{ not json" && v.unreadable.iter().any(|p| p == c));
+    v.edit_doc(c);
+    let fx = v.flush(&mut shown);
+    assert!(matches!(&fx[..], [Effect::Error { file: Some(f), .. }] if f == c), "{fx:?}");
+    assert_eq!(disk(&dir, c), "{ not json");
+    // a version the user picks (a snapshot) is written all the same, and the view shows it
+    let (restored, fx) = v.restore(c, &card("picked"), &mut shown);
+    assert!(restored && fx == [Effect::Written(c.into()), Effect::DocReloaded(c.into())], "{fx:?}");
+    assert!(disk(&dir, c) == card("picked") && v.dirty().is_empty() && !v.unreadable.iter().any(|p| p == c));
+}
+
+/// A canvas held without a tab for an edit made from outside it goes once that is on disk.
+#[test]
+fn a_held_canvas_is_released_once_its_edit_is_on_disk() {
+    let dir = Dir::new("w-held", &[("C.canvas", "")]);
+    let mut v = dir.open();
+    let c = Path::new("C.canvas");
+    let mut shown = Shown::default();
+    shown.open_in(&mut v, c);
+    v.held.insert(c.into());
+    shown.0.get_mut(c).unwrap().0 = card("moved");
+    v.keep_pending(c);
+    assert_eq!(v.flush(&mut shown), [Effect::Written(c.into()), Effect::Released(c.into())]);
+    assert!(v.held.is_empty() && !v.known.contains_key(c) && !v.written.contains_key(c));
+}
+
+#[test]
+fn a_vault_that_cannot_be_watched_says_why_until_that_is_seen() {
+    let dir = Dir::new("w-unwatched", &[("A.md", "a")]);
+    let mut v = dir.open();
+    crate::test_hooks::DENY_WATCH.set(true);
+    v.watch_folder(&dir.0, || {});
+    crate::test_hooks::DENY_WATCH.set(false);
+    assert!(!v.is_watched() && v.watch_error().is_some_and(|e| e.contains("no watches left")));
+    assert_eq!(v.take_changes(&mut ()), []);
+    v.dismiss_watch_error();
+    assert!(v.watch_error().is_none());
+    v.watch_folder(&dir.0, || {});
+    assert!(v.is_watched() && v.watch_error().is_none());
+}

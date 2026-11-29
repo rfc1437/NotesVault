@@ -45,7 +45,7 @@ fn a_presentation_ends_with_its_vault() {
     let two = dirs.vault("Two", &["Plan"]);
     let mut app = app_with(&[&one, &two]);
     assert!(app.switch_vault(one));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     let mut win = Window::new();
     let ctx = win.ctx.clone();
     app.open("Plan.md".into(), false);
@@ -55,7 +55,7 @@ fn a_presentation_ends_with_its_vault() {
     assert!(win.shows("slides") && shown.iter().any(|(t, _)| t == "in One"), "the presentation shows the note");
 
     assert!(app.switch_vault(two));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     assert_eq!(app.slides, None, "the other vault's Plan.md is not what was presented");
     // (that a vault that could not be left keeps its presentation: draft_that_cannot_be_written_keeps_the_edit)
 }
@@ -98,7 +98,7 @@ fn tagged_vault(dirs: &Dirs, at: &str, notes: &[&str]) -> PathBuf {
 fn open_app(dir: &PathBuf) -> App {
     let mut app = app_with(&[dir]);
     assert!(app.open_vault(dir.clone()));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     app
 }
 
@@ -107,7 +107,7 @@ fn count(shown: &[(String, Rect)], text: &str) -> usize {
 }
 
 fn text_of(app: &App, rel: &str) -> String {
-    app.note(Path::new(rel)).unwrap().text.clone()
+    app.core.vault.note(Path::new(rel)).unwrap().text.clone()
 }
 
 /// “Add property”, clicked in one of two panes that show the same note, opens one name field,
@@ -258,7 +258,7 @@ fn property_drafts_end_with_their_vault() {
     for new_property in [false, true] {
         let mut app = app_with(&[&one, &two]);
         assert!(app.switch_vault(one.clone()));
-        app.watch = None;
+        *app.core.vault.watch_mut() = None;
         let mut win = Window::new();
         let field = if new_property { i18n::tr("+  Add property") } else { "Add tag".into() };
         win.click_text(&mut app, field.as_ref());
@@ -266,7 +266,7 @@ fn property_drafts_end_with_their_vault() {
         assert_eq!(count(&win.run(&mut app, vec![]), "draft"), 1);
 
         assert!(app.switch_vault(two.clone()));
-        app.watch = None;
+        *app.core.vault.watch_mut() = None;
         assert!(app.props.adding.is_empty() && app.props.new_key.is_none());
         let shown = win.run(&mut app, vec![]);
         assert_eq!((count(&shown, "draft"), count(&shown, i18n::tr("Property name").as_ref())), (0, 0), "new property: {new_property}");
@@ -358,7 +358,7 @@ fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
     let note: String = tasks.iter().map(|(l, _)| *l).chain(others).collect::<Vec<_>>().join("\n");
     let (vault, mut app) = Vault::open("task-variants", &[("A.md", note.as_bytes())]);
     app.open("A.md".into(), false);
-    app.tabs[app.active].mode = Mode::Reading;
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
     let mut win = Window::new();
     win.run(&mut app, vec![]);
     let shown = win.run(&mut app, vec![]);

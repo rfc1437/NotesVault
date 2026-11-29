@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn snapshot_picker_round_trips_original_paths_after_restart_and_deletion() {
     let (v, app) = Vault::open("snapshot-picker-identity", &[]);
-    let _cleanup = Vault(app.recovery_dir().unwrap());
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     let folder = "長".repeat(45);
     fs::create_dir(v.0.join(&folder)).unwrap();
     let common = "p".repeat(160);
@@ -14,7 +14,7 @@ fn snapshot_picker_round_trips_original_paths_after_restart_and_deletion() {
     ];
     for (i, rel) in paths.iter().enumerate() {
         fs::write(v.0.join(rel), format!("live {i}")).unwrap();
-        app.snap_new(rel.as_ref(), format!("saved {i}").as_bytes())
+        app.core.vault.snap_new(rel.as_ref(), format!("saved {i}").as_bytes())
             .unwrap();
     }
     drop(app);
@@ -31,7 +31,7 @@ fn snapshot_picker_round_trips_original_paths_after_restart_and_deletion() {
     );
     for selected in choices {
         let i = paths.iter().position(|p| p == &selected).unwrap();
-        let snapshots = app.snapshots(selected.as_ref());
+        let snapshots = app.core.vault.snapshots(selected.as_ref());
         assert_eq!(snapshots.len(), 1);
         let text = fs::read_to_string(&snapshots[0].path).unwrap();
         assert_eq!(text, format!("saved {i}"));
@@ -46,7 +46,7 @@ fn snapshot_picker_round_trips_original_paths_after_restart_and_deletion() {
 fn import_advances_over_dangling_links_and_a_late_file_without_recopying_forever() {
     thread_local! { static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     let (v, mut app) = Vault::open("import-collisions", &[("attachment.bin", b"attachment")]);
-    app.attach_folder = "assets".into();
+    app.core.vault.config.attach_folder = "assets".into();
     let assets = v.0.join("assets");
     fs::create_dir(&assets).unwrap();
     for name in ["attachment.bin", "attachment 1.bin"] {
@@ -101,7 +101,7 @@ fn restore_short_write(name: &str, original: &str, snapshot: &str, prefix: usize
                     yaml_rust2::Yaml::Boolean(true),
                 );
             });
-            app.dirty.insert(rel.into(), Instant::now());
+            app.core.vault.dirty_mut().insert(rel.into(), Instant::now());
         }
         _ => unreachable!(),
     }
@@ -119,10 +119,10 @@ fn restore_short_write(name: &str, original: &str, snapshot: &str, prefix: usize
         "visible document truncated"
     );
     assert_eq!(app.pending_text(rel).as_deref(), Some(pending.as_str()));
-    assert!(app.conflicts.contains(&rel.to_path_buf()) && app.error.is_some());
+    assert!(app.core.vault.conflicts().contains(&rel.to_path_buf()) && app.error.is_some());
     app.restore_snapshot(rel, snapshot);
     app.flush();
-    assert!(app.conflicts.is_empty() && !app.dirty.contains_key(rel));
+    assert!(app.core.vault.conflicts().is_empty() && !app.core.vault.dirty().contains_key(rel));
     drop(app);
     let mut app = App::new();
     assert!(app.open_vault(v.0.clone()));
@@ -433,19 +433,19 @@ fn rename_refuses_a_destination_taken_after_the_check() {
 #[test]
 fn failed_snapshot_prunes_nothing() {
     let (_v, mut app) = Vault::open("snapshot-prune", &[("N.md", b"note")]);
-    let _cleanup = Vault(app.recovery_dir().unwrap());
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     app.shot = None;
-    let old = app.snap_dir(Path::new("N.md")).unwrap().join("1.md");
+    let old = app.core.vault.snap_dir(Path::new("N.md")).unwrap().join("1.md");
     fs::create_dir_all(old.parent().unwrap()).unwrap();
     fs::write(&old, "old").unwrap();
     SHORT_COPY.set(Some(0));
-    app.snapshot(Path::new("N.md"), "new");
+    app.core.vault.snapshot(Path::new("N.md"), "new");
     assert!(SHORT_COPY.take().is_none(), "the fault never reached the snapshot's writer");
     assert_eq!(fs::read(&old).unwrap(), b"old");
-    assert_eq!(app.snapshots(Path::new("N.md")).len(), 1);
-    app.snapshot(Path::new("N.md"), "new"); // kept this time: now the old one may go
+    assert_eq!(app.core.vault.snapshots(Path::new("N.md")).len(), 1);
+    app.core.vault.snapshot(Path::new("N.md"), "new"); // kept this time: now the old one may go
     assert!(!old.exists());
-    assert_eq!(app.snapshots(Path::new("N.md")).len(), 1);
+    assert_eq!(app.core.vault.snapshots(Path::new("N.md")).len(), 1);
 }
 
 #[test]

@@ -25,10 +25,10 @@ fn read(vault: &Vault, file: &str) -> String {
 }
 
 fn assert_links(app: &App, file: &str, to: &str, count: usize) {
-    let links = &app.note(Path::new(file)).unwrap().links;
+    let links = &app.core.vault.note(Path::new(file)).unwrap().links;
     assert_eq!(links.len(), count, "{file}: {links:?}");
     for link in links {
-        assert_eq!(app.resolve(link).as_deref(), Some(Path::new(to)), "{file}: {link}");
+        assert_eq!(app.core.vault.resolve(link).as_deref(), Some(Path::new(to)), "{file}: {link}");
     }
 }
 
@@ -37,7 +37,7 @@ fn code_examples_are_neither_counted_nor_renamed() {
     let (vault, mut app) = Vault::open("code-rename", &[("Old.md", SOURCE.as_bytes()), ("Guide.md", guide("Old").as_bytes()), ("Examples.md", EXAMPLES.as_bytes())]);
     assert_links(&app, "Guide.md", "Old.md", 8);
     assert_links(&app, "Examples.md", "Old.md", 0);
-    let back: Vec<_> = app.backlinks(Path::new("Old.md")).iter().map(|n| rel_str(&n.rel)).collect();
+    let back: Vec<_> = app.core.vault.backlinks(Path::new("Old.md")).iter().map(|n| rel_str(&n.rel)).collect();
     assert_eq!(back, ["Guide.md"], "a note that only shows how to link does not link");
 
     app.rename("Old.md".into(), "New".into());
@@ -110,13 +110,13 @@ fn merge_leaves_code_examples_and_retargets_cards_in_open_and_closed_canvases() 
     }
     assert_canvas_eq(&serde_json::to_value(&app.canvases[Path::new("Open.canvas")].doc).unwrap(), &expected);
     assert!(!app.canvases.contains_key(Path::new("Closed.canvas")), "a board without a tab is let go once its cards are saved");
-    assert!(app.dirty.is_empty() && !vault.0.join(".Other.md.saving").exists(), "a whole merge leaves nothing behind");
+    assert!(app.core.vault.dirty().is_empty() && !vault.0.join(".Other.md.saving").exists(), "a whole merge leaves nothing behind");
 }
 
 fn reopen(root: &Path) -> App {
     let mut app = App::new();
     assert!(app.open_vault(root.into()));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     app
 }
 
@@ -132,7 +132,7 @@ fn assert_finished(vault: &Vault, mut expected: serde_json::Value) {
         assert_eq!(read(vault, "Refs.md"), "[[Other]] `[[Old]]`");
         assert!(!vault.0.join("Old.md").exists() && vault.0.join(".trash/Old.md").is_file());
         assert!(!vault.0.join(".Other.md.saving").exists(), "the record goes once links and cards are on disk");
-        assert!(app.dirty.is_empty() && app.conflicts.is_empty() && app.error.is_none(), "{:?}", app.error);
+        assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty() && app.error.is_none(), "{:?}", app.error);
     }
 }
 
@@ -167,7 +167,7 @@ fn merge_with_blocked_board(name: &str, sync: bool) {
         fs::write(&path, serde_json::to_vec(&expected).unwrap()).unwrap();
         // the retry meets the other version: that one is not written over
         app.flush();
-        if app.conflicts.iter().any(|p| p == Path::new("Closed.canvas")) {
+        if app.core.vault.conflicts().iter().any(|p| p == Path::new("Closed.canvas")) {
             assert_eq!(board(&fs::read(&path).unwrap()), expected);
             assert!(vault.0.join(".Other.md.saving/journal").is_file(), "the record stays while the conflict is open");
         }

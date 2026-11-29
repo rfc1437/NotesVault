@@ -1,0 +1,717 @@
+//! The reading view of a note in the terminal: its blocks (`notes_core::md::doc`) as lines of
+//! styled text, wrapped to the width they are shown at, with the links in them (for `n`/`N`
+//! and Enter) and the row each block starts on (for a link to a heading, and the outline).
+//! What a terminal cannot draw (pictures, PDFs, sound, diagrams) is a line that names it; a
+//! base is its view as a table of text (`crate::base`), a canvas an outline of its cards
+//! (`canvas_page`). The task boxes and the properties of the note are moved to like its
+//! links, to be checked and edited. What the user folded (`folds`) is left out, as the
+//! window leaves it out.
+use crate::theme::Theme;
+use notes_core::mathtext;
+use notes_core::md::doc::{self, Embedded, Kind, Marker};
+use notes_core::md::{Span as Md, footnote_num, inline_note_index, spans, strip_block_id};
+use notes_core::props::{self, Val};
+use notes_core::vault::Vault;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use std::path::Path;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// Where a link leads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// a wiki link or an embedded note: followed by `Command::OpenLink`
+    Wiki(String),
+    /// a web address: shown, not opened (the terminal may be on another machine)
+    Url(String),
+    /// the task box of this line of the note (not of a note embedded in it): checked or
+    /// unchecked (`Command::ToggleTask`)
+    Task(usize),
+    /// a file of the vault: a row of a base, a file card of a canvas (`Command::Open`)
+    Open(std::path::PathBuf),
+    /// a property of the note (not of one embedded in it), by its key: edited
+    Prop(String),
+}
+
+/// A link (or task box) of the page, and the row its text starts on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub row: usize,
+    pub target: Target,
+}
+
+/// A note as it is shown: its lines, its links in their order, and for each block of the note
+/// (not of what it embeds) the line of the note it starts on and its row.
+#[derive(Default)]
+pub struct Page {
+    pub lines: Vec<Line<'static>>,
+    pub links: Vec<Link>,
+    pub rows: Vec<(usize, usize)>,
+}
+
+impl Page {
+    /// The row that shows line `line` of the note: that of the block it is in.
+    pub fn row_of(&self, line: usize) -> usize {
+        self.rows.iter().take_while(|(l, _)| *l <= line).last().map_or(0, |(_, r)| *r)
+    }
+
+    /// The line of the note the block shown at row `row` starts on (the first block where
+    /// the title or something embedded is shown there).
+    pub fn line_at(&self, row: usize) -> usize {
+        self.rows.iter().take_while(|(_, r)| *r <= row).last().or(self.rows.first()).map_or(0, |(l, _)| *l)
+    }
+}
+
+/// Embedded notes are shown in place this deep (as the window shows them); deeper, a line
+/// names them.
+const EMBED_DEPTH: u8 = 1;
+
+/// The page of the note `rel` (its title, then its text), `width` columns wide; the link
+/// `sel` is shown selected.
+#[cfg(test)]
+pub fn page(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Option<usize>) -> Page {
+    page_with(vault, rel, width, theme, sel, &[])
+}
+
+/// `page`, with what is folded at these lines of the note left out (`md::fold_end`; a
+/// callout's line opens or closes it).
+pub fn page_with(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Option<usize>, folds: &[usize]) -> Page {
+    let text = vault.note(rel).map(|n| n.text.as_str()).unwrap_or("");
+    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds, ix: None, this: rel };
+    let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
+    b.blank_line();
+    let lines: Vec<&str> = text.split('\n').collect();
+    b.blocks(text, &lines, 0, &lines, 0);
+    // (a note's last line break makes no empty line at its end)
+    while b.page.lines.len() > 1 && b.page.lines.last().is_some_and(|l| l.width() == 0) {
+        b.page.lines.pop();
+    }
+    b.page
+}
+
+/// The canvas `rel` (its text `text`) as an outline of its cards, `width` columns wide, the
+/// link `sel` selected: headed as what it is, its layout not shown.
+pub fn canvas_page(vault: &Vault, rel: &Path, text: &str, width: usize, theme: Theme, sel: Option<usize>) -> Page {
+    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel };
+    let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
+    b.emit(&[piece(notes_core::i18n::tr("Outline of a canvas — its layout is not shown."), theme.dim(), None)], vec![], vec![]);
+    b.blank_line();
+    match notes_core::canvas::canvas_doc(text) {
+        Some(doc) => b.canvas(&doc, 1),
+        None => b.emit(&[piece(notes_core::i18n::tr("This canvas could not be read. It is left as it is."), theme.error(), None)], vec![], vec![]),
+    }
+    b.page
+}
+
+/// A piece of inline text in one style, part of the link `link` if any.
+struct Piece {
+    text: String,
+    style: Style,
+    link: Option<usize>,
+}
+
+fn piece(text: &str, style: Style, link: Option<usize>) -> Piece {
+    Piece { text: text.to_string(), style, link }
+}
+
+fn width(spans: &[Span]) -> usize {
+    spans.iter().map(|s| s.content.width()).sum()
+}
+
+/// What the terminal is given of a character: a tab or another control character is a blank
+/// (it would move the cursor, or show nothing).
+fn shown_char(c: char) -> char {
+    if c.is_control() { ' ' } else { c }
+}
+
+/// A character of a line, in its style, part of a link or not.
+type Ch = (char, Style, Option<usize>);
+
+/// Lines, and the row each link in them starts on.
+type Wrapped = (Vec<Line<'static>>, Vec<(usize, usize)>);
+
+/// The pieces wrapped at blanks to `cols` columns, the first line after `first`, the others
+/// after `rest`; a word longer than a line is cut. With the row each link starts on.
+fn wrap(pieces: &[Piece], cols: usize, first: Vec<Span<'static>>, rest: Vec<Span<'static>>) -> Wrapped {
+    // the words, each a run of (char, style, link) without a blank; blanks between them
+    let mut words: Vec<(bool, Vec<Ch>)> = vec![];
+    for p in pieces {
+        for c in p.text.chars().map(shown_char) {
+            let space = c == ' ';
+            match words.last_mut() {
+                Some((s, w)) if *s == space => w.push((c, p.style, p.link)),
+                _ => words.push((space, vec![(c, p.style, p.link)])),
+            }
+        }
+    }
+    let mut lines = vec![];
+    let mut links: Vec<(usize, usize)> = vec![];
+    let mut cur = first;
+    let mut w = width(&cur);
+    let rest_w = width(&rest);
+    let mut content = false;
+    let mut gap: Vec<Ch> = vec![];
+    let cw = |c: char| c.width().unwrap_or(0);
+    let push = |cur: &mut Vec<Span<'static>>, c: char, st: Style| match cur.last_mut() {
+        Some(s) if s.style == st && !s.content.is_empty() => s.content.to_mut().push(c),
+        _ => cur.push(Span::styled(c.to_string(), st)),
+    };
+    for (space, word) in words {
+        if space {
+            if content {
+                gap.extend(word);
+            }
+            continue;
+        }
+        let ww: usize = word.iter().map(|(c, ..)| cw(*c)).sum();
+        let gw: usize = gap.iter().map(|(c, ..)| cw(*c)).sum();
+        if content && w + gw + ww > cols {
+            lines.push(Line::from(std::mem::replace(&mut cur, rest.clone())));
+            w = rest_w;
+            content = false;
+        } else {
+            for (c, st, _) in gap.iter() {
+                push(&mut cur, *c, *st);
+            }
+            w += gw;
+        }
+        gap.clear();
+        for (c, st, link) in word {
+            let n = cw(c);
+            if w + n > cols && content {
+                lines.push(Line::from(std::mem::replace(&mut cur, rest.clone())));
+                w = rest_w;
+            }
+            if let Some(l) = link
+                && !links.iter().any(|(k, _)| *k == l)
+            {
+                links.push((l, lines.len()));
+            }
+            push(&mut cur, c, st);
+            w += n;
+            content = true;
+        }
+    }
+    lines.push(Line::from(cur));
+    (lines, links)
+}
+
+/// Text cut or filled with blanks to `w` columns.
+fn fit(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
+    let mut out = vec![];
+    let mut at = 0;
+    for s in spans {
+        let mut t = String::new();
+        for c in s.content.chars() {
+            let n = c.width().unwrap_or(0);
+            if at + n > w {
+                break;
+            }
+            t.push(c);
+            at += n;
+        }
+        out.push(Span::styled(t, s.style));
+    }
+    if at < w {
+        out.push(Span::raw(" ".repeat(w - at)));
+    }
+    out
+}
+
+struct Builder<'a> {
+    vault: &'a Vault,
+    theme: Theme,
+    sel: Option<usize>,
+    width: usize,
+    /// what stands before every line here: the bars of the embeds and callouts it is in
+    pre: Vec<Span<'static>>,
+    page: Page,
+    /// the last line is empty (or there is none yet)
+    blank: bool,
+    /// the lines of the note folded
+    folds: &'a [usize],
+    /// the index of the vault for Bases, read once for the page where it embeds a base
+    ix: Option<std::rc::Rc<notes_core::bases::expr::Index>>,
+    /// the note (or canvas) shown: what its embedded bases run for (`this`)
+    this: &'a Path,
+}
+
+impl Builder<'_> {
+    fn blank_line(&mut self) {
+        if !self.blank {
+            self.page.lines.push(Line::from(self.pre.clone()));
+            self.blank = true;
+        }
+    }
+
+    /// Lines of their own (cut to the width), each after `pre`.
+    fn raw(&mut self, line: Vec<Span<'static>>) {
+        let mut l = self.pre.clone();
+        l.extend(line);
+        self.page.lines.push(Line::from(l));
+        self.blank = false;
+    }
+
+    /// The pieces as wrapped lines: the first after `first`, the others after `rest` (and
+    /// all of them after `pre`).
+    fn emit(&mut self, pieces: &[Piece], first: Vec<Span<'static>>, rest: Vec<Span<'static>>) {
+        let mut f = self.pre.clone();
+        f.extend(first);
+        let mut r = self.pre.clone();
+        r.extend(rest);
+        let (lines, links) = wrap(pieces, self.width, f, r);
+        let base = self.page.lines.len();
+        for (l, row) in links {
+            self.page.links[l].row = base + row;
+        }
+        self.page.lines.extend(lines);
+        self.blank = false;
+    }
+
+    /// A new link to `target`: its number, and whether it is the one selected.
+    fn link(&mut self, target: Target) -> (usize, bool) {
+        self.page.links.push(Link { row: self.page.lines.len(), target });
+        let i = self.page.links.len() - 1;
+        (i, self.sel == Some(i))
+    }
+
+    /// The inline Markdown of `s` as pieces in the style `base`; `all`: the lines of the note
+    /// it is in (footnotes are numbered across them).
+    fn inline(&mut self, s: &str, base: Style, all: &[&str]) -> Vec<Piece> {
+        let th = self.theme;
+        let mut out = vec![];
+        for sp in spans(strip_block_id(s)) {
+            match sp {
+                Md::Text(t) => out.push(piece(t, base, None)),
+                Md::Bold(t) => out.push(piece(t, base.add_modifier(Modifier::BOLD), None)),
+                Md::Italic(t) => out.push(piece(t, base.add_modifier(Modifier::ITALIC), None)),
+                Md::Strike(t) => out.push(piece(t, base.patch(th.strike()), None)),
+                Md::Mark(t) => out.push(piece(t, base.patch(th.mark()), None)),
+                Md::Code(t) => out.push(piece(t, base.patch(th.code()), None)),
+                Md::Math(t) => out.push(piece(&mathtext::to_text(t), base.add_modifier(Modifier::ITALIC), None)),
+                Md::Foot(id) => {
+                    let n = match id.strip_prefix('\u{1}') {
+                        Some(txt) => footnote_num(all, &format!("^{}", inline_note_index(all, txt))),
+                        None => footnote_num(all, &id),
+                    };
+                    let label = if n > 0 { n.to_string() } else { id.trim_start_matches('\u{1}').chars().take(3).collect() };
+                    out.push(piece(&format!("[{label}]"), base.patch(th.accent()), None));
+                    // an inline note is written nowhere else (the window shows it on hover)
+                    if let Some(txt) = id.strip_prefix('\u{1}') {
+                        out.push(piece(&format!(" ({txt})"), base.patch(th.dim()), None));
+                    }
+                }
+                Md::Wiki(t, l) => {
+                    let file = t.split('#').next().unwrap_or("");
+                    let exists = file.is_empty() || self.vault.resolve(file).is_some();
+                    let (i, sel) = self.link(Target::Wiki(t.clone()));
+                    let st = base.patch(th.link(exists));
+                    out.push(piece(&l, if sel { st.patch(th.selected()) } else { st }, Some(i)));
+                }
+                Md::Url(l, u) => {
+                    let (i, sel) = self.link(Target::Url(u.to_string()));
+                    let st = base.patch(th.url());
+                    out.push(piece(l, if sel { st.patch(th.selected()) } else { st }, Some(i)));
+                }
+                Md::Tag(t) => out.push(piece(t, base.patch(th.tag()), None)),
+            }
+        }
+        out
+    }
+
+    /// One line that stands for what the terminal cannot show: its kind (in the language of
+    /// the app) and its name.
+    fn placeholder(&mut self, kind: &str, name: &str) {
+        let p = [piece(&format!("▢ {}: {name}", notes_core::i18n::tr(kind)), self.theme.placeholder(), None)];
+        self.emit(&p, vec![], vec![Span::raw("  ")]);
+    }
+
+    /// The blocks of `lines`, which start at line `first` of the note; `all`: every line of
+    /// it, `text` its whole text; `depth`: how deep in embeds this is.
+    fn blocks(&mut self, text: &str, lines: &[&str], first: usize, all: &[&str], depth: u8) {
+        let th = self.theme;
+        // what the folds hide: from the line after each one folded to its end
+        let hidden: Vec<(usize, usize)> = if depth == 0 { self.folds.iter().map(|&f| (f + 1, notes_core::md::fold_end(all, f))).collect() } else { vec![] };
+        for b in doc::parse(lines, first) {
+            let line = b.line;
+            if hidden.iter().any(|(a, e)| (*a..*e).contains(&line)) {
+                continue;
+            }
+            // folded here: its first line stands for it, marked
+            let folded = depth == 0 && self.folds.contains(&line) && notes_core::md::fold_end(all, line) > line + 1;
+            let more = |p: &mut Vec<Piece>| {
+                if folded {
+                    p.push(piece(" …", th.dim(), None));
+                }
+            };
+            if depth == 0 {
+                self.page.rows.push((b.line, self.page.lines.len()));
+            }
+            match b.kind {
+                Kind::FrontMatter(rows) => self.properties(text, rows, depth == 0),
+                Kind::Heading { level, text } => {
+                    self.blank_line();
+                    if depth == 0 {
+                        // (the row of a heading is its own, below the space before it)
+                        if let Some(r) = self.page.rows.last_mut() {
+                            r.1 = self.page.lines.len();
+                        }
+                    }
+                    let mut p = self.inline(text, th.heading(level), all);
+                    more(&mut p);
+                    self.emit(&p, vec![], vec![]);
+                }
+                Kind::Text(line) => {
+                    let p = self.inline(line, Style::new(), all);
+                    self.emit(&p, vec![], vec![]);
+                }
+                Kind::Blank => self.blank_line(),
+                Kind::Rule => self.raw(vec![Span::styled("─".repeat(self.width.saturating_sub(width(&self.pre))), th.dim())]),
+                Kind::Item { level, marker, text } => {
+                    let indent = "  ".repeat(level);
+                    let (mark, body) = match marker {
+                        Marker::Bullet => (Span::styled(format!("{} ", ["•", "◦", "▪"][level % 3]), th.accent()), Style::new()),
+                        Marker::Ordered(n) => (Span::styled(format!("{n} "), th.dim()), Style::new()),
+                        Marker::Task(false) => (Span::styled("[ ] ", th.accent()), Style::new()),
+                        Marker::Task(true) => (Span::styled("[x] ", th.accent()), th.strike()),
+                    };
+                    let rest = vec![Span::raw(format!("{indent}{}", " ".repeat(mark.content.width())))];
+                    let mut first = vec![Span::raw(indent), mark];
+                    // a task of the note itself can be moved to and checked: its box is its "link"
+                    if matches!(marker, Marker::Task(_)) && depth == 0 {
+                        let (_, sel) = self.link(Target::Task(line));
+                        if sel {
+                            let boxed = first[1].content.trim_end().to_string();
+                            first.splice(1.., [Span::styled(boxed, th.accent().patch(th.selected())), Span::raw(" ")]);
+                        }
+                    }
+                    let mut p = self.inline(text, body, all);
+                    more(&mut p);
+                    self.emit(&p, first, rest);
+                }
+                Kind::Quote(q) => {
+                    let bar = || vec![Span::styled("│ ", th.accent())];
+                    let p = self.inline(q, Style::new(), all);
+                    self.emit(&p, bar(), bar());
+                }
+                Kind::Callout { kind, title, folded, body } => {
+                    // (the line of a callout in the folds turns it the other way, as in the window)
+                    let folded = folded != (depth == 0 && self.folds.contains(&line));
+                    let st = th.callout(kind);
+                    let bar = || vec![Span::styled("▌ ", st)];
+                    let arrow = if body.is_empty() {
+                        ""
+                    } else if folded {
+                        "▸ "
+                    } else {
+                        "▾ "
+                    };
+                    let mut p = vec![piece(arrow, st, None)];
+                    p.extend(self.inline(&title, st, all));
+                    self.emit(&p, bar(), bar());
+                    if !folded {
+                        for l in body {
+                            let p = self.inline(l, Style::new(), all);
+                            self.emit(&p, bar(), bar());
+                        }
+                    }
+                }
+                Kind::Code { lang, lines } => self.code(lang, &lines),
+                Kind::Math(src) => {
+                    let t = mathtext::to_text(&src);
+                    let free = self.width.saturating_sub(width(&self.pre) + t.width()) / 2;
+                    let p = [piece(t.trim(), Style::new().add_modifier(Modifier::ITALIC), None)];
+                    self.emit(&p, vec![Span::raw(" ".repeat(free))], vec![]);
+                }
+                Kind::Mermaid(src) => {
+                    let (n, e) = notes_core::mermaid::parse(&src).map_or((0, 0), |c| (c.nodes.len(), c.edges.len()));
+                    let count = |n: usize, one: &str, more: &str| format!("{n} {}", notes_core::i18n::tr(if n == 1 { one } else { more }));
+                    self.placeholder("diagram", &notes_core::i18n::tr("mermaid flowchart ({}, {})").replacen("{}", &count(n, "box", "boxes"), 1).replacen("{}", &count(e, "arrow", "arrows"), 1));
+                }
+                Kind::Base(yaml) => self.base(&yaml, None),
+                Kind::Footnote { id, text } => {
+                    let n = footnote_num(all, id);
+                    let label = format!("{}. ", if n > 0 { n.to_string() } else { id.to_string() });
+                    let rest = vec![Span::raw(" ".repeat(label.width()))];
+                    let p = self.inline(text, th.dim(), all);
+                    self.emit(&p, vec![Span::styled(label, th.dim())], rest);
+                }
+                Kind::Embed { target, file, frag, .. } => self.embed(&target, &file, frag.as_deref(), depth),
+                Kind::Table(rows) => self.table(&rows, all),
+            }
+        }
+    }
+
+    /// The front matter as a list of properties, as the window shows them: by type (the items
+    /// of a list, tags marked, a date as the window writes it, a checkbox ticked or not; its
+    /// lines as they are where YAML does not read them). `own`: of the note shown (not of one
+    /// embedded), each row moved to as a link, to be edited (`Target::Prop`).
+    fn properties(&mut self, text: &str, rows: Vec<(String, &str)>, own: bool) {
+        let th = self.theme;
+        let props: Vec<(String, Vec<Piece>)> = match props::parse(text) {
+            Some((props, _)) => props
+                .into_iter()
+                .map(|p| {
+                    let k = props::kind(&p);
+                    let v = match (&p.val, k) {
+                        (_, props::Kind::Tags) => props::tag_items(&p.val).into_iter().map(|t| piece(&t, th.tag(), None)).collect(),
+                        (Val::List(_), _) => props::items(&p.val).into_iter().map(|t| piece(&t, Style::new(), None)).collect(),
+                        (Val::Text(s, _), props::Kind::Bool) => vec![piece(if s == "true" { "[x]" } else { "[ ]" }, th.accent(), None)],
+                        (Val::Text(s, _), props::Kind::Date) => vec![piece(&props::ymd(s).map_or(s.clone(), |d| d.strftime("%b %-d, %Y").to_string()), Style::new(), None)],
+                        (Val::Text(s, _), props::Kind::Text | props::Kind::List) if s.is_empty() => vec![piece(notes_core::i18n::tr("Empty"), th.dim(), None)],
+                        (Val::Text(s, _), _) => vec![piece(s, Style::new(), None)],
+                        (Val::Raw(lines), _) => vec![piece(&lines.iter().skip(1).map(|l| l.trim()).collect::<Vec<_>>().join(" "), th.dim(), None)],
+                    };
+                    // the items of a list one after the other, a comma between them
+                    let mut out = vec![];
+                    for (i, it) in v.into_iter().enumerate() {
+                        if i > 0 {
+                            out.push(piece(", ", Style::new(), None));
+                        }
+                        out.push(it);
+                    }
+                    (p.key, out)
+                })
+                .collect(),
+            None => rows.into_iter().map(|(k, v)| (k, vec![piece(v, Style::new(), None)])).collect(),
+        };
+        self.raw(vec![Span::styled(notes_core::i18n::tr("Properties").to_string(), th.dim())]);
+        let kw = props.iter().map(|(k, _)| k.width()).max().unwrap_or(0).min(16);
+        for (k, v) in props {
+            // (a line that is no entry, kept as it is, is no property to edit)
+            let sel = (own && !k.is_empty()).then(|| self.link(Target::Prop(k.clone()))).is_some_and(|(_, sel)| sel);
+            let key = fit(vec![Span::styled(k, if sel { th.dim().patch(th.selected()) } else { th.dim() })], kw);
+            let mut first = vec![Span::raw("  ")];
+            first.extend(key);
+            first.push(Span::raw("  "));
+            let rest = vec![Span::raw(" ".repeat(kw + 4))];
+            self.emit(&v, first, rest);
+        }
+        self.blank = false;
+        self.blank_line();
+    }
+
+    /// A base embedded in the note (```` ```base ```` or `![[x.base#View]]`): the view named,
+    /// else the first, as a table that fits the width; each row a link to its note.
+    fn base(&mut self, yaml: &str, view: Option<&str>) {
+        let b = notes_core::bases::Base::parse(yaml);
+        let vi = view.and_then(|v| b.views.iter().position(|x| x.name == v)).unwrap_or(0);
+        let ix = self.ix.get_or_insert_with(|| self.vault.base_index_now()).clone();
+        let t = notes_core::bases::table::table(&b, vi, &ix, ix.rel_index(self.this), true);
+        let room = self.width.saturating_sub(width(&self.pre));
+        // the rows are links: which one is selected is known once they are counted
+        let first_link = self.page.links.len();
+        let sel = self.sel.filter(|s| *s >= first_link).map(|s| s - first_link);
+        let d = crate::base::draw(&t, self.theme, room, 0, true, sel);
+        let base = self.page.lines.len();
+        for (row, rel) in d.rows {
+            self.page.links.push(Link { row: base + row, target: Target::Open(rel) });
+        }
+        for l in d.lines {
+            self.raw(l.spans);
+        }
+    }
+
+    /// The cards of a canvas in reading order, its arrows after them (`canvas::outline`):
+    /// a group as a heading over its cards, a text card as Markdown, a file card and a web
+    /// card as links.
+    fn canvas(&mut self, doc: &notes_core::canvas::Doc, depth: u8) {
+        use notes_core::canvas::Card;
+        let th = self.theme;
+        let (cards, edges) = notes_core::canvas::outline(doc);
+        if cards.is_empty() {
+            let p = [piece(notes_core::i18n::tr("No cards on this canvas."), th.dim(), None)];
+            self.emit(&p, vec![], vec![]);
+        }
+        for c in cards {
+            let indent = "  ".repeat(c.depth);
+            match &c.card {
+                Card::Group(label) => {
+                    self.blank_line();
+                    let p = [piece(&format!("{indent}▣ {label}"), th.heading(3), None)];
+                    self.emit(&p, vec![], vec![]);
+                }
+                Card::Text(text) => {
+                    self.pre.push(Span::raw(format!("{indent}│ ")));
+                    let lines: Vec<&str> = text.split('\n').collect();
+                    self.blank = false;
+                    self.blocks(text, &lines, 0, &lines, depth.max(1));
+                    if self.blank {
+                        self.page.lines.pop();
+                    }
+                    self.pre.pop();
+                    self.blank = false;
+                }
+                Card::File(f) => {
+                    let exists = self.vault.resolve(f).is_some() || self.vault.files.iter().any(|p| notes_core::paths::rel_str(p) == *f);
+                    let (i, sel) = self.link(Target::Wiki(f.clone()));
+                    let st = th.link(exists);
+                    let p = [piece(&format!("{indent}▤ "), th.dim(), None), piece(f, if sel { st.patch(th.selected()) } else { st }, Some(i))];
+                    self.emit(&p, vec![], vec![Span::raw(format!("{indent}  "))]);
+                }
+                Card::Link(u) => {
+                    let (i, sel) = self.link(Target::Url(u.clone()));
+                    let st = th.url();
+                    let p = [piece(&format!("{indent}↗ "), th.dim(), None), piece(u, if sel { st.patch(th.selected()) } else { st }, Some(i))];
+                    self.emit(&p, vec![], vec![Span::raw(format!("{indent}  "))]);
+                }
+                Card::Other(kind) => self.placeholder(kind, ""),
+            }
+        }
+        if !edges.is_empty() {
+            self.blank_line();
+            self.raw(vec![Span::styled(notes_core::i18n::tr("Arrows").to_string(), th.dim())]);
+            for (a, b, label) in edges {
+                let label = label.map(|l| format!(" ({l})")).unwrap_or_default();
+                let p = [piece(&format!("{a} → {b}{label}"), Style::new(), None)];
+                self.emit(&p, vec![Span::raw("  ")], vec![Span::raw("    ")]);
+            }
+        }
+    }
+
+    /// A code block in a frame, its lines cut into pieces of the width (not wrapped at words).
+    fn code(&mut self, lang: &str, lines: &[&str]) {
+        let th = self.theme;
+        let inner = self.width.saturating_sub(width(&self.pre) + 2).max(1);
+        let head = if lang.is_empty() { "╭".to_string() } else { format!("╭─ {lang} ") };
+        let fill = (inner + 2).saturating_sub(head.width());
+        self.raw(vec![Span::styled(format!("{head}{}", "─".repeat(fill)), th.dim())]);
+        for l in lines {
+            let l = l.replace('\t', "    ");
+            let mut chunk = String::new();
+            let mut w = 0;
+            let mut out = vec![];
+            for c in l.chars().map(shown_char) {
+                let n = c.width().unwrap_or(0);
+                if w + n > inner {
+                    out.push(std::mem::take(&mut chunk));
+                    w = 0;
+                }
+                chunk.push(c);
+                w += n;
+            }
+            out.push(chunk);
+            for part in out {
+                self.raw(vec![Span::styled("│ ", th.dim()), Span::styled(part, th.code())]);
+            }
+        }
+        self.raw(vec![Span::styled(format!("╰{}", "─".repeat(inner + 1)), th.dim())]);
+    }
+
+    /// `![[target]]`: a note in place (with a bar, under its name), or a line naming what is
+    /// embedded where the terminal cannot show it.
+    fn embed(&mut self, target: &str, file: &str, frag: Option<&str>, depth: u8) {
+        let th = self.theme;
+        let rel = self.vault.resolve(file);
+        let name = rel.as_ref().and_then(|r| r.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
+        let with_frag = |n: &str| match frag {
+            Some(f) => format!("{n} › {}", f.trim_start_matches('^')),
+            None => n.to_string(),
+        };
+        match doc::embedded(file, rel.as_deref()) {
+            Embedded::Missing => {
+                let p = [piece(&notes_core::i18n::tr("“{}” could not be found.").replace("{}", target), th.dim().add_modifier(Modifier::ITALIC), None)];
+                self.emit(&p, vec![], vec![]);
+            }
+            Embedded::Base => match rel.as_deref().and_then(|r| self.vault.doc_text(r)) {
+                Some(yaml) => {
+                    let st = th.accent().add_modifier(Modifier::BOLD);
+                    self.emit(&[piece(&format!("▦ {}", with_frag(&name)), st, None)], vec![], vec![]);
+                    self.base(&yaml, frag);
+                }
+                None => self.placeholder("base", &with_frag(&name)),
+            },
+            Embedded::Image => self.placeholder("image", &name),
+            Embedded::Pdf => self.placeholder("PDF", &name),
+            Embedded::Audio => self.placeholder("audio", &name),
+            Embedded::Canvas if depth >= EMBED_DEPTH => self.placeholder("canvas", &name),
+            Embedded::Canvas => match rel.as_deref().and_then(|r| self.vault.doc_text(r)).and_then(|t| notes_core::canvas::canvas_doc(&t)) {
+                Some(doc) => {
+                    let (i, sel) = self.link(Target::Wiki(target.to_string()));
+                    let st = th.accent().add_modifier(Modifier::BOLD);
+                    self.pre.push(Span::styled("┃ ", th.accent()));
+                    self.emit(&[piece(&format!("▦ {name}"), if sel { st.patch(th.selected()) } else { st }, Some(i))], vec![], vec![]);
+                    self.canvas(&doc, depth + 1);
+                    self.pre.pop();
+                    self.blank = false;
+                }
+                None => self.placeholder("canvas", &name),
+            },
+            Embedded::Other => self.placeholder("file", &name),
+            Embedded::Note if depth >= EMBED_DEPTH => {
+                let stem = rel.as_ref().and_then(|r| r.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.placeholder("note", &with_frag(&stem));
+            }
+            Embedded::Note => {
+                let rel = rel.expect("a note that is there");
+                let text = self.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
+                let stem = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let title = match frag {
+                    Some(f) => format!("{stem} > {}", f.trim_start_matches('^')),
+                    None => stem,
+                };
+                let (i, sel) = self.link(Target::Wiki(target.to_string()));
+                let st = th.accent().add_modifier(Modifier::BOLD);
+                let bar = Span::styled("┃ ", th.accent());
+                self.pre.push(bar);
+                self.emit(&[piece(&title, if sel { st.patch(th.selected()) } else { st }, Some(i))], vec![], vec![]);
+                let lines: Vec<&str> = text.split('\n').collect();
+                let (s, e) = doc::embed_range(&text, &lines, frag);
+                self.blank = false;
+                self.blocks(&text, &lines[s..e], s, &lines, depth + 1);
+                // (the empty line its text ends with stays outside)
+                if self.blank {
+                    self.page.lines.pop();
+                }
+                self.pre.pop();
+                self.blank = false;
+            }
+        }
+    }
+
+    /// A table in columns: each as wide as its widest cell where the width allows, else the
+    /// widest ones narrower (their cells wrapped); the header bold, a rule under it.
+    fn table(&mut self, rows: &[Vec<String>], all: &[&str]) {
+        let th = self.theme;
+        let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if cols == 0 {
+            return;
+        }
+        let cells: Vec<Vec<Vec<Piece>>> =
+            rows.iter().enumerate().map(|(r, row)| (0..cols).map(|c| self.inline(row.get(c).map_or("", String::as_str), if r == 0 { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() }, all)).collect()).collect();
+        let natural = |c: usize| cells.iter().map(|row| row[c].iter().map(|p| p.text.width()).sum::<usize>()).max().unwrap_or(0).max(1);
+        let mut colw: Vec<usize> = (0..cols).map(natural).collect();
+        let avail = self.width.saturating_sub(width(&self.pre) + 3 * (cols - 1)).max(cols * 3);
+        while colw.iter().sum::<usize>() > avail {
+            let (i, w) = colw.iter().enumerate().max_by_key(|(_, w)| **w).map(|(i, w)| (i, *w)).unwrap();
+            if w <= 3 {
+                break;
+            }
+            colw[i] = w - 1;
+        }
+        for (r, row) in cells.iter().enumerate() {
+            let wrapped: Vec<Wrapped> = row.iter().zip(&colw).map(|(p, w)| wrap(p, *w, vec![], vec![])).collect();
+            let height = wrapped.iter().map(|(l, _)| l.len()).max().unwrap_or(1);
+            let base = self.page.lines.len();
+            for (l, k) in wrapped.iter().flat_map(|(_, links)| links) {
+                self.page.links[*l].row = base + k;
+            }
+            for k in 0..height {
+                let mut line = vec![];
+                for (c, ((lines, _), w)) in wrapped.iter().zip(&colw).enumerate() {
+                    if c > 0 {
+                        line.push(Span::styled(" │ ", th.dim()));
+                    }
+                    line.extend(fit(lines.get(k).map(|l| l.spans.clone()).unwrap_or_default(), *w));
+                }
+                self.raw(line);
+            }
+            if r == 0 && rows.len() > 1 {
+                let rule: Vec<String> = colw.iter().map(|w| "─".repeat(*w)).collect();
+                self.raw(vec![Span::styled(rule.join("─┼─"), th.dim())]);
+            }
+        }
+    }
+}

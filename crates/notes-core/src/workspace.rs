@@ -1,0 +1,237 @@
+//! What is open, whatever the frontend: the tabs of the vault (what each shows, in which
+//! mode), the active one, back and forward, the files opened recently and the bookmarks.
+//! Changed by the commands (`crate::app::Core::run`); the session text (`session`) is what
+//! the settings keep of the tabs of each vault, so both frontends bring back the same ones.
+//! What a frontend shows of a tab beside this (scroll position, editor, layout of panes) is
+//! its own, kept by `TabS::id` or by the file.
+use crate::paths::{rel_str, rel_text, text_path};
+use std::path::{Path, PathBuf};
+
+/// How a note is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Live,
+    Source,
+    Reading,
+}
+
+/// What a tab shows.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Tab {
+    Empty,
+    Note(PathBuf),
+    Canvas(PathBuf),
+    Base(PathBuf),
+    File(PathBuf),
+    Graph,
+    /// web viewer with its address
+    Web(String),
+}
+
+impl Tab {
+    /// The tab that shows the file `rel`, by its extension.
+    pub fn of_file(rel: PathBuf) -> Tab {
+        let s = rel_str(&rel).to_lowercase();
+        if s.ends_with(".md") {
+            Tab::Note(rel)
+        } else if s.ends_with(".canvas") {
+            Tab::Canvas(rel)
+        } else if s.ends_with(".base") {
+            Tab::Base(rel)
+        } else {
+            Tab::File(rel)
+        }
+    }
+
+    /// The file it shows.
+    pub fn file(&self) -> Option<&PathBuf> {
+        match self {
+            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn file_mut(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+/// The title of a tab, as the tab strip shows it.
+pub fn tab_title(t: &Tab) -> String {
+    match t {
+        Tab::Note(r) | Tab::Canvas(r) | Tab::Base(r) | Tab::File(r) => r.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        Tab::Graph => crate::i18n::tr("Graph view").into(),
+        Tab::Empty => crate::i18n::tr("New tab").into(),
+        Tab::Web(u) => u.split("://").nth(1).unwrap_or(u).split('/').next().unwrap_or(u).to_string(),
+    }
+}
+
+/// One tab: what it shows, and how.
+pub struct TabS {
+    pub tab: Tab,
+    pub mode: Mode,
+    /// Which tab this is, whatever it shows and wherever it stands: what belongs to the tab
+    /// itself (the address being typed, the web page) is kept by it. No two tabs share one.
+    pub id: u64,
+}
+
+impl TabS {
+    pub fn new(tab: Tab, mode: Mode) -> Self {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        TabS { tab, mode, id: N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
+    }
+}
+
+/// The tabs, their history and what else is opened (see the module).
+pub struct Workspace {
+    pub tabs: Vec<TabS>,
+    pub active: usize,
+    pub hist: Vec<Tab>,
+    pub hist_pos: usize,
+    /// recently opened files (absolute paths), newest first
+    pub recent: Vec<PathBuf>,
+    /// (vault, file in it)
+    pub bookmarks: Vec<(PathBuf, PathBuf)>,
+    /// the mode new tabs get
+    pub default_mode: Mode,
+    /// new tabs show the note for reading
+    pub default_reading: bool,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Workspace { tabs: vec![], active: 0, hist: vec![], hist_pos: 0, recent: vec![], bookmarks: vec![], default_mode: Mode::Live, default_reading: false }
+    }
+}
+
+impl Workspace {
+    /// What the active tab shows.
+    pub fn tab(&self) -> Tab {
+        self.tabs.get(self.active).map(|t| t.tab.clone()).unwrap_or(Tab::Empty)
+    }
+    pub fn mode(&self) -> Mode {
+        self.tabs.get(self.active).map(|t| t.mode).unwrap_or(self.default_mode)
+    }
+    /// The file the active tab shows.
+    pub fn current(&self) -> Option<PathBuf> {
+        self.tab().file().cloned()
+    }
+    /// The mode a new tab on a file gets.
+    pub fn new_mode(&self) -> Mode {
+        if self.default_reading { Mode::Reading } else { self.default_mode }
+    }
+
+    /// Open tabs as text: first line the active index, then "mode<TAB>file" per tab.
+    pub fn session(&self) -> String {
+        let mut out = vec![self.active.to_string()];
+        for t in &self.tabs {
+            let mode = match t.mode {
+                Mode::Live => "live",
+                Mode::Source => "source",
+                Mode::Reading => "reading",
+            };
+            let what = match &t.tab {
+                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => rel_text(p),
+                Tab::Graph => "\u{1}graph".into(),
+                Tab::Web(u) => format!("\u{1}web:{u}"),
+                Tab::Empty => "\u{1}empty".into(),
+            };
+            out.push(format!("{mode}\t{what}"));
+        }
+        out.join("\n")
+    }
+
+    /// The tabs saved by `session` that are still there in the vault at `root` (files that
+    /// no longer exist are skipped), and which of them is the active one. None: no tab is left.
+    pub fn read_session(s: &str, root: &Path) -> Option<(Vec<(Tab, Mode)>, usize)> {
+        let mut lines = s.lines();
+        // the active index counts the saved lines: tabs before it may be gone by now
+        let saved: usize = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
+        let (mut active, mut tabs) = (0, vec![]);
+        for (i, l) in lines.enumerate() {
+            let Some((mode, what)) = l.split_once('\t') else { continue };
+            let mode = match mode {
+                "source" => Mode::Source,
+                "reading" => Mode::Reading,
+                _ => Mode::Live,
+            };
+            let tab = match what {
+                "\u{1}graph" => Tab::Graph,
+                w if w.starts_with("\u{1}web:") => Tab::Web(w["\u{1}web:".len()..].to_string()),
+                "\u{1}empty" => Tab::Empty,
+                // (a line that names a file outside the vault is no tab of the vault)
+                f => match text_path(f).filter(|f| crate::paths::inside(f) && root.join(f).is_file()) {
+                    Some(f) => Tab::of_file(f),
+                    None => continue,
+                },
+            };
+            if i <= saved {
+                active = tabs.len(); // the saved tab itself, or the nearest one before it that is left
+            }
+            tabs.push((tab, mode));
+        }
+        (!tabs.is_empty()).then_some((tabs, active))
+    }
+
+    /// Take the tab at `i` out of the strip; the last one leaves an empty tab.
+    pub fn take(&mut self, i: usize) -> Option<TabS> {
+        if i >= self.tabs.len() {
+            return None;
+        }
+        let tab = self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            self.tabs.push(TabS::new(Tab::Empty, self.default_mode));
+        }
+        if self.active >= i && self.active > 0 {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        Some(tab)
+    }
+
+    /// Put the tab at `from` into slot `to` of the current order (0 = first, `tabs.len()` = last).
+    /// The active tab stays active.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        let n = self.tabs.len();
+        if from >= n || to > n {
+            return;
+        }
+        let to = if to > from { to - 1 } else { to };
+        if to == from {
+            return;
+        }
+        let t = self.tabs.remove(from);
+        self.tabs.insert(to, t);
+        self.active = if self.active == from {
+            to
+        } else if from < self.active && self.active <= to {
+            self.active - 1
+        } else if to <= self.active && self.active < from {
+            self.active + 1
+        } else {
+            self.active
+        };
+    }
+
+    /// The files of the tabs, shown or in the history, follow a move (`remap`: old path ->
+    /// new path).
+    pub fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
+        for p in self.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.hist).filter_map(Tab::file_mut) {
+            if let Some(n) = remap(p) {
+                *p = n;
+            }
+        }
+    }
+
+    /// A tab whose file is `lost` shows nothing from now on.
+    pub fn lose(&mut self, lost: &dyn Fn(&Path) -> bool) {
+        for t in &mut self.tabs {
+            if t.tab.file().is_some_and(|p| lost(p)) {
+                t.tab = Tab::Empty;
+            }
+        }
+    }
+}

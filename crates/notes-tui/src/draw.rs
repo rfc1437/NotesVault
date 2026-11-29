@@ -1,0 +1,994 @@
+//! The screen, drawn anew from the state of the app each time (ratatui is immediate-mode
+//! like the window): the tab strip, the header with back/forward and where the note is, the
+//! file tree, the search or the bookmarks on the left, the note in the middle, backlinks,
+//! outgoing links, tags and outline on the right, the status bar, and over it all a picker,
+//! a prompt, a question, the help or the question about a conflict. The same parts as in the
+//! window, in the same places; on a narrow terminal the sidebars give way to the note.
+use crate::app::{App, Focus, LeftView, Look, Overlay, Question, RIGHT_VIEWS, RightView, SideRow};
+use crate::pick::{self, Field};
+use crate::keys;
+use edtui::{EditorTheme, EditorView, Highlight, Index2};
+use notes_core::md::Mark;
+use notes_core::i18n::tr;
+use notes_core::md::{is_image, is_media};
+use notes_core::paths::{rel_str, thousands, vault_name};
+use notes_core::workspace::{Tab, tab_title};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
+use unicode_width::UnicodeWidthStr;
+
+/// Below this the terminal is too small to show anything sensible.
+pub const MIN_W: u16 = 30;
+pub const MIN_H: u16 = 6;
+/// From this width on both sidebars fit beside the note; below `NARROW` only the panel
+/// with the focus is shown.
+pub const WIDE: u16 = 100;
+pub const NARROW: u16 = 60;
+/// The rows the notice over a note that could not be read takes.
+pub const NOTICE: usize = 2;
+
+/// Where each part of the screen is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Areas {
+    pub tabs: Rect,
+    pub header: Rect,
+    pub left: Option<Rect>,
+    /// where the note is; on a narrow terminal while a sidebar has the focus it is not shown
+    /// (`main_hidden`) and this is where it would be
+    pub main: Rect,
+    pub main_hidden: bool,
+    pub right: Option<Rect>,
+    pub status: Rect,
+}
+
+/// The parts of the screen `area` for the state of `app`; none where it is too small.
+pub fn layout(area: Rect, app: &App) -> Option<Areas> {
+    if area.width < MIN_W || area.height < MIN_H {
+        return None;
+    }
+    let [tabs, header, body, status] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    let (mut left, mut right) = (app.left, app.right);
+    if body.width < NARROW {
+        // one panel: the one with the focus
+        let only = |r: Rect| Some(r);
+        return Some(match app.focus {
+            Focus::Tree if left => Areas { tabs, header, left: only(body), main: body, main_hidden: true, right: None, status },
+            Focus::Right if right => Areas { tabs, header, left: None, main: body, main_hidden: true, right: only(body), status },
+            _ => Areas { tabs, header, left: None, main: body, main_hidden: false, right: None, status },
+        });
+    }
+    if body.width < WIDE && left && right {
+        // one sidebar beside the note: the one with the focus, else the left one
+        if app.focus == Focus::Right {
+            left = false;
+        } else {
+            right = false;
+        }
+    }
+    let side = (body.width / 4).clamp(22, 40);
+    let [l, main, r] = Layout::horizontal([Constraint::Length(if left { side } else { 0 }), Constraint::Min(1), Constraint::Length(if right { side } else { 0 })]).areas(body);
+    Some(Areas { tabs, header, left: left.then_some(l), main, main_hidden: false, right: right.then_some(r), status })
+}
+
+/// Where the text of the note goes in its area: a column of margin on either side.
+pub fn content(main: Rect) -> Rect {
+    if main.width > 4 { Rect { x: main.x + 1, width: main.width - 2, ..main } } else { main }
+}
+
+/// Where the text of a note or canvas goes: `content`, and no wider than a readable line
+/// where the settings ask for that (the window's "Readable line length"), in the middle.
+pub fn column(app: &App, main: Rect) -> Rect {
+    let r = content(main);
+    let note = matches!(app.core.ws.tab(), Tab::Note(_) | Tab::Canvas(_)) && app.recovery.is_none();
+    let w = crate::views::READABLE as u16;
+    if note && app.core.stored.readable && r.width > w { Rect { x: r.x + (r.width - w) / 2, width: w, ..r } } else { r }
+}
+
+/// Where the list of a sidebar goes: below its title, beside its border (on the right of the
+/// left one, on the left of the right one).
+pub fn list_area(panel: Rect, left: bool) -> Rect {
+    let x = if left { panel.x + 1 } else { panel.x + 2 };
+    Rect { x, y: panel.y + 1, width: panel.width.saturating_sub(3), height: panel.height.saturating_sub(1) }
+}
+
+pub fn draw(f: &mut Frame, app: &App) {
+    let area = f.area();
+    let Some(a) = layout(area, app) else {
+        let msg = format!("{} ({MIN_W}×{MIN_H})", tr("Terminal too small"));
+        f.render_widget(Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true }), area);
+        return;
+    };
+    tab_strip(f, app, a.tabs);
+    header(f, app, a.header);
+    if let Some(l) = a.left {
+        left(f, app, l);
+    }
+    if !a.main_hidden {
+        main(f, app, a.main);
+    }
+    if let Some(r) = a.right {
+        right(f, app, r);
+    }
+    status(f, app, a.status);
+    match &app.overlay {
+        Some(Overlay::Help { scroll }) => help(f, app, area, *scroll),
+        Some(Overlay::Picker(p)) => picker(f, app, area, p),
+        Some(Overlay::Prompt(p)) => prompt(f, app, area, p),
+        Some(Overlay::Confirm(rel)) => confirm(f, app, area, rel),
+        Some(Overlay::Ask(q)) => question(f, app, area, q),
+        None => {}
+    }
+    if let Some(rel) = app.core.vault.conflicts().first() {
+        conflict(f, app, area, rel);
+    }
+}
+
+/// The tabs as spans, with where each one stands (start and end column).
+fn tab_spans(app: &App) -> (Vec<Span<'static>>, Vec<(u16, u16)>) {
+    let th = app.theme;
+    let ws = &app.core.ws;
+    let mut spans = vec![];
+    let mut at = vec![];
+    let mut x = 0u16;
+    for (i, t) in ws.tabs.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled("│", th.dim()));
+            x += 1;
+        }
+        // (an edit of it waits to be saved)
+        let unsaved = t.tab.file().is_some_and(|p| app.core.vault.dirty().contains_key(p));
+        let text = format!(" {}{} ", tab_title(&t.tab), if unsaved { " ●" } else { "" });
+        let w = text.width() as u16;
+        let st = if i == ws.active { th.bar().patch(th.bold()) } else { Style::new() };
+        spans.push(Span::styled(text, st));
+        at.push((x, x + w));
+        x += w;
+    }
+    (spans, at)
+}
+
+/// How far the tab strip is scrolled for the active tab to be in sight.
+fn tab_shift(at: &[(u16, u16)], active: usize, width: u16) -> u16 {
+    at.get(active).map_or(0, |(_, end)| end.saturating_sub(width))
+}
+
+/// The tab at column `x` of the tab strip `area`.
+pub fn tab_at(app: &App, area: Rect, x: u16) -> Option<usize> {
+    let (_, at) = tab_spans(app);
+    let x = x - area.x + tab_shift(&at, app.core.ws.active, area.width);
+    at.iter().position(|(a, b)| (*a..*b).contains(&x))
+}
+
+fn tab_strip(f: &mut Frame, app: &App, r: Rect) {
+    let (spans, at) = tab_spans(app);
+    let shift = tab_shift(&at, app.core.ws.active, r.width);
+    f.render_widget(Paragraph::new(Line::from(spans)).scroll((0, shift)), r);
+}
+
+/// Back and forward (dim where there is nothing to go to), and where the file shown is: its
+/// folders, then its name.
+fn header(f: &mut Frame, app: &App, r: Rect) {
+    let th = app.theme;
+    let ws = &app.core.ws;
+    let on = |yes: bool| if yes { Style::new() } else { th.dim() };
+    let mut spans = vec![Span::raw(" "), Span::styled("‹", on(ws.hist_pos > 0)), Span::raw(" "), Span::styled("›", on(ws.hist_pos + 1 < ws.hist.len())), Span::raw("  ")];
+    let tab = ws.tab();
+    match tab.file() {
+        Some(cur) => {
+            for c in cur.parent().into_iter().flat_map(|p| p.components()) {
+                spans.push(Span::styled(c.as_os_str().to_string_lossy().into_owned(), th.dim()));
+                spans.push(Span::styled(" / ", th.dim()));
+            }
+            spans.push(Span::styled(cur.file_stem().unwrap_or_default().to_string_lossy().into_owned(), th.bold()));
+            if app.core.bookmarked(cur) {
+                spans.push(Span::styled(" ★", th.accent()));
+            }
+        }
+        None => spans.push(Span::styled(tab_title(&tab), th.bold())),
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), r);
+}
+
+/// The title of a panel: shown as selected while it has the focus.
+fn panel_title(app: &App, title: &str, focused: bool) -> Span<'static> {
+    Span::styled(format!(" {title} "), if focused { app.theme.bar().patch(app.theme.bold()) } else { app.theme.bold() })
+}
+
+/// One row of a list, its style over the whole width.
+fn row(f: &mut Frame, area: Rect, k: usize, line: Line<'static>) {
+    let r = Rect { y: area.y + k as u16, height: 1, ..area };
+    f.render_widget(line, r);
+}
+
+/// The titles of the views of a sidebar, the one shown selected: all by their names where
+/// they fit, else the others by their signs.
+fn views_line(app: &App, views: &[(&str, &str, bool)], focused: bool, width: u16) -> Line<'static> {
+    let th = app.theme;
+    let full = views.iter().map(|(n, _, _)| tr(n).width() + 3).sum::<usize>() <= width as usize;
+    let mut spans = vec![];
+    for (i, (name, sign, on)) in views.iter().enumerate() {
+        if full && i > 0 {
+            spans.push(Span::styled("·", th.dim()));
+        }
+        spans.push(match (full, *on) {
+            (true, true) => panel_title(app, tr(name), focused),
+            (true, false) => Span::styled(format!(" {} ", tr(name)), th.dim()),
+            (false, true) => panel_title(app, &format!("{sign} {}", tr(name)), focused),
+            (false, false) => Span::styled(format!(" {sign}"), th.dim()),
+        });
+    }
+    Line::from(spans)
+}
+
+/// The left sidebar: its views (Files, Search, Bookmarks), the one shown below.
+fn left(f: &mut Frame, app: &App, r: Rect) {
+    let th = app.theme;
+    f.render_widget(Block::new().borders(Borders::RIGHT).border_style(th.dim()), r);
+    let focused = app.focus == Focus::Tree;
+    let w = r.width.saturating_sub(1);
+    let v = app.left_view;
+    let views = [("Files", "▤", v == LeftView::Files), ("Search", "/", v == LeftView::Search), ("Bookmarks", "★", v == LeftView::Bookmarks)];
+    f.render_widget(views_line(app, &views, focused, w), Rect { height: 1, width: w, ..r });
+    let list = list_area(r, true);
+    match v {
+        LeftView::Files => tree(f, app, list, focused),
+        LeftView::Bookmarks => side_list(f, app, list, app.mark_rows(), app.mark_sel, focused),
+        LeftView::Search => {
+            // the line typed into, then the results
+            let typing = focused && app.search_typing && app.overlay.is_none();
+            let line = Rect { height: 1.min(list.height), ..list };
+            let lead = Span::styled("/ ", th.accent());
+            if app.search.text.is_empty() && !typing {
+                f.render_widget(Line::from(vec![lead, Span::styled(tr("Search…"), th.dim())]), line);
+            } else {
+                field(f, app, line, lead, &app.search, typing);
+            }
+            side_list(f, app, inset(list, 1), app.search_rows(), app.search_sel, focused && !app.search_typing);
+        }
+    }
+}
+
+/// A line typed into, after `lead`: cut at its start where it is longer than its place, the
+/// whole text marked where it is selected, the terminal's cursor in it where it has the keys.
+fn field(f: &mut Frame, app: &App, r: Rect, lead: Span<'static>, fd: &Field, keys: bool) {
+    let room = (r.width as usize).saturating_sub(lead.content.width() + 1);
+    let before: String = fd.text.chars().take(fd.at).collect();
+    // (the start gives way for the cursor)
+    let skip = before.width().saturating_sub(room);
+    let mut shown = String::new();
+    let mut gone = 0;
+    for c in fd.text.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        if gone < skip {
+            gone += cw;
+            continue;
+        }
+        shown.push(c);
+    }
+    let cursor_x = r.x + lead.content.width() as u16 + before.width().saturating_sub(gone) as u16;
+    let st = if fd.all { app.theme.mark() } else { Style::new() };
+    f.render_widget(Line::from(vec![lead, Span::styled(cut(&shown, room), st)]), r);
+    if keys {
+        f.set_cursor_position((cursor_x.min(r.right().saturating_sub(1)), r.y));
+    }
+}
+
+/// A list of a sidebar (`SideRow`s): the entry `sel` selected (of those that lead
+/// somewhere) and kept in sight; what stands at the right end of a row where there is room.
+fn side_list(f: &mut Frame, app: &App, list: Rect, rows: Vec<SideRow>, sel: usize, focused: bool) {
+    let th = app.theme;
+    let (lines, top) = side_lines(app, rows, sel, list);
+    for (k, (line, entry)) in lines.into_iter().enumerate().skip(top).take(list.height as usize) {
+        let line = if entry == Some(sel) { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };
+        row(f, list, k - top, line);
+    }
+}
+
+/// The lines of a sidebar list as `side_list` shows them in `list`, each with the entry it
+/// is (of those that lead somewhere), and the first one in sight.
+fn side_lines(app: &App, rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<(Line<'static>, Option<usize>)>, usize) {
+    let th = app.theme;
+    let h = list.height as usize;
+    let w = list.width as usize;
+    let q = app.search.text.to_lowercase();
+    let mut k = 0;
+    let mut at = 0;
+    let mut lines: Vec<(Line<'static>, Option<usize>)> = vec![];
+    for r in rows {
+        let entry = r.go.is_some().then(|| {
+            k += 1;
+            k - 1
+        });
+        if entry == Some(sel) {
+            at = lines.len();
+        }
+        if r.look == Look::Note && r.text.width() > w {
+            // what a note says is wrapped, not cut
+            for l in wrap_words(&r.text, w) {
+                lines.push((Line::styled(l, th.dim()), None));
+            }
+            continue;
+        }
+        let extra = if r.extra.is_empty() || r.text.width() + r.extra.width() + 2 > w { String::new() } else { r.extra };
+        let room = w.saturating_sub(if extra.is_empty() { 0 } else { extra.width() + 2 });
+        let text = if r.look == Look::Hit { cut(&near(&r.text, &q, room), room) } else { cut(&r.text, room) };
+        let mut spans = match r.look {
+            Look::Head => vec![Span::styled(text, th.bold())],
+            Look::Note | Look::Sub => vec![Span::styled(text, th.dim())],
+            Look::Item => vec![Span::styled(text, th.accent())],
+            Look::Plain => vec![Span::raw(text)],
+            Look::Missing => vec![Span::styled(text, th.dim().add_modifier(ratatui::style::Modifier::ITALIC))],
+            Look::Hit => marked(&text, &q, th.dim(), th.mark()),
+        };
+        if !extra.is_empty() {
+            let pad = w.saturating_sub(spans.iter().map(|s| s.content.width()).sum::<usize>() + extra.width());
+            spans.push(Span::raw(" ".repeat(pad)));
+            spans.push(Span::styled(extra, th.dim()));
+        }
+        lines.push((Line::from(spans), entry));
+    }
+    let top = (at + 2).saturating_sub(h).min(lines.len().saturating_sub(h));
+    (lines, top)
+}
+
+/// The entry of a sidebar list shown in `list` at the row `y` of the screen (a click).
+pub fn side_pick(rows: Vec<SideRow>, list: Rect, sel: usize, y: u16) -> Option<usize> {
+    if !(list.y..list.bottom()).contains(&y) {
+        return None;
+    }
+    // (the layout does not hang on the colours: any app's theme makes the same lines)
+    let (lines, top) = side_lines_plain(rows, sel, list);
+    lines.get(top + (y - list.y) as usize).copied().flatten()
+}
+
+/// `side_lines` without the styles: which entry each line is, and the first in sight.
+fn side_lines_plain(rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<Option<usize>>, usize) {
+    let (h, w) = (list.height as usize, list.width as usize);
+    let (mut k, mut at, mut out) = (0, 0, vec![]);
+    for r in rows {
+        let entry = r.go.is_some().then(|| {
+            k += 1;
+            k - 1
+        });
+        if entry == Some(sel) {
+            at = out.len();
+        }
+        if r.look == Look::Note && r.text.width() > w {
+            out.extend(wrap_words(&r.text, w).into_iter().map(|_| None));
+            continue;
+        }
+        out.push(entry);
+    }
+    let top = (at + 2).saturating_sub(h).min(out.len().saturating_sub(h));
+    (out, top)
+}
+
+/// A line found by the search, begun later where what was found would stand past `w`
+/// columns: a few words before it stay, an ellipsis for what is left out.
+fn near(text: &str, q: &str, w: usize) -> String {
+    let low = text.to_lowercase();
+    let Some(i) = low.find(q).filter(|_| low.len() == text.len() && !q.is_empty()) else { return text.to_string() };
+    if text[..i].width() + q.width() < w {
+        return text.to_string();
+    }
+    // the indent, then from a third of the width before what was found
+    let lead = text.len() - text.trim_start().len();
+    let keep = (w.saturating_sub(q.width() + lead + 1)) / 3;
+    let mut from = i;
+    while from > lead && text[from..i].width() < keep {
+        from -= 1;
+        while !text.is_char_boundary(from) {
+            from -= 1;
+        }
+    }
+    format!("{}…{}", &text[..lead], &text[from..])
+}
+
+/// `text` in lines of `w` columns at most, broken at blanks (a word longer than that cut).
+fn wrap_words(text: &str, w: usize) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut cur = String::new();
+    for word in text.split(' ') {
+        if !cur.is_empty() && cur.width() + 1 + word.width() > w {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    out.push(cur);
+    out.into_iter().map(|l| cut(&l, w)).collect()
+}
+
+/// `text` with every place `q` (lower case) is in it marked.
+fn marked(text: &str, q: &str, base: Style, mark: Style) -> Vec<Span<'static>> {
+    let low = text.to_lowercase();
+    // (where lower case changes the length of a character, nothing is marked)
+    if q.is_empty() || low.len() != text.len() {
+        return vec![Span::styled(text.to_string(), base)];
+    }
+    let mut out = vec![];
+    let mut from = 0;
+    while let Some(i) = low[from..].find(q).map(|i| i + from) {
+        if !text.is_char_boundary(i) || !text.is_char_boundary(i + q.len()) {
+            break;
+        }
+        out.push(Span::styled(text[from..i].to_string(), base));
+        out.push(Span::styled(text[i..i + q.len()].to_string(), mark));
+        from = i + q.len();
+    }
+    out.push(Span::styled(text[from..].to_string(), base));
+    out
+}
+
+fn tree(f: &mut Frame, app: &App, list: Rect, focused: bool) {
+    let th = app.theme;
+    if app.core.vault.root.is_none() {
+        f.render_widget(Paragraph::new(tr("No vault is open.")).style(th.dim()), list);
+        return;
+    }
+    let rows = app.tree_rows();
+    let sel = app.tree_index(&rows);
+    let h = list.height as usize;
+    let top = app.tree_top.min(rows.len().saturating_sub(h));
+    let cur = app.core.ws.current();
+    for (k, rw) in rows.iter().enumerate().skip(top).take(h) {
+        let mut spans = vec![Span::raw("  ".repeat(rw.depth))];
+        match rw.open {
+            Some(open) => spans.push(Span::styled(format!("{} {}", if open { "▾" } else { "▸" }, rw.name), th.bold())),
+            None => {
+                let st = if cur.as_ref() == Some(&rw.path) { th.accent().patch(th.bold()) } else { Style::new() };
+                spans.push(Span::styled(format!("  {}", rw.name), st));
+                if !rw.badge.is_empty() {
+                    spans.push(Span::raw(" "));
+                    spans.push(Span::styled(rw.badge.clone(), th.badge()));
+                }
+            }
+        }
+        let line = Line::from(spans);
+        let line = if k == sel { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };
+        row(f, list, k - top, line);
+    }
+}
+
+/// What a tab shows that the terminal cannot: its kind, said with the name of the file.
+pub fn kind_of(tab: &Tab) -> &'static str {
+    match tab {
+        Tab::Canvas(_) => "Canvas",
+        Tab::Base(_) => "Base",
+        Tab::Graph => "Graph view",
+        Tab::Web(_) => "Web page",
+        Tab::File(p) => {
+            let n = rel_str(p);
+            if is_image(&n) {
+                "Image"
+            } else if n.to_lowercase().ends_with(".pdf") {
+                "PDF"
+            } else if is_media(&n) {
+                "Audio"
+            } else {
+                // (not "File": that is the window's menu, „Ablage“ in German)
+                "Attachment"
+            }
+        }
+        Tab::Note(_) => "Note",
+        Tab::Empty => "New tab",
+    }
+}
+
+fn main(f: &mut Frame, app: &App, r: Rect) {
+    let th = app.theme;
+    let tab = app.core.ws.tab();
+    if app.recovery.is_some() {
+        return recovery(f, app, r);
+    }
+    match &tab {
+        Tab::Note(_) if app.editor().is_some() => editor(f, app, r),
+        Tab::Base(_) => base_tab(f, app, r),
+        Tab::Note(_) | Tab::Canvas(_) => {
+            let mut r = r;
+            if let Tab::Note(rel) = &tab
+                && app.unreadable()
+            {
+                let text = tr("“{}” could not be read. It is shown as far as it was read, and stays untouched: it cannot be edited.").replace("{}", &rel_str(rel));
+                f.render_widget(Paragraph::new(Line::styled(text, th.error())).wrap(ratatui::widgets::Wrap { trim: true }), Rect { height: (NOTICE as u16 - 1).min(r.height), ..column(app, r) });
+                r = inset(r, NOTICE as u16);
+            }
+            let find = app.find_of();
+            if let Some(fd) = find {
+                // the find, on the last row of the note's place
+                let line = Rect { y: r.bottom().saturating_sub(1), height: 1.min(r.height), ..column(app, r) };
+                let hits = app.find_hits();
+                let count = if fd.field.text.is_empty() { String::new() } else if hits.is_empty() { format!("  {}", tr("No matches.")) } else { format!("  {} / {}", fd.at.min(hits.len() - 1) + 1, hits.len()) };
+                let room = Rect { width: line.width.saturating_sub(count.width() as u16), ..line };
+                field(f, app, room, Span::styled(format!("{} ", tr("Find:")), th.accent()), &fd.field, app.focus == Focus::Main && app.overlay.is_none());
+                f.render_widget(Line::styled(count, th.dim()), Rect { x: room.right(), width: line.width - room.width, ..line });
+                r = Rect { height: r.height.saturating_sub(1), ..r };
+            }
+            let Some(page) = app.page() else { return };
+            let h = r.height as usize;
+            let scroll = app.view().scroll.min(page.lines.len().saturating_sub(h));
+            let hits = if find.is_some() { app.find_hits() } else { vec![] };
+            let at = find.map_or(usize::MAX, |fd| fd.at.min(hits.len().saturating_sub(1)));
+            let lines: Vec<Line> = page
+                .lines
+                .iter()
+                .enumerate()
+                .skip(scroll)
+                .take(h)
+                .map(|(row, l)| {
+                    let mine: Vec<(usize, usize, bool)> = hits.iter().enumerate().filter(|(_, h)| h.0 == row).map(|(i, h)| (h.1, h.2, i == at)).collect();
+                    if mine.is_empty() { l.clone() } else { mark_ranges(l, &mine, th.mark(), th.selected()) }
+                })
+                .collect();
+            f.render_widget(Paragraph::new(lines), column(app, r));
+            if page.lines.len() > h {
+                let mut st = ScrollbarState::new(page.lines.len().saturating_sub(h)).viewport_content_length(h).position(scroll);
+                let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(ratatui::symbols::scrollbar::VERTICAL).begin_symbol(None).end_symbol(None).track_symbol(Some(" ")).style(th.dim());
+                f.render_stateful_widget(bar, r, &mut st);
+            }
+        }
+        Tab::Empty => {
+            let text = if app.core.vault.root.is_none() {
+                let mut l = vec![Line::styled(tr("No vault is open."), th.bold()), Line::raw(""), Line::raw(tr("Start the terminal app with a vault folder:")), Line::styled("  notes-vault-tui <folder>", th.accent()), Line::styled("  notes-vault --tui <folder>", th.accent())];
+                if !app.core.vaults.is_empty() {
+                    l.push(Line::raw(""));
+                    l.push(Line::raw(tr("Known vaults:")));
+                    l.extend(app.core.vaults.iter().map(|v| Line::styled(format!("  {}", v.display()), th.dim())));
+                }
+                l
+            } else {
+                vec![Line::styled(tr("New tab"), th.bold()), Line::raw(""), Line::raw(tr("Open a note from the file tree: Tab to go there, Enter to open.")), Line::styled(tr("? shows the keys."), th.dim())]
+            };
+            f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), inset(content(r), 1));
+        }
+        other => {
+            let name = match other {
+                Tab::Web(u) => u.clone(),
+                Tab::Graph => tab_title(other),
+                t => t.file().map(|p| rel_str(p)).unwrap_or_default(),
+            };
+            let text = vec![
+                Line::styled(format!("▢ {}", tr(kind_of(other))), th.placeholder().patch(th.bold())),
+                Line::raw(name),
+                Line::raw(""),
+                Line::raw(tr("The terminal cannot show this yet.")),
+                Line::styled(tr("Open it in the window: notes-vault without --tui."), th.dim()),
+            ];
+            let w = r.width.saturating_sub(4).min(64);
+            let b = Rect { x: r.x + (r.width - w) / 2, y: r.y + r.height.saturating_sub(9) / 3, width: w, height: 9.min(r.height) };
+            f.render_widget(Paragraph::new(text).block(Block::bordered().border_style(th.dim())).wrap(ratatui::widgets::Wrap { trim: false }), b);
+        }
+    }
+}
+
+/// The editor of the note, its text wrapped at the width of the note; the cursor shown while
+/// it has the focus; the completion under the cursor.
+fn editor(f: &mut Frame, app: &App, r: Rect) {
+    let th = app.theme;
+    let Some(ed) = app.editor() else { return };
+    let focused = app.focus == Focus::Main && app.overlay.is_none() && app.core.vault.conflicts().is_empty();
+    let mut theme = EditorTheme::default().base(Style::new()).cursor_style(th.selected()).selection_style(th.mark()).line_numbers_style(th.dim()).hide_status_line();
+    if !focused {
+        theme = theme.hide_cursor();
+    }
+    let offer = app.offer();
+    let mut st = ed.state.borrow_mut();
+    // the Markdown marked (`md::source_marks`) in what can be in sight after drawing: where it
+    // was, or around the cursor where the view moves to it
+    let h = r.height as usize;
+    let (top, row) = (st.viewport_offset().1, st.cursor.row);
+    let rows = top.min(row.saturating_sub(h))..(top + h).max(row + h);
+    let marks = app.core.vault.note(&ed.rel).map(|n| notes_core::md::source_marks(&n.text, rows)).unwrap_or_default();
+    let style = |m: Mark| match m {
+        Mark::Heading(l) => th.heading(l),
+        Mark::Link => th.link(true),
+        Mark::Code => th.code(),
+        Mark::Tag => th.tag(),
+    };
+    st.set_highlights(marks.into_iter().map(|(l, a, b, m)| Highlight::new(Index2::new(l, a), Index2::new(l, b.saturating_sub(1)), style(m))).collect());
+    f.render_widget(EditorView::new(&mut st).theme(theme).wrap(true).tab_width(4), column(app, r));
+    let (Some(o), Some(at)) = (offer, st.cursor_screen_position()) else { return };
+    let sel = ed.pick.min(o.items.len() - 1);
+    let shown: Vec<String> = o.items.iter().map(|(n, _)| n.split_once('#').map_or(n.clone(), |(a, b)| format!("{a} › {b}"))).collect();
+    let w = (shown.iter().map(|s| s.width()).max().unwrap_or(0) as u16 + 4).min(r.width).max(12);
+    let h = (shown.len() as u16 + 2).min(r.height);
+    // under what is typed (its first entry under it), else over it; kept inside the note
+    let y = if at.y + 1 + h <= r.bottom() { at.y + 1 } else { at.y.saturating_sub(h).max(r.y) };
+    let x = at.x.saturating_sub(o.query.width() as u16 + 2).min(r.right().saturating_sub(w)).max(r.x);
+    let b = Rect { x, y, width: w, height: h };
+    let lines: Vec<Line> = shown.into_iter().enumerate().map(|(i, s)| Line::styled(format!(" {s} "), if i == sel { th.selected() } else { Style::new() })).collect();
+    f.render_widget(Clear, b);
+    f.render_widget(Paragraph::new(lines).block(Block::bordered().border_style(th.dim())), b);
+}
+
+pub fn inset(r: Rect, by: u16) -> Rect {
+    Rect { y: r.y + by.min(r.height), height: r.height.saturating_sub(by), ..r }
+}
+
+fn right(f: &mut Frame, app: &App, r: Rect) {
+    let th = app.theme;
+    f.render_widget(Block::new().borders(Borders::LEFT).border_style(th.dim()), r);
+    let focused = app.focus == Focus::Right;
+    let w = r.width.saturating_sub(1);
+    let views: Vec<(&str, &str, bool)> = RIGHT_VIEWS
+        .iter()
+        .map(|v| {
+            let (name, sign) = match v {
+                RightView::Backlinks => ("Backlinks", "←"),
+                RightView::Outgoing => ("Outgoing", "→"),
+                RightView::Tags => ("Tags", "#"),
+                RightView::Outline => ("Outline", "≡"),
+            };
+            (name, sign, *v == app.right_view)
+        })
+        .collect();
+    f.render_widget(views_line(app, &views, focused, w), Rect { x: r.x + 1, height: 1, width: w, ..r });
+    side_list(f, app, list_area(r, false), app.right_rows(), app.right_sel, focused);
+}
+
+/// The mode, the message (or a hint), and for a note its backlinks, words and characters, and
+/// the vault's name.
+fn status(f: &mut Frame, app: &App, r: Rect) {
+    let th = app.theme;
+    let mut right = String::new();
+    if let Tab::Note(rel) = app.core.ws.tab()
+        && let Some(n) = app.core.vault.note(&rel)
+    {
+        let (words, chars) = notes_core::md::counts(&n.text);
+        let back = app.core.vault.backlinks(&rel).len();
+        right = format!("{back} {}  {} {}  {} {}  ", tr("backlinks"), thousands(words), tr("words"), thousands(chars), tr("characters"));
+    }
+    // the vim mode of the editor shown (READ: the reading view), and whether its edits are saved
+    let ed = app.editor();
+    let mode = Span::styled(format!(" {} ", tr(ed.map_or("READ", |e| e.vim().name()))), th.bar().patch(th.bold()));
+    let saved = ed.map(|e| {
+        let v = &app.core.vault;
+        if v.conflicts().contains(&e.rel) {
+            Span::styled(format!(" {} ", tr("● held")), th.error())
+        } else if v.dirty().contains_key(&e.rel) {
+            Span::styled(format!(" {} ", tr("● unsaved")), th.bold())
+        } else {
+            Span::styled(format!(" {} ", tr("saved")), th.dim())
+        }
+    });
+    let mode_w = mode.content.width() + saved.as_ref().map_or(0, |s| s.content.width());
+    // (where they leave too little room for the message, the counts give way)
+    if (r.width as usize).saturating_sub(right.width() + mode_w) < 24 {
+        right.clear();
+    }
+    if let Some(v) = &app.core.vault.root {
+        right.push_str(&vault_name(v));
+        right.push(' ');
+    }
+    let free = (r.width as usize).saturating_sub(right.width() + mode_w + 1);
+    let (text, st) = match (&app.msg, app.core.vault.watch_error()) {
+        (Some(m), _) => (m.text.clone(), if m.error { th.error() } else { th.bold() }),
+        (None, Some(w)) => (w.to_string(), th.error()),
+        (None, None) if app.window_key => (tr("Ctrl-w: h tree, l right sidebar, w next panel, c close tab").to_string(), th.bold()),
+        (None, None) if ed.is_some() => (tr("F1 keys, Esc reading view").to_string(), th.dim()),
+        (None, None) => (tr("? keys").to_string(), th.dim()),
+    };
+    let text = cut(&format!(" {text} "), free);
+    let pad = free.saturating_sub(text.width());
+    let mut spans = vec![mode];
+    spans.extend(saved);
+    spans.extend([Span::raw(" "), Span::styled(text, st), Span::raw(" ".repeat(pad)), Span::styled(right, th.dim())]);
+    let line = Line::from(spans);
+    f.render_widget(line, r);
+}
+
+/// `s` cut to `w` columns, with an ellipsis where it was cut.
+fn cut(s: &str, w: usize) -> String {
+    if s.width() <= w {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.width() + unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) + 1 > w {
+            break;
+        }
+        out.push(c);
+    }
+    if w > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// The keys, from the table the keys are looked up in.
+fn help(f: &mut Frame, app: &App, area: Rect, scroll: usize) {
+    let th = app.theme;
+    let w = area.width.saturating_sub(4).min(76);
+    let h = area.height.saturating_sub(2);
+    let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + 1, width: w, height: h };
+    let groups = keys::help();
+    let kw = groups.iter().flat_map(|(_, rows)| rows).map(|(k, _)| k.width()).max().unwrap_or(0).min(30);
+    let mut lines = vec![];
+    for (ctx, rows) in groups {
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
+        lines.push(Line::styled(tr(ctx.title()), th.heading(2)));
+        if let Some(n) = ctx.note() {
+            lines.push(Line::styled(format!("  {}", tr(n)), th.dim()));
+        }
+        // two short rows side by side where both fit in half the width (it is a long list)
+        let half = (w.saturating_sub(4) / 2) as usize;
+        let gkw = rows.iter().map(|(k, _)| k.width()).max().unwrap_or(0).min(kw);
+        let fits = |(k, what): &(String, &str)| 2 + gkw.max(k.width()) + 2 + tr(what).width() + 2 <= half;
+        let mut i = 0;
+        while i < rows.len() {
+            let (k, what) = &rows[i];
+            if fits(&rows[i]) && rows.get(i + 1).is_some_and(fits) {
+                let (k2, what2) = &rows[i + 1];
+                let left = format!("  {}  {}", pad(k, gkw), tr(what));
+                lines.push(Line::from(vec![Span::styled(format!("  {}", pad(k, gkw)), th.accent()), Span::raw("  "), Span::raw(pad(tr(what), half.saturating_sub(left.width() - tr(what).width()))), Span::styled(pad(k2, gkw), th.accent()), Span::raw("  "), Span::raw(tr(what2))]));
+                i += 2;
+                continue;
+            }
+            lines.push(Line::from(vec![Span::styled(format!("  {}", pad(k, gkw)), th.accent()), Span::raw("  "), Span::raw(tr(what))]));
+            i += 1;
+        }
+    }
+    let max = lines.len().saturating_sub(h.saturating_sub(2) as usize);
+    f.render_widget(Clear, r);
+    let title = format!(" {} ", tr("Keys — Esc, q or ? closes"));
+    // (the notes of the editor are long: they wrap, and may scroll a little less far)
+    f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title)).wrap(ratatui::widgets::Wrap { trim: false }).scroll((scroll.min(max) as u16, 0)), r);
+}
+
+/// The question about a file changed on disk while it was edited here, as in the window: one
+/// file after the other, in the order of `Vault::conflicts`. No other key is taken meanwhile.
+fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
+    let th = app.theme;
+    let w = area.width.saturating_sub(4).min(64);
+    let text = vec![
+        Line::raw(tr("“{}” was changed by another program while it was being edited here.").replace("{}", &rel_str(rel))),
+        Line::raw(""),
+        Line::styled(tr("Reload takes the version on disk and drops the changes made here. Overwrite keeps the version shown here and drops the outside changes."), th.dim()),
+        Line::raw(""),
+        Line::from(vec![Span::styled("r", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Reload"))), Span::styled("o", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Overwrite")))]),
+    ];
+    let inner = w.saturating_sub(4).max(1) as usize;
+    let rows: usize = text.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
+    // (a row to spare: words wrap a little later than characters would)
+    let h = (rows as u16 + 3).min(area.height);
+    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
+    let title = format!(" {} ", tr("File changed on disk"));
+    f.render_widget(Clear, b);
+    let block = Block::bordered().title(Span::styled(title, th.bold())).border_style(th.error()).padding(ratatui::widgets::Padding::horizontal(1));
+    f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
+}
+
+/// A box over the screen: `w` wide at most, `h` high, centred, near the top (as the window's
+/// palette stands), with a title and keys in its border.
+fn dialog(f: &mut Frame, app: &App, area: Rect, (w, h): (u16, u16), title: &str, keys: &str, border: Style) -> Rect {
+    let th = app.theme;
+    let w = area.width.saturating_sub(4).min(w).max(1);
+    let h = h.min(area.height.saturating_sub(2)).max(3);
+    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + 2.min(area.height.saturating_sub(h)), width: w, height: h };
+    f.render_widget(Clear, b);
+    let mut block = Block::bordered().border_style(border).title(Span::styled(format!(" {} ", tr(title)), th.bold()));
+    if !keys.is_empty() {
+        block = block.title_bottom(Line::styled(format!(" {keys} "), th.dim()).right_aligned());
+    }
+    let inner = block.inner(b);
+    f.render_widget(block, b);
+    Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner }
+}
+
+/// A picker: the line typed into, a rule, the entries that match (the one selected kept in
+/// sight), each with what stands beside it (its key, its folder) at the right end.
+fn picker(f: &mut Frame, app: &App, area: Rect, p: &pick::Picker) {
+    let th = app.theme;
+    let items = pick::items(app, p);
+    let rows = app.picker_rows();
+    let h = items.len().clamp(1, rows) as u16 + 4;
+    let keys = format!("Enter {} · Ctrl-t {} · Esc {}", tr("take"), tr("new tab"), tr("close"));
+    let inner = dialog(f, app, area, (76, h), p.kind.title(), &keys, th.dim());
+    let line = Rect { height: 1, ..inner };
+    if p.field.text.is_empty() {
+        f.render_widget(Line::from(vec![Span::styled("› ", th.accent()), Span::styled(tr(p.kind.hint()), th.dim())]), line);
+        f.set_cursor_position((line.x + 2, line.y));
+    } else {
+        field(f, app, line, Span::styled("› ", th.accent()), &p.field, true);
+    }
+    f.render_widget(Line::styled("─".repeat(inner.width as usize), th.dim()), Rect { y: inner.y + 1, ..line });
+    let list = inset(inner, 2);
+    if items.is_empty() {
+        f.render_widget(Line::styled(tr("No matches."), th.dim()), Rect { height: 1, ..list });
+        return;
+    }
+    let sel = p.sel.min(items.len() - 1);
+    let n = list.height as usize;
+    let top = (sel + 1).saturating_sub(n);
+    let w = list.width as usize;
+    for (k, it) in items.into_iter().enumerate().skip(top).take(n) {
+        let hint = cut(&it.hint, w / 2);
+        let name = cut(&it.name, w.saturating_sub(hint.width() + 2));
+        let pad = w.saturating_sub(name.width() + hint.width());
+        let line = Line::from(vec![Span::raw(name), Span::raw(" ".repeat(pad)), Span::styled(hint, th.dim())]);
+        row(f, list, k - top, if k == sel { line.style(th.selected()) } else { line });
+    }
+}
+
+/// A prompt for one text: the line typed into, and under it why the last answer was not
+/// taken, or what to type.
+fn prompt(f: &mut Frame, app: &App, area: Rect, p: &pick::Prompt) {
+    let th = app.theme;
+    let keys = format!("Enter {} · Esc {}", tr("done"), tr("cancel"));
+    let inner = dialog(f, app, area, (64, 5), p.title(app), &keys, th.dim());
+    let line = Rect { height: 1, ..inner };
+    field(f, app, line, Span::styled("› ", th.accent()), &p.field, true);
+    let under = match &p.error {
+        Some(e) => Line::styled(e.clone(), th.error()),
+        None => Line::styled(p.hint(app), th.dim()),
+    };
+    f.render_widget(Paragraph::new(under).wrap(ratatui::widgets::Wrap { trim: true }), inset(inner, 1));
+}
+
+/// The question before a file or folder goes to the trash, in the window's words.
+fn confirm(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
+    let th = app.theme;
+    let text = vec![
+        Line::raw(tr("Move “{}” to the vault's trash?").replace("{}", &rel_str(rel))),
+        Line::raw(""),
+        Line::from(vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Delete"))), Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Cancel")))]),
+    ];
+    // (as high as its words wrap to, a row to spare)
+    let inner_w = area.width.saturating_sub(4).min(64).saturating_sub(4).max(1) as usize;
+    let rows: usize = text.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum();
+    let inner = dialog(f, app, area, (64, rows as u16 + 2 + (rows > 3) as u16), "Delete file", "", th.error());
+    f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+}
+
+/// `line` with the byte ranges `marks` of its text marked (the one that is `true` as the
+/// match moved to).
+fn mark_ranges(line: &Line<'static>, marks: &[(usize, usize, bool)], mark: Style, current: Style) -> Line<'static> {
+    let mut out = vec![];
+    let mut at = 0;
+    for sp in &line.spans {
+        let text = sp.content.as_ref();
+        let end = at + text.len();
+        let mut from = 0;
+        for &(a, b, cur) in marks {
+            let (a, b) = (a.max(at).min(end) - at, b.max(at).min(end) - at);
+            if a >= b || a < from || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
+                continue;
+            }
+            out.push(Span::styled(text[from..a].to_string(), sp.style));
+            out.push(Span::styled(text[a..b].to_string(), sp.style.patch(if cur { current } else { mark })));
+            from = b;
+        }
+        out.push(Span::styled(text[from..].to_string(), sp.style));
+        at = end;
+    }
+    Line::from(out).style(line.style)
+}
+
+/// A base in its tab: the view as a table, its headings in sight while the rows scroll, and
+/// which of its columns are shown.
+fn base_tab(f: &mut Frame, app: &App, r: Rect) {
+    let th = app.theme;
+    let c = content(r);
+    let Some((d, bv)) = app.base_drawn(c.width as usize) else { return };
+    let head = d.head.min(c.height as usize);
+    let body = (c.height as usize).saturating_sub(head + 1);
+    let mut lines: Vec<Line> = d.lines[..head].to_vec();
+    lines.extend(d.lines[d.head..].iter().skip(bv.top).take(body).cloned());
+    f.render_widget(Paragraph::new(lines), c);
+    // the last row: the rows, and the columns shown where not all are
+    let (first, last, n) = d.cols;
+    let mut info = format!("{} {}", d.rows.len(), tr(if d.rows.len() == 1 { "result" } else { "results" }));
+    if n > 0 && (first > 0 || last < n) {
+        info.push_str(&format!("  ·  {} {}–{} / {n}  (h l)", tr("columns"), first + 1, last));
+    }
+    if d.rows.len() > body {
+        info.push_str(&format!("  ·  {} {}", tr("row"), bv.sel + 1));
+    }
+    if c.height > 0 {
+        f.render_widget(Line::styled(cut(&info, c.width as usize), th.dim()), Rect { y: c.bottom() - 1, height: 1, ..c });
+    }
+}
+
+/// The file recovery: the notes with snapshots (or the snapshots of the one opened) on the
+/// left, the snapshot selected on the right (or what changed against the note).
+fn recovery(f: &mut Frame, app: &App, r: Rect) {
+    use notes_core::snapshots::{Diff, fmt_ts, line_diff};
+    let th = app.theme;
+    let Some(rec) = &app.recovery else { return };
+    let c = content(r);
+    let title = Line::from(vec![Span::styled(tr("File recovery"), th.heading(2)), Span::styled(format!("   {}", tr("Esc closes · Enter opens · h back · r restore · y copy · D changes")), th.dim())]);
+    f.render_widget(title, Rect { height: 1, ..c });
+    let body = inset(c, 2);
+    if rec.files.is_empty() {
+        f.render_widget(Paragraph::new(tr("No snapshots yet. They are taken while you edit notes.")).style(th.dim()).wrap(ratatui::widgets::Wrap { trim: true }), body);
+        return;
+    }
+    let lw = (body.width / 3).clamp(16.min(body.width), 40);
+    let [list, _, view] = Layout::horizontal([Constraint::Length(lw), Constraint::Length(1), Constraint::Min(1)]).areas(body);
+    let h = list.height as usize;
+    // the list: the files, or the snapshots of the one opened under its name
+    let (names, sel, head): (Vec<String>, usize, Option<String>) = match &rec.snaps {
+        Some(snaps) => (snaps.iter().map(|(ts, _)| fmt_ts(*ts)).collect(), rec.snap, rec.entry().map(|e| e.label.clone())),
+        None => (rec.files.iter().map(|e| e.label.clone()).collect(), rec.file, None),
+    };
+    let mut top = 0;
+    let mut y = list;
+    if let Some(hd) = head {
+        f.render_widget(Line::styled(cut(&format!("‹ {hd}"), lw as usize), th.bold()), Rect { height: 1, ..list });
+        y = inset(list, 1);
+    }
+    let rows = y.height as usize;
+    if sel >= rows {
+        top = sel + 1 - rows;
+    }
+    for (k, n) in names.iter().enumerate().skip(top).take(rows.min(h)) {
+        let line = Line::raw(cut(n, lw as usize));
+        row(f, y, k - top, if k == sel { line.style(if app.focus == Focus::Main { th.selected() } else { th.selected_idle() }) } else { line });
+    }
+    if names.is_empty() {
+        f.render_widget(Line::styled(tr("No snapshots."), th.dim()), Rect { height: 1, ..y });
+    }
+    // the snapshot, or what to do
+    let Some(text) = app.snapshot_text() else {
+        let hint = if rec.snaps.is_none() { tr("Enter shows the snapshots of the file.") } else { tr("Choose a snapshot on the left.") };
+        f.render_widget(Paragraph::new(hint).style(th.dim()).wrap(ratatui::widgets::Wrap { trim: true }), view);
+        return;
+    };
+    let mut lines: Vec<Line> = vec![];
+    if let Some(e) = rec.entry().filter(|e| e.legacy) {
+        let to = rec.dest().map_or_else(|| tr("Choose a file…").to_string(), |d| rel_str(&d));
+        lines.push(Line::styled(tr("An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore."), th.dim()));
+        lines.push(Line::raw(format!("{} {to}  ({} {})", tr("Restore to"), e.dests.len(), tr("files"))));
+        lines.push(Line::raw(""));
+    }
+    match text {
+        Err(e) => {
+            let ts = rec.snapshot().map_or(0, |s| s.0);
+            lines.push(Line::styled(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))), th.error()));
+        }
+        Ok(t) if rec.diff => {
+            let now = rec.dest().and_then(|d| app.core.vault.note(&d).map(|n| n.text.clone())).unwrap_or_default();
+            lines.push(Line::styled(tr("− only in the snapshot   + only in the note now"), th.dim()));
+            for (d, l) in line_diff(&t, &now) {
+                let l = l.replace('\t', "    ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+                lines.push(match d {
+                    Diff::Same => Line::raw(format!("  {l}")),
+                    Diff::Gone => Line::styled(format!("− {l}"), th.strike()),
+                    Diff::Added => Line::styled(format!("+ {l}"), th.accent()),
+                });
+            }
+        }
+        Ok(t) => lines.extend(t.split('\n').map(|l| Line::raw(l.replace('\t', "    ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>()))),
+    }
+    let max = lines.len().saturating_sub(view.height as usize);
+    f.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((rec.scroll.min(max) as u16, 0)), view);
+}
+
+/// A question to answer yes or no (`Question`), in the window's words.
+fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
+    let th = app.theme;
+    let (title, text, yes) = match q {
+        Question::RemoveProp(rel, key) => ("Remove property", tr("Remove the property “{}” of “{}”?").replacen("{}", key, 1).replacen("{}", &rel_str(rel), 1), "Remove"),
+        Question::Restore { rel, ts, .. } => ("File recovery", tr("Put the snapshot of {} in place of “{}”? What the note holds now is replaced.").replacen("{}", &notes_core::snapshots::fmt_ts(*ts), 1).replacen("{}", &rel_str(rel), 1), "Restore"),
+    };
+    let text = vec![
+        Line::raw(text),
+        Line::raw(""),
+        Line::from(vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(yes))), Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Cancel")))]),
+    ];
+    let inner_w = area.width.saturating_sub(4).min(64).saturating_sub(4).max(1) as usize;
+    let rows: usize = text.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum();
+    let inner = dialog(f, app, area, (64, rows as u16 + 2 + (rows > 3) as u16), title, "", th.error());
+    f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+}
+
+fn pad(s: &str, w: usize) -> String {
+    format!("{s}{}", " ".repeat(w.saturating_sub(s.width())))
+}

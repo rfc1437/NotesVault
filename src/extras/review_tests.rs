@@ -1,65 +1,12 @@
 use super::*;
+// the hooks of the core's file operations and parsers, where the tests set them
+pub(crate) use notes_core::test_hooks::{AFTER_COPY_PLACED, AFTER_MOVE_UNLINK, AFTER_PUBLICATION, AT_PUBLICATION, BASE_INDEX_ROWS, BEFORE_MOVE_UNLINK, BEFORE_NEW_FILE, BEFORE_VAULT_WRITE, COPY_ATTEMPT, COPY_BYTES, DENY_COPY_MODE, DENY_DRAFT_MOVE, DENY_STAGE, DENY_WATCH, MAX_COPY_READ, MOVE_BACKEND, NODE_VISITS, NOTE_VISITS, SANDBOX_DIR, SHORT_COPY, SNAP_SECOND, UNLINK_ACTION, YAML_PARSES};
+pub(crate) use notes_core::test_hooks::{AFTER_RENAME, AFTER_TRASH_MOVE, BEFORE_MERGE_REPLACE, BEFORE_RENAME, BEFORE_TRASH_MOVE, DENY_READ, OBSERVE_CLAIM};
 
 thread_local! {
-    pub(crate) static MOVE_BACKEND: std::cell::Cell<Option<std::io::ErrorKind>> = const { std::cell::Cell::new(None) };
-    pub(crate) static UNLINK_ACTION: std::cell::Cell<Option<fn(&Path) -> std::io::Result<()>>> = const { std::cell::Cell::new(None) };
-    pub(crate) static COPY_ATTEMPT: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    pub(crate) static MAX_COPY_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static COPY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static BEFORE_MOVE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    pub(crate) static AFTER_MOVE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    // Called with the new name once the copy of a copied move stands there, before the source goes.
-    pub(crate) static AFTER_COPY_PLACED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    // A file system that refuses to set the permissions of a copy.
-    pub(crate) static DENY_COPY_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub(crate) static SHORT_COPY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    pub(crate) static DENY_DRAFT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub(crate) static SNAP_SECOND: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
-    pub(crate) static OBSERVE_CLAIM: std::cell::Cell<Option<fn(&Path, &watch::Claim)>> = const { std::cell::Cell::new(None) };
-    // Files that recovery cannot read, as with a disk that does not answer.
-    pub(crate) static DENY_READ: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
-    // A system that refuses to watch a folder.
-    pub(crate) static DENY_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub(crate) static DENY_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    // One-shot external action after the last comparison, at the save or merge publication boundary.
-    pub(crate) static AFTER_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-    pub(crate) static AT_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub(crate) static AUTOSAVE_NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-    pub(crate) static BASE_INDEX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static BEFORE_MERGE_REPLACE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    // How often the front matter of a text was read (`props::parse`).
-    pub(crate) static YAML_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static NOTE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static AFTER_TRASH_MOVE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    pub(crate) static BEFORE_VAULT_WRITE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    pub(crate) static BEFORE_TRASH_MOVE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    // Called with the final name once a new file's bytes are written, before it gets that name.
-    pub(crate) static BEFORE_NEW_FILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // The folder the save dialog of an export "answers" with; none: the dialog is cancelled.
     pub(crate) static EXPORT_DIR: std::cell::Cell<Option<PathBuf>> = const { std::cell::Cell::new(None) };
-    // The folder "Open Sandbox Vault" uses in a test, in place of the developer's own sandbox.
-    pub(crate) static SANDBOX_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    pub(super) static BEFORE_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    pub(super) static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-}
-
-pub(crate) fn remove_move_source(path: &Path) -> std::io::Result<()> {
-    UNLINK_ACTION.take().unwrap_or(|p| fs::remove_file(p))(path)
-}
-
-pub(crate) fn observe_copy_read(bytes: usize) {
-    COPY_BYTES.set(COPY_BYTES.get() + bytes);
-    MAX_COPY_READ.set(MAX_COPY_READ.get().max(bytes));
-}
-
-pub(crate) struct MeasuredRead(pub(crate) fs::File);
-
-impl std::io::Read for MeasuredRead {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let bytes = self.0.read(buffer)?;
-        observe_copy_read(bytes);
-        Ok(bytes)
-    }
 }
 
 pub(crate) struct Vault(pub(crate) PathBuf);
@@ -74,7 +21,7 @@ impl Vault {
         }
         let mut app = App::new();
         app.open_vault(vault.0.clone());
-        app.watch = None;
+        *app.core.vault.watch_mut() = None;
         (vault, app)
     }
 }
@@ -134,14 +81,14 @@ fn autosave_detects_an_external_revert_after_rescan() {
     app.flush();
     fs::write(&file, "second").unwrap();
     app.rescan();
-    assert_eq!(app.note(rel).unwrap().text, "second");
+    assert_eq!(app.core.vault.note(rel).unwrap().text, "second");
 
     app.set_text(rel, "local edit".into());
     fs::write(&file, "first").unwrap();
     app.flush();
     assert_eq!(fs::read(file).unwrap(), b"first");
-    assert_eq!(app.note(rel).unwrap().text, "local edit");
-    assert!(app.conflicts.contains(&rel.to_path_buf()));
+    assert_eq!(app.core.vault.note(rel).unwrap().text, "local edit");
+    assert!(app.core.vault.conflicts().contains(&rel.to_path_buf()));
 }
 
 #[test]
@@ -161,13 +108,13 @@ fn closed_note_keeps_no_saved_copies() {
     app.open("B.md".into(), true);
     app.open(a.into(), true);
     app.set_text(a, "saved".into());
-    app.close_tab(app.active);
+    app.close_tab(app.core.ws.active);
     assert_eq!(fs::read(vault.0.join(a)).unwrap(), b"saved");
     assert_eq!(app.current().as_deref(), Some(Path::new("B.md")));
-    assert_eq!(app.note(Path::new("B.md")).unwrap().text, "second");
+    assert_eq!(app.core.vault.note(Path::new("B.md")).unwrap().text, "second");
     // every note's text is held for search and links; the copies made for saving are not
-    assert!(!app.seen.contains_key(a) && !app.written.contains_key(a),
-        "closed note baseline: {}, saved copy: {}", app.seen.contains_key(a), app.written.contains_key(a));
+    assert!(!app.core.vault.seen().contains_key(a) && !app.core.vault.written().contains_key(a),
+        "closed note baseline: {}, saved copy: {}", app.core.vault.seen().contains_key(a), app.core.vault.written().contains_key(a));
 }
 
 #[test]
@@ -178,7 +125,7 @@ fn switching_vaults_releases_saved_note_baselines() {
     app.set_text(a, "saved".into());
     assert!(app.switch_vault(next.0.clone()));
     assert_eq!(fs::read(vault.0.join(a)).unwrap(), b"saved");
-    assert!(app.seen.is_empty(), "the new vault still holds the previous vault's note text");
+    assert!(app.core.vault.seen().is_empty(), "the new vault still holds the previous vault's note text");
 }
 
 #[test]
@@ -207,7 +154,7 @@ fn rescan_before_watcher_keeps_both_canvas_edits() {
     app.rescan();
     assert_eq!(fs::read_to_string(vault.0.join(rel)).unwrap(), outside);
     assert_eq!(app.canvases[rel].doc.nodes[0].text.as_deref(), Some("local card"));
-    assert!(app.conflicts.contains(&rel.to_path_buf()));
+    assert!(app.core.vault.conflicts().contains(&rel.to_path_buf()));
 }
 
 // Locate the actual painted label so a layout or font change does not move the click.
@@ -246,9 +193,9 @@ fn click_label(ctx: &egui::Context, label: &str, mut draw: impl FnMut(&mut egui:
 fn unreadable_snapshot_cannot_empty_note() {
     let rel = Path::new("A.md");
     let (vault, mut app) = Vault::open("restore", &[("A.md", b"original")]);
-    let dir = app.snap_dir(rel).unwrap();
+    let dir = app.core.vault.snap_dir(rel).unwrap();
     fs::create_dir_all(&dir).unwrap();
-    let _recovery_cleanup = Vault(app.recovery_dir().unwrap());
+    let _recovery_cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     let snapshot = dir.join("123.md");
     let ctx = egui::Context::default();
     let restore = |app: &mut App| {
@@ -270,12 +217,12 @@ fn editing_property_keeps_quoted_scalar_alias() {
     let rel = Path::new("A.md");
     let source = "---\nstatus: open\naliases: \"New York\"\n---\nbody";
     let mut app = App::new();
-    app.notes.push(Note::new(rel.into(), source.into()));
+    app.core.vault.notes_mut().push(Note::new(rel.into(), source.into()));
     let ctx = egui::Context::default();
     let mut draw = |ui: &mut egui::Ui| app.properties_ui(ui, rel, true, &md::pal(false), &mut vec![]);
     assert!(click_label(&ctx, "open", &mut draw));
     frame(&ctx, vec![egui::Event::Text("x".into())], "", &mut draw);
-    let text = &app.note(rel).unwrap().text;
+    let text = &app.core.vault.note(rel).unwrap().text;
     assert_ne!(text.lines().nth(1), Some("status: open"), "the status edit must have happened");
     assert!(text.lines().any(|line| line == r#"aliases: "New York""#), "{text}");
 }
@@ -300,34 +247,19 @@ fn editing_empty_quoted_key_preserves_its_yaml_name() {
 }
 
 #[test]
-fn rescan_checks_each_note_at_most_once_against_saved_baselines() {
-    let mut notes: Vec<_> = (0..64).map(|i| Note::new(format!("Note-{i}.md").into(), "saved".into())).collect();
-    let mut written: HashMap<_, _> = notes.iter().step_by(4).map(|n| (n.rel.clone(), (n.text.clone(), Instant::now()))).collect();
-    notes[0].text = "external edit".into();
-
-    let visits = std::cell::Cell::new(0);
-    reconcile_saved_notes(&mut written, notes.iter().inspect(|_| visits.set(visits.get() + 1)));
-
-    for (i, n) in notes.iter().enumerate() {
-        assert_eq!(written.contains_key(&n.rel), i != 0 && i % 4 == 0, "{}", n.rel.display());
-    }
-    assert!(visits.get() <= notes.len(), "examined {} notes for {} scanned notes", visits.get(), notes.len());
-}
-
-#[test]
 fn rename_cost_is_independent_of_attachment_position() {
     let measure = |index: usize| {
         let mut app = App::new();
-        app.files = (0..4096).map(|i| PathBuf::from(format!("media/{i:04}.png"))).collect();
+        app.core.vault.files = (0..4096).map(|i| PathBuf::from(format!("media/{i:04}.png"))).collect();
         let text = format!("![[{index:04}.png]]\n").repeat(1024) + "[[Old]]";
-        app.notes.push(Note::new("Links.md".into(), text));
-        app.notes.push(Note::new("Old.md".into(), String::new()));
+        app.core.vault.notes_mut().push(Note::new("Links.md".into(), text));
+        app.core.vault.notes_mut().push(Note::new("Old.md".into(), String::new()));
         let remap = |p: &Path| (p == Path::new("Old.md")).then(|| PathBuf::from("New.md"));
-        app.link_index();
+        app.core.vault.link_index();
         (0..3)
             .map(|_| {
                 let start = Instant::now();
-                let edits = app.relinked(&remap);
+                let edits = app.core.vault.relinked(&remap);
                 let elapsed = start.elapsed();
                 assert_eq!(edits.len(), 1);
                 assert!(edits[0].1.ends_with("[[New]]"));

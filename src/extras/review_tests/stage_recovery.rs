@@ -29,7 +29,7 @@ fn crash(test: &str) {
 pub(super) fn reopen(root: &Path) -> App {
     let mut app = App::new();
     assert!(app.open_vault(root.into()));
-    app.watch = None;
+    *app.core.vault.watch_mut() = None;
     app
 }
 
@@ -88,57 +88,6 @@ fn reopening_leaves_unowned_stage_lookalikes_untouched() {
 }
 
 #[test]
-fn merge_journal_round_trips_legal_names_without_field_ambiguity() {
-    for (src, dest, bin) in [
-        ("sub/S.md", "T.md", ".trash/2 S.md"),
-        ("sub/章\none.md", "else/章\ntwo.md", ".trash/章\none.md"),
-    ] {
-        let record = merge_record(src.as_ref(), dest.as_ref(), bin.as_ref());
-        assert_eq!(
-            decode_merge_record(&record, dest.as_ref()),
-            Some((src.into(), dest.into(), bin.into()))
-        );
-    }
-}
-
-#[test]
-fn journal_decoder_checks_all_paths_and_their_transaction_roles_before_io() {
-    // These are parser inputs only. No invalid path is passed to a filesystem operation.
-    let valid = ["notes/S.md", "notes/T.md", ".trash/S.md"];
-    let mut invalid = vec![];
-    let absolute = std::env::temp_dir().join("journal-path-placeholder");
-    for i in 0..3 {
-        for path in [
-            absolute.to_str().unwrap(),
-            "../placeholder",
-            "nested/../../placeholder",
-            "",
-        ] {
-            let mut fields = valid;
-            fields[i] = path;
-            invalid.push(fields);
-        }
-    }
-    invalid.extend([
-        ["notes/S.md", "notes/Other.md", ".trash/S.md"],
-        ["notes/S.md", "notes/T.md", "notes/S.md"],
-        ["notes/S.md", "notes/T.md", ".trash/unrelated.md"],
-        ["notes/T.md", "notes/T.md", ".trash/T.md"],
-    ]);
-    let accepted: Vec<_> = invalid
-        .into_iter()
-        .filter(|[s, t, b]| {
-            let record = merge_record(s.as_ref(), t.as_ref(), b.as_ref());
-            decode_merge_record(&record, valid[1].as_ref()).is_some()
-        })
-        .collect();
-    assert!(
-        accepted.is_empty(),
-        "invalid records accepted by the decoder: {accepted:?}"
-    );
-}
-
-#[test]
 fn failed_recovery_keeps_the_only_staged_edit_across_reopens() {
     let test = "failed_recovery_keeps_the_only_staged_edit_across_reopens";
     let name = format!("{}.md", "n".repeat(238));
@@ -157,7 +106,7 @@ fn failed_recovery_keeps_the_only_staged_edit_across_reopens() {
     for _ in 0..2 {
         let app = reopen(&v.0);
         let mut saved = files(&v.0);
-        if let Some(recovery) = app.recovery_dir().filter(|p| p.is_dir()) {
+        if let Some(recovery) = app.core.vault.recovery_dir().filter(|p| p.is_dir()) {
             saved.extend(
                 files(&recovery)
                     .into_iter()
@@ -219,7 +168,7 @@ fn restart_preserves_a_shortened_displaced_target_after_publication() {
     for _ in 0..2 {
         let app = reopen(&v.0);
         let mut saved = files(&v.0);
-        if let Some(dir) = app.recovery_dir().filter(|p| p.is_dir()) {
+        if let Some(dir) = app.core.vault.recovery_dir().filter(|p| p.is_dir()) {
             saved.extend(files(&dir).into_iter().map(|(p, b)| (dir.join(p), b)));
         }
         assert!(
@@ -236,7 +185,7 @@ fn restart_preserves_a_shortened_displaced_target_after_publication() {
         };
         let refs = fs::read_to_string(v.0.join("Refs.md")).unwrap();
         assert_eq!(
-            app.resolve(&md::wikilinks(&refs)[0].0),
+            app.core.vault.resolve(&md::wikilinks(&refs)[0].0),
             Some(expected.into())
         );
     }
@@ -323,7 +272,7 @@ fn merge_does_not_recreate_a_target_moved_during_publication() {
     app.merge_into("T.md".into());
     assert_eq!(fs::read(v.0.join("T.md")).unwrap(), b"target\n\nsource");
     let refs = fs::read_to_string(v.0.join("Refs.md")).unwrap();
-    assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
 }
 
 #[test]
@@ -364,7 +313,7 @@ fn trash_collision_survives_crash_recovery_and_merge_retry() {
         );
         assert_eq!(fs::read(v.0.join("S.md")).unwrap(), b"source");
         assert_eq!(fs::read(v.0.join("T.md")).unwrap(), b"target");
-        assert_eq!(app.resolve("S"), Some("S.md".into()));
+        assert_eq!(app.core.vault.resolve("S"), Some("S.md".into()));
         assert_eq!(fs::read(v.0.join("Refs.md")).unwrap(), b"[[S]]");
     }
     let mut app = reopen(&v.0);
@@ -380,7 +329,7 @@ fn trash_collision_survives_crash_recovery_and_merge_retry() {
     );
     assert!(!v.0.join("S.md").exists());
     let refs = fs::read_to_string(v.0.join("Refs.md")).unwrap();
-    assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
 }
 
 #[test]
@@ -388,7 +337,7 @@ fn incomplete_merge_record_does_not_trigger_ordinary_save_recovery() {
     let test = "incomplete_merge_record_does_not_trigger_ordinary_save_recovery";
     if let Some(root) = child_root(test) {
         let stage = watch::Stage::new(&root.join("T.md"), "pending merge").unwrap();
-        fs::write(stage.dir.join("journal"), b"incomplete").unwrap();
+        fs::write(stage.dir().join("journal"), b"incomplete").unwrap();
         std::process::exit(73);
     }
     let (v, app) = Vault::open(test, &[("T.md", b"target"), ("S.md", b"source")]);
@@ -403,7 +352,7 @@ fn incomplete_merge_record_does_not_trigger_ordinary_save_recovery() {
             "unreadable transaction needs a recovery notice"
         );
         let mut saved = files(&v.0);
-        if let Some(dir) = app.recovery_dir().filter(|p| p.is_dir()) {
+        if let Some(dir) = app.core.vault.recovery_dir().filter(|p| p.is_dir()) {
             saved.extend(files(&dir).into_iter().map(|(p, b)| (dir.join(p), b)));
         }
         for payload in [b"incomplete".as_slice(), b"pending merge"] {
@@ -574,7 +523,7 @@ fn short_copy_during_merge_leaves_a_whole_transaction() {
     assert_eq!(fs::read(v.0.join("T.md")).unwrap(), b"target\n\nsource");
     assert!(!v.0.join("S.md").exists());
     let refs = fs::read_to_string(v.0.join("R.md")).unwrap();
-    assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+    assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
 }
 
 fn changed_merge_target(test: &str, replacement: &[u8]) {
@@ -605,7 +554,7 @@ fn changed_merge_target(test: &str, replacement: &[u8]) {
             assert!(!v.0.join("S.md").exists());
             let refs = fs::read_to_string(v.0.join("R.md")).unwrap();
             assert!(refs.ends_with("|label]]"));
-            assert_eq!(app.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
+            assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
             continue;
         }
         assert_eq!(target, replacement);
@@ -751,6 +700,8 @@ fn symlink_merge_restart(test: &str, before_publication: bool) {
             assert_eq!(status, Some(73));
             assert_eq!(fs::read(v.0.join("Alias.md")).unwrap(), b"target\n\nsource");
             let link = app
+                .core
+                .vault
                 .resolve(&md::wikilinks(&refs)[0].0)
                 .expect("source backlink was never repaired");
             assert_eq!(
@@ -808,17 +759,17 @@ fn same_second_draft_recovery_preserves_each_edit_and_the_prior_snapshot() {
         std::process::exit(73);
     }
     let (v, app) = Vault::open(test, &[("N.md", b"original")]);
-    let _cleanup = Vault(app.recovery_dir().unwrap());
+    let _cleanup = Vault(app.core.vault.recovery_dir().unwrap());
     const SECOND: i64 = 1700000000;
     SNAP_SECOND.set(Some(SECOND));
-    app.snapshot(rel, "prior snapshot");
-    assert_eq!(app.snapshots(rel).len(), 1);
+    app.core.vault.snapshot(rel, "prior snapshot");
+    assert_eq!(app.core.vault.snapshots(rel).len(), 1);
     drop(app);
     crash(test);
     DENY_DRAFT_MOVE.set(true);
     for _ in 0..2 {
         let app = reopen(&v.0);
-        let versions: Vec<_> = app
+        let versions: Vec<_> = app.core.vault
             .snapshots(rel)
             .iter()
             .map(|s| fs::read(&s.path).unwrap())
@@ -873,7 +824,7 @@ fn interrupted_long_name_saves_recover_distinct_drafts_with_a_shared_prefix() {
                 .iter()
                 .filter(|(_, bytes)| bytes.as_slice() == pending)
                 .count();
-            let snapshots = app
+            let snapshots = app.core.vault
                 .snapshots(Path::new(name))
                 .iter()
                 .filter(|s| fs::read(&s.path).unwrap().as_slice() == pending)
@@ -947,7 +898,7 @@ fn merge_restart_after_target_and_first_backlink_were_rewritten() {
         for (name, want) in [("B.md", "[[A]]"), ("Z.md", "[[A|last]]")] {
             let text = fs::read_to_string(v.0.join(name)).unwrap();
             assert_eq!(text, want);
-            assert_eq!(app.resolve(&md::wikilinks(&text)[0].0), Some("A.md".into()));
+            assert_eq!(app.core.vault.resolve(&md::wikilinks(&text)[0].0), Some("A.md".into()));
         }
         assert_eq!(fs::read(v.0.join("Other.md")).unwrap(), b"unrelated");
     }
@@ -962,7 +913,7 @@ fn merge_through_a_linked_folder_out_of_the_vault_is_not_begun() {
     let outside = |root: &Path| root.with_file_name(format!("{}-outside", root.file_name().unwrap().to_string_lossy()));
     if let Some(root) = child_root(test) {
         let mut app = reopen(&root);
-        assert!(app.note(Path::new("Linked/T.md")).is_some(), "the fixture's target is no note");
+        assert!(app.core.vault.note(Path::new("Linked/T.md")).is_some(), "the fixture's target is no note");
         app.open("S.md".into(), false);
         AT_PUBLICATION.set(Some(Box::new(|| std::process::exit(73))));
         app.merge_into("Linked/T.md".into());
@@ -982,7 +933,7 @@ fn merge_through_a_linked_folder_out_of_the_vault_is_not_begun() {
         let app = reopen(&v.0);
         assert!(app.error.is_none(), "{:?}", app.error);
         assert_eq!((files(&v.0), files(&external.0)), before);
-        assert_eq!(app.resolve("S"), Some("S.md".into()));
+        assert_eq!(app.core.vault.resolve("S"), Some("S.md".into()));
     }
 }
 
@@ -1004,7 +955,7 @@ fn merge_asks_where_source_target_and_trash_really_stand() {
     let mut app = reopen(&v.0);
     // (source, target): the source outside; the target outside; both inside, the trash outside
     for (source, target) in [("Linked/Far.md", "T.md"), ("S.md", "Linked/Far.md"), ("S.md", "T.md")] {
-        assert!(app.note(Path::new(source)).is_some() && app.note(Path::new(target)).is_some(), "{source} -> {target}");
+        assert!(app.core.vault.note(Path::new(source)).is_some() && app.core.vault.note(Path::new(target)).is_some(), "{source} -> {target}");
         app.open(source.into(), false);
         app.merge_into(target.into());
         assert!(app.error.take().is_some(), "{source} -> {target} was not declined");

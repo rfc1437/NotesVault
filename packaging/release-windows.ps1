@@ -8,6 +8,8 @@ folder and compresses that folder with 7-Zip. The archive holds a single top-lev
 NotesVault-<version>-windows-<arch>\ with:
 
     notes-vault.exe       the program
+    notes-vault-tui.exe   the same app in the terminal: a console program (cmd, PowerShell,
+                          Windows Terminal, an SSH session), which the shell waits for
     WebView2Loader.dll    only with the GNU toolchain; the MSVC build links it statically
     LICENSE, README.md
 
@@ -43,6 +45,7 @@ Set-Location (Join-Path $PSScriptRoot '..')
 
 $AppName = 'NotesVault'
 $Bin = 'notes-vault'
+$TuiBin = 'notes-vault-tui'
 $Dist = 'dist'
 
 function Invoke-Checked {
@@ -101,17 +104,23 @@ Write-Host "==> Building $AppName $Version for $Triple"
 $env:CARGO_PROFILE_RELEASE_STRIP = if ($KeepSymbols) { 'none' } else { 'symbols' }
 # Cargo says where the executable is: CARGO_TARGET_DIR and Cargo's configuration move it, and a
 # file from an earlier build may still lie in target\release, so the path is never guessed.
-$BuildArgs = @('build', '--release', '--message-format=json-render-diagnostics')
+$BuildArgs = @('build', '--release', '--message-format=json-render-diagnostics', '--bin', $Bin, '--bin', $TuiBin)
 if ($Target) { $BuildArgs += '--target', $Target }
 $Messages = @(& cargo @BuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "cargo $($BuildArgs -join ' ') failed with exit code $LASTEXITCODE" }
 $Messages = @($Messages | Where-Object { "$_".StartsWith('{') } | ForEach-Object { $_ | ConvertFrom-Json })
 
-$Exe = $Messages |
-    Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq $Bin -and $_.target.kind -contains 'bin' -and $_.executable } |
-    ForEach-Object { $_.executable } | Select-Object -Last 1
-if (-not $Exe) { throw "cargo reported no $Bin executable" }
-if (-not (Test-Path -LiteralPath $Exe)) { throw "build produced no $Exe" }
+function Get-Executable([string]$Name) {
+    # the executable of the bin target $Name in Cargo's report
+    $Found = $Messages |
+        Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq $Name -and $_.target.kind -contains 'bin' -and $_.executable } |
+        ForEach-Object { $_.executable } | Select-Object -Last 1
+    if (-not $Found) { throw "cargo reported no $Name executable" }
+    if (-not (Test-Path -LiteralPath $Found)) { throw "build produced no $Found" }
+    return $Found
+}
+$Exe = Get-Executable $Bin
+$TuiExe = Get-Executable $TuiBin
 $OutDir = Split-Path -Parent $Exe
 
 # ---------- collect the files ----------
@@ -130,7 +139,7 @@ try {
     $Folder = Join-Path $New $Name
     New-Item -ItemType Directory -Path $Folder | Out-Null
 
-    Copy-Item -LiteralPath $Exe -Destination $Folder
+    Copy-Item -LiteralPath $Exe, $TuiExe -Destination $Folder
     if ($Gnu) {
         # The program refuses to start without the WebView2 loader. The webview2-com-sys build
         # of this very run leaves one in its output folder, which Cargo reports: that one first.
