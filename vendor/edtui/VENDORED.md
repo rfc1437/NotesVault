@@ -57,6 +57,19 @@ and CI files, none of which the build needs.
      and `EditorState::set_line_shift` (how `>>`/`<<` shift a line; a tab by default);
      `KeyEventHandler::pending` and `reset` (the keys typed of a sequence not complete yet,
      dropped again: the host takes `gt`/`gT` after edtui's `g`).
+   - *Bounds on counts* (`src/actions/vim.rs`): a count is at most `MAX_COUNT` (999 999; one
+     typed, both counts of `2d3w` multiplied, or given to an action directly saturates there,
+     as vim's does at its own limit), so the cursor arithmetic cannot overflow and nothing
+     repeats without end. An edit whose count would add more than `MAX_GROWTH` (2^20) chars
+     and line breaks (`p`/`P` with a count, the count of `.` on a put, upstream's
+     `LineBreak`/`AppendNewline`/`InsertNewline`) or shift lines more than `MAX_SHIFT` (100)
+     times (visual `>`/`<`) is not done at all: text, cursor and undo history stay. A put
+     without a count is not limited. Lines put by count go in with one move of the lines
+     after them (`insert_rows`).
+   - *A paste in insert mode* (`events/paste.rs`, `InsertText`) is typed text: at the cursor,
+     the cursor after it, part of the session's undo step and of what `.` replays. Upstream
+     put it as `p` does (after the cursor's char, or as whole lines below). Normal and visual
+     mode are as upstream.
    - *Word chars* are Unicode letters and digits, in the new motions and in upstream's
      `CharacterClass` (insert mode's `Ctrl-w`, `Ctrl-←/→`), which took only ASCII and stopped
      at every other letter; `normalize_shift` takes Shift from the char (`$` with Shift, `G`

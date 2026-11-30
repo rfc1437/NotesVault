@@ -72,35 +72,57 @@ impl Core {
     /// The settings of the last run and where they are kept: a warning about a damaged file
     /// printed, and the language they name made the one of the interface.
     pub fn open_store() -> (Option<Store>, Settings) {
-        let (store, stored) = match Store::app() {
+        let (store, stored, warning) = Core::load_store();
+        if let Some(w) = warning {
+            eprintln!("{w}");
+        }
+        (store, stored)
+    }
+
+    /// `open_store`, the warning about a damaged file handed back in place of printed: for
+    /// a frontend whose screen is not the one such a line can be read on (a terminal that
+    /// draws on it), to show or print when it can be read.
+    pub fn load_store() -> (Option<Store>, Settings, Option<String>) {
+        let (store, stored, warning) = match Store::app() {
             Some(mut store) => {
                 let (stored, origin) = store.load();
-                if let Some(w) = origin.warning() {
-                    eprintln!("{w}");
-                }
-                (Some(store), stored)
+                (Some(store), stored, origin.warning())
             }
-            None => (None, Settings::default()),
+            None => (None, Settings::default(), None),
         };
         i18n::set_lang(stored.language);
-        (store, stored)
+        (store, stored, warning)
     }
 
     /// Start: the settings of the last run (`adopt_old_name`, `open_store`), and the vault
     /// open then with its tabs.
     pub fn start(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        let (warning, fx) = self.start_on(None, docs);
+        if let Some(w) = warning {
+            eprintln!("{w}");
+        }
+        fx
+    }
+
+    /// `start`, on the vault at `vault` where one is named: that one is opened with its tabs
+    /// in place of the one open last, which is not opened at all (nothing of it is read,
+    /// recovered or written). Where the named one cannot be opened, none is open after this
+    /// (`Vault::root`), and the effects say why. Nothing is printed: the warning about
+    /// damaged settings (`load_store`) comes first, for the caller to show.
+    pub fn start_on(&mut self, vault: Option<PathBuf>, docs: &mut dyn Docs) -> (Option<String>, Vec<Effect>) {
         Core::adopt_old_name();
-        let (store, stored) = Core::open_store();
+        let (store, stored, warning) = Core::load_store();
         self.store = store;
-        self.restore(stored, docs)
+        (warning, self.call(|c, out| c.restore_into(stored, vault, docs, out)).1)
     }
 
     /// Take the shared settings loaded at the start, and open the vault they name with its tabs.
     pub fn restore(&mut self, s: Settings, docs: &mut dyn Docs) -> Vec<Effect> {
-        self.call(|c, out| c.restore_into(s, docs, out)).1
+        self.call(|c, out| c.restore_into(s, None, docs, out)).1
     }
 
-    fn restore_into(&mut self, s: Settings, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    /// `named`: the vault to open in place of the one the settings name as open last.
+    fn restore_into(&mut self, s: Settings, named: Option<PathBuf>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         self.ws.default_mode = if s.source_mode { Mode::Source } else { Mode::Live };
         self.ws.default_reading = s.reading;
         self.vault.config.take(&s);
@@ -108,7 +130,7 @@ impl Core {
         self.ws.recent = s.recent.iter().filter(|p| p.exists()).cloned().collect();
         self.ws.bookmarks = s.bookmarks.clone();
         self.vaults = s.vaults.iter().filter(|v| v.is_dir()).cloned().collect();
-        let last = s.vault.clone().filter(|v| v.is_dir());
+        let last = named.or_else(|| s.vault.clone()).filter(|v| v.is_dir());
         if let Some(v) = &last {
             if !self.vaults.contains(v) {
                 self.vaults.push(v.clone());
@@ -667,7 +689,7 @@ impl Core {
             if recent.first() != Some(&abs) {
                 recent.retain(|r| *r != abs);
                 recent.insert(0, abs);
-                recent.truncate(10);
+                recent.truncate(crate::settings::RECENT_MAX);
             }
         }
         out.push(Effect::StopEditing);

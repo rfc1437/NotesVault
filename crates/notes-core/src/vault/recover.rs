@@ -12,6 +12,35 @@ use crate::paths::{bytes_path, inside, path_bytes, shown, within};
 use crate::snapshots::{SNAP_PATH, Snap, SnapEntry, legacy_name, legacy_unclear, own_dir, read_snap, short_key, snap_key, snap_rel, snapshot_meta, snaps_in};
 use crate::stage::{Claim, Published, Stage, claim, decode_merge_record, merge_record, put_back, release};
 
+/// A copy of a pending edit, kept where it outlasts the program (`Vault::copy_pending`).
+/// It is never removed by the app: it stays until the user takes it away (a draft is a file
+/// of the vault like any other), or with the snapshots of its note for as long as they are kept.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spare {
+    /// the vault the edit was made in: exactly this folder, not one in it or around it
+    pub vault: PathBuf,
+    /// the file of that vault the edit is of
+    pub rel: PathBuf,
+    /// where the copy is
+    pub at: PathBuf,
+    /// what it was written with: the text that was pending
+    pub text: String,
+    /// a draft next to the file, in the vault (else a snapshot, outside of it)
+    pub draft: bool,
+}
+
+impl Spare {
+    /// What stands at `at` now is a regular file with the text the copy was written with: it
+    /// still keeps that text, whoever wrote the file that is there. A link there is not
+    /// followed and nothing that is no file is read (`fs::open_regular`); such a name, one
+    /// that is gone and one that cannot be read keep nothing.
+    pub fn holds(&self) -> bool {
+        use std::io::Read as _;
+        let mut bytes = vec![];
+        crate::fs::open_regular(&self.at, fs::OpenOptions::new().read(true), false).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == self.text.as_bytes()
+    }
+}
+
 impl Vault {
     /// Where the snapshots of this vault are kept, in the app's data folder (`settings::data_dir`).
     pub fn recovery_dir(&self) -> Option<PathBuf> {
@@ -246,6 +275,45 @@ impl Vault {
             }
         }
         self.dirty.is_empty()
+    }
+
+    /// A copy of every pending edit kept where it outlasts the program, as `stash_draft`
+    /// keeps them (next to the file, else with the snapshots), while the edit itself stays
+    /// pending and a conflict about it stays open: for a program that is about to be stopped
+    /// and may be continued or never (Ctrl-z in the terminal). Nothing is saved by it: the
+    /// caller has flushed, and what is pending still is what a save could not write.
+    ///
+    /// `have`: the copies made before. One of this vault whose file still holds the text
+    /// pending now (`Spare::holds`) stands for it, and no second one is made; where its file
+    /// was changed, replaced or removed since, a new copy is written under a free name.
+    /// Nothing is ever removed or written over here. The copies that stand for the pending
+    /// edits now, and false (with why, for the user) when an edit could be kept nowhere.
+    pub fn copy_pending(&self, docs: &dyn Docs, have: &[Spare]) -> (bool, Vec<Spare>, Vec<Effect>) {
+        let (mut all, mut spares, mut fx) = (true, vec![], vec![]);
+        let Some(v) = self.root.clone() else { return (all, spares, fx) };
+        let mut rels: Vec<PathBuf> = self.dirty.keys().cloned().collect();
+        rels.sort();
+        for rel in rels {
+            let Some(text) = self.pending_text(&rel, docs) else { continue };
+            // (of this very vault: the same path in one inside or around it is another file)
+            if let Some(s) = have.iter().find(|s| s.vault == v && s.rel == rel && s.text == text && s.holds()) {
+                spares.push(s.clone());
+                continue;
+            }
+            let draft = v.join(self.spare(&rel, "unsaved draft"));
+            let kept = match write_new(&draft, text.as_bytes()) {
+                Ok(()) => Ok((draft, true)),
+                Err(e) => self.snap_new(&rel, text.as_bytes()).map(|at| (at, false)).ok_or(e),
+            };
+            match kept {
+                Ok((at, draft)) => spares.push(Spare { vault: v.clone(), rel, at, text, draft }),
+                Err(e) => {
+                    all = false;
+                    fx.push(failed("The changes to “{}” could not be saved anywhere. They are kept here.", &rel, e));
+                }
+            }
+        }
+        (all, spares, fx)
     }
 
     /// Leave the open vault (its edits saved, else put into drafts: `stash_draft`) for the

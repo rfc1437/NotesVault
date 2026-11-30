@@ -557,3 +557,393 @@ fn shift_is_taken_from_the_char() {
     assert_eq!(st.cursor.row, 2, "`G` reported without Shift");
 }
 
+
+/// What is in the editor that a refused edit must leave alone: the text, the cursor, and
+/// (seen from outside) the undo history, of which a new step would drop what can be redone.
+fn untouched(h: &mut EditorEventHandler, st: &mut EditorState, what: &str, f: impl FnOnce(&mut EditorEventHandler, &mut EditorState)) {
+    // a change taken back: `Ctrl-r` does it again only while no undo step was taken since
+    typ(h, st, "ix<Esc>u");
+    let (before, cursor) = (text(st), st.cursor);
+    f(h, st);
+    assert_eq!(st.lines.len(), before.split('\n').count(), "{what}: the text is as it was");
+    assert!(text(st) == before, "{what}: the text is as it was ({} chars, {} before)", text(st).len(), before.len());
+    assert_eq!(st.cursor, cursor, "{what}: the cursor is where it was");
+    typ(h, st, "<C-r>");
+    assert!(text(st) != before, "{what}: no undo step was taken (the redo is still there)");
+    typ(h, st, "u");
+    assert!(text(st) == before);
+}
+
+const HUGE: &str = "99999999999999999999999999999999";
+
+/// Counts typed are bounded (`MAX_COUNT`): however many digits, both counts multiplied, on
+/// every motion, operator and text object; the cursor stays in the text and nothing loops
+/// or overflows (these tests run with overflow checks).
+#[test]
+fn huge_counts_typed_stay_in_the_text() {
+    use crate::actions::MAX_COUNT;
+    let doc = "one two (three)\n\n  four five\nsix\n\nseven eight";
+    for keys in ["j", "k", "l", "h", "gj", "gk", "w", "W", "e", "E", "b", "B", "ge", "gE", "G", "gg", "$", "|", "_", "}", "{", "H", "M", "L", "%", "fe", "Fe", "te", "Te", ";", ","] {
+        for at in [(0, 0), (2, 5), (5, 10)] {
+            let (mut h, mut st) = ed(doc, at.0, at.1);
+            draw(&mut st, 12, 4);
+            typ(&mut h, &mut st, "fe");
+            typ(&mut h, &mut st, &format!("{HUGE}{keys}"));
+            assert!(st.cursor.row < 6 && st.cursor.col <= st.lines.len_col(st.cursor.row).unwrap(), "{keys} from {at:?}: {:?}", st.cursor);
+            assert_eq!(text(&st), doc, "{keys}");
+            draw(&mut st, 12, 4);
+            // (and under every operator, the count before it, after it and both)
+            for op in ["d", "c", "y", ">", "<", "g~", "gu", "gU", "v"] {
+                for typed in [format!("{HUGE}{op}{keys}"), format!("{op}{HUGE}{keys}"), format!("{HUGE}{op}{HUGE}{keys}")] {
+                    let (mut h, mut st) = ed(doc, at.0, at.1);
+                    draw(&mut st, 12, 4);
+                    typ(&mut h, &mut st, "fe");
+                    typ(&mut h, &mut st, &typed);
+                    assert!(st.cursor.row < st.lines.len().max(1), "{typed} from {at:?}");
+                    typ(&mut h, &mut st, "<Esc>");
+                    draw(&mut st, 12, 4);
+                }
+            }
+        }
+    }
+    for keys in ["x", "X", "dd", "cc", "yy", ">>", "<lt><lt>", "g~~", "~", "J", "gJ", "rx", "s", "S", "D", "C", "Y", "diw", "daw", "dip", "dap", "di(", "da(", "viw", "vap", "vj>", "."] {
+        let (mut h, mut st) = ed(doc, 2, 5);
+        typ(&mut h, &mut st, "x");
+        typ(&mut h, &mut st, &format!("{HUGE}{keys}<Esc>"));
+        assert!(st.cursor.row < st.lines.len(), "{keys}");
+        draw(&mut st, 12, 4);
+    }
+    // the count taken is the largest there is: the lines from the cursor's on, the chars of
+    // the line, the last line
+    let (mut h, mut st) = ed(doc, 2, 0);
+    typ(&mut h, &mut st, &format!("{HUGE}dd"));
+    assert_eq!(text(&st), "one two (three)\n");
+    let (mut h, mut st) = ed(doc, 0, 4);
+    typ(&mut h, &mut st, &format!("{HUGE}x"));
+    assert_eq!(text(&st).lines().next(), Some("one "));
+    typ(&mut h, &mut st, &format!("2d{HUGE}j"));
+    assert_eq!(text(&st), "");
+    // one more than the largest count is the largest count
+    let (mut h, mut st) = ed("", 0, 0);
+    typ(&mut h, &mut st, "ia<Esc>yl");
+    typ(&mut h, &mut st, &format!("{}p", MAX_COUNT + 1));
+    assert_eq!(st.lines.len_col(0), Some(1 + MAX_COUNT));
+    typ(&mut h, &mut st, "0l1000d1000l");
+    assert_eq!(text(&st), "a", "1000×1000 chars deleted: all there are after the first");
+    typ(&mut h, &mut st, "uu");
+    assert_eq!(text(&st), "a");
+    // ordinary counts are what they were
+    let (mut h, mut st) = ed("a b c d e f g h\n1\n2\n3\n4", 0, 0);
+    typ(&mut h, &mut st, "2d3w");
+    assert_eq!(text(&st).lines().next(), Some("g h"));
+    typ(&mut h, &mut st, "yl3pj2.");
+    assert_eq!(text(&st), "gggg h\n1gg\n2\n3\n4", "3p, and `2.` puts two where `.` would have put three");
+    typ(&mut h, &mut st, "j.");
+    assert_eq!(text(&st), "gggg h\n1gg\n2gg\n3\n4", "the count of `2.` is kept");
+}
+
+/// A counted put is done up to `MAX_GROWTH` chars added and not at all past it; without a
+/// count the clipboard is put whatever its size.
+#[test]
+fn puts_are_bounded_by_what_they_add() {
+    use crate::actions::{Execute, Put, RepeatLastChange, MAX_GROWTH};
+    use crate::clipboard::ClipboardTrait;
+    // chars: "ab" (two) fits MAX_GROWTH / 2 times
+    let (mut h, mut st) = ed("ab\nsecond", 0, 0);
+    let n = MAX_GROWTH / 2;
+    typ(&mut h, &mut st, &format!("y2l{n}p"));
+    assert_eq!((st.lines.len(), st.lines.len_col(0)), (2, Some(2 + MAX_GROWTH)));
+    assert_eq!(st.cursor, Index2::new(0, MAX_GROWTH), "on the last char put");
+    typ(&mut h, &mut st, "u");
+    assert_eq!(text(&st), "ab\nsecond");
+    for keys in [format!("{}p", n + 1), format!("{}P", n + 1), format!("{HUGE}p"), format!("{HUGE}P")] {
+        untouched(&mut h, &mut st, &keys, |h, st| typ(h, st, &keys));
+    }
+    // (as the action itself, with any count)
+    for before in [false, true] {
+        untouched(&mut h, &mut st, "Put usize::MAX", |_, st| Put { before, count: Some(usize::MAX) }.execute(st));
+        untouched(&mut h, &mut st, "Put n + 1", |_, st| Put { before, count: Some(n + 1) }.execute(st));
+    }
+    Put { before: true, count: Some(n) }.execute(&mut st);
+    assert_eq!(st.lines.len_col(0), Some(2 + MAX_GROWTH));
+    typ(&mut h, &mut st, "u");
+
+    // whole lines: "\nab" is three (the line break counts)
+    let n = MAX_GROWTH / 3;
+    typ(&mut h, &mut st, &format!("yyj{n}p"));
+    assert_eq!(st.lines.len(), 2 + n);
+    assert_eq!(st.cursor, Index2::new(2, 0), "on the first line put");
+    assert_eq!(crate::actions::vim::line(&st.lines, 1 + n), ['a', 'b']);
+    typ(&mut h, &mut st, &format!("u{n}P"));
+    assert_eq!((st.lines.len(), st.cursor), (2 + n, Index2::new(1, 0)));
+    assert_eq!(crate::actions::vim::line(&st.lines, 1 + n), ['s', 'e', 'c', 'o', 'n', 'd'], "above the cursor's line");
+    typ(&mut h, &mut st, "u");
+    assert_eq!(text(&st), "ab\nsecond");
+    for keys in [format!("{}p", n + 1), format!("{}P", n + 1), format!("{HUGE}p")] {
+        untouched(&mut h, &mut st, &keys, |h, st| typ(h, st, &keys));
+    }
+
+    // chars over several lines ("x\n": two), put near the start of a long text: the lines
+    // go in at once, the line the cursor was in split around them
+    let n = MAX_GROWTH / 2;
+    let long: String = "ab\n".to_string() + &"tail\n".repeat(50_000) + "end";
+    let (mut h2, mut st2) = ed(&long, 0, 0);
+    st2.clip.set_text("x\n".to_string());
+    typ(&mut h2, &mut st2, &format!("{n}p"));
+    assert_eq!((st2.lines.len(), st2.cursor), (50_002 + n, Index2::new(0, 1)), "the cursor at the start of what was put");
+    let row = |st: &EditorState, r: usize| crate::actions::vim::line(&st.lines, r).iter().collect::<String>();
+    assert_eq!((row(&st2, 0).as_str(), row(&st2, 1).as_str(), row(&st2, n - 1).as_str(), row(&st2, n).as_str(), row(&st2, n + 1).as_str()), ("ax", "x", "x", "b", "tail"));
+    assert_eq!(row(&st2, 50_001 + n), "end");
+    typ(&mut h2, &mut st2, "u");
+    assert!(text(&st2) == long);
+    untouched(&mut h2, &mut st2, "x\\n too often", |h, st| typ(h, st, &format!("{}P", n + 1)));
+    // (the same text put once, and with empty lines in it and at its ends)
+    for (clip, keys, want, cursor) in [
+        ("x\ny", "p", "ax\nyb\ncd", (0, 1)),
+        ("x\ny", "P", "x\nyab\ncd", (0, 0)),
+        ("x\n", "2p", "ax\nx\nb\ncd", (0, 1)),
+        ("x\n\ny\n", "p", "ax\n\ny\nb\ncd", (0, 1)),
+        ("x\n\n", "jp", "ab\ncx\n\nd", (1, 1)),
+        ("xy", "j$3p", "ab\ncdxyxyxy", (1, 7)),
+    ] {
+        let (mut h2, mut st2) = ed("ab\ncd", 0, 0);
+        st2.clip.set_text(clip.to_string());
+        typ(&mut h2, &mut st2, keys);
+        assert_eq!((text(&st2).as_str(), st2.cursor), (want, Index2::new(cursor.0, cursor.1)), "{clip:?} {keys}");
+    }
+
+    // `.` with a count that is refused: nothing is done, and the next `.` is the put it was
+    typ(&mut h, &mut st, "ggy2l2p");
+    assert_eq!(text(&st), "aababb\nsecond");
+    // (not through `untouched`: the change it makes for its redo would be the last one)
+    let cursor = st.cursor;
+    typ(&mut h, &mut st, &format!("{HUGE}."));
+    RepeatLastChange(Some(usize::MAX)).execute(&mut st);
+    assert_eq!((text(&st).as_str(), st.cursor), ("aababb\nsecond", cursor));
+    typ(&mut h, &mut st, ".");
+    assert_eq!(text(&st), "aabababab".to_string() + "b\nsecond", "two again: the refused count was not kept");
+
+    // without a count: a clipboard larger than a counted put may add
+    let (mut h, mut st) = ed("", 0, 0);
+    st.clip.set_text("x".repeat(MAX_GROWTH + 10));
+    typ(&mut h, &mut st, "p");
+    assert_eq!(st.lines.len_col(0), Some(MAX_GROWTH + 10));
+    untouched(&mut h, &mut st, "2p of it", |h, st| typ(h, st, "2p"));
+}
+
+/// The actions take any count given to them directly (not through the keys): the largest
+/// `usize` is as the largest count, or the edit is refused.
+#[test]
+fn counts_given_to_the_actions_directly_are_bounded() {
+    use crate::actions::motion::{MoveBackward, MoveDown, MoveForward, MoveUp, MoveWordBackward, MoveWordForward, MoveWordForwardToEndOfWord};
+    use crate::actions::*;
+    const M: usize = usize::MAX;
+    let doc = "one two (three)\n\n  four five\nsix\n\nseven eight";
+    let fresh = || ed(doc, 2, 4).1;
+    let motions = [
+        Motion::Left, Motion::Right, Motion::Up, Motion::Down, Motion::ScreenUp, Motion::ScreenDown, Motion::LineStart, Motion::FirstNonBlank,
+        Motion::FirstNonBlankDown, Motion::LineEnd, Motion::Column, Motion::ScreenLineStart, Motion::ScreenLineEnd, Motion::WordForward(false),
+        Motion::WordForward(true), Motion::WordEnd(false), Motion::WordEnd(true), Motion::WordBackward(false), Motion::WordBackward(true),
+        Motion::WordEndBackward(false), Motion::WordEndBackward(true), Motion::FirstLine, Motion::LastLine,
+        Motion::Find { ch: Some('e'), forward: true, till: false }, Motion::Find { ch: Some('o'), forward: false, till: true },
+        Motion::RepeatFind { reverse: false }, Motion::MatchingPair, Motion::ParagraphForward, Motion::ParagraphBackward, Motion::ScreenTop,
+        Motion::ScreenMiddle, Motion::ScreenBottom,
+    ];
+    let ops = [Operator::Delete, Operator::Change, Operator::Yank, Operator::Indent, Operator::Outdent, Operator::ToggleCase, Operator::Lower, Operator::Upper];
+    for m in motions {
+        for count in [0, M] {
+            let mut st = fresh();
+            draw(&mut st, 12, 4);
+            st.execute(Move::times(m, count));
+            assert!(st.cursor.row < 6, "{m:?}");
+            assert_eq!(text(&st), doc);
+            for op in ops {
+                let mut st = fresh();
+                Operate { op, target: Target::Motion(m), count: Some(count) }.execute(&mut st);
+                assert!(st.cursor.row < st.lines.len());
+            }
+        }
+    }
+    for op in ops {
+        let mut targets = vec![Target::Line];
+        for around in [false, true] {
+            targets.extend([TextObject::Word { big: false, around }, TextObject::Paragraph { around }, TextObject::Pair { open: '(', close: ')', around }, TextObject::Quote { quote: '"', around }].map(Target::Object));
+        }
+        for target in targets {
+            let mut st = fresh();
+            Operate { op, target, count: Some(M) }.execute(&mut st);
+            assert!(st.cursor.row < st.lines.len(), "{op:?} {target:?}");
+        }
+        // in visual mode the count is how often lines shift: too often is not done
+        let mut st = fresh();
+        st.execute(SwitchMode(EditorMode::Visual));
+        let mut act = OperateSelection::new(op);
+        act.set_count(M);
+        act.execute(&mut st);
+        if matches!(op, Operator::Indent | Operator::Outdent) {
+            assert_eq!((text(&st).as_str(), st.mode), (doc, EditorMode::Visual), "{op:?}");
+        }
+    }
+    let mut st = fresh();
+    st.execute(Operate { op: Operator::Delete, target: Target::Line, count: Some(M) });
+    assert_eq!(text(&st), "one two (three)\n", "all lines from the cursor's on");
+    let mut st = fresh();
+    st.execute(Replace { ch: Some('x'), count: Some(M) });
+    assert_eq!(text(&st), doc, "more chars than the line has: not replaced");
+    st.execute(ToggleCaseChars(M));
+    assert_eq!(text(&st).lines().nth(2), Some("  foUR FIVE"));
+    st.execute(Join { spaces: true, count: Some(M) });
+    assert_eq!(text(&st), "one two (three)\n\n  foUR FIVE six seven eight");
+    st.execute(SwitchMode(EditorMode::Visual));
+    st.execute(SelectObject(TextObject::Word { big: false, around: true }, Some(M)));
+    st.execute(SelectObject(TextObject::Paragraph { around: true }, Some(M)));
+    st.execute(SwitchMode(EditorMode::Normal));
+
+    // upstream's counted actions
+    let mut st = fresh();
+    st.execute(MoveDown(M));
+    assert_eq!(st.cursor.row, 5);
+    st.execute(MoveUp(M));
+    assert_eq!(st.cursor.row, 0);
+    st.execute(MoveForward(M));
+    assert_eq!(st.cursor.col, 14);
+    st.execute(MoveBackward(M));
+    assert_eq!(st.cursor.col, 0);
+    st.execute(MoveWordForward(M));
+    st.execute(MoveWordForwardToEndOfWord(M));
+    assert_eq!(st.cursor.row, 5);
+    st.execute(MoveWordBackward(M));
+    assert_eq!(st.cursor, Index2::new(0, 0));
+    assert_eq!(text(&st), doc);
+    for mut act in [
+        Action::from(RemoveChar(M)), DeleteCharForward(M).into(), DeleteWordForward(M).into(), DeleteBigWordForward(M).into(), DeleteWordEnd(M).into(),
+        DeleteBigWordEnd(M).into(), DeleteLine(M).into(), ChangeWord(M).into(), ChangeBigWord(M).into(),
+    ] {
+        let mut st = fresh();
+        act.execute(&mut st);
+        assert!(st.cursor.row < st.lines.len().max(1), "{act:?}");
+    }
+    let mut st = fresh();
+    st.execute(SwitchMode(EditorMode::Insert));
+    st.execute(DeleteChar(M));
+    assert_eq!(text(&st), "ur five\nsix\n\nseven eight", "back to the start of the text");
+    st.execute(DeleteWordBackward(M));
+
+    // new lines by count: up to `MAX_GROWTH`, past it none
+    let (mut h, mut st) = ed("ab\ncd", 0, 1);
+    for count in [MAX_GROWTH + 1, M] {
+        untouched(&mut h, &mut st, "AppendNewline", |_, st| st.execute(AppendNewline(count)));
+        untouched(&mut h, &mut st, "InsertNewline", |_, st| st.execute(InsertNewline(count)));
+        untouched(&mut h, &mut st, "LineBreak", |_, st| st.execute(LineBreak(count)));
+    }
+    st.execute(AppendNewline(MAX_GROWTH));
+    assert_eq!((st.lines.len(), st.cursor), (2 + MAX_GROWTH, Index2::new(MAX_GROWTH, 0)));
+    assert_eq!(crate::actions::vim::line(&st.lines, MAX_GROWTH + 1), ['c', 'd']);
+    typ(&mut h, &mut st, "u");
+    st.cursor = Index2::new(1, 1);
+    st.execute(InsertNewline(MAX_GROWTH));
+    assert_eq!((st.lines.len(), st.cursor), (2 + MAX_GROWTH, Index2::new(1, 0)));
+    assert_eq!(crate::actions::vim::line(&st.lines, MAX_GROWTH + 1), ['c', 'd']);
+    let (_, mut st) = ed("ab\ncd", 0, 1);
+    st.execute(LineBreak(MAX_GROWTH));
+    assert_eq!((st.lines.len(), st.cursor), (2 + MAX_GROWTH, Index2::new(MAX_GROWTH, 0)));
+    assert_eq!((crate::actions::vim::line(&st.lines, 0), crate::actions::vim::line(&st.lines, MAX_GROWTH)), (&['a'][..], &['b'][..]));
+    // (ordinary counts as they were)
+    let (_, mut st) = ed("ab\ncd", 0, 1);
+    st.execute(LineBreak(2));
+    assert_eq!((text(&st).as_str(), st.cursor), ("a\n\nb\ncd", Index2::new(2, 0)));
+    st.execute(AppendNewline(2));
+    assert_eq!((text(&st).as_str(), st.cursor), ("a\n\nb\n\n\ncd", Index2::new(4, 0)));
+    st.execute(InsertNewline(2));
+    assert_eq!((text(&st).as_str(), st.cursor), ("a\n\nb\n\n\n\n\ncd", Index2::new(4, 0)));
+    let mut st = EditorState::default();
+    st.execute(AppendNewline(3));
+    assert_eq!((st.lines.len(), st.cursor), (3, Index2::new(2, 0)));
+}
+
+/// `>` and `<` in visual mode shift as often as their count, up to `MAX_SHIFT` times.
+#[test]
+fn shifts_are_bounded() {
+    use crate::actions::MAX_SHIFT;
+    let (mut h, mut st) = ed("a\nb\nc", 0, 0);
+    typ(&mut h, &mut st, &format!("vj{MAX_SHIFT}>"));
+    assert_eq!(text(&st), format!("{0}a\n{0}b\nc", "\t".repeat(MAX_SHIFT)));
+    assert_eq!(st.mode, EditorMode::Normal);
+    for keys in [format!("vj{}>", MAX_SHIFT + 1), format!("vj{}<lt>", MAX_SHIFT + 1), format!("V{HUGE}>")] {
+        untouched(&mut h, &mut st, &keys, |h, st| {
+            let cursor = st.cursor;
+            typ(h, st, &keys);
+            assert_eq!(st.mode, EditorMode::Visual, "the selection stays");
+            typ(h, st, "<Esc>");
+            st.cursor = cursor;
+        });
+    }
+    typ(&mut h, &mut st, &format!("vj{MAX_SHIFT}<lt>"));
+    assert_eq!(text(&st), "a\nb\nc");
+    // (in normal mode the count is of lines)
+    typ(&mut h, &mut st, &format!("{HUGE}>>"));
+    assert_eq!(text(&st), "\ta\n\tb\n\tc");
+}
+
+/// A paste of the terminal in insert mode goes in at the cursor as typed, the cursor after
+/// it; in normal mode it is put as `p` does, in visual mode over the selection.
+#[test]
+fn a_paste_in_insert_mode_is_typed_text() {
+    let paste = |h: &mut EditorEventHandler, st: &mut EditorState, t: &str| h.on_paste_event(t.to_string(), st);
+    let (mut h, mut st) = ed("abcd\nsecond", 0, 0);
+    typ(&mut h, &mut st, "i");
+    paste(&mut h, &mut st, "XY");
+    assert_eq!((text(&st).as_str(), st.cursor, st.mode), ("XYabcd\nsecond", Index2::new(0, 2), EditorMode::Insert));
+    typ(&mut h, &mut st, "Z<Esc>");
+    assert_eq!((text(&st).as_str(), st.cursor), ("XYZabcd\nsecond", Index2::new(0, 2)));
+    // one undo step with the session, and `.` types the same again (not what is in the
+    // clipboard by then)
+    typ(&mut h, &mut st, "u");
+    assert_eq!(text(&st), "abcd\nsecond");
+    typ(&mut h, &mut st, "<C-r>jyiw0.");
+    assert_eq!(text(&st), "XYZabcd\nXYZsecond");
+    typ(&mut h, &mut st, "uu");
+    assert_eq!(text(&st), "abcd\nsecond");
+
+    // inside a line, after it, on an empty line; several lines, chars of any width
+    let (mut h, mut st) = ed("abcd\n\nlast", 0, 2);
+    typ(&mut h, &mut st, "i");
+    paste(&mut h, &mut st, "ä😀\nzwei\n");
+    assert_eq!((text(&st).as_str(), st.cursor), ("abä😀\nzwei\ncd\n\nlast", Index2::new(2, 0)));
+    typ(&mut h, &mut st, "!<Esc>jjA");
+    paste(&mut h, &mut st, "日本");
+    assert_eq!((text(&st).as_str(), st.cursor), ("abä😀\nzwei\n!cd\n\nlast日本", Index2::new(4, 6)));
+    typ(&mut h, &mut st, "<Esc>ki");
+    paste(&mut h, &mut st, "\nx");
+    assert_eq!((text(&st).as_str(), st.cursor), ("abä😀\nzwei\n!cd\n\nx\nlast日本", Index2::new(4, 1)), "a line break first is one, not a whole line put below");
+    paste(&mut h, &mut st, "");
+    typ(&mut h, &mut st, "<Esc>u");
+    assert_eq!(text(&st), "abä😀\nzwei\n!cd\n\nlast日本");
+    typ(&mut h, &mut st, "uu");
+    assert_eq!(text(&st), "abcd\n\nlast");
+    let (mut h, mut st) = ed("", 0, 0);
+    typ(&mut h, &mut st, "i");
+    paste(&mut h, &mut st, "a\nb");
+    assert_eq!((text(&st).as_str(), st.cursor), ("a\nb", Index2::new(1, 1)));
+    let (mut h, mut st) = ed("ab", 0, 1);
+    st.set_single_line(true);
+    typ(&mut h, &mut st, "i");
+    paste(&mut h, &mut st, "x\ny");
+    assert_eq!((text(&st).as_str(), st.cursor), ("ax yb", Index2::new(0, 4)));
+
+    // normal mode: after the cursor's char, a text beginning with a line break as lines
+    let (mut h, mut st) = ed("abcd\nsecond", 0, 0);
+    paste(&mut h, &mut st, "XY");
+    assert_eq!((text(&st).as_str(), st.cursor, st.mode), ("aXYbcd\nsecond", Index2::new(0, 2), EditorMode::Normal));
+    typ(&mut h, &mut st, "j.");
+    assert_eq!(text(&st), "aXYbcd\nsecXYond");
+    typ(&mut h, &mut st, "gg");
+    paste(&mut h, &mut st, "\nline");
+    assert_eq!(text(&st), "aXYbcd\nline\nsecXYond");
+    typ(&mut h, &mut st, "uuu");
+    assert_eq!(text(&st), "abcd\nsecond");
+    // visual mode: over the selection
+    typ(&mut h, &mut st, "ggvl");
+    paste(&mut h, &mut st, "ä\nö");
+    assert_eq!(text(&st), "ä\nöcd\nsecond");
+}

@@ -2,7 +2,7 @@
 //! mode that take a count: `p` `P`, `r`, `~`, `J` `gJ`.
 use super::motion::Kind;
 use super::visual::selection_region;
-use super::{class, clamped, first_non_blank, first_non_blank_or_end, insert_text, is_blank, len, line, Motion, Region, TextObject, Walk};
+use super::{class, clamped, count_of, insert_rows, may_grow, first_non_blank, first_non_blank_or_end, insert_text, is_blank, len, line, Motion, Region, TextObject, Walk};
 use crate::actions::{Execute, SwitchMode};
 use crate::clipboard::ClipboardTrait;
 use crate::{EditorMode, EditorState, Index2, Lines};
@@ -55,7 +55,7 @@ impl Operate {
             return None;
         }
         let cur = clamped(state);
-        let n = self.count.unwrap_or(1).max(1);
+        let n = count_of(self.count);
         match self.target {
             Target::Line => Some(Region::Lines { first: cur.row, last: (cur.row + n - 1).min(lines.len() - 1) }),
             Target::Object(o) => o.region(state, self.count),
@@ -163,8 +163,12 @@ fn shift(state: &EditorState, l: &[char], more: bool) -> Vec<char> {
     out.chars().collect()
 }
 
-/// `op` on `region` (`times`: how often `>`/`<` shift); one undo step.
+/// `op` on `region` (`times`: how often `>`/`<` shift, at most `MAX_SHIFT`: more is not
+/// done); one undo step.
 pub(crate) fn apply(state: &mut EditorState, op: Operator, region: Region, times: usize) {
+    if matches!(op, Operator::Indent | Operator::Outdent) && times > super::MAX_SHIFT {
+        return;
+    }
     let cur = clamped(state);
     let lines_len = |state: &EditorState| state.lines.len();
     match op {
@@ -266,26 +270,20 @@ impl Execute for Put {
         if state.view.single_line {
             text = text.trim_start_matches('\n').replace('\n', " ").replace('\r', "");
         }
+        // (a count that would make the text enormous: nothing is done, no undo step taken)
+        let n = self.count.unwrap_or(1).max(1);
+        if !may_grow(text.chars().count(), n) {
+            return;
+        }
         state.capture();
         if state.lines.is_empty() {
             state.lines.push(Vec::new());
         }
-        let n = self.count.unwrap_or(1).max(1);
         let cur = clamped(state);
         if let Some(body) = text.strip_prefix('\n') {
             let rows: Vec<Vec<char>> = body.split('\n').map(|l| l.chars().collect()).collect();
             let at = if self.before { cur.row } else { cur.row + 1 };
-            let mut row = at;
-            for _ in 0..n {
-                for r in &rows {
-                    if row >= state.lines.len() {
-                        state.lines.push(r.clone());
-                    } else {
-                        state.lines.insert(RowIndex::new(row), r.clone());
-                    }
-                    row += 1;
-                }
-            }
+            insert_rows(&mut state.lines, at, (0..n).flat_map(|_| rows.iter().cloned()));
             state.cursor = Index2::new(at, first_non_blank(&state.lines, at));
         } else {
             let s = text.repeat(n);
@@ -346,7 +344,7 @@ impl Execute for Replace {
             return;
         }
         let cur = clamped(state);
-        let n = self.count.unwrap_or(1).max(1);
+        let n = count_of(self.count);
         if cur.col + n > len(&state.lines, cur.row) {
             return;
         }
@@ -379,7 +377,7 @@ impl Execute for ToggleCaseChars {
         if l == 0 {
             return;
         }
-        let end = (cur.col + self.0.max(1)).min(l);
+        let end = (cur.col + count_of(Some(self.0))).min(l);
         state.capture();
         if let Some(row) = state.lines.get_mut(RowIndex::new(cur.row)) {
             for c in &mut row[cur.col..end] {
@@ -422,7 +420,7 @@ impl Execute for Join {
         let visual = state.mode == EditorMode::Visual;
         let (row, joins) = match (visual, selection_region(state, true)) {
             (true, Some(Region::Lines { first, last })) => (first, (last - first).max(1)),
-            _ => (clamped(state).row, self.count.unwrap_or(2).max(2) - 1),
+            _ => (clamped(state).row, count_of(self.count).max(2) - 1),
         };
         if visual {
             SwitchMode(EditorMode::Normal).execute(state);

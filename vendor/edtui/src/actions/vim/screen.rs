@@ -233,6 +233,7 @@ impl Execute for ScrollView {
 /// The line `H`, `M` or `L` goes to (`which`: 0, 1, 2), with a count `n` from the top or the
 /// bottom.
 pub(crate) fn screen_line(state: &EditorState, which: u8, n: usize) -> usize {
+    let n = n.max(1);
     let shown = visible(state);
     let Some(&(first, _, _)) = shown.first() else { return 0 };
     let whole: Vec<usize> = shown.iter().filter(|v| v.2).map(|v| v.0).collect();

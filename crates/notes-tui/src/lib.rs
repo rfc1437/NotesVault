@@ -7,6 +7,7 @@
 // uses is reported as dead code)
 mod app;
 mod base;
+mod docs;
 mod draw;
 mod editor;
 mod pick;

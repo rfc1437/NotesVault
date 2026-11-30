@@ -147,9 +147,11 @@ fn a_damaged_file_is_kept_and_the_old_settings_are_taken() {
     assert_eq!(s.vaults, vec![PathBuf::from("/old")]);
     // the damaged file is not replaced until a save
     assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), torn);
-    // nor is a file that is no text
+    // nor is a file that is no text; it is kept beside the one kept before, not in its place
     fs::write(d.0.join(FILE), b"\xff\xfe{}").unwrap();
-    assert!(matches!(Store::at(&d.0).load().1, Origin::Damaged { kept: Some(_), .. }));
+    let Origin::Damaged { kept: Some(kept), .. } = Store::at(&d.0).load().1 else { panic!() };
+    assert_eq!(fs::read(kept).unwrap(), b"\xff\xfe{}");
+    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
 }
 
 #[cfg(unix)]
@@ -297,7 +299,8 @@ fn writers_at_the_same_time_leave_one_whole_file() {
     assert_eq!(s.snapshot_days, 39);
     // no file of a writer is left behind
     let names: Vec<_> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, [FILE]);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&FILE.into()) && names.contains(&LOCK.into()), "{names:?}");
 }
 
 #[test]
@@ -334,4 +337,362 @@ fn the_data_folder_is_where_eframe_keeps_it() {
         let last = d.iter().next_back().unwrap().to_string_lossy().into_owned();
         assert!(["notesvault", "NotesVault", "data"].contains(&last.as_str()), "{d:?}");
     }
+}
+
+/// Two programs that loaded the same settings: what each changes stays when the other saves.
+#[test]
+fn a_save_keeps_what_another_program_saved_meanwhile() {
+    let d = Dir::new("merge");
+    let mut first = sample();
+    first.unknown.insert("tui_keys".into(), serde_json::json!({"quit": "q"}));
+    Store::at(&d.0).save(&first).unwrap();
+    let (mut a, mut b) = (Store::at(&d.0), Store::at(&d.0));
+    let (mut sa, mut sb) = (a.load().0, b.load().0);
+    assert_eq!((&sa, &sb), (&first, &first));
+    // A adds a layout, a session, a bookmark and a vault, and drops a session
+    sa.workspaces.insert("Review".into(), "{\"panes\":3}".into());
+    sa.sessions.insert(PathBuf::from("/a/vault"), "0\nlive\ta.md".into());
+    sa.sessions.remove(&PathBuf::from("/gone/vault"));
+    sa.bookmarks.push((PathBuf::from("/a/vault"), PathBuf::from("a.md")));
+    sa.vaults.push(PathBuf::from("/a/vault"));
+    assert!(a.save(&sa).unwrap());
+    // B, which saw none of it, switches smart quotes off and has tabs and a bookmark of its own
+    sb.smart_quotes = false;
+    sb.sessions.insert(PathBuf::from("/b/vault"), "0\nsource\tb.md".into());
+    sb.bookmarks.remove(0);
+    sb.bookmarks.push((PathBuf::from("/b/vault"), PathBuf::from("b.md")));
+    sb.vaults.insert(0, PathBuf::from("/b/vault"));
+    assert!(b.save(&sb).unwrap());
+    let mut both = first.clone();
+    both.workspaces.insert("Review".into(), "{\"panes\":3}".into());
+    both.sessions.insert(PathBuf::from("/a/vault"), "0\nlive\ta.md".into());
+    both.sessions.insert(PathBuf::from("/b/vault"), "0\nsource\tb.md".into());
+    both.sessions.remove(&PathBuf::from("/gone/vault"));
+    both.bookmarks = vec![(PathBuf::from("/b/vault"), PathBuf::from("b.md")), (PathBuf::from("/a/vault"), PathBuf::from("a.md"))];
+    both.vaults = vec![PathBuf::from("/b/vault"), PathBuf::from("/home/me/Notes"), PathBuf::from("/srv/team wiki"), PathBuf::from("/a/vault")];
+    both.smart_quotes = false;
+    assert_eq!(Store::at(&d.0).load(), (both.clone(), Origin::File));
+    // both run on, each with its own picture: a later save of A undoes nothing of B's,
+    // and one of B's nothing of A's, though neither read the file again
+    sa.font_size = 19.0;
+    sa.workspaces.remove("Writing");
+    assert!(a.save(&sa).unwrap());
+    sb.dark = true;
+    assert!(b.save(&sb).unwrap());
+    // (the same settings again write nothing, whatever the file holds by now)
+    assert!(!a.save(&sa).unwrap());
+    assert!(!b.save(&sb).unwrap());
+    both.font_size = 19.0;
+    both.workspaces.remove("Writing");
+    both.dark = true;
+    let (s, origin) = Store::at(&d.0).load();
+    assert_eq!((&s, origin), (&both, Origin::File));
+    assert_eq!(s.unknown["tui_keys"]["quit"], "q");
+    // where both changed one value, the later save stands
+    sa.language = 0;
+    sb.language = 2;
+    a.save(&sa).unwrap();
+    b.save(&sb).unwrap();
+    assert_eq!(Store::at(&d.0).load().0.language, 2);
+}
+
+/// Keys a later version wrote after this program's load are kept by its save, and settings
+/// another program wrote where there were none are not replaced by a first save.
+#[test]
+fn a_save_keeps_keys_and_files_that_came_after_the_load() {
+    let d = Dir::new("merge-late");
+    let mut fresh = Store::at(&d.0);
+    let (mut s, origin) = fresh.load();
+    assert_eq!(origin, Origin::Fresh);
+    fs::write(d.0.join(FILE), r#"{"vaults": ["/v"], "smart_dashes": true, "later": {"a": 1}}"#).unwrap();
+    s.dark = false;
+    assert!(fresh.save(&s).unwrap());
+    let (back, origin) = Store::at(&d.0).load();
+    assert_eq!(origin, Origin::File);
+    assert_eq!((back.vaults.clone(), back.smart_dashes, back.dark), (vec![PathBuf::from("/v")], true, false));
+    assert_eq!(back.unknown["later"]["a"], 1);
+    // a settings.json another program made while this one took over app.ron stays
+    let d = Dir::new("merge-legacy");
+    fs::write(d.0.join(LEGACY), LEGACY_RON).unwrap();
+    let mut store = Store::at(&d.0);
+    store.view = Some(sample().to_json()); // (as `load` leaves it before its save)
+    let mut other = sample();
+    other.workspaces.insert("Other".into(), "{}".into());
+    Store::at(&d.0).save(&other).unwrap();
+    assert!(!store.save(&sample()).unwrap());
+    assert_eq!(Store::at(&d.0).load().0, other);
+}
+
+/// A save waits for the lock another program holds, and is whole once it has it.
+#[test]
+fn a_save_waits_for_the_lock() {
+    let d = Dir::new("lock");
+    Store::at(&d.0).save(&sample()).unwrap();
+    let before = fs::read(d.0.join(FILE)).unwrap();
+    let held = lock(&d.0).unwrap();
+    let (dir, done) = (d.0.clone(), std::sync::atomic::AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut store = Store::at(&dir);
+            let (mut s, _) = store.load();
+            s.smart_quotes = false;
+            assert!(store.save(&s).unwrap());
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst), "the save went on without the lock");
+        assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
+        drop(held);
+    });
+    assert!(!Store::at(&d.0).load().0.smart_quotes);
+}
+
+const CHILD: &str = "NV_SETTINGS_CHILD";
+const ROUNDS: usize = 25;
+
+/// One program of `programs_at_the_same_time_lose_no_change`: it loads once, and saves
+/// `ROUNDS` times, each time with one more layout, tab list and bookmark of its own.
+fn run_program(dir: &Path, name: &str, mut each: impl FnMut(&mut Settings, usize)) {
+    let mut store = Store::at(dir);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    for k in 0..ROUNDS {
+        s.workspaces.insert(format!("{name}-{k}"), format!("{{\"n\":{k}}}"));
+        s.sessions.insert(PathBuf::from(format!("/{name}/vault{k}")), format!("{k}"));
+        s.bookmarks.push((PathBuf::from(format!("/{name}")), PathBuf::from(format!("{k}.md"))));
+        each(&mut s, k);
+        assert!(store.save(&s).unwrap());
+    }
+}
+
+/// The other process of `programs_at_the_same_time_lose_no_change` (this test binary, run
+/// again with `CHILD` naming the folder); as a test of its own it does nothing.
+#[test]
+fn a_second_process_saves() {
+    let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
+    fs::write(dir.join("ready"), "").unwrap();
+    // (the first save waits for the lock the test holds until all are at the start)
+    run_program(&dir, "child", |s, _| s.smart_quotes = false);
+}
+
+/// A second process and two more stores in this one, each loaded once and saving again and
+/// again against the others: at the end every change of every one of them is in the file.
+#[test]
+fn programs_at_the_same_time_lose_no_change() {
+    let d = Dir::new("processes");
+    let mut first = sample();
+    first.unknown.insert("later".into(), 3.into());
+    Store::at(&d.0).save(&first).unwrap();
+    let held = lock(&d.0).unwrap();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", "settings::tests::a_second_process_saves", "--test-threads=1"]).env(CHILD, &d.0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child = crate::test_hooks::spawn(&mut cmd).unwrap();
+    let start = std::time::Instant::now();
+    while !d.0.join("ready").exists() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(60) && child.try_wait().unwrap().is_none(), "the other process did not start");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    fs::remove_file(d.0.join("ready")).unwrap();
+    let dir = &d.0;
+    std::thread::scope(|scope| {
+        scope.spawn(move || run_program(dir, "gui", |s, k| s.font_size = 10.0 + k as f32));
+        scope.spawn(move || run_program(dir, "tui", |s, k| s.snapshot_days = 100 + k as u32));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        drop(held);
+    });
+    assert!(child.wait().unwrap().success(), "the other process failed");
+    drop(child);
+    let (s, origin) = Store::at(&d.0).load();
+    assert_eq!(origin, Origin::File);
+    for name in ["child", "gui", "tui"] {
+        for k in 0..ROUNDS {
+            assert_eq!(s.workspaces.get(&format!("{name}-{k}")), Some(&format!("{{\"n\":{k}}}")), "{name} {k}");
+            assert_eq!(s.sessions.get(&PathBuf::from(format!("/{name}/vault{k}"))), Some(&format!("{k}")), "{name} {k}");
+            assert!(s.bookmarks.contains(&(PathBuf::from(format!("/{name}")), PathBuf::from(format!("{k}.md")))), "{name} {k}");
+        }
+    }
+    assert_eq!((s.workspaces.len(), s.sessions.len(), s.bookmarks.len()), (first.workspaces.len() + 3 * ROUNDS, first.sessions.len() + 3 * ROUNDS, first.bookmarks.len() + 3 * ROUNDS));
+    assert_eq!((s.smart_quotes, s.font_size, s.snapshot_days), (false, 10.0 + (ROUNDS - 1) as f32, 100 + (ROUNDS - 1) as u32));
+    // what none of them touched is as it was
+    assert_eq!((s.vaults, s.hotkeys, s.unknown), (first.vaults, first.hotkeys, first.unknown));
+}
+
+/// Every name a damaged file could be kept under is taken by something that is no file.
+fn block_kept_names(dir: &Path) {
+    for name in kept_names(dir) {
+        fs::create_dir(name).unwrap();
+    }
+}
+
+#[test]
+fn a_damaged_file_that_cannot_be_kept_is_not_replaced() {
+    for text in [r#"{"vaults": ["/a", 7], "dark": "yes", "later": 1}"#, "{\"vaults\": [\"/a\""] {
+        let d = Dir::new("unkept");
+        fs::write(d.0.join(FILE), text).unwrap();
+        block_kept_names(&d.0);
+        let mut store = Store::at(&d.0);
+        let (mut s, origin) = store.load();
+        let Origin::Damaged { kept: None, .. } = &origin else { panic!("{origin:?}") };
+        assert!(origin.warning().unwrap().contains("could not be kept aside"));
+        // no save replaces it, changed settings or not, however often it is tried
+        for _ in 0..2 {
+            let e = store.save(&s).unwrap_err();
+            assert!(e.to_string().contains("not replaced"), "{e}");
+            s.dark = !s.dark;
+        }
+        assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), text);
+        let names: Vec<_> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).collect();
+        assert_eq!(names, [] as [std::ffi::OsString; 0]);
+        // once there is room for it, it is kept as it was and the save goes through
+        fs::remove_dir(d.0.join(DAMAGED)).unwrap();
+        assert!(store.save(&s).unwrap());
+        assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), text);
+        let (back, origin) = Store::at(&d.0).load();
+        assert_eq!((back, origin), (s, Origin::File));
+    }
+}
+
+#[test]
+fn a_file_damaged_after_the_load_is_kept_or_not_replaced() {
+    let d = Dir::new("late-damage");
+    Store::at(&d.0).save(&sample()).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    // another program leaves half a file, and it cannot be kept: the save refuses
+    let torn = "{\"vaults\": [\"/x\"], \"dark\": tr";
+    fs::write(d.0.join(FILE), torn).unwrap();
+    block_kept_names(&d.0);
+    s.font_size = 21.0;
+    assert!(store.save(&s).is_err());
+    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), torn);
+    // it can be kept: it is, and then replaced
+    fs::remove_dir(d.0.join(DAMAGED)).unwrap();
+    assert!(store.save(&s).unwrap());
+    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
+    assert_eq!(Store::at(&d.0).load(), (s.clone(), Origin::File));
+    // a file damaged at the load and damaged otherwise by the save: both are kept
+    let d = Dir::new("late-damage-twice");
+    let (one, two) = ("{\"dark\": 1}", "{\"dark\": 2, \"later\": true}");
+    fs::write(d.0.join(FILE), one).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)), keys: vec!["dark".into()] });
+    fs::write(d.0.join(FILE), two).unwrap();
+    s.reading = true;
+    assert!(store.save(&s).unwrap());
+    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), one);
+    assert_eq!(fs::read_to_string(d.0.join(format!("{DAMAGED}.1"))).unwrap(), two);
+    // what could be read of the second is in the file that replaced it
+    let (back, origin) = Store::at(&d.0).load();
+    assert_eq!(origin, Origin::File);
+    assert_eq!((back.reading, back.dark, &back.unknown["later"]), (true, true, &Value::Bool(true)));
+}
+
+/// Without the lock no file is replaced: the save fails, and goes through once it can be had.
+#[test]
+fn a_save_without_the_lock_replaces_nothing() {
+    let d = Dir::new("no-lock");
+    Store::at(&d.0).save(&sample()).unwrap();
+    let before = fs::read(d.0.join(FILE)).unwrap();
+    // (a lock file that cannot be opened: a folder has its name)
+    fs::remove_file(d.0.join(LOCK)).unwrap();
+    fs::create_dir(d.0.join(LOCK)).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    s.smart_quotes = false;
+    for _ in 0..2 {
+        assert!(store.save(&s).is_err());
+        assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
+    }
+    // nor by a store that never loaded, nor is a damaged file kept or replaced
+    assert!(Store::at(&d.0).save(&Settings::default()).is_err());
+    assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
+    let names: Vec<_> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    fs::remove_dir(d.0.join(LOCK)).unwrap();
+    assert!(store.save(&s).unwrap());
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+}
+
+/// A link under the name of the kept file is no copy: it may lead to `settings.json` itself.
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_taken_for_the_kept_file() {
+    let d = Dir::new("kept-link");
+    let text = r#"{"vaults": ["/a", 7], "dark": "yes"}"#;
+    fs::write(d.0.join(FILE), text).unwrap();
+    std::os::unix::fs::symlink(d.0.join(FILE), d.0.join(DAMAGED)).unwrap();
+    let mut store = Store::at(&d.0);
+    let (s, origin) = store.load();
+    let next = d.0.join(format!("{DAMAGED}.1"));
+    assert_eq!(origin, Origin::Damaged { kept: Some(next.clone()), keys: vec!["dark".into(), "vaults".into()] });
+    assert!(store.save(&s).unwrap());
+    assert!(fs::symlink_metadata(&next).unwrap().is_file());
+    assert_eq!(fs::read_to_string(&next).unwrap(), text);
+    assert!(fs::symlink_metadata(d.0.join(DAMAGED)).unwrap().is_symlink());
+    // with a link under every name there is no copy, and the file is not replaced: also
+    // links in a chain, a relative one and one that leads nowhere
+    let d = Dir::new("kept-links");
+    fs::write(d.0.join(FILE), text).unwrap();
+    for (i, name) in kept_names(&d.0).enumerate() {
+        let to = match i {
+            0 => d.0.join(FILE),
+            1 => PathBuf::from(FILE),
+            2 => d.0.join("nowhere"),
+            _ => d.0.join(DAMAGED),
+        };
+        std::os::unix::fs::symlink(to, name).unwrap();
+    }
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert!(matches!(origin, Origin::Damaged { kept: None, .. }), "{origin:?}");
+    s.dark = false;
+    assert!(store.save(&s).is_err());
+    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), text);
+    assert!(!d.0.join("nowhere").exists());
+}
+
+#[test]
+fn recent_files_of_two_programs_are_the_newest_of_both() {
+    let d = Dir::new("recent");
+    let file = |n: &str| PathBuf::from(format!("/v/{n}.md"));
+    let files = |names: &[&str]| names.iter().map(|n| file(n)).collect::<Vec<_>>();
+    let open = |s: &mut Settings, n: &str| {
+        s.recent.retain(|p| *p != file(n));
+        s.recent.insert(0, file(n));
+        s.recent.truncate(RECENT_MAX);
+    };
+    let mut first = sample();
+    first.recent = files(&["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    Store::at(&d.0).save(&first).unwrap();
+    let (mut a, mut b) = (Store::at(&d.0), Store::at(&d.0));
+    let (mut sa, mut sb) = (a.load().0, b.load().0);
+    open(&mut sa, "X");
+    open(&mut sb, "Y");
+    a.save(&sa).unwrap();
+    b.save(&sb).unwrap();
+    assert_eq!(Store::at(&d.0).load().0.recent, files(&["Y", "X", "0", "1", "2", "3", "4", "5", "6", "7"]));
+    // A opens one of its list again and a new one: both go to the front, B's Y stays
+    open(&mut sa, "5");
+    open(&mut sa, "Z");
+    a.save(&sa).unwrap();
+    assert_eq!(Store::at(&d.0).load().0.recent, files(&["Z", "5", "Y", "X", "0", "1", "2", "3", "4", "6"]));
+    // B opens the file its full list had dropped: it is back, in front
+    open(&mut sb, "W");
+    b.save(&sb).unwrap();
+    open(&mut sb, "9");
+    b.save(&sb).unwrap();
+    assert_eq!(Store::at(&d.0).load().0.recent, files(&["9", "W", "Z", "5", "Y", "X", "0", "1", "2", "3"]));
+    // a list one of them cleared has what the other opened since, and nothing of before
+    let d = Dir::new("recent-clear");
+    Store::at(&d.0).save(&first).unwrap();
+    let (mut a, mut b) = (Store::at(&d.0), Store::at(&d.0));
+    let (mut sa, mut sb) = (a.load().0, b.load().0);
+    open(&mut sa, "X");
+    a.save(&sa).unwrap();
+    sb.recent.clear();
+    b.save(&sb).unwrap();
+    assert_eq!(Store::at(&d.0).load().0.recent, files(&["X"]));
 }

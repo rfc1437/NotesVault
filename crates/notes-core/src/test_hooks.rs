@@ -21,6 +21,9 @@ thread_local! {
     // How often the front matter of a text was read (`props::parse`).
     pub static YAML_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static NOTE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // How often the vault was searched for the notes naming one without a link
+    // (`Vault::unlinked_mentions`, where it is not known for that note and state).
+    pub static MENTION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Rows of notes read for the index of Bases (`Vault::base_index`).
     pub static BASE_INDEX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Cards examined to find the ends of arrows (`canvas::by_id`).

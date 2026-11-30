@@ -11,6 +11,7 @@ use ratatui::backend::TestBackend;
 use std::fs;
 use std::path::PathBuf;
 
+mod cards;
 mod docs;
 mod editor;
 mod effects;
@@ -55,14 +56,20 @@ pub fn app(name: &str, files: &[(&str, &str)], w: u16, h: u16) -> (Dir, App) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
     }
+    let app = reopen(&dir, w, h);
+    (dir, app)
+}
+
+/// The app started on the vault of `dir` as it is now (again, after one that was dropped).
+pub fn reopen(dir: &Dir, w: u16, h: u16) -> App {
     let mut core = Core::default();
     core.hand_off = false;
     let mut app = App::new(core, Theme { color: false });
     app.size = (w, h);
-    let (_, fx) = app.core.open_vault(dir.vault(), &mut ());
+    let (_, fx) = app.core.open_vault(dir.vault(), &mut app.docs);
     app.take_in(fx);
     *app.core.vault.watch_mut() = None;
-    (dir, app)
+    app
 }
 
 /// The screen as drawn now: its rows, blanks at their ends left out.

@@ -6,6 +6,7 @@ use crate::{
 };
 use jagged::Index2;
 
+use super::vim::bounded;
 use super::Execute;
 use crate::{
     helper::{max_col, max_col_normal, skip_whitespace, skip_whitespace_rev},
@@ -21,7 +22,7 @@ impl Execute for MoveForward {
     }
 
     fn execute(&mut self, state: &mut EditorState) {
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             if state.cursor.col >= max_col(&state.lines, &state.cursor, state.mode) {
                 break;
             }
@@ -42,7 +43,7 @@ impl Execute for MoveBackward {
     }
 
     fn execute(&mut self, state: &mut EditorState) {
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             if state.cursor.col == 0 {
                 break;
             }
@@ -67,7 +68,7 @@ impl Execute for MoveUp {
     }
 
     fn execute(&mut self, state: &mut EditorState) {
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             if state.cursor.row == 0 {
                 break;
             }
@@ -88,7 +89,7 @@ impl Execute for MoveDown {
     }
 
     fn execute(&mut self, state: &mut EditorState) {
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             if state.cursor.row >= state.lines.len().saturating_sub(1) {
                 break;
             }
@@ -118,7 +119,7 @@ impl Execute for MoveWordForward {
 
         state.clamp_column();
 
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             move_word_forward(state);
         }
 
@@ -170,7 +171,7 @@ impl Execute for MoveWordForwardToEndOfWord {
 
         state.clamp_column();
 
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             move_word_forward_to_end_of_word(state);
         }
 
@@ -228,7 +229,7 @@ impl Execute for MoveWordBackward {
             state.cursor.col = max_col;
         }
 
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             move_word_backward(state);
         }
 

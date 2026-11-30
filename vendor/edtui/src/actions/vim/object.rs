@@ -22,7 +22,7 @@ impl TextObject {
         if state.lines.is_empty() {
             return None;
         }
-        let n = count.unwrap_or(1).max(1);
+        let n = super::count_of(count);
         let cur = clamped(state);
         match self {
             TextObject::Word { big, around } => word(&state.lines, cur, big, around, n),

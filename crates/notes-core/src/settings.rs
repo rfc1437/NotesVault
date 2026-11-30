@@ -3,7 +3,9 @@
 //! app, the folder the window's own state (`app.ron`, egui's memory, the window geometry)
 //! and the recovery snapshots are in. JSON because the core reads and writes it already, a
 //! person can read and mend it, and nested values (sessions, layouts) need no escaping of
-//! their own. Read and written whole by each frontend: at its start, and when it saves.
+//! their own. Read whole by each frontend at its start; a save puts what that frontend
+//! changed into the file as it is then (`Store::save`), so two that run at once keep each
+//! other's changes.
 use crate::paths::{bookmarks_from, path_text, rel_text, text_path};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -18,6 +20,15 @@ const FILE: &str = "settings.json";
 const DAMAGED: &str = "settings.json.damaged";
 /// The file of eframe's own storage, which held these settings before.
 const LEGACY: &str = "app.ron";
+/// How many damaged files are kept at most (`kept_names`); with all of them taken by other
+/// bytes, a damaged file is not replaced.
+const KEPT: usize = 10;
+/// How many recently opened files are kept (`Settings::recent`).
+pub const RECENT_MAX: usize = 10;
+/// The file the programs that save settings lock meanwhile (`lock`).
+const LOCK: &str = "settings.json.lock";
+/// How long a save waits for another program's save to end.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The folder eframe keeps the state of the app `app_id` in, worked out exactly as
 /// `eframe::storage_dir` does (eframe 0.37), without eframe. On Windows the roaming
@@ -192,18 +203,28 @@ impl Origin {
     }
 }
 
-/// `settings.json` in one folder: loads it, and saves settings there whole.
+/// `settings.json` in one folder: loads it, and saves there what one frontend changed.
+///
+/// Several programs (the window, the terminal frontend, two of either) keep their settings
+/// in the one file, each for as long as it runs. A save therefore never writes over what
+/// another saved meanwhile: under a lock all of them take (`LOCK`), the file is read again,
+/// what this store's frontend changed since its own last load or save is put into it
+/// (`merge`), and the result takes the file's place whole (`fs::write_replacing`).
 #[derive(Debug)]
 pub struct Store {
     dir: PathBuf,
-    /// the text last read or written: a save of the same text writes nothing
-    last: Option<String>,
+    /// the settings as this store last read or wrote them (`Settings::to_json`): what a
+    /// save is compared with to find what its frontend changed. `None` before the first of
+    /// either: such a store's save replaces the file whole.
+    view: Option<String>,
+    /// the file held `view` when this store last looked: a save of the same writes nothing
+    synced: bool,
     frozen: bool,
 }
 
 impl Store {
     pub fn at(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into(), last: None, frozen: false }
+        Store { dir: dir.into(), view: None, synced: false, frozen: false }
     }
 
     /// The store in the app's data folder (`data_dir`).
@@ -214,14 +235,19 @@ impl Store {
     /// The settings of this folder: `settings.json`, or where it is not there yet, the
     /// settings eframe's `app.ron` holds (written to `settings.json` at once), or the
     /// defaults. Unknown and missing keys are no error. A damaged file is never silently
-    /// replaced: it is kept aside first (`Origin::Damaged`).
+    /// replaced: it is kept aside first (`Origin::Damaged`), and where that fails, no save
+    /// of this store replaces it until it could be (`save`).
     pub fn load(&mut self) -> (Settings, Origin) {
         let path = self.dir.join(FILE);
         let bytes = match read_bytes(&path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let Some(map) = read_legacy(&self.dir.join(LEGACY)) else { return (Settings::default(), Origin::Fresh) };
+                let Some(map) = read_legacy(&self.dir.join(LEGACY)) else {
+                    self.view = Some(Settings::default().to_json());
+                    return (Settings::default(), Origin::Fresh);
+                };
                 let s = Settings::from_legacy(&map);
+                self.view = Some(s.to_json());
                 let _ = self.save(&s);
                 return (s, Origin::Legacy);
             }
@@ -230,37 +256,183 @@ impl Store {
                 return (Settings::default(), Origin::Unreadable(e.to_string()));
             }
         };
-        let parsed = std::str::from_utf8(&bytes).ok().and_then(|t| Some((t, serde_json::from_str::<Value>(t).ok()?)));
-        let (s, keys) = match &parsed {
-            Some((_, Value::Object(map))) => Settings::from_json(map),
-            _ => (read_legacy(&self.dir.join(LEGACY)).map(|m| Settings::from_legacy(&m)).unwrap_or_default(), vec![]),
+        let map = object(&bytes);
+        let (s, keys) = match &map {
+            Some(map) => Settings::from_json(map),
+            None => (read_legacy(&self.dir.join(LEGACY)).map(|m| Settings::from_legacy(&m)).unwrap_or_default(), vec![]),
         };
-        match parsed {
-            Some((text, Value::Object(_))) if keys.is_empty() => {
-                self.last = Some(text.to_string());
-                (s, Origin::File)
-            }
-            _ => {
-                let aside = self.dir.join(DAMAGED);
-                let kept = crate::fs::write_replacing(&aside, &bytes).is_ok().then_some(aside);
-                (s, Origin::Damaged { kept, keys })
-            }
+        self.view = Some(s.to_json());
+        if map.is_some() && keys.is_empty() {
+            self.synced = true;
+            return (s, Origin::File);
         }
+        // (without the lock nothing is kept now: the save that would replace the file tries again)
+        let kept = lock(&self.dir).and_then(|_lock| self.keep_aside(&bytes)).ok();
+        (s, Origin::Damaged { kept, keys })
     }
 
-    /// Write `s` to `settings.json`, whole (`fs::write_replacing`): another frontend saving
-    /// at the same time leaves its file or this one, never a mix. `false` where nothing was
-    /// written: the same text as last time, or a store that may not write (`Origin::Unreadable`).
+    /// Save `s`: what it changes of the settings this store last loaded or saved is put
+    /// into `settings.json` as it stands now, which keeps what other programs saved
+    /// meanwhile (their vaults, tabs, layouts, bookmarks, preferences, and keys this
+    /// version does not know). Where both changed the same value, this one stands. The
+    /// whole of it happens under the lock of the folder and the file is replaced whole, so
+    /// that no save is lost between two programs and a reader sees one whole file.
+    ///
+    /// `false` where nothing was written: the same settings as last time, a file that holds
+    /// the result already, or a store that may not write (`Origin::Unreadable`). An error,
+    /// and nothing written (the next save tries again): the file cannot be read now, the
+    /// lock cannot be had (another program holds it for too long, or the system refuses
+    /// it: no file is replaced without it), or the file is damaged (as it was at the load, or since) and its bytes
+    /// could not be kept aside: they stay where they are.
     pub fn save(&mut self, s: &Settings) -> std::io::Result<bool> {
         let text = s.to_json();
-        if self.frozen || self.last.as_ref() == Some(&text) {
+        if self.frozen || (self.synced && self.view.as_ref() == Some(&text)) {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.dir)?;
-        crate::fs::write_replacing(&self.dir.join(FILE), text.as_bytes())?;
-        self.last = Some(text);
-        Ok(true)
+        let path = self.dir.join(FILE);
+        let _lock = lock(&self.dir)?;
+        let disk = match read_bytes(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let mut result = text.clone();
+        if let Some(bytes) = &disk {
+            let theirs = object(bytes).map(|map| Settings::from_json(&map));
+            if theirs.as_ref().is_none_or(|(_, bad)| !bad.is_empty()) {
+                self.keep_aside(bytes)?;
+            }
+            // (a file of which nothing can be read has nothing to keep but its bytes)
+            if let (Some(base), Some((theirs, _))) = (&self.view, theirs) {
+                result = merged(base, &text, &theirs.to_json());
+            }
+        }
+        let wrote = disk.as_deref() != Some(result.as_bytes());
+        if wrote {
+            crate::fs::write_replacing(&path, result.as_bytes())?;
+        }
+        self.view = Some(text);
+        self.synced = true;
+        Ok(wrote)
     }
+
+    /// Keep the bytes of a damaged `settings.json` beside it, under a name of `kept_names`
+    /// that is free or holds these bytes already: nothing kept before is replaced. Only a
+    /// regular file of that very name counts as holding them: a link there may lead to
+    /// `settings.json` itself, whose bytes go with the save.
+    fn keep_aside(&self, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        let mut last = None;
+        for aside in kept_names(&self.dir) {
+            let found = match read_own(&aside) {
+                Ok(there) => Ok(there == bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::fs::write_new(&aside, bytes).map(|_| true),
+                Err(e) => Err(e),
+            };
+            match found {
+                Ok(true) => return Ok(aside),
+                Ok(false) => {}
+                Err(e) => last = Some(e),
+            }
+        }
+        let why = last.map_or("every name for it is taken".to_string(), |e| e.to_string());
+        Err(std::io::Error::other(format!("{FILE} is damaged and could not be kept aside ({why}); it is not replaced")))
+    }
+}
+
+/// The names a damaged file is kept under: `settings.json.damaged`, then numbered ones.
+fn kept_names(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    (0..KEPT).map(move |i| dir.join(if i == 0 { DAMAGED.to_string() } else { format!("{DAMAGED}.{i}") }))
+}
+
+/// The lock of the settings in `dir`, held until it is dropped: a file of its own beside
+/// `settings.json` (which is replaced at each save, and so cannot carry a lock), locked as
+/// the system locks files for programs that ask (`File::try_lock`: `flock`, `LockFileEx`).
+/// It is never removed. An error where another program held it for all of `LOCK_WAIT`, and
+/// where it cannot be had at all (a system or file system without such locks, a lock file
+/// that cannot be opened): what needs the lock is then not done.
+fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(LOCK))?;
+    let start = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => std::thread::sleep(std::time::Duration::from_millis(2)),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "another program is writing the settings")),
+            Err(std::fs::TryLockError::Error(e)) => return Err(std::io::Error::new(e.kind(), format!("the settings could not be locked ({e})"))),
+        }
+    }
+}
+
+/// The bytes of the regular file of this very name: no link is followed.
+fn read_own(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut bytes = vec![];
+    crate::fs::open_regular(path, std::fs::OpenOptions::new().read(true), false)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The JSON object these bytes are, if they are one.
+fn object(bytes: &[u8]) -> Option<Map<String, Value>> {
+    match serde_json::from_str(std::str::from_utf8(bytes).ok()?).ok()? {
+        Value::Object(map) => Some(map),
+        _ => None,
+    }
+}
+
+/// `theirs` (the settings in the file now) with what `ours` changed of `base`, each the
+/// text `Settings::to_json` gives.
+fn merged(base: &str, ours: &str, theirs: &str) -> String {
+    let map = |text: &str| object(text.as_bytes()).unwrap_or_default();
+    let (base, ours, theirs) = (map(base), map(ours), map(theirs));
+    // (the recent files are a list in an order that means something, and of a fixed length)
+    let list = |m: &Map<String, Value>| m.get("recent").and_then(Value::as_array).cloned();
+    let recent = match (list(&base), list(&ours), list(&theirs)) {
+        (Some(b), Some(o), Some(t)) if o != b && t != b => Some(merge_recent(&b, &o, &t)),
+        _ => None,
+    };
+    let mut all = merge(&base, &ours, theirs);
+    if let Some(recent) = recent {
+        all.insert("recent".into(), recent.into());
+    }
+    let mut text = serde_json::to_string_pretty(&Value::Object(all)).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// `theirs` with what `ours` changed of `base`, key by key. A key both changed: of two
+/// objects (the sessions, the layouts) the entries are merged the same way, of two lists
+/// (the vaults, the bookmarks) the items (`merge_list`), and of anything else ours stands.
+fn merge(base: &Map<String, Value>, ours: &Map<String, Value>, mut theirs: Map<String, Value>) -> Map<String, Value> {
+    let keys: std::collections::BTreeSet<&String> = base.keys().chain(ours.keys()).collect();
+    for k in keys {
+        let (b, o) = (base.get(k), ours.get(k));
+        if o == b {
+            continue;
+        }
+        let new = match (o, theirs.get(k)) {
+            (o, t) if t == b => o.cloned(),
+            (Some(Value::Object(o)), Some(Value::Object(t))) => Some(Value::Object(merge(b.and_then(Value::as_object).unwrap_or(&Map::new()), o, t.clone()))),
+            (Some(Value::Array(o)), Some(Value::Array(t))) => Some(Value::Array(merge_list(b.and_then(Value::as_array).map_or(&[], Vec::as_slice), o, t))),
+            (o, _) => o.cloned(),
+        };
+        match new {
+            Some(v) => theirs.insert(k.clone(), v),
+            None => theirs.remove(k),
+        };
+    }
+    theirs
+}
+
+/// Our list in our order, without the items of `base` they removed, then the items they added.
+fn merge_list(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = ours.iter().filter(|x| !base.contains(x) || theirs.contains(x)).cloned().collect();
+    for x in theirs {
+        if !base.contains(x) && !out.contains(x) {
+            out.push(x.clone());
+        }
+    }
+    out
 }
 
 /// The bytes of a regular file (`fs::open_regular`).
@@ -453,6 +625,25 @@ fn list<T>(v: &Value, to: &mut Vec<T>, read: impl Fn(&Value) -> Option<T>) -> bo
     let before = to.len();
     to.extend(items.iter().filter_map(read));
     to.len() - before == items.len()
+}
+
+/// The recent files (the newest first) of two programs that both changed the list `base`:
+/// what we opened or opened again since (the items at our front that are not in the order
+/// `base` had them in) stays in front, then theirs as they have it, cut to `RECENT_MAX`.
+/// What we took out (a list cleared, a file that is gone) stays out; with a full list of
+/// ours nothing counts as taken out: its last items made room for newer ones.
+fn merge_recent(base: &[Value], ours: &[Value], theirs: &[Value]) -> Vec<Value> {
+    let in_base_order = |rest: &[Value]| {
+        let mut base = base.iter();
+        rest.iter().all(|x| base.any(|b| b == x))
+    };
+    let front = (0..=ours.len()).find(|&k| in_base_order(&ours[k..])).unwrap_or(ours.len());
+    let front = &ours[..front];
+    let removed = |x: &Value| ours.len() < RECENT_MAX && base.contains(x) && !ours.contains(x);
+    let mut out = front.to_vec();
+    out.extend(theirs.iter().filter(|x| !front.contains(x) && !removed(x)).cloned());
+    out.truncate(RECENT_MAX);
+    out
 }
 
 #[cfg(test)]

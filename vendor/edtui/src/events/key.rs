@@ -11,6 +11,7 @@ use crate::actions::motion::{
     MoveHalfPageDown, MovePageDown, MovePageUp, MoveToFirstRow, MoveToLastRow,
 };
 use crate::actions::search::StartSearch;
+use crate::actions::vim::MAX_COUNT;
 use crate::actions::{
     Action, AppendCharToSearch, AppendNewline, Chainable, ChangeBigWord, ChangeFindForward,
     ChangeInnerBetween, ChangeInnerBigWord, ChangeInnerWord, ChangeSelection, ChangeTillForward,
@@ -115,7 +116,8 @@ impl KeyEventHandler {
     fn take_count(&mut self) -> Option<usize> {
         match (self.count.take(), self.count2.take()) {
             (None, None) => None,
-            (a, b) => Some(a.unwrap_or(1).saturating_mul(b.unwrap_or(1))),
+            // (NotesVault: at most `MAX_COUNT`, as each of the two is)
+            (a, b) => Some(a.unwrap_or(1).saturating_mul(b.unwrap_or(1)).min(MAX_COUNT)),
         }
     }
 
@@ -1247,7 +1249,8 @@ impl KeyEventHandler {
                         self.count
                             .unwrap_or(0)
                             .saturating_mul(10)
-                            .saturating_add(digit),
+                            .saturating_add(digit)
+                            .min(MAX_COUNT),
                     );
                     return;
                 }
@@ -1267,7 +1270,8 @@ impl KeyEventHandler {
                         self.count2
                             .unwrap_or(0)
                             .saturating_mul(10)
-                            .saturating_add(digit),
+                            .saturating_add(digit)
+                            .min(MAX_COUNT),
                     );
                     return;
                 }

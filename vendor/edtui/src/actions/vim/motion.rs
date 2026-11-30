@@ -1,6 +1,6 @@
 //! Vim's motions: where the cursor goes, and what an operator takes up to there.
 use super::screen;
-use super::{clamped, first_non_blank, len, line, Walk};
+use super::{clamped, count_of, first_non_blank, len, line, Walk};
 use crate::actions::Execute;
 use crate::helper::find_matching_bracket;
 use crate::state::selection::set_selection_with_lines;
@@ -72,7 +72,7 @@ impl Motion {
         if lines.is_empty() {
             return None;
         }
-        let n = count.unwrap_or(1).max(1);
+        let n = count_of(count);
         let cur = clamped(state);
         let last = lines.len() - 1;
         let at = |row: usize, col: usize| Index2::new(row, col);
@@ -153,11 +153,15 @@ impl Motion {
             Motion::ParagraphForward => {
                 let mut row = cur.row;
                 for _ in 0..n {
+                    let from = row;
                     while row < last && len(lines, row) == 0 {
                         row += 1;
                     }
                     while row < last && len(lines, row) != 0 {
                         row += 1;
+                    }
+                    if row == from {
+                        break;
                     }
                 }
                 if row == last && len(lines, row) != 0 {
@@ -171,11 +175,15 @@ impl Motion {
             Motion::ParagraphBackward => {
                 let mut row = cur.row;
                 for _ in 0..n {
+                    let from = row;
                     while row > 0 && len(lines, row) == 0 {
                         row -= 1;
                     }
                     while row > 0 && len(lines, row) != 0 {
                         row -= 1;
+                    }
+                    if row == from {
+                        break;
                     }
                 }
                 (moved(at(row, 0))?, Exclusive)
@@ -211,6 +219,7 @@ impl Motion {
 /// The `n`th `ch` on the cursor's line, forward or back; `till`: the char before it (after
 /// it, going back). Repeated (`;`) a till skips the char right next to the cursor.
 fn find(state: &EditorState, cur: Index2, ch: char, forward: bool, till: bool, n: usize, repeat: bool) -> Option<(Index2, Kind)> {
+    let n = n.max(1);
     let l = line(&state.lines, cur.row);
     let skip = usize::from(till && repeat);
     if forward {

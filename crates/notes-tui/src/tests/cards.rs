@@ -1,0 +1,202 @@
+//! The file cards of the canvases follow a file that is renamed, moved or merged, in the
+//! terminal as in the window: the change is held (`crate::docs`) until it is on disk, through
+//! a write that fails, a conflict, leaving the app and a merge that was cut short. Each test
+//! reads the card's target back from the canvas file.
+use super::{Dir, app, reopen, screen, typ};
+use crate::app::App;
+use notes_core::command::Command;
+use notes_core::test_hooks::BEFORE_VAULT_WRITE;
+use notes_core::vault::Docs;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// Two cards of `Old.md`, one of another note, and what the app does not know of (kept).
+const BOARD: &str = r#"{
+    "nodes":[
+        {"type":"file","id":"1","file":"Old.md","x":0,"y":0,"width":70,"height":80,"plugin":{"pin":true}},
+        {"type":"file","id":"2","file":"Keep.md","x":0,"y":100,"width":70,"height":80},
+        {"type":"text","id":"3","text":"Old.md","x":0,"y":200,"width":70,"height":80}
+    ],
+    "edges":[{"id":"e","fromNode":"1","toNode":"2","label":"Old.md"}]
+}"#;
+
+const FILES: &[(&str, &str)] = &[("Welcome.md", "w"), ("Old.md", "source"), ("Keep.md", "keep"), ("Other.md", "other"), ("Refs.md", "[[Old]]"), ("Closed.canvas", BOARD)];
+
+fn board(dir: &Dir, name: &str) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(dir.vault().join(name)).unwrap()).unwrap()
+}
+
+/// The files the cards of the canvas `name` show, as its file says now; nothing else of it
+/// is another than it was.
+fn targets(dir: &Dir, name: &str) -> Vec<String> {
+    let b = board(dir, name);
+    assert!(b["nodes"][0]["plugin"]["pin"] == true && b["nodes"][2]["text"] == "Old.md" && b["edges"][0]["label"] == "Old.md", "{b}");
+    b["nodes"].as_array().unwrap().iter().filter_map(|n| n["file"].as_str().map(String::from)).collect()
+}
+
+fn held(app: &App, name: &str) -> bool {
+    app.docs.open(Path::new(name))
+}
+
+/// The write of `Closed.canvas` fails from the next one on: a folder stands in its place.
+fn block() {
+    BEFORE_VAULT_WRITE.set(Some(|p| {
+        if p.file_name().unwrap() == "Closed.canvas" {
+            BEFORE_VAULT_WRITE.set(None);
+            fs::rename(p, p.with_extension("backup")).unwrap();
+            fs::create_dir(p).unwrap();
+        }
+    }));
+}
+
+/// The file is back, as it was or as another program wrote it meanwhile (`outside`).
+fn unblock(dir: &Dir, outside: Option<&str>) {
+    assert!(BEFORE_VAULT_WRITE.take().is_none(), "the canvas was not written");
+    let p = dir.vault().join("Closed.canvas");
+    assert!(p.is_dir());
+    fs::remove_dir(&p).unwrap();
+    fs::rename(p.with_extension("backup"), &p).unwrap();
+    if let Some(text) = outside {
+        fs::write(&p, text).unwrap();
+    }
+}
+
+/// The saves that wait are tried again.
+fn later(app: &mut App) {
+    app.tick(Instant::now() + Duration::from_secs(60));
+}
+
+#[test]
+fn a_rename_and_a_move_are_followed_by_the_cards_of_open_and_closed_canvases() {
+    let mut files = FILES.to_vec();
+    files.extend([("Open.canvas", BOARD), ("Archive/A.md", "a")]);
+    let (d, mut app) = app("cards-rename", &files, 100, 30);
+    app.run(Command::Open { rel: "Open.canvas".into(), new_tab: false });
+    assert!(screen(&app).contains("▤ Old.md"), "{}", screen(&app));
+    app.run(Command::Rename { rel: "Old.md".into(), name: "New".into() });
+    for name in ["Open.canvas", "Closed.canvas"] {
+        assert_eq!(targets(&d, name), ["New.md", "Keep.md"], "{name}");
+    }
+    assert!(screen(&app).contains("▤ New.md") && !screen(&app).contains("▤ Old.md"), "{}", screen(&app));
+    // the one a tab shows stays held; the other went once its cards were on disk
+    assert!(held(&app, "Open.canvas") && !held(&app, "Closed.canvas"));
+    assert!(app.core.vault.dirty().is_empty() && app.msg.is_none(), "{:?}", app.msg.as_ref().map(|m| &m.text));
+    // moved into a folder (the picker of `m` runs this command)
+    app.run(Command::Move { from: "New.md".into(), to_folder: "Archive".into() });
+    for name in ["Open.canvas", "Closed.canvas"] {
+        assert_eq!(targets(&d, name), ["Archive/New.md", "Keep.md"], "{name}");
+    }
+    assert!(screen(&app).contains("▤ Archive/New.md"), "{}", screen(&app));
+}
+
+#[test]
+fn a_card_whose_write_failed_is_kept_and_written_on_the_next_try() {
+    let (d, mut app) = app("cards-retry", FILES, 100, 30);
+    block();
+    app.run(Command::Rename { rel: "Old.md".into(), name: "New".into() });
+    assert!(d.vault().join("New.md").is_file() && app.msg.as_ref().is_some_and(|m| m.error));
+    assert!(held(&app, "Closed.canvas") && app.core.vault.dirty().contains_key(Path::new("Closed.canvas")));
+    // shown with its change meanwhile, though the file has the old card
+    app.run(Command::Open { rel: "Closed.canvas".into(), new_tab: false });
+    assert!(screen(&app).contains("▤ New.md"), "{}", screen(&app));
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    unblock(&d, None);
+    assert_eq!(targets(&d, "Closed.canvas"), ["Old.md", "Keep.md"]);
+    later(&mut app);
+    assert_eq!(targets(&d, "Closed.canvas"), ["New.md", "Keep.md"]);
+    later(&mut app);
+    assert!(!held(&app, "Closed.canvas") && app.core.vault.dirty().is_empty() && !app.core.vault.known().contains_key(Path::new("Closed.canvas")));
+}
+
+/// Another program changed the canvas before the card could be written: the question is
+/// asked, and either answer is kept to.
+#[test]
+fn a_card_that_meets_an_outside_change_waits_for_the_answer() {
+    let outside = BOARD.replace("Keep.md", "Theirs.md");
+    for (key, want) in [("o", ["New.md", "Keep.md"]), ("r", ["Old.md", "Theirs.md"])] {
+        let (d, mut app) = app(&format!("cards-conflict-{key}"), FILES, 100, 30);
+        block();
+        app.run(Command::Rename { rel: "Old.md".into(), name: "New".into() });
+        unblock(&d, Some(&outside));
+        later(&mut app);
+        assert_eq!(app.core.vault.conflicts(), [Path::new("Closed.canvas")]);
+        // neither version is gone while the question is open, also over more tries
+        later(&mut app);
+        assert_eq!(targets(&d, "Closed.canvas"), ["Old.md", "Theirs.md"]);
+        assert!(held(&app, "Closed.canvas") && screen(&app).contains("File changed on disk"), "{}", screen(&app));
+        // a note edited just now is not saved by the answer: its own save is not due yet
+        app.run(Command::SetText { rel: "Keep.md".into(), text: "keep, typed".into() });
+        typ(&mut app, key);
+        assert_eq!(targets(&d, "Closed.canvas"), want, "{key}");
+        assert!(app.core.vault.conflicts().is_empty() && !held(&app, "Closed.canvas") && !app.core.vault.known().contains_key(Path::new("Closed.canvas")), "{key}");
+        assert_eq!(app.core.vault.dirty().keys().collect::<Vec<_>>(), [Path::new("Keep.md")], "{key}");
+        assert_eq!(app.core.vault.note(Path::new("Keep.md")).unwrap().text, "keep, typed");
+        assert_eq!(fs::read_to_string(d.vault().join("Keep.md")).unwrap(), "keep", "{key}");
+        later(&mut app);
+        assert_eq!(fs::read_to_string(d.vault().join("Keep.md")).unwrap(), "keep, typed", "{key}");
+        assert_eq!(targets(&d, "Closed.canvas"), want, "{key}");
+        assert!(app.core.vault.conflicts().is_empty() && app.core.vault.dirty().is_empty() && !held(&app, "Closed.canvas"), "{key}");
+    }
+}
+
+/// The app is left while the card cannot be written: it is a draft beside the canvas.
+#[test]
+fn a_card_that_cannot_be_written_is_a_draft_when_the_app_is_left() {
+    let (d, mut app) = app("cards-draft", FILES, 100, 30);
+    block();
+    app.run(Command::Rename { rel: "Old.md".into(), name: "New".into() });
+    typ(&mut app, "q");
+    assert!(app.quit, "{:?}", app.msg.as_ref().map(|m| &m.text));
+    let drafts: Vec<String> = fs::read_dir(d.vault()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("unsaved draft")).collect();
+    assert_eq!(drafts.len(), 1, "{drafts:?}");
+    assert_eq!(targets(&d, &drafts[0]), ["New.md", "Keep.md"]);
+}
+
+#[test]
+fn a_merge_is_followed_by_the_cards_of_open_and_closed_canvases() {
+    let mut files = FILES.to_vec();
+    files.push(("Open.canvas", BOARD));
+    let (d, mut app) = app("cards-merge", &files, 100, 30);
+    app.run(Command::Open { rel: "Open.canvas".into(), new_tab: false });
+    app.run(Command::Open { rel: "Old.md".into(), new_tab: true });
+    app.run(Command::MergeInto("Other.md".into()));
+    assert_eq!(fs::read_to_string(d.vault().join("Other.md")).unwrap(), "other\n\nsource");
+    for name in ["Open.canvas", "Closed.canvas"] {
+        assert_eq!(targets(&d, name), ["Other.md", "Keep.md"], "{name}");
+    }
+    assert!(held(&app, "Open.canvas") && !held(&app, "Closed.canvas"));
+    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole");
+}
+
+/// A merge whose card could not be written, and the app gone before it could: the next start
+/// makes the card from the record of the merge. With `outside`, another program changed the
+/// canvas meanwhile: its change stays, and the card is made in what the file holds by then.
+fn merge_cut_short(name: &str, outside: bool) {
+    let (d, mut app) = app(name, FILES, 100, 30);
+    app.run(Command::Open { rel: "Old.md".into(), new_tab: false });
+    block();
+    app.run(Command::MergeInto("Other.md".into()));
+    assert_eq!(fs::read_to_string(d.vault().join("Other.md")).unwrap(), "other\n\nsource");
+    assert!(d.vault().join(".Other.md.saving/journal").is_file(), "the record stays while a card is not on disk");
+    assert!(held(&app, "Closed.canvas"));
+    let theirs = BOARD.replace("Keep.md", "Theirs.md");
+    unblock(&d, outside.then_some(theirs.as_str()));
+    // (no quit: nothing is saved or put into a draft on the way out)
+    drop(app);
+    assert_eq!(targets(&d, "Closed.canvas")[0], "Old.md");
+    let app = reopen(&d, 100, 30);
+    assert_eq!(targets(&d, "Closed.canvas"), ["Other.md", if outside { "Theirs.md" } else { "Keep.md" }]);
+    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole: {:?}", app.msg.as_ref().map(|m| &m.text));
+    assert!(!held(&app, "Closed.canvas") && app.core.vault.dirty().is_empty());
+}
+
+#[test]
+fn a_merge_cut_short_at_a_card_is_finished_at_the_next_start() {
+    merge_cut_short("cards-recover", false);
+}
+
+#[test]
+fn a_merge_cut_short_at_a_card_is_finished_in_what_the_canvas_holds_by_then() {
+    merge_cut_short("cards-recover-sync", true);
+}

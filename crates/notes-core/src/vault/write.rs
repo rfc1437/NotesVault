@@ -308,6 +308,20 @@ impl Vault {
     fn after_flush(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
         // the text a file held before an edit is kept only while that edit is pending
         self.seen.retain(|rel, _| self.dirty.contains_key(rel));
+        self.release_held_into(docs, fx);
+    }
+
+    /// Let go of the canvases held without a tab (`held`) whose edit is pending no more: it
+    /// is on disk, or was dropped for the version there. A flush does this for what it saved;
+    /// a frontend calls it after an answer to a conflict (`answer_conflict`), which saves or
+    /// drops one edit without a flush. Nothing else is saved or changed by it.
+    pub fn release_held(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        let mut fx = vec![];
+        self.release_held_into(docs, &mut fx);
+        fx
+    }
+
+    fn release_held_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
         // a canvas held only for such an edit goes with it; one that still waits (a failed
         // save, a conflict without an answer) stays
         if !self.held.is_empty() {

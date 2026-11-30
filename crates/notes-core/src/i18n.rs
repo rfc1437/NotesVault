@@ -418,6 +418,7 @@ static DE: &[(&str, &str)] = &[
     ("None of the following are true", "Keine der folgenden trifft zu"),
     ("Normal mode (as Esc)", "Normalmodus (wie Esc)"),
     ("Not created yet", "Noch nicht erstellt"),
+    ("Not stopped: an edit could be kept nowhere.", "Nicht angehalten: Eine Änderung konnte nirgends aufbewahrt werden."),
     ("Note", "Notiz"),
     ("Note composer: Extract current selection", "Notizen-Komponist: Aktuelle Auswahl extrahieren"),
     ("Note composer: Merge current file with another file…", "Notizen-Komponist: Aktuelle Datei mit anderer zusammenführen…"),

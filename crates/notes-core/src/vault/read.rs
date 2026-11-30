@@ -112,6 +112,8 @@ impl Vault {
                 return found.clone();
             }
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::MENTION_SCANS.with(|scans| scans.set(scans.get() + 1));
         let name = name.to_lowercase();
         let back = self.back_index();
         let linked: HashSet<usize> = back.get(rel).into_iter().flatten().copied().collect();

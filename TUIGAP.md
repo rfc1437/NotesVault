@@ -294,11 +294,15 @@ What the terminal has and the window does not:
   objects (`(`, `)`, `is`), no tag objects (`it`), no `Ctrl-a`/`Ctrl-x`, no `gq` and no
   `Ctrl-e`/`Ctrl-y` scrolling (`Ctrl-e` is the reading view). A count on an insert (`3ix`)
   inserts once, and `.` after a visual change repeats it on as many lines (or characters of
-  one line) only, not on a selection over several lines.
+  one line) only, not on a selection over several lines. A count is at most 999 999 (a
+  larger one is taken as that), and a counted change that would add more than about a
+  million characters (`99999p` of a long line) or shift lines more than 100 times is not
+  done at all.
 - **The clipboard is write-only and needs the terminal's help.** Yanks and deletes (into the
   one register, as vim does) go out as OSC 52 and replace the system clipboard. Reading the
   system clipboard is not asked (few terminals answer): `p` pastes the editor's own register,
-  and the terminal's paste (e.g. `Ctrl-Shift-v`) comes in as a bracketed paste. The terminal must allow OSC 52 (some ignore it or ask first). In **tmux** set
+  and the terminal's paste (e.g. `Ctrl-Shift-v`) comes in as a bracketed paste: in insert mode
+  typed at the cursor, in normal mode put as `p` does, in visual mode over the selection. The terminal must allow OSC 52 (some ignore it or ask first). In **tmux** set
   `set -g set-clipboard on`: with tmux's default (`external`) the sequence is dropped (both
   checked with tmux 3.4).
 - **Both frontends at once.** The window and the terminal can run on the same vault at the

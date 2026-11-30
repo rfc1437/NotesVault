@@ -628,7 +628,9 @@ fn right(f: &mut Frame, app: &App, r: Rect) {
         })
         .collect();
     f.render_widget(views_line(app, &views, focused, w), Rect { x: r.x + 1, height: 1, width: w, ..r });
-    side_list(f, app, list_area(r, false), app.right_rows(), app.right_sel, focused);
+    let rows = app.right_rows();
+    let sel = app.right_sel_in(&rows);
+    side_list(f, app, list_area(r, false), rows, sel, focused);
 }
 
 /// The mode, the message (or a hint), and for a note its backlinks, words and characters, and
@@ -657,8 +659,10 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
         }
     });
     let mode_w = mode.content.width() + saved.as_ref().map_or(0, |s| s.content.width());
-    // (where they leave too little room for the message, the counts give way)
-    if (r.width as usize).saturating_sub(right.width() + mode_w) < 24 {
+    // (where they leave too little room for the message, the counts give way: for an error
+    // as much as it needs, as far as the row goes)
+    let needs = app.msg.as_ref().filter(|m| m.error).map_or(0, |m| m.text.width() + 3).max(24);
+    if (r.width as usize).saturating_sub(right.width() + mode_w) < needs {
         right.clear();
     }
     if let Some(v) = &app.core.vault.root {

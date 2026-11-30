@@ -24,7 +24,7 @@ pub use self::delete::{
     DeleteLine, DeleteSelection, DeleteTillForward, DeleteToFirstCharOfLine, DeleteWordBackward,
     DeleteWordEnd, DeleteWordForward, JoinLineWithLineBelow, RemoveChar, ReplaceChar,
 };
-pub use self::insert::{AppendNewline, InsertChar, InsertNewline, LineBreak};
+pub use self::insert::{AppendNewline, InsertChar, InsertNewline, InsertText, LineBreak};
 pub use self::motion::{
     FindForward, MoveBackward, MoveDown, MoveForward, MoveHalfPageDown, MoveHalfPageUp,
     MovePageDown, MovePageUp, MoveParagraphBackward, MoveParagraphForward, MoveToEndOfLine,
@@ -41,7 +41,7 @@ pub use self::select::{
     SelectInnerBigWord, SelectInnerWord, SelectLine,
 };
 pub use self::vim::{
-    HostEdit, Join, Motion, Move, Operate, OperateSelection, Operator, Put, Replace,
+    HostEdit, Join, Motion, MAX_COUNT, MAX_GROWTH, MAX_SHIFT, Move, Operate, OperateSelection, Operator, Put, Replace,
     Reselect, Scroll, ScrollView, SelectObject, SwapEnds, Target, TextObject, ToggleCaseChars,
     VisualSwitch,
 };
@@ -72,6 +72,7 @@ pub enum Action {
     FindForward(FindForward),
     TillForward(TillForward),
     InsertChar(InsertChar),
+    InsertText(InsertText),
     LineBreak(LineBreak),
     AppendNewline(AppendNewline),
     InsertNewline(InsertNewline),
@@ -248,11 +249,19 @@ impl Execute for RepeatLastChange {
         let Some(mut action) = state.last_change.clone() else {
             return;
         };
-        if let Some(count) = self.0 {
-            action.set_count(count);
-            state.last_change = Some(action.clone());
-        }
+        // (NotesVault) the count is kept for the next `.` where the change was done with
+        // it: one refused (a put that would make the text enormous) leaves the last change
+        // as it was
+        let counted = self.0.map(|count| {
+            action.set_count(count.clamp(1, MAX_COUNT));
+            (action.clone(), state.lines.clone())
+        });
         action.execute(state);
+        if let Some((action, before)) = counted {
+            if state.mode == EditorMode::Insert || before != state.lines {
+                state.last_change = Some(action);
+            }
+        }
 
         if state.mode == EditorMode::Insert {
             for mut done in state.last_insert.clone().unwrap_or_default() {

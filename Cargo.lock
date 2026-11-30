@@ -3345,6 +3345,7 @@ dependencies = [
  "edtui",
  "notes-core",
  "ratatui",
+ "serde_json",
  "signal-hook",
  "unicode-width",
  "windows-sys 0.52.0",

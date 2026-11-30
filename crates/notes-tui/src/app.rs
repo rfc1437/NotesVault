@@ -234,6 +234,12 @@ pub struct App {
     pub recovery: Option<crate::views::Rec>,
     /// a canvas or base was read again (`Effect::DocReloaded`): counted, for the pages made of it
     pub docs_seen: u64,
+    /// the canvases held (`crate::docs`): what the core changes of them is saved from here
+    pub docs: crate::docs::OpenDocs,
+    /// the copies kept of the edits that were pending when the program was last stopped
+    /// (`before_stop`): each stands for its text at the next stop too, while its file holds
+    /// it (no second one is made of the same text)
+    pub spares: Vec<notes_core::vault::Spare>,
     page: RefCell<Option<(PageKey, Rc<Page>)>>,
     pub(crate) table: RefCell<Option<(TableKey, Rc<notes_core::bases::table::Table>)>>,
     pub(crate) recovery_text: RefCell<Option<(PathBuf, Result<String, String>)>>,
@@ -277,6 +283,8 @@ impl App {
             find: None,
             recovery: None,
             docs_seen: 0,
+            docs: Default::default(),
+            spares: vec![],
             page: RefCell::new(None),
             table: RefCell::new(None),
             recovery_text: RefCell::new(None),
@@ -390,18 +398,27 @@ impl App {
         let (Tab::Note(rel) | Tab::Canvas(rel)) = self.core.ws.tab() else { return None };
         let width = self.main_size().0;
         let folds = self.folds.get(&rel).cloned().unwrap_or_default();
-        let key = (rel.clone(), width, (self.core.vault.made_from(), self.docs_seen), self.view().link, self.theme, folds, notes_core::i18n::lang());
+        let key = (rel.clone(), width, (self.core.vault.made_from(), self.docs_seen + self.docs.changes), self.view().link, self.theme, folds, notes_core::i18n::lang());
         if let Some((k, p)) = &*self.page.borrow()
             && *k == key
         {
             return Some(p.clone());
         }
         let p = Rc::new(match self.core.ws.tab() {
-            Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.core.vault.doc_text(&rel).unwrap_or_default(), width, self.theme, key.3),
+            Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.canvas_text(&rel), width, self.theme, key.3),
             _ => read::page_with(&self.core.vault, &rel, width, self.theme, key.3, &key.5),
         });
         *self.page.borrow_mut() = Some((key, p.clone()));
         Some(p)
+    }
+
+    /// The text of the canvas at `rel` as it is shown: what the vault knows of its file, or,
+    /// while a change the core made to it (its cards followed a file) is not on disk yet, the
+    /// document held with that change.
+    fn canvas_text(&self, rel: &Path) -> String {
+        use notes_core::vault::Docs;
+        let pending = self.docs.unsaved(rel) || self.core.vault.dirty().contains_key(rel);
+        pending.then(|| self.docs.text(rel)).flatten().or_else(|| self.core.vault.doc_text(rel)).unwrap_or_default()
     }
 
     /// The rows of the file tree that are in sight (inside open folders), in the order the
@@ -554,6 +571,30 @@ impl App {
         self.right_rows().iter().filter(|r| r.go.is_some()).count()
     }
 
+    /// The right sidebar is on the screen: switched on, and given room by the layout (a
+    /// narrow terminal shows one panel, a medium one a single sidebar: `draw::layout`).
+    pub fn right_shown(&self) -> bool {
+        self.right && self.areas().is_some_and(|a| a.right.is_some())
+    }
+
+    /// The selection of the right sidebar on an entry it has (its list got shorter). Only
+    /// while it is on the screen: its rows are worked out from the whole vault (the unlinked
+    /// mentions), which a sidebar not in sight is not to cost on every edit. However it
+    /// comes into sight again (switched on, the focus, the size of the terminal, a saved
+    /// layout), what uses the selection puts it on the list it then has: drawing it
+    /// (`right_sel_in`) and moving in it (`right_act`).
+    fn clamp_right(&mut self) {
+        if self.right_shown() {
+            self.right_sel = self.right_sel.min(self.right_len().saturating_sub(1));
+        }
+    }
+
+    /// The entry selected in the right sidebar's list `rows`: the selection kept, on the
+    /// last entry where the list is shorter than it was when the sidebar was last in sight.
+    pub fn right_sel_in(&self, rows: &[SideRow]) -> usize {
+        self.right_sel.min(rows.iter().filter(|r| r.go.is_some()).count().saturating_sub(1))
+    }
+
     /// Where the entry `sel` of the list `rows` leads (counting only entries that lead somewhere).
     fn go_of(rows: Vec<SideRow>, sel: usize) -> Option<Go> {
         rows.into_iter().filter_map(|r| r.go).nth(sel)
@@ -601,6 +642,7 @@ impl App {
             self.dirty = true;
         }
         let was = self.focus;
+        let shown = self.right_shown();
         match keys::lookup(ctx, &k) {
             Some(a) => self.apply(a),
             None if ctx == Ctx::Editor(Vim::Normal) && self.tab_after_g(&k) => {}
@@ -610,6 +652,15 @@ impl App {
         }
         if self.focus != was {
             self.last_focus = Some(was);
+        }
+        self.right_revealed(shown);
+    }
+
+    /// The right sidebar came into sight by what was just done (`shown`: it was before): its
+    /// selection, left alone while it was out of sight, is put on its list (`clamp_right`).
+    fn right_revealed(&mut self, shown: bool) {
+        if !shown {
+            self.clamp_right();
         }
     }
 
@@ -657,8 +708,10 @@ impl App {
         }
     }
 
-    /// Text the terminal pastes (bracketed paste): into the editor that has the focus, as
-    /// typed; it is not sent back to the system clipboard.
+    /// Text the terminal pastes (bracketed paste): into the editor that has the focus; it is
+    /// not sent back to the system clipboard. In insert mode it goes in at the cursor as
+    /// typed, the cursor after it; in normal mode it is put as `p` puts it, in visual mode
+    /// over the selection.
     pub fn paste(&mut self, text: String) {
         if matches!(self.ctx(), Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find) {
             // one line: its line breaks are blanks
@@ -672,6 +725,9 @@ impl App {
             return;
         }
         self.pull();
+        // (the buffer holds line breaks as `\n` alone, `crate::editor`; a terminal sends them
+        // as it likes, often as `\r`)
+        let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text };
         let clip = self.clip.clone();
         let Some(ed) = self.editor_mut() else { return };
         clip.quiet(true);
@@ -687,6 +743,7 @@ impl App {
         // (a prefix waits for a key, not for the mouse)
         self.prefix = None;
         let was = self.focus;
+        let shown = self.right_shown();
         match m.kind {
             MouseEventKind::Down(crossterm::event::MouseButton::Left) => self.apply(Act::Click(m.column, m.row)),
             MouseEventKind::ScrollDown => self.apply(Act::Wheel { x: m.column, y: m.row, down: true }),
@@ -696,10 +753,13 @@ impl App {
         if self.focus != was {
             self.last_focus = Some(was);
         }
+        self.right_revealed(shown);
     }
 
     pub fn resize(&mut self, w: u16, h: u16) {
+        let shown = self.right_shown();
         self.size = (w, h);
+        self.right_revealed(shown);
         self.dirty = true;
     }
 
@@ -822,6 +882,8 @@ impl App {
                     if a == Act::ToggleOutline {
                         self.right_view = want;
                     }
+                    // (not kept on its list while it was hidden: `clamp_right`)
+                    self.clamp_right();
                     self.focus = Focus::Right;
                 }
             }
@@ -875,7 +937,7 @@ impl App {
             },
             Act::AskFolder => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Folder, field: Field::default(), error: None })),
             Act::LoadLayout(name) => {
-                let (panels, fx) = self.core.load_layout(&name, &mut ());
+                let (panels, fx) = self.core.load_layout(&name, &mut self.docs);
                 self.take_in(fx);
                 if let Some((l, r)) = panels {
                     (self.left, self.right) = (l, r);
@@ -1087,7 +1149,7 @@ impl App {
             return;
         }
         let c = Command::SetText { rel: ed.rel.clone(), text: ed.text() };
-        let fx = self.core.run(c, &mut ());
+        let fx = self.core.run(c, &mut self.docs);
         ed.made = self.core.vault.made_from();
         self.take_in(fx);
     }
@@ -1113,33 +1175,64 @@ impl App {
     /// The answer for the first conflict (`Vault::answer_conflict`, as the window's dialog).
     fn answer(&mut self, reload: bool) {
         let Some(rel) = self.core.vault.conflicts().first().cloned() else { return };
-        let fx = self.core.vault.answer_conflict(&rel, reload, &mut ());
-        let fx = self.core.settle(fx, &mut ());
+        let mut fx = self.core.vault.answer_conflict(&rel, reload, &mut self.docs);
+        // a canvas held only for that edit (its cards followed a file) is let go with it;
+        // the other edits wait for their own save
+        fx.extend(self.core.vault.release_held(&mut self.docs));
+        let fx = self.core.settle(fx, &mut self.docs);
         self.take_in(fx);
     }
 
     /// Save the pending edits now (a conflict's waits for its answer).
     fn save_now(&mut self) {
-        let fx = self.core.vault.flush(&mut ());
-        let fx = self.core.settle(fx, &mut ());
+        let fx = self.core.vault.flush(&mut self.docs);
+        let fx = self.core.settle(fx, &mut self.docs);
         self.take_in(fx);
         if !self.core.vault.saves_waiting() && self.msg.is_none() {
             self.note(tr("All saved.").to_string());
         }
     }
 
-    /// The edits, the tabs and the settings saved, as on quitting, and the app goes on: the
-    /// program is about to be stopped (Ctrl-z), and may never be continued.
-    pub fn save_all(&mut self) {
-        let fx = self.core.save(&mut ());
+    /// The program is about to be stopped for the shell (Ctrl-z, SIGTSTP), and may never be
+    /// continued: the edits, the tabs and the settings are saved as on quitting. An edit a
+    /// save cannot write (the write fails, or a conflict about its file waits for an answer)
+    /// stays pending here as it is, with its conflict, and a copy of it is kept where it
+    /// outlasts the program (`Vault::copy_pending`: a draft next to the file, else a
+    /// snapshot; it stays there). False where one could be kept nowhere: the user is told, and the program
+    /// must not be stopped.
+    pub fn before_stop(&mut self) -> bool {
+        self.push();
+        let fx = self.core.save(&mut self.docs);
         self.take_in(fx);
+        let (all, spares, fx) = self.core.vault.copy_pending(&self.docs, &self.spares);
+        self.spares = spares;
+        if !all {
+            self.take_in(fx);
+            let why = self.msg.take().map(|m| m.text).unwrap_or_default();
+            self.msg = Some(Msg { text: format!("{} {why}", tr("Not stopped: an edit could be kept nowhere.")), error: true, file: None, until: None });
+        }
+        self.dirty = true;
+        all
+    }
+
+    /// The program was continued (`fg`). The edits that were pending are still held here and
+    /// wait for their save or their answer as before; the copies made of them stay where
+    /// they are (nothing is removed: what stands under such a name by now may be another
+    /// program's file, or the user's), and stand for the same text at the next stop. What
+    /// other programs did to the vault meanwhile is read: a file changed under an edit is
+    /// a conflict, the others are shown as they are now.
+    pub fn after_stop(&mut self) {
+        let fx = self.core.rescan(&mut self.docs);
+        self.take_in(fx);
+        self.pull();
+        self.dirty = true;
     }
 
     /// The terminal is gone (a hangup, a signal to end, the input ended): what can be saved
     /// is saved, and the app ends; there is no one left to ask.
     pub fn hangup(&mut self) {
         if !self.quit {
-            let (_, fx) = self.core.shutdown(&mut ());
+            let (_, fx) = self.core.shutdown(&mut self.docs);
             self.take_in(fx);
         }
         self.quit = true;
@@ -1279,6 +1372,8 @@ impl App {
     /// A move in the right sidebar.
     fn right_act(&mut self, a: Act) {
         let n = self.right_len();
+        // (on its list, also where that changed while the sidebar was out of sight)
+        self.right_sel = self.right_sel.min(n.saturating_sub(1));
         let mut sel = self.right_sel;
         let h = self.areas().and_then(|a| a.right).map_or(10, |r| draw::list_area(r, false).height as usize).max(1);
         if list_move(&mut sel, n, &a, h) {
@@ -1431,9 +1526,9 @@ impl App {
                 // what the answer runs (the effects, or why it is not taken), and what comes after
                 let mut then: Option<Overlay> = None;
                 let done: Result<Vec<Effect>, String> = match &p.ask {
-                    Ask::Rename(rel) => Ok(self.core.run(Command::Rename { rel: rel.clone(), name: text }, &mut ())),
+                    Ask::Rename(rel) => Ok(self.core.run(Command::Rename { rel: rel.clone(), name: text }, &mut self.docs)),
                     Ask::Folder if text.trim().is_empty() => Err(tr("Type the folder of a vault.").to_string()),
-                    Ask::Folder => match self.core.switch_vault(notes_core::paths::typed_dir(&text), &mut ()) {
+                    Ask::Folder => match self.core.switch_vault(notes_core::paths::typed_dir(&text), &mut self.docs) {
                         (false, fx) if !fx.iter().any(|e| matches!(e, Effect::Error { .. })) => {
                             self.take_in(fx);
                             Err(tr("Type the folder of a vault.").to_string())
@@ -1443,14 +1538,14 @@ impl App {
                     Ask::Prop(rel, key) => {
                         let prop = self.core.vault.note(rel).and_then(|n| notes_core::props::parse(&n.text)).and_then(|(ps, _)| ps.into_iter().find(|x| x.key == *key));
                         match prop.map(|prop| notes_core::props::typed(&prop, &text)) {
-                            Some(Ok(val)) => Ok(self.core.run(Command::SetProperty { rel: rel.clone(), key: key.clone(), value: Some(val) }, &mut ())),
+                            Some(Ok(val)) => Ok(self.core.run(Command::SetProperty { rel: rel.clone(), key: key.clone(), value: Some(val) }, &mut self.docs)),
                             Some(Err(why)) => Err(tr(why).to_string()),
                             None => Err(tr("This property cannot be edited here.").to_string()),
                         }
                     }
                     Ask::NewProp(rel) => {
                         let key = text.trim().to_string();
-                        let fx = self.core.run(Command::AddProperty { rel: rel.clone(), key: key.clone() }, &mut ());
+                        let fx = self.core.run(Command::AddProperty { rel: rel.clone(), key: key.clone() }, &mut self.docs);
                         // the value next, as the window's row asks for it (a list's items one by one there)
                         then = Some(Overlay::Prompt(Prompt { ask: Ask::Prop(rel.clone(), key), field: Field::default(), error: None }));
                         Ok(fx)
@@ -1463,12 +1558,12 @@ impl App {
                         Ok(vec![])
                     }
                     Ask::VaultParent(_) if text.trim().is_empty() => Err(tr("Type the folder the vault goes into.").to_string()),
-                    Ask::VaultParent(name) => Ok(self.core.run(Command::CreateVault { parent: notes_core::paths::typed_dir(&text), name: name.clone() }, &mut ())),
+                    Ask::VaultParent(name) => Ok(self.core.run(Command::CreateVault { parent: notes_core::paths::typed_dir(&text), name: name.clone() }, &mut self.docs)),
                     Ask::Pref(pt) => match pt.pref(&text) {
                         Ok(pref) => {
                             let sel = pick::settings(self).iter().position(|(n, ..)| *n == pt.name()).unwrap_or(0);
                             then = Some(Overlay::Picker(Picker { kind: PKind::Settings, field: Field::default(), sel }));
-                            Ok(self.core.run(Command::SetPref(pref), &mut ()))
+                            Ok(self.core.run(Command::SetPref(pref), &mut self.docs))
                         }
                         Err(why) => Err(why),
                     },
@@ -1508,7 +1603,7 @@ impl App {
     pub fn command(&mut self, c: Command) {
         match c {
             Command::NewNote(_) => {
-                let fx = self.core.run(c, &mut ());
+                let fx = self.core.run(c, &mut self.docs);
                 let made = fx.iter().find_map(|e| if let Effect::Created(rel) = e { Some(rel.clone()) } else { None });
                 self.take_in(fx);
                 if let Some(rel) = made {
@@ -1517,7 +1612,7 @@ impl App {
                 }
             }
             Command::NewFolder(parent) => {
-                let (made, fx) = self.core.new_folder(&parent, &mut ());
+                let (made, fx) = self.core.new_folder(&parent, &mut self.docs);
                 self.take_in(fx);
                 if let Some(rel) = made {
                     for up in rel.ancestors().skip(1) {
@@ -1686,7 +1781,7 @@ impl App {
             self.quit = true;
             return;
         }
-        let (stashed, fx) = self.core.shutdown(&mut ());
+        let (stashed, fx) = self.core.shutdown(&mut self.docs);
         self.take_in(fx);
         if stashed {
             self.quit = true;
@@ -1700,7 +1795,7 @@ impl App {
 
     /// Run a command of the core, and take in what came of it.
     pub fn run(&mut self, c: Command) {
-        let fx = self.core.run(c, &mut ());
+        let fx = self.core.run(c, &mut self.docs);
         self.take_in(fx);
     }
 
@@ -1710,12 +1805,12 @@ impl App {
         if self.wake_at.is_some_and(|t| t <= now) {
             self.wake_at = None;
         }
-        let fx = self.core.tick(now, &mut ());
+        let fx = self.core.tick(now, &mut self.docs);
         if fx.iter().any(|e| !matches!(e, Effect::WakeAfter(_))) {
             self.dirty = true;
         }
         self.take_in(fx);
-        self.core.release(&mut ());
+        self.core.release(&mut self.docs);
         if self.msg.as_ref().is_some_and(|m| m.until.is_some_and(|t| t <= now)) {
             self.msg = None;
             self.dirty = true;
@@ -1743,8 +1838,8 @@ impl App {
                 // the editor takes the text (`pull`, below)
                 Effect::NoteReloaded(_) | Effect::FileChanged(_) => {}
                 Effect::Reread => *self.page.borrow_mut() = None,
-                // no canvas or base is held here (`()` as `Docs`): what is shown of one is read
-                // again from what the vault knows of its file
+                // the canvas held took the text (`crate::docs`); a base is read again from what
+                // the vault knows of its file
                 Effect::DocReloaded(_) => self.docs_seen += 1,
                 Effect::Gone(_) | Effect::Released(_) => {}
                 // the core read the vault again
@@ -1837,7 +1932,7 @@ impl App {
         self.editors.retain(|id, ed| tabs.get(id).is_some_and(|t| **t == Tab::Note(ed.rel.clone())) && v.note(&ed.rel).is_some() && !v.unreadable().contains(&ed.rel));
         self.pull();
         // a selection past the end of a list that got shorter
-        self.right_sel = self.right_sel.min(self.right_len().saturating_sub(1));
+        self.clamp_right();
         self.mark_sel = self.mark_sel.min(self.bookmarks().len().saturating_sub(1));
         if self.left_view == LeftView::Search && self.left {
             let n = self.search_rows().iter().filter(|r| r.go.is_some()).count();

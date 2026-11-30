@@ -5,7 +5,10 @@
 //! An edit is not lost with the connection: a hangup or a signal to end (SIGHUP, SIGTERM,
 //! SIGINT, SIGQUIT on Unix; the console closed, a logoff or a shutdown on Windows) comes into
 //! the same loop, which saves all (`App::hangup`) and ends; so does input that ends. Ctrl-z
-//! (or SIGTSTP) saves, gives the terminal back and stops the program; `fg` takes it up again.
+//! (or SIGTSTP) saves, keeps a copy of what cannot be saved, gives the terminal back and stops
+//! the program; `fg` takes it up again.
+//!
+//! Nothing is read or opened before the terminal is the app's (`begin`).
 use crate::app::App;
 use crate::draw;
 use crate::theme::Theme;
@@ -13,7 +16,6 @@ use crossterm::event::{self, DisableBracketedPaste, DisableMouseCapture, EnableB
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
 use notes_core::app::Core;
-use notes_core::command::Command;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io::{self, Stdout, Write};
@@ -54,7 +56,10 @@ fn wake() {
 struct Term(Terminal<CrosstermBackend<Stdout>>);
 
 impl Term {
-    fn enter() -> io::Result<Term> {
+    /// The terminal taken, and its size: raw mode, the alternate screen, the backend that
+    /// draws, and the size asked of it. Whatever of that fails, the terminal is given back
+    /// as it was.
+    fn enter() -> io::Result<(Term, (u16, u16))> {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             restore();
@@ -62,24 +67,28 @@ impl Term {
         }));
         let made = (|| {
             take_terminal()?;
-            Terminal::new(CrosstermBackend::new(io::stdout()))
+            let term = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+            let size = term.size()?;
+            Ok((Term(term), (size.width, size.height)))
         })();
-        made.map(Term).inspect_err(|_| restore())
+        // (an error after the terminal was made: it is dropped, which gives it back too)
+        made.inspect_err(|_: &io::Error| restore())
     }
 
-    /// Give the terminal back and stop the program until the shell continues it (`fg`),
-    /// all saved first: a stopped program may never be continued. Then the terminal is the
-    /// app's again, drawn anew.
+    /// Give the terminal back and stop the program until the shell continues it (`fg`), as
+    /// `stopped` allows it. Then the terminal is the app's again, drawn anew.
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
-        app.save_all();
-        restore();
-        #[cfg(unix)]
-        signal_hook::low_level::emulate_default_handler(signal_hook::consts::SIGTSTP)?;
-        take_terminal()?;
-        // (it may have been resized meanwhile, unseen)
-        let size = self.wipe()?;
-        app.resize(size.width, size.height);
-        Ok(())
+        stopped(app, |app| {
+            restore();
+            #[cfg(unix)]
+            signal_hook::low_level::emulate_default_handler(signal_hook::consts::SIGTSTP)?;
+            take_terminal()?;
+            // (it may have been resized meanwhile, unseen)
+            let size = self.wipe()?;
+            app.resize(size.width, size.height);
+            Ok(())
+        })
+        .map(|_| ())
     }
 
     /// The screen cleared, and drawn whole the next time. Not `Terminal::clear`: that asks the
@@ -90,6 +99,20 @@ impl Term {
         self.0.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
         Ok(size)
     }
+}
+
+/// Stop the program for the shell with `stop` (which returns when it is continued), all saved
+/// first and what cannot be saved kept in a copy: a stopped program may never be continued
+/// (`App::before_stop`). Where an edit can be kept nowhere the program is not stopped
+/// (false): the app stays, and says why. Once continued, the app takes up the vault as it
+/// is then (`App::after_stop`).
+fn stopped(app: &mut App, stop: impl FnOnce(&mut App) -> io::Result<()>) -> io::Result<bool> {
+    if !app.before_stop() {
+        return Ok(false);
+    }
+    stop(app)?;
+    app.after_stop();
+    Ok(true)
 }
 
 /// Raw mode, the alternate screen, the mouse, pastes told as pastes.
@@ -166,32 +189,70 @@ fn ended() {
     }
 }
 
-/// Run the app in the terminal: with the settings, vaults and session the window has, and the
-/// vault in `vault` if one is named (else the one open last). Returns when the user quits,
-/// all saved.
-pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
+/// A first look, before the terminal is taken (`Term::enter`): the output is one. Into a
+/// pipe or a file (a script, a job, `ssh` without `-t`) nothing is drawn, not the sequences
+/// that take a terminal either.
+fn check_terminal() -> io::Result<()> {
+    use std::io::IsTerminal;
+    if !io::stdout().is_terminal() {
+        return Err(io::Error::other("the output is no terminal: start it in one (over SSH: ssh -t)"));
+    }
+    Ok(())
+}
+
+/// The app as it starts: the terminal first (`enter`: taken whole, its size known), and only
+/// with it the settings, vaults and session the window has, and one vault opened with its
+/// tabs: the one in `vault` if one is named, else the one open last. Until the terminal is
+/// the app's, nothing is read, taken over from an earlier version, recovered or written:
+/// started where it cannot run, the app leaves all as it was.
+///
+/// A named vault is opened in place of the last one, which is not opened first. An error
+/// where it is no folder (said before the terminal is taken) or cannot be opened: the
+/// terminal is given back first, so that the error and a warning about damaged settings are
+/// read on the screen of the shell. Where the last vault cannot be opened, the app starts
+/// without one and says why.
+///
+/// With the app comes the warning about damaged settings, if there is one: shown in the
+/// status bar (until another message takes its place), and for the caller to print once the
+/// terminal is the shell's again.
+fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() -> io::Result<(T, (u16, u16))>) -> io::Result<(T, App, Option<String>)> {
+    use notes_core::vault::Effect;
     let vault = match vault {
         Some(d) if !d.is_dir() => return Err(io::Error::new(io::ErrorKind::NotFound, format!("“{}” is no folder", d.display()))),
         Some(d) => Some(std::path::absolute(&d).unwrap_or(d)),
         None => None,
     };
-    let (tx, rx) = mpsc::channel();
-    *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
+    let (term, size) = enter()?;
     // a file the terminal cannot show is not handed to an app here: that may be on another
     // machine than the user, and would write over the screen
     let mut core = Core::default();
     (core.wake, core.hand_off) = (wake, false);
     let mut app = App::new(core, Theme::from_env());
-    let fx = app.core.start(&mut ());
-    app.take_in(fx);
+    app.size = size;
+    let (warning, fx) = app.core.start_on(vault.clone(), &mut app.docs);
     if let Some(d) = vault
         && app.core.vault.root.as_deref() != Some(d.as_path())
     {
-        app.run(Command::SwitchVault(d));
+        let why = fx.into_iter().rev().find_map(|e| if let Effect::Error { msg, .. } = e { Some(msg) } else { None });
+        drop(term);
+        if let Some(w) = warning {
+            eprintln!("{w}");
+        }
+        return Err(io::Error::other(why.unwrap_or_else(|| format!("“{}” could not be opened as a vault", d.display()))));
     }
-    let mut term = Term::enter()?;
-    let size = term.0.size()?;
-    app.size = (size.width, size.height);
+    app.take_in(warning.iter().map(|w| Effect::Error { msg: w.clone(), file: None }).collect());
+    app.take_in(fx);
+    Ok((term, app, warning))
+}
+
+/// Run the app in the terminal (`begin`: on the vault in `vault` if one is named, else the
+/// one open last). Returns when the user quits, all saved. An error, and nothing opened or
+/// changed, where there is no terminal to run in.
+pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
+    check_terminal()?;
+    let (tx, rx) = mpsc::channel();
+    *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
+    let (mut term, mut app, warning) = begin(vault, wake, Term::enter)?;
     // (without them the app runs all the same, as before: a hangup ends it unsaved)
     if let Err(e) = signals(tx.clone()) {
         app.take_in(vec![notes_core::vault::Effect::Error { msg: format!("{} ({e})", notes_core::i18n::tr("Signals cannot be caught: a lost connection may lose the last edits.")), file: None }]);
@@ -215,6 +276,10 @@ pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
     // (an error ended the loop, the input ended: what can be saved is saved all the same)
     app.hangup();
     drop(term);
+    // (on the screen of the shell now, where it can be read)
+    if let Some(w) = warning {
+        eprintln!("{w}");
+    }
     ended();
     ran
 }
@@ -282,8 +347,11 @@ fn take(app: &mut App, e: Ev) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{app, typ};
+    use crate::tests::{Dir, app, screen, typ};
+    use notes_core::command::Command;
+    use notes_core::workspace::Tab;
     use std::fs;
+    use std::path::Path;
 
     /// A hangup (or a signal to end) saves the edit not saved yet and ends the app; so does
     /// input that ends (`run` ends the app after the loop as after a hangup).
@@ -302,9 +370,436 @@ mod tests {
             assert!(app.quit);
             assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "hello world");
         }
-        // a stop asks the loop to suspend (which saves first: `Term::suspend`)
+        // a stop asks the loop to suspend (which saves first: `stopped`)
         let (_d, mut app) = app("tstp", &[("Welcome.md", "hello")], 80, 12);
         take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
         assert!(app.suspend && !app.quit);
+    }
+
+    /// The names in the folder `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    }
+
+    /// The notes the tabs show.
+    fn tabs(app: &App) -> Vec<String> {
+        app.core.ws.tabs.iter().filter_map(|t| if let Tab::Note(p) = &t.tab { Some(p.display().to_string()) } else { None }).collect()
+    }
+
+    /// What the loop does with a stop that was asked for (Ctrl-z or SIGTSTP), `while_stopped`
+    /// in place of the time the program is stopped. Whether it was stopped.
+    fn stop(app: &mut App, while_stopped: impl FnOnce(&mut App)) -> bool {
+        assert!(std::mem::take(&mut app.suspend), "a stop was asked for");
+        stopped(app, |app| {
+            while_stopped(app);
+            Ok(())
+        })
+        .unwrap()
+    }
+
+    /// The app started as `run` starts it, a terminal of 80×24 taken without fail.
+    fn start(vault: Option<PathBuf>, wake: fn()) -> io::Result<App> {
+        begin(vault, wake, || Ok(((), (80, 24)))).map(|(_, app, _)| app)
+    }
+
+    /// Says when it is dropped: a terminal given back.
+    struct Flag<'a>(&'a std::cell::Cell<bool>);
+
+    impl Drop for Flag<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    /// The terminal is taken, whole and with its size, before anything is read or opened:
+    /// where that fails (no terminal, no alternate screen, no size), the vault named, the
+    /// vault open last and the settings are as they were. Settings of an earlier version
+    /// are not taken over, an empty folder gets no note.
+    #[test]
+    fn a_terminal_that_cannot_be_taken_leaves_vaults_and_settings_untouched() {
+        let d = Dir::new("start-no-term");
+        let (data, v) = (d.0.join("data"), d.vault());
+        fs::create_dir_all(&data).unwrap();
+        // (settings an earlier version kept: a start writes `settings.json` from them)
+        fs::write(data.join("app.ron"), format!("{{\"vault\": {:?}, \"dark\": \"true\"}}", v.display().to_string())).unwrap();
+        let untouched = || names(&v).is_empty() && names(&data) == ["app.ron"];
+        for vault in [None, Some(v.clone())] {
+            let e = begin::<()>(vault, || {}, || Err(io::Error::other("no size"))).err().expect("no terminal");
+            assert_eq!(e.to_string(), "no size");
+            assert!(untouched(), "{:?} {:?}", names(&v), names(&data));
+        }
+        // with a terminal: taken first, then the settings and the vault open last
+        let given_back = std::cell::Cell::new(false);
+        let (term, mut app, warning) = begin(
+            None,
+            || {},
+            || {
+                assert!(untouched(), "something was read or opened before the terminal was taken");
+                Ok((Flag(&given_back), (100, 30)))
+            },
+        )
+        .unwrap();
+        assert_eq!((app.size, warning, app.core.vault.root.as_deref()), ((100, 30), None, Some(v.as_path())));
+        assert!(names(&v) == ["Welcome.md"] && names(&data).contains(&"settings.json".to_string()) && !given_back.get());
+        app.hangup();
+        drop(term);
+        assert!(given_back.get());
+    }
+
+    /// Damaged settings are told where they can be read: in the status bar while the app
+    /// runs, and handed to `run` to print when the terminal is the shell's again. A start
+    /// that fails gives the terminal back before it says why.
+    #[test]
+    fn a_warning_of_the_start_is_shown_and_kept_for_the_shell() {
+        let d = Dir::new("start-warning");
+        let data = d.0.join("data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("settings.json"), "{ not json").unwrap();
+        let (_, mut app, warning) = begin(Some(d.vault()), || {}, || Ok(((), (160, 24)))).unwrap();
+        let w = warning.expect("the warning");
+        assert!(w.contains("settings.json could not be read") && w.contains("settings.json.damaged"), "{w}");
+        assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text == w), "{:?}", app.msg);
+        assert!(screen(&app).contains("settings.json could not be read"), "{}", screen(&app));
+        app.hangup();
+        // a vault that cannot be opened: the terminal is given back, then the error
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(d.vault(), fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::read_dir(d.vault()).is_err() {
+                let given_back = std::cell::Cell::new(false);
+                let e = begin(Some(d.vault()), || {}, || Ok((Flag(&given_back), (80, 24)))).err().expect("not opened");
+                assert!(given_back.get() && e.to_string().contains("could not be opened as a vault"), "{e}");
+            }
+            fs::set_permissions(d.vault(), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// Two vaults with a tab of their own each, opened one after the other (B last).
+    fn two_vaults(name: &str) -> (Dir, PathBuf, PathBuf) {
+        let d = Dir::new(name);
+        let (a, b) = (d.0.join("A"), d.0.join("B"));
+        for (v, n) in [(&a, "Alpha"), (&b, "Beta")] {
+            fs::create_dir_all(v).unwrap();
+            fs::write(v.join("Welcome.md"), "welcome").unwrap();
+            fs::write(v.join(format!("{n}.md")), n).unwrap();
+            let mut app = start(Some(v.clone()), || {}).unwrap();
+            assert_eq!(app.core.vault.root.as_deref(), Some(v.as_path()));
+            app.run(Command::Open { rel: format!("{n}.md").into(), new_tab: true });
+            app.hangup();
+        }
+        (d, a, b)
+    }
+
+    /// Started without a vault, the app opens the one open last with its tabs; started with
+    /// one, that one with its own tabs, and the one open last is not opened first: nothing
+    /// is written into it, and its tabs are not the ones shown.
+    #[test]
+    fn the_vault_named_or_else_the_last_one_is_the_only_one_opened() {
+        let (_d, a, b) = two_vaults("start");
+        let mut app = start(None, || {}).unwrap();
+        assert_eq!((app.core.vault.root.as_deref(), tabs(&app)), (Some(b.as_path()), vec!["Welcome.md".to_string(), "Beta.md".to_string()]));
+        app.hangup();
+        // (an empty folder gets a note when it is opened as a vault: none is put there)
+        for n in names(&b) {
+            fs::remove_file(b.join(n)).unwrap();
+        }
+        let mut app = start(Some(a.clone()), || {}).unwrap();
+        assert_eq!((app.core.vault.root.as_deref(), tabs(&app)), (Some(a.as_path()), vec!["Welcome.md".to_string(), "Alpha.md".to_string()]));
+        assert!(names(&b).is_empty(), "the vault open last was opened: {:?}", names(&b));
+        assert!(app.msg.is_none(), "{:?}", app.msg);
+        app.hangup();
+        // the one named is the one open last from then on
+        let app = start(None, || {}).unwrap();
+        assert_eq!((app.core.vault.root.as_deref(), tabs(&app)), (Some(a.as_path()), vec!["Welcome.md".to_string(), "Alpha.md".to_string()]));
+        assert!(names(&b).is_empty());
+    }
+
+    /// A vault named that cannot be opened is an error of the start: the app does not run
+    /// on the vault open last instead, opens nothing and changes no settings. A last vault
+    /// that cannot be opened leaves the app without one, and says why.
+    #[test]
+    fn a_vault_that_cannot_be_opened_is_said_and_no_other_is_opened() {
+        let (d, a, b) = two_vaults("start-fail");
+        let settings = d.0.join("data").join("settings.json");
+        let before = fs::read(&settings).unwrap();
+        for n in names(&b) {
+            fs::remove_file(b.join(n)).unwrap();
+        }
+        let e = start(Some(d.0.join("Nowhere")), || {}).err().expect("no folder");
+        assert!(e.kind() == io::ErrorKind::NotFound && e.to_string().contains("is no folder"), "{e}");
+        let e = start(Some(a.join("Welcome.md")), || {}).err().expect("a file");
+        assert!(e.to_string().contains("is no folder"), "{e}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shut = |dir: &Path, mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+            shut(&a, 0o000);
+            // (not for a user who may read every folder)
+            if fs::read_dir(&a).is_err() {
+                let e = start(Some(a.clone()), || {}).err().expect("a folder that may not be read");
+                assert!(e.to_string().contains("could not be opened as a vault"), "{e}");
+                shut(&a, 0o755);
+                assert!(names(&b).is_empty(), "the vault open last was opened instead");
+                // the last one (B) may not be read: the app starts, without a vault
+                shut(&b, 0o000);
+                let app = start(None, || {}).unwrap();
+                shut(&b, 0o755);
+                assert!(app.core.vault.root.is_none());
+                assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("could not be opened as a vault")), "{:?}", app.msg);
+            }
+            shut(&a, 0o755);
+        }
+        assert!(names(&b).is_empty());
+        assert_eq!(fs::read(&settings).unwrap(), before, "a start that failed changed the settings");
+    }
+
+    /// Ctrl-z with an edit that can be saved: it is on disk before the program stops, no
+    /// copy is made, and what another program wrote meanwhile is shown when it goes on.
+    #[test]
+    fn a_stop_saves_first_and_the_vault_is_read_when_the_program_goes_on() {
+        let (d, mut app) = app("stop-saved", &[("Welcome.md", "hello"), ("Other.md", "other")], 80, 12);
+        typ(&mut app, "eA world<Esc><C-z>");
+        let v = d.vault();
+        assert!(stop(&mut app, |app| {
+            assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello world", "saved before the stop");
+            assert!(app.core.vault.dirty().is_empty() && app.spares.is_empty());
+            assert_eq!(names(&v), ["Other.md", "Welcome.md"]);
+            fs::write(v.join("Other.md"), "changed meanwhile").unwrap();
+            fs::write(v.join("Welcome.md"), "hello there").unwrap();
+        }));
+        assert!(!app.quit && app.msg.as_ref().is_none_or(|m| !m.error), "{:?}", app.msg);
+        assert_eq!(app.core.vault.note(Path::new("Other.md")).unwrap().text, "changed meanwhile");
+        // the note in the editor too: what is typed next is typed into what is on disk
+        assert!(app.core.vault.conflicts().is_empty() && app.core.vault.dirty().is_empty());
+        typ(&mut app, "A!<Esc><C-s>");
+        assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello there!");
+    }
+
+    /// A stop with an edit whose file another program changed: the save is a conflict, so
+    /// the edit goes into a draft next to the file before the program stops (it may never
+    /// go on). When it goes on, the edit is still the one here and the question is still
+    /// asked; the draft stays (nothing is removed), and stands for the same text at the
+    /// next stop: no second one is made. Either answer does what it says.
+    #[test]
+    fn a_stop_with_a_conflict_keeps_the_edit_in_a_draft_and_the_question_open() {
+        for answer in ["o", "r"] {
+            let (d, mut app) = app(&format!("stop-conflict-{answer}"), &[("Welcome.md", "hello")], 80, 16);
+            let v = d.vault();
+            typ(&mut app, "eA world<Esc><C-z>");
+            fs::write(v.join("Welcome.md"), "theirs").unwrap();
+            let draft = v.join("Welcome (unsaved draft).md");
+            for round in 0..3 {
+                assert!(stop(&mut app, |app| {
+                    // as it stands if the program is never continued
+                    assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "theirs", "{round}");
+                    assert_eq!(fs::read_to_string(&draft).unwrap(), "hello world", "{round}");
+                    assert_eq!(names(&v), ["Welcome (unsaved draft).md", "Welcome.md"], "one copy of one text ({round})");
+                    assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")]);
+                    assert!(matches!(app.spares.as_slice(), [s] if s.draft && s.at == draft && s.vault == v), "{:?}", app.spares);
+                }));
+                assert_eq!(names(&v), ["Welcome (unsaved draft).md", "Welcome.md"], "the draft stays ({round})");
+                assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")], "{round}");
+                assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")), "{round}");
+                assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world", "{round}");
+                // the draft is a note of the vault like any other, read when the program went on
+                assert_eq!(app.core.vault.note(Path::new("Welcome (unsaved draft).md")).map(|n| n.text.as_str()), Some("hello world"), "{round}");
+                assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "theirs", "{round}");
+                let s = screen(&app);
+                assert!(s.contains("File changed on disk") && s.contains("● held"), "{s}");
+                // (the dialog takes no Ctrl-z; a signal stops the program all the same)
+                take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
+            }
+            app.suspend = false;
+            typ(&mut app, answer);
+            let want = if answer == "o" { "hello world" } else { "theirs" };
+            assert!(app.core.vault.conflicts().is_empty() && app.core.vault.dirty().is_empty(), "{answer}");
+            assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, want);
+            assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), want);
+            assert_eq!(fs::read_to_string(&draft).unwrap(), "hello world", "the draft is the user's to remove");
+        }
+    }
+
+    /// What stands under the name of a draft when the program goes on is not the app's to
+    /// remove or to write over: a file another program put there while it was stopped
+    /// stays as it is, also where it holds the very text of the draft, and so does what a
+    /// link put there leads to. Where the copy no longer keeps the pending text, the next
+    /// stop writes a new one under a free name.
+    #[test]
+    fn what_took_the_place_of_a_draft_survives_and_a_new_copy_is_made() {
+        let (d, mut app) = app("stop-replaced", &[("Welcome.md", "hello")], 80, 16);
+        let v = d.vault();
+        typ(&mut app, "eA world<Esc><C-z>");
+        fs::write(v.join("Welcome.md"), "theirs").unwrap();
+        let (draft, second, third) = (v.join("Welcome (unsaved draft).md"), v.join("Welcome (unsaved draft) 1.md"), v.join("Welcome (unsaved draft) 2.md"));
+        // replaced by a file with the same bytes: it stays, and keeps the text all the same
+        assert!(stop(&mut app, |_| {
+            fs::remove_file(&draft).unwrap();
+            fs::write(&draft, "hello world").unwrap();
+        }));
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "hello world");
+        take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
+        // replaced by another text: theirs, kept; ours is written anew beside it
+        assert!(stop(&mut app, |_| {
+            assert_eq!(names(&v), ["Welcome (unsaved draft).md", "Welcome.md"]);
+            fs::write(&draft, "their own notes").unwrap();
+        }));
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "their own notes", "the file of another program was removed or changed");
+        take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
+        assert!(stop(&mut app, |app| {
+            assert_eq!((fs::read_to_string(&draft).unwrap().as_str(), fs::read_to_string(&second).unwrap().as_str()), ("their own notes", "hello world"));
+            assert!(matches!(app.spares.as_slice(), [s] if s.at == second), "{:?}", app.spares);
+            // a link where the copy was: not read through, and what it leads to stays
+            #[cfg(unix)]
+            {
+                fs::remove_file(&second).unwrap();
+                fs::write(d.0.join("outside.md"), "hello world").unwrap();
+                std::os::unix::fs::symlink(d.0.join("outside.md"), &second).unwrap();
+            }
+        }));
+        take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
+        assert!(stop(&mut app, |app| {
+            #[cfg(unix)]
+            {
+                assert!(fs::symlink_metadata(&second).unwrap().file_type().is_symlink());
+                assert_eq!(fs::read_to_string(d.0.join("outside.md")).unwrap(), "hello world");
+                assert_eq!(fs::read_to_string(&third).unwrap(), "hello world", "a link does not keep the edit");
+                assert!(matches!(app.spares.as_slice(), [s] if s.at == third), "{:?}", app.spares);
+            }
+            #[cfg(not(unix))]
+            assert!(matches!(app.spares.as_slice(), [s] if s.at == second), "{:?}", app.spares);
+        }));
+        assert_eq!(fs::read_to_string(&draft).unwrap(), "their own notes");
+        assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")]);
+        assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world");
+    }
+
+    /// A copy stands for an edit of the vault it was made in only: the same path with the
+    /// same text in a vault inside that one, or around it, gets a copy of its own.
+    #[test]
+    fn a_copy_of_another_vault_does_not_stand_for_an_edit_here() {
+        let (d, mut app) = app("stop-nested", &[("Welcome.md", "hello"), ("Sub/Welcome.md", "hello")], 80, 16);
+        let (v, sub) = (d.vault(), d.vault().join("Sub"));
+        let conflict = |app: &mut App, dir: &Path| {
+            typ(app, "eA world<Esc><C-z>");
+            fs::write(dir.join("Welcome.md"), "theirs").unwrap();
+            assert!(stop(app, |_| {}));
+            app.core.vault.conflicts().to_vec()
+        };
+        assert_eq!(conflict(&mut app, &v), [Path::new("Welcome.md")]);
+        let outer = app.spares.clone();
+        assert!(matches!(outer.as_slice(), [s] if s.vault == v && s.at == v.join("Welcome (unsaved draft).md") && s.holds()), "{outer:?}");
+        // the vault inside: its own "Welcome.md", the same text pending
+        typ(&mut app, "r");
+        app.run(Command::SwitchVault(sub.clone()));
+        *app.core.vault.watch_mut() = None;
+        assert_eq!(app.core.vault.root.as_deref(), Some(sub.as_path()));
+        app.spares = outer.clone();
+        assert_eq!(conflict(&mut app, &sub), [Path::new("Welcome.md")]);
+        assert!(matches!(app.spares.as_slice(), [s] if s.vault == sub && s.at == sub.join("Welcome (unsaved draft).md")), "{:?}", app.spares);
+        assert_eq!(fs::read_to_string(sub.join("Welcome (unsaved draft).md")).unwrap(), "hello world");
+        // and the vault around it again, with the copy of the one inside at hand
+        let inner = app.spares.clone();
+        typ(&mut app, "r");
+        fs::write(v.join("Welcome.md"), "hello").unwrap();
+        fs::remove_file(v.join("Welcome (unsaved draft).md")).unwrap();
+        app.run(Command::SwitchVault(v.clone()));
+        *app.core.vault.watch_mut() = None;
+        app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+        app.spares = inner;
+        assert_eq!(conflict(&mut app, &v), [Path::new("Welcome.md")]);
+        assert!(matches!(app.spares.as_slice(), [s] if s.vault == v && s.at == v.join("Welcome (unsaved draft).md")), "{:?}", app.spares);
+    }
+
+    /// A folder that takes no writes for as long as this lives.
+    #[cfg(unix)]
+    struct Shut(PathBuf);
+
+    #[cfg(unix)]
+    impl Shut {
+        /// None for a user whom no permission keeps from writing.
+        fn new(dir: &Path) -> Option<Shut> {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+            let shut = Shut(dir.to_path_buf());
+            let probe = dir.join("probe");
+            if fs::write(&probe, "").is_ok() {
+                fs::remove_file(probe).unwrap();
+                return None;
+            }
+            Some(shut)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Shut {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    /// A stop with an edit that can be written nowhere, not to its file, not as a draft
+    /// next to it and not with the snapshots: the program is not stopped, and says so. The
+    /// edit stays here, and once it can be saved the stop goes through.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_is_refused_while_an_edit_can_be_kept_nowhere() {
+        let (d, mut app) = app("stop-nowhere", &[("Welcome.md", "hello")], 80, 12);
+        let v = d.vault();
+        // the folder of the snapshots cannot be made: a file stands where it would be
+        fs::create_dir_all(d.0.join("data")).unwrap();
+        fs::write(d.0.join("data").join("recovery"), "").unwrap();
+        typ(&mut app, "eA world<Esc>");
+        let Some(shut) = Shut::new(&v) else { return };
+        typ(&mut app, "<C-z>");
+        assert!(!stop(&mut app, |_| panic!("stopped with an edit kept nowhere")));
+        assert!(!app.suspend && !app.quit);
+        let m = app.msg.clone().expect("why");
+        assert!(m.error && m.text.starts_with("Not stopped: an edit could be kept nowhere.") && m.text.contains("“Welcome.md” could not be saved anywhere"), "{m:?}");
+        assert!(screen(&app).contains("Not stopped: an edit could be kept nowhere."), "{}", screen(&app));
+        assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")) && app.spares.is_empty());
+        assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world");
+        assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello");
+        // a signal is refused as the key is
+        take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
+        assert!(!stop(&mut app, |_| panic!("stopped with an edit kept nowhere")));
+        drop(shut);
+        typ(&mut app, "A!<Esc><C-z>");
+        assert!(stop(&mut app, |_| assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello world!")));
+        assert!(app.core.vault.dirty().is_empty() && names(&v) == ["Welcome.md"]);
+    }
+
+    /// A stop with an edit whose save fails and that takes no draft next to its file: it is
+    /// kept with the snapshots, once for the same text, and stays pending here; the save
+    /// goes through when it can.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_with_a_failed_save_keeps_the_edit_with_the_snapshots() {
+        let (d, mut app) = app("stop-snapshot", &[("Welcome.md", "hello")], 80, 12);
+        let v = d.vault();
+        typ(&mut app, "eA world<Esc>");
+        let Some(shut) = Shut::new(&v) else { return };
+        let mut kept = vec![];
+        for round in 0..2 {
+            typ(&mut app, "<C-z>");
+            assert!(stop(&mut app, |app| {
+                let [s] = app.spares.as_slice() else { panic!("{:?}", app.spares) };
+                assert!(!s.draft && s.at.starts_with(d.0.join("data").join("recovery")) && fs::read_to_string(&s.at).unwrap() == "hello world", "{s:?}");
+                kept.push(s.at.clone());
+            }));
+            assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")), "{round}");
+            assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world");
+            assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello");
+        }
+        assert_eq!(kept[0], kept[1], "one copy of one text");
+        assert_eq!(names(kept[0].parent().unwrap()).len(), 1);
+        drop(shut);
+        typ(&mut app, "<C-s>");
+        assert!(app.core.vault.dirty().is_empty());
+        assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello world");
+        assert_eq!(names(&v), ["Welcome.md"]);
     }
 }

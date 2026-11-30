@@ -1,5 +1,6 @@
 use jagged::index::RowIndex;
 
+use super::vim::bounded;
 use super::Execute;
 use crate::{
     actions::motion::{find_char_forward, CharacterClass},
@@ -25,7 +26,7 @@ impl Execute for RemoveChar {
     fn execute(&mut self, state: &mut EditorState) {
         state.capture();
         state.clamp_column();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             let lines = &mut state.lines;
             let index = &mut state.cursor;
 
@@ -94,7 +95,7 @@ impl Execute for DeleteChar {
 
     fn execute(&mut self, state: &mut EditorState) {
         state.capture();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             delete_char(&mut state.lines, &mut state.cursor);
         }
     }
@@ -149,7 +150,7 @@ impl Execute for DeleteCharForward {
     fn execute(&mut self, state: &mut EditorState) {
         state.capture();
         state.clamp_column();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             delete_char_forward(&mut state.lines, &mut state.cursor);
         }
     }
@@ -193,7 +194,7 @@ impl Execute for DeleteWordForward {
             return;
         }
         state.capture();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             delete_word_forward(state);
         }
     }
@@ -273,7 +274,7 @@ impl Execute for DeleteBigWordForward {
             return;
         }
         state.capture();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             delete_big_word_forward(state);
         }
     }
@@ -311,7 +312,7 @@ impl Execute for DeleteWordEnd {
             return;
         }
         state.capture();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             delete_word_end(state);
         }
     }
@@ -341,7 +342,7 @@ impl Execute for DeleteBigWordEnd {
             return;
         }
         state.capture();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             delete_big_word_end(state);
         }
     }
@@ -373,7 +374,7 @@ impl Execute for DeleteWordBackward {
             return;
         }
         state.capture();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             delete_word_backward(state);
         }
     }
@@ -448,7 +449,7 @@ impl Execute for DeleteLine {
 
     fn execute(&mut self, state: &mut EditorState) {
         state.capture();
-        for _ in 0..self.0 {
+        for _ in 0..bounded(self.0) {
             if state.cursor.row >= state.lines.len() {
                 break;
             }

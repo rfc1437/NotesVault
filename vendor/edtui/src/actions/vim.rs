@@ -29,6 +29,48 @@ use jagged::index::RowIndex;
 use std::fmt;
 use std::rc::Rc;
 
+/// (NotesVault) The largest count a command takes: one typed (`3` in `3j`, both counts of
+/// `2d3w` multiplied) or given to an action directly is taken as this where it is larger, as
+/// vim does at its own limit. It keeps the cursor arithmetic far from overflowing and bounds
+/// how often anything is repeated; no text has as many lines.
+pub const MAX_COUNT: usize = 999_999;
+
+/// (NotesVault) How much a counted edit may add to the text at once, in chars and line
+/// breaks (`p`/`P` with a count: the clipboard's chars times the count; new lines by count):
+/// one that would add more is not done at all, the text, the cursor and the undo history
+/// stay as they are. A put without a count is not limited: the clipboard is in memory
+/// already.
+pub const MAX_GROWTH: usize = 1 << 20;
+
+/// (NotesVault) How often `>`/`<` shift lines at once (the count of visual mode's `>`): more
+/// is not done at all.
+pub const MAX_SHIFT: usize = 100;
+
+/// A count as an action takes it: one where none was given (or zero), at most `MAX_COUNT`.
+pub(crate) fn count_of(count: Option<usize>) -> usize {
+    count.unwrap_or(1).clamp(1, MAX_COUNT)
+}
+
+/// How often an action of upstream's repeats for its count (zero stays zero).
+pub(crate) fn bounded(count: usize) -> usize {
+    count.min(MAX_COUNT)
+}
+
+/// `count` times `units` chars may be added to the text at once (`MAX_GROWTH`); once always.
+pub(crate) fn may_grow(units: usize, count: usize) -> bool {
+    count <= 1 || units.checked_mul(count).is_some_and(|n| n <= MAX_GROWTH)
+}
+
+/// The lines `rows` put in before line `at` (after the last line where `at` is past it), in
+/// one move of the lines after them.
+pub(crate) fn insert_rows(lines: &mut Lines, at: usize, rows: impl IntoIterator<Item = Vec<char>>) {
+    let mut tail = if at < lines.len() { lines.split_off(Index2::new(at, 0)) } else { Lines::default() };
+    for r in rows {
+        lines.push(r);
+    }
+    lines.append(&mut tail);
+}
+
 /// How `>>`/`<<` shift a line (see [`EditorState::set_line_shift`]).
 pub type LineShift = Rc<dyn Fn(&str, bool) -> String>;
 
@@ -208,15 +250,18 @@ pub(crate) fn insert_text(lines: &mut Lines, at: Index2, text: &str) -> Index2 {
     let tail: Vec<char> = l.drain(col..).collect();
     let mut parts = text.split('\n');
     l.extend(parts.next().unwrap_or_default().chars());
-    let mut end = Index2::new(row, l.len());
-    for (k, part) in parts.enumerate() {
-        let new: Vec<char> = part.chars().collect();
-        end = Index2::new(row + k + 1, new.len());
-        lines.insert(RowIndex::new(row + k + 1), new);
-    }
-    if let Some(l) = lines.get_mut(RowIndex::new(end.row)) {
+    // (the lines after the first go in at once, `insert_rows`: one move of the lines after
+    // them, however many line breaks the text has)
+    let mut rows: Vec<Vec<char>> = parts.map(|part| part.chars().collect()).collect();
+    let Some(last) = rows.last_mut() else {
+        let end = Index2::new(row, l.len());
         l.extend(tail);
-    }
+        return end;
+    };
+    let col = last.len();
+    last.extend(tail);
+    let end = Index2::new(row + rows.len(), col);
+    insert_rows(lines, row + 1, rows);
     end
 }
 

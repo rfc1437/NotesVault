@@ -1,9 +1,8 @@
-use jagged::index::RowIndex;
-
+use super::vim::{insert_rows, insert_text, may_grow};
 use super::Execute;
 use crate::{
     helper::{insert_char, line_break},
-    EditorState,
+    EditorState, Index2,
 };
 
 /// Inserts a single character at the current cursor position.
@@ -42,12 +41,19 @@ impl Execute for LineBreak {
         if state.view.single_line {
             return;
         }
+        // (NotesVault: a count that would make the text enormous is not done, `MAX_GROWTH`;
+        // its lines go in at once)
+        let n = self.0;
+        if n == 0 || !may_grow(1, n) {
+            return;
+        }
         if state.lines.is_empty() {
             state.lines.push(Vec::new());
         }
-        for _ in 0..self.0 {
-            line_break(&mut state.lines, &mut state.cursor);
-        }
+        line_break(&mut state.lines, &mut state.cursor);
+        // (each further break is an empty line before the cursor's, now in column 0)
+        insert_rows(&mut state.lines, state.cursor.row, (1..n).map(|_| Vec::new()));
+        state.cursor.row += n - 1;
     }
 
     fn is_repeatable(&self) -> bool {
@@ -70,18 +76,21 @@ impl Execute for AppendNewline {
         if state.view.single_line {
             return;
         }
+        // (NotesVault: a count that would make the text enormous is not done, `MAX_GROWTH`,
+        // refused before the undo step is taken; its lines go in at once)
+        let n = self.0;
+        if !may_grow(1, n) {
+            return;
+        }
         state.capture();
         state.cursor.col = 0;
-        for _ in 0..self.0 {
-            if !state.lines.is_empty() {
-                state.cursor.row += 1;
-            }
-            if state.cursor.row < state.lines.len() {
-                state.lines.insert(RowIndex::new(state.cursor.row), vec![]);
-            } else {
-                state.lines.push(vec![]);
-            }
+        if n == 0 {
+            return;
         }
+        let empty = state.lines.is_empty();
+        let at = if empty { 0 } else { state.cursor.row.saturating_add(1) };
+        insert_rows(&mut state.lines, at, (0..n).map(|_| Vec::new()));
+        state.cursor.row = if empty { n - 1 } else { state.cursor.row.saturating_add(n) };
     }
 
     fn is_repeatable(&self) -> bool {
@@ -104,10 +113,45 @@ impl Execute for InsertNewline {
         if state.view.single_line {
             return;
         }
-        state.cursor.col = 0;
-        for _ in 0..self.0 {
-            state.lines.insert(RowIndex::new(state.cursor.row), vec![]);
+        // (NotesVault: a count that would make the text enormous is not done, `MAX_GROWTH`;
+        // its lines go in at once)
+        let n = self.0;
+        if !may_grow(1, n) {
+            return;
         }
+        state.cursor.col = 0;
+        insert_rows(&mut state.lines, state.cursor.row, (0..n).map(|_| Vec::new()));
+    }
+
+    fn is_repeatable(&self) -> bool {
+        true
+    }
+}
+
+/// (NotesVault) Text put in at the cursor as if typed there (a paste of the terminal in
+/// insert mode): its line breaks split the line, the cursor comes after it. Done in an
+/// insert session it is part of its undo step and replayed with it by `.`, the same text.
+///
+/// In single-line mode its line breaks are blanks.
+#[derive(Clone, Debug)]
+pub struct InsertText(pub String);
+
+impl Execute for InsertText {
+    fn execute(&mut self, state: &mut EditorState) {
+        if self.0.is_empty() {
+            return;
+        }
+        state.capture();
+        if state.lines.is_empty() {
+            state.lines.push(Vec::new());
+        }
+        let row = state.cursor.row.min(state.lines.len() - 1);
+        let at = Index2::new(row, state.cursor.col);
+        state.cursor = if state.view.single_line {
+            insert_text(&mut state.lines, at, &self.0.replace('\n', " ").replace('\r', ""))
+        } else {
+            insert_text(&mut state.lines, at, &self.0)
+        };
     }
 
     fn is_repeatable(&self) -> bool {

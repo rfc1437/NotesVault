@@ -28,8 +28,8 @@ fn cursor(app: &App) -> Index2 {
 /// Another program writes the note: the vault is told as the watcher would tell it.
 fn outside(app: &mut App, d: &Dir, rel: &str, new: &str) {
     fs::write(d.vault().join(rel), new).unwrap();
-    let (_, fx) = app.core.vault.outside_change(Path::new(rel), &mut ());
-    let fx = app.core.settle(fx, &mut ());
+    let (_, fx) = app.core.vault.outside_change(Path::new(rel), &mut app.docs);
+    let fx = app.core.settle(fx, &mut app.docs);
     app.take_in(fx);
 }
 
@@ -550,4 +550,74 @@ fn a_short_view_follows_the_cursor() {
     typ(&mut app, "<C-d><C-u><C-f><C-b>");
     let (_, y) = on_screen(&app);
     assert!((2..6).contains(&y));
+}
+
+/// A paste of the terminal in insert mode is typed text: it goes in where the cursor is and
+/// the cursor comes after it, so what is typed next follows it; it is the core's text at
+/// once and saved. One undo step with its insert session, and `.` types it again.
+#[test]
+fn a_paste_in_insert_mode_goes_in_at_the_cursor() {
+    let (d, mut app) = app("ed-paste", &[("A.md", "abcd\nsecond"), ("B.md", "ab")], 80, 12);
+    app.run(Command::Open { rel: "A.md".into(), new_tab: false });
+    typ(&mut app, "ei");
+    app.paste("XY".into());
+    assert_eq!((buffer(&app).as_str(), cursor(&app), app.ctx()), ("XYabcd\nsecond", Index2::new(0, 2), Ctx::Editor(Vim::Insert)));
+    assert!(app.clip.take_out().is_empty(), "a paste is not sent back");
+    typ(&mut app, "Z");
+    assert_eq!(text(&app, "A.md"), "XYZabcd\nsecond");
+    typ(&mut app, "<Esc><C-s>");
+    assert_eq!(fs::read_to_string(d.vault().join("A.md")).unwrap(), "XYZabcd\nsecond");
+    typ(&mut app, "j0.");
+    assert_eq!(text(&app, "A.md"), "XYZabcd\nXYZsecond");
+    typ(&mut app, "uu");
+    assert_eq!((text(&app, "A.md").as_str(), buffer(&app).as_str()), ("abcd\nsecond", "abcd\nsecond"));
+
+    // inside a line: several lines, chars of any width, the line breaks a terminal sends
+    typ(&mut app, "ggllli");
+    app.paste("ä😀\r\nzwei\rdrei\n".into());
+    assert_eq!((buffer(&app).as_str(), cursor(&app)), ("abcä😀\nzwei\ndrei\nd\nsecond", Index2::new(3, 0)));
+    typ(&mut app, "!<Esc>");
+    assert_eq!(text(&app, "A.md"), "abcä😀\nzwei\ndrei\n!d\nsecond");
+    typ(&mut app, "u");
+    assert_eq!(text(&app, "A.md"), "abcd\nsecond");
+
+    // normal mode: put as `p` does, after the cursor's char; visual mode: over the selection
+    typ(&mut app, "gg0");
+    app.paste("XY".into());
+    assert_eq!((text(&app, "A.md").as_str(), cursor(&app)), ("aXYbcd\nsecond", Index2::new(0, 2)));
+    typ(&mut app, "0vl");
+    app.paste("ö\r\n".into());
+    assert_eq!(text(&app, "A.md"), "ö\nYbcd\nsecond");
+    assert!(!buffer(&app).contains('\r'));
+}
+
+/// A note with `\r\n` line ends keeps them through a paste, whatever line breaks the pasted
+/// text has: the buffer holds `\n` alone, the file is written in its style.
+#[test]
+fn a_paste_keeps_the_line_ends_of_the_note() {
+    let (d, mut app) = app("ed-paste-crlf", &[("A.md", "one\r\ntwo\r\n")], 80, 12);
+    app.run(Command::Open { rel: "A.md".into(), new_tab: false });
+    typ(&mut app, "eA");
+    app.paste("X\r\nY\rZ\nÄ".into());
+    assert_eq!((buffer(&app).as_str(), cursor(&app)), ("oneX\nY\nZ\nÄ\ntwo\n", Index2::new(3, 1)));
+    typ(&mut app, "!<Esc><C-s>");
+    assert_eq!(fs::read_to_string(d.vault().join("A.md")).unwrap(), "oneX\r\nY\r\nZ\r\nÄ!\r\ntwo\r\n");
+    typ(&mut app, "u<C-s>");
+    assert_eq!(fs::read_to_string(d.vault().join("A.md")).unwrap(), "one\r\ntwo\r\n");
+}
+
+/// A count of any size typed in the editor: a motion ends in the text, and a put that would
+/// make the note enormous is not done (edtui's `MAX_COUNT`, `MAX_GROWTH`); the note stays.
+#[test]
+fn huge_counts_leave_the_note_alone() {
+    let (_d, mut app) = app("ed-counts", NOTES, 80, 12);
+    typ(&mut app, "e99999999999999999999999999j");
+    assert_eq!(cursor(&app).row, 4);
+    typ(&mut app, "99999999999999999999999999k2j");
+    assert_eq!(cursor(&app).row, 2);
+    typ(&mut app, "yy99999999999999999999999999p");
+    assert_eq!((text(&app, "Welcome.md").as_str(), cursor(&app).row), ("# Welcome\n\nfirst line\nsecond line\n", 2));
+    assert!(app.core.vault.dirty().is_empty(), "nothing was changed");
+    typ(&mut app, "3p");
+    assert_eq!(text(&app, "Welcome.md"), "# Welcome\n\nfirst line\nfirst line\nfirst line\nfirst line\nsecond line\n");
 }

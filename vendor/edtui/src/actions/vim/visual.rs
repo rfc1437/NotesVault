@@ -66,6 +66,10 @@ impl Execute for OperateSelection {
             }
             return;
         }
+        // (shifted too often: not done, the selection stays, as `apply` would leave the text)
+        if matches!(self.op, Operator::Indent | Operator::Outdent) && self.count.unwrap_or(1) > super::MAX_SHIFT {
+            return;
+        }
         let Some(region) = selection_region(state, self.lines) else { return };
         self.replay = match region {
             Region::Lines { first, last } => Some((Target::Line, last - first + 1)),
