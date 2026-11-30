@@ -130,46 +130,74 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
 }
 
-/// The tabs as spans, with where each one stands (start and end column).
-fn tab_spans(app: &App) -> (Vec<Span<'static>>, Vec<(u16, u16)>) {
-    let th = app.theme;
-    let ws = &app.core.ws;
-    let mut spans = vec![];
-    let mut at = vec![];
-    let mut x = 0u16;
-    for (i, t) in ws.tabs.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled("│", th.dim()));
-            x += 1;
-        }
-        // (an edit of it waits to be saved)
-        let unsaved = t.tab.file().is_some_and(|p| app.core.vault.dirty().contains_key(p));
-        let text = format!(" {}{} ", tab_title(&t.tab), if unsaved { " ●" } else { "" });
-        let w = text.width() as u16;
-        let st = if i == ws.active { th.bar().patch(th.bold()) } else { Style::new() };
-        spans.push(Span::styled(text, st));
-        at.push((x, x + w));
-        x += w;
-    }
-    (spans, at)
+/// What the tab at `i` says: its title, marked while an edit of it waits to be saved.
+fn tab_text(app: &App, i: usize) -> String {
+    let t = &app.core.ws.tabs[i].tab;
+    let unsaved = t.file().is_some_and(|p| app.core.vault.dirty().contains_key(p));
+    format!(" {}{} ", tab_title(t), if unsaved { " ●" } else { "" })
+}
+
+/// Where each tab stands in the whole strip (start and end column), a column between two
+/// for the line that parts them. Many tabs are wider than any terminal, and than a `u16`.
+fn tab_cols(app: &App) -> Vec<(usize, usize)> {
+    let mut x = 0;
+    (0..app.core.ws.tabs.len())
+        .map(|i| {
+            let start = x + usize::from(i > 0);
+            x = start + tab_text(app, i).width();
+            (start, x)
+        })
+        .collect()
 }
 
 /// How far the tab strip is scrolled for the active tab to be in sight.
-fn tab_shift(at: &[(u16, u16)], active: usize, width: u16) -> u16 {
-    at.get(active).map_or(0, |(_, end)| end.saturating_sub(width))
+fn tab_shift(at: &[(usize, usize)], active: usize, width: u16) -> usize {
+    at.get(active).map_or(0, |(_, end)| end.saturating_sub(width as usize))
 }
 
 /// The tab at column `x` of the tab strip `area`.
 pub fn tab_at(app: &App, area: Rect, x: u16) -> Option<usize> {
-    let (_, at) = tab_spans(app);
-    let x = x - area.x + tab_shift(&at, app.core.ws.active, area.width);
-    at.iter().position(|(a, b)| (*a..*b).contains(&x))
+    let at = tab_cols(app);
+    let x = (x - area.x) as usize + tab_shift(&at, app.core.ws.active, area.width);
+    let i = at.partition_point(|(_, end)| *end <= x);
+    at.get(i).filter(|(start, _)| *start <= x).map(|_| i)
 }
 
+/// The part of `text` in its columns `from..to`: half of a wide character is a blank.
+fn tab_cut(text: &str, from: usize, to: usize) -> String {
+    let (mut out, mut x) = (String::new(), 0);
+    for glyph in Span::raw(text).styled_graphemes(Style::default()) {
+        let w = glyph.symbol.width();
+        if x >= from && x + w <= to {
+            out.push_str(glyph.symbol);
+        } else if x < to && x + w > from {
+            out.extend(std::iter::repeat_n(' ', (x + w).min(to) - x.max(from)));
+        }
+        x += w;
+    }
+    out
+}
+
+/// Only the tabs in sight are drawn, cut to the strip.
 fn tab_strip(f: &mut Frame, app: &App, r: Rect) {
-    let (spans, at) = tab_spans(app);
-    let shift = tab_shift(&at, app.core.ws.active, r.width);
-    f.render_widget(Paragraph::new(Line::from(spans)).scroll((0, shift)), r);
+    let th = app.theme;
+    let active = app.core.ws.active;
+    let at = tab_cols(app);
+    let from = tab_shift(&at, active, r.width);
+    let to = from + r.width as usize;
+    let mut spans = vec![];
+    for i in at.partition_point(|(_, end)| *end <= from)..at.len() {
+        let (start, end) = at[i];
+        if start > to {
+            break;
+        }
+        if i > 0 && start > from {
+            spans.push(Span::styled("│", th.dim()));
+        }
+        let st = if i == active { th.bar().patch(th.bold()) } else { Style::new() };
+        spans.push(Span::styled(tab_cut(&tab_text(app, i), from.saturating_sub(start), to.min(end).saturating_sub(start)), st));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), r);
 }
 
 /// Back and forward (dim where there is nothing to go to), and where the file shown is: its

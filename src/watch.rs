@@ -27,8 +27,9 @@ pub(crate) use notes_core::watch::{SETTLE, Watch};
 pub(crate) struct OpenDocs<'a> {
     pub(crate) canvases: &'a mut HashMap<PathBuf, canvas::View>,
     pub(crate) bases: &'a mut HashMap<PathBuf, (bases::Base, bases::ui::BaseUi)>,
-    /// the files the other panes and windows show (`App::shown_elsewhere`)
-    pub(crate) elsewhere: Option<Vec<PathBuf>>,
+    /// the other panes and windows, for the files they show (`panes::shown_elsewhere`); none
+    /// while a pop-out is drawn
+    pub(crate) elsewhere: Option<(&'a [panes::Pane], &'a [panes::PopOut])>,
 }
 
 impl Docs for OpenDocs<'_> {
@@ -109,7 +110,7 @@ impl Docs for OpenDocs<'_> {
         self.bases.insert(rel.to_path_buf(), (base, bases::ui::BaseUi::default()));
     }
     fn shown_elsewhere(&self) -> Option<Vec<PathBuf>> {
-        self.elsewhere.clone()
+        self.elsewhere.map(|(panes, popouts)| panes::shown_elsewhere(panes, popouts))
     }
 }
 
@@ -117,7 +118,8 @@ impl App {
     /// A call of the core, with what the window holds of the open canvases and bases and
     /// shows in its other panes and windows.
     pub(crate) fn with_core<R>(&mut self, call: impl FnOnce(&mut notes_core::app::Core, &mut dyn Docs) -> R) -> R {
-        let elsewhere = self.shown_elsewhere();
+        // (none while a pop-out is drawn: the main pane and the other pop-outs are off `App`)
+        let elsewhere = (self.pane_key != panes::POPOUT_PANE).then_some((&self.panes[..], &self.popouts[..]));
         call(&mut self.core, &mut OpenDocs { canvases: &mut self.canvases, bases: &mut self.bases, elsewhere })
     }
 

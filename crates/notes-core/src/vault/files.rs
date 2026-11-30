@@ -729,17 +729,26 @@ impl Vault {
     /// over, `Docs::busy`), a conflict about it waits for an answer, or it is held for an
     /// edit made from outside it (`held`). It goes once that is settled.
     pub fn let_go(&mut self, shown: &HashSet<PathBuf>, docs: &mut dyn Docs) {
-        let gone: Vec<PathBuf> = (self.known.keys().cloned().chain(docs.paths()))
-            .filter(|rel| !shown.contains(rel) && !self.dirty.contains_key(rel) && !self.conflicts.contains(rel) && !self.held.contains(rel))
-            .filter(|rel| !docs.busy(rel))
-            .collect();
-        for rel in gone {
+        for rel in self.gone(shown, docs) {
             docs.release(&rel);
             self.known.remove(&rel);
             self.unreadable.retain(|p| *p != rel); // asked of the file again when it is opened
         }
         // the copy of a saved file is kept for the watcher only while the file is shown or held
         self.written.retain(|rel, _| shown.contains(rel) || self.known.contains_key(rel));
+    }
+
+    /// What `let_go` lets go of the open canvases and bases.
+    fn gone(&self, shown: &HashSet<PathBuf>, docs: &dyn Docs) -> Vec<PathBuf> {
+        (self.known.keys().cloned().chain(docs.paths()))
+            .filter(|rel| !shown.contains(rel) && !self.dirty.contains_key(rel) && !self.conflicts.contains(rel) && !self.held.contains(rel))
+            .filter(|rel| !docs.busy(rel))
+            .collect()
+    }
+
+    /// `let_go` would let go of something, with no more shown than `shown`.
+    pub fn lets_go(&self, shown: &HashSet<PathBuf>, docs: &dyn Docs) -> bool {
+        !self.gone(shown, docs).is_empty() || self.written.keys().any(|rel| !shown.contains(rel) && !self.known.contains_key(rel))
     }
 
     /// Set (or remove) one property of a note, as an edit typed into a base view. What is

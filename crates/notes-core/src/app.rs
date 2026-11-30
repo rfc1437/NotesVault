@@ -811,14 +811,20 @@ impl Core {
     /// it anew. Called whenever tabs went; a frontend also calls it once a frame for what
     /// was settled meanwhile (a save that went through on a later try).
     pub fn release(&mut self, docs: &mut dyn Docs) {
-        let elsewhere = if self.fresh { Some(vec![]) } else { docs.shown_elsewhere() };
-        // (the frontend cannot tell now what it shows: nothing is let go)
-        let Some(elsewhere) = elsewhere else { return };
         if self.vault.known().is_empty() && self.vault.written().is_empty() && docs.paths().is_empty() {
             return;
         }
-        let mut shown: HashSet<PathBuf> = elsewhere.into_iter().collect();
-        shown.extend(self.ws.tabs.iter().filter_map(|t| t.tab.file().cloned()));
+        let mut shown: HashSet<PathBuf> = self.ws.tabs.iter().filter_map(|t| t.tab.file().cloned()).collect();
+        if !self.fresh {
+            // the frontend is asked only where something is not shown here: what it shows
+            // elsewhere lets go of no more
+            if !self.vault.lets_go(&shown, docs) {
+                return;
+            }
+            // (the frontend cannot tell now what it shows: nothing is let go)
+            let Some(elsewhere) = docs.shown_elsewhere() else { return };
+            shown.extend(elsewhere);
+        }
         self.vault.let_go(&shown, docs);
     }
 

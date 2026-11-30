@@ -26,6 +26,22 @@ impl Pane {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often the tabs of the other panes and windows were gone through (`shown_elsewhere`).
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The files shown in the other panes and windows (`Docs::shown_elsewhere`): every tab of
+/// theirs is gone through, so this is asked only where something may be let go
+/// (`Core::release`).
+pub(crate) fn shown_elsewhere(panes: &[Pane], popouts: &[PopOut]) -> Vec<PathBuf> {
+    #[cfg(test)]
+    WALKS.set(WALKS.get() + 1);
+    let panes = panes.iter().chain(popouts.iter().map(|w| &w.pane));
+    panes.flat_map(|p| p.tabs.iter()).filter_map(|t| t.tab.file().cloned()).collect()
+}
+
 /// A pane in its own OS window.
 pub struct PopOut {
     id: egui::ViewportId,
@@ -74,16 +90,6 @@ impl App {
     pub(crate) fn each_other_shown_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
         let panes = self.panes.iter_mut().chain(self.popouts.iter_mut().map(|w| &mut w.pane));
         panes.flat_map(|p| p.tabs.iter_mut()).map(|t| &mut t.tab).for_each(f);
-    }
-
-    /// The files shown in the other panes and windows (`Docs::shown_elsewhere`); none while a
-    /// pop-out is drawn: the main pane and the other pop-outs are off `App` meanwhile.
-    pub(crate) fn shown_elsewhere(&self) -> Option<Vec<PathBuf>> {
-        if self.pane_key == POPOUT_PANE {
-            return None;
-        }
-        let panes = self.panes.iter().chain(self.popouts.iter().map(|w| &w.pane));
-        Some(panes.flat_map(|p| p.tabs.iter()).filter_map(|t| t.tab.file().cloned()).collect())
     }
 
     /// Make pane `i` the one that menus, shortcuts and commands work on.
@@ -1066,6 +1072,92 @@ mod tests {
         app.release_closed();
         assert_eq!(held(&app), [1, 1, 2, 0]);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The tabs of the other panes and windows are gone through only where a canvas or base
+    /// may be let go, not with every call of the core: frames, notes opened and closed and
+    /// saves leave them alone, and what they show is kept all the same.
+    #[test]
+    fn other_panes_and_windows_are_asked_only_where_something_may_go() {
+        let (dir, mut app) = docs("lazy-release");
+        let (c, l) = (PathBuf::from("C.canvas"), PathBuf::from("L.base"));
+        let ctx = egui::Context::default();
+        let walks = || WALKS.get();
+
+        // notes in another pane and in a window of its own: nothing is held, nothing is asked
+        app.open("B.md".into(), true);
+        app.pop_out();
+        app.split(false);
+        frame(&mut app, &ctx, vec![]);
+        let n = walks();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        app.open("B.md".into(), true);
+        app.close_tab(usize::MAX);
+        app.flush();
+        app.release_closed();
+        assert_eq!((walks(), held(&app)), (n, [0, 0, 0, 0]));
+
+        // a canvas and a base shown here, in the focused pane: its own tabs say they stay
+        app.open(c.clone(), true);
+        app.open(l.clone(), true);
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!((walks(), held(&app)), (n, [1, 1, 2, 0]));
+        // the canvas is closed with a change: saved, and then it may go, so the other panes
+        // and windows are asked whether they show it; the base, shown here, stays
+        app.apply(Act::SelectTab(1), &ctx);
+        assert_eq!(app.tab(), Tab::Canvas(c.clone()));
+        add_card(&mut app, "kept");
+        app.close_tab(usize::MAX);
+        assert!(walks() > n && fs::read_to_string(dir.join(&c)).unwrap().contains("kept"));
+        assert_eq!(held(&app), [0, 1, 1, 0]);
+
+        // the base goes to a window of its own: from now on only that window says it stays
+        app.popouts.clear();
+        app.open(l.clone(), false);
+        app.pop_out();
+        let n = walks();
+        app.release_closed();
+        frame(&mut app, &ctx, vec![]);
+        assert!(walks() > n);
+        assert_eq!(held(&app), [0, 1, 1, 0]);
+        // the canvas in the other pane, the focus back here: kept with its view
+        app.focus_pane(0);
+        app.open(c.clone(), true);
+        app.canvases.get_mut(&c).unwrap().zoom = 3.0;
+        app.focus_pane(1);
+        let n = walks();
+        app.open("B.md".into(), true);
+        app.close_tab(usize::MAX);
+        assert!(walks() > n);
+        assert_eq!((held(&app), app.canvases[&c].zoom), ([1, 1, 2, 0], 3.0));
+
+        // while a window of its own is drawn nothing can be told, and nothing is let go
+        let mut windows = std::mem::take(&mut app.popouts);
+        app.swap_with(&mut windows[0].pane);
+        app.pane_key = POPOUT_PANE;
+        let n = walks();
+        app.open("B.md".into(), true);
+        app.close_tab(usize::MAX);
+        assert_eq!((walks(), held(&app), app.tab()), (n, [1, 1, 2, 0], Tab::Base(l.clone())));
+        app.swap_with(&mut windows[0].pane);
+        app.pane_key = 1;
+        app.popouts = windows;
+
+        // the window of the base closes, the canvas leaves the other pane: both go
+        app.popouts[0].pane.tabs.clear();
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(held(&app), [1, 0, 1, 0]);
+        app.focus_pane(0);
+        app.close_tab(usize::MAX);
+        assert_eq!(held(&app), [0, 0, 0, 0]);
+        // and the frames after that ask nothing again
+        frame(&mut app, &ctx, vec![]);
+        let n = walks();
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(walks(), n);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

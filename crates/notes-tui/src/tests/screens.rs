@@ -3,7 +3,7 @@
 use super::*;
 use notes_core::command::Command;
 use notes_core::vault::Effect;
-use notes_core::workspace::Tab;
+use notes_core::workspace::{Tab, tab_title};
 
 pub const SAMPLE: &str = "---
 title: Sample
@@ -213,6 +213,94 @@ lcome │ Sample │ Other ● │ Plan │ Board",
         "
  Welcome │ Sample │ Other │ Plan │ Board",
     );
+}
+
+/// A session of very many tabs, the strip far wider than 65535 columns (names of wide
+/// characters among them): the first, a middle and the last tab are shown with the active one
+/// in sight, the keys go from one to the next, and a click selects the tab drawn at its column.
+#[test]
+fn a_tab_strip_wider_than_any_terminal_is_shown_and_clicked_where_it_is_drawn() {
+    const N: usize = 2500;
+    let name = |i: usize| format!("{i:04} {}", if i % 2 == 0 { "長".repeat(30) } else { format!("👩‍💻{}", "x".repeat(59)) });
+    let files: Vec<(String, &str)> = (0..N).map(|i| (format!("{}.md", name(i)), "text")).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), *t)).collect();
+    let (_d, mut app) = app("wide-tabs", &files, 120, 10);
+    app.left = false;
+    for (f, _) in &files {
+        app.run(Command::Open { rel: (*f).into(), new_tab: true });
+    }
+    let tab = |app: &App, i: usize| app.core.ws.tabs.iter().position(|t| t.tab.file().is_some_and(|p| p.file_stem().unwrap().to_string_lossy() == name(i))).unwrap();
+    let shown = |app: &App| tab_title(&app.core.ws.tab());
+    // (the text of cells: the cell a wide character also fills is not part of it)
+    let text = |cells: &[String]| {
+        let mut skip = false;
+        let t: String = cells.iter().filter(|c| !std::mem::replace(&mut skip, unicode_width::UnicodeWidthStr::width(c.as_str()) > 1)).map(|c| c.as_str()).collect();
+        t
+    };
+    let cells = |app: &App| {
+        let b = buffer(app);
+        (0..b.area.width).map(|x| b[(x, 0)].symbol().to_string()).collect::<Vec<_>>()
+    };
+    let strip = |app: &App| text(&cells(app)).trim_end().to_string();
+    let click = |app: &mut App, x: u16| {
+        app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: x, row: 0, modifiers: KeyModifiers::NONE });
+    };
+    assert!(app.core.ws.tabs.len() >= N && N * 60 > 2 * usize::from(u16::MAX));
+
+    // the last one (the one opened last): at the right end of the strip, the one before it beside it
+    assert_eq!(shown(&app), name(N - 1));
+    assert!(strip(&app).ends_with(&format!("長長長 │ {}", name(N - 1))), "{}", strip(&app));
+    // a middle one and the first: selected, drawn in sight, and left with the keys
+    for i in [N / 2, N / 2 + 1, 0] {
+        app.run(Command::SelectTab(tab(&app, i)));
+        assert!(strip(&app).contains(&name(i)), "{}", strip(&app));
+        typ(&mut app, "]");
+        assert_eq!(shown(&app), name(i + 1));
+        assert!(strip(&app).ends_with(&name(i + 1)), "{}", strip(&app));
+        typ(&mut app, "[");
+        assert_eq!(shown(&app), name(i));
+    }
+    app.run(Command::SelectTab(0));
+    assert!(strip(&app).starts_with(&format!(" {}", tab_title(&app.core.ws.tabs[0].tab))), "{}", strip(&app));
+
+    // every column of the strip, wherever it is scrolled to: a click selects the tab whose
+    // name is drawn there (a name cut off at the left edge is the one before its neighbour),
+    // and the line between two tabs selects none
+    for active in [N - 1, N / 2, N / 2 + 1, 1, 0] {
+        let active = tab(&app, active);
+        app.run(Command::SelectTab(active));
+        let row = cells(&app);
+        // the parts of the row between the lines, and the tab each one is of
+        let mut parts: Vec<(usize, usize, Option<usize>)> = vec![];
+        let mut start = 0;
+        for x in 0..=row.len() {
+            if x == row.len() || row[x] == "│" {
+                let part = text(&row[start..x]);
+                let n = part.trim().split(' ').next().and_then(|n| n.parse::<usize>().ok()).filter(|n| part.contains(&name(*n)));
+                parts.push((start, x, n.map(|n| tab(&app, n))));
+                start = x + 1;
+            }
+        }
+        assert!(parts.len() >= 2, "{row:?}");
+        let known = parts.iter().position(|p| p.2.is_some()).unwrap();
+        for (k, (from, to, n)) in parts.clone().into_iter().enumerate() {
+            let i = n.unwrap_or_else(|| parts[known].2.unwrap() + k - known);
+            if !row[from..to].concat().trim().is_empty() {
+                assert!(i < app.core.ws.tabs.len(), "{row:?}");
+            }
+            for x in from..to {
+                app.run(Command::SelectTab(active));
+                click(&mut app, x as u16);
+                let want = if i < app.core.ws.tabs.len() { i } else { active };
+                assert_eq!(app.core.ws.active, want, "column {x} of {row:?}");
+            }
+            if to < row.len() {
+                app.run(Command::SelectTab(active));
+                click(&mut app, to as u16);
+                assert_eq!(app.core.ws.active, active, "the line at column {to}");
+            }
+        }
+    }
 }
 
 /// What the terminal cannot show is a panel that names it, never an empty screen.
