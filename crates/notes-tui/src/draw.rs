@@ -97,8 +97,15 @@ pub fn list_area(panel: Rect, left: bool) -> Rect {
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
+    // (said anew by each frame that shows the question, `quit_ask`: this one has not yet)
+    app.quit_drawn.set(None);
     let Some(a) = layout(area, app) else {
-        let msg = format!("{} ({MIN_W}×{MIN_H})", tr("Terminal too small"));
+        // (a quit held back is said, as far as there is room; its question is not shown,
+        // and so not answered, until the terminal can show it: `App::quit_key`)
+        let mut msg = format!("{} ({MIN_W}×{MIN_H})", tr("Terminal too small"));
+        if app.quit_ask.is_some_and(|q| q != notes_core::app::Quit::Waiting) {
+            msg = format!("{msg}. {}", tr("Not quit: not all could be saved"));
+        }
         f.render_widget(Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true }), area);
         return;
     };
@@ -808,38 +815,183 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
     f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
 }
 
-/// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses,
-/// and its keys (`Ctx::QuitAsk`). Over all else, a conflict too: its keys come first.
+/// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses
+/// (`App::quit_loss`: the files by their names, the settings and the tabs), and its keys
+/// (`Ctx::QuitAsk`). Over all else, a conflict too: its keys come first.
 ///
 /// While the save of the settings waits for another program (`Quit::Waiting`), that is said
 /// in its place: nothing failed, the app leaves by itself once they are written, and the
 /// same keys answer meanwhile.
+///
+/// What is lost and the keys are on the screen whatever else is (`quit_rows`), down to the
+/// smallest terminal anything is drawn on (`MIN_W`, `MIN_H`): on a small one the question
+/// has the whole screen, without a frame around it. The frame that shows them says so
+/// (`App::quit_presented`): only then is `y` an answer.
 fn quit_ask(f: &mut Frame, app: &App, area: Rect, q: notes_core::app::Quit) {
     use notes_core::app::Quit;
     let th = app.theme;
-    let w = area.width.saturating_sub(4).min(68);
-    let loses = match q {
-        Quit::Settings | Quit::Waiting => tr("Quitting now loses the changes to the settings and the open tabs; the notes are saved."),
-        _ => tr("Quitting now loses the changes that could be kept nowhere."),
-    };
-    let mut text: Vec<Line> = app.quit_why.iter().map(|w| Line::raw(w.clone())).collect();
-    if q == Quit::Waiting {
-        text.push(Line::raw(tr("Another program is writing the settings just now. Notes Vault quits as soon as they are saved.")));
-    }
-    let mut keys = vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Quit anyway")))];
-    if q != Quit::Waiting {
-        keys.extend([Span::styled("q", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Try again")))]);
-    }
-    keys.extend([Span::styled("Esc", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Stay")))]);
-    text.extend([Line::raw(""), Line::styled(loses, th.dim()), Line::raw(""), Line::from(keys)]);
-    let inner = w.saturating_sub(4).max(1) as usize;
-    let rows: usize = text.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
-    let h = (rows as u16 + 3).min(area.height);
-    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
+    let boxed = area.width >= QUIT_BOX.0 && area.height >= QUIT_BOX.1;
+    let (w, h) = if boxed { (area.width.saturating_sub(4).min(68), area.height.saturating_sub(2)) } else { (area.width, area.height) };
+    let inner = if boxed { w.saturating_sub(4) } else { w }.max(1) as usize;
     let (title, border) = if q == Quit::Waiting { (tr("Saving the settings"), th.accent()) } else { (tr("Not quit: not all could be saved"), th.error()) };
+    let mut why = app.quit_why.clone();
+    if q == Quit::Waiting {
+        why.push(tr("Another program is writing the settings just now. Notes Vault quits as soon as they are saved.").to_string());
+    }
+    let mut keys = vec![("y", tr("Quit anyway"))];
+    if q != Quit::Waiting {
+        keys.push(("q", tr("Try again")));
+    }
+    keys.push(("Esc", tr("Stay")));
+    let rows = quit_rows(&QuitText { title: (!boxed).then_some(title), why: &why, loss: [quit_loss(&app.quit_loss, false), quit_loss(&app.quit_loss, true)], keys: &keys }, inner, h as usize);
+    // (so it is wherever anything is drawn at all: every key, and what is lost)
+    let shown = rows.len() <= h as usize && rows.iter().any(|r| matches!(r, QuitRow::Loss(_)));
+    let text: Vec<Line> = rows
+        .into_iter()
+        .map(|r| match r {
+            QuitRow::Title(t) => Line::styled(t, border.patch(th.bold())),
+            QuitRow::Plain(t) => Line::raw(t),
+            QuitRow::Loss(t) => Line::styled(t, th.dim()),
+            QuitRow::Keys(row, gap) => {
+                let mut spans = vec![];
+                for (i, (key, what)) in row.into_iter().enumerate() {
+                    if i > 0 {
+                        spans.push(Span::raw(" ".repeat(gap)));
+                    }
+                    spans.extend([Span::styled(key, th.accent().patch(th.bold())), Span::raw(format!(" {what}"))]);
+                }
+                Line::from(spans)
+            }
+        })
+        .collect();
+    if !boxed {
+        f.render_widget(Clear, area);
+        f.render_widget(Paragraph::new(text), area);
+        if shown {
+            app.quit_presented();
+        }
+        return;
+    }
+    let h = text.len() as u16 + 2;
+    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
     f.render_widget(Clear, b);
     let block = Block::bordered().title(Span::styled(format!(" {title} "), th.bold())).border_style(border).padding(ratatui::widgets::Padding::horizontal(1));
-    f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
+    f.render_widget(Paragraph::new(text).block(block), b);
+    if shown {
+        app.quit_presented();
+    }
+}
+
+/// From this size on (columns, rows) the question about a quit held back stands in a box
+/// over the screen; on a smaller terminal it has the whole screen.
+const QUIT_BOX: (u16, u16) = (56, 14);
+
+/// What quitting now loses, in the words of the question: the files whose changes could be
+/// kept nowhere by their names (one alone; more with how many they are first, so that a row
+/// cut short still says it), and the settings with the open tabs. `short`: said in fewer
+/// words, for a screen that has not the rows for the others; what is not a file comes first
+/// there, so that it is not what a cut takes away.
+fn quit_loss(loss: &notes_core::app::Loss, short: bool) -> String {
+    let names = loss.edits.iter().map(|rel| tr("“{}”").replacen("{}", &rel_str(rel), 1)).collect::<Vec<_>>().join(", ");
+    let files = if loss.edits.len() > 1 { tr("{} files ({})").replacen("{}", &loss.edits.len().to_string(), 1).replacen("{}", &names, 1) } else { names };
+    let text = match (loss.edits.is_empty(), loss.settings, short) {
+        (true, _, false) => tr("Quitting now loses the changes to the settings and the open tabs; the notes are saved."),
+        (true, _, true) => tr("Lost on quitting: the settings and the open tabs."),
+        (false, false, false) => tr("Quitting now loses the changes to {}."),
+        (false, false, true) => tr("Lost on quitting: {}."),
+        (false, true, false) => tr("Quitting now loses the changes to {}, and those to the settings and the open tabs."),
+        (false, true, true) => tr("Lost on quitting: the settings, the open tabs, and {}."),
+    };
+    text.replacen("{}", &files, 1)
+}
+
+/// What the question about a quit held back says (`quit_ask`).
+struct QuitText<'a> {
+    /// its title, where it is a row of the text (no frame carries it)
+    title: Option<&'a str>,
+    /// why the quit was held back: what failed, in the system's words
+    why: &'a [String],
+    /// what quitting now loses, in full and in fewer words (`quit_loss`)
+    loss: [String; 2],
+    /// the keys that answer, and what each does
+    keys: &'a [(&'a str, &'a str)],
+}
+
+/// A row of the question, as it is drawn.
+#[derive(Debug, PartialEq)]
+enum QuitRow {
+    Title(String),
+    Plain(String),
+    Loss(String),
+    /// keys and what they do, side by side, with so many blanks between two
+    Keys(Vec<(String, String)>, usize),
+}
+
+/// The rows of the question on `h` rows of `w` columns, each no wider than that. First what
+/// must be read to answer: every key (side by side where they fit, else below each other),
+/// and what is lost (in full, else in fewer words, else as much of that as there are rows,
+/// cut with an ellipsis). What is left goes to the title, then to why the quit was held
+/// back (what the system said can be long: as much of it as fits, cut with an ellipsis; it
+/// stands in the status bar as well), and last to an empty row between the parts.
+fn quit_rows(t: &QuitText, w: usize, h: usize) -> Vec<QuitRow> {
+    let keys = quit_keys(t.keys, w);
+    let mut free = h.saturating_sub(keys.len());
+    let wrapped = |text: &str| -> Vec<String> { wrap_words(text, w) };
+    // (cut to `n` rows: the last one says that more follows)
+    let cut_rows = |mut rows: Vec<String>, n: usize| -> Vec<String> {
+        if rows.len() > n {
+            rows.truncate(n);
+            if let Some(last) = rows.last_mut() {
+                *last = cut(&format!("{last}…"), w);
+            }
+        }
+        rows
+    };
+    let full = wrapped(&t.loss[0]);
+    let loss = if full.len() <= free { full } else { cut_rows(wrapped(&t.loss[1]), free) };
+    free -= loss.len();
+    let title: Vec<String> = t.title.filter(|_| free > 0).map(|title| cut(title, w)).into_iter().collect();
+    free -= title.len();
+    let why = cut_rows(t.why.iter().flat_map(|text| wrapped(text)).collect(), free);
+    free -= why.len();
+    // (an empty row above the keys first, then one above what is lost)
+    let above_keys = free > 0;
+    let above_loss = free > 1 && !(title.is_empty() && why.is_empty());
+    let mut rows: Vec<QuitRow> = title.into_iter().map(QuitRow::Title).chain(why.into_iter().map(QuitRow::Plain)).collect();
+    if above_loss {
+        rows.push(QuitRow::Plain(String::new()));
+    }
+    rows.extend(loss.into_iter().map(QuitRow::Loss));
+    if above_keys {
+        rows.push(QuitRow::Plain(String::new()));
+    }
+    rows.extend(keys);
+    rows
+}
+
+/// The keys of the question in rows of `w` columns: all in one where they fit (well apart,
+/// else closer), else as many in each as fit. A key is never left out, and what it does is
+/// cut only where a row cannot hold it alone.
+fn quit_keys(keys: &[(&str, &str)], w: usize) -> Vec<QuitRow> {
+    let width = |(key, what): &(&str, &str)| key.width() + 1 + what.width();
+    let all: usize = keys.iter().map(width).sum();
+    let own = |(key, what): &(&str, &str)| (key.to_string(), cut(what, w.saturating_sub(key.width() + 1)));
+    for gap in [4, 2] {
+        if all + gap * keys.len().saturating_sub(1) <= w {
+            return vec![QuitRow::Keys(keys.iter().map(own).collect(), gap)];
+        }
+    }
+    let (mut rows, mut row, mut used) = (vec![], vec![], 0);
+    for k in keys {
+        if !row.is_empty() && used + 2 + width(k) > w {
+            rows.push(QuitRow::Keys(std::mem::take(&mut row), 2));
+            used = 0;
+        }
+        used += width(k) + if row.is_empty() { 0 } else { 2 };
+        row.push(own(k));
+    }
+    rows.push(QuitRow::Keys(row, 2));
+    rows
 }
 
 /// A box over the screen: `w` wide at most, `h` high, centred, near the top (as the window's

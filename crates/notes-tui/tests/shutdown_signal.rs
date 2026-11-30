@@ -48,7 +48,16 @@ impl Run {
                 into.lock().unwrap().extend_from_slice(&buf[..n]);
             }
         });
-        let child = Command::new(env!("CARGO_BIN_EXE_notes-vault-tui"))
+        let mut program = Command::new(env!("CARGO_BIN_EXE_notes-vault-tui"));
+        // (the pseudo-terminal is the program's own, as a shell's is for what it starts: its
+        // size is the one the program asks for, and it is told when that changes, whatever
+        // terminal the tests run in)
+        // SAFETY: two system calls between fork and exec, on the program's own input
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            program.pre_exec(|| if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+        let child = program
             .arg(&vault)
             .env("HOME", &home)
             .env("XDG_DATA_HOME", &home)
@@ -82,6 +91,14 @@ impl Run {
 
     fn keys(&self, keys: &[u8]) {
         File::from(self.master.try_clone().unwrap()).write_all(keys).unwrap();
+    }
+
+    /// The terminal has this size from now on; the program is told (SIGWINCH).
+    fn resize(&self, cols: u16, rows: u16) {
+        use std::os::fd::AsRawFd;
+        let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: a valid size for a descriptor of ours
+        assert_eq!(unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) }, 0, "{}", std::io::Error::last_os_error());
     }
 
     /// The note is edited (" world" typed at its end) and the edit not saved yet: the
@@ -279,6 +296,74 @@ fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
         let written = run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md")));
         assert_eq!(written, unblock);
     }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Ctrl-c and a `y` right behind it, sent to a real terminal in one go (typed ahead of the
+/// screen: the two reach the program together, before it has drawn anything of what the
+/// quit found), with an edit that can be kept nowhere: the `y` gives nothing up. The
+/// program stays, and draws the question with the file by its name; a `y` typed on seeing
+/// that is the user's word, and the program ends well, the file as it was.
+///
+/// Before that word, the terminal is made too small to show anything: the question is on
+/// it no more, and a `y` there gives nothing up either. Made large again, it shows the
+/// question anew, and that is what the `y` answers.
+#[test]
+fn a_y_typed_ahead_of_the_question_ends_nothing_on_a_real_terminal() {
+    let root = root("quit-typed-ahead");
+    let mut run = Run::start(&root, "0");
+    for data in &run.data {
+        fs::create_dir_all(data).unwrap();
+        let _ = fs::remove_dir_all(data.join("recovery"));
+        fs::write(data.join("recovery"), "").unwrap();
+    }
+    run.type_world();
+    // (a file in place of the vault, before the autosave is due: neither the note nor a
+    // draft next to it can be written)
+    let moved = run.vault.with_extension("original");
+    fs::rename(&run.vault, &moved).unwrap();
+    fs::write(&run.vault, "blocked").unwrap();
+    // (out of insert mode, where Ctrl-c quits: Esc alone is a key only after a moment)
+    run.keys(b"\x1b");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    run.keys(b"\x03y");
+    run.shows("the question", "Not quit: not all could be saved");
+    // (the words as they stand on the screen: the terminal is sent each with its place)
+    let words_from = |run: &Run, from: usize| {
+        let out = String::from_utf8_lossy(&run.out()[from..]).into_owned();
+        let mut text = String::new();
+        let mut rest = out.chars();
+        while let Some(c) = rest.next() {
+            match c {
+                // (an escape sequence, up to the letter that ends it)
+                '\x1b' => drop(rest.by_ref().skip(1).find(|c| c.is_ascii_alphabetic())),
+                c if !c.is_whitespace() => text.push(c),
+                _ => {}
+            }
+        }
+        text
+    };
+    let words = |run: &Run| words_from(run, 0);
+    wait("what is lost, and the keys", || words(&run).contains("Quittingnowlosesthechangesto“Welcome.md”.") && words(&run).contains("yQuitanyway"));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(run.child.try_wait().unwrap().is_none(), "the program ended on a y typed before it asked");
+    // too small for the question, then as large as it was
+    let before = run.out().len();
+    run.resize(28, 5);
+    wait("the terminal is said to be too small", || words_from(&run, before).contains("Terminaltoosmall"));
+    assert!(!words_from(&run, before).contains("Quitanyway"), "{:?}", words_from(&run, before));
+    run.keys(b"y");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(run.child.try_wait().unwrap().is_none(), "the program ended on a y typed with the question off the screen");
+    let before = run.out().len();
+    run.resize(80, 24);
+    wait("the question again", || words_from(&run, before).contains("Quittingnowlosesthechangesto“Welcome.md”.") && words_from(&run, before).contains("yQuitanyway"));
+    run.keys(b"y");
+    let (status, after) = run.ended();
+    assert_eq!((status.code(), status.signal()), (Some(0), None), "{status:?} {after:?}");
+    assert!(!after.contains("notes-vault-tui:"), "{after:?}");
+    assert_eq!(fs::read_to_string(moved.join("Welcome.md")).unwrap(), "hello");
+    assert_eq!(fs::read_to_string(&run.vault).unwrap(), "blocked");
     fs::remove_dir_all(&root).unwrap();
 }
 

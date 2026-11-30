@@ -464,18 +464,24 @@ impl App {
     /// to ask about, and the question goes; no frame brings it back but a close that fails
     /// anew (`try_quit`).
     ///
+    /// The question says what is lost (`quit_loss`): the files whose changes could be kept
+    /// nowhere by their names, and the settings with the tabs. "Quit anyway" is the answer
+    /// to that as it was drawn, and to nothing else (`answers`, `App::quit_anyway`).
+    ///
     /// A close held back while another program writes the settings (`quit_wait`) asks
     /// nothing yet: the window says that it waits, with the choice to stay or to quit all the
     /// same, and every frame is drawn and answers as ever (the core looks again by itself,
     /// `Core::tick`). Once the settings are written the window closes, as it was
     /// asked to; where they could not be after all, that is asked about as above.
     pub(crate) fn quit_ui(&mut self, ctx: &egui::Context, p: &Pal) {
+        // (what the frame before this one showed: over with this one, which says its own)
+        let seen = self.quit_shown.take();
         if !self.quit_ask {
             return;
         }
         if self.quit_wait {
             if self.core.settings_waiting() {
-                return self.quit_wait_ui(ctx, p);
+                return self.quit_wait_ui(ctx, p, seen);
             }
             self.quit_wait = false;
             match self.core.settings_error() {
@@ -484,10 +490,13 @@ impl App {
                     self.quit_ask = false;
                     return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Some(e) => self.quit_settings = Some(e.to_string()),
+                Some(e) => {
+                    self.quit_settings = Some(e.to_string());
+                    self.quit_armed = false;
+                }
             }
         }
-        let held = if self.quit_settings.is_some() { Quit::Settings } else { Quit::Edits };
+        let held = self.quit_loss.held_as();
         if !self.with_core(|c, d| c.quit_held(held, d)) {
             (self.quit_ask, self.quit_settings) = (false, None);
             return;
@@ -497,15 +506,29 @@ impl App {
             *shown = now.to_string();
         }
         let tr = crate::i18n::tr;
-        let (title, text) = match &self.quit_settings {
-            Some(e) => (tr("Settings not saved"), format!("{} ({e})", tr("The settings and the open tabs could not be saved. Quitting now loses the changes to them."))),
-            None => (tr("Unsaved changes"), tr("Some changes could not be saved, neither in the vault nor as a draft. Quitting now loses them.").to_string()),
-        };
+        let loss = self.quit_loss.clone();
+        let title = if loss.edits.is_empty() { tr("Settings not saved") } else { tr("Unsaved changes") };
+        let settings = self.quit_settings.as_ref().map(|e| format!("{} ({e})", tr("The settings and the open tabs could not be saved. Quitting now loses the changes to them.")));
+        let armed = self.answers(ctx, &seen, &loss);
         egui::Modal::new(Id::new("quit")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(bold(RichText::new(title).size(17.0)));
             ui.add_space(8.0);
-            ui.label(text);
+            if !loss.edits.is_empty() {
+                ui.label(tr("Some changes could not be saved, neither in the vault nor as a draft. Quitting now loses them."));
+                // (however many they are, the buttons below stay in the window)
+                egui::ScrollArea::vertical().id_salt("quit files").max_height(132.0).show(ui, |ui| {
+                    for rel in &loss.edits {
+                        ui.label(bold(RichText::new(tr("“{}”").replacen("{}", &rel_str(rel), 1))));
+                    }
+                });
+                if settings.is_some() {
+                    ui.add_space(8.0);
+                }
+            }
+            if let Some(text) = settings {
+                ui.label(text);
+            }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(tr("Stay")).color(Color32::WHITE)).fill(p.accent)).clicked() {
@@ -515,19 +538,36 @@ impl App {
                 if ui.button(tr("Try again")).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if ui.button(tr("Quit anyway")).clicked() {
-                    self.quit_anyway = true;
+                if ui.button(tr("Quit anyway")).clicked() && armed && self.quit_anyway(&loss) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
         });
+        self.quit_shown = Some(loss);
+    }
+
+    /// Whether a click that ends in this frame answers the question as it stands, with
+    /// `loss`: the frame before this one showed it so (`seen`), and where the click is the
+    /// mouse's, its button went down on it so as well (`quit_armed`, said here when it goes
+    /// down). A click begun while the question said something else (it is asked anew where
+    /// more would be lost than was agreed to: `App::quit_anyway`), or before it was drawn
+    /// at all, is no answer to what stands there now.
+    fn answers(&mut self, ctx: &egui::Context, seen: &Option<notes_core::app::Loss>, loss: &notes_core::app::Loss) -> bool {
+        let shown = seen.as_ref() == Some(loss);
+        let (pressed, released) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released()));
+        if pressed {
+            self.quit_armed = shown;
+        }
+        shown && (self.quit_armed || !released)
     }
 
     /// The window is to close, and waits for another program to be done with the settings
     /// (`quit_ui`): stay (the save goes on by itself, and the window stays open), or quit
-    /// without them.
-    fn quit_wait_ui(&mut self, ctx: &egui::Context, p: &Pal) {
+    /// without them (`seen`: what the frame before showed, as for the question).
+    fn quit_wait_ui(&mut self, ctx: &egui::Context, p: &Pal, seen: Option<notes_core::app::Loss>) {
         let tr = crate::i18n::tr;
+        let loss = self.quit_loss.clone();
+        let armed = self.answers(ctx, &seen, &loss);
         egui::Modal::new(Id::new("quit")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(bold(RichText::new(tr("Saving the settings")).size(17.0)));
@@ -538,12 +578,12 @@ impl App {
                 if ui.add(egui::Button::new(RichText::new(tr("Stay")).color(Color32::WHITE)).fill(p.accent)).clicked() {
                     (self.quit_ask, self.quit_wait) = (false, false);
                 }
-                if ui.button(tr("Quit anyway")).clicked() {
-                    self.quit_anyway = true;
+                if ui.button(tr("Quit anyway")).clicked() && armed && self.quit_anyway(&loss) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
         });
+        self.quit_shown = Some(loss);
     }
 }
 

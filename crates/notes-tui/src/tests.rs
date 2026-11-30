@@ -97,7 +97,15 @@ pub fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
 
 /// Type the keys: each character a key, `<…>` a named one (`<Enter>`, `<Tab>`, `<Esc>`,
 /// `<C-w>`, `<S-Tab>`, `<A-Left>`, `<F2>`, `<Del>`, `<BS>`).
+///
+/// Typed now, by a user who has the last drawing (`screen`) before them: a question about
+/// a quit that it showed is one these keys answer, as the loop says of the keys it
+/// receives once a frame is out (`crate::term`, `App::quit_shown`). Keys typed ahead of
+/// what they lead to are those of one call.
 pub fn typ(app: &mut App, keys: &str) {
+    if let Some(no) = app.quit_shown() {
+        app.quit_answerable(no);
+    }
     let mut rest = keys;
     while let Some(c) = rest.chars().next() {
         if c == '<' {
@@ -163,4 +171,19 @@ pub fn find(b: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
         }
     }
     None
+}
+
+/// What the question about a quit held back says on the screen as drawn now, its rows put
+/// together with a blank between two (a sentence takes several on a narrow screen): what
+/// stands in its box, or the whole screen where the question has that.
+pub fn quit_text(app: &App) -> String {
+    let s = screen(app);
+    let rows: Vec<Vec<char>> = s.lines().map(|l| l.chars().collect()).collect();
+    let title = notes_core::i18n::tr("Not quit: not all could be saved");
+    let waits = notes_core::i18n::tr("Saving the settings");
+    let top = s.lines().position(|l| l.contains('┌') && l.contains('┐') && (l.contains(&title[..12]) || l.contains(waits)));
+    let Some(y) = top else { return s.lines().map(str::trim).collect::<Vec<_>>().join(" ") };
+    let (a, b) = (rows[y].iter().position(|c| *c == '┌').unwrap(), rows[y].iter().rposition(|c| *c == '┐').unwrap());
+    let inside = rows[y + 1..].iter().take_while(|r| r.get(a) == Some(&'│'));
+    inside.map(|r| r[a + 1..b.min(r.len())].iter().collect::<String>().trim().to_string()).collect::<Vec<_>>().join(" ")
 }

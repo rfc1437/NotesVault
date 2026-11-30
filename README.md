@@ -155,7 +155,7 @@ vim-style editor (lines wrap at words; vim's operators, motions, text objects an
 | `j` `k` `h` `l` `gg` `G` `Ctrl-d` `Ctrl-u` `Ctrl-f` `Ctrl-b` | move, the same in every list and view (the arrows and `PgDn` `PgUp` `Home` `End` too); in a line typed into `Ctrl-j` `Ctrl-k` |
 | `n` / `N`, `Enter` | next / previous link, task or property; follow, check or edit it |
 | `i` / `e` | edit in insert / normal mode; `Esc` back to the reading view |
-| `Ctrl-s` | save now (edits are also saved as you type) |
+| `Ctrl-s` | save now: edits, open tabs and settings (edits are also saved as you type) |
 | `gt` / `gT`, `]` / `[`, `x` | next / previous tab, close the tab |
 | `B` / `O` | right sidebar: backlinks / outline |
 | `Ctrl-z` | suspend (`fg` comes back) |

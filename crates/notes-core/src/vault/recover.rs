@@ -360,8 +360,22 @@ impl Vault {
     /// the disk is not read (a copy that went from it since counts until the next
     /// `keep_copies`): cheap enough to ask at every frame while a quit is held back.
     pub fn uncopied(&self, docs: &dyn Docs) -> bool {
-        let Some(v) = self.root.as_ref() else { return false };
-        self.dirty.keys().any(|rel| self.pending_text(rel, docs).is_some_and(|text| !self.spares.iter().any(|s| s.vault == *v && s.rel == *rel && s.text == text)))
+        self.root.as_ref().is_some_and(|v| self.dirty.keys().any(|rel| self.lacks_copy(v, rel, docs)))
+    }
+
+    /// The files `uncopied` is about, in the order of their paths: each has a pending edit
+    /// that ending the program now would lose. What a frontend names before the user says
+    /// to quit all the same, and what that word is held to (`crate::app::Loss`).
+    pub fn uncopied_files(&self, docs: &dyn Docs) -> Vec<PathBuf> {
+        let Some(v) = self.root.as_ref() else { return vec![] };
+        let mut rels: Vec<PathBuf> = self.dirty.keys().filter(|rel| self.lacks_copy(v, rel, docs)).cloned().collect();
+        rels.sort();
+        rels
+    }
+
+    /// The edit pending for `rel` in the vault `v` has no copy of its text (`uncopied`).
+    fn lacks_copy(&self, v: &Path, rel: &Path, docs: &dyn Docs) -> bool {
+        self.pending_text(rel, docs).is_some_and(|text| !self.spares.iter().any(|s| s.vault == v && s.rel == rel && s.text == text))
     }
 
     /// A copy of every pending edit kept where it outlasts the program (`copy_pending`, with

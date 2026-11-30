@@ -41,6 +41,10 @@ enum Ev {
     Lost(io::Error),
     /// a signal, or an event of the console
     Signal(Sig),
+    /// the loop's own mark in the input: the frame that showed a question about a quit (an
+    /// asking of it, `App::quit_shown`) was out on the terminal here. What stands before
+    /// the mark was received without that frame, what stands behind it, with it.
+    Shown(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,22 +350,24 @@ pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
     let (mut term, mut app, warning) = begin(vault, wake, Term::enter)?;
     // (waits where a signal is ending the program just now)
     stage().running = true;
+    // (each thing read is put into the queue at once: where it stands there is when it came)
+    let input = tx.clone();
     std::thread::spawn(move || {
         loop {
             match event::read() {
                 Ok(e) => {
-                    if tx.send(Ev::Term(e)).is_err() {
+                    if input.send(Ev::Term(e)).is_err() {
                         break;
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(Ev::Lost(e));
+                    let _ = input.send(Ev::Lost(e));
                     break;
                 }
             }
         }
     });
-    let ran = event_loop(&mut app, &mut term, &rx);
+    let ran = event_loop(&mut app, &mut term, &rx, &tx);
     // (an error ended the loop, the input ended: what can be saved is saved all the same)
     app.hangup();
     drop(term);
@@ -384,15 +390,52 @@ fn outcome(ran: io::Result<()>, left_unsaved: Option<String>) -> io::Result<()> 
     }
 }
 
-fn event_loop(app: &mut App, term: &mut Term, rx: &Receiver<Ev>) -> io::Result<()> {
+/// What the loop does with the terminal it draws on (`Term`; the tests have one of their own).
+trait Screen {
+    /// the screen cleared, to be drawn whole by the next frame
+    fn wipe(&mut self) -> io::Result<()>;
+    /// a frame: the app as it is now
+    fn frame(&mut self, app: &App) -> io::Result<()>;
+    /// the program stopped for the shell, until that continues it
+    fn suspend(&mut self, app: &mut App) -> io::Result<()>;
+}
+
+impl Screen for Term {
+    fn wipe(&mut self) -> io::Result<()> {
+        Term::wipe(self).map(|_| ())
+    }
+    fn frame(&mut self, app: &App) -> io::Result<()> {
+        self.0.draw(|f| draw::draw(f, app)).map(|_| ())
+    }
+    fn suspend(&mut self, app: &mut App) -> io::Result<()> {
+        Term::suspend(self, app)
+    }
+}
+
+/// The loop: a frame where something changed, then a turn (`turn`: all the input that
+/// came, taken in at once), until the app is done.
+///
+/// A question the app asks (a quit held back) is answered only by a key received after
+/// the frame that shows it was out on the terminal (`App::quit_key`). Input is received
+/// all the time, also while a frame is drawn and written, and waits in the queue `rx` in
+/// the order it came. So the loop puts a mark into that queue (`queue`, its sending end)
+/// once such a frame is out: the keys before the mark were typed without the question on
+/// the screen, whenever they are taken in, and those behind it with it (`Ev::Shown`).
+/// Nothing waits for that and no input is dropped; a key that was no answer is taken as
+/// the question takes any key, and the question stays.
+fn event_loop(app: &mut App, term: &mut impl Screen, rx: &Receiver<Ev>, queue: &Sender<Ev>) -> io::Result<()> {
     loop {
         if app.repaint {
             term.wipe()?;
             (app.repaint, app.dirty) = (false, true);
         }
         if app.dirty {
-            term.0.draw(|f| draw::draw(f, app))?;
+            term.frame(app)?;
             app.dirty = false;
+            if let Some(no) = app.quit_shown() {
+                // (never fails: `rx` is here)
+                let _ = queue.send(Ev::Shown(no));
+            }
         }
         // what was yanked, to the system clipboard (OSC 52)
         let out = app.clip.take_out();
@@ -416,9 +459,16 @@ fn event_loop(app: &mut App, term: &mut Term, rx: &Receiver<Ev>) -> io::Result<(
 #[cfg(test)]
 thread_local!(static WAITED: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) });
 
+// Called when a turn is about to wait, all drawn and written: a test types what a user
+// types on seeing that.
+#[cfg(test)]
+thread_local!(static WAITS: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) });
+
 /// One turn of the loop, after the drawing: wait for what wakes it (input, or the time the
 /// app wants to look again: `App::deadline`), take in all that came, and look (`App::tick`).
 fn turn(app: &mut App, rx: &Receiver<Ev>) -> io::Result<()> {
+    #[cfg(test)]
+    WAITS.with_borrow_mut(|f| f.iter_mut().for_each(|f| f()));
     let first = match app.deadline() {
         Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
         None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -452,6 +502,7 @@ fn take(app: &mut App, e: Ev) -> io::Result<()> {
         Ev::Term(Event::Paste(text)) => app.paste(text),
         Ev::Term(_) => {}
         Ev::Wake => {}
+        Ev::Shown(no) => app.quit_answerable(no),
         Ev::Signal(Sig::End) => app.hangup(),
         Ev::Signal(Sig::Stop) => app.suspend = true,
         Ev::Lost(e) => return Err(e),
@@ -642,10 +693,275 @@ mod tests {
         let (_d, mut app) = nowhere("quit-anyway");
         typ(&mut app, "<C-c>");
         assert!(!app.quit && app.quit_ask.is_some());
+        assert!(screen(&app).contains("y Quit anyway"), "{}", screen(&app));
         typ(&mut app, "y");
         assert!(app.quit);
         app.hangup(); // as `run` does after the loop
         assert!(outcome(Ok(()), app.left_unsaved.take()).is_ok());
+    }
+
+    /// A terminal for the loop itself (`event_loop`), in place of the real one, and a user
+    /// before it. Each frame is drawn as the real one draws it (the same drawing, on a
+    /// screen of the app's size) and kept as text. The user's input goes into the queue as
+    /// the thread that reads the terminal puts it there, at the moment it is received:
+    ///
+    /// - a step of `script` after each frame, once that frame is out and the loop waits
+    ///   for input (`WAITS`): what a user types on seeing it, all of the step at once, with
+    ///   what they type ahead of the next frame. When the script is over the input ends,
+    ///   which ends the loop with an error (`Ev::Lost`);
+    /// - what is in `racing` for a frame (counted from 0) while that frame is made: before
+    ///   anything of it is drawn (false), or when it is drawn and not yet out (true). Typed
+    ///   by a user who has the frame before it on their screen.
+    struct Played {
+        frames: Vec<String>,
+        racing: Vec<(usize, bool, Vec<Ev>)>,
+        tx: Sender<Ev>,
+        /// a frame is out, and the step that follows it not typed yet
+        out: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+
+    impl Screen for Played {
+        fn wipe(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn frame(&mut self, app: &App) -> io::Result<()> {
+            let n = self.frames.len();
+            for drawn in [false, true] {
+                if drawn {
+                    self.frames.push(screen(app));
+                }
+                for (_, _, evs) in self.racing.iter_mut().filter(|(at, when, _)| (*at, *when) == (n, drawn)) {
+                    evs.drain(..).for_each(|e| self.tx.send(e).unwrap());
+                }
+            }
+            self.out.set(true);
+            Ok(())
+        }
+        fn suspend(&mut self, _: &mut App) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The loop run on `app` with `script` (a step of keys after each frame, `Played`): how
+    /// it ended, and the frames it drew.
+    fn play(app: &mut App, script: Vec<Vec<Ev>>) -> (io::Result<()>, Vec<String>) {
+        play_racing(app, script, vec![])
+    }
+
+    /// `play`, with input that comes while a frame is made (`Played::racing`).
+    fn play_racing(app: &mut App, script: Vec<Vec<Ev>>, racing: Vec<(usize, bool, Vec<Ev>)>) -> (io::Result<()>, Vec<String>) {
+        let (tx, rx) = mpsc::channel();
+        let out = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut term = Played { frames: vec![], racing, tx: tx.clone(), out: out.clone() };
+        let (mut script, user) = (std::collections::VecDeque::from(script), tx.clone());
+        WAITS.set(Some(Box::new(move || {
+            if out.replace(false) {
+                let next = script.pop_front().unwrap_or_else(|| vec![Ev::Lost(io::Error::new(io::ErrorKind::UnexpectedEof, "the script is over"))]);
+                next.into_iter().for_each(|e| user.send(e).unwrap());
+            }
+        })));
+        app.dirty = true;
+        let ran = event_loop(app, &mut term, &rx, &tx);
+        WAITS.set(None);
+        (ran, term.frames)
+    }
+
+    /// The keys of `keys` as the terminal sends them: `^` the key to quit (Ctrl-c), `!` Esc,
+    /// any other character itself.
+    fn keys(keys: &str) -> Vec<Ev> {
+        use crate::tests::key;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        keys.chars()
+            .map(|c| match c {
+                '^' => key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                '!' => key(KeyCode::Esc, KeyModifiers::NONE),
+                c => key(KeyCode::Char(c), KeyModifiers::NONE),
+            })
+            .map(|k| Ev::Term(Event::Key(k)))
+            .collect()
+    }
+
+    /// The question of a quit held back is on the frame `s`, with what is lost and its keys.
+    fn asks(s: &str) -> bool {
+        s.contains("Quitting now loses the changes to “Sub/N.md”.") && s.contains("y Quit anyway") && s.contains("Esc Stay")
+    }
+
+    /// The loop takes all the keys that wait in one turn, and draws once after them: Ctrl-c
+    /// and a `y` typed right after it (ahead of the screen, as a user who expects the app to
+    /// leave, or one whose keys come in one burst over a slow line) arrive together, before
+    /// any frame showed that an edit can be kept nowhere. That `y` gives nothing up: the
+    /// next frame asks, the edit is held, and only a `y` typed on seeing that frame leaves.
+    /// With nothing to lose the same Ctrl-c leaves at once, and no question is ever drawn.
+    #[test]
+    fn a_y_typed_ahead_of_the_question_answers_nothing_in_the_loop() {
+        // typed ahead, and then nothing more: the app is still there, asking, with the edit
+        let (_d, mut app) = nowhere("loop-typed-ahead");
+        let (ran, frames) = play(&mut app, vec![keys("^y")]);
+        assert!(ran.is_err() && !app.quit, "left on a y that came before the question was drawn: {frames:#?}");
+        assert!(!asks(&frames[0]) && asks(&frames[1]), "{frames:#?}");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(app.core.vault.note(Path::new("Sub/N.md")).unwrap().text, "n typed");
+        assert!(app.clip.take_out().is_empty(), "the y was the editor's");
+
+        // the same, and then the answer to the frame that asked: the app leaves by that word
+        let (_d, mut app) = nowhere("loop-answered");
+        let (ran, frames) = play(&mut app, vec![keys("^y"), keys("y")]);
+        assert!(ran.is_ok() && app.quit && app.left_unsaved.is_none(), "{ran:?} {frames:#?}");
+        assert!(asks(&frames[1]), "{frames:#?}");
+
+        // a burst of them, some sent as a key held down: none answers before its frame
+        let (_d, mut app) = nowhere("loop-burst");
+        let mut burst = keys("^yyy^yy");
+        if let Ev::Term(Event::Key(k)) = &mut burst[2] {
+            k.kind = crossterm::event::KeyEventKind::Repeat;
+        }
+        let held = || {
+            let mut y = keys("y");
+            if let Ev::Term(Event::Key(k)) = &mut y[0] {
+                k.kind = crossterm::event::KeyEventKind::Repeat;
+            }
+            y
+        };
+        // (then, on the question: a y held down, a try again with a y typed ahead of its
+        // outcome, Esc, which stays; quit asked anew and answered)
+        let (ran, frames) = play(&mut app, vec![burst, held(), keys("qy"), keys("!"), keys("^"), keys("y")]);
+        assert!(ran.is_ok() && app.quit, "{ran:?} {frames:#?}");
+        assert!(asks(&frames[1]) && asks(&frames[2]) && asks(&frames[3]), "the question went, or the app, before it was answered: {frames:#?}");
+        assert!(!asks(&frames[4]) && frames[4].contains("n typed"), "Esc stays, with the edit: {frames:#?}");
+        assert!(asks(&frames[5]) && frames.len() == 7, "{frames:#?}");
+
+        // nothing to lose: Ctrl-c saves and leaves, and y is never asked for
+        let (d, mut app) = crate::tests::app("loop-healthy", &[("Welcome.md", "hello")], 80, 12);
+        typ(&mut app, "eA world<Esc>");
+        let (ran, frames) = play(&mut app, vec![keys("^")]);
+        assert!(ran.is_ok() && app.quit && app.left_unsaved.is_none());
+        assert!(frames.iter().all(|f| !f.contains("Quit anyway")), "{frames:#?}");
+        assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "hello world");
+    }
+
+    /// A terminal too small to draw anything on shows no question, and so takes no answer:
+    /// `y` there gives nothing up, however often it comes. The frame says that the app has
+    /// not quit; made large enough, the terminal shows the question, and `y` answers it.
+    #[test]
+    fn a_question_the_terminal_is_too_small_for_is_not_answered() {
+        let (_d, mut app) = nowhere("loop-too-small");
+        app.size = (28, 5);
+        let wider = || vec![Ev::Term(Event::Resize(100, 20))];
+        let (ran, frames) = play(&mut app, vec![keys("^"), keys("y"), keys("y"), wider(), keys("y")]);
+        assert!(ran.is_ok() && app.quit, "{ran:?} {frames:#?}");
+        for f in &frames[..4] {
+            assert!(f.contains("Terminal too small") && !f.contains("Quit anyway"), "{frames:#?}");
+        }
+        assert!(frames[1].replace('\n', " ").contains("Not quit"), "{frames:#?}");
+        assert!(asks(&frames[4]) && frames.len() == 6, "left before the question could be read: {frames:#?}");
+
+        // shown, then made too small: the question is on the screen no more, and y waits
+        let (_d, mut app) = nowhere("loop-shrunk");
+        let small = || vec![Ev::Term(Event::Resize(28, 5))];
+        let (ran, frames) = play(&mut app, vec![keys("^"), small(), keys("y")]);
+        assert!(ran.is_err() && !app.quit, "{frames:#?}");
+        assert!(asks(&frames[1]) && !frames[2].contains("Quit anyway") && !frames[3].contains("Quit anyway"), "{frames:#?}");
+    }
+
+    /// What was received before the frame that asks was out on the terminal was typed
+    /// without the question, whenever the loop takes it in. A `y` that stood in the queue
+    /// before anything of that frame was drawn (the turn that asked was over: the key is
+    /// taken in only after the drawing), or came while the frame was drawn and written,
+    /// gives nothing up: the app stays, with the edit and the question. A `y` typed on
+    /// seeing the frame is the answer, in the same turn as the ones before it: nothing
+    /// waits, and nothing of the input is dropped.
+    #[test]
+    fn a_y_received_before_the_question_was_out_answers_nothing() {
+        let note = |app: &App| app.core.vault.note(Path::new("Sub/N.md")).unwrap().text.clone();
+        for drawn in [false, true] {
+            let (_d, mut app) = nowhere("loop-early-y");
+            let (ran, frames) = play_racing(&mut app, vec![keys("^")], vec![(1, drawn, keys("y"))]);
+            assert!(ran.is_err() && !app.quit, "left on a y received before the question was out ({drawn}): {frames:#?}");
+            assert!(!asks(&frames[0]) && asks(&frames[1]) && frames.len() == 2, "{frames:#?}");
+            assert!(app.quit_ask.is_some() && note(&app) == "n typed");
+
+            // the same, and the answer behind it
+            let (_d, mut app) = nowhere("loop-early-y-answered");
+            let (ran, frames) = play_racing(&mut app, vec![keys("^"), keys("y")], vec![(1, drawn, keys("y"))]);
+            assert!(ran.is_ok() && app.quit && app.left_unsaved.is_none(), "{ran:?} {frames:#?}");
+            assert!(asks(&frames[1]), "{frames:#?}");
+        }
+
+        // nothing before it: the y on seeing the question leaves
+        let (_d, mut app) = nowhere("loop-fresh-y");
+        let (ran, frames) = play(&mut app, vec![keys("^"), keys("y")]);
+        assert!(ran.is_ok() && app.quit && asks(&frames[1]), "{ran:?} {frames:#?}");
+
+        // more of it waiting when the question is drawn: a y, a try again, a y. The try asks
+        // anew, of which nothing is drawn yet: the y behind it is no answer, and neither is
+        // one typed on seeing the question before it. The frame of the new one is.
+        let (_d, mut app) = nowhere("loop-early-retry");
+        let (ran, frames) = play_racing(&mut app, vec![keys("^"), keys("y"), keys("y")], vec![(1, false, keys("yqy"))]);
+        assert!(ran.is_ok() && app.quit, "{ran:?} {frames:#?}");
+        assert!(asks(&frames[1]) && asks(&frames[2]), "left before the question asked anew was drawn: {frames:#?}");
+
+        // Esc and the key to quit waiting: the question drawn is over, and the one asked
+        // then is another, not drawn yet
+        let (_d, mut app) = nowhere("loop-early-esc");
+        let (ran, frames) = play_racing(&mut app, vec![keys("^"), keys("y"), keys("y")], vec![(1, true, keys("!^"))]);
+        assert!(ran.is_ok() && app.quit, "{ran:?} {frames:#?}");
+        assert!(asks(&frames[1]) && asks(&frames[2]), "{frames:#?}");
+
+        // ordinary keys waiting: the question is over with the first, and they are the
+        // editor's, as is the y typed behind them: none is dropped
+        let (_d, mut app) = nowhere("loop-early-key");
+        let (ran, frames) = play_racing(&mut app, vec![keys("^"), keys("y")], vec![(1, false, keys("ix"))]);
+        assert!(ran.is_err() && !app.quit && app.quit_ask.is_none(), "{frames:#?}");
+        assert!(asks(&frames[1]) && !asks(&frames[2]) && note(&app) == "n typexyd", "{frames:#?}");
+    }
+
+    /// A question that was out is answered by what comes from then on, also while the
+    /// screen is drawn again as it is: a `y` received during such a frame has had the
+    /// question before it.
+    #[test]
+    fn a_question_drawn_again_as_it_is_stays_answerable() {
+        let (_d, mut app) = nowhere("loop-drawn-again");
+        let (ran, frames) = play(&mut app, vec![keys("^")]);
+        assert!(ran.is_err() && !app.quit && asks(&frames[1]), "{frames:#?}");
+        for drawn in [false, true] {
+            let (_d, mut app) = nowhere("loop-drawn-again-y");
+            play(&mut app, vec![keys("^")]).0.unwrap_err();
+            let (ran, frames) = play_racing(&mut app, vec![], vec![(0, drawn, keys("y"))]);
+            assert!(ran.is_ok() && app.quit && asks(&frames[0]), "{ran:?} {frames:#?}");
+        }
+    }
+
+    /// A terminal resized shows the question no more as it was, from the moment that is
+    /// known: a `y` that comes in the same turn as the new size, behind it, is no answer,
+    /// to a terminal now too small to show the question as little as to one that will show
+    /// it again. The frame for the new size is what a `y` answers.
+    #[test]
+    fn a_y_behind_a_resize_waits_for_the_question_to_be_drawn_again() {
+        let with_y = |w, h| {
+            let mut batch = vec![Ev::Term(Event::Resize(w, h))];
+            batch.extend(keys("y"));
+            batch
+        };
+        // shown, then too small and y in one turn
+        let (_d, mut app) = nowhere("loop-resize-y");
+        let (ran, frames) = play(&mut app, vec![keys("^"), with_y(28, 5)]);
+        assert!(ran.is_err() && !app.quit, "left with the question off the screen: {frames:#?}");
+        assert!(asks(&frames[1]) && frames[2].contains("Terminal too small") && frames.len() == 3, "{frames:#?}");
+        assert_eq!(app.core.vault.note(Path::new("Sub/N.md")).unwrap().text, "n typed");
+
+        // large again and y in one turn: not yet; the y on seeing it leaves
+        let (_d, mut app) = nowhere("loop-resize-back");
+        let (ran, frames) = play(&mut app, vec![keys("^"), with_y(28, 5), with_y(100, 20), keys("y")]);
+        assert!(ran.is_ok() && app.quit, "{ran:?} {frames:#?}");
+        assert!(frames[2].contains("Terminal too small") && asks(&frames[3]), "{frames:#?}");
+
+        // another size that shows the question
+        let (_d, mut app) = nowhere("loop-resize-other");
+        let (ran, frames) = play(&mut app, vec![keys("^"), with_y(90, 18)]);
+        assert!(ran.is_err() && !app.quit && asks(&frames[1]) && asks(&frames[2]), "{frames:#?}");
+        let (_d, mut app) = nowhere("loop-resize-other-y");
+        let (ran, frames) = play(&mut app, vec![keys("^"), with_y(90, 18), keys("y")]);
+        assert!(ran.is_ok() && app.quit && asks(&frames[2]), "{ran:?} {frames:#?}");
     }
 
     /// The other program of the test below (`test_hooks::Peer`); as a test of its own it

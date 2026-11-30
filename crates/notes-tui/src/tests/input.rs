@@ -268,7 +268,7 @@ fn a_held_quit_asks_and_y_quits_without_what_could_not_be_saved() {
     assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Edits));
     assert!(app.quit_why.iter().any(|w| w.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.quit_why);
     assert!(asked_on_screen(&app), "{}", screen(&app));
-    assert!(screen(&app).contains("could not be saved anywhere") && screen(&app).contains("Quitting now loses the changes that could be kept nowhere."), "{}", screen(&app));
+    assert!(screen(&app).contains("could not be saved anywhere") && screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."), "{}", screen(&app));
     // (an effect that comes meanwhile does not hide the question: it is drawn from the state)
     app.msg = None;
     assert!(asked_on_screen(&app));
@@ -401,10 +401,10 @@ fn settings_that_cannot_be_saved_hold_the_quit() {
     assert!(app.quit);
     assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Sample.md"));
 
-    // `y` quits without them
+    // `y` quits without them, once the question was on the screen
     let (d, mut app) = app_again("quit-settings-anyway");
     typ(&mut app, "q");
-    assert!(!app.quit);
+    assert!(!app.quit && asked_on_screen(&app));
     typ(&mut app, "y");
     assert!(app.quit && !d.0.join("data/settings.json").exists());
     // (the user's word: the app did not end by itself with something unsaved)
@@ -429,4 +429,116 @@ fn app_again(name: &str) -> (Dir, App) {
     app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
     fs::create_dir_all(d.0.join("data/settings.json.lock")).unwrap();
     (d, app)
+}
+
+/// Typed ahead of the screen, `y` is no answer: Ctrl-c and `y` in one go, before a frame
+/// showed that the edit can be kept nowhere, leave nothing behind. The question stands, and
+/// once it was drawn `y` is the user's word.
+#[test]
+fn y_before_the_question_was_drawn_gives_nothing_up() {
+    let (_d, mut app) = held_edit("quit-typed-ahead");
+    typ(&mut app, "<C-c>y");
+    assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Edits), "the edit was given up before a frame asked about it");
+    assert_eq!(held_text(&app), "n typed");
+    // (tried again, with a y ahead of its outcome: no answer either)
+    typ(&mut app, "qy");
+    assert!(!app.quit && app.quit_ask.is_some());
+    assert!(asked_on_screen(&app), "{}", screen(&app));
+    typ(&mut app, "y");
+    assert!(app.quit && app.left_unsaved.is_none());
+}
+
+/// Three notes of long names in a folder that is gone: none of their edits can be kept.
+fn held_edits(name: &str, w: u16, h: u16) -> (Dir, App) {
+    let files = ["Sub/A note with a rather long name.md", "Sub/Another note of the same folder.md", "Sub/N.md"];
+    let (d, mut app) = app(name, &[("Welcome.md", "w"), (files[0], "a"), (files[1], "b"), (files[2], "n")], w, h);
+    // (edited by the core, all three before any is saved)
+    for f in files {
+        app.run(Command::SetText { rel: f.into(), text: "typed".into() });
+    }
+    fs::remove_dir_all(d.vault().join("Sub")).unwrap();
+    // (no snapshots either: a file stands where their folder was)
+    let _ = fs::remove_dir_all(d.0.join("data"));
+    fs::create_dir_all(d.0.join("data")).unwrap();
+    fs::write(d.0.join("data").join("recovery"), "").unwrap();
+    (d, app)
+}
+
+/// The question of a quit held back can be read and answered on every terminal the app
+/// draws on, down to the smallest (30×6), in English and in German, whatever the system
+/// said went wrong and however long that is (here: two messages for each of one or three
+/// files, or the settings' with its paths): every key with what it does, and what quitting
+/// loses, are on the screen; what failed takes the rows that are left, cut where they end.
+/// One file is named in full; of several, how many they are stands first. The frame is
+/// one that can be answered: `y` leaves.
+#[test]
+fn the_question_of_a_held_quit_is_whole_on_a_small_terminal() {
+    use notes_core::i18n::{set_lang, tr};
+    for lang in [0, 1] {
+        for (w, h) in [(30, 6), (31, 7), (46, 7), (55, 13), (56, 14), (80, 10), (100, 20)] {
+            let at = format!("{w}×{h}, language {lang}");
+            let keys = |app: &App, retry: bool| {
+                let s = screen(app);
+                for (key, what) in [("y", "Quit anyway"), ("q", "Try again"), ("Esc", "Stay")] {
+                    assert!(s.contains(&format!("{key} {}", tr(what))) == (retry || key != "q"), "{key} {what} at {at}:\n{s}");
+                }
+            };
+            // one file: named in full, in a sentence that is whole
+            let (_d, mut app) = held_edit(&format!("quit-small-{lang}-{w}-{h}"));
+            app.size = (w, h);
+            set_lang(lang);
+            typ(&mut app, "<C-c>");
+            keys(&app, true);
+            let s = quit_text(&app);
+            let whole = if lang == 0 { ["Quitting now loses the changes to “Sub/N.md”.", "Lost on quitting: “Sub/N.md”."] } else { ["Wer jetzt beendet, verliert die Änderungen an „Sub/N.md“.", "Beim Beenden verloren: „Sub/N.md“."] };
+            assert!(whole.iter().any(|t| s.contains(t)), "what is lost, at {at}:\n{}", screen(&app));
+            typ(&mut app, "y");
+            assert!(app.quit, "the question at {at} cannot be answered");
+
+            // three files of long names, six messages: how many are lost, and the first by name
+            let (_d, mut app) = held_edits(&format!("quit-small-many-{lang}-{w}-{h}"), w, h);
+            set_lang(lang);
+            typ(&mut app, "<C-c>");
+            assert!(app.quit_why.len() >= 6, "{:?}", app.quit_why);
+            keys(&app, true);
+            let s = quit_text(&app);
+            let lost = if lang == 0 { ["loses the changes to 3 files (“Sub/A note", "Lost on quitting: 3 files (“Sub/A note"] } else { ["verliert die Änderungen an 3 Dateien („Sub/A note", "Beim Beenden verloren: 3 Dateien („Sub/A note"] };
+            assert!(lost.iter().any(|t| s.contains(t)), "what is lost, at {at}:\n{}", screen(&app));
+            typ(&mut app, "y");
+            assert!(app.quit, "the question at {at} cannot be answered");
+
+            // the settings, with the system's words for why (the path of the lock file)
+            let (_d, mut app) = app_again(&format!("quit-small-settings-{lang}-{w}-{h}"));
+            app.size = (w, h);
+            app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
+            set_lang(lang);
+            typ(&mut app, "q");
+            assert!(app.quit_why.iter().any(|t| t.len() > 100), "{:?}", app.quit_why);
+            keys(&app, true);
+            let s = quit_text(&app);
+            let whole = if lang == 0 { ["loses the changes to the settings and the open tabs; the notes are saved.", "Lost on quitting: the settings and the open tabs."] } else { ["verliert die Änderungen an den Einstellungen und den offenen Tabs; die Notizen sind gespeichert.", "Beim Beenden verloren: Einstellungen und offene Tabs."] };
+            assert!(whole.iter().any(|t| s.contains(t)), "what is lost, at {at}:\n{}", screen(&app));
+            typ(&mut app, "y");
+            assert!(app.quit, "the question at {at} cannot be answered");
+            set_lang(0);
+        }
+    }
+}
+
+/// A screen below the smallest the app draws on shows no question: `y` gives nothing up
+/// there, and the screen says that the app has not quit. Made larger, it asks and is answered.
+#[test]
+fn a_held_quit_is_not_answered_on_a_terminal_too_small_to_ask() {
+    let (_d, mut app) = held_edit("quit-too-small");
+    app.resize(29, 6);
+    typ(&mut app, "<C-c>");
+    let s = screen(&app).replace('\n', " ");
+    assert!(s.contains("Terminal too small") && s.contains("Not quit") && !s.contains("Quit anyway"), "{s}");
+    typ(&mut app, "y");
+    assert!(!app.quit && app.quit_ask.is_some(), "answered a question that was not on the screen");
+    assert_eq!(held_text(&app), "n typed");
+    app.resize(30, 6);
+    assert!(screen(&app).contains("y Quit anyway"), "{}", screen(&app));
+    typ(&mut app, "y");
+    assert!(app.quit);
 }

@@ -20,7 +20,7 @@ use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use edtui::actions::{Motion, Move, SwitchMode};
 use edtui::{EditorMode, Index2};
-use notes_core::app::{Core, Quit};
+use notes_core::app::{Core, Loss, Quit};
 use notes_core::clock::Seen;
 use notes_core::command::Command;
 use notes_core::edit::{self, Offer};
@@ -159,6 +159,12 @@ pub const END_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2)
 /// How long a note in the status bar stays.
 const NOTE_FOR: Duration = Duration::from_secs(4);
 
+/// What the effects of a try to save say went wrong, in their order: each names its file
+/// and the system's reason, or says that the settings could not be written.
+fn told(fx: &[Effect]) -> Vec<String> {
+    fx.iter().filter_map(|e| if let Effect::Error { msg, .. } | Effect::SettingsError(msg) = e { Some(msg.clone()) } else { None }).collect()
+}
+
 /// What a tab shows of its content beside the core: kept by the tab (`TabS::id`) for what it
 /// shows now (another file in the same tab starts at the top).
 #[derive(Clone, Debug, PartialEq)]
@@ -228,6 +234,21 @@ pub struct App {
     pub quit_ask: Option<Quit>,
     /// why the quit was held back, as the last try found it: shown with the question
     pub quit_why: Vec<String>,
+    /// what quitting now would lose, as the last try left it (`Core::at_stake`): the files
+    /// named with the question, and whether the settings and the tabs go with them
+    pub quit_loss: Loss,
+    /// which asking of the question this is. Counted on whenever what the screen shows may
+    /// no longer be the question as it stands (`hold_quit`, `resize`): asked, asked anew, ended,
+    /// the terminal resized. What is said of an earlier asking says nothing of this one.
+    quit_no: u64,
+    /// the asking the last frame showed, with what is lost and its keys (`quit_presented`):
+    /// only the drawing says so, and a frame that does not show the question (the terminal
+    /// is too small for anything) shows none.
+    pub(crate) quit_drawn: Cell<Option<u64>>,
+    /// the asking `y` answers (`quit_key`): the one whose frame was out on the terminal
+    /// before the key was received (`quit_shown`, `quit_answerable`). It stays the one
+    /// through frames that show it again.
+    quit_open: Option<u64>,
     /// the app ended without all of it saved, and not by the user's word (`hangup`): what
     /// was left, for whoever started the program (`crate::term::run`)
     pub left_unsaved: Option<String>,
@@ -303,6 +324,10 @@ impl App {
             msg: None,
             quit_ask: None,
             quit_why: vec![],
+            quit_loss: Loss::default(),
+            quit_no: 0,
+            quit_drawn: Cell::new(None),
+            quit_open: None,
             left_unsaved: None,
             quit: false,
             dirty: true,
@@ -770,6 +795,17 @@ impl App {
     /// never gives anything up; no try waits for a lock on the settings, so a burst of them
     /// is over as fast as it came). Any other key ends the question and is taken as usual.
     /// Whether the key was the question's.
+    ///
+    /// `y` answers what was on the screen when it was typed, and only that. A `y` received
+    /// before the frame that shows the question as it stands was out (typed ahead with the
+    /// key to quit, or after a try whose outcome was not drawn yet; while that frame was
+    /// drawn or written; on a terminal too small to show it, or resized since) is no
+    /// answer: the question stays, and is drawn. What came first is told by the order of
+    /// the input, not by the moment a key is taken in (`quit_shown`). A `y` that follows
+    /// the frame is held to what that frame named as lost (`Core::leave`): all is tried
+    /// once more, and where more would be lost by now than the user agreed to (an edit
+    /// whose copy went meanwhile, another file, the settings too), the app stays and asks
+    /// about that, to be read and answered anew.
     fn quit_key(&mut self, k: &KeyEvent) -> bool {
         if self.quit_ask.is_none() {
             return false;
@@ -786,13 +822,25 @@ impl App {
         match a {
             Act::Quit => self.quit_app(),
             Act::QuitAnyway => {
+                let no = Some(self.quit_no);
+                if self.quit_open != no || self.quit_drawn.get() != no {
+                    return true;
+                }
+                // (what that asking named: it is asked anew whenever this changes, `hold_quit`)
+                let agreed = self.quit_loss.clone();
                 // (all that can be saved now is, the edits and the settings each for itself:
                 // the obstacle may be gone. Nothing is waited for but the moment two saves
                 // that meet need: it is the user's word.)
-                let (_, fx) = self.core.end(notes_core::settings::LOCK_MOMENT, &mut self.docs);
+                let (left, fx) = self.core.leave(&agreed, &mut self.docs);
+                let why = told(&fx);
                 self.take_in(fx);
-                self.end_quit_ask();
-                self.quit = true;
+                match left {
+                    Ok(()) => {
+                        self.end_quit_ask();
+                        self.quit = true;
+                    }
+                    Err(now) => self.hold_quit(now.held_as(), why),
+                }
             }
             _ => self.end_quit_ask(),
         }
@@ -804,7 +852,45 @@ impl App {
     fn end_quit_ask(&mut self) {
         if self.quit_ask.take().is_some() {
             self.quit_why.clear();
+            self.quit_loss = Loss::default();
+            self.quit_no += 1;
             self.dirty = true;
+        }
+    }
+
+    /// The quit is held back as `quit`, for `why`: asked about with what quitting now would
+    /// lose (`Core::at_stake`, as the try just made left it). Asked anew each time, also
+    /// where the same was asked before: nothing of it is on the screen yet, and no answer
+    /// is taken until it is (`quit_no`).
+    fn hold_quit(&mut self, quit: Quit, why: Vec<String>) {
+        (self.quit_ask, self.quit_why, self.quit_loss) = (Some(quit), why, self.core.at_stake(&self.docs));
+        self.quit_no += 1;
+        self.dirty = true;
+    }
+
+    /// The frame that is being drawn shows the question about the quit held back: what is
+    /// lost, as it stands now, and its keys (`draw::quit_ask` says so, once it has put them
+    /// where they are seen).
+    pub(crate) fn quit_presented(&self) {
+        self.quit_drawn.set(Some(self.quit_no));
+    }
+
+    /// The asking the frame just drawn showed, where `y` does not answer it yet: asked for
+    /// once that frame is out on the terminal, by who has the input. All that was received
+    /// until then was typed without it, and what is received from then on, with it on the
+    /// screen: the two are told apart by a mark put into the input at this point, behind
+    /// the one and before the other, and taken in with it in its order
+    /// (`quit_answerable`). The moment a key is taken in tells nothing: it may have waited.
+    pub(crate) fn quit_shown(&self) -> Option<u64> {
+        self.quit_drawn.get().filter(|no| self.quit_open != Some(*no))
+    }
+
+    /// All the input received before the frame that showed the asking `no` was out is taken
+    /// in (`quit_shown`): from here on `y` answers it, if it is still the one that stands
+    /// (not asked anew meanwhile, the terminal as it was).
+    pub(crate) fn quit_answerable(&mut self, no: u64) {
+        if no == self.quit_no {
+            self.quit_open = Some(no);
         }
     }
 
@@ -921,9 +1007,13 @@ impl App {
         self.revealed(shown);
     }
 
+    /// The terminal has another size (or is the app's again after a stop, `Term::suspend`).
+    /// What it showed of a question about a quit is not what it shows now, until a frame
+    /// drew it for this size: no key answers it before (`quit_no`).
     pub fn resize(&mut self, w: u16, h: u16) {
         let shown = self.sides_shown();
         self.size = (w, h);
+        self.quit_no += 1;
         self.revealed(shown);
         self.dirty = true;
     }
@@ -1360,21 +1450,20 @@ impl App {
         self.take_in(fx);
     }
 
-    /// Save the pending edits now (a conflict's waits for its answer). Where the last save
-    /// of the settings failed, they are tried again with the edits (`Core::save`: this is
-    /// the next save), and the failure is told anew while it lasts.
+    /// Save now, all of it (`Core::save`): the pending edits (a conflict's waits for its
+    /// answer), and the tabs and the settings as they are, as a quit would save them: what
+    /// was opened or set since the last save is in the settings once this says so. Where
+    /// they hold nothing new, nothing is written and no lock asked for (a start with
+    /// nothing done has nothing to save here either); a failure to write them is told, at
+    /// each such save while it lasts; and a lock another program holds on them is not
+    /// waited for: that save goes on by itself (`Core::tick`).
     ///
     /// “All saved.” is said only where that is so: no edit is left pending, none waits for
     /// the answer to a conflict (its question is the one shown then), and the settings are
     /// neither unwritten nor still waiting for another program that writes them (said in
     /// its place: that save goes on by itself, `Core::tick`).
     fn save_now(&mut self) {
-        let fx = if self.core.settings_error().is_some() {
-            self.core.save(&mut self.docs)
-        } else {
-            let fx = self.core.vault.flush(&mut self.docs);
-            self.core.settle(fx, &mut self.docs)
-        };
+        let fx = self.core.save(&mut self.docs);
         self.take_in(fx);
         let vault = &self.core.vault;
         if self.msg.is_some() || vault.saves_waiting() || !vault.conflicts().is_empty() || self.core.settings_error().is_some() {
@@ -2008,7 +2097,7 @@ impl App {
     /// takes longer for the lock being held.
     fn quit_app(&mut self) {
         let (quit, fx) = self.core.shutdown(&mut self.docs);
-        let mut why: Vec<String> = fx.iter().filter_map(|e| if let Effect::Error { msg, .. } | Effect::SettingsError(msg) = e { Some(msg.clone()) } else { None }).collect();
+        let mut why = told(&fx);
         self.take_in(fx);
         if quit == Quit::Saved {
             self.end_quit_ask();
@@ -2020,8 +2109,7 @@ impl App {
         } else if why.is_empty() {
             why.extend(self.settings_why());
         }
-        (self.quit_ask, self.quit_why) = (Some(quit), why);
-        self.dirty = true;
+        self.hold_quit(quit, why);
     }
 
     /// Why the settings are not written, as the question about a quit held back says it.
@@ -2058,7 +2146,7 @@ impl App {
         if self.quit_ask == Some(Quit::Waiting) && !self.core.settings_waiting() {
             match self.settings_why() {
                 None => self.quit_app(),
-                Some(why) => (self.quit_ask, self.quit_why, self.dirty) = (Some(Quit::Settings), vec![why], true),
+                Some(why) => self.hold_quit(Quit::Settings, vec![why]),
             }
         }
         // a quit held back for what is over now (saved meanwhile, answered, a copy made):

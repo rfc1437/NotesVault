@@ -10,6 +10,8 @@ use egui::ViewportCommand as Cmd;
 struct Win {
     ctx: egui::Context,
     frame: eframe::Frame,
+    /// the texts the last frame painted, each with where it stands
+    texts: Vec<(String, Rect)>,
 }
 
 /// The buttons of the question before quitting, from the left.
@@ -22,7 +24,7 @@ enum Choice {
 
 impl Win {
     fn new() -> Win {
-        Win { ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest() }
+        Win { ctx: egui::Context::default(), frame: eframe::Frame::_new_kittest(), texts: vec![] }
     }
 
     /// One frame. `close`: the system asks the window to close (its close button, the menu's
@@ -35,7 +37,32 @@ impl Win {
         let frame = &mut self.frame;
         let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, frame));
         out.textures_delta.clear(); // egui panics when a frame's textures are dropped unhandled
+        self.texts = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.visual_bounding_rect())) } else { None }).collect();
         out.viewport_output.values().flat_map(|v| v.commands.clone()).collect()
+    }
+
+    /// The last frame painted a text that holds `part`.
+    fn says(&self, part: &str) -> bool {
+        self.texts.iter().any(|(t, _)| t.contains(part))
+    }
+
+    /// The question before quitting, as the last frame painted it, names the file `rel` as
+    /// one whose changes are lost (a line of its own, the name alone).
+    fn names(&self, rel: &str) -> bool {
+        self.texts.iter().any(|(t, _)| *t == format!("“{rel}”"))
+    }
+
+    /// Where the button `label` stands, as the last frame painted it.
+    fn button(&self, label: &str) -> Pos2 {
+        self.texts.iter().find(|(t, _)| t == label).unwrap_or_else(|| panic!("no button “{label}” is drawn: {:?}", self.texts.iter().map(|(t, _)| t).collect::<Vec<_>>())).1.center()
+    }
+
+    /// Click the button `label` where it is drawn: a frame that shows it, then the pointer
+    /// on it, pressed, let go, a frame each (as eframe runs them). What those frames sent.
+    fn press(&mut self, app: &mut App, label: &str) -> Vec<Cmd> {
+        self.run(app, vec![], false);
+        let at = self.button(label);
+        self.click(app, at)
     }
 
     /// Frames as they come while nothing is done: none of them may ask the window to close
@@ -957,4 +984,170 @@ fn a_close_is_held_while_the_file_recovery_could_not_list_the_copy_of_an_edit() 
     let snaps = again.snapshots(rel);
     assert_eq!((snaps[0].path.clone(), notes_core::snapshots::read_snap(&snaps[0].path).unwrap()), (spare.at.clone(), "typed".to_string()));
     let _ = fs::remove_dir_all(app.core.vault.recovery_dir().unwrap());
+}
+
+/// A vault with the notes `files` (each in a folder of its own), where neither the settings
+/// (a folder has their lock file's name) nor a snapshot (a file stands where the vault's
+/// would go) can be written: an edit a save cannot write has a draft next to its file to
+/// go to, and nothing else.
+fn drafts_only(name: &str, files: &[&str]) -> (Vault, Vault, PathBuf, App) {
+    let (vault, mut app) = Vault::open(name, &[]);
+    for f in files {
+        fs::create_dir_all(vault.0.join(f).parent().unwrap()).unwrap();
+        fs::write(vault.0.join(f), "original").unwrap();
+    }
+    app.rescan();
+    let data = vault.0.join(".data");
+    app.core.store = Some(settings::Store::at(&data));
+    fs::create_dir_all(data.join("settings.json.lock")).unwrap();
+    let snaps = app.core.vault.recovery_dir().unwrap();
+    let _ = fs::remove_dir_all(&snaps);
+    fs::create_dir_all(snaps.parent().unwrap()).unwrap();
+    fs::write(&snaps, "").unwrap();
+    (vault, Vault(snaps), data, app)
+}
+
+/// The note `rel` changed here (to `mine`) and by another program: a conflict that waits
+/// for its answer. A close keeps such an edit in a draft next to the file.
+fn conflict_on(app: &mut App, vault: &Vault, rel: &str, mine: &str) {
+    app.set_text(Path::new(rel), mine.into());
+    fs::write(vault.0.join(rel), "theirs").unwrap();
+    app.flush();
+    assert!(app.core.vault.conflicts().contains(&PathBuf::from(rel)));
+    app.error = None;
+}
+
+/// The folder `dir` moved aside, and a file put where it was: nothing can be written into
+/// it by its path. Where it is now.
+fn away(dir: &Path) -> PathBuf {
+    let moved = dir.with_file_name(format!("{} (moved aside)", dir.file_name().unwrap().to_string_lossy()));
+    fs::rename(dir, &moved).unwrap();
+    fs::write(dir, "a file where the folder was").unwrap();
+    moved
+}
+
+fn back(dir: &Path, moved: &Path) {
+    fs::remove_file(dir).unwrap();
+    fs::rename(moved, dir).unwrap();
+}
+
+const KEPT_NOWHERE: &str = "Some changes could not be saved, neither in the vault nor as a draft.";
+const NO_SETTINGS: &str = "The settings and the open tabs could not be saved.";
+
+/// "Quit anyway" on a question that is about the settings gives up the settings and the
+/// tabs, and no note. Here the edit of `Sub/N.md` (it waits for the answer to a conflict)
+/// had its draft when the question was drawn; by the click the draft is gone, and no other
+/// can be written. The click, on the button where it is drawn, closes nothing: the window
+/// stays, holds the edit, and asks about the note by its name. With the
+/// folder back, "Try again" keeps the edit in a new draft, the question is about the
+/// settings alone again, and "Quit anyway" closes: the draft is on disk.
+#[test]
+fn quit_anyway_for_the_settings_gives_up_no_note_that_lost_its_copy_since() {
+    let (vault, _snaps, data, mut app) = drafts_only("quit-consent-settings", &["Sub/N.md"]);
+    conflict_on(&mut app, &vault, "Sub/N.md", "mine");
+    let mut win = Win::new();
+    assert!(!win.close(&mut app));
+    win.idle(&mut app, 2);
+    assert!(app.quit_ask && app.quit_settings.is_some());
+    assert!(win.says(NO_SETTINGS) && !win.says(KEPT_NOWHERE) && !win.names("Sub/N.md"), "{:?}", win.texts);
+    let draft = vault.0.join("Sub/N (unsaved draft).md");
+    assert_eq!(fs::read_to_string(&draft).unwrap(), "mine");
+    // the copy goes, and no other can be made
+    fs::remove_file(&draft).unwrap();
+    let moved = away(&vault.0.join("Sub"));
+    let cmds = win.press(&mut app, "Quit anyway");
+    assert!(!cmds.contains(&Cmd::Close) && !app.quit_anyway, "closed without the edit of a note the question did not name: {cmds:?}");
+    assert!(app.quit_ask && app.core.vault.note(Path::new("Sub/N.md")).unwrap().text == "mine");
+    win.idle(&mut app, 2);
+    assert!(win.says(KEPT_NOWHERE) && win.names("Sub/N.md") && win.says(NO_SETTINGS), "{:?}", win.texts);
+    // the folder is back: tried again, the edit has its draft, and the settings alone are asked about
+    back(&vault.0.join("Sub"), &moved);
+    let cmds = win.press(&mut app, "Try again");
+    assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
+    assert!(!win.close(&mut app));
+    win.idle(&mut app, 2);
+    assert!(win.says(NO_SETTINGS) && !win.says(KEPT_NOWHERE) && !win.names("Sub/N.md"), "{:?}", win.texts);
+    let cmds = win.press(&mut app, "Quit anyway");
+    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
+    assert!(win.close(&mut app), "the window stays after “Quit anyway”");
+    // (eframe's last save and the end of the app)
+    app.core_call(|c, d| ((), c.save_in_background(d)), None);
+    eframe::App::on_exit(&mut app);
+    assert_eq!((fs::read_to_string(&draft).unwrap(), fs::read_to_string(vault.0.join("Sub/N.md")).unwrap()), ("mine".to_string(), "theirs".to_string()));
+    assert!(!data.join("settings.json").exists());
+}
+
+/// "Quit anyway" gives up the files the question named, and no other, though the loss is
+/// of the same kind: asked about `One/A.md` (kept nowhere) while `Two/B.md` was safe in
+/// its draft, and by the click A can be saved and B has lost its copy. The click saves A
+/// and closes nothing; the question then names B. A click whose button went down before
+/// that was drawn (the second of a double click) is no answer to it; one made on the
+/// question as it stands is the user's word.
+#[test]
+fn quit_anyway_gives_up_only_the_files_the_question_named() {
+    let (vault, _snaps, data, mut app) = drafts_only("quit-consent-files", &["One/A.md", "Two/B.md"]);
+    fs::remove_dir(data.join("settings.json.lock")).unwrap();
+    conflict_on(&mut app, &vault, "Two/B.md", "b mine");
+    app.set_text(Path::new("One/A.md"), "a mine".into());
+    let one = away(&vault.0.join("One"));
+    let mut win = Win::new();
+    assert!(!win.close(&mut app));
+    win.idle(&mut app, 2);
+    assert!(app.quit_ask && app.quit_settings.is_none());
+    assert!(win.says(KEPT_NOWHERE) && win.names("One/A.md") && !win.names("Two/B.md") && !win.says(NO_SETTINGS), "{:?}", win.texts);
+    let draft = vault.0.join("Two/B (unsaved draft).md");
+    assert_eq!(fs::read_to_string(&draft).unwrap(), "b mine");
+    back(&vault.0.join("One"), &one);
+    fs::remove_file(&draft).unwrap();
+    let two = away(&vault.0.join("Two"));
+    let cmds = win.press(&mut app, "Quit anyway");
+    assert!(!cmds.contains(&Cmd::Close) && !app.quit_anyway && app.quit_ask, "closed without the edit of a file the question did not name: {cmds:?}");
+    assert_eq!(fs::read_to_string(vault.0.join("One/A.md")).unwrap(), "a mine", "what could be saved by now was not");
+    assert_eq!(app.core.vault.note(Path::new("Two/B.md")).unwrap().text, "b mine");
+    // a second click right behind the first (a double click): its button goes down before
+    // any frame drew the question as it stands now, on the same button in the same place.
+    // It answers nothing.
+    let at = win.button("Quit anyway");
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let mut cmds = win.run(&mut app, vec![button(true)], false);
+    assert!(win.names("Two/B.md") && win.button("Quit anyway") == at, "{:?}", win.texts);
+    cmds.extend(win.run(&mut app, vec![button(false)], false));
+    assert!(!cmds.contains(&Cmd::Close) && !app.quit_anyway && app.quit_ask, "answered by a click that began before the question was drawn: {cmds:?}");
+    win.idle(&mut app, 2);
+    assert!(win.says(KEPT_NOWHERE) && win.names("Two/B.md") && !win.names("One/A.md"), "{:?}", win.texts);
+    // the answer to that question is the user's word for B; the tabs are saved as the window closes
+    let cmds = win.press(&mut app, "Quit anyway");
+    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
+    assert!(win.close(&mut app));
+    back(&vault.0.join("Two"), &two);
+    assert_eq!(fs::read_to_string(vault.0.join("Two/B.md")).unwrap(), "theirs");
+    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Welcome.md"), "the tabs were not saved because an edit could not be");
+}
+
+/// Forty files whose changes can be kept nowhere: the question names them (the list
+/// scrolls), and its buttons stay in the window, where they can be clicked. "Quit anyway"
+/// on that question is the user's word for all of them.
+#[test]
+fn the_question_keeps_its_buttons_in_the_window_however_many_files_are_lost() {
+    let files: Vec<String> = (0..40).map(|i| format!("Sub/N{i:02}.md")).collect();
+    let (vault, _snaps, data, mut app) = drafts_only("quit-many-files", &files.iter().map(String::as_str).collect::<Vec<_>>());
+    fs::remove_dir(data.join("settings.json.lock")).unwrap();
+    for f in &files {
+        app.set_text(Path::new(f), "mine".into());
+    }
+    let moved = away(&vault.0.join("Sub"));
+    let mut win = Win::new();
+    assert!(!win.close(&mut app));
+    win.idle(&mut app, 2);
+    assert_eq!(app.quit_loss.edits.len(), 40);
+    assert!(win.says(KEPT_NOWHERE) && win.names("Sub/N00.md"), "{:?}", win.texts);
+    for label in ["Stay", "Try again", "Quit anyway"] {
+        let at = win.button(label);
+        assert!(at.y > 0.0 && at.y < 780.0, "“{label}” is not in the window: {at:?}");
+    }
+    let cmds = win.press(&mut app, "Quit anyway");
+    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
+    assert!(win.close(&mut app));
+    back(&vault.0.join("Sub"), &moved);
+    assert_eq!(fs::read_to_string(vault.0.join("Sub/N00.md")).unwrap(), "original");
 }

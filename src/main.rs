@@ -348,6 +348,17 @@ struct App {
     /// same), and closes once they are written (`quit_ui`)
     quit_wait: bool,
     quit_anyway: bool,
+    /// what closing now would lose, as the try that held the close back left it
+    /// (`Core::at_stake`): the files the question names, and whether the settings and the
+    /// tabs go with them
+    quit_loss: notes_core::app::Loss,
+    /// what the question showed as lost in the frame before this one (`quit_ui`); none: it
+    /// was not drawn then
+    quit_shown: Option<notes_core::app::Loss>,
+    /// the mouse button that is down went down on the question as it stands: it had been
+    /// drawn with this very loss before (`quit_ui`). A click begun on anything else is no
+    /// answer to it.
+    quit_armed: bool,
     /// the message shown (`error`) because the settings could not be written
     /// (`Effect::SettingsError`), as it was told: over when they are written. Known by
     /// this, not by a text of the language of the interface, which may be another by then.
@@ -499,6 +510,9 @@ impl App {
             quit_settings: None,
             quit_wait: false,
             quit_anyway: false,
+            quit_loss: Default::default(),
+            quit_shown: None,
+            quit_armed: false,
             settings_told: None,
             ctx: None,
             titles: HashMap::new(),

@@ -97,6 +97,40 @@ pub enum Quit {
     Waiting,
 }
 
+/// What ending the frontend now would lose (`Core::at_stake`): what the user is shown before
+/// they say to quit all the same, and all that this word is given for (`Core::leave`). A
+/// loss of the same kind in another file is another loss, and so is one that came to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Loss {
+    /// the files with a pending edit that could be kept nowhere, in the order of their paths
+    pub edits: Vec<PathBuf>,
+    /// the settings and the open tabs are not written
+    pub settings: bool,
+}
+
+impl Loss {
+    pub fn is_empty(&self) -> bool {
+        self.edits.is_empty() && !self.settings
+    }
+
+    /// Nothing is lost by this that is not lost by `agreed` as well.
+    pub fn within(&self, agreed: &Loss) -> bool {
+        (!self.settings || agreed.settings) && self.edits.iter().all(|rel| agreed.edits.contains(rel))
+    }
+
+    /// As what a quit is held back for it: for the edits where there are any (the settings
+    /// may be lost beside them), else for the settings.
+    pub fn held_as(&self) -> Quit {
+        if !self.edits.is_empty() {
+            Quit::Edits
+        } else if self.settings {
+            Quit::Settings
+        } else {
+            Quit::Saved
+        }
+    }
+}
+
 /// What came of ending without a choice (`Core::end`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ended {
@@ -419,6 +453,31 @@ impl Core {
         let lost = if kept { vec![] } else { out.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.clone()) } else { None }).collect() };
         self.settings_into(true, Some(wait), &mut out);
         (Ended { kept, lost, settings: self.settings_error.clone() }, out)
+    }
+
+    /// What ending the frontend now would lose, from what the core holds (the disk is not
+    /// read, as for `quit_held`): the files whose pending edit has no copy that outlasts the
+    /// program, as the last try to keep them left it (`shutdown`, `end`, `keep_pending`),
+    /// and whether the settings and the tabs are unwritten (their last save failed, or
+    /// still waits for another program). What a frontend shows with the question about a
+    /// quit held back.
+    pub fn at_stake(&self, docs: &dyn Docs) -> Loss {
+        Loss { edits: self.vault.uncopied_files(docs), settings: self.settings_error.is_some() || self.settings_wait.is_some() }
+    }
+
+    /// The user said to quit all the same, and said so to `agreed`: what they were shown
+    /// that it loses. All of it is tried once more (`end`, which waits for a lock on the
+    /// settings no longer than two saves that meet need: it is the user's word), and what
+    /// is lost now is held against what they agreed to. Only where nothing is lost beyond
+    /// that (`Loss::within`: less is fine, the obstacle may be gone) may the frontend end.
+    /// Else it stays (`Err`: what would be lost now, to ask about anew): an edit that was
+    /// safe when the question was asked and is not any more (its copy went, and no new one
+    /// can be made), another file than the one named, settings that could not be written
+    /// after all. Nothing is given up by a leave that is refused: every edit stays pending.
+    pub fn leave(&mut self, agreed: &Loss, docs: &mut dyn Docs) -> (Result<(), Loss>, Vec<Effect>) {
+        let (_, out) = self.end(settings::LOCK_MOMENT, docs);
+        let now = self.at_stake(&*docs);
+        (if now.within(agreed) { Ok(()) } else { Err(now) }, out)
     }
 
     /// The pending edits saved (`flush`), and of each one a save cannot write a copy kept

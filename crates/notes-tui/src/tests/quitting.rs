@@ -328,6 +328,7 @@ fn y_gives_up_only_what_could_not_be_saved() {
     fs::write(data.join("recovery"), "").unwrap();
     typ(&mut app, "<C-c>");
     assert!(!app.quit && app.quit_ask == Some(Quit::Edits) && !data.join("settings.json").exists());
+    assert!(screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."), "{}", screen(&app));
     typ(&mut app, "y");
     assert!(app.quit && app.left_unsaved.is_none());
     let (s, _) = Store::at(&data).load();
@@ -440,6 +441,7 @@ fn y_leaves_at_once_while_another_program_holds_the_settings() {
     let mut peer = Peer::hold(&data, PEER);
     typ(&mut app, "q");
     assert!(!app.quit && app.quit_ask == Some(Quit::Waiting));
+    assert!(screen(&app).contains("y Quit anyway") && screen(&app).contains("the notes are saved."), "{}", screen(&app));
     let from = Instant::now();
     typ(&mut app, "y");
     assert!(from.elapsed() < SOON, "y waited for the lock: {:?}", from.elapsed());
@@ -474,4 +476,176 @@ fn a_lock_never_let_go_is_asked_about_and_q_tries_again() {
     app.tick(Instant::now());
     assert!(app.quit && app.msg.is_none(), "{:?}", app.msg);
     assert!(both_saved(&d, &data));
+}
+
+/// The folder at `dir` moved aside and a plain file put where it was: nothing can be written
+/// into it by its path, whoever runs the tests. `back` puts it back as it was.
+fn away(dir: &Path) -> PathBuf {
+    let moved = dir.with_file_name(format!("{} (moved aside)", dir.file_name().unwrap().to_string_lossy()));
+    fs::rename(dir, &moved).unwrap();
+    fs::write(dir, "a file where the folder was").unwrap();
+    moved
+}
+
+fn back(dir: &Path, moved: &Path) {
+    fs::remove_file(dir).unwrap();
+    fs::rename(moved, dir).unwrap();
+}
+
+/// The note `rel` of `app`, edited here (" LOCAL" at the end of its line) and changed by
+/// another program meanwhile: a conflict that waits for its answer. A quit keeps such an
+/// edit in a draft next to the file.
+fn conflict_on(app: &mut App, d: &Dir, rel: &str) {
+    app.run(Command::Open { rel: rel.into(), new_tab: true });
+    typ(app, "eA LOCAL<Esc>");
+    fs::write(d.vault().join(rel), "theirs").unwrap();
+    let (_, fx) = app.core.vault.outside_change(Path::new(rel), &mut app.docs);
+    let fx = app.core.settle(fx, &mut app.docs);
+    app.take_in(fx);
+    assert!(app.core.vault.conflicts().contains(&PathBuf::from(rel)));
+}
+
+/// `y` to a question that said “the notes are saved” gives up the settings and the tabs,
+/// and no note. Here the note was safe when the question was drawn (its edit, which waits
+/// for the answer to a conflict, had its draft), and is not when `y` comes: the draft is
+/// gone, and neither the folder of the note nor the one of the snapshots takes a new one.
+/// The app does not leave on that `y`: it asks about the note by its name, with all it
+/// holds, and that question is read before it is answered (a second `y` right after the
+/// first is no answer). Once the folder is back, trying again keeps the edit in a new
+/// draft, and `y` then leaves without the settings alone: the draft is on disk.
+#[test]
+fn y_to_the_loss_of_the_settings_gives_up_no_note_that_lost_its_copy_since() {
+    let (d, mut app) = app("quit-consent-settings", &[("Welcome.md", "w"), ("Sub/N.md", "original")], 100, 24);
+    let (v, data) = (d.vault(), d.0.join("data"));
+    app.core.store = Some(Store::at(&data));
+    block(&data);
+    fs::write(data.join("recovery"), "no folder for the snapshots").unwrap();
+    conflict_on(&mut app, &d, "Sub/N.md");
+    typ(&mut app, "o"); // (the conflict's own question comes first: asked again at the quit)
+    conflict_on(&mut app, &d, "Sub/N.md");
+    let held = app.core.vault.note(Path::new("Sub/N.md")).unwrap().text.clone();
+    typ(&mut app, "<C-c>");
+    assert_eq!(app.quit_ask, Some(Quit::Settings));
+    let s = quit_text(&app);
+    assert!(s.contains("the notes are saved") && !s.contains("Quitting now loses the changes to “Sub/N.md”"), "{s}");
+    let [draft] = app.core.vault.spares() else { panic!("{:?}", app.core.vault.spares()) };
+    let draft = draft.at.clone();
+    assert_eq!(fs::read_to_string(&draft).unwrap(), held);
+    // the copy goes, and no other can be made
+    fs::remove_file(&draft).unwrap();
+    let moved = away(&v.join("Sub"));
+    typ(&mut app, "y");
+    assert!(!app.quit, "left without the edit of a note the question said was saved");
+    assert_eq!((app.quit_ask, app.left_unsaved.as_ref()), (Some(Quit::Edits), None));
+    assert_eq!(app.core.vault.note(Path::new("Sub/N.md")).unwrap().text, held);
+    // asked anew, and not answered by a key that comes before it is read
+    typ(&mut app, "y");
+    assert!(!app.quit, "the new question was answered before it was drawn");
+    let s = quit_text(&app);
+    assert!(s.contains("Quitting now loses the changes to “Sub/N.md”, and those to the settings and the open tabs.") && s.contains("y Quit anyway"), "{s}");
+    assert!(s.contains("“Sub/N.md” could not be saved anywhere"), "{s}");
+    // the folder is back: tried again, the edit has a draft, and only the settings are left
+    back(&v.join("Sub"), &moved);
+    typ(&mut app, "q");
+    assert!(!app.quit && app.quit_ask == Some(Quit::Settings));
+    typ(&mut app, "y");
+    assert!(!app.quit, "the outcome of the new try was not on the screen yet");
+    assert!(quit_text(&app).contains("the notes are saved"), "{}", quit_text(&app));
+    typ(&mut app, "y");
+    assert!(app.quit && app.left_unsaved.is_none());
+    let [kept] = app.core.vault.spares() else { panic!("{:?}", app.core.vault.spares()) };
+    assert_eq!((fs::read_to_string(&kept.at).unwrap(), fs::read_to_string(v.join("Sub/N.md")).unwrap()), (held, "theirs".to_string()));
+    assert!(!data.join("settings.json").exists());
+}
+
+/// `y` gives up the files the question named, and no other, though the loss is of the same
+/// kind: asked about `One/A.md` (kept nowhere), with `Two/B.md` safe in its draft. By the
+/// time `y` comes A can be saved and B has lost its copy. The app saves A, stays, and asks
+/// about B; the answer to that question, once it was drawn, is the user's word for B.
+#[test]
+fn y_gives_up_only_the_files_the_question_named() {
+    let (d, mut app) = app("quit-consent-files", &[("Welcome.md", "w"), ("One/A.md", "a"), ("Two/B.md", "b")], 100, 24);
+    let (v, data) = (d.vault(), d.0.join("data"));
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("recovery"), "no folder for the snapshots").unwrap();
+    conflict_on(&mut app, &d, "Two/B.md");
+    typ(&mut app, "o");
+    conflict_on(&mut app, &d, "Two/B.md");
+    let b = app.core.vault.note(Path::new("Two/B.md")).unwrap().text.clone();
+    // (A is edited while the conflict about B waits: by the core, as a key would not be taken)
+    app.run(Command::SetText { rel: "One/A.md".into(), text: "a typed".into() });
+    let one = away(&v.join("One"));
+    typ(&mut app, "<C-c>");
+    assert_eq!(app.quit_ask, Some(Quit::Edits));
+    let s = quit_text(&app);
+    assert!(s.contains("Quitting now loses the changes to “One/A.md”.") && !s.contains("Two/B.md”."), "{s}");
+    let draft = app.core.vault.spares().iter().find(|s| s.rel == Path::new("Two/B.md")).expect("B has its draft").at.clone();
+    // A can be saved now; B's copy is gone, and no other can be made
+    back(&v.join("One"), &one);
+    fs::remove_file(&draft).unwrap();
+    let two = away(&v.join("Two"));
+    typ(&mut app, "y");
+    assert!(!app.quit, "left without the edit of a file the question did not name");
+    assert_eq!(fs::read_to_string(v.join("One/A.md")).unwrap(), "a typed", "what could be saved by now was not");
+    assert_eq!((app.quit_ask, app.core.vault.note(Path::new("Two/B.md")).unwrap().text.clone()), (Some(Quit::Edits), b.clone()));
+    let s = quit_text(&app);
+    assert!(s.contains("Quitting now loses the changes to “Two/B.md”.") && !s.contains("One/A.md”."), "{s}");
+    typ(&mut app, "y");
+    assert!(app.quit && app.left_unsaved.is_none());
+    back(&v.join("Two"), &two);
+    assert_eq!(fs::read_to_string(v.join("Two/B.md")).unwrap(), "theirs");
+}
+
+/// Ctrl-s saves all there is to save, the tabs and the settings with the edits: a note
+/// opened since the start is a tab of the next start once the save says “All saved.”, read
+/// from the file by a store of its own. A start with nothing done has nothing to save, and
+/// asks for no lock; settings that cannot be written are said, in place of “All saved.”,
+/// and written by the next save that can; a lock another program holds is not waited for.
+#[test]
+fn save_now_writes_the_tabs_and_the_settings() {
+    let said = |app: &App| app.msg.as_ref().map(|m| m.text.clone()).unwrap_or_default();
+    let tabs = |d: &Dir| Store::at(d.0.join("data")).load().0.sessions.get(&d.vault()).cloned().unwrap_or_default();
+    let (d, _) = last_run("save-now-tabs");
+    let data = d.0.join("data");
+    let file = data.join("settings.json");
+    let before = fs::read(&file).unwrap();
+    // nothing done: nothing written, also where nothing could be
+    block(&data);
+    let mut app = start();
+    typ(&mut app, "<C-s>");
+    assert_eq!((said(&app).as_str(), fs::read(&file).unwrap()), ("All saved.", before.clone()));
+    // a note opened in a new tab, the settings still cannot be written: that is said
+    app.run(Command::Open { rel: "C.md".into(), new_tab: true });
+    app.msg = None;
+    typ(&mut app, "<C-s>");
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.settings), "all is said to be saved, and the tab is not: {:?}", app.msg);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    // they can be: the save writes them, and says so
+    unblock(&data);
+    typ(&mut app, "<C-s>");
+    assert_eq!(said(&app), "All saved.");
+    assert_eq!(tabs(&d), "2\nlive\tA.md\nlive\tB.md\nlive\tC.md");
+    // saved again with nothing new: the file is not touched
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    block(&data);
+    typ(&mut app, "<C-s>");
+    assert_eq!((said(&app).as_str(), fs::metadata(&file).unwrap().modified().unwrap()), ("All saved.", written));
+    unblock(&data);
+    // another program holds the lock: the save does not wait, and goes through by itself
+    let peer = Peer::hold(&data, PEER);
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: true });
+    let from = Instant::now();
+    typ(&mut app, "<C-s>");
+    assert!(from.elapsed() < SOON, "the save waited for the lock: {:?}", from.elapsed());
+    assert_eq!(said(&app), "Saving the settings");
+    assert_eq!(tabs(&d), "2\nlive\tA.md\nlive\tB.md\nlive\tC.md", "written without the lock");
+    peer.release(THEIRS);
+    app.tick(Instant::now());
+    assert_eq!(tabs(&d), "3\nlive\tA.md\nlive\tB.md\nlive\tC.md\nlive\tWelcome.md");
+    assert!(Store::at(&data).load().0.workspaces.contains_key("Theirs"), "what the other program saved is gone");
+    // the next start shows them, and has nothing to save
+    let mut app = start();
+    assert!(screen(&app).lines().next().is_some_and(|t| t.contains("A │ B │ C │ Welcome")), "{}", screen(&app));
+    typ(&mut app, "q");
+    assert!(app.quit);
 }

@@ -277,6 +277,21 @@ whether that is a limit of a terminal or something not built yet.
   whether the terminal tells it is held or sends it again and again, never quits without
   what could not be saved. Once what held the quit is over by itself (the edit or the
   settings were written meanwhile), the box goes, with the message of the failure.
+  The box says what quitting loses: the files whose changes could be kept nowhere by their
+  names (several with how many they are), and the settings with the open tabs. That and
+  every key are on the screen down to 30×6, in either language: below 56×14 the question
+  has the whole screen, and what the system said went wrong takes the rows that are left,
+  cut where they end. `y` answers the question a frame has drawn, and only what that frame
+  named: a `y` the program received before that frame was written (typed ahead with the
+  key to quit, or after `q` before its outcome was drawn; while the frame was drawn; on a
+  terminal too small to show it, which says `"Not quit"` beside `"Terminal too small"`, or
+  resized since and not drawn again) gives nothing up, whenever it is taken in: the keys
+  are told apart by their order in the input, with no wait and none dropped. Where more
+  would be lost by now than was named (an edit whose draft went meanwhile, another file,
+  the settings too) the program saves what it can, stays, and asks about that. The
+  window's "Quit anyway" is held to what its question showed in the same way, and names
+  the files too. (A `y` that reaches the program after the frame was written counts as
+  its answer, also where a slow line had not shown the frame yet.)
   While another program (the window, a second terminal) is writing the settings, `q` does not
   wait for it: a box titled `"Saving the settings"` says so, the program takes its keys as
   ever (`Esc` stays, `y` quits without the settings, any other key stays and does what it
@@ -289,10 +304,12 @@ whether that is a limit of a terminal or something not built yet.
   shown where no tabs were saved. The lists and tabs show what is there, as before, and that
   alone is never saved; with the first thing the user changes, the settings are written as
   they are shown, as before.
-- **Supported — `Ctrl-s`.** Saves the pending edits and says `"All saved."` only where all
-  is: not while an edit waits for the answer to a conflict (its question is shown), not
-  while the settings could not be written (the save tries them again and says why), and not
-  while their save waits for another program (`"Saving the settings"`).
+- **Supported — `Ctrl-s`.** Saves the pending edits, the open tabs and the settings (what
+  a quit saves; nothing is written where they hold nothing new), and says `"All saved."`
+  only where all is: not while an edit waits for the answer to a conflict (its question is
+  shown), not while the settings could not be written (the save tries them and says why),
+  and not while their save waits for another program (`"Saving the settings"`: it is not
+  waited for, and goes through by itself).
 - **Supported — suspend.** `Ctrl-z` (or `SIGTSTP`) saves, gives the terminal back and stops;
   `fg` continues. On Windows it says `"A program cannot be suspended on this system."`
 - **Partial — the mouse.** A click selects a tab, opens a row of the tree, the search, the
