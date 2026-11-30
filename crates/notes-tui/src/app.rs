@@ -79,8 +79,9 @@ pub enum Overlay {
 pub enum Question {
     /// remove the property `key` of the note
     RemoveProp(PathBuf, String),
-    /// put the snapshot `snap` (made at `ts`) in place of the note `rel`
-    Restore { rel: PathBuf, snap: PathBuf, ts: i64 },
+    /// put the snapshot `snap` (made at `ts`) in place of the note `rel`: the text `shown`,
+    /// what the user saw of it when asked, and only that
+    Restore { rel: PathBuf, snap: PathBuf, ts: i64, shown: Rc<String> },
 }
 
 /// Where an entry of a sidebar list leads.
@@ -250,7 +251,10 @@ pub struct App {
     pub docs: crate::docs::OpenDocs,
     page: RefCell<Option<(PageKey, Rc<Page>)>>,
     pub(crate) table: RefCell<Option<(TableKey, Rc<notes_core::bases::table::Table>)>>,
-    pub(crate) recovery_text: RefCell<Option<(PathBuf, Result<String, String>)>>,
+    /// the snapshot shown, as read when its file was as it is now (`snapshot_text`)
+    pub(crate) recovery_text: RefCell<Option<crate::views::SnapText>>,
+    /// the rows the file recovery shows of it, and what they were made of (`recovery_rows`)
+    pub(crate) recovery_shown: RefCell<Option<crate::views::Shown>>,
 }
 
 impl App {
@@ -299,6 +303,7 @@ impl App {
             page: RefCell::new(None),
             table: RefCell::new(None),
             recovery_text: RefCell::new(None),
+            recovery_shown: RefCell::new(None),
         }
     }
 
@@ -923,7 +928,7 @@ impl App {
                 if a == Act::Confirm(true) {
                     match q {
                         Question::RemoveProp(rel, key) => self.run(Command::SetProperty { rel, key, value: None }),
-                        Question::Restore { rel, snap, ts } => self.restore(rel, snap, ts),
+                        Question::Restore { rel, snap, ts, shown } => self.restore(rel, snap, ts, &shown),
                     }
                 }
                 return;
@@ -1033,7 +1038,7 @@ impl App {
             Act::CopyUri => match self.core.ws.current() {
                 Some(rel) => {
                     let uri = self.core.uri_for(&rel);
-                    edtui::clipboard::ClipboardTrait::set_text(&mut self.clip.clone(), uri.clone());
+                    self.clip.copy(uri.clone());
                     self.note(format!("{} {uri}", tr("Copied:")));
                 }
                 None => self.note(tr("No file is shown.").to_string()),

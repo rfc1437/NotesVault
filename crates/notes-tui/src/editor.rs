@@ -245,6 +245,17 @@ impl Clip {
         std::mem::take(&mut self.0.borrow_mut().out)
     }
 
+    /// A text copied as it is (a link, a snapshot): to the terminal byte for byte, also
+    /// where it begins with a line break, which in a yank (`set_text`) says "whole lines"
+    /// and is sent last. The register holds it too, as it did: `p` puts it in.
+    // ponytail: the register cannot say "these characters begin with a line break": edtui's
+    // `p` reads such a text as whole lines. Give the register a kind if that has to hold.
+    pub fn copy(&self, text: String) {
+        let mut c = self.0.borrow_mut();
+        c.out.push(osc52(&text));
+        c.text = text;
+    }
+
     pub fn quiet(&self, on: bool) {
         self.0.borrow_mut().quiet = on;
     }
@@ -260,8 +271,7 @@ impl ClipboardTrait for Clip {
                 Some(line) => format!("{line}\n"),
                 None => text.clone(),
             };
-            let seq = format!("\x1b]52;c;{}\x07", base64(out.as_bytes()));
-            c.out.push(seq);
+            c.out.push(osc52(&out));
         }
         c.text = text;
     }
@@ -269,6 +279,11 @@ impl ClipboardTrait for Clip {
     fn get_text(&mut self) -> String {
         self.0.borrow().text.clone()
     }
+}
+
+/// The OSC 52 sequence that puts `text` on the system clipboard.
+fn osc52(text: &str) -> String {
+    format!("\x1b]52;c;{}\x07", base64(text.as_bytes()))
 }
 
 /// `b` in base64 (as OSC 52 wants it).

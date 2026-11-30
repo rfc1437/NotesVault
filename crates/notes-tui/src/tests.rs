@@ -21,6 +21,7 @@ mod input;
 mod moves;
 mod panels;
 mod pickers;
+mod recovery;
 mod screens;
 mod views;
 

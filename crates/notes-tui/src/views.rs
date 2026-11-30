@@ -13,6 +13,7 @@ use notes_core::command::Command;
 use notes_core::i18n::tr;
 use notes_core::snapshots::{SnapEntry, fmt_ts, read_snap, snaps_in};
 use notes_core::workspace::Tab;
+use ratatui::text::Line;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -40,6 +41,79 @@ pub struct Rec {
     pub scroll: usize,
     pub diff: bool,
     pub dest: Option<PathBuf>,
+}
+
+/// What stands where a snapshot would be restored to (`App::recovery_now`): a text, no
+/// file, one that cannot be read, or nothing known yet (the snapshots of an earlier version
+/// that more than one file can be meant by, before the user chose one).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Now {
+    /// a note as it is held
+    Note(String),
+    /// any other file, as it is held or on disk
+    Text(String),
+    Missing,
+    Unreadable,
+    Unchosen,
+}
+
+/// Which version of a file is on disk, as far as its metadata tells: its length, when it was
+/// written last and (on Unix) which file it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp(u64, Option<std::time::SystemTime>, u64);
+
+impl Stamp {
+    pub fn of(m: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        let ino = std::os::unix::fs::MetadataExt::ino(m);
+        #[cfg(not(unix))]
+        let ino = 0;
+        Stamp(m.len(), m.modified().ok(), ino)
+    }
+}
+
+/// The snapshot shown as it was read (`App::snapshot_text`), and the version of its file then.
+pub struct SnapText {
+    path: PathBuf,
+    stamp: Option<Stamp>,
+    text: Rc<Result<String, String>>,
+}
+
+/// What stands where a snapshot would be restored to, told without reading it
+/// (`App::recovery_now_key`): a note by the text it holds (`Note::rev`), a canvas held with
+/// a change by the changes made to the canvases held, any other file by its version on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NowKey {
+    Unchosen,
+    Unreadable,
+    Note(u64),
+    Held(u64),
+    Disk(Option<Result<Stamp, std::io::ErrorKind>>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShownKey {
+    now: Option<NowKey>,
+    w: usize,
+    file: usize,
+    dest: Option<PathBuf>,
+    lang: usize,
+    theme: crate::theme::Theme,
+}
+
+/// The rows the file recovery showed last (`App::recovery_rows`): of the snapshot `snap`,
+/// made of its `text` as read then and of what `key` tells.
+pub struct Shown {
+    snap: PathBuf,
+    text: Rc<Result<String, String>>,
+    key: ShownKey,
+    rows: Rc<Vec<Line<'static>>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often the file recovery read a snapshot or what it is compared with (tests).
+    pub static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Rec {
@@ -157,29 +231,122 @@ impl App {
         self.recovery = Some(Rec { files, file, ..Default::default() });
         self.focus = Focus::Main;
         self.recovery_text.replace(None);
+        self.recovery_shown.replace(None);
     }
 
-    /// The text of the snapshot shown, or why it cannot be read (read once for each).
-    pub fn snapshot_text(&self) -> Option<Result<String, String>> {
+    /// The text of the snapshot shown, or why it cannot be read: read again once its file
+    /// is another one (`Stamp`), else kept. What is restored is checked against the file
+    /// itself (`restore`): a change the stamp does not tell is not written unseen.
+    pub fn snapshot_text(&self) -> Option<Rc<Result<String, String>>> {
         let (_, path) = self.recovery.as_ref()?.snapshot()?.clone();
-        if let Some((p, t)) = &*self.recovery_text.borrow()
-            && *p == path
+        let stamp = notes_core::snapshots::snapshot_meta(&path).map(|m| Stamp::of(&m));
+        if let Some(c) = &*self.recovery_text.borrow()
+            && c.path == path
+            && c.stamp == stamp
         {
-            return Some(t.clone());
+            return Some(c.text.clone());
         }
-        let t = read_snap(&path).map_err(|e| e.to_string());
-        *self.recovery_text.borrow_mut() = Some((path, t.clone()));
-        Some(t)
+        #[cfg(test)]
+        READS.with(|r| r.set(r.get() + 1));
+        let text = Rc::new(read_snap(&path).map_err(|e| e.to_string()));
+        *self.recovery_text.borrow_mut() = Some(SnapText { path, stamp, text: text.clone() });
+        Some(text)
+    }
+
+    /// Where the snapshot shown would be restored to, told cheaply (`NowKey`): what
+    /// `recovery_now` reads is read again only where this is another one.
+    fn recovery_now_key(&self) -> NowKey {
+        let v = &self.core.vault;
+        let Some(rel) = self.recovery.as_ref().and_then(Rec::dest) else { return NowKey::Unchosen };
+        if v.unreadable().contains(&rel) {
+            return NowKey::Unreadable;
+        }
+        if let Some(n) = v.note(&rel) {
+            return NowKey::Note(n.rev);
+        }
+        if v.dirty().contains_key(&rel) || notes_core::vault::Docs::unsaved(&self.docs, &rel) {
+            return NowKey::Held(self.docs.changes);
+        }
+        NowKey::Disk(v.root.as_ref().map(|root| std::fs::metadata(root.join(&rel)).map(|m| Stamp::of(&m)).map_err(|e| e.kind())))
+    }
+
+    /// What stands where the snapshot shown would be restored to, to show the snapshot
+    /// against: a note as it is held (with what was typed and is not saved yet), a canvas
+    /// with a change that waits to be saved as it is held, every other file as it is on
+    /// disk.
+    pub fn recovery_now(&self) -> Now {
+        #[cfg(test)]
+        READS.with(|r| r.set(r.get() + 1));
+        let v = &self.core.vault;
+        let Some(rel) = self.recovery.as_ref().and_then(Rec::dest) else { return Now::Unchosen };
+        if v.unreadable().contains(&rel) {
+            return Now::Unreadable;
+        }
+        if let Some(n) = v.note(&rel) {
+            return Now::Note(n.text.clone());
+        }
+        if (v.dirty().contains_key(&rel) || notes_core::vault::Docs::unsaved(&self.docs, &rel))
+            && let Some(t) = v.pending_text(&rel, &self.docs)
+        {
+            return Now::Text(t);
+        }
+        match v.root.as_ref().map(|root| notes_core::fs::read_text(&root.join(&rel))) {
+            Some(Ok(t)) => Now::Text(t),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Now::Missing,
+            _ => Now::Unreadable,
+        }
+    }
+
+    /// The rows the file recovery shows of the snapshot selected, `w` columns wide
+    /// (`draw::recovery_rows`); none where no snapshot is selected. Made anew only where
+    /// what they are made of is another one (`Shown`): every key that scrolls asks for
+    /// them, and every frame, and neither reads the file compared with or goes through a
+    /// text for it.
+    pub fn recovery_rows(&self, w: usize) -> Option<Rc<Vec<Line<'static>>>> {
+        let rec = self.recovery.as_ref()?;
+        let text = self.snapshot_text()?;
+        let key = ShownKey {
+            now: rec.diff.then(|| self.recovery_now_key()),
+            w,
+            file: rec.file,
+            dest: rec.dest(),
+            lang: notes_core::i18n::lang(),
+            theme: self.theme,
+        };
+        if let Some(s) = &*self.recovery_shown.borrow()
+            && Rc::ptr_eq(&s.text, &text)
+            && s.key == key
+        {
+            return Some(s.rows.clone());
+        }
+        let now = rec.diff.then(|| self.recovery_now());
+        let rows = Rc::new(crate::draw::recovery_rows(self, &text, now.as_ref(), w));
+        let snap = rec.snapshot()?.1.clone();
+        *self.recovery_shown.borrow_mut() = Some(Shown { snap, text, key, rows: rows.clone() });
+        Some(rows)
+    }
+
+    /// How far the snapshot shown scrolls, and how many of its rows are in sight: by the
+    /// rows as they are drawn (`draw::recovery`), in the size the terminal has now.
+    fn recovery_reach(&self) -> (usize, usize) {
+        let Some(a) = self.areas() else { return (0, 1) };
+        let view = crate::draw::recovery_panes(a.main).1;
+        let rows = self.recovery_rows(view.width as usize).map_or(0, |r| r.len());
+        (rows.saturating_sub(view.height as usize), (view.height as usize).max(1))
     }
 
     /// A key in the file recovery.
     pub(crate) fn recovery_act(&mut self, a: Act) {
-        let h = self.main_size().1;
-        let half = h / 2;
+        let half = self.main_size().1 / 2;
+        // (a scroll starts from where the snapshot is shown, and ends where its last row is:
+        // the terminal may be another size by now, the text shown another one)
+        let scrolls = matches!(a, Act::HalfDown | Act::HalfUp | Act::PageDown | Act::PageUp | Act::ScrollLine { .. });
+        let (max, h) = if scrolls { self.recovery_reach() } else { (0, 1) };
         let Some(r) = &mut self.recovery else { return };
         let opened = r.snaps.is_some();
         let n = r.snaps.as_ref().map_or(r.files.len(), Vec::len);
         let mut sel = if opened { r.snap } else { r.file };
+        let at = r.scroll.min(max);
         match a {
             Act::Down | Act::Up | Act::Top | Act::Bottom => {
                 list_move(&mut sel, n, &a, half);
@@ -190,12 +357,11 @@ impl App {
                 }
                 r.scroll = 0;
             }
-            // (the snapshot scrolls; how far it can is up to what is drawn, `draw::recovery`)
-            Act::HalfDown => r.scroll += half.max(1),
-            Act::HalfUp => r.scroll = r.scroll.saturating_sub(half.max(1)),
-            Act::PageDown => r.scroll += h.saturating_sub(1).max(1),
-            Act::PageUp => r.scroll = r.scroll.saturating_sub(h.saturating_sub(1).max(1)),
-            Act::ScrollLine { down } => r.scroll = if down { r.scroll + 1 } else { r.scroll.saturating_sub(1) },
+            Act::HalfDown => r.scroll = (at + (h / 2).max(1)).min(max),
+            Act::HalfUp => r.scroll = at.saturating_sub((h / 2).max(1)),
+            Act::PageDown => r.scroll = (at + h.saturating_sub(1).max(1)).min(max),
+            Act::PageUp => r.scroll = at.saturating_sub(h.saturating_sub(1).max(1)),
+            Act::ScrollLine { down } => r.scroll = if down { (at + 1).min(max) } else { at.saturating_sub(1) },
             Act::Right if !opened => {
                 if let Some(e) = r.entry() {
                     r.snaps = Some(snaps_in(&e.dirs).into_iter().map(|s| (s.ts, s.path)).collect());
@@ -210,9 +376,10 @@ impl App {
                 r.dest = Some(d);
                 self.ask_restore();
             }
-            Act::CopyText => match self.snapshot_text() {
+            Act::CopyText => match self.snapshot_text().as_deref() {
+                // (the snapshot as it is, byte for byte: no yank of the editor's)
                 Some(Ok(t)) => {
-                    edtui::clipboard::ClipboardTrait::set_text(&mut self.clip.clone(), t);
+                    self.clip.copy(t.clone());
                     self.note(tr("Copied to the clipboard.").to_string());
                 }
                 _ => self.note(tr("Choose a snapshot first.").to_string()),
@@ -222,12 +389,22 @@ impl App {
     }
 
     /// Ask before the snapshot shown takes the place of its note; for an entry of an earlier
-    /// version, first where it goes.
+    /// version, first where it goes. The question holds the text the user is shown: where
+    /// the snapshot is another one by now than what was drawn last, it is shown again first.
     fn ask_restore(&mut self) {
         let Some(r) = &self.recovery else { return };
         let Some((ts, path)) = r.snapshot().cloned() else { return self.note(tr("Choose a snapshot first.").to_string()) };
         match (r.dest(), r.entry()) {
-            (Some(rel), _) => self.overlay = Some(Overlay::Ask(Question::Restore { rel, snap: path, ts })),
+            (Some(rel), _) => {
+                let drawn = self.recovery_shown.borrow().as_ref().filter(|s| s.snap == path).map(|s| s.text.clone());
+                let Some(text) = self.snapshot_text() else { return };
+                let shown = match (&*text, drawn) {
+                    (Err(e), _) => return self.note(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts)))),
+                    (Ok(t), Some(d)) if d.as_ref().as_ref().ok() != Some(t) => return self.snapshot_changed(ts),
+                    (Ok(t), _) => Rc::new(t.clone()),
+                };
+                self.overlay = Some(Overlay::Ask(Question::Restore { rel, snap: path, ts, shown }));
+            }
             (None, Some(e)) => {
                 let dests = e.dests.clone();
                 self.overlay = Some(Overlay::Picker(crate::pick::Picker { kind: PKind::RestoreTo(dests), field: Field::default(), sel: 0 }));
@@ -236,17 +413,31 @@ impl App {
         }
     }
 
-    /// The snapshot restored, as asked (`Command::RestoreSnapshot`). One that cannot be read
-    /// restores nothing: an empty text would take the note's place.
-    pub(crate) fn restore(&mut self, rel: PathBuf, snap: PathBuf, ts: i64) {
+    /// The snapshot is not what the user saw of it: it is read and shown again, and not
+    /// restored before it is asked for again.
+    fn snapshot_changed(&mut self, ts: i64) {
+        self.recovery_text.replace(None);
+        self.recovery_shown.replace(None);
+        self.note(tr("The snapshot of {} changed since it was shown, so nothing was changed. Look at it again, then restore it.").replace("{}", &fmt_ts(ts)));
+    }
+
+    /// The snapshot restored, as asked (`Command::RestoreSnapshot`): the text `shown` when
+    /// the user said yes, and only while the snapshot still holds exactly that. One that
+    /// cannot be read restores nothing (an empty text would take the note's place), nor one
+    /// that holds another text by now.
+    pub(crate) fn restore(&mut self, rel: PathBuf, snap: PathBuf, ts: i64, shown: &str) {
         match read_snap(&snap) {
-            Ok(text) => {
+            Ok(text) if text == shown => {
                 self.run(Command::RestoreSnapshot { rel: rel.clone(), text });
                 if self.msg.as_ref().is_none_or(|m| !m.error) {
                     self.note(tr("“{}” is back as it was at {}.").replacen("{}", &notes_core::paths::rel_str(&rel), 1).replacen("{}", &fmt_ts(ts), 1));
                 }
             }
-            Err(e) => self.note(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts)))),
+            Ok(_) => self.snapshot_changed(ts),
+            Err(e) => {
+                self.recovery_text.replace(None);
+                self.note(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))));
+            }
         }
     }
 

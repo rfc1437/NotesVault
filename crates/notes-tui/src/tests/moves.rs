@@ -261,10 +261,12 @@ fn the_file_recovery_moves_alike() {
     assert_eq!(rec(&app).snap, 0, "the newest: the long one");
     typ(&mut app, "<C-e><C-e><C-y>");
     assert_eq!(rec(&app).scroll, 1);
+    // (by the rows of the snapshot in sight: under the title and its blank row)
+    let rows = app.main_size().1 - 2;
     typ(&mut app, "<C-d>");
-    assert_eq!(rec(&app).scroll, 1 + app.main_size().1 / 2);
+    assert_eq!(rec(&app).scroll, 1 + rows / 2);
     typ(&mut app, "<C-u><C-f>");
-    assert_eq!(rec(&app).scroll, 1 + app.main_size().1 - 1);
+    assert_eq!(rec(&app).scroll, 1 + rows - 1);
     typ(&mut app, "<C-b><C-b>");
     assert_eq!(rec(&app).scroll, 0);
     typ(&mut app, "h");

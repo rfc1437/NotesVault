@@ -6,6 +6,7 @@
 //! window, in the same places; on a narrow terminal the sidebars give way to the note.
 use crate::app::{App, Focus, LeftView, Look, Overlay, Question, RIGHT_VIEWS, RightView, SideRow};
 use crate::pick::{self, Field};
+use crate::views::Now;
 use crate::keys;
 use edtui::{EditorTheme, EditorView, Highlight, Index2};
 use notes_core::md::Mark;
@@ -950,7 +951,7 @@ fn base_tab(f: &mut Frame, app: &App, r: Rect) {
 /// The file recovery: the notes with snapshots (or the snapshots of the one opened) on the
 /// left, the snapshot selected on the right (or what changed against the note).
 fn recovery(f: &mut Frame, app: &App, r: Rect) {
-    use notes_core::snapshots::{Diff, fmt_ts, line_diff};
+    use notes_core::snapshots::fmt_ts;
     let th = app.theme;
     let Some(rec) = &app.recovery else { return };
     let c = content(r);
@@ -961,8 +962,8 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
         f.render_widget(Paragraph::new(tr("No snapshots yet. They are taken while you edit notes.")).style(th.dim()).wrap(ratatui::widgets::Wrap { trim: true }), body);
         return;
     }
-    let lw = (body.width / 3).clamp(16.min(body.width), 40);
-    let [list, _, view] = Layout::horizontal([Constraint::Length(lw), Constraint::Length(1), Constraint::Min(1)]).areas(body);
+    let (list, view) = recovery_panes(r);
+    let lw = list.width;
     let h = list.height as usize;
     // the list: the files, or the snapshots of the one opened under its name
     let (names, sel, head): (Vec<String>, usize, Option<String>) = match &rec.snaps {
@@ -987,39 +988,116 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
         f.render_widget(Line::styled(tr("No snapshots."), th.dim()), Rect { height: 1, ..y });
     }
     // the snapshot, or what to do
-    let Some(text) = app.snapshot_text() else {
+    let Some(rows) = app.recovery_rows(view.width as usize) else {
         let hint = if rec.snaps.is_none() { tr("Enter shows the snapshots of the file.") } else { tr("Choose a snapshot on the left.") };
         f.render_widget(Paragraph::new(hint).style(th.dim()).wrap(ratatui::widgets::Wrap { trim: true }), view);
         return;
     };
-    let mut lines: Vec<Line> = vec![];
+    // (the rows are as wide as the view already: what is scrolled by is what is seen, and
+    // no row of a long snapshot is counted in a number too small for it)
+    let top = rec.scroll.min(rows.len().saturating_sub(view.height as usize));
+    let end = rows.len().min(top + view.height as usize);
+    f.render_widget(Paragraph::new(rows[top..end].to_vec()), view);
+}
+
+/// Where the file recovery shows its list and the snapshot, in the note's place `main`.
+pub(crate) fn recovery_panes(main: Rect) -> (Rect, Rect) {
+    let body = inset(content(main), 2);
+    let lw = (body.width / 3).clamp(16.min(body.width), 40);
+    let [list, _, view] = Layout::horizontal([Constraint::Length(lw), Constraint::Length(1), Constraint::Min(1)]).areas(body);
+    (list, view)
+}
+
+/// What the file recovery shows of a snapshot, in rows of `w` columns at most (a long line
+/// goes on in the next rows): its `text`, or why it cannot be read; with `now`, what stands
+/// where it would be restored to, the lines of the two against each other. Both are shown
+/// with their lines ending alike (a snapshot holds the bytes of its file, `\r\n` and all;
+/// a note is held with `\n`): only what is shown, the snapshot is restored and copied as
+/// it is.
+pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Option<&Now>, w: usize) -> Vec<Line<'static>> {
+    use notes_core::md::{Eol, unify};
+    use notes_core::snapshots::{Diff, fmt_ts, line_diff};
+    let th = app.theme;
+    let Some(rec) = &app.recovery else { return vec![] };
+    let mut rows: Vec<Line<'static>> = vec![];
+    let mut put = |mark: &str, text: &str, style: Style| {
+        let shown: String = text.replace('\t', "    ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let blank = " ".repeat(mark.width());
+        for (i, row) in wrap_rows(&shown, w.saturating_sub(mark.width())).into_iter().enumerate() {
+            rows.push(Line::styled(format!("{}{row}", if i == 0 { mark } else { &blank }), style));
+        }
+    };
+    let plain = Style::default();
     if let Some(e) = rec.entry().filter(|e| e.legacy) {
         let to = rec.dest().map_or_else(|| tr("Choose a file…").to_string(), |d| rel_str(&d));
-        lines.push(Line::styled(tr("An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore."), th.dim()));
-        lines.push(Line::raw(format!("{} {to}  ({} {})", tr("Restore to"), e.dests.len(), tr("files"))));
-        lines.push(Line::raw(""));
+        put("", tr("An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore."), th.dim());
+        put("", &format!("{} {to}  ({} {})", tr("Restore to"), e.dests.len(), tr("files")), plain);
+        put("", "", plain);
     }
-    match text {
+    let t = match text {
+        Ok(t) => unify(t, Eol::Lf),
         Err(e) => {
             let ts = rec.snapshot().map_or(0, |s| s.0);
-            lines.push(Line::styled(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))), th.error()));
+            put("", &format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))), th.error());
+            return rows;
         }
-        Ok(t) if rec.diff => {
-            let now = rec.dest().and_then(|d| app.core.vault.note(&d).map(|n| n.text.clone())).unwrap_or_default();
-            lines.push(Line::styled(tr("− only in the snapshot   + only in the note now"), th.dim()));
+    };
+    let dest = rec.dest().map(|d| rel_str(&d)).unwrap_or_default();
+    let now_of = now;
+    match now {
+        Some(Now::Note(now) | Now::Text(now)) => {
+            // (a note as it is held; a base, a canvas, any other file as it is)
+            let legend = if matches!(now_of, Some(Now::Note(_))) { "− only in the snapshot   + only in the note now" } else { "− only in the snapshot   + only in the file now" };
+            let now = unify(now, Eol::Lf);
+            put("", tr(legend), th.dim());
             for (d, l) in line_diff(&t, &now) {
-                let l = l.replace('\t', "    ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
-                lines.push(match d {
-                    Diff::Same => Line::raw(format!("  {l}")),
-                    Diff::Gone => Line::styled(format!("− {l}"), th.strike()),
-                    Diff::Added => Line::styled(format!("+ {l}"), th.accent()),
-                });
+                match d {
+                    Diff::Same => put("  ", l, plain),
+                    Diff::Gone => put("− ", l, th.strike()),
+                    Diff::Added => put("+ ", l, th.accent()),
+                }
             }
+            return rows;
         }
-        Ok(t) => lines.extend(t.split('\n').map(|l| Line::raw(l.replace('\t', "    ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>()))),
+        // nothing stands there: all of the snapshot is what restoring it brings
+        Some(Now::Missing) => {
+            put("", &tr("“{}” is not there now: restoring the snapshot brings it back.").replace("{}", &dest), th.dim());
+            t.split('\n').for_each(|l| put("− ", l, th.strike()));
+            return rows;
+        }
+        // nothing to compare with is known: the snapshot as it is, and why
+        Some(Now::Unreadable) => put("", &tr("“{}” cannot be read now, so the snapshot is not compared with it.").replace("{}", &dest), th.error()),
+        Some(Now::Unchosen) => put("", tr("Choose the file to restore to (r): then what changed is shown."), th.dim()),
+        None => {}
     }
-    let max = lines.len().saturating_sub(view.height as usize);
-    f.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).scroll((rec.scroll.min(max) as u16, 0)), view);
+    t.split('\n').for_each(|l| put("", l, plain));
+    rows
+}
+
+/// `text` in rows of `w` columns at most, nothing of it left out: broken after a blank
+/// where the row has one, else inside the word; never inside a character as it is seen
+/// (a grapheme cluster: an emoji of several joined, a letter with its accents).
+fn wrap_rows(text: &str, w: usize) -> Vec<String> {
+    let w = w.max(1);
+    let mut rows = vec![];
+    // (`blank`: where `cur` goes on after its last blank)
+    let (mut cur, mut width, mut blank) = (String::new(), 0, None::<usize>);
+    for g in Span::raw(text).styled_graphemes(Style::default()) {
+        let c = g.symbol;
+        let cw = c.width();
+        while width + cw > w && !cur.is_empty() {
+            let rest = blank.take().filter(|i| *i < cur.len()).map(|i| cur.split_off(i)).unwrap_or_default();
+            rows.push(std::mem::replace(&mut cur, rest));
+            width = cur.width();
+        }
+        cur.push_str(c);
+        width += cw;
+        if c == " " {
+            blank = Some(cur.len());
+        }
+    }
+    rows.push(cur);
+    rows
 }
 
 /// A question to answer yes or no (`Question`), in the window's words.
