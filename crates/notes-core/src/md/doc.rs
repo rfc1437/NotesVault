@@ -51,7 +51,8 @@ pub enum Kind<'a> {
     /// `![[target|300]]`, `![[Note#Heading]]`, `![alt](path)` on a line of its own: the target
     /// as written, split at its `#`, and the width asked for (see `embedded`).
     Embed { target: String, file: String, frag: Option<String>, width: Option<f32> },
-    /// The rows of a table, the header first; the rule below the header is left out.
+    /// The rows of a table, the header first; the rule below the header is left out. The
+    /// cells are as `md::table_cells` reads them: a `\|` of the source is a `|` here.
     Table(Vec<Vec<String>>),
     /// `> [!kind] Title` and the `>` lines below it. `folded`: written to start closed
     /// (`[!kind]-`). The title is the kind where none is written.
@@ -125,15 +126,8 @@ pub fn parse<'a>(lines: &[&'a str], first: usize) -> Vec<Block<'a>> {
             let (file, frag) = target.split_once('#').map(|(a, b)| (a.to_string(), Some(b.to_string()))).unwrap_or((target.clone(), None));
             Kind::Embed { target, file, frag, width }
         } else if t.starts_with('|') {
-            let mut rows: Vec<Vec<String>> = vec![];
-            while i < lines.len() && lines[i].trim_start().starts_with('|') {
-                let cells: Vec<String> = lines[i].trim().trim_matches('|').split('|').map(|c| c.trim().to_string()).collect();
-                if !cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':'))) {
-                    rows.push(cells);
-                }
-                i += 1;
-            }
-            i -= 1;
+            let (rows, n) = super::table_rows(&lines[i..]);
+            i += n - 1;
             Kind::Table(rows)
         } else if let Some(q) = t.strip_prefix('>').map(|q| q.strip_prefix(' ').unwrap_or(q)).filter(|q| q.starts_with("[!")) {
             // callout: > [!note] Title; "[!note]-" starts it folded, "+" open
@@ -282,6 +276,16 @@ mod tests {
         assert_eq!(kinds("  # no\n    - deep"), vec![(0, Kind::Text("  # no")), (1, Kind::Item { level: 1, marker: Marker::Bullet, text: "deep" })]);
         // a quote is one block per line; a link in a list is no task
         assert_eq!(kinds("> a\n>b\n- [a](u)"), vec![(0, Kind::Quote("a")), (1, Kind::Quote("b")), (2, Kind::Item { level: 0, marker: Marker::Bullet, text: "[a](u)" })]);
+    }
+
+    /// The cells of a table are the ones `md::table_cells` reads: an escaped pipe is of its
+    /// cell, so a link with a label is one cell; the rule below the header is no row.
+    #[test]
+    fn a_table_keeps_an_escaped_pipe_in_its_cell() {
+        let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let text = "| Title | Value |\n| --- | --- |\n| one | [[Book\\|Read this]] |\n| a \\| b | `x\\|y` |\n| C:\\\\| end\\\\\\| |\n|| edge ||\nafter";
+        let table = Kind::Table(vec![row(&["Title", "Value"]), row(&["one", "[[Book|Read this]]"]), row(&["a | b", "`x|y`"]), row(&["C:\\\\", "end\\\\|"]), row(&["", "edge", ""])]);
+        assert_eq!(kinds(text), vec![(0, table), (6, Kind::Text("after"))]);
     }
 
     #[test]

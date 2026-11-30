@@ -478,3 +478,209 @@ fn a_match_that_starts_above_the_rows_shown_is_marked_in_them() {
     }
     assert!(top && marked > 0 && marked == expect, "{marked} of {expect}\n{}", screen(&app));
 }
+
+/// The rows of the screen that are of a table (`│` between their columns), each as its cells.
+fn table_rows_shown(app: &App) -> Vec<Vec<String>> {
+    screen(app).lines().filter(|l| l.contains('│')).map(|l| l.split('│').map(|c| c.trim().to_string()).collect()).collect()
+}
+
+/// What is shown of each link of the page: its target and the text of its place on the screen.
+fn links_shown(app: &App) -> Vec<(Target, String)> {
+    let page = app.page().unwrap();
+    let text = |row: usize, a: usize, b: usize| page.lines[row].spans.iter().map(|s| s.content.as_ref()).collect::<String>()[a..b].to_string();
+    page.links.iter().map(|l| (l.target.clone(), l.shown.iter().map(|&(row, a, b)| text(row, a, b)).collect::<Vec<_>>().join(" "))).collect()
+}
+
+const BOOK: &str = "the text of the book\n";
+
+/// A link with a label in a table, its pipe escaped as a table asks (`[[Book\|Read this]]`),
+/// is one cell that shows the label, and Enter on it opens the note it names: the one that
+/// is there, and no note is made. (It was two columns, `[[Book\` and `Read this]]`, and no
+/// link.)
+#[test]
+fn a_link_with_a_label_in_a_table_is_one_cell_and_opens_its_note() {
+    let (d, mut app) = app("alias-table", &[("Welcome.md", "| Title | Value |\n| --- | --- |\n| one | [[Book\\|Read this]] |"), ("Book.md", BOOK)], 90, 22);
+    app.left = false;
+    assert_eq!(table_rows_shown(&app), [["Title", "Value"], ["one", "Read this"]], "{}", screen(&app));
+    assert_eq!(links_shown(&app), [(Target::Wiki("Book".into()), "Read this".to_string())]);
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Book.md"), "{}", screen(&app));
+    assert!(screen(&app).contains("the text of the book"), "{}", screen(&app));
+    assert_eq!((top(&d), fs::read_to_string(d.vault().join("Book.md")).unwrap()), (vec!["Book.md".to_string(), "Welcome.md".to_string()], BOOK.to_string()));
+    assert_eq!(app.core.vault.backlinks(Path::new("Book.md")).iter().map(|n| n.rel.clone()).collect::<Vec<_>>(), [PathBuf::from("Welcome.md")]);
+}
+
+/// The cells of a table as written: an escaped pipe is a pipe of its cell (in text, in code,
+/// in the label of a link), backslashes beside a pipe are counted in pairs, an empty cell
+/// stands where it is written, and a pipe that is not escaped splits as it did, in code and
+/// in a link too. Every link of a cell leads where the index says the note links.
+#[test]
+fn the_cells_of_a_table_are_split_at_the_pipes_that_are_not_escaped() {
+    let text = "| Title | Value | More |\n|:--|--:|:-:|\n| a \\| b | `x\\|y` | [[Book#Part\\|p \\| q]] |\n| C:\\\\| end\\\\\\| | C:\\dir\\ |\n|| mid ||\n| **bold** | [[Book]] | [web](https://example.com)\n| `x|y` | [[Book|Split]] |\n";
+    let (d, mut app) = app("table-cells", &[("Welcome.md", text), ("Book.md", "top\n# Part\ninside\n")], 100, 24);
+    app.left = false;
+    // (the rule below the header, `|:--|--:|:-:|`, is no row: it is the line drawn under it)
+    let want = [
+        ["Title", "Value", "More", ""],
+        ["a | b", "x|y", "p | q", ""],
+        ["C:\\\\", "end\\\\|", "C:\\dir\\", ""],
+        ["", "mid", "", ""],
+        ["bold", "Book", "web", ""],
+        // not escaped: the code and the link are cut in two, and no link is made of the halves
+        ["`x", "y`", "[[Book", "Split]]"],
+    ];
+    assert_eq!(table_rows_shown(&app), want, "{}", screen(&app));
+    assert_eq!(
+        links_shown(&app),
+        [(Target::Wiki("Book#Part".into()), "p | q".to_string()), (Target::Wiki("Book".into()), "Book".to_string()), (Target::Url("https://example.com".into()), "web".to_string())]
+    );
+    // the first link: into the section it names, of the note that is there
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Book.md"));
+    assert_eq!(top(&d), ["Book.md", "Welcome.md"]);
+}
+
+/// Outside a table a link with a label is what it was, and the spelling of a table means the
+/// same there: both open the note, and neither makes one called `Book\`.
+#[test]
+fn a_link_with_a_label_outside_a_table_opens_its_note_in_either_spelling() {
+    let text = "Plain [[Book|Read this]], escaped [[Book\\|As in a table]], bare [[Book]] and [[Book#Part]].\n\n- item [[Book|In a list]]\n> quote [[Book\\|In a quote]]\n";
+    let (d, mut app) = app("alias-outside", &[("Welcome.md", text), ("Book.md", BOOK)], 100, 22);
+    app.left = false;
+    let s = screen(&app);
+    assert!(s.contains("Plain Read this, escaped As in a table, bare Book and Book > Part."), "{s}");
+    assert!(s.contains("item In a list") && s.contains("quote In a quote"), "{s}");
+    let links = links_shown(&app);
+    let targets: Vec<&Target> = links.iter().map(|(t, _)| t).collect();
+    let book = Target::Wiki("Book".into());
+    assert_eq!(targets, [&book, &book, &book, &Target::Wiki("Book#Part".into()), &book, &book]);
+    assert_eq!(links.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>(), ["Read this", "As in a table", "Book", "Book > Part", "In a list", "In a quote"]);
+    for i in [0, 1, 4, 5] {
+        move_to(&mut app, "Welcome.md", i);
+        typ(&mut app, "<Enter>");
+        assert_eq!(app.core.ws.tab(), note("Book.md"), "link {i}");
+        assert_eq!(top(&d), ["Book.md", "Welcome.md"], "link {i}");
+    }
+    assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().links, ["Book"; 6]);
+}
+
+/// A note renamed is renamed in the link of a table too, and the pipe stays escaped: the
+/// table is the two columns it was, its link opens the note under its new name.
+#[test]
+fn a_rename_keeps_the_escaped_pipe_of_a_link_in_a_table() {
+    let text = "| Title | Value |\n| --- | --- |\n| one | [[Book\\|Read this]] |\n\nand [[Book|outside]]\n";
+    let (d, mut app) = app("alias-rename", &[("Welcome.md", text), ("Book.md", BOOK)], 90, 22);
+    app.left = false;
+    app.run(Command::Rename { rel: "Book.md".into(), name: "Novel".into() });
+    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), text.replace("[[Book", "[[Novel"));
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    assert_eq!(table_rows_shown(&app), [["Title", "Value"], ["one", "Read this"]], "{}", screen(&app));
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Novel.md"), "{}", screen(&app));
+    assert_eq!((top(&d), fs::read_to_string(d.vault().join("Novel.md")).unwrap()), (vec!["Novel.md".to_string(), "Welcome.md".to_string()], BOOK.to_string()));
+}
+
+/// The notes that link to `rel`, as the vault counts them.
+fn linked_from(app: &App, rel: &str) -> Vec<PathBuf> {
+    app.core.vault.backlinks(Path::new(rel)).iter().map(|n| n.rel.clone()).collect()
+}
+
+/// A link is of the cell it is shown in. Backticks in the cells beside it are no code around
+/// it: it is shown, counted as a link to its note, opened with Enter and renamed with it (it
+/// was left behind, a link to a note that is no more). A row is no line of the paragraph
+/// below it, in a fenced block it is code, and in a cell code is code. All of the note that
+/// is no target of a link stays byte for byte.
+#[test]
+fn a_link_between_backticks_of_other_cells_is_counted_opened_and_renamed() {
+    let text = concat!(
+        "| Title | Value | More |\n",
+        "| --- | --- | --- |\n",
+        "| a ` | [[Book\\|Read this]] | ` z |\n",
+        "| é \\| ü | [[Book#Part\\|p \\| q \\| r]] | `[[Book\\|code]]` |\n",
+        "| C:\\\\| [[Other\\\\\\|odd]] | open ` |\n",
+        "below [[Book|the row]] ` tick\n",
+        "\n",
+        "```\n",
+        "| in | [[Book\\|a fence]] |\n",
+        "```\n",
+        "a `code\n",
+        "[[Book]] still` and [[Book]]\n",
+    );
+    let files = [("Welcome.md", text), ("Book.md", "top\n# Part\ninside\n"), ("Else.md", "| one | [[Book|Not a link]] |\n")];
+    let (d, mut app) = app("cell-links", &files, 100, 30);
+    app.left = false;
+    let book = Target::Wiki("Book".into());
+    let shown = [
+        (book.clone(), "Read this".to_string()),
+        (Target::Wiki("Book#Part".into()), "p | q | r".to_string()),
+        (Target::Wiki("Other\\\\".into()), "odd".to_string()),
+        (book.clone(), "the row".to_string()),
+        // (code that goes on over two lines is code to the vault, which leaves it as written;
+        // the page reads each line by itself and shows the link in it)
+        (book.clone(), "Book".to_string()),
+        (book.clone(), "Book".to_string()),
+    ];
+    assert_eq!(links_shown(&app), shown, "{}", screen(&app));
+    let rows = table_rows_shown(&app);
+    // (the row in the fenced block is one line of code, as it is written: the screen above)
+    assert_eq!(rows[1..4], [["a `", "Read this", "` z"], ["é | ü", "p | q | r", "[[Book|code]]"], ["C:\\\\", "odd", "open `"]], "{}", screen(&app));
+    // what is shown as a link is what the vault counts, and nothing else
+    assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().links, ["Book", "Book", "Other\\\\", "Book", "Book"]);
+    assert!(screen(&app).contains("│ | in | [[Book\\|a fence]] |"), "{}", screen(&app));
+    assert_eq!(linked_from(&app, "Book.md"), [PathBuf::from("Welcome.md")]);
+    // (link 2 names a note that is not there: two backslashes are of its name, the third escapes)
+    for i in [0, 1, 3, 5] {
+        assert_eq!(move_to(&mut app, "Welcome.md", i), shown[i].0);
+        typ(&mut app, "<Enter>");
+        assert_eq!(app.core.ws.tab(), note("Book.md"), "link {i}: {}", screen(&app));
+    }
+
+    app.run(Command::Rename { rel: "Book.md".into(), name: "Novel".into() });
+    let renamed = concat!(
+        "| Title | Value | More |\n",
+        "| --- | --- | --- |\n",
+        "| a ` | [[Novel\\|Read this]] | ` z |\n",
+        "| é \\| ü | [[Novel#Part\\|p \\| q \\| r]] | `[[Book\\|code]]` |\n",
+        "| C:\\\\| [[Other\\\\\\|odd]] | open ` |\n",
+        "below [[Novel|the row]] ` tick\n",
+        "\n",
+        "```\n",
+        "| in | [[Book\\|a fence]] |\n",
+        "```\n",
+        "a `code\n",
+        "[[Book]] still` and [[Novel]]\n",
+    );
+    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), renamed);
+    // no link of the note is left without its note, and none was made
+    let links = app.core.vault.note(Path::new("Welcome.md")).unwrap().links.clone();
+    assert_eq!(links, ["Novel", "Novel", "Other\\\\", "Novel", "Novel"]);
+    assert!(links.iter().all(|l| (l == "Novel") == app.core.vault.resolve(l).is_some()), "{links:?}");
+    assert_eq!((linked_from(&app, "Novel.md"), top(&d)), (vec![PathBuf::from("Welcome.md")], vec!["Else.md".to_string(), "Novel.md".to_string(), "Welcome.md".to_string()]));
+    for i in [0, 1, 3, 5] {
+        assert_eq!(move_to(&mut app, "Welcome.md", i), Target::Wiki(if i == 1 { "Novel#Part" } else { "Novel" }.into()));
+        typ(&mut app, "<Enter>");
+        assert_eq!(app.core.ws.tab(), note("Novel.md"), "link {i}: {}", screen(&app));
+    }
+    assert!(screen(&app).contains("inside"), "{}", screen(&app));
+}
+
+/// A link written across the `|` between two cells is none: each half is the text of its
+/// cell, nothing is there to open, the vault counts no link, and a rename of the note it
+/// names leaves the row as it is written (it wrote the new name into the text of a cell).
+#[test]
+fn what_a_pipe_cuts_in_two_is_no_link_and_no_rename_writes_into_it() {
+    let text = "| Title | Value |\n| --- | --- |\n| one | [[Book|Read this]] |\n| ![[Book|100]] | [[Book\\\\|even]] | `[[Book\\|code]]` |\n";
+    let (d, mut app) = app("cell-cut", &[("Welcome.md", text), ("Book.md", BOOK), ("Real.md", "| [[Book\\|here]] |\n")], 100, 22);
+    app.left = false;
+    let rows = table_rows_shown(&app);
+    assert_eq!(rows[1..], [["one", "[[Book", "Read this]]", "", ""], ["![[Book", "100]]", "[[Book\\\\", "even]]", "[[Book|code]]"]], "{}", screen(&app));
+    assert!(links_shown(&app).is_empty() && app.core.vault.note(Path::new("Welcome.md")).unwrap().links.is_empty(), "{}", screen(&app));
+    assert_eq!(linked_from(&app, "Book.md"), [PathBuf::from("Real.md")]);
+    // no link to move to: Enter opens nothing
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Welcome.md"));
+    app.run(Command::Rename { rel: "Book.md".into(), name: "Novel".into() });
+    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), text);
+    assert_eq!(fs::read_to_string(d.vault().join("Real.md")).unwrap(), "| [[Novel\\|here]] |\n");
+    assert_eq!((linked_from(&app, "Novel.md"), top(&d)), (vec![PathBuf::from("Real.md")], vec!["Novel.md".to_string(), "Real.md".to_string(), "Welcome.md".to_string()]));
+}

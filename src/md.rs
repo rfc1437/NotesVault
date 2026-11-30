@@ -54,7 +54,7 @@ pub fn bold(r: RichText) -> RichText {
 pub use notes_core::md::{Task, blocks, find_ranges, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, link_lines, section, task, unfold_over};
 #[cfg(test)]
 pub use notes_core::md::toggle_task;
-use notes_core::md::{Span, embed, footnote_def, footnote_num, inline_note_index, list_level, spans, strip_block_id};
+use notes_core::md::{Span, embed, footnote_def, footnote_num, inline_note_index, list_level, spans, strip_block_id, table_rows};
 #[cfg(test)]
 pub use notes_core::md::{embeds, wikilinks};
 
@@ -563,15 +563,9 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 }
             }
         } else if t.starts_with('|') {
-            let mut rows: Vec<Vec<String>> = vec![];
-            while i < lines.len() && lines[i].trim_start().starts_with('|') {
-                let cells: Vec<String> = lines[i].trim().trim_matches('|').split('|').map(|c| c.trim().to_string()).collect();
-                if !cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':'))) {
-                    rows.push(cells);
-                }
-                i += 1;
-            }
-            i -= 1;
+            // the rows and their cells are the core's, as the terminal reads them (`\|` is a `|` of a cell)
+            let (rows, n) = table_rows(&lines[i..]);
+            i += n - 1;
             egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
                 let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
                 let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);

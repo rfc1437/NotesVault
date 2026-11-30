@@ -61,23 +61,47 @@ pub fn heading(line: &str) -> Option<(usize, &str)> {
     if (1..=6).contains(&lvl) && line[lvl..].starts_with(' ') { Some((lvl, line[lvl..].trim())) } else { None }
 }
 
-/// Where the `[[..]]` links of `text` are: the bytes between the brackets of each one. The
-/// one place that says what a link is, for counting and for rewriting alike. What Markdown
-/// reads as code is kept as it is written, and is no link: a fenced block (backticks or
-/// tildes, closed only by a line of at least as many of the same) and an inline code span
-/// (closed by as many backticks as opened it, also on a later line of the paragraph).
+/// A `[[..]]` link of a text, as `links` finds it.
+struct Link<'a> {
+    /// where what stands between its brackets begins, in bytes of the text
+    at: usize,
+    /// what stands between its brackets, as it is read: in a cell of a table a `\|` is a `|`
+    /// here, as it is in what the reading views make of the cell
+    inner: Cow<'a, str>,
+    /// whether a `!` stands before it that no backslash takes away: an embed
+    embed: bool,
+}
+
+/// The `[[..]]` links of `text`. The one place that says what a link is, for counting and for
+/// rewriting alike. What Markdown reads as code is kept as it is written, and is no link: a
+/// fenced block (backticks or tildes, closed only by a line of at least as many of the same)
+/// and an inline code span (closed by as many backticks as opened it, also on a later line
+/// of the paragraph). A row of a table (a line that begins with `|`, outside a fence) is read
+/// cell by cell, the cells being the ones the reading views show (`row_cells`): a link and a
+/// code span each stand in one cell, and the paragraph after the table begins anew.
 // ponytail: more is taken for code here than the views draw as code (they know ``` only): a
 // literal that is rewritten is lost, a link in an odd place only stays behind. Indented
 // code blocks are not looked for.
-fn link_spans(text: &str) -> Vec<std::ops::Range<usize>> {
+fn links(text: &str) -> Vec<Link<'_>> {
     let mut out = vec![];
     let mut fence: Option<(u8, usize)> = None;
+    let mut lines = text.lines();
+    let mut front = lines.next() == Some("---") && lines.any(|line| line == "---");
+    let mut math = false;
     let mut para: Option<std::ops::Range<usize>> = None; // lines a code span may run across
+    fn paragraph<'a>(text: &'a str, p: std::ops::Range<usize>, out: &mut Vec<Link<'a>>) {
+        let s = &text[p.clone()];
+        out.extend(inline_links(s).into_iter().map(|r| Link { at: p.start + r.start, embed: is_embed(s, r.start), inner: Cow::Borrowed(&s[r]) }));
+    }
     let mut end = 0;
     for line in text.split_inclusive('\n') {
         let start = end;
         end += line.len();
         let t = line.trim();
+        let in_front = front;
+        if start != 0 && line.trim_end_matches(['\r', '\n']) == "---" {
+            front = false;
+        }
         let run = t.bytes().take_while(|c| Some(c) == t.as_bytes().first()).count();
         if let Some((c, n)) = fence {
             if run >= n && run == t.len() && t.as_bytes()[0] == c {
@@ -87,28 +111,52 @@ fn link_spans(text: &str) -> Vec<std::ops::Range<usize>> {
         }
         // a fence opens with three or more; what follows backticks (the language) has none
         let opens = run >= 3 && (t.starts_with('~') || t.starts_with('`') && !t[run..].contains('`'));
+        let row = t.starts_with('|');
+        // A pipe in a YAML block scalar or a display-math block is ordinary source text.
+        // Keep its existing link and rewrite behavior instead of interpreting it as a cell.
+        let table = row && !in_front && !math;
+        if !in_front && !opens {
+            if math {
+                math = !t.ends_with("$$");
+            } else if let Some(rest) = t.strip_prefix("$$") {
+                math = !rest.ends_with("$$");
+            }
+        }
         // a paragraph ends at an empty line, and where a heading, a list item or a table row begins
         let item = t.strip_prefix(['-', '*', '+']).or_else(|| t.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']).filter(|_| t.starts_with(|c: char| c.is_ascii_digit())));
-        if opens || t.is_empty() || t.starts_with(['#', '|']) || item.is_some_and(|r| r.is_empty() || r.starts_with(' ')) {
+        if opens || row || t.is_empty() || t.starts_with('#') || item.is_some_and(|r| r.is_empty() || r.starts_with(' ')) {
             if let Some(p) = para.take() {
-                inline_links(text, p, &mut out);
+                paragraph(text, p, &mut out);
             }
         }
         if opens {
             fence = Some((t.as_bytes()[0], run));
+        } else if table {
+            // each cell is read by itself, as it is shown; no paragraph goes on from a row
+            for cell in row_cells(line) {
+                let links = inline_links(&cell.text).into_iter();
+                out.extend(links.map(|r| Link { at: start + cell.written(r.start), embed: is_embed(&cell.text, r.start), inner: Cow::Owned(cell.text[r].to_string()) }));
+            }
         } else if !t.is_empty() {
             para = Some(para.map_or(start, |p| p.start)..end);
         }
     }
     if let Some(p) = para {
-        inline_links(text, p, &mut out);
+        paragraph(text, p, &mut out);
     }
     out
 }
 
-/// The links of one paragraph (`at`, in `text`), for `link_spans`: none in its code spans.
-fn inline_links(text: &str, at: std::ops::Range<usize>, out: &mut Vec<std::ops::Range<usize>>) {
-    let (start, s) = (at.start, &text[at]);
+/// Whether the link whose inside begins at byte `at` of `s` is an embed: a `!` before its
+/// brackets that no backslash takes away.
+fn is_embed(s: &str, at: usize) -> bool {
+    s[..at - 2].strip_suffix('!').is_some_and(|before| before.bytes().rev().take_while(|c| *c == b'\\').count() % 2 == 0)
+}
+
+/// The links of `s` (one paragraph, or one cell of a table), for `links`: the bytes between
+/// the brackets of each one; none in its code spans.
+fn inline_links(s: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out = vec![];
     let b = s.as_bytes();
     let mut i = 0;
     while let Some(d) = s[i..].find(['`', '[']) {
@@ -136,7 +184,7 @@ fn inline_links(text: &str, at: std::ops::Range<usize>, out: &mut Vec<std::ops::
             // a link stands on one line
             match after[..after.find('\n').unwrap_or(after.len())].find("]]") {
                 Some(e) if !after[..e].contains("[[") => {
-                    out.push(start + i + 2..start + i + 2 + e);
+                    out.push(i + 2..i + 2 + e);
                     i += e + 4;
                 }
                 _ => i += 2, // not a link: look again behind these brackets
@@ -145,41 +193,135 @@ fn inline_links(text: &str, at: std::ops::Range<usize>, out: &mut Vec<std::ops::
             i += 1;
         }
     }
+    out
+}
+
+/// What stands between the brackets of a link, split at the `|` before its label: the target
+/// (with its `#section`) and the label, if one is written. In a table that `|` is written
+/// `\|`, and the backslash is no part of the target, wherever the link stands: of an odd
+/// number of backslashes before the `|` the last one escapes it, of an even number every one
+/// is of the target (as `table_cells` counts them: a table ends the cell at that `|`).
+/// The index (`link_target`) and the reading views (`wiki_parts`, `embed`) read a link with
+/// this, so what a link opens is what is counted and renamed; a rename writes the new target
+/// in front of the backslash, which stays.
+fn link_split(inner: &str) -> (&str, Option<&str>) {
+    let Some(bar) = inner.find('|') else { return (inner, None) };
+    let before = &inner[..bar];
+    let escapes = before.bytes().rev().take_while(|c| *c == b'\\').count();
+    (&before[..bar - escapes % 2], Some(&inner[bar + 1..]))
 }
 
 /// The target of a link, of what stands between its brackets: without `#section` and `|label`.
 fn link_target(inner: &str) -> &str {
-    let t = &inner[..inner.find(['|', '#']).unwrap_or(inner.len())];
-    t.strip_suffix('\\').unwrap_or(t) // "\|" inside a table
+    let t = link_split(inner).0;
+    &t[..t.find('#').unwrap_or(t.len())]
+}
+
+/// One cell of a row of a table: what is shown of it, and where that is written.
+struct Cell {
+    /// what the reading views show: without the blanks around it, each `\|` a `|`
+    text: String,
+    /// where `text` begins, in bytes of the row
+    at: usize,
+    /// where in `text` each `|` stands that is written `\|`
+    escaped: Vec<usize>,
+}
+
+impl Cell {
+    /// Where byte `i` of the text is written, in bytes of the row: at a `|` that is written
+    /// `\|`, where its backslash stands.
+    fn written(&self, i: usize) -> usize {
+        self.at + i + self.escaped.partition_point(|e| *e < i)
+    }
+
+    /// The cell that `text` is, as it was gathered from byte `from` of the row on.
+    fn new(text: &str, from: usize, escaped: Vec<usize>) -> Cell {
+        // (the blanks before it are written as they are read: no `\|` stands among them)
+        let blank = text.len() - text.trim_start().len();
+        Cell { text: text.trim().to_string(), at: from + blank, escaped: escaped.into_iter().map(|e| e - blank).collect() }
+    }
+}
+
+/// The cells of one row of a table (`line`: one that begins with `|`), each with the place it
+/// is written at. The one place that says where a cell ends: the reading views show these
+/// cells (`table_cells`), and the links of a row are looked for in each of them (`links`).
+/// A `|` ends a cell; `\|` is a `|` of the cell, with the backslash taken away (also in code
+/// and in a link: `[[Note\|label]]` is the link `[[Note|label]]`). Backslashes are read in
+/// pairs from the left, so `\\|` is two backslashes at the end of a cell and `\\\|` two and
+/// a `|` in it; every other backslash stays as written, as in a paragraph. The `|` at the
+/// end of the row is optional, and an empty cell counts where it is written, at the edges
+/// too (`|| a |` has two cells, `| a ||` as well).
+fn row_cells(line: &str) -> Vec<Cell> {
+    let t = line.trim();
+    let mut from = line.len() - line.trim_start().len();
+    let t = t.strip_prefix('|').inspect(|_| from += 1).unwrap_or(t);
+    let (lead, mut cells, mut cell, mut escaped) = (from, vec![], String::new(), vec![]);
+    // whether a `|` that ends a cell came last: the one at the end of the row opens no cell
+    let mut closed = false;
+    let mut chars = t.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        closed = false;
+        match c {
+            '\\' => match chars.next_if(|(_, n)| matches!(n, '|' | '\\')) {
+                Some((_, '|')) => {
+                    escaped.push(cell.len());
+                    cell.push('|');
+                }
+                Some(_) => cell.push_str("\\\\"),
+                None => cell.push('\\'),
+            },
+            '|' => {
+                cells.push(Cell::new(&cell, from, std::mem::take(&mut escaped)));
+                cell.clear();
+                from = lead + i + 1;
+                closed = true;
+            }
+            c => cell.push(c),
+        }
+    }
+    if !closed {
+        cells.push(Cell::new(&cell, from, escaped));
+    }
+    cells
+}
+
+/// The cells of one row of a table (`line`: one that begins with `|`), as the reading views
+/// show them (see `row_cells`).
+pub fn table_cells(line: &str) -> Vec<String> {
+    row_cells(line).into_iter().map(|c| c.text).collect()
+}
+
+/// The table that begins `lines` (every line on that begins with `|`): its rows of cells
+/// (`table_cells`), the header first, and how many lines it takes. A row of dashes and
+/// colons (`| --- | :-: |`, the rule below the header) is no row of it.
+pub fn table_rows(lines: &[&str]) -> (Vec<Vec<String>>, usize) {
+    let n = lines.iter().take_while(|l| l.trim_start().starts_with('|')).count();
+    let rule = |cells: &[String]| cells.iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':')));
+    (lines[..n].iter().map(|l| table_cells(l)).filter(|cells| !rule(cells)).collect(), n)
 }
 
 /// `[[Target|Label]]` -> (target without #section, label). Embeds `![[..]]` count too.
 pub fn wikilinks(text: &str) -> Vec<(String, String)> {
-    let links = link_spans(text).into_iter().filter_map(|r| {
-        let inner = &text[r];
-        let t = link_target(inner).trim();
-        (!t.is_empty()).then(|| (t.to_string(), inner.split_once('|').map_or(inner, |(_, label)| label).to_string()))
+    let found = links(text).into_iter().filter_map(|l| {
+        let t = link_target(&l.inner).trim();
+        (!t.is_empty()).then(|| (t.to_string(), link_split(&l.inner).1.unwrap_or(&l.inner).to_string()))
     });
-    links.collect()
+    found.collect()
 }
 
-/// The targets of the embeds `![[Target]]` of `text`: the links (`link_spans`: none in code)
+/// The targets of the embeds `![[Target]]` of `text`: the links (`links`: none in code)
 /// with a `!` before them that no backslash takes away.
 pub fn embeds(text: &str) -> Vec<String> {
-    let embed = |r: &std::ops::Range<usize>| {
-        let before = text[..r.start - 2].strip_suffix('!')?;
-        (before.bytes().rev().take_while(|c| *c == b'\\').count() % 2 == 0).then(|| link_target(&text[r.clone()]).trim().to_string()).filter(|t| !t.is_empty())
-    };
-    link_spans(text).iter().filter_map(embed).collect()
+    links(text).iter().filter(|l| l.embed).map(|l| link_target(&l.inner).trim().to_string()).filter(|t| !t.is_empty()).collect()
 }
 
 /// The lines of `text` with a link whose target `hit` takes.
 pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
     let mut out: Vec<&str> = vec![];
-    for r in link_spans(text) {
-        if hit(link_target(&text[r.clone()]).trim()) {
-            let from = text[..r.start].rfind('\n').map_or(0, |i| i + 1);
-            let line = &text[from..r.end + text[r.end..].find('\n').unwrap_or(text.len() - r.end)];
+    for l in links(text) {
+        if hit(link_target(&l.inner).trim()) {
+            let from = text[..l.at].rfind('\n').map_or(0, |i| i + 1);
+            let line = &text[from..l.at + text[l.at..].find('\n').unwrap_or(text.len() - l.at)];
             if out.last().is_none_or(|l| l.as_ptr() != line.as_ptr()) {
                 out.push(line);
             }
@@ -189,15 +331,17 @@ pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str) -> bool) -> Vec<&'a str>
 }
 
 /// Rewrite the targets of the `[[target#heading|label]]` links in `text`: `f` gives the new
-/// target, or `None` to keep one. `None` when nothing changed.
+/// target, or `None` to keep one. `None` when nothing changed. Every other byte stays as it
+/// is written: the target of a link is written as it is read, in a table too (it ends before
+/// the `|` of its label, so no `\|` is in it), and the new one takes its place.
 pub fn retarget(text: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let (mut out, mut done) = (String::new(), 0);
-    for r in link_spans(text) {
-        let t = link_target(&text[r.clone()]);
+    for l in links(text) {
+        let t = link_target(&l.inner);
         if let Some(new) = f(t) {
-            out.push_str(&text[done..r.start]);
+            out.push_str(&text[done..l.at]);
             out.push_str(&new);
-            done = r.start + t.len();
+            done = l.at + t.len();
         }
     }
     out.push_str(&text[done..]);
@@ -277,9 +421,9 @@ pub fn task(line: &str) -> Option<Task<'_>> {
 
 /// What stands between the brackets of a link -> (target, the label it is shown with).
 pub(crate) fn wiki_parts(inner: &str) -> (String, String) {
-    match inner.split_once('|') {
-        Some((t, l)) => (t.to_string(), l.to_string()),
-        None => {
+    match link_split(inner) {
+        (t, Some(l)) => (t.to_string(), l.to_string()),
+        (_, None) => {
             // [[Note#Heading]] reads "Note > Heading", [[#Heading]] just "Heading"
             let label = match inner.split_once('#') {
                 Some(("", h)) => h.trim_start_matches('^').to_string(),
@@ -640,8 +784,8 @@ pub fn spans<'a>(s: &'a str) -> Vec<Span<'a>> {
 pub fn embed(t: &str) -> Option<(String, Option<f32>)> {
     let t = t.trim();
     if let Some(inner) = t.strip_prefix("![[").and_then(|r| r.strip_suffix("]]")) {
-        let (target, w) = inner.split_once('|').unwrap_or((inner, ""));
-        return Some((target.to_string(), w.trim().parse().ok()));
+        let (target, w) = link_split(inner);
+        return Some((target.to_string(), w.and_then(|w| w.trim().parse().ok())));
     }
     let inner = t.strip_prefix("![")?.strip_suffix(')')?;
     let (_, path) = inner.split_once("](")?;
@@ -836,6 +980,236 @@ mod tests {
         assert_eq!(find_ranges(t, "οδος").len(), 1);
         assert_eq!(retarget("a [[x [[Old#h|l]] [[Old\\|l]] [[Other]] [[", &|t| (t == "Old").then(|| "New/Name".into())).unwrap(), "a [[x [[New/Name#h|l]] [[New/Name\\|l]] [[Other]] [[");
     }
+    fn cells(line: &str) -> Vec<String> {
+        table_cells(line)
+    }
+
+    #[test]
+    fn a_pipe_in_yaml_or_display_math_does_not_start_a_table() {
+        let text = "---\ncaption: |\n  | [[Book|caption]]\n---\n$$\n| [[Book|formula]]\n$$\n| [[Book|split cells]] |";
+        assert_eq!(wikilinks(text), [("Book".into(), "caption".into()), ("Book".into(), "formula".into())]);
+        assert_eq!(retarget(text, &|t| (t == "Book").then(|| "Novel".into())), Some(text.replacen("Book", "Novel", 2)));
+    }
+
+    /// A row of a table is split where a `|` stands that no backslash escapes; the backslash
+    /// of an escaped one is taken away and every other one stays.
+    #[test]
+    fn the_cells_of_a_table_row() {
+        // as before: blanks around a cell are none of it, the `|` at the end is optional
+        assert_eq!(cells("| A | B |"), ["A", "B"]);
+        assert_eq!(cells("  |A|B  "), ["A", "B"]);
+        assert_eq!(cells("| A | B"), ["A", "B"]);
+        assert_eq!(cells("| a | `x` **b** | [t](u) |"), ["a", "`x` **b**", "[t](u)"]);
+        assert_eq!(cells("| é | 日本 | ü\\|ö |"), ["é", "日本", "ü|ö"]);
+        // empty cells count where they are written, at the edges too
+        assert_eq!(cells("| a |  | c |"), ["a", "", "c"]);
+        assert_eq!(cells("|  | b |"), ["", "b"]);
+        assert_eq!(cells("| a | |"), ["a", ""]);
+        assert_eq!(cells("|| b |"), ["", "b"]);
+        assert_eq!(cells("| a ||"), ["a", ""]);
+        assert_eq!(cells("| a || c"), ["a", "", "c"]);
+        assert_eq!((cells("|"), cells("||"), cells("|||"), cells("| ")), (vec![String::new()], vec![String::new()], vec![String::new(); 2], vec![String::new()]));
+        // an escaped pipe is a pipe of the cell: in text, in code, in a link, at the edges
+        assert_eq!(cells("| a \\| b | c |"), ["a | b", "c"]);
+        assert_eq!(cells("| `a\\|b` | c |"), ["`a|b`", "c"]);
+        assert_eq!(cells("| one | [[Book\\|Read this]] |"), ["one", "[[Book|Read this]]"]);
+        assert_eq!(cells("| ![[Pic.png\\|100]] |"), ["![[Pic.png|100]]"]);
+        assert_eq!(cells("|\\| a | b \\|"), ["| a", "b |"]);
+        assert_eq!(cells("| a | b \\| |"), ["a", "b |"]);
+        assert_eq!(cells("\\|"), ["|"]);
+        // backslashes in pairs: an even number before a pipe escapes nothing, an odd number does
+        assert_eq!(cells("| C:\\\\| x |"), ["C:\\\\", "x"]);
+        assert_eq!(cells("| C:\\\\ | x |"), ["C:\\\\", "x"]);
+        assert_eq!(cells("| a\\\\\\| b | c |"), ["a\\\\| b", "c"]);
+        assert_eq!(cells("| a\\\\\\\\| b |"), ["a\\\\\\\\", "b"]);
+        assert_eq!(cells("| a | b\\\\|"), ["a", "b\\\\"]);
+        assert_eq!(cells("| a | b\\\\\\|"), ["a", "b\\\\|"]);
+        // a backslash before anything else is one, as in a paragraph: also the last of the row
+        assert_eq!(cells("| C:\\dir | \\*x\\* | \\ | end\\"), ["C:\\dir", "\\*x\\*", "\\", "end\\"]);
+        assert_eq!(cells("| C:\\ | x |"), ["C:\\", "x"]);
+        // an unescaped pipe splits wherever it stands, as it did: in code and in a link
+        assert_eq!(cells("| `a|b` | [[Book|Read]] |"), ["`a", "b`", "[[Book", "Read]]"]);
+    }
+
+    /// The rows of a table: the lines on that begin with `|`, without the rule of dashes.
+    #[test]
+    fn the_rows_of_a_table() {
+        let lines = ["| A | B |", "|---|:-:|", "  | 1 | 2\\|3 |", "| - | x |", "| --- | --- |", "end | no row"];
+        let (rows, n) = table_rows(&lines);
+        assert_eq!(n, 5);
+        assert_eq!(rows, [vec!["A", "B"], vec!["1", "2|3"], vec!["-", "x"]]);
+        // a rule needs every cell of it to be one: an empty cell or an escaped pipe is none
+        assert_eq!(table_rows(&["| --- |  |", "| -\\|- |", "| : | - |"]).0, [vec!["---", ""], vec!["-|-"]]);
+        assert_eq!(table_rows(&["text", "| a |"]), (vec![], 0));
+    }
+
+    /// The links the reading views make of `text` (`spans`): target and label of each.
+    fn wiki(text: &str) -> Vec<(String, String)> {
+        let links = spans(text).into_iter().filter_map(|s| match s {
+            Span::Wiki(t, l) => Some((t, l)),
+            _ => None,
+        });
+        links.collect()
+    }
+
+    /// The target of each link the reading views make of a table row (the links of each
+    /// cell of `table_cells`), the `#section` cut off as the index cuts it.
+    fn shown(row: &str) -> Vec<String> {
+        table_cells(row).iter().flat_map(|c| wiki(c)).map(|(t, _)| t.split('#').next().unwrap().trim().to_string()).collect()
+    }
+
+    /// A link with a label in a table (`[[Book\|Read this]]`) is one cell and one link, to
+    /// the target the index counts and a rename rewrites; the escaped spelling stays.
+    #[test]
+    fn a_link_with_a_label_in_a_table_is_one_link_to_the_target_indexed() {
+        let row = "| one | [[Book\\|Read this]] |";
+        assert_eq!(table_cells(row), ["one", "[[Book|Read this]]"]);
+        assert_eq!(wiki(&table_cells(row)[1]), [("Book".to_string(), "Read this".to_string())]);
+        assert_eq!(wikilinks(row), [("Book".to_string(), "Read this".to_string())]);
+        assert_eq!(retarget(row, &|t| (t == "Book").then(|| "Shelf/Novel".into())).unwrap(), "| one | [[Shelf/Novel\\|Read this]] |");
+        // shown and indexed alike, whatever stands around the escaped pipe
+        for (row, target) in [
+            ("| [[Book\\|Read this]] |", "Book"),
+            ("| [[Book#Intro\\|Read]] | [[Other\\|x]] |", "Book"),
+            ("| ![[Pic.png\\|100]] |", "Pic.png"),
+            ("| [[Dir/Old\\|a \\| b]] |", "Dir/Old"),
+            ("| [[Book]] |", "Book"),
+            ("| [[Book#h]] |", "Book"),
+            // a name that ends in backslashes: each pair is of the name, the odd one escapes
+            ("| [[Odd\\\\\\|x]] |", "Odd\\\\"),
+        ] {
+            let indexed: Vec<String> = wikilinks(row).into_iter().map(|(t, _)| t).collect();
+            assert_eq!(shown(row), indexed, "{row}");
+            assert_eq!(indexed[0], target, "{row}");
+            // a rename writes the new name where the old one stood, and nothing else
+            let renamed = retarget(row, &|t| (t == target).then(|| "New".into())).unwrap();
+            assert_eq!(renamed, row.replacen(target, "New", 1), "{row}");
+            assert_eq!(shown(&renamed)[0], "New", "{row}");
+        }
+        // the labels, as shown
+        assert_eq!(wiki(&table_cells("| [[Dir/Old\\|a \\| b]] |")[0]), [("Dir/Old".to_string(), "a | b".to_string())]);
+        assert_eq!(wiki(&table_cells("| [[Book#Intro\\|Read]] |")[0]), [("Book#Intro".to_string(), "Read".to_string())]);
+    }
+
+    fn link(target: &str, label: &str) -> (String, String) {
+        (target.to_string(), label.to_string())
+    }
+
+    fn to_new(target: &str) -> Option<String> {
+        (target == "Book").then(|| "New".into())
+    }
+
+    /// The links the reading views make of `text`, a row of a table cell by cell
+    /// (`table_cells`) and any other line as it is written: target (the `#section` cut off
+    /// as the index cuts it) and label of each.
+    fn drawn(text: &str) -> Vec<(String, String)> {
+        let cells = text.lines().flat_map(|l| if l.trim_start().starts_with('|') { table_cells(l) } else { vec![l.to_string()] });
+        cells.flat_map(|c| wiki(&c)).map(|(t, l)| (t.split('#').next().unwrap().trim().to_string(), l)).collect()
+    }
+
+    /// The links of a table row are the ones of its cells, as they are shown: what stands
+    /// in another cell is no code around a link, and what a `|` cuts in two is no link.
+    #[test]
+    fn a_link_of_a_table_is_read_in_the_cell_it_is_shown_in() {
+        // a backtick in the cell before and one in the cell after: text there, a link here
+        let row = r"| a ` | [[Book\|Read this]] | ` z |";
+        assert_eq!(table_cells(row), ["a `", "[[Book|Read this]]", "` z"]);
+        assert_eq!((drawn(row), wikilinks(row)), (vec![link("Book", "Read this")], vec![link("Book", "Read this")]));
+        assert_eq!(retarget(row, &to_new).as_deref(), Some(r"| a ` | [[New\|Read this]] | ` z |"));
+        assert_eq!(link_lines(&format!("p\n{row}\nq"), &|t| t == "Book"), [row]);
+        // a link written across the `|` between two cells: text in both, renamed in none
+        let row = "| one | [[Book|Read this]] |";
+        assert_eq!(table_cells(row), ["one", "[[Book", "Read this]]"]);
+        assert!(drawn(row).is_empty() && wikilinks(row).is_empty() && embeds(row).is_empty() && link_lines(row, &|_| true).is_empty());
+        assert_eq!(retarget(row, &to_new), None);
+
+        // (the row, its links as shown and counted, the row after `Book` is renamed)
+        let rows: &[(&str, &[(&str, &str)], Option<&str>)] = &[
+            // an even number of backslashes escapes nothing: the cell ends there, no link is left
+            (r"| [[Book\\|x]] |", &[], None),
+            (r"| [[Book\\\\|x]] | y |", &[], None),
+            // an odd number: the last escapes the pipe, the pairs before it are of the name
+            (r"| [[Book\|x]] |", &[("Book", "x")], Some(r"| [[New\|x]] |")),
+            (r"| [[Odd\\\|x]] | [[Book\|y]] |", &[(r"Odd\\", "x"), ("Book", "y")], Some(r"| [[Odd\\\|x]] | [[New\|y]] |")),
+            // labels with pipes of their own; more than one link in a row, and in a cell
+            (r"| [[Book\|a \| b \| c]] | [[Other\|x \| y]] [[Book#h\|\|]] |", &[("Book", "a | b | c"), ("Other", "x | y"), ("Book", "|")], Some(r"| [[New\|a \| b \| c]] | [[Other\|x \| y]] [[New#h\|\|]] |")),
+            // escaped pipes before a link move where it is written, and nothing of what is
+            (r"  | é \| ü \| 日本 | \|[[Book]]\| | ![[Book\|100]] |", &[("Book", "Book"), ("Book", "100")], Some(r"  | é \| ü \| 日本 | \|[[New]]\| | ![[New\|100]] |")),
+            (r"| C:\\| \\\| [[Book\|\\]] | [[Book]]", &[("Book", r"\\"), ("Book", "Book")], Some(r"| C:\\| \\\| [[New\|\\]] | [[New]]")),
+            // code is code in its cell only
+            (r"| `[[Book]]` | [[Book]] |", &[("Book", "Book")], Some(r"| `[[Book]]` | [[New]] |")),
+            (r"| `a | [[Book]] | b` |", &[("Book", "Book")], Some(r"| `a | [[New]] | b` |")),
+            (r"| `` | [[Book]] | `` |", &[("Book", "Book")], Some(r"| `` | [[New]] | `` |")),
+            (r"| `a\|b` [[Book]] `c \| [[Book]]` |", &[("Book", "Book")], Some(r"| `a\|b` [[New]] `c \| [[Book]]` |")),
+            (r"| `[[Book\|x]]` | `[[Book` | `]]` |", &[], None),
+        ];
+        for (row, links, renamed) in rows {
+            let links: Vec<(String, String)> = links.iter().map(|(t, l)| link(t, l)).collect();
+            assert_eq!(drawn(row), links, "shown: {row}");
+            assert_eq!(wikilinks(row), links, "counted: {row}");
+            assert_eq!(retarget(row, &to_new).as_deref(), *renamed, "renamed: {row}");
+            // in a note, among other lines: the same links, the same bytes around them
+            let note = format!("# Head\n{row}\n\ntext\n");
+            assert_eq!(wikilinks(&note), links, "{row}");
+            assert_eq!(retarget(&note, &to_new), renamed.map(|r| format!("# Head\n{r}\n\ntext\n")), "{row}");
+            // and what a rename wrote is shown as the link to the new name
+            if let Some(renamed) = renamed {
+                assert_eq!(drawn(renamed), wikilinks(renamed), "{row}");
+                assert_eq!(drawn(renamed).iter().filter(|(t, _)| t == "New").count(), links.iter().filter(|(t, _)| t == "Book").count(), "{row}");
+            }
+        }
+        assert_eq!(embeds(r"| ` | ![[Book\|100]] | ` | \![[Other]] | `![[Book]]` |"), ["Book"]);
+    }
+
+    /// A row of a table is no line of the paragraphs around it: code left open in one is
+    /// closed by nothing of the other. Outside a table code goes on over the lines of its
+    /// paragraph as it did, and a row in a fenced block is code.
+    #[test]
+    fn a_table_row_is_no_part_of_the_paragraphs_around_it() {
+        // the line below a row begins a paragraph of its own
+        let text = "| x ` | y |\nsee [[Book|after]] ` tick";
+        assert_eq!((drawn(text), wikilinks(text)), (vec![link("Book", "after")], vec![link("Book", "after")]));
+        assert_eq!(retarget(text, &to_new).as_deref(), Some("| x ` | y |\nsee [[New|after]] ` tick"));
+        // and the paragraph above one ends where the row begins
+        let text = "open ` tick\n| [[Book]] ` |\n| ` | [[Book\\|next row]] |";
+        assert_eq!((drawn(text), wikilinks(text)), (vec![link("Book", "Book"), link("Book", "next row")], vec![link("Book", "Book"), link("Book", "next row")]));
+        assert_eq!(retarget(text, &to_new).as_deref(), Some("open ` tick\n| [[New]] ` |\n| ` | [[New\\|next row]] |"));
+        // outside a table: code over the lines of a paragraph, one or more backticks
+        let text = "a `code\n[[Book]] still` b [[Other]]\n\n``\n[[Book]] `\n`` [[Book|real]]\n";
+        assert_eq!(wikilinks(text), [link("Other", "Other"), link("Book", "real")]);
+        assert_eq!(retarget(text, &to_new).as_deref(), Some("a `code\n[[Book]] still` b [[Other]]\n\n``\n[[Book]] `\n`` [[New|real]]\n"));
+        // rows in a fenced block are code, whatever they hold; the rows after it are a table
+        let text = "```\n| [[Book\\|x]] |\n| ` | [[Book]] |\n```\n| [[Book\\|y]] | ` |\n~~~~\n| [[Book]] |\n~~~\n| [[Book]] |\n~~~~\n| [[Other\\|z]] |\n```md\n| [[Book]] |";
+        assert_eq!(wikilinks(text), [link("Book", "y"), link("Other", "z")]);
+        assert_eq!(retarget(text, &to_new), Some(text.replace("[[Book\\|y]]", "[[New\\|y]]")));
+        assert_eq!(link_lines(text, &|t| t == "Book"), ["| [[Book\\|y]] | ` |"]);
+    }
+
+    /// Outside a table a link is read as it was, and the spelling of a table (`\|`) means
+    /// the same there: what a link opens is what the index counts.
+    #[test]
+    fn a_link_reads_alike_where_it_is_shown_and_where_it_is_counted() {
+        let target = |text: &str| -> (String, String) { wiki(text).remove(0) };
+        assert_eq!(target("[[Book|Read this]]"), ("Book".into(), "Read this".into()));
+        assert_eq!(target("[[Book]]"), ("Book".into(), "Book".into()));
+        assert_eq!(target("[[Book#Intro]]"), ("Book#Intro".into(), "Book > Intro".into()));
+        assert_eq!(target("[[Book#Intro|Read]]"), ("Book#Intro".into(), "Read".into()));
+        assert_eq!(target("[[Book|a|b]]"), ("Book".into(), "a|b".into()));
+        assert_eq!(target("![[Pic.png|200]]"), ("Pic.png".into(), "200".into()));
+        assert_eq!(target("[[Book\\|Read this]]"), ("Book".into(), "Read this".into()));
+        assert_eq!(target("[[Book#Intro\\|Read]]"), ("Book#Intro".into(), "Read".into()));
+        // two backslashes are two of the name: no pipe is escaped
+        assert_eq!(target("[[Odd\\\\|x]]"), ("Odd\\\\".into(), "x".into()));
+        for text in ["[[Book|Read this]]", "[[Book\\|Read this]]", "[[Book#Intro\\|Read]]", "[[Odd\\\\|x]]", "[[Odd\\\\\\|x]]", "[[C:\\dir|x]]", "[[a\\b]]"] {
+            assert_eq!(target(text).0.split('#').next().unwrap(), wikilinks(text)[0].0, "{text}");
+        }
+        // an embed on a line of its own, its width behind either spelling
+        assert_eq!(embed("![[Pic.png|200]]"), Some(("Pic.png".into(), Some(200.0))));
+        assert_eq!(embed("![[Pic.png\\|200]]"), Some(("Pic.png".into(), Some(200.0))));
+        assert_eq!(embed("![[Note#Part]]"), Some(("Note#Part".into(), None)));
+        assert_eq!(embeds("![[Pic.png\\|200]]\n| ![[Cell.png\\|100]] |"), ["Pic.png", "Cell.png"]);
+    }
+
     #[test]
     fn parsing() {
         assert_eq!(wikilinks("see [[A|x]] and ![[B#h]]"), vec![("A".into(), "x".into()), ("B".into(), "B#h".into())]);

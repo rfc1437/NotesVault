@@ -107,7 +107,7 @@ fn closer(t: &str, c: char, d: usize, ok: impl Fn(Option<char>) -> bool) -> Opti
 /// all but its label. Everything else is the text: `2 * 3 * 4`, `2*3*4`, `snake_case_name`,
 /// `*args, **kwargs`, `a == b`.
 ///
-/// Code may go on over the lines of a paragraph, as the links are read (`md::link_spans`):
+/// Code may go on over the lines of a paragraph, as the links are read (`md::links`):
 /// `after` are the lines the paragraph still has, and `open` the backticks of code begun on a
 /// line before and not yet closed (none: 0). Code is only begun where one of these lines closes
 /// it; backticks that nothing closes are text, and what comes after the paragraph is not theirs.

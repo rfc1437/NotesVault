@@ -615,3 +615,176 @@ fn live_panes_on_one_note_each_select_and_type_in_their_own_block() {
     select(&mut win, &mut app, 5);
     assert_eq!(app.selected_range(&ctx), Some((0, 5)));
 }
+
+/// Where the text `label` is painted: once, or the test stops.
+fn painted(shown: &[(String, Rect)], label: &str) -> Rect {
+    let found: Vec<Rect> = shown.iter().filter(|(t, _)| t == label).map(|(_, r)| *r).collect();
+    assert_eq!(found.len(), 1, "“{label}” in {:?}", shown.iter().map(|(t, _)| t).collect::<Vec<_>>());
+    found[0]
+}
+
+/// The files of a vault, by name.
+fn files_of(vault: &Vault) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&vault.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    names
+}
+
+/// The note of `text` drawn in the window in `mode`, beside a note `Book`: the texts painted.
+fn drawn_with_book(name: &str, text: &str, mode: Mode) -> (Vault, App, Window, Vec<(String, Rect)>) {
+    let (vault, mut app) = Vault::open(name, &[("Welcome.md", text.as_bytes()), ("Book.md", b"the text of the book\n")]);
+    app.open("Welcome.md".into(), false);
+    app.core.ws.tabs[app.core.ws.active].mode = mode;
+    let mut win = Window::new();
+    win.run(&mut app, vec![]);
+    let shown = win.run(&mut app, vec![]);
+    (vault, app, win, shown)
+}
+
+/// Whether two texts stand in one column of a table (their left edges, as the glyphs allow).
+fn one_column(a: Rect, b: Rect) -> bool {
+    (a.left() - b.left()).abs() < 6.0
+}
+
+/// A link with a label in a table, its pipe escaped as a table asks (`[[Book\|Read this]]`),
+/// is drawn as one cell that shows the label, below the header of its column, and a click on
+/// it opens the note it names: the one that is there, and no note is made. (It was drawn as
+/// two columns, `[[Book\` and `Read this]]`, with nothing to click.) In the reading view and
+/// in the live preview.
+#[test]
+fn a_link_with_a_label_in_a_table_is_one_cell_and_a_click_opens_its_note() {
+    for mode in [Mode::Reading, Mode::Live] {
+        let (vault, mut app, mut win, shown) = drawn_with_book("alias-table", "| Title | Value |\n| --- | --- |\n| one | [[Book\\|Read this]] |\n", mode);
+        let (title, value, one, link) = (painted(&shown, "Title"), painted(&shown, "Value"), painted(&shown, "one"), painted(&shown, "Read this"));
+        assert!(one_column(title, one) && one_column(value, link) && !one_column(one, link), "{mode:?}: {title:?} {value:?} {one:?} {link:?}");
+        assert!((one.center().y - link.center().y).abs() < 6.0 && link.left() > one.right(), "{mode:?}: {one:?} {link:?}");
+        // nothing of the source is left over as text, and no third column
+        assert!(!shown.iter().any(|(t, _)| t.contains("[[") || t.contains("]]") || t.contains('\\')), "{mode:?}: {:?}", shown.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        assert_eq!(app.core.vault.backlinks(Path::new("Book.md")).iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(), ["Welcome.md"]);
+
+        win.click_text(&mut app, "Read this");
+        assert_eq!((app.current(), app.error.is_none()), (Some(PathBuf::from("Book.md")), true), "{mode:?}");
+        let shown = win.run(&mut app, vec![]);
+        assert!(shown.iter().any(|(t, _)| t == "the text of the book"), "{mode:?}: {:?}", shown.iter().map(|(t, _)| t).collect::<Vec<_>>());
+        app.flush();
+        assert_eq!((files_of(&vault), fs::read_to_string(vault.0.join("Book.md")).unwrap()), (vec!["Book.md".to_string(), "Welcome.md".to_string()], "the text of the book\n".to_string()), "{mode:?}");
+    }
+}
+
+/// The cells of a table as the window draws them: an escaped pipe is a pipe of its cell (in
+/// text, in code, in the label of a link), backslashes beside a pipe are counted in pairs,
+/// an empty cell stands where it is written. A pipe that is not escaped splits as it did,
+/// in code and in a link too: that link is two cells of text.
+#[test]
+fn the_cells_of_a_table_are_drawn_split_at_the_pipes_that_are_not_escaped() {
+    let text = "| Title | Value | More |\n|:--|--:|:-:|\n| a \\| b | `x\\|y` | [[Book#Part\\|p \\| q]] |\n| C:\\\\| end\\\\\\| | C:\\dir\\ |\n|| mid ||\n| **bold** | [[Book#Part]] | [web](https://example.com)\n\ntext between\n\n| `u|v` | [[Book|Split]] |\n";
+    let (vault, mut app, mut win, shown) = drawn_with_book("table-cells", text, Mode::Reading);
+    let heads = [painted(&shown, "Title"), painted(&shown, "Value"), painted(&shown, "More")];
+    assert!(heads[0].right() < heads[1].left() && heads[1].right() < heads[2].left(), "{heads:?}");
+    let rows: [[&str; 3]; 4] = [["a | b", "x|y", "p | q"], ["C:\\\\", "end\\\\|", "C:\\dir\\"], ["", "mid", ""], ["bold", "Book > Part", "web"]];
+    let mut below = heads[0].bottom();
+    for row in rows {
+        let cells: Vec<(usize, Rect)> = row.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(|(c, t)| (c, painted(&shown, t))).collect();
+        for (c, at) in &cells {
+            assert!(one_column(heads[*c], *at), "{:?} is not in column {c}: {at:?}, {heads:?}", row[*c]);
+            assert!(at.top() > below - 6.0 && (at.center().y - cells[0].1.center().y).abs() < 6.0, "{row:?}: {at:?}");
+        }
+        below = cells[0].1.bottom();
+    }
+    // the rule below the header is no row, and none of its dashes is text
+    assert!(!shown.iter().any(|(t, _)| t.contains("--") || t.contains(":-")), "{:?}", shown.iter().map(|(t, _)| t).collect::<Vec<_>>());
+    // not escaped: the code and the link are cut in two, four cells of text in one row
+    let halves = ["`u", "v`", "[[Book", "Split]]"].map(|t| painted(&shown, t));
+    assert!(halves.windows(2).all(|w| w[0].right() < w[1].left() && (w[0].center().y - w[1].center().y).abs() < 6.0), "{halves:?}");
+    // the link of a cell leads into the section it names, of the note that is there
+    win.click_text(&mut app, "p | q");
+    assert_eq!((app.current(), app.error.is_none()), (Some(PathBuf::from("Book.md")), true));
+    assert_eq!(files_of(&vault), ["Book.md", "Welcome.md"]);
+    // what is left of the link that was cut in two opens nothing and makes nothing
+    app.open("Welcome.md".into(), false);
+    app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
+    for half in ["[[Book", "Split]]"] {
+        win.click_text(&mut app, half);
+        assert_eq!((app.current(), files_of(&vault)), (Some(PathBuf::from("Welcome.md")), vec!["Book.md".to_string(), "Welcome.md".to_string()]), "{half}");
+    }
+}
+
+/// Outside a table a link with a label is what it was, and the spelling of a table means the
+/// same there: a click on either opens the note, and none called `Book\` is made.
+#[test]
+fn a_link_with_a_label_outside_a_table_opens_its_note_in_either_spelling() {
+    let text = "Plain [[Book|Read this]], escaped [[Book\\|As in a table]], bare [[Book]].\n\n- item [[Book|In a list]]\n";
+    for label in ["Read this", "As in a table", "In a list"] {
+        let (vault, mut app, mut win, shown) = drawn_with_book("alias-outside", text, Mode::Reading);
+        for l in ["Plain ", "Read this", ", escaped ", "As in a table", ", bare ", "In a list"] {
+            painted(&shown, l);
+        }
+        win.click_text(&mut app, label);
+        assert_eq!((app.current(), app.error.is_none()), (Some(PathBuf::from("Book.md")), true), "{label}");
+        assert_eq!(files_of(&vault), ["Book.md", "Welcome.md"], "{label}");
+        assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().links, ["Book"; 4]);
+    }
+}
+
+/// A link is of the cell it is drawn in. Backticks in the cells beside it are no code around
+/// it: it is drawn as a link, counted as one to its note, opened by a click and renamed with
+/// the note (it was left behind: a link to a note that is no more). What a `|` cuts in two
+/// is text in two cells, which a rename leaves as it is written (it wrote the new name into
+/// it). The row in a fenced block is code, the line below a row a paragraph of its own. In
+/// the reading view and in the live preview.
+#[test]
+fn a_link_of_a_table_is_counted_and_renamed_in_the_cell_it_is_drawn_in() {
+    let text = concat!(
+        "| Title | Value | More |\n",
+        "| --- | --- | --- |\n",
+        "| a ` | [[Book\\|Read this]] | ` z |\n",
+        "| é \\| ü | [[Book\\|p \\| q \\| r]] | `[[Book\\|code]]` |\n",
+        "| cut | [[Book|Halved]] | open ` |\n",
+        "below [[Book|the row]] ` tick\n",
+        "\n",
+        "```\n",
+        "| in | [[Book\\|a fence]] |\n",
+        "```\n",
+    );
+    let renamed = concat!(
+        "| Title | Value | More |\n",
+        "| --- | --- | --- |\n",
+        "| a ` | [[Novel\\|Read this]] | ` z |\n",
+        "| é \\| ü | [[Novel\\|p \\| q \\| r]] | `[[Book\\|code]]` |\n",
+        "| cut | [[Book|Halved]] | open ` |\n",
+        "below [[Novel|the row]] ` tick\n",
+        "\n",
+        "```\n",
+        "| in | [[Book\\|a fence]] |\n",
+        "```\n",
+    );
+    for mode in [Mode::Reading, Mode::Live] {
+        for label in ["Read this", "p | q | r", "the row"] {
+            let (vault, mut app, mut win, shown) = drawn_with_book("cell-links", text, mode);
+            // one row: the link between the two cells that have a backtick each
+            let (left, link, right) = (painted(&shown, "a `"), painted(&shown, "Read this"), painted(&shown, "` z"));
+            assert!(one_column(painted(&shown, "Value"), link) && left.right() < link.left() && link.right() < right.left(), "{mode:?}: {left:?} {link:?} {right:?}");
+            for t in ["[[Book", "Halved]]", "[[Book|code]]"] {
+                painted(&shown, t);
+            }
+            assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().links, ["Book"; 3], "{mode:?}");
+            assert_eq!(app.core.vault.backlinks(Path::new("Book.md")).iter().map(|n| rel_str(&n.rel)).collect::<Vec<_>>(), ["Welcome.md"]);
+            // the halves of what the pipe cut open nothing (in the live preview a click on
+            // text is the cursor in the source of its block: not asked here)
+            if mode == Mode::Reading {
+                win.click_text(&mut app, "Halved]]");
+                assert_eq!((app.current(), files_of(&vault)), (Some(PathBuf::from("Welcome.md")), vec!["Book.md".to_string(), "Welcome.md".to_string()]));
+            }
+
+            app.rename("Book.md".into(), "Novel".into());
+            app.flush();
+            assert_eq!(fs::read_to_string(vault.0.join("Welcome.md")).unwrap(), renamed, "{mode:?}");
+            assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().links, ["Novel"; 3], "{mode:?}");
+            // each link leads to the note under its new name, and none is made
+            win.click_text(&mut app, label);
+            assert_eq!((app.current(), app.error.is_none()), (Some(PathBuf::from("Novel.md")), true), "{mode:?} {label}");
+            app.flush();
+            assert_eq!((files_of(&vault), fs::read_to_string(vault.0.join("Novel.md")).unwrap()), (vec!["Novel.md".to_string(), "Welcome.md".to_string()], "the text of the book\n".to_string()), "{mode:?} {label}");
+        }
+    }
+}
