@@ -505,10 +505,11 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
                 r = inset(r, NOTICE as u16);
             }
             let find = app.find_of();
+            // (what is found, once for the count and the marks)
+            let hits = if find.is_some() { app.find_hits() } else { vec![] };
             if let Some(fd) = find {
                 // the find, on the last row of the note's place
                 let line = Rect { y: r.bottom().saturating_sub(1), height: 1.min(r.height), ..column(app, r) };
-                let hits = app.find_hits();
                 let count = if fd.field.text.is_empty() { String::new() } else if hits.is_empty() { format!("  {}", tr("No matches.")) } else { format!("  {} / {}", fd.at.min(hits.len() - 1) + 1, hits.len()) };
                 let room = Rect { width: line.width.saturating_sub(count.width() as u16), ..line };
                 field(f, app, room, Span::styled(format!("{} ", tr("Find:")), th.accent()), &fd.field, app.focus == Focus::Main && app.overlay.is_none());
@@ -518,18 +519,13 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
             let Some(page) = app.page() else { return };
             let h = r.height as usize;
             let scroll = app.view().scroll.min(page.lines.len().saturating_sub(h));
-            let hits = if find.is_some() { app.find_hits() } else { vec![] };
             let at = find.map_or(usize::MAX, |fd| fd.at.min(hits.len().saturating_sub(1)));
-            let lines: Vec<Line> = page
-                .lines
+            let rows = scroll..(scroll + h).min(page.lines.len());
+            let marks = crate::read::marks(&hits, at, rows.clone());
+            let lines: Vec<Line> = page.lines[rows]
                 .iter()
-                .enumerate()
-                .skip(scroll)
-                .take(h)
-                .map(|(row, l)| {
-                    let mine: Vec<(usize, usize, bool)> = hits.iter().enumerate().filter(|(_, h)| h.0 == row).map(|(i, h)| (h.1, h.2, i == at)).collect();
-                    if mine.is_empty() { l.clone() } else { mark_ranges(l, &mine, th.mark(), th.selected()) }
-                })
+                .zip(&marks)
+                .map(|(l, mine)| if mine.is_empty() { l.clone() } else { mark_ranges(l, mine, th.mark(), th.selected()) })
                 .collect();
             f.render_widget(Paragraph::new(lines), column(app, r));
             if page.lines.len() > h {

@@ -165,8 +165,9 @@ pub enum Card {
     Group(String),
     /// a text card: its Markdown
     Text(String),
-    /// a file card: the file's path in the vault (with its `#subpath`, if it has one)
-    File(String),
+    /// a file card: the file's path in the vault as the card names it, and its `#subpath`
+    /// (empty where it has none). The two are kept apart: a `#` can stand in a file's name
+    File { file: String, subpath: String },
     /// a web card: its address
     Link(String),
     /// a kind of card the app does not know
@@ -225,7 +226,7 @@ pub fn outline(doc: &Doc) -> (Vec<Entry>, Vec<Arrow>) {
             let card = match n.kind.as_str() {
                 "group" => Card::Group(card_name(n)),
                 "text" => Card::Text(n.text.clone().unwrap_or_default()),
-                "file" => Card::File(n.file.clone().unwrap_or_default() + n.extra.get("subpath").and_then(|v| v.as_str()).unwrap_or_default()),
+                "file" => Card::File { file: n.file.clone().unwrap_or_default(), subpath: n.extra.get("subpath").and_then(|v| v.as_str()).unwrap_or_default().to_string() },
                 "link" => Card::Link(n.url.clone().unwrap_or_default()),
                 k => Card::Other(k.to_string()),
             };
@@ -285,7 +286,7 @@ mod tests {
             e(0, Card::Group("Plans".into())),
             e(1, Card::Group("Soon".into())),
             e(2, Card::Link("https://example.org".into())),
-            e(1, Card::File("Projects/Plan.md".into())),
+            e(1, Card::File { file: "Projects/Plan.md".into(), subpath: String::new() }),
             e(0, Card::Other("widget".into())),
         ]);
         assert_eq!(edges, [("Left".to_string(), "Plan".to_string(), Some("leads to".to_string())), ("https://example.org".to_string(), "gone".to_string(), None)]);

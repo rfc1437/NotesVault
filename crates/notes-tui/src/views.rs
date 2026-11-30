@@ -7,7 +7,7 @@ use crate::app::{App, Focus, LeftView, Overlay, Question, keep_in_sight, list_mo
 use crate::base::{self, Drawn};
 use crate::keys::Act;
 use crate::pick::{Ask, Field, PKind, Prompt};
-use crate::read::Target;
+use crate::read::{Hit, Target};
 use notes_core::bases::table::Table;
 use notes_core::command::Command;
 use notes_core::i18n::tr;
@@ -449,21 +449,15 @@ impl App {
         (self.core.ws.tab() == Tab::Note(f.rel.clone()) && self.editor().is_none()).then_some(f)
     }
 
-    /// Where what is found stands in the reading view: (row, start, end), the bytes of the
-    /// row's text, case and accents as `md::find_ranges` takes them.
-    pub fn find_hits(&self) -> Vec<(usize, usize, usize)> {
+    /// Where what is found stands in the reading view (`Page::find`): each match once,
+    /// with the rows it is shown in, case and accents as `md::find_ranges` takes them.
+    pub fn find_hits(&self) -> Vec<Hit> {
         let Some(f) = self.find_of() else { return vec![] };
         if f.field.text.is_empty() {
             return vec![];
         }
         let Some(page) = self.page() else { return vec![] };
-        let q = f.field.text.to_lowercase();
-        let mut out = vec![];
-        for (row, l) in page.lines.iter().enumerate() {
-            let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
-            out.extend(notes_core::md::find_ranges(&text, &q).into_iter().map(|(a, b)| (row, a, b)));
-        }
-        out
+        page.find(&f.field.text.to_lowercase())
     }
 
     pub(crate) fn open_find(&mut self) {
@@ -484,8 +478,8 @@ impl App {
                 let n = hits.len();
                 let Some(f) = &mut self.find else { return };
                 f.at = if a == Act::FindNext { (f.at + 1) % n } else { (f.at + n - 1) % n };
-                let row = hits[f.at].0;
-                self.show_row(row);
+                let (row, last) = (hits[f.at].row, hits[f.at].last_row());
+                self.show_rows(row, last);
             }
             Act::PageDown | Act::PageUp => self.main_act(a),
             Act::Escape => self.find = None,
@@ -497,23 +491,25 @@ impl App {
     pub(crate) fn find_typed(&mut self) {
         let scroll = self.view().scroll;
         let hits = self.find_hits();
-        let at = hits.iter().position(|h| h.0 >= scroll).unwrap_or(0);
+        let at = hits.iter().position(|h| h.row >= scroll).unwrap_or(0);
         if let Some(f) = &mut self.find {
             f.at = at;
         }
         if let Some(h) = hits.get(at) {
-            self.show_row(h.0);
+            self.show_rows(h.row, h.last_row());
         }
     }
 
-    /// Scroll the note so that row `row` is in sight (a third down where it was not).
-    fn show_row(&mut self, row: usize) {
+    /// Scroll the note so that the rows `row` to `last` (of a match) are in sight: `row` a
+    /// third down where they were not, or as far down as leaves `last` in sight too (the
+    /// first row comes first where the place is lower than the match).
+    fn show_rows(&mut self, row: usize, last: usize) {
         let h = self.main_size().1;
         let Some(page) = self.page() else { return };
         let max = page.lines.len().saturating_sub(h);
         let mut v = self.view();
-        if row < v.scroll || row >= v.scroll + h {
-            v.scroll = row.saturating_sub(h / 3).min(max);
+        if row < v.scroll || last >= v.scroll + h {
+            v.scroll = row.saturating_sub(h / 3).max((last + 1).saturating_sub(h)).min(row).min(max);
         }
         *self.view_mut() = v;
     }

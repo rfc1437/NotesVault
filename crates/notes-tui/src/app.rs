@@ -1482,6 +1482,15 @@ impl App {
                         return;
                     }
                     Target::Open(rel) => return self.run(Command::Open { rel, new_tab: false }),
+                    Target::Section { rel, frag } => {
+                        // that very file, shown at the heading or block where it is a note
+                        // that has it (as `Command::OpenLink` shows one of the note shown)
+                        let line = self.core.vault.note(&rel).and_then(|n| notes_core::md::section(&n.text.split('\n').collect::<Vec<_>>(), &frag)).map(|(s, _)| s);
+                        return self.run(match line {
+                            Some(line) => Command::OpenAt { rel, line, new_tab: false },
+                            None => Command::Open { rel, new_tab: false },
+                        });
+                    }
                     Target::Prop(key) => {
                         if let Some(rel) = self.core.ws.current() {
                             self.edit_prop(rel, key);
