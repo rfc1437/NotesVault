@@ -219,7 +219,7 @@ fn with_share_probe<T>(dir: &Path, ask: impl FnOnce(&Path) -> T) -> std::io::Res
         }
     };
     let answer = ask(&probe);
-    let _ = crate::retire(&probe, |held| Ok(is_open_file(&made, held) == Some(true)));
+    let _ = notes_core::fs::retire(&probe, |held| Ok(notes_core::fs::is_open_file(&made, held) == Some(true)));
     Ok(answer)
 }
 
@@ -370,7 +370,5 @@ mod dpi_drag {
     }
 }
 
-#[cfg(test)]
-pub use notes_core::fs::is_open_file;
 #[cfg(test)]
 pub use notes_core::fs::same_file;

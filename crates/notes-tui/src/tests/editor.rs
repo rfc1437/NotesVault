@@ -146,6 +146,31 @@ fn an_outside_change_reloads_the_editor() {
 /// The note changed on disk and here: the dialog asks, nothing saves the file meanwhile and
 /// no other key is taken; `o` writes this version, `r` takes the one on disk (the editor
 /// shows it). Two such files are asked about one after the other.
+/// A key typed into the note while the file changed on disk is no answer to the question
+/// that came up meanwhile: only one typed with the question on the screen is.
+#[test]
+fn a_key_typed_before_the_conflict_was_shown_does_not_answer_it() {
+    let (d, mut app) = app("ed-conflict-ahead", NOTES, 80, 16);
+    typ(&mut app, "eGAmine");
+    outside(&mut app, &d, "Welcome.md", "theirs");
+    assert_eq!(app.ctx(), Ctx::Conflict);
+    // (typed ahead: no frame has shown the question)
+    for k in ['r', 'o'] {
+        app.key(KeyEvent::new(KeyCode::Char(k), KeyModifiers::NONE));
+        assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")], "{k}");
+    }
+    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "theirs");
+    // shown, then resized: asked anew
+    screen(&app);
+    app.resize(80, 16);
+    app.key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+    assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")]);
+    screen(&app);
+    typ(&mut app, "o");
+    assert!(app.core.vault.conflicts().is_empty());
+    assert!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap().ends_with("mine"));
+}
+
 #[test]
 fn a_conflict_is_asked_and_both_answers_are_kept() {
     let (d, mut app) = app("ed-conflict", NOTES, 80, 16);

@@ -1348,14 +1348,13 @@ mod tests {
         };
         assert_eq!(shown(&mut app), page);
 
-        let covers: [(&str, fn(&mut App, bool)); 14] = [
+        let covers: [(&str, fn(&mut App, bool)); 13] = [
             ("vault manager", |a, on| a.manage = on),
             ("settings", |a, on| a.settings = on),
             ("shortcuts", |a, on| a.help = on),
             ("release notes", |a, on| a.release_notes = on),
             ("debug info", |a, on| a.debug_info = on),
             ("developer tools", |a, on| a.devtools = on),
-            ("question before quitting", |a, on| a.quit_ask = on),
             ("picker", |a, on| a.palette = on.then(|| (PKind::Commands, String::new(), 0))),
             ("presentation", |a, on| a.slides = on.then(|| ("A.md".into(), 0))),
             ("delete question", |a, on| a.confirm_delete = on.then(|| "B.md".into())),
@@ -1371,6 +1370,11 @@ mod tests {
             set(&mut app, false);
             assert_eq!(shown(&mut app), page, "the page stays hidden after: {what}");
         }
+        // the question before quitting (it stands only while a quit is held back: a frame
+        // with nothing held takes it away again, `quit_ui`)
+        app.quit_ask = true;
+        assert!(app.web_covered(&ctx));
+        app.quit_ask = false;
         // an open menu
         frame(&mut app, &ctx, vec![]);
         egui::Popup::open_id(&ctx, Id::new("some menu"));

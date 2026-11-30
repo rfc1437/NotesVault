@@ -106,6 +106,9 @@ pub fn typ(app: &mut App, keys: &str) {
     if let Some(no) = app.quit_shown() {
         app.quit_answerable(no);
     }
+    if let Some(rel) = app.conflict_shown() {
+        app.conflict_answerable(rel);
+    }
     let mut rest = keys;
     while let Some(c) = rest.chars().next() {
         if c == '<' {

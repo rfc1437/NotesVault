@@ -29,7 +29,7 @@ use notes_core::clock::TEST_NOW;
 use notes_core::clock::date_time;
 use notes_core::fs::read_text;
 #[cfg(test)]
-use notes_core::fs::{copy_in, move_new, retire, temp_beside};
+use notes_core::fs::{copy_in, move_new, temp_beside};
 #[cfg(test)]
 use notes_core::note::Note;
 #[cfg(test)]

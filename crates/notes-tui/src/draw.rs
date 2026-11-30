@@ -100,6 +100,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     // (said anew by each frame that shows the question, `quit_ask`: this one has not yet)
     app.quit_drawn.set(None);
+    app.conflict_drawn.replace(None);
     let Some(a) = layout(area, app) else {
         // (a quit held back is said, as far as there is room; its question is not shown,
         // and so not answered, until the terminal can show it: `App::quit_key`)
@@ -858,6 +859,7 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
     f.render_widget(Clear, b);
     let block = Block::bordered().title(Span::styled(title, th.bold())).border_style(th.error()).padding(ratatui::widgets::Padding::horizontal(1));
     f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
+    app.conflict_drawn.replace(Some(rel.to_path_buf()));
 }
 
 /// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses

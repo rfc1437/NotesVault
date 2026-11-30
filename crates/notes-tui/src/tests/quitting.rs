@@ -254,6 +254,8 @@ fn save_now_says_all_saved_only_where_all_is() {
     app.apply(crate::keys::Act::Save);
     assert_eq!(app.msg, None, "all is said to be saved while an edit waits for its answer");
     assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "theirs");
+    // (answered once the question is on the screen)
+    screen(&app);
     typ(&mut app, "o");
     assert!(app.core.vault.conflicts().is_empty());
     app.msg = None;

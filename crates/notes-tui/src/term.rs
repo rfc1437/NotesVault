@@ -45,6 +45,8 @@ enum Ev {
     /// asking of it, `App::quit_shown`) was out on the terminal here. What stands before
     /// the mark was received without that frame, what stands behind it, with it.
     Shown(u64),
+    /// the same mark for the question about a file changed on disk (`App::conflict_shown`)
+    Asked(std::path::PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +439,9 @@ fn event_loop(app: &mut App, term: &mut impl Screen, rx: &Receiver<Ev>, queue: &
                 // (never fails: `rx` is here)
                 let _ = queue.send(Ev::Shown(no));
             }
+            if let Some(rel) = app.conflict_shown() {
+                let _ = queue.send(Ev::Asked(rel));
+            }
         }
         // what was yanked, to the system clipboard (OSC 52)
         let out = app.clip.take_out();
@@ -504,6 +509,7 @@ fn take(app: &mut App, e: Ev) -> io::Result<()> {
         Ev::Term(_) => {}
         Ev::Wake => {}
         Ev::Shown(no) => app.quit_answerable(no),
+        Ev::Asked(rel) => app.conflict_answerable(rel),
         Ev::Signal(Sig::End) => app.hangup(),
         Ev::Signal(Sig::Stop) => app.suspend = true,
         Ev::Lost(e) => return Err(e),
