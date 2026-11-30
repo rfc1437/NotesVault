@@ -227,12 +227,19 @@ pub fn clamp(lines: &Lines, at: Index2) -> Index2 {
 /// the terminal runs on, also over SSH (where the terminal allows it); the terminal's own
 /// paste comes in as a paste (`App::paste`). Reading the system clipboard over OSC 52 is not
 /// asked: few terminals answer, and it would be asked on every `p`.
+///
+/// What it holds has a kind, as a register of vim's has: a yank of the editor and a paste
+/// of the terminal say "whole lines" by a line break first (edtui's way); a text copied as
+/// it is (`copy`) is characters, whatever it begins with.
 #[derive(Clone, Default)]
 pub struct Clip(Rc<RefCell<ClipIn>>);
 
 #[derive(Default)]
 struct ClipIn {
     text: String,
+    /// `text` was copied as it is (`Clip::copy`): characters, also where a line break is
+    /// its first (`ClipboardTrait::charwise`); over with the next yank or paste
+    literal: bool,
     /// what is to be written to the terminal (`take_out`)
     out: Vec<String>,
     /// a paste puts its text here without sending it back to the terminal
@@ -247,13 +254,13 @@ impl Clip {
 
     /// A text copied as it is (a link, a snapshot): to the terminal byte for byte, also
     /// where it begins with a line break, which in a yank (`set_text`) says "whole lines"
-    /// and is sent last. The register holds it too, as it did: `p` puts it in.
-    // ponytail: the register cannot say "these characters begin with a line break": edtui's
-    // `p` reads such a text as whole lines. Give the register a kind if that has to hold.
+    /// and is sent last. The register holds it too, as what it is: characters. `p` and `P`
+    /// put it at the cursor, a line break at its beginning with it, and so do `.` and a
+    /// count, until something else is yanked or pasted.
     pub fn copy(&self, text: String) {
         let mut c = self.0.borrow_mut();
         c.out.push(osc52(&text));
-        c.text = text;
+        (c.text, c.literal) = (text, true);
     }
 
     pub fn quiet(&self, on: bool) {
@@ -273,11 +280,19 @@ impl ClipboardTrait for Clip {
             };
             c.out.push(osc52(&out));
         }
-        c.text = text;
+        (c.text, c.literal) = (text, false);
     }
 
+    /// What `p` puts into a note: the text held with `\n` alone. The buffer holds no `\r` at
+    /// a line's end (the note is written with the line ends of its file), and a snapshot
+    /// copied from a file with `\r\n` would bring one into every line it ends. What went
+    /// to the terminal has every byte of it.
     fn get_text(&mut self) -> String {
-        self.0.borrow().text.clone()
+        unify(&self.0.borrow().text, Eol::Lf).into_owned()
+    }
+
+    fn charwise(&mut self) -> bool {
+        self.0.borrow().literal
     }
 }
 

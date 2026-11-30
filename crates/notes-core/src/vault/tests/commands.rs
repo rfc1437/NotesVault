@@ -380,3 +380,192 @@ fn a_move_tells_of_one_read_of_the_vault_after_it() {
     assert!(read.len() == 1 && read[0] > moved, "{fx:?}");
     forget_snapshots(&v);
 }
+
+/// What stands in the folder `dir`, by name: a file with its bytes, a link with where it
+/// leads, anything else by its kind.
+fn held_in(dir: &Path) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            let kind = e.file_type().unwrap();
+            let what = if kind.is_file() {
+                format!("file {:?}", fs::read(e.path()).unwrap())
+            } else if kind.is_symlink() {
+                format!("link {:?}", fs::read_link(e.path()).unwrap())
+            } else if kind.is_dir() {
+                "folder".into()
+            } else {
+                "other".into()
+            };
+            (e.file_name().into_string().unwrap(), what)
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+/// The snapshots of a note whose path is too long for a folder's name are kept in a folder
+/// that says which note it is for (`SNAP_PATH`), and only there: made where there is none,
+/// used again where it says this note. Where it says another note, or nothing that can be
+/// read without waiting (cut off, empty, larger than any path, a folder, a link, a pipe),
+/// no snapshot is written (the file recovery would list it for no file, or for the wrong
+/// one), none of that note is listed, compared or removed as this note's, and what stands
+/// there stays byte for byte.
+#[test]
+fn a_long_path_is_snapshotted_only_into_a_folder_that_says_it_is_its_own() {
+    use crate::paths::path_bytes;
+    use crate::snapshots::SNAP_PATH;
+    let long = PathBuf::from("a".repeat(160)).join(format!("{}.md", "b".repeat(120)));
+    let dir = Dir::new("c-long-snap", &[(long.to_str().unwrap(), "note")]);
+    let mut v = opened(&dir);
+    (v.config.snapshots, v.config.snap_minutes, v.config.snap_days) = (true, 5, 7);
+    let folder = v.snap_dir(&long).unwrap();
+    let said = folder.join(SNAP_PATH);
+    let listed = |v: &Vault| v.snapshot_files().iter().filter(|e| e.dests == [long.clone()] && !e.legacy).count();
+    // none yet: made, and it says so; the next one finds that and leaves it
+    SNAP_SECOND.set(Some(100));
+    let first = v.snap_new(&long, b"one").unwrap();
+    assert_eq!((fs::read(&said).unwrap(), listed(&v)), (path_bytes(&long), 1));
+    let second = v.snap_new(&long, b"two").unwrap();
+    assert!(first.parent() == Some(&folder) && second.parent() == Some(&folder) && first != second);
+    assert_eq!((fs::read(&said).unwrap(), v.snapshots(&long).len(), listed(&v)), (path_bytes(&long), 2, 1));
+    // whatever else stands there: nothing is written, listed or removed, and it stays
+    let other = PathBuf::from("a".repeat(160)).join(format!("{}.md", "c".repeat(120)));
+    let beside = folder.with_file_name("its-path");
+    fs::write(&beside, path_bytes(&long)).unwrap();
+    let states: Vec<(&str, Box<dyn Fn()>)> = vec![
+        ("another note", Box::new(|| fs::write(&said, path_bytes(&other)).unwrap())),
+        ("cut off", Box::new(|| fs::write(&said, &path_bytes(&long)[..40]).unwrap())),
+        ("empty", Box::new(|| fs::write(&said, b"").unwrap())),
+        ("this note and more", Box::new(|| fs::write(&said, [path_bytes(&long), b"\n".to_vec()].concat()).unwrap())),
+        ("larger than a path", Box::new(|| fs::write(&said, vec![b'a'; (1 << 16) + 1]).unwrap())),
+        ("a folder", Box::new(|| fs::create_dir(&said).unwrap())),
+        #[cfg(unix)]
+        ("a link to nowhere", Box::new(|| std::os::unix::fs::symlink("nowhere", &said).unwrap())),
+        #[cfg(unix)]
+        ("a link to a file that says it", Box::new(|| std::os::unix::fs::symlink(&beside, &said).unwrap())),
+        #[cfg(unix)]
+        ("a pipe no one writes to", Box::new(|| assert!(std::process::Command::new("mkfifo").arg(&said).status().unwrap().success()))),
+    ];
+    for (what, put) in &states {
+        let _ = fs::remove_file(&said).or_else(|_| fs::remove_dir(&said));
+        put();
+        let before = held_in(&folder);
+        assert!(v.snap_new(&long, b"three").is_none(), "{what}");
+        // a save long after the days are over: nothing kept, nothing of the folder removed
+        SNAP_SECOND.set(Some(100 + 30 * 86400));
+        v.snapped_mut().clear();
+        v.snapshot(&long, "four");
+        SNAP_SECOND.set(Some(100));
+        assert_eq!(held_in(&folder), before, "{what}");
+        assert_eq!((v.snapshots(&long).len(), listed(&v)), (0, 0), "{what}");
+    }
+    // gone: said anew, and the snapshots are this note's again
+    let _ = fs::remove_file(&said).or_else(|_| fs::remove_dir(&said));
+    let third = v.snap_new(&long, b"three").unwrap();
+    assert_eq!((fs::read(&said).unwrap(), listed(&v)), (path_bytes(&long), 1));
+    assert_eq!(v.snapshots(&long).iter().map(|s| fs::read_to_string(&s.path).unwrap()).collect::<Vec<_>>(), ["three", "two", "one"]);
+    assert!(third.parent() == Some(&folder));
+    SNAP_SECOND.set(None);
+    let _ = fs::remove_file(&beside);
+    forget_snapshots(&v);
+}
+
+/// A save that was cut short, whose text can get no draft next to its file (the folder
+/// takes no new file): it goes to the snapshots of the file, and leaves the folder of the
+/// save only for a copy there that the file recovery finds for the file and reads. Where
+/// the folder of the snapshots takes files and cannot be listed, nothing is written into it
+/// and the text stays where it is, however often the vault is looked at; where it can be
+/// listed there is one snapshot of the text, also after the vault was looked at again
+/// while the text could still not leave.
+#[cfg(unix)]
+#[test]
+fn a_save_cut_short_goes_to_the_snapshots_only_where_the_file_recovery_finds_it() {
+    use crate::snapshots::read_snap;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Dir::new("c-recover-snap", &[("Sub/N.md", "on disk")]);
+    let n = Path::new("Sub/N.md");
+    let mut stage = Stage::new(&dir.0.join(n), "staged").unwrap();
+    drop(stage.lock_mut().take());
+    let staged = stage.dir().join("new");
+    std::mem::forget(stage); // as a program that ended leaves it
+    let mut v = opened(&dir);
+    let (sub, folder) = (dir.0.join("Sub"), v.snap_dir(n).unwrap());
+    fs::create_dir_all(&folder).unwrap();
+    let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+    mode(&sub, 0o555);
+    mode(&folder, 0o300);
+    // (a user no permission stops writes the draft and lists the folder: what is asserted
+    // is what goes with what such a user can do, seen here)
+    let (drafts, listed) = (fs::write(sub.join("probe"), "").is_ok(), fs::read_dir(&folder).is_ok());
+    let _ = fs::remove_file(sub.join("probe"));
+    let snaps = |folder: &Path| -> Vec<String> { held_in(folder).into_iter().map(|(name, _)| name).collect() };
+    for round in 0..2 {
+        v.rescan();
+        v.recover(&mut ());
+        mode(&folder, 0o755);
+        if drafts {
+            assert_eq!((disk(&dir, "Sub/N (unsaved draft).md").as_str(), staged.exists()), ("staged", false), "{round}");
+        } else if listed {
+            assert_eq!(snaps(&folder).len(), 1, "{round}");
+        } else {
+            assert_eq!((snaps(&folder), fs::read_to_string(&staged).unwrap().as_str()), (vec![], "staged"), "written where no one would find it ({round})");
+        }
+        mode(&folder, 0o300);
+    }
+    mode(&folder, 0o755);
+    if !drafts {
+        // it can be listed: one snapshot, found for the file and read, however often asked
+        for round in 0..2 {
+            v.rescan();
+            v.recover(&mut ());
+            let files = v.snapshot_files();
+            assert!(matches!(&files[..], [e] if e.dests == [n] && !e.legacy && e.dirs == [folder.clone()]), "{round}: {files:?}");
+            let kept = v.snapshots(n);
+            assert_eq!((kept.len(), read_snap(&kept[0].path).unwrap().as_str()), (1, "staged"), "{round}");
+        }
+    }
+    mode(&sub, 0o755);
+    assert_eq!(disk(&dir, "Sub/N.md"), "on disk");
+    forget_snapshots(&v);
+}
+
+/// The one who writes a snapshot and the one who lists them need not agree whose folder it
+/// is: an edit's only copy is kept (`snap_kept`) under the names the list reads back as its
+/// file, and nowhere else. A name of the usual kind and a shortened one that says its note
+/// are read back; a name that is no shortened one and looks like one to the list (it asks
+/// such a folder which note it is for, and this one says nothing), and a path that leads
+/// out of the vault, are not. There nothing is written, though a snapshot could be
+/// (`snap_new` writes one, which no list shows).
+#[test]
+fn a_copy_is_kept_with_the_snapshots_only_under_a_name_the_file_recovery_reads_back() {
+    use crate::snapshots::{read_snap, snap_key};
+    let dir = Dir::new("c-kept-names", &[("N.md", "n")]);
+    let v = opened(&dir);
+    let listed = |rel: &Path| v.snapshot_files().iter().filter(|e| e.dests == [rel] && !e.legacy).count();
+    let long = PathBuf::from("a".repeat(160)).join(format!("{}.md", "b".repeat(120)));
+    for rel in [Path::new("N.md"), Path::new("Sub/N.md"), &long] {
+        let at = v.snap_kept(rel, b"typed").expect("kept");
+        assert_eq!((listed(rel), v.snapshots(rel).len(), read_snap(&at).unwrap().as_str()), (1, 1, "typed"), "{rel:?}");
+        assert_eq!(v.snapshots(rel)[0].path, at, "{rel:?}");
+        // the same text again: that copy stands for it
+        assert_eq!((v.snap_kept(rel, b"typed"), v.snapshots(rel).len()), (Some(at), 1), "{rel:?}");
+        assert!(v.snap_kept(rel, b"typed more").is_some() && v.snapshots(rel).len() == 2, "{rel:?}");
+    }
+    // not shortened, and taken for a shortened one by the list; out of the vault
+    let alike = PathBuf::from(format!("{}~0123456789abcdef", "a".repeat(210)));
+    assert_eq!((snap_key(&alike).1, snap_key(&long).1), (false, true));
+    for rel in [&alike, Path::new("../Out.md")] {
+        let folder = v.snap_dir(rel).unwrap();
+        for round in 0..2 {
+            assert_eq!(v.snap_kept(rel, b"typed"), None, "{rel:?} ({round})");
+            assert_eq!((held_in(&folder), listed(rel)), (vec![], 0), "{rel:?} ({round})");
+        }
+        // (written all the same by the one who only writes, and shown by no list)
+        assert!(v.snap_new(rel, b"typed").is_some() && listed(rel) == 0 && held_in(&folder).len() == 1, "{rel:?}");
+        assert_eq!(v.snap_kept(rel, b"typed"), None, "{rel:?}");
+        assert_eq!(held_in(&folder).len(), 1, "{rel:?}");
+    }
+    forget_snapshots(&v);
+}

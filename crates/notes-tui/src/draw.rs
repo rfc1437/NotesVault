@@ -1022,6 +1022,16 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
     let top = rec.scroll.min(rows.len().saturating_sub(view.height as usize));
     let end = rows.len().min(top + view.height as usize);
     f.render_widget(Paragraph::new(rows[top..end].to_vec()), view);
+    // These rows are on the screen with this frame, and nothing is drawn over them (a
+    // question, a picker, the help): what they show of the snapshot is what the user has
+    // seen of it, and what `r` and `y` take (`App::recovery_presented`, which asks whether
+    // any of them is a row of the snapshot at all: in a pane of two rows the legend of the
+    // changes can be all there is). Not said where the terminal is too small or a sidebar
+    // stands in the note's place: then nothing of this is drawn at all.
+    let covered = app.overlay.is_some() || app.quit_ask.is_some() || !app.core.vault.conflicts().is_empty();
+    if !covered {
+        app.recovery_presented(top..end);
+    }
 }
 
 /// Where the file recovery shows its list and the snapshot, in the note's place `main`.
@@ -1038,34 +1048,49 @@ pub(crate) fn recovery_panes(main: Rect) -> (Rect, Rect) {
 /// with their lines ending alike (a snapshot holds the bytes of its file, `\r\n` and all;
 /// a note is held with `\n`): only what is shown, the snapshot is restored and copied as
 /// it is.
-pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Option<&Now>, w: usize) -> Vec<Line<'static>> {
+///
+/// With each row, whether it shows the snapshot (`of_snap`): a line of it as it is, one the
+/// file has too, one only the snapshot has; that it holds nothing to see, or cannot be read.
+/// Not what is said about it (the words of an earlier version's entry, what stands at its
+/// place, the legend of the changes) nor a line only the file has: of those a pane can be
+/// full while nothing of the snapshot is in it. Nor a row with nothing in it to see, or one
+/// too wide for the pane to show: a look at such a row is no look at the snapshot.
+pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Option<&Now>, w: usize) -> (Vec<Line<'static>>, Vec<bool>) {
     use notes_core::md::{Eol, unify};
     use notes_core::snapshots::{Diff, fmt_ts, line_diff};
     let th = app.theme;
-    let Some(rec) = &app.recovery else { return vec![] };
-    let mut rows: Vec<Line<'static>> = vec![];
-    let mut put = |mark: &str, text: &str, style: Style| {
+    let Some(rec) = &app.recovery else { return (vec![], vec![]) };
+    let (mut rows, mut of_snap): (Vec<Line<'static>>, Vec<bool>) = (vec![], vec![]);
+    let seen = |c: char| !c.is_whitespace() && unicode_width::UnicodeWidthChar::width(c).unwrap_or(0) > 0;
+    let mut put = |mark: &str, text: &str, style: Style, snap: bool| {
         let shown: String = text.replace('\t', "    ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
         let blank = " ".repeat(mark.width());
         for (i, row) in wrap_rows(&shown, w.saturating_sub(mark.width())).into_iter().enumerate() {
-            rows.push(Line::styled(format!("{}{row}", if i == 0 { mark } else { &blank }), style));
+            let snapshot_visible = snap && row.chars().any(seen);
+            let row = format!("{}{row}", if i == 0 { mark } else { &blank });
+            of_snap.push(snapshot_visible && row.width() <= w);
+            rows.push(Line::styled(row, style));
         }
     };
     let plain = Style::default();
     if let Some(e) = rec.entry().filter(|e| e.legacy) {
         let to = rec.dest().map_or_else(|| tr("Choose a file…").to_string(), |d| rel_str(&d));
-        put("", tr("An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore."), th.dim());
-        put("", &format!("{} {to}  ({} {})", tr("Restore to"), e.dests.len(), tr("files")), plain);
-        put("", "", plain);
+        put("", tr("An earlier version kept these snapshots under a name that more than one file can have. Choose the file to restore."), th.dim(), false);
+        put("", &format!("{} {to}  ({} {})", tr("Restore to"), e.dests.len(), tr("files")), plain, false);
+        put("", "", plain, false);
     }
     let t = match text {
         Ok(t) => unify(t, Eol::Lf),
         Err(e) => {
+            // (what there is to see of it: that it cannot be read. It is restored nowhere.)
             let ts = rec.snapshot().map_or(0, |s| s.0);
-            put("", &format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))), th.error());
-            return rows;
+            put("", &format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts))), th.error(), true);
+            return (rows, of_snap);
         }
     };
+    // A snapshot with nothing in it to see (an empty one, one of blanks and line breaks) has
+    // no row that shows it: said in a row of its own, before its lines, which stands for it.
+    let nothing = (!t.chars().any(seen)).then(|| tr(if t.is_empty() { "The snapshot is empty." } else { "The snapshot has no text that can be seen." }));
     let dest = rec.dest().map(|d| rel_str(&d)).unwrap_or_default();
     let now_of = now;
     match now {
@@ -1073,29 +1098,38 @@ pub(crate) fn recovery_rows(app: &App, text: &Result<String, String>, now: Optio
             // (a note as it is held; a base, a canvas, any other file as it is)
             let legend = if matches!(now_of, Some(Now::Note(_))) { "− only in the snapshot   + only in the note now" } else { "− only in the snapshot   + only in the file now" };
             let now = unify(now, Eol::Lf);
-            put("", tr(legend), th.dim());
+            put("", tr(legend), th.dim(), false);
+            if let Some(said) = nothing {
+                put("", said, th.dim(), true);
+            }
             for (d, l) in line_diff(&t, &now) {
                 match d {
-                    Diff::Same => put("  ", l, plain),
-                    Diff::Gone => put("− ", l, th.strike()),
-                    Diff::Added => put("+ ", l, th.accent()),
+                    Diff::Same => put("  ", l, plain, true),
+                    Diff::Gone => put("− ", l, th.strike(), true),
+                    Diff::Added => put("+ ", l, th.accent(), false),
                 }
             }
-            return rows;
+            return (rows, of_snap);
         }
         // nothing stands there: all of the snapshot is what restoring it brings
         Some(Now::Missing) => {
-            put("", &tr("“{}” is not there now: restoring the snapshot brings it back.").replace("{}", &dest), th.dim());
-            t.split('\n').for_each(|l| put("− ", l, th.strike()));
-            return rows;
+            put("", &tr("“{}” is not there now: restoring the snapshot brings it back.").replace("{}", &dest), th.dim(), false);
+            if let Some(said) = nothing {
+                put("", said, th.dim(), true);
+            }
+            t.split('\n').for_each(|l| put("− ", l, th.strike(), true));
+            return (rows, of_snap);
         }
         // nothing to compare with is known: the snapshot as it is, and why
-        Some(Now::Unreadable) => put("", &tr("“{}” cannot be read now, so the snapshot is not compared with it.").replace("{}", &dest), th.error()),
-        Some(Now::Unchosen) => put("", tr("Choose the file to restore to (r): then what changed is shown."), th.dim()),
+        Some(Now::Unreadable) => put("", &tr("“{}” cannot be read now, so the snapshot is not compared with it.").replace("{}", &dest), th.error(), false),
+        Some(Now::Unchosen) => put("", tr("Choose the file to restore to (r): then what changed is shown."), th.dim(), false),
         None => {}
     }
-    t.split('\n').for_each(|l| put("", l, plain));
-    rows
+    if let Some(said) = nothing {
+        put("", said, th.dim(), true);
+    }
+    t.split('\n').for_each(|l| put("", l, plain, true));
+    (rows, of_snap)
 }
 
 /// `text` in rows of `w` columns at most, nothing of it left out: broken after a blank

@@ -38,7 +38,9 @@ fn paste(state: &mut EditorState, before: bool) {
         return;
     }
 
-    if let Some(stripped) = s.strip_prefix('\n') {
+    // (NotesVault) whole lines by a line break first, unless the clipboard says characters
+    let lines = if state.clip.charwise() { None } else { s.strip_prefix('\n') };
+    if let Some(stripped) = lines {
         let row = if before {
             state.cursor.row
         } else {

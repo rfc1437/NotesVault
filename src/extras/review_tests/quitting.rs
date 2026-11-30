@@ -905,3 +905,56 @@ fn a_screenshot_run_keeps_its_edits_and_writes_no_settings() {
     assert_eq!(fs::read_to_string(kept).unwrap(), "typed");
     assert!(!data.join("settings.json").exists(), "a screenshot run wrote the settings");
 }
+
+/// The window's close with an edit that only the snapshots can take, while the folder of
+/// its snapshots takes files and cannot be listed: a copy written there would be found by
+/// no file recovery after a new start. The window stays and asks, the edit is held as it
+/// was, and nothing is written there. Once the folder can be listed the window closes with
+/// the edit in one copy, which a vault opened anew lists for the file and reads. (The same
+/// keeping as the terminal's quit and stop: `Vault::keep_copies`.)
+#[cfg(unix)]
+#[test]
+fn a_close_is_held_while_the_file_recovery_could_not_list_the_copy_of_an_edit() {
+    use std::os::unix::fs::PermissionsExt;
+    let (vault, mut app) = Vault::open("quit-unlisted", &[("A.md", b"a")]);
+    fs::create_dir(vault.0.join("Sub")).unwrap();
+    fs::write(vault.0.join("Sub/N.md"), "n").unwrap();
+    app.rescan();
+    let rel = Path::new("Sub/N.md");
+    app.set_text(rel, "typed".into());
+    fs::remove_dir_all(vault.0.join("Sub")).unwrap();
+    let _ = fs::remove_dir_all(app.core.vault.recovery_dir().unwrap());
+    let folder = app.core.vault.snap_dir(rel).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let mode = |m: u32| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
+    let held = |dir: &Path| fs::read_dir(dir).unwrap().count();
+    app.error = None;
+    let mut win = Win::new();
+    mode(0o300);
+    // (not so for a user who may read every folder: then the copy is kept and found, as below)
+    if fs::read_dir(&folder).is_err() {
+        for round in 0..2 {
+            assert!(!win.close(&mut app), "{round}");
+            assert!(app.quit_ask && app.quit_settings.is_none(), "{round}");
+            assert!(app.shown_error().is_some_and(|e| e.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.shown_error());
+            assert!(app.core.vault.spares().is_empty() && app.core.vault.dirty().contains_key(rel), "{round}");
+            assert_eq!(app.core.vault.note(rel).unwrap().text, "typed", "{round}");
+            // (as on leaving the vault or the screenshot run: `stash_draft`)
+            assert!(!app.stash_draft(), "{round}");
+        }
+        mode(0o755);
+        assert_eq!(held(&folder), 0, "written where no one would find it");
+    }
+    mode(0o755);
+    assert!(win.close(&mut app), "{:?}", app.shown_error());
+    let [spare] = app.core.vault.spares() else { panic!("{:?}", app.core.vault.spares()) };
+    assert!(!spare.draft && spare.at.parent() == Some(&folder) && held(&folder) == 1, "{spare:?}");
+    assert_eq!(app.core.vault.note(rel).unwrap().text, "typed");
+    // a new start: listed for the file, and read
+    let again = notes_core::vault::Vault::open(vault.0.clone());
+    let files = again.snapshot_files();
+    assert!(matches!(&files[..], [e] if e.dests == [rel] && !e.legacy), "{files:?}");
+    let snaps = again.snapshots(rel);
+    assert_eq!((snaps[0].path.clone(), notes_core::snapshots::read_snap(&snaps[0].path).unwrap()), (spare.at.clone(), "typed".to_string()));
+    let _ = fs::remove_dir_all(app.core.vault.recovery_dir().unwrap());
+}

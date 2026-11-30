@@ -29,10 +29,15 @@ struct Run {
 
 impl Run {
     fn start(root: &Path, name: &str) -> Run {
+        Run::start_on(root, name, Path::new("Welcome.md"))
+    }
+
+    /// The same on a vault whose only note is `note` (it is the one shown).
+    fn start_on(root: &Path, name: &str, note: &Path) -> Run {
         let (vault, home) = (root.join(name).join("vault"), root.join(name).join("home"));
-        fs::create_dir_all(&vault).unwrap();
+        fs::create_dir_all(vault.join(note).parent().unwrap()).unwrap();
         fs::create_dir_all(&home).unwrap();
-        fs::write(vault.join("Welcome.md"), "hello").unwrap();
+        fs::write(vault.join(note), "hello").unwrap();
         let (master, slave) = pty();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mut from = File::from(master.try_clone().unwrap());
@@ -110,6 +115,20 @@ impl Run {
 
     fn note(&self) -> String {
         fs::read_to_string(self.vault.join("Welcome.md")).unwrap()
+    }
+
+    /// The program is stopped (as after Ctrl-z: the state `T` of the process).
+    fn is_stopped(&self) -> bool {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", self.child.id())).unwrap();
+        stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('T'))
+    }
+
+    /// Continue the stopped program (`fg`), and wait until it runs and has taken the
+    /// terminal again: a key sent before that would be the terminal's own (canonical mode
+    /// takes a Ctrl-z for itself), and never reach the program.
+    fn go_on(&self) {
+        self.signal(libc::SIGCONT);
+        wait("the program runs again", || !self.is_stopped() && modes(&self.slave) == (false, false));
     }
 }
 
@@ -315,5 +334,161 @@ fn a_quit_takes_keys_while_another_program_holds_the_settings() {
     assert_eq!(run.note(), "hello world again");
     let both = |d: &PathBuf| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md") && s.contains("Theirs"));
     assert!(run.data.iter().any(both), "{:?}", run.data.each_ref().map(|d| fs::read_to_string(d.join("settings.json"))));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A real stop (Ctrl-z) and a real quit with an edit that only the snapshots can take, of a
+/// note whose path is too long for the name of its snapshot folder: the copy is kept in a
+/// folder that says which note it is for, once for the same text; while that folder says
+/// another note the program is neither stopped nor left (the copy would be found for no
+/// file after a new start), and what the folder says stays; with that gone the program
+/// leaves well, and the vault opened anew lists the copy for the file in its file recovery.
+#[test]
+fn a_stop_and_a_quit_keep_a_long_paths_edit_only_where_the_file_recovery_finds_it() {
+    use notes_core::paths::path_bytes;
+    use notes_core::snapshots::{SNAP_PATH, snap_key};
+    let root = root("shutdown-long");
+    let (folder, file) = ("a".repeat(160), format!("{}.md", "b".repeat(120)));
+    let rel = PathBuf::from(&folder).join(&file);
+    let mut run = Run::start_on(&root, "0", &rel);
+    run.type_world();
+    run.keys(b"\x1b");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // neither the file nor a draft next to it can be written: a file stands where its folder was
+    let (sub, moved) = (run.vault.join(&folder), run.vault.join("moved aside"));
+    fs::rename(&sub, &moved).unwrap();
+    fs::write(&sub, "blocked").unwrap();
+    // the snapshot folder of the note, wherever the program keeps its data
+    let (key, shortened) = snap_key(&rel);
+    assert!(shortened);
+    let snaps = || -> Option<PathBuf> {
+        run.data.iter().flat_map(|d| fs::read_dir(d.join("recovery")).into_iter().flatten().flatten()).map(|vault| vault.path().join(&key)).find(|dir| dir.is_dir())
+    };
+    let copies = |dir: &Path| -> Vec<String> {
+        let mut all: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != SNAP_PATH).collect();
+        all.sort();
+        all
+    };
+    // stopped: the edit is in one copy there, and the folder says the note
+    run.keys(b"\x1a");
+    wait("the program is stopped", || run.is_stopped());
+    let dir = snaps().expect("a snapshot folder of the note");
+    let said = dir.join(SNAP_PATH);
+    let first = copies(&dir);
+    assert_eq!((first.len(), fs::read(&said).unwrap()), (1, path_bytes(&rel)));
+    assert_eq!(fs::read_to_string(dir.join(&first[0])).unwrap(), "hello world");
+    // continued and stopped again: the same copy stands for the same text
+    run.go_on();
+    run.keys(b"\x1a");
+    wait("the program is stopped again", || run.is_stopped());
+    assert_eq!((copies(&dir), fs::read(&said).unwrap()), (first.clone(), path_bytes(&rel)));
+    // the folder says another note now: not stopped, not left, and nothing of it changed
+    let other = path_bytes(&PathBuf::from(&folder).join(format!("{}.md", "c".repeat(120))));
+    fs::write(&said, &other).unwrap();
+    run.go_on();
+    run.keys(b"\x1a");
+    run.shows("that it was not stopped", "stopped:");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!run.is_stopped() && run.child.try_wait().unwrap().is_none());
+    for key in [b"\x1b", b"q"] {
+        run.keys(key);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    run.shows("the question", "Not quit: not all could be saved");
+    assert!(run.child.try_wait().unwrap().is_none(), "left with a copy the file recovery cannot find");
+    assert_eq!((copies(&dir), fs::read(&said).unwrap()), (first.clone(), other));
+    // nothing says whose folder it is: said anew, the edit kept there, and `q` leaves well
+    fs::remove_file(&said).unwrap();
+    run.keys(b"q");
+    let (status, after) = run.ended();
+    assert_eq!((status.code(), status.signal()), (Some(0), None), "{status:?} {after:?}");
+    assert!(find(&run.out(), b"notes-vault-tui:").is_none(), "{after:?}");
+    assert_eq!(fs::read(&said).unwrap(), path_bytes(&rel));
+    assert_eq!(fs::read_to_string(moved.join(&file)).unwrap(), "hello", "the edit is not on disk");
+    // a new start on the data the program left: the file recovery finds the copy for the file
+    fs::remove_file(&sub).unwrap();
+    fs::rename(&moved, &sub).unwrap();
+    let data = run.data.iter().find(|d| dir.starts_with(d)).unwrap().clone();
+    notes_core::test_hooks::DATA_DIR.set(Some(data));
+    let vault = notes_core::vault::Vault::open(run.vault.clone());
+    let listed = vault.snapshot_files();
+    assert!(matches!(&listed[..], [e] if e.dests == [rel.clone()] && !e.legacy && e.dirs == [dir.clone()]), "{listed:?}");
+    let newest = vault.snapshots(&rel);
+    assert_eq!(notes_core::snapshots::read_snap(&newest[0].path).unwrap(), "hello world");
+    notes_core::test_hooks::DATA_DIR.set(None);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A real stop (Ctrl-z) and a real quit with an edit that only the snapshots can take,
+/// while the folder of the note's snapshots takes files and cannot be listed: a copy
+/// written there would be found by no file recovery after a new start. The program is
+/// neither stopped nor left and writes nothing there; once the folder can be listed, `q`
+/// leaves well with the edit in one copy, which the vault opened anew lists for the file.
+#[test]
+fn a_stop_and_a_quit_are_held_while_the_snapshots_of_the_note_cannot_be_listed() {
+    use notes_core::snapshots::snap_key;
+    use notes_core::test_hooks::DATA_DIR;
+    use std::os::unix::fs::PermissionsExt;
+    let root = root("shutdown-unlisted");
+    let rel = Path::new("Sub/Welcome.md");
+    let mut run = Run::start_on(&root, "0", rel);
+    run.type_world();
+    run.keys(b"\x1b");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // neither the file nor a draft next to it can be written: a file stands where its folder was
+    let (sub, moved) = (run.vault.join("Sub"), run.vault.join("moved aside"));
+    fs::rename(&sub, &moved).unwrap();
+    fs::write(&sub, "blocked").unwrap();
+    // the snapshot folder of the note, wherever the program keeps its data: there, and closed
+    let folders = run.data.clone().map(|data| {
+        DATA_DIR.set(Some(data));
+        let folder = notes_core::vault::Vault::open(run.vault.clone()).recovery_dir().unwrap().join(snap_key(rel).0);
+        DATA_DIR.set(None);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    });
+    let mode = |m: u32| folders.iter().for_each(|f| fs::set_permissions(f, fs::Permissions::from_mode(m)).unwrap());
+    let copies = || -> Vec<PathBuf> { folders.iter().flat_map(|f| fs::read_dir(f).unwrap().map(|e| e.unwrap().path())).collect() };
+    mode(0o300);
+    run.keys(b"\x1a");
+    if fs::read_dir(&folders[0]).is_err() {
+        run.shows("that it was not stopped", "stopped:");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!run.is_stopped() && run.child.try_wait().unwrap().is_none());
+        for key in [b"\x1b", b"q"] {
+            run.keys(key);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        run.shows("the question", "Not quit: not all could be saved");
+        assert!(run.child.try_wait().unwrap().is_none(), "left with a copy the file recovery cannot find");
+        mode(0o755);
+        assert_eq!(copies(), Vec::<PathBuf>::new(), "written where no one would find it");
+    } else {
+        // (a user who may read every folder lists it: stopped with the copy, as below)
+        wait("the program is stopped", || run.is_stopped());
+        mode(0o755);
+        run.go_on();
+        run.keys(b"\x1b");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    // it can be listed: `q` tries again, keeps the edit there and leaves well
+    run.keys(b"q");
+    let (status, after) = run.ended();
+    assert_eq!((status.code(), status.signal()), (Some(0), None), "{status:?} {after:?}");
+    assert!(find(&run.out(), b"notes-vault-tui:").is_none(), "{after:?}");
+    let kept = copies();
+    assert_eq!((kept.len(), fs::read_to_string(&kept[0]).unwrap().as_str()), (1, "hello world"), "{kept:?}");
+    assert_eq!(fs::read_to_string(moved.join("Welcome.md")).unwrap(), "hello", "the edit is not on disk");
+    // a new start on the data the program left: the file recovery finds the copy for the file
+    fs::remove_file(&sub).unwrap();
+    fs::rename(&moved, &sub).unwrap();
+    let data = run.data.iter().find(|d| kept[0].starts_with(d)).unwrap().clone();
+    DATA_DIR.set(Some(data));
+    let vault = notes_core::vault::Vault::open(run.vault.clone());
+    let listed = vault.snapshot_files();
+    assert!(matches!(&listed[..], [e] if e.dests == [rel] && !e.legacy), "{listed:?}");
+    let newest = vault.snapshots(rel);
+    assert_eq!((newest[0].path.clone(), notes_core::snapshots::read_snap(&newest[0].path).unwrap()), (kept[0].clone(), "hello world".to_string()));
+    DATA_DIR.set(None);
     fs::remove_dir_all(&root).unwrap();
 }

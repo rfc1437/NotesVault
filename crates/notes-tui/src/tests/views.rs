@@ -232,7 +232,9 @@ fn a_snapshot_is_previewed_and_restored() {
     let dests: Vec<PathBuf> = vec!["Plan.md".into(), "Other.md".into()];
     let entry = notes_core::snapshots::SnapEntry { id: "old".into(), label: "Plan.md (kept by an earlier version)".into(), dests: dests.clone(), legacy: true, dirs: vec![snap1.parent().unwrap().to_path_buf()] };
     app.recovery = Some(crate::views::Rec { files: vec![entry], ..Default::default() });
-    typ(&mut app, "<Enter>jr");
+    typ(&mut app, "<Enter>j");
+    assert!(screen(&app).contains("first version"), "shown before it is restored");
+    typ(&mut app, "r");
     assert_eq!(picker(&app), Some(PKind::RestoreTo(dests)));
     typ(&mut app, "other<Enter>");
     assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::Restore { rel, .. })) if rel == Path::new("Other.md")));

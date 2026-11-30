@@ -280,7 +280,9 @@ impl Execute for Put {
             state.lines.push(Vec::new());
         }
         let cur = clamped(state);
-        if let Some(body) = text.strip_prefix('\n') {
+        // (whole lines by a line break first, unless the clipboard says these are characters)
+        let lines = if state.clip.charwise() { None } else { text.strip_prefix('\n') };
+        if let Some(body) = lines {
             let rows: Vec<Vec<char>> = body.split('\n').map(|l| l.chars().collect()).collect();
             let at = if self.before { cur.row } else { cur.row + 1 };
             insert_rows(&mut state.lines, at, (0..n).flat_map(|_| rows.iter().cloned()));

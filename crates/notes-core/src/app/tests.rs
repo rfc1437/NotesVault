@@ -1210,3 +1210,111 @@ fn a_lock_held_for_too_long_fails_the_save_and_a_stop_waits_for_it() {
     let (s, _) = Store::at(&data).load();
     assert!(s.smart_quotes && s.smart_dashes);
 }
+
+/// An edit that only the snapshots can take is kept there only where the file recovery will
+/// find it at the next start. A folder can take files and not list them (write and search,
+/// no read): a snapshot written into one, or into a folder under such a one, is there and
+/// is never shown. So it is by every way the app is left or stopped (`shutdown`, `end`,
+/// `keep_pending`, which all keep through `Vault::keep_copies`): the edit counts as kept
+/// nowhere and stays held as it is, nothing is written where no one would see it, however
+/// often it is tried; once the folder can be listed the edit is kept in one copy, which a
+/// vault opened anew lists for its file and reads. A copy made before stops counting when
+/// its folder can be listed no more, and stands for its text again once it can.
+#[cfg(unix)]
+#[test]
+fn an_edit_is_kept_with_the_snapshots_only_where_the_file_recovery_can_list_it() {
+    use crate::snapshots::read_snap;
+    use std::os::unix::fs::PermissionsExt;
+    for of_the_vault in [false, true] {
+        let dir = Dir::new(if of_the_vault { "unlisted-root" } else { "unlisted-folder" });
+        let docs = &mut ();
+        let mut core = Core::default();
+        core.start(docs);
+        core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+        *core.vault.watch_mut() = None;
+        let v = dir.0.join("Notes");
+        fs::create_dir(v.join("Sub")).unwrap();
+        fs::write(v.join("Sub/N.md"), "n").unwrap();
+        core.rescan(docs);
+        let n = Path::new("Sub/N.md");
+        // neither the file nor a draft next to it can be written: its folder is gone
+        core.run(Command::SetText { rel: n.into(), text: "typed".into() }, docs);
+        fs::remove_dir_all(v.join("Sub")).unwrap();
+        let folder = core.vault.snap_dir(n).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        // the folder of the note's snapshots, or the one of all the vault's, takes files
+        // and is passed through, and cannot be listed
+        let closed = if of_the_vault { core.vault.recovery_dir().unwrap() } else { folder.clone() };
+        let mode = |m: u32| fs::set_permissions(&closed, fs::Permissions::from_mode(m)).unwrap();
+        mode(0o300);
+        // (a user who may read every folder lists it all the same: what is asserted of each
+        // try is what goes with what was seen here, never the one because of the other)
+        let listed = fs::read_dir(&closed).is_ok();
+        assert!(fs::write(folder.join("probe"), "").is_ok() && fs::remove_file(folder.join("probe")).is_ok(), "it takes files");
+        type Leave = fn(&mut Core) -> (bool, Vec<Effect>);
+        let ways: [(&str, Leave); 3] = [
+            ("shutdown", |c| {
+                let (quit, fx) = c.shutdown(&mut ());
+                (quit == Quit::Saved, fx)
+            }),
+            ("end", |c| {
+                let (ended, fx) = c.end(Duration::ZERO, &mut ());
+                (ended.kept, fx)
+            }),
+            ("keep_pending", |c| c.keep_pending(&mut ())),
+        ];
+        let held = |core: &Core, why: &str| {
+            assert!(core.vault.dirty().contains_key(n), "{why}");
+            assert_eq!(core.vault.note(n).unwrap().text, "typed", "{why}");
+        };
+        if !listed {
+            for round in 0..2 {
+                for (way, leave) in &ways {
+                    let why = format!("{way}, {round}, of the vault: {of_the_vault}");
+                    let (kept, fx) = leave(&mut core);
+                    assert!(!kept, "kept where the file recovery cannot find it ({why})");
+                    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("“Sub/N.md” could not be saved anywhere"))), "{why}: {fx:?}");
+                    assert!(core.vault.spares().is_empty() && core.quit_held(Quit::Edits, docs), "{why}");
+                    held(&core, &why);
+                }
+            }
+            mode(0o755);
+            assert_eq!(names(&folder), [""; 0], "written where no one would find it");
+        }
+        mode(0o755);
+        // it can be listed: kept in one copy, by every way, and that copy stands for the text
+        for (way, leave) in &ways {
+            let (kept, fx) = leave(&mut core);
+            assert!(kept, "{way}: {fx:?}");
+            assert!(!core.quit_held(Quit::Edits, docs), "{way}");
+            held(&core, way);
+        }
+        let [spare] = core.vault.spares() else { panic!("{:?}", core.vault.spares()) };
+        let at = spare.at.clone();
+        assert!(!spare.draft && at.parent() == Some(&folder) && names(&folder).len() == 1, "{spare:?}");
+        // a new start: the file recovery lists that very file for the note, and reads it
+        let again = Vault::open(v.clone());
+        let files = again.snapshot_files();
+        assert!(matches!(&files[..], [e] if e.dests == [n] && !e.legacy && e.dirs == [folder.clone()]), "{files:?}");
+        let snaps = again.snapshots(n);
+        assert_eq!((snaps.len(), snaps[0].path.clone(), read_snap(&snaps[0].path).unwrap()), (1, at.clone(), "typed".to_string()));
+        // closed again: the copy made before is found no more, so it does not count, and no
+        // other is written; open again, it stands for the text as before
+        mode(0o300);
+        if fs::read_dir(&closed).is_err() {
+            for (way, leave) in &ways {
+                let (kept, _) = leave(&mut core);
+                assert!(!kept && core.vault.spares().is_empty() && core.quit_held(Quit::Edits, docs), "{way}");
+                held(&core, way);
+            }
+            mode(0o755);
+            assert_eq!(names(&folder).len(), 1, "another one written while it could not be listed");
+        }
+        mode(0o755);
+        let (quit, fx) = core.shutdown(docs);
+        assert_eq!(quit, Quit::Saved, "{fx:?}");
+        assert!(matches!(core.vault.spares(), [s] if s.at == at), "{:?}", core.vault.spares());
+        assert_eq!(names(&folder).len(), 1, "one copy of one text");
+        held(&core, "kept in a copy, and still here");
+    }
+}

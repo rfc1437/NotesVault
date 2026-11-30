@@ -71,6 +71,11 @@ and CI files, none of which the build needs.
      put it as `p` does (after the cursor's char, or as whole lines below). In normal mode
      it is put as `p` puts it (`Put`): upstream's `Paste` put whole lines above the last line
      where the cursor was on it. Visual mode is as upstream.
+   - *The kind of what the clipboard holds* (`ClipboardTrait::charwise`, false unless the
+     host's clipboard says otherwise): a text that begins with a line break is whole lines
+     to `p`/`P` (as `yy` leaves it there) unless the clipboard says it is characters, which
+     the host does for a text it copied itself; then it is put at the cursor, line break
+     and all, also by `.` and with a count.
    - *Word chars* are Unicode letters and digits, in the new motions and in upstream's
      `CharacterClass` (insert mode's `Ctrl-w`, `Ctrl-←/→`), which took only ASCII and stopped
      at every other letter; `normalize_shift` takes Shift from the char (`$` with Shift, `G`

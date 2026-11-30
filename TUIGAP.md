@@ -219,6 +219,15 @@ whether that is a limit of a terminal or something not built yet.
   snapshots, then a note's snapshots, newest first, with the snapshot shown; `r` restores it
   (asked first), `y` copies it (OSC 52), `D` shows what changed since (terminal only). Entries
   that an earlier version stored under an ambiguous name ask which file to restore to.
+  Both keys take what the screen showed of the snapshot selected, and nothing else: one that
+  was not drawn yet (keys typed ahead of the screen, a terminal too small, a sidebar or a
+  dialog over it) is neither restored nor copied, and one whose file holds other bytes by
+  then is shown again first. Shown means a row of the snapshot itself in sight: a line of
+  it, one it has in common with the file, one only it has. The legend of the changes, what is
+  said about the file it would go to, lines only the file has and empty rows are not, and in
+  a pane of two rows they can be all there is: `Ctrl-e` brings the snapshot into it. A
+  snapshot with nothing in it to see says so (`"The snapshot is empty."`), and that row
+  stands for it.
 
 ## Platform
 
@@ -256,7 +265,10 @@ whether that is a limit of a terminal or something not built yet.
   cannot be caught, the status bar says `"Signals cannot be caught: a lost connection may lose the last edits."`
 - **Supported — quitting.** `q` (or `Ctrl-c`) saves all first, as closing the window does;
   an edit a save cannot write (a conflict waits for its answer, the write fails) is kept in
-  a draft next to its file, else with the snapshots. Where an edit can be kept nowhere, or
+  a draft next to its file, else with the snapshots: there only where the file recovery
+  finds that very copy for the file at the next start and reads it (a folder that takes
+  files and cannot be listed keeps nothing that is found again, and nothing is written
+  into it). The same holds for `Ctrl-z` and for closing the window. Where an edit can be kept nowhere, or
   the settings and the tabs cannot be written, the program does not quit: it asks, over all
   else (the editor, the question about a file changed on disk), with why, in a box titled
   `"Not quit: not all could be saved"`. `y` quits all the same (what could not be saved is lost),
@@ -345,7 +357,10 @@ What the terminal has and the window does not:
   one register, as vim does) go out as OSC 52 and replace the system clipboard. Reading the
   system clipboard is not asked (few terminals answer): `p` pastes the editor's own register,
   and the terminal's paste (e.g. `Ctrl-Shift-v`) comes in as a bracketed paste: in insert mode
-  typed at the cursor, in normal mode put as `p` does, in visual mode over the selection. The terminal must allow OSC 52 (some ignore it or ask first). In **tmux** set
+  typed at the cursor, in normal mode put as `p` does, in visual mode over the selection. A
+  snapshot or a URL copied in the app goes out byte for byte and is put by `p`/`P` as the
+  characters it is, also where it begins with a line break (which of a yank says "whole
+  lines"), with `\n` for the line ends of its file. The terminal must allow OSC 52 (some ignore it or ask first). In **tmux** set
   `set -g set-clipboard on`: with tmux's default (`external`) the sequence is dropped (both
   checked with tmux 3.4).
 - **Both frontends at once.** The window and the terminal can run on the same vault at the

@@ -979,3 +979,79 @@ fn a_paste_event_in_normal_mode_is_a_put() {
     h.on_paste_event("V".into(), &mut st);
     assert_eq!(text(&st), "\nIone\nXab\nX\ntwo\nV");
 }
+
+/// A clipboard that says its text is characters (`ClipboardTrait::charwise`, the host's
+/// word for a text it copied itself): `p` and `P` put it at the cursor also where it begins
+/// with a line break, with a count and again by `.`, one undo step each. The same text held
+/// as a yank leaves it is whole lines; a yank of the editor makes the clipboard say so again;
+/// a paste event puts whole lines whatever was held before. Upstream's `Paste` and
+/// `PasteBefore` ask the same.
+#[test]
+fn a_clipboard_of_characters_is_put_at_the_cursor_whatever_it_begins_with() {
+    use crate::actions::{Execute, Paste, PasteBefore};
+    use crate::clipboard::ClipboardTrait;
+    /// What a host holds: the text, and whether it is characters as they are.
+    #[derive(Clone, Default)]
+    struct Kind(std::rc::Rc<std::cell::RefCell<(String, bool)>>);
+    impl ClipboardTrait for Kind {
+        fn set_text(&mut self, text: String) {
+            *self.0.borrow_mut() = (text, false);
+        }
+        fn get_text(&mut self) -> String {
+            self.0.borrow().0.clone()
+        }
+        fn charwise(&mut self) -> bool {
+            self.0.borrow().1
+        }
+    }
+    let clip = Kind::default();
+    let copied = |text: &str| *clip.0.borrow_mut() = (text.to_string(), true);
+    let (mut h, mut st) = ed("abcd\nsecond", 0, 0);
+    st.set_clipboard(clip.clone());
+    copied("\nTitle");
+    typ(&mut h, &mut st, "p");
+    assert_eq!((text(&st).as_str(), st.cursor), ("a\nTitlebcd\nsecond", Index2::new(0, 1)));
+    typ(&mut h, &mut st, "u");
+    assert_eq!(text(&st), "abcd\nsecond");
+    typ(&mut h, &mut st, "gg0.");
+    assert_eq!(text(&st), "a\nTitlebcd\nsecond", "`.` asks the clipboard again");
+    typ(&mut h, &mut st, "ugg0P");
+    assert_eq!(text(&st), "\nTitleabcd\nsecond");
+    typ(&mut h, &mut st, "ugg02p");
+    assert_eq!(text(&st), "a\nTitle\nTitlebcd\nsecond");
+    typ(&mut h, &mut st, "ugg03.");
+    assert_eq!(text(&st), "a\nTitle\nTitle\nTitlebcd\nsecond");
+    typ(&mut h, &mut st, "u");
+    assert_eq!(text(&st), "abcd\nsecond");
+    // the same text as a yank leaves it: whole lines, below and above
+    clip.0.borrow_mut().1 = false;
+    typ(&mut h, &mut st, "gg0p");
+    assert_eq!((text(&st).as_str(), st.cursor), ("abcd\nTitle\nsecond", Index2::new(1, 0)));
+    typ(&mut h, &mut st, "uggP");
+    assert_eq!(text(&st), "Title\nabcd\nsecond");
+    typ(&mut h, &mut st, "u");
+    // a yank of the editor is the editor's again: `yy` after a text of characters
+    copied("\nTitle");
+    typ(&mut h, &mut st, "ggyyp");
+    assert_eq!((text(&st).as_str(), clip.0.borrow().clone()), ("abcd\nabcd\nsecond", ("\nabcd".to_string(), false)));
+    typ(&mut h, &mut st, "u");
+    // and so is a paste event: whole lines below, whatever was held
+    copied("\nTitle");
+    h.on_paste_event("\nX".into(), &mut st);
+    assert_eq!(text(&st), "abcd\nX\nsecond");
+    typ(&mut h, &mut st, "u");
+    // upstream's own puts
+    copied("\nT");
+    st.cursor = Index2::new(0, 0);
+    Paste.execute(&mut st);
+    assert_eq!(text(&st), "a\nTbcd\nsecond");
+    typ(&mut h, &mut st, "u");
+    st.cursor = Index2::new(0, 1);
+    PasteBefore.execute(&mut st);
+    assert_eq!(text(&st), "a\nTbcd\nsecond");
+    typ(&mut h, &mut st, "u");
+    clip.0.borrow_mut().1 = false;
+    st.cursor = Index2::new(0, 0);
+    Paste.execute(&mut st);
+    assert_eq!(text(&st), "abcd\nT\nsecond");
+}

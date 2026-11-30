@@ -51,6 +51,15 @@ pub trait ClipboardTrait {
 
     /// Retrieves text from the clipboard.
     fn get_text(&mut self) -> String;
+
+    /// (NotesVault) The text held is characters as they are, also where it begins with a
+    /// line break. Such a beginning says "whole lines" of what the editor yanks (`yy`), and
+    /// `p`/`P` put it as lines; a text the host put there itself (copied from elsewhere, not
+    /// yanked) may begin with one and still be characters: put at the cursor, line break and
+    /// all. Asked with every put, so `.` and a count put it the same way while it is held.
+    fn charwise(&mut self) -> bool {
+        false
+    }
 }
 
 /// A clipboard for the editor.
@@ -95,6 +104,10 @@ impl ClipboardTrait for Clipboard {
 
     fn get_text(&mut self) -> String {
         self.0.borrow_mut().get_text()
+    }
+
+    fn charwise(&mut self) -> bool {
+        self.0.borrow_mut().charwise()
     }
 }
 

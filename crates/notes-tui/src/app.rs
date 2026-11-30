@@ -274,6 +274,9 @@ pub struct App {
     pub(crate) recovery_text: RefCell<Option<crate::views::SnapText>>,
     /// the rows the file recovery shows of it, and what they were made of (`recovery_rows`)
     pub(crate) recovery_shown: RefCell<Option<crate::views::Shown>>,
+    /// what a frame last showed of a snapshot there (`recovery_presented`): what is restored
+    /// and copied, whatever was read or laid out since for a key
+    pub(crate) recovery_seen: RefCell<Option<crate::views::Seen>>,
 }
 
 impl App {
@@ -323,6 +326,7 @@ impl App {
             table: RefCell::new(None),
             recovery_text: RefCell::new(None),
             recovery_shown: RefCell::new(None),
+            recovery_seen: RefCell::new(None),
         }
     }
 

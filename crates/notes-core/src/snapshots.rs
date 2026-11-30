@@ -48,19 +48,30 @@ pub fn snapshot_meta(path: &Path) -> Option<fs::Metadata> {
     fs::symlink_metadata(path).ok().filter(|m| m.is_file())
 }
 
-/// The text of a snapshot, if it is (still) a file of its own: what stands under its name
-/// may have changed since the folder was listed. A link is not followed, and nothing that
-/// is no file is read (a pipe would never answer).
+/// A snapshot opened to be read, if it is (still) a file of its own: what stands under its
+/// name may have changed since the folder was listed. A link is not followed, and nothing
+/// that is no file is opened (a pipe would never answer).
+fn open_snap(path: &Path) -> std::io::Result<fs::File> {
+    if snapshot_meta(path).is_none() {
+        return Err(std::io::Error::other("not a snapshot file"));
+    }
+    open_regular(path, fs::OpenOptions::new().read(true), false)
+}
+
+/// The text of a snapshot, if it is (still) a file of its own (`open_snap`).
 pub fn read_snap(path: &Path) -> std::io::Result<String> {
     use std::io::Read as _;
-    let no_file = || std::io::Error::other("not a snapshot file");
-    if snapshot_meta(path).is_none() {
-        return Err(no_file());
-    }
-    let mut file = open_regular(path, fs::OpenOptions::new().read(true), false)?;
     let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    open_snap(path)?.read_to_string(&mut text)?;
     Ok(text)
+}
+
+/// The snapshot at `path` holds exactly `text` now, read as the file recovery reads it
+/// (`read_snap`: a file of its own in a folder of its own, a link not followed).
+pub fn snap_holds(path: &Path, text: &[u8]) -> bool {
+    use std::io::Read as _;
+    let mut bytes = vec![];
+    open_snap(path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == text
 }
 
 /// A snapshot's second as the local date and time, as the picker shows it.
@@ -160,6 +171,21 @@ pub struct SnapEntry {
 
 /// In the snapshot folder of a note with a long path: that path.
 pub const SNAP_PATH: &str = "path";
+
+/// What a snapshot folder says of the note it is for (`SNAP_PATH`), read as everyone reads
+/// it who asks which note a folder with a shortened name belongs to: the one that writes a
+/// snapshot there (`Vault::snap_new`), the one that counts a copy kept there as kept, and
+/// the list of the file recovery. Only of a file of its own, and without ever waiting for
+/// it (`open_regular`): a link is not followed, and a pipe, a folder or nothing under that
+/// name says nothing. Nor does a file larger than any path is: it is not read to its end.
+pub fn snap_said(dir: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    const MOST: u64 = 1 << 16;
+    let file = open_regular(&dir.join(SNAP_PATH), fs::OpenOptions::new().read(true), false).ok()?;
+    let mut said = vec![];
+    file.take(MOST + 1).read_to_end(&mut said).ok()?;
+    (said.len() as u64 <= MOST).then_some(said)
+}
 
 /// What a line of `line_diff` is: in both texts, only in the old one, only in the new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
