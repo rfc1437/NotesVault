@@ -457,3 +457,246 @@ fn a_move_in_a_long_view_reads_the_rows_in_sight_only() {
 fn selected_in(s: &str) -> Vec<&str> {
     s.lines().filter_map(|l| l.split_whitespace().next().filter(|w| w.starts_with("N0"))).take(4).collect()
 }
+
+// ---------- a view embedded in a note, and the link moved to in that note ----------
+
+/// The notes written into the vault of `app` as another program would write them.
+fn written(d: &Dir, app: &mut App, files: &[(&str, &str)]) {
+    for (f, t) in files {
+        fs::write(d.vault().join(f), t).unwrap();
+        changed_outside(app, f);
+    }
+}
+
+/// What the keys `keys` and the drawing after them cost: the views made (`MAKES`), the
+/// cells made into text (`CELLS`), the characters measured and put in rows (`read::work`),
+/// and the screen.
+fn cost(app: &mut App, keys: &str) -> (usize, usize, usize, String) {
+    (MAKES.set(0), CELLS.set(0), crate::read::work::take_laid());
+    typ(app, keys);
+    app.tick(Instant::now());
+    let s = screen(app);
+    (MAKES.get(), CELLS.get(), crate::read::work::take_laid(), s)
+}
+
+/// What the note's place shows as moved to: the cells marked, row by row (not the name of
+/// the view a base shows, which is marked in its own line and stands between blanks).
+fn moved_to(app: &App) -> Vec<String> {
+    let (b, m) = (buffer(app), app.areas().unwrap().main);
+    let row = |y: u16| (m.x..m.right()).filter(|x| b[(*x, y)].modifier.contains(Modifier::REVERSED)).map(|x| b[(x, y)].symbol()).collect::<String>();
+    (m.y..m.bottom()).map(row).filter(|r| !r.is_empty() && !r.starts_with(' ')).map(|r| r.trim_end().to_string()).collect()
+}
+
+/// The row of a base shown as moved to: its cells (the line between them left out), and
+/// that nothing else is.
+fn row_moved_to(app: &App) -> Vec<String> {
+    let rows = moved_to(app);
+    assert_eq!(rows.len(), 1, "one row is moved to: {rows:?}\n{}", screen(app));
+    rows[0].split('│').map(|c| c.trim().to_string()).collect()
+}
+
+const LONG_LINK: &str = "a link whose text is long enough to be wrapped over two rows of the note in the place it is shown at";
+
+/// A note of a property, a link wrapped over two rows, a task, the view `embed` and a link
+/// after it, over `n` items, shown in the reading view beside the right sidebar.
+fn embedding(test: &str, n: usize, base: &str, embed: &str, w: u16, h: u16) -> (Dir, App) {
+    let (d, mut app) = listed(test, n, base, w, h);
+    let note = format!("---\nstatus: open\n---\nSee [[Items/N0005|{LONG_LINK}]] and [[Items/N0002]].\n\n- [ ] a task\n\n{embed}\n\nafter it [[Items/N0003|the last link]]\n");
+    written(&d, &mut app, &[("Welcome.md", &note)]);
+    app.right = true;
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    (d, app)
+}
+
+/// Audit 9. A move from link to link in a note that embeds a view of 1000 rows makes no
+/// page, no view and no cell of it again (each `n` made the page anew: the view computed and
+/// every cell of it made into text twice, 4000 for 1000 rows of two columns). The link
+/// moved to is marked where the note is drawn, in the rows in sight: a property, a link
+/// wrapped over two rows, a task, the rows of the view (whole, which no row of an embedded
+/// view was shown as before), forwards and backwards and around the ends. Scrolling, the
+/// find, another panel focused and the screen drawn anew cost as little, and so does Enter
+/// on the row moved to, which opens that row's note.
+#[test]
+fn a_move_from_link_to_link_makes_no_view_embedded_in_the_note_again() {
+    let (_d, mut app) = embedding("base-embed-moves", 1000, LIST, "![[List.base]]", 90, 22);
+    let (makes, cells, laid, s) = cost(&mut app, "");
+    assert!(s.contains("▦ List.base") && s.contains("N0001"), "{s}");
+    assert_eq!((makes, cells), (1, 4000), "the page is made once: each cell for the widths, each for its line");
+    assert!(laid > 4000 && moved_to(&app).is_empty(), "{laid}");
+    let page = app.page().unwrap();
+    assert_eq!(page.links.len(), 4 + 1000 + 1);
+    // what a key costs from here on: nothing of the view, and of the note no more than the
+    // signs in sight (the page itself took `laid` of them)
+    let sight = 90 * 22;
+    let free = |app: &mut App, keys: &str| {
+        let (makes, cells, laid, s) = cost(app, keys);
+        assert_eq!((makes, cells), (0, 0), "after {keys}: no view made, no cell read\n{s}");
+        assert!(laid <= sight, "after {keys}: {laid} signs laid out");
+        assert!(Rc::ptr_eq(&page, &app.page().unwrap()), "after {keys}: the page is the one made first");
+        s
+    };
+    // forwards: the property, the link in its two rows, the next link, the task
+    free(&mut app, "n");
+    assert_eq!(moved_to(&app), ["status"]);
+    free(&mut app, "n");
+    let rows = moved_to(&app);
+    assert_eq!((rows.len(), rows.join(" ")), (2, LONG_LINK.to_string()), "both rows of the link");
+    free(&mut app, "n");
+    assert_eq!(moved_to(&app), ["Items/N0002"]);
+    free(&mut app, "n");
+    assert_eq!(moved_to(&app), ["[ ]"]);
+    // the rows of the view, each whole
+    for i in 1..=6 {
+        free(&mut app, "n");
+        assert_eq!(row_moved_to(&app), [name(i), i.to_string()]);
+    }
+    // backwards again, over the task and the link of two rows
+    free(&mut app, "NN");
+    assert_eq!(row_moved_to(&app), [name(4), "4".to_string()]);
+    free(&mut app, "NNNN");
+    assert_eq!(moved_to(&app), ["[ ]"]);
+    free(&mut app, "NN");
+    assert_eq!(moved_to(&app).join(" "), LONG_LINK);
+    // around the top to the last link, 1000 rows further down, and to the last row
+    let s = free(&mut app, "NN");
+    assert_eq!(moved_to(&app), ["the last link"], "{s}");
+    assert!(s.contains("N1000") && !s.contains("N0001"));
+    free(&mut app, "N");
+    assert_eq!(row_moved_to(&app), [name(1000), "1000".to_string()]);
+    // scrolled, found in, another panel focused, drawn anew: the same page
+    let s = free(&mut app, "kkjgg");
+    assert!(s.contains("N0001") && moved_to(&app).is_empty(), "the row moved to is out of sight: {s}");
+    let s = free(&mut app, "/N0777");
+    assert!(s.contains("1 / 1") && s.contains("N0777"), "{s}");
+    free(&mut app, "<Enter><Esc>");
+    assert!(app.find.is_none());
+    free(&mut app, "<Tab>");
+    assert_eq!(app.focus, crate::app::Focus::Right);
+    free(&mut app, "<S-Tab><C-l>G");
+    assert_eq!((app.focus, row_moved_to(&app)), (crate::app::Focus::Main, vec![name(1000), "1000".to_string()]));
+    // Enter opens the row shown as moved to, and reads nothing of the view for it
+    let (makes, cells, _, s) = cost(&mut app, "<Enter>");
+    assert_eq!((makes, cells, open_tab(&app)), (0, 0, Tab::Note("Items/N1000.md".into())), "{s}");
+    // (one page is kept, that of what is shown: shown again, the note is made once)
+    let (makes, _, _, s) = cost(&mut app, "H");
+    assert_eq!((makes, open_tab(&app)), (1, Tab::Note("Welcome.md".into())), "{s}");
+    let (makes, cells, ..) = cost(&mut app, "nnnnnNjk<C-l>");
+    assert_eq!((makes, cells), (0, 0));
+}
+
+/// Audit 9, where the note is made again: what it is made of changed, and it is made once
+/// for that, with the link moved to still marked in it. A task of the note checked, an item
+/// of the view written by another program, the base written by another program, another
+/// width; and between two of these a move costs nothing again.
+#[test]
+fn a_note_with_an_embedded_view_is_made_again_once_for_what_changed() {
+    let (d, mut app) = embedding("base-embed-changes", 40, LIST, "![[List.base]]", 90, 40);
+    cost(&mut app, "");
+    let free = |app: &mut App, keys: &str| {
+        let (makes, cells, _, s) = cost(app, keys);
+        assert_eq!((makes, cells), (0, 0), "after {keys}:\n{s}");
+    };
+    // the task is checked (Enter on it): the note is another text
+    free(&mut app, "nnnn");
+    assert_eq!(moved_to(&app), ["[ ]"]);
+    let (makes, _, _, s) = cost(&mut app, "<Enter>");
+    assert!(makes == 1 && s.contains("[x] a task") && moved_to(&app) == ["[x]"], "{makes}: {s}");
+    free(&mut app, "nn");
+    assert_eq!(row_moved_to(&app), [name(2), "2".to_string()]);
+    // an item is written by another program: its row shows it, the row moved to is the same
+    MAKES.set(0);
+    written(&d, &mut app, &[("Items/N0002.md", "---\ntags: [item]\ngroup: g0\nsize: 777\n---\n")]);
+    assert_eq!((row_moved_to(&app), MAKES.get()), (vec![name(2), "777".to_string()], 1));
+    free(&mut app, "n");
+    assert_eq!(row_moved_to(&app), [name(3), "3".to_string()]);
+    // the base is written by another program (the larger items only, the size first): the
+    // third row is another item (after N0002 with its new size, and N0031), and Enter
+    // opens the one shown there
+    MAKES.set(0);
+    written(&d, &mut app, &[("List.base", "filters:\n  and:\n    - file.hasTag(\"item\")\n    - size > 30\nviews:\n  - type: table\n    name: Large\n    order: [size, file.name]\n    sort:\n      - property: file.name\n        direction: ASC\n")]);
+    let s = screen(&app);
+    assert!(s.contains(" Large ") && !s.contains("N0030"), "{s}");
+    assert_eq!((row_moved_to(&app), MAKES.get()), (vec!["32".to_string(), name(32)], 1), "{s}");
+    free(&mut app, "n");
+    assert_eq!(row_moved_to(&app), ["33".to_string(), name(33)]);
+    // another width: made at it, the row whole in its new place
+    let before = buffer(&app);
+    let (makes, _, _, s) = { app.resize(64, 40); cost(&mut app, "") };
+    assert_eq!((makes, row_moved_to(&app)), (1, vec!["33".to_string(), name(33)]), "{s}");
+    assert!(find(&before, "N0033") != find(&buffer(&app), "N0033"), "the row stands elsewhere");
+    free(&mut app, "nN<C-l>");
+    typ(&mut app, "<Enter>");
+    assert_eq!(open_tab(&app), Tab::Note("Items/N0033.md".into()));
+}
+
+/// Audit 9, a view that reads the clock: a move in the note makes it again no more than a
+/// plain one, the day that passes makes it again once (without a key), with its new row and
+/// the link moved to as it was. Under the editor the note is not made, whatever is typed
+/// and whatever the clock says; the reading view shown again is made once, as it is then.
+#[test]
+fn an_embedded_view_of_today_is_made_again_by_the_day_and_not_by_a_move() {
+    clock("2026-12-02T23:59:50[UTC]");
+    let (_d, mut app) = embedding("base-embed-clock", 6, TIMED, "![[List.base]]", 90, 30);
+    let (makes, _, _, s) = cost(&mut app, "");
+    assert!(makes == 1 && s.contains("N0002") && !s.contains("N0003"), "{s}");
+    assert_eq!(cost(&mut app, "nnnnnn").0, 0, "a move makes no view of today again");
+    assert_eq!(row_moved_to(&app)[0], name(2));
+    // some seconds of the same day: nothing
+    clock("2026-12-02T23:59:58[UTC]");
+    assert!(!idle(&mut app) && cost(&mut app, "N").0 == 0);
+    assert_eq!(row_moved_to(&app)[0], name(1));
+    // the next day: made again with its third row, the row moved to marked still
+    clock("2026-12-03T00:00:00[UTC]");
+    assert!(idle(&mut app));
+    let (makes, _, _, s) = cost(&mut app, "");
+    assert!(makes == 1 && s.contains("N0003") && s.contains("Dec 3, 2026"), "{makes}: {s}");
+    assert_eq!(row_moved_to(&app)[0], name(1));
+    assert_eq!(cost(&mut app, "nn").0, 0);
+    assert_eq!(row_moved_to(&app)[0], name(3));
+    // the editor over it: typing and another day make no view; the reading view again does
+    let (makes, cells, ..) = cost(&mut app, "eGA more<Esc>");
+    assert!(app.editor().is_some() && (makes, cells) == (0, 0), "{makes} views, {cells} cells under the editor");
+    clock("2026-12-04T00:00:00[UTC]");
+    let (makes, cells, ..) = cost(&mut app, "A text<Esc>");
+    assert_eq!((makes, cells), (0, 0));
+    let (makes, _, _, s) = cost(&mut app, "<Esc>");
+    assert!(app.editor().is_none() && makes == 1 && s.contains("N0004") && s.contains("more text"), "{makes}: {s}");
+    TEST_NOW.with(|n| *n.borrow_mut() = None);
+}
+
+/// Audit 9, the other places a view is shown in a note: one of its views by its name (the
+/// one not named is not made), a view written in the note itself, one in a note embedded,
+/// one in a card of a canvas. Each is made once, each row moved to is marked whole and is
+/// the note Enter opens, and no move makes a view or reads a cell again.
+#[test]
+fn a_move_makes_no_view_again_wherever_the_note_shows_one() {
+    let code = "```base\nfilters:\n  and:\n    - file.hasTag(\"item\")\nviews:\n  - type: table\n    name: Code\n    order: [file.name, size]\n    sort:\n      - property: file.name\n        direction: ASC\n```";
+    let card = serde_json::json!({"nodes": [{"id": "t", "type": "text", "x": 0, "y": 0, "width": 300, "height": 300, "text": format!("a card\n\n{code}")}], "edges": []}).to_string();
+    // (the embed, the tab shown, the links before the rows of the view, the first row's cells)
+    let cases: [(&str, &str, usize, &[&str]); 4] = [
+        ("![[List.base#Groups]]", "Welcome.md", 4, &["N0001", "1"]),
+        (code, "Welcome.md", 4, &["N0001", "1"]),
+        ("![[Inner]]", "Welcome.md", 5, &["N0001", "1"]),
+        ("see the board", "Board.canvas", 0, &["N0001", "1"]),
+    ];
+    for (k, (embed, tab, before, first)) in cases.into_iter().enumerate() {
+        let (d, mut app) = embedding(&format!("base-embed-where-{k}"), 300, LIST, embed, 90, 24);
+        MAKES.set(0);
+        written(&d, &mut app, &[("Inner.md", code), ("Board.canvas", &card)]);
+        app.run(Command::Open { rel: tab.into(), new_tab: false });
+        let s = screen(&app);
+        assert_eq!(MAKES.get(), 1, "{embed}: one view, made once\n{s}");
+        assert_eq!(s.contains("▾ g0  100"), k == 0, "the view named: {s}");
+        let page = app.page().unwrap();
+        let moves = format!("{}n", "n".repeat(before));
+        let (makes, cells, _, s) = cost(&mut app, &moves);
+        assert_eq!((makes, cells, app.view().link), (0, 0, Some(before)), "{embed}:\n{s}");
+        assert_eq!(row_moved_to(&app), first, "{embed}:\n{s}");
+        let (makes, cells, _, s) = cost(&mut app, "nnNnn<C-l>jk");
+        assert_eq!((makes, cells), (0, 0), "{embed}");
+        assert_eq!(row_moved_to(&app), ["N0004", "4"], "{embed}:\n{s}");
+        assert!(Rc::ptr_eq(&page, &app.page().unwrap()));
+        let (makes, cells, ..) = cost(&mut app, "<Enter>");
+        assert_eq!((makes, cells, open_tab(&app)), (0, 0, Tab::Note("Items/N0004.md".into())), "{embed}");
+    }
+}

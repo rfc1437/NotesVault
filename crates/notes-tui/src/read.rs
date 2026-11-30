@@ -4,8 +4,10 @@
 //! What a terminal cannot draw (pictures, PDFs, sound, diagrams) is a line that names it; a
 //! base is its view as a table of text (`crate::base`), a canvas an outline of its cards
 //! (`canvas_page`). The task boxes and the properties of the note are moved to like its
-//! links, to be checked and edited. What the user folded (`folds`) is left out, as the
-//! window leaves it out. What is found in the page (`Page::find`) is looked for in its texts
+//! links, to be checked and edited: the one moved to is no part of the page, it is marked
+//! where the page is drawn, in the rows in sight (`Link::shown`), so moving from one to the
+//! next makes no page again. What the user folded (`folds`) is left out, as the window
+//! leaves it out. What is found in the page (`Page::find`) is looked for in its texts
 //! as they are before they are wrapped (`Text`), and shown in the rows they are wrapped to.
 //! A row ends, and a text is cut, between two characters as they are seen (`glyphs`), each
 //! as wide as the screen draws it.
@@ -41,11 +43,23 @@ pub enum Target {
     Prop(String),
 }
 
-/// A link (or task box) of the page, and the row its text starts on.
+/// A link (or task box) of the page, and the row its text starts on. `shown`: what is marked
+/// of the page while it is the one moved to, in the order of the rows (row, start, end:
+/// bytes of the row's text) — its text in every row it is wrapped to, the box of a task, the
+/// key of a property, the row of a base.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     pub row: usize,
     pub target: Target,
+    pub shown: Vec<(usize, usize, usize)>,
+}
+
+impl Link {
+    /// What is marked of the row `row` while this is the link moved to.
+    pub fn shown_in(&self, row: usize) -> &[(usize, usize, usize)] {
+        let from = self.shown.partition_point(|p| p.0 < row);
+        &self.shown[from..from + self.shown[from..].partition_point(|p| p.0 == row)]
+    }
 }
 
 /// Bytes of a `Text` as they stand in a row of the page: `len` of them from byte `at` of
@@ -186,11 +200,10 @@ fn lay() {
 /// names them.
 const EMBED_DEPTH: u8 = 1;
 
-/// The page of the note `rel` (its title, then its text), `width` columns wide; the link
-/// `sel` is shown selected.
+/// The page of the note `rel` (its title, then its text), `width` columns wide.
 #[cfg(test)]
-pub fn page(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Option<usize>) -> Page {
-    page_with(vault, rel, width, theme, sel, &[], &|r| vault.doc_text(r))
+pub fn page(vault: &Vault, rel: &Path, width: usize, theme: Theme) -> Page {
+    page_with(vault, rel, width, theme, &[], &|r| vault.doc_text(r))
 }
 
 /// The text of a canvas or base, by its file: asked of whoever holds the documents
@@ -199,9 +212,9 @@ pub type DocText<'a> = &'a dyn Fn(&Path) -> Option<String>;
 
 /// `page`, with what is folded at these lines of the note left out (`md::fold_end`; a
 /// callout's line opens or closes it). `docs`: the text of a canvas or base embedded in it.
-pub fn page_with(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Option<usize>, folds: &[usize], docs: DocText) -> Page {
+pub fn page_with(vault: &Vault, rel: &Path, width: usize, theme: Theme, folds: &[usize], docs: DocText) -> Page {
     let text = vault.note(rel).map(|n| n.text.as_str()).unwrap_or("");
-    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds, ix: None, this: rel, src: None, docs };
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds, ix: None, this: rel, src: None, docs };
     let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
     b.blank_line();
@@ -214,11 +227,11 @@ pub fn page_with(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Opt
     b.page
 }
 
-/// The canvas `rel` (its text `text`) as an outline of its cards, `width` columns wide, the
-/// link `sel` selected: headed as what it is, its layout not shown. `docs`: the text of a
-/// base embedded in a card of it.
-pub fn canvas_page(vault: &Vault, rel: &Path, text: &str, width: usize, theme: Theme, sel: Option<usize>, docs: DocText) -> Page {
-    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
+/// The canvas `rel` (its text `text`) as an outline of its cards, `width` columns wide:
+/// headed as what it is, its layout not shown. `docs`: the text of a base embedded in a card
+/// of it.
+pub fn canvas_page(vault: &Vault, rel: &Path, text: &str, width: usize, theme: Theme, docs: DocText) -> Page {
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
     let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
     b.emit(&[piece(notes_core::i18n::tr("Outline of a canvas — its layout is not shown."), theme.dim(), None)], vec![], vec![]);
@@ -292,11 +305,13 @@ fn pieces_width(pieces: &[Piece]) -> usize {
     cols(&pieces.iter().flat_map(|p| p.text.chars().map(shown_char)).collect::<String>())
 }
 
-/// Lines, the row each link in them starts on, and the text they are wrapped from (`first`
-/// and the pieces; its rows counted from the first of these lines).
+/// Lines, the row each link in them starts on, what of each row is of a link (the link, the
+/// row, start and end: bytes of the row's text; in the order of the rows), and the text they
+/// are wrapped from (`first` and the pieces; its rows counted from the first of these lines).
 struct Wrapped {
     lines: Vec<Line<'static>>,
     links: Vec<(usize, usize)>,
+    shown: Vec<(usize, usize, usize, usize)>,
     text: Text,
 }
 
@@ -329,6 +344,9 @@ struct Rows<'a> {
     links: Vec<(usize, usize)>,
     met: std::collections::HashSet<usize>,
     last: Option<usize>,
+    /// what of each row is of a link (`Wrapped::shown`): every character put that starts in
+    /// a piece of it, the blanks between its words too
+    marked: Vec<(usize, usize, usize, usize)>,
 }
 
 impl Rows<'_> {
@@ -359,6 +377,12 @@ impl Rows<'_> {
             }
         }
         let s = &self.shown[g.a..g.b];
+        if let Some(l) = p.link {
+            match self.marked.last_mut() {
+                Some(m) if m.0 == l && m.1 == row && m.3 == self.at => m.3 += s.len(),
+                _ => self.marked.push((l, row, self.at, self.at + s.len())),
+            }
+        }
         match self.cur.last_mut() {
             Some(sp) if sp.style == p.style && !sp.content.is_empty() => sp.content.to_mut().push_str(s),
             _ => self.cur.push(Span::styled(s.to_string(), p.style)),
@@ -408,6 +432,7 @@ fn wrap(pieces: &[Piece], cols: usize, first: Vec<Span<'static>>, rest: Vec<Span
         links: vec![],
         met: Default::default(),
         last: None,
+        marked: vec![],
     };
     // the words, each a run of characters without a blank, and the blanks between them:
     // those before a word are shown with it, or are what the row ends at
@@ -449,16 +474,12 @@ fn wrap(pieces: &[Piece], cols: usize, first: Vec<Span<'static>>, rest: Vec<Span
         }
     }
     r.lines.push(Line::from(r.cur));
-    Wrapped { lines: r.lines, links: r.links, text: r.text }
+    Wrapped { lines: r.lines, links: r.links, shown: r.marked, text: r.text }
 }
 
-/// Text cut or filled with blanks to `w` columns.
-fn fit(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
-    fit_kept(spans, w).0
-}
-
-/// `fit`, and how many bytes of the text are kept (before the blanks it is filled with):
-/// cut before the first character as it is seen (`glyphs`) that has no room, not inside it.
+/// Text cut or filled with blanks to `w` columns, and how many bytes of the text are kept
+/// (before the blanks it is filled with): cut before the first character as it is seen
+/// (`glyphs`) that has no room, not inside it.
 fn fit_kept(spans: Vec<Span<'static>>, w: usize) -> (Vec<Span<'static>>, usize) {
     let mut out = vec![];
     let mut at = 0;
@@ -488,7 +509,6 @@ fn fit_kept(spans: Vec<Span<'static>>, w: usize) -> (Vec<Span<'static>>, usize) 
 struct Builder<'a> {
     vault: &'a Vault,
     theme: Theme,
-    sel: Option<usize>,
     width: usize,
     /// what stands before every line here: the bars of the embeds and callouts it is in
     pre: Vec<Span<'static>>,
@@ -543,10 +563,13 @@ impl Builder<'_> {
         f.extend(first);
         let mut r = self.pre.clone();
         r.extend(rest);
-        let Wrapped { lines, links, mut text } = wrap(pieces, self.width, f, r);
+        let Wrapped { lines, links, shown, mut text } = wrap(pieces, self.width, f, r);
         let base = self.page.lines.len();
         for (l, row) in links {
             self.page.links[l].row = base + row;
+        }
+        for (l, row, a, b) in shown {
+            self.page.links[l].shown.push((base + row, a, b));
         }
         self.page.lines.extend(lines);
         if !text.segs.is_empty() {
@@ -556,11 +579,19 @@ impl Builder<'_> {
         self.blank = false;
     }
 
-    /// A new link to `target`: its number, and whether it is the one selected.
-    fn link(&mut self, target: Target) -> (usize, bool) {
-        self.page.links.push(Link { row: self.page.lines.len(), target });
-        let i = self.page.links.len() - 1;
-        (i, self.sel == Some(i))
+    /// A new link to `target`: its number. What is shown of it is told where it is put in
+    /// its rows (`emit`, `table`), or by who makes it (`shown_here`).
+    fn link(&mut self, target: Target) -> usize {
+        self.page.links.push(Link { row: self.page.lines.len(), target, shown: vec![] });
+        self.page.links.len() - 1
+    }
+
+    /// A new link to `target` that is `len` bytes of the next row, from byte `at` of what
+    /// stands there after `pre`: the box of a task, the key of a property.
+    fn shown_here(&mut self, target: Target, at: usize, len: usize) {
+        let i = self.link(target);
+        let (row, at) = (self.page.lines.len(), bytes(&self.pre) + at);
+        self.page.links[i].shown.push((row, at, at + len));
     }
 
     /// The inline Markdown of `s` as pieces in the style `base`; `all`: the lines of the note
@@ -598,14 +629,12 @@ impl Builder<'_> {
                         (Some(src), Some((file, frag))) if file.trim().is_empty() => Target::Section { rel: src.clone(), frag: frag.to_string() },
                         _ => Target::Wiki(t.clone()),
                     };
-                    let (i, sel) = self.link(target);
-                    let st = base.patch(th.link(exists));
-                    out.push(piece(&l, if sel { st.patch(th.selected()) } else { st }, Some(i)));
+                    let i = self.link(target);
+                    out.push(piece(&l, base.patch(th.link(exists)), Some(i)));
                 }
                 Md::Url(l, u) => {
-                    let (i, sel) = self.link(Target::Url(u.to_string()));
-                    let st = base.patch(th.url());
-                    out.push(piece(l, if sel { st.patch(th.selected()) } else { st }, Some(i)));
+                    let i = self.link(Target::Url(u.to_string()));
+                    out.push(piece(l, base.patch(th.url()), Some(i)));
                 }
                 Md::Tag(t) => out.push(piece(t, base.patch(th.tag()), None)),
             }
@@ -670,15 +699,11 @@ impl Builder<'_> {
                         Marker::Task(true) => (Span::styled("[x] ", th.accent()), th.strike()),
                     };
                     let rest = vec![Span::raw(format!("{indent}{}", " ".repeat(cols(&mark.content))))];
-                    let mut first = vec![Span::raw(indent), mark];
                     // a task of the note itself can be moved to and checked: its box is its "link"
                     if matches!(marker, Marker::Task(_)) && depth == 0 {
-                        let (_, sel) = self.link(Target::Task(line));
-                        if sel {
-                            let boxed = first[1].content.trim_end().to_string();
-                            first.splice(1.., [Span::styled(boxed, th.accent().patch(th.selected())), Span::raw(" ")]);
-                        }
+                        self.shown_here(Target::Task(line), indent.len(), mark.content.trim_end().len());
                     }
+                    let first = vec![Span::raw(indent), mark];
                     let mut p = self.inline(text, body, all);
                     more(&mut p);
                     self.emit(&p, first, rest);
@@ -773,8 +798,11 @@ impl Builder<'_> {
         let kw = props.iter().map(|(k, _)| cols(k)).max().unwrap_or(0).min(16);
         for (k, v) in props {
             // (a line that is no entry, kept as it is, is no property to edit)
-            let sel = (own && !k.is_empty()).then(|| self.link(Target::Prop(k.clone()))).is_some_and(|(_, sel)| sel);
-            let key = fit(vec![Span::styled(k, if sel { th.dim().patch(th.selected()) } else { th.dim() })], kw);
+            let link = (own && !k.is_empty()).then(|| Target::Prop(k.clone()));
+            let (key, kept) = fit_kept(vec![Span::styled(k, th.dim())], kw);
+            if let Some(target) = link {
+                self.shown_here(target, "  ".len(), kept);
+            }
             let mut first = vec![Span::raw("  ")];
             first.extend(key);
             first.push(Span::raw("  "));
@@ -791,13 +819,11 @@ impl Builder<'_> {
         let ix = self.ix.get_or_insert_with(|| self.vault.base_index()).clone();
         let m = crate::base::make(yaml, Err(view), &ix, ix.rel_index(self.this), true);
         let room = self.width.saturating_sub(width(&self.pre));
-        // the rows are links: which one is selected is known once they are counted
-        let first_link = self.page.links.len();
-        let sel = self.sel.filter(|s| *s >= first_link).map(|s| s - first_link);
-        let d = crate::base::embedded(&m, self.theme, room, sel);
-        let base = self.page.lines.len();
+        let d = crate::base::embedded(&m, self.theme, room);
+        let (base, pre) = (self.page.lines.len(), bytes(&self.pre));
+        // the rows are links: each is shown as the whole of its row
         for (row, rel) in d.rows {
-            self.page.links.push(Link { row: base + row, target: Target::Open(rel) });
+            self.page.links.push(Link { row: base + row, target: Target::Open(rel), shown: vec![(base + row, pre, pre + bytes(&d.lines[row].spans))] });
         }
         for l in d.lines {
             self.raw(l.spans);
@@ -843,15 +869,13 @@ impl Builder<'_> {
                         Some(frag) => Target::Section { rel, frag: frag.to_string() },
                         None => Target::Open(rel),
                     };
-                    let (i, sel) = self.link(target);
-                    let st = th.link(exists);
-                    let p = [piece(&format!("{indent}▤ "), th.dim(), None), piece(&format!("{file}{subpath}"), if sel { st.patch(th.selected()) } else { st }, Some(i))];
+                    let i = self.link(target);
+                    let p = [piece(&format!("{indent}▤ "), th.dim(), None), piece(&format!("{file}{subpath}"), th.link(exists), Some(i))];
                     self.emit(&p, vec![], vec![Span::raw(format!("{indent}  "))]);
                 }
                 Card::Link(u) => {
-                    let (i, sel) = self.link(Target::Url(u.clone()));
-                    let st = th.url();
-                    let p = [piece(&format!("{indent}↗ "), th.dim(), None), piece(u, if sel { st.patch(th.selected()) } else { st }, Some(i))];
+                    let i = self.link(Target::Url(u.clone()));
+                    let p = [piece(&format!("{indent}↗ "), th.dim(), None), piece(u, th.url(), Some(i))];
                     self.emit(&p, vec![], vec![Span::raw(format!("{indent}  "))]);
                 }
                 Card::Other(kind) => self.placeholder(kind, ""),
@@ -934,10 +958,10 @@ impl Builder<'_> {
             Embedded::Canvas if depth >= EMBED_DEPTH => self.placeholder("canvas", &name),
             Embedded::Canvas => match rel.as_deref().and_then(|r| (self.docs)(r)).and_then(|t| notes_core::canvas::canvas_doc(&t)) {
                 Some(doc) => {
-                    let (i, sel) = self.link(Target::Wiki(target.to_string()));
+                    let i = self.link(Target::Wiki(target.to_string()));
                     let st = th.accent().add_modifier(Modifier::BOLD);
                     self.pre.push(Span::styled("┃ ", th.accent()));
-                    self.emit(&[piece(&format!("▦ {name}"), if sel { st.patch(th.selected()) } else { st }, Some(i))], vec![], vec![]);
+                    self.emit(&[piece(&format!("▦ {name}"), st, Some(i))], vec![], vec![]);
                     let outer = std::mem::replace(&mut self.src, rel.clone());
                     self.canvas(&doc, depth + 1);
                     self.src = outer;
@@ -959,11 +983,11 @@ impl Builder<'_> {
                     Some(f) => format!("{stem} > {}", f.trim_start_matches('^')),
                     None => stem,
                 };
-                let (i, sel) = self.link(Target::Wiki(target.to_string()));
+                let i = self.link(Target::Wiki(target.to_string()));
                 let st = th.accent().add_modifier(Modifier::BOLD);
                 let bar = Span::styled("┃ ", th.accent());
                 self.pre.push(bar);
-                self.emit(&[piece(&title, if sel { st.patch(th.selected()) } else { st }, Some(i))], vec![], vec![]);
+                self.emit(&[piece(&title, st, Some(i))], vec![], vec![]);
                 let lines: Vec<&str> = text.split('\n').collect();
                 let (s, e) = doc::embed_range(&text, &lines, frag);
                 self.blank = false;
@@ -1012,6 +1036,8 @@ impl Builder<'_> {
             // segments go in the order of its rows, a cursor of each goes over them once
             let mut texts: Vec<Text> = wrapped.iter_mut().map(|w| Text { text: std::mem::take(&mut w.text.text), segs: vec![] }).collect();
             let mut next = vec![0; cols];
+            // (and what is of a link in each cell, the same way)
+            let mut link = vec![0; cols];
             for k in 0..height {
                 let mut line = vec![];
                 let mut col = pre;
@@ -1030,6 +1056,13 @@ impl Builder<'_> {
                             texts[c].segs.push(Seg { at: s.at, len: s.len.min(kept - s.col), row: base + k, col: col + s.col });
                         }
                         next[c] += 1;
+                    }
+                    while let Some(&(l, _, a, b)) = cell.shown.get(link[c]).filter(|m| m.1 == k) {
+                        step();
+                        if a < kept {
+                            self.page.links[l].shown.push((base + k, col + a, col + b.min(kept)));
+                        }
+                        link[c] += 1;
                     }
                     col += bytes(&shown);
                     line.extend(shown);

@@ -346,12 +346,13 @@ impl Frame {
 }
 
 /// The view `m` embedded in a note, `width` columns wide: all of it, its columns made
-/// narrower until they fit, the row `sel` selected.
-pub fn embedded(m: &Made, th: Theme, width: usize, sel: Option<usize>) -> Drawn {
+/// narrower until they fit. No row is selected in it: the one moved to is marked where the
+/// note is drawn (`read::Link::shown`), so a move makes no line of it again.
+pub fn embedded(m: &Made, th: Theme, width: usize) -> Drawn {
     let f = frame(m, th, width, 0, true);
     let head = f.head.len();
     let rows = (0..m.layout.rows()).filter_map(|i| Some((head + m.layout.line(i)?, m.layout.file(&m.table, i)?.clone()))).collect();
     let mut lines = f.head.clone();
-    lines.extend(f.lines(m, th, 0, m.layout.lines(), sel));
+    lines.extend(f.lines(m, th, 0, m.layout.lines(), None));
     Drawn { lines, rows }
 }

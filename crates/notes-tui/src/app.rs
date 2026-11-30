@@ -189,9 +189,10 @@ pub struct Row {
 }
 
 /// For what the reading view of a note (or the outline of a canvas) was made (`page`): the
-/// file, the width, the state of the vault and of the canvases read (`docs_seen`), the link
-/// selected, the colours, the folds, the language.
-type PageKey = (PathBuf, usize, (Made, u64, u64), Option<usize>, Theme, Vec<usize>, usize);
+/// file, the width, the state of the vault and of the canvases read (`docs_seen`), the
+/// colours, the folds, the language. Not the link moved to: that is marked over the page
+/// where it is drawn (`read::Link::shown`).
+type PageKey = (PathBuf, usize, (Made, u64, u64), Theme, Vec<usize>, usize);
 
 /// For what the view of a base's tab was made: the base, its view, the vault, its text.
 type TableKey = (PathBuf, usize, Made, String);
@@ -457,13 +458,14 @@ impl App {
     }
 
     /// The reading view of the note the active tab shows, as wide as it is shown; made again
-    /// only when the note, the width or the link selected changed, or a base embedded in it
-    /// read a clock that shows another day or second now (`Seen::due`).
+    /// only when the note or the width changed, or a base embedded in it read a clock that
+    /// shows another day or second now (`Seen::due`). A move from link to link, a scroll, a
+    /// find make none: a table or base in it is laid out once for all of them.
     pub fn page(&self) -> Option<Rc<Page>> {
         let (Tab::Note(rel) | Tab::Canvas(rel)) = self.core.ws.tab() else { return None };
         let width = self.main_size().0;
         let folds = self.folds.get(&rel).cloned().unwrap_or_default();
-        let key = (rel.clone(), width, self.shown_from(), self.view().link, self.theme, folds, notes_core::i18n::lang());
+        let key = (rel.clone(), width, self.shown_from(), self.theme, folds, notes_core::i18n::lang());
         if let Some((k, seen, p)) = &*self.page.borrow()
             && *k == key
             && !seen.due()
@@ -473,8 +475,8 @@ impl App {
         // (a canvas or base embedded is the document its own tab would show: `doc_text`)
         let docs = |r: &Path| self.doc_text(r);
         let (p, seen) = notes_core::clock::seen(|| match self.core.ws.tab() {
-            Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, key.3, &docs),
-            _ => read::page_with(&self.core.vault, &rel, width, self.theme, key.3, &key.5, &docs),
+            Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, &docs),
+            _ => read::page_with(&self.core.vault, &rel, width, self.theme, &key.4, &docs),
         });
         let p = Rc::new(p);
         *self.page.borrow_mut() = Some((key, seen, p.clone()));

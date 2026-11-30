@@ -73,7 +73,9 @@ whether that is a limit of a terminal or something not built yet.
   note's headings; `/` at the start of a word offers the core's slash commands (headings,
   lists, task, quote, callout, code block, table, divider, math block, Mermaid diagram,
   footnote, internal link, embed, bold, italic, highlight, base, today's date, current time).
-  It is a list under the cursor, taken with `Enter` or `Tab`.
+  It is a list under the cursor (over it where there is no room below), taken with `Enter` or
+  `Tab`; in a low terminal it shows the entries around the one moved to. An entry wider than
+  the note is cut with `…`.
 - **Partial — find.** `/` in the reading view finds in the note shown (as vim's and less's
   `/`), with the matches marked and counted; in the editor vim's `/`, `n`, `N` search the
   buffer. There is no replace (the window's
@@ -167,7 +169,7 @@ whether that is a limit of a terminal or something not built yet.
 - **Partial — embedded bases** (```` ```base ```` blocks and `![[x.base#View]]`) show the view
   named, else the first, with its columns made narrower until all fit; they do not scroll
   sideways and their views cannot be switched in place (open the `.base` file for that). Their
-  rows are links (`n`, `Enter`).
+  rows are links (`n`, `Enter`); the row moved to is shown selected.
 - **Not supported — editing a base** (not built): cells, the filter editor, sorting and
   grouping controls, new views, column widths, row selection and copying cells. The tab says
   `"Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note."` in the help.

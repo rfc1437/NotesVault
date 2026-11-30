@@ -808,3 +808,201 @@ fn an_edit_compares_no_buffer_of_another_note() {
     in_step(&app);
     assert!(buffers(&app).contains(&("B.md".into(), "b by command\n".into())));
 }
+
+// ---------- the list of a completion, wherever it has to go ----------
+
+/// The frame of the completion list on the screen `b`, if one is drawn: the corners of its
+/// border (the notes of these tests draw no other).
+fn offered(b: &ratatui::buffer::Buffer) -> Option<ratatui::layout::Rect> {
+    let at = |sym: &str| (0..b.area.height).flat_map(|y| (0..b.area.width).map(move |x| (x, y))).find(|p| b[*p].symbol() == sym);
+    let ((x, y), (right, _), (_, bottom)) = (at("┌")?, at("┐")?, at("└")?);
+    Some(ratatui::layout::Rect { x, y, width: right - x + 1, height: bottom - y + 1 })
+}
+
+/// The rows of the list in the frame `r`: what stands between its sides, and whether it is
+/// shown as the entry moved to. Each row is closed by the border where the frame says it is.
+fn entries(b: &ratatui::buffer::Buffer, r: ratatui::layout::Rect) -> Vec<(String, bool)> {
+    (r.y + 1..r.bottom() - 1)
+        .map(|y| {
+            assert_eq!((b[(r.x, y)].symbol(), b[(r.right() - 1, y)].symbol()), ("│", "│"), "the sides of row {y}");
+            let cells = (r.x + 1..r.right() - 1).map(|x| &b[(x, y)]);
+            let text: String = cells.clone().map(|c| c.symbol()).collect();
+            let moved_to = cells.filter(|c| c.symbol() != " ").all(|c| c.modifier.contains(ratatui::style::Modifier::REVERSED));
+            (text.trim().to_string(), moved_to && !text.trim().is_empty())
+        })
+        .collect()
+}
+
+/// The list is inside the note's place, frame and all.
+fn inside(app: &App, r: ratatui::layout::Rect) {
+    let main = app.areas().unwrap().main;
+    assert!(main.x <= r.x && r.right() <= main.right() && main.y <= r.y && r.bottom() <= main.bottom(), "{r:?} in {main:?}:\n{}", screen(app));
+}
+
+/// A heading as long as a `u16` counts, and longer, is offered in a list as wide as the
+/// note's place and no wider, cut with an ellipsis: nothing of its width is counted in a
+/// `u16` before it is known to fit (it was: `65530 + 4 + 4` columns did not, and the app
+/// ended there; a little longer, the width counted began at 0 again and the list was 12
+/// columns wide). Its shorter neighbour is moved to and taken, then the long one, whole.
+#[test]
+fn a_heading_longer_than_a_u16_is_offered_in_a_list_that_fits() {
+    // (the length the audit found first, then those around the end of a `u16`, and twice it)
+    for len in [65530, 65527, 65528, 65531, 65532, 65535, 65536, 65540, 131_070] {
+        let heading = "h".repeat(len);
+        let (_d, mut app) = app("complete-long", &[("Welcome.md", "body"), ("B.md", &format!("# {heading}\n\n## hx\n"))], 90, 22);
+        typ(&mut app, "eA [[B#h");
+        let o = app.offer().expect("the headings of B");
+        assert_eq!(o.items.iter().map(|(n, _)| n.len()).collect::<Vec<_>>(), [4, len + 2], "{len}");
+        let b = super::buffer(&app);
+        let (main, r) = (app.areas().unwrap().main, offered(&b).unwrap_or_else(|| panic!("a list for {len}:\n{}", screen(&app))));
+        inside(&app, r);
+        assert_eq!((r.x, r.width, r.height), (main.x, main.width, 4), "{len}: as wide as the place, both entries in it");
+        let rows = entries(&b, r);
+        assert_eq!(rows[0], ("B › hx".to_string(), true), "{len}");
+        let long = format!("B › {}…", "h".repeat(main.width as usize - 4 - 5));
+        assert_eq!(rows[1], (long, false), "{len}: cut to the list");
+        // the long one is moved to and taken: the link is all of it
+        typ(&mut app, "<Down>");
+        assert_eq!(entries(&super::buffer(&app), r).iter().map(|e| e.1).collect::<Vec<_>>(), [false, true], "{len}");
+        typ(&mut app, "<Enter>");
+        assert_eq!(text(&app, "Welcome.md"), format!("body [[B#{heading}]]"), "{len}");
+        assert!(app.offer().is_none() && offered(&super::buffer(&app)).is_none());
+    }
+}
+
+/// What is typed after `[[` may be longer than a `u16` counts too (a link pasted, a line
+/// read from the file): the list starts at the left of the place, where what is typed
+/// began long before the row of the cursor, and not at a column counted past the end of a
+/// `u16` (`65534 + 2`: the app ended there). The heading it is the start of is longer still,
+/// by so much that its own width, counted the old way, came out small and harmless.
+#[test]
+fn a_query_longer_than_a_u16_is_offered_a_list_that_fits() {
+    // (the width that did not fit with the two columns before it first, then those around it)
+    for typed in [65534, 65533, 65535, 65536, 65542] {
+        // (the query is `B#` and what is typed of the heading)
+        let heading = "h".repeat(typed + 20);
+        let (_d, mut app) = app("complete-long-query", &[("Welcome.md", &format!("[[B#{}", &heading[..typed - 2])), ("B.md", &format!("# {heading}"))], 90, 22);
+        typ(&mut app, "eA");
+        assert_eq!(app.offer().expect("the heading typed").query.len(), typed);
+        let b = super::buffer(&app);
+        let (main, r) = (app.areas().unwrap().main, offered(&b).unwrap_or_else(|| panic!("a list for {typed}")));
+        inside(&app, r);
+        assert_eq!((r.x, r.width, r.height), (main.x, main.width, 3), "{typed}");
+        assert!(entries(&b, r)[0].0.starts_with("B › hhhh") && entries(&b, r)[0].1, "{typed}");
+        typ(&mut app, "<Enter>");
+        assert_eq!(text(&app, "Welcome.md"), format!("[[B#{heading}]]"), "{typed}");
+    }
+}
+
+/// Headings of signs two columns wide, of letters with their accents and of emoji joined
+/// of several, each wider than a `u16` counts: the list is cut between two signs as they are
+/// seen (never inside one), its sides stand where its frame says, and Enter takes the
+/// heading whole.
+#[test]
+fn a_long_heading_of_wide_and_joined_signs_is_cut_between_two_of_them() {
+    let family = "👨\u{200d}👩\u{200d}👧";
+    for (sign, n, cols) in [("界", 32_770, 2), ("e\u{301}", 65_540, 1), (family, 32_770, 2)] {
+        let heading = sign.repeat(n);
+        let (_d, mut app) = app("complete-wide", &[("Welcome.md", "body"), ("B.md", &format!("# {heading}"))], 91, 22);
+        typ(&mut app, "eA [[B#");
+        assert!(app.offer().is_some());
+        let b = super::buffer(&app);
+        let (main, r) = (app.areas().unwrap().main, offered(&b).expect("a list"));
+        inside(&app, r);
+        assert_eq!((r.x, r.width, r.height), (main.x, main.width, 3), "{sign}");
+        // `B › `, then as many whole signs as leave a column for the ellipsis
+        let room = main.width as usize - 4;
+        let whole = (room - 4 - 1) / cols;
+        // (a sign two columns wide is one cell, the cell after it is its other half)
+        let mut skip = 0;
+        let row: String = (r.x + 1..r.right() - 1)
+            .filter_map(|x| {
+                let s = b[(x, r.y + 1)].symbol();
+                let half = std::mem::replace(&mut skip, crate::read::cols(s).saturating_sub(1)) > 0;
+                (!half).then_some(s)
+            })
+            .collect();
+        assert_eq!(row.trim_end(), format!(" B › {}…", sign.repeat(whole)), "{sign}");
+        typ(&mut app, "<Enter>");
+        assert_eq!(text(&app, "Welcome.md"), format!("body [[B#{heading}]]"), "{sign}");
+    }
+}
+
+/// Ten notes `Plan 0`… to complete to, a note of `lines` lines, the cursor at the end of its
+/// line `at` (from 1) in a terminal `w`×`h`, `[[Pl` typed there.
+fn offered_at(test: &str, lines: usize, at: usize, w: u16, h: u16, lead: &str) -> (Dir, App) {
+    let mut files: Vec<(String, String)> = (0..10).map(|i| (format!("Plan {i}.md"), "p".to_string())).collect();
+    files.push(("Welcome.md".into(), vec!["line"; lines].join("\n")));
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect();
+    let (d, mut app) = app(test, &files, w, h);
+    app.left = false;
+    typ(&mut app, &format!("e{at}GA{lead}[[Pl"));
+    (d, app)
+}
+
+/// At the edges of the note's place the list stays inside it and off the row typed in:
+/// under the cursor where it has room, over it at the bottom, against the right side for a
+/// cursor there. In the middle of a place too low for all of it on either side it takes the
+/// side with more rows, as high as that side (it was drawn from the top over the row typed
+/// in), and its entries scroll: each entry moved to is in sight, and Enter takes that one.
+#[test]
+fn the_list_of_a_completion_stays_inside_the_note_and_off_the_row_typed_in() {
+    // the row of the screen the cursor is on, as the frame drawn last left it
+    let cursor = |app: &App| app.editor().unwrap().state.borrow().cursor_screen_position().expect("drawn").y;
+    // room below: under the cursor, all eight entries
+    let (_d, app) = offered_at("complete-top", 3, 1, 90, 30, " ");
+    let (b, main) = (super::buffer(&app), app.areas().unwrap().main);
+    let r = offered(&b).unwrap();
+    inside(&app, r);
+    assert_eq!((cursor(&app), find(&b, "[[Pl").map(|p| p.1), r.y, r.height), (main.y, Some(main.y), main.y + 1, 10));
+    // the last row of the place: over the cursor, all of it
+    let (_d, app) = offered_at("complete-bottom", 27, 27, 90, 30, " ");
+    let (b, main) = (super::buffer(&app), app.areas().unwrap().main);
+    let r = offered(&b).unwrap();
+    inside(&app, r);
+    assert_eq!((cursor(&app), r.bottom(), r.height), (main.bottom() - 1, main.bottom() - 1, 10));
+    // the right side: a line that ends there (one word, as wide as the text of the note
+    // goes), the list against the side of the place
+    let (_d, app) = offered_at("complete-right", 3, 1, 90, 30, &"_".repeat(crate::views::READABLE - 10));
+    let (b, main) = (super::buffer(&app), app.areas().unwrap().main);
+    let r = offered(&b).unwrap();
+    inside(&app, r);
+    assert!(find(&b, "_[[Pl").is_some_and(|(x, _)| x + 5 + 12 > main.right() + 4), "the cursor is nearer the side than the list is wide:\n{}", screen(&app));
+    assert_eq!((r.right(), r.width, r.y), (main.right(), 12, cursor(&app) + 1), "{}", screen(&app));
+
+    // the middle of a low place: ten rows of list have room on neither side
+    for (h, at, below) in [(16, 7, true), (16, 5, true), (16, 9, false), (9, 1, true), (9, 6, false), (6, 2, false), (6, 1, false)] {
+        let (_d, mut app) = offered_at("complete-middle", 40.min(h as usize - 3), at, 90, h, " ");
+        let main = app.areas().unwrap().main;
+        let b = super::buffer(&app);
+        let (row, r) = (cursor(&app), offered(&b).unwrap_or_else(|| panic!("a list in {h} rows:\n{}", screen(&app))));
+        inside(&app, r);
+        let (over, under) = (row - main.y, main.bottom() - row - 1);
+        assert_eq!(row, main.y + at as u16 - 1, "the cursor is on its line");
+        if over.max(under) >= 3 {
+            // off the row typed in, on the side with more rows, as high as it
+            assert_eq!((r.y, r.height), if below { (row + 1, under) } else { (main.y, over) }, "{h} rows, line {at}:\n{}", screen(&app));
+            assert!(screen(&app).contains("line [[Pl"), "what is typed is in sight");
+        } else {
+            // (no side has room for an entry in its frame: one entry, over the place)
+            assert_eq!((r.y, r.height, main.height), (main.y, 3, 3), "{h} rows, line {at}");
+        }
+        // every entry moved to is the one in sight as moved to, and the one Enter takes
+        let names: Vec<String> = app.offer().unwrap().items.iter().map(|(n, _)| n.clone()).collect();
+        assert_eq!(names.len(), 8);
+        for (k, name) in names.iter().enumerate() {
+            let b = super::buffer(&app);
+            let r2 = offered(&b).unwrap();
+            assert_eq!(r2, r, "the list stays where it is");
+            let rows = entries(&b, r);
+            assert_eq!(rows.iter().filter(|e| e.1).map(|e| e.0.as_str()).collect::<Vec<_>>(), [name.as_str()], "{h} rows, entry {k}: {rows:?}");
+            typ(&mut app, if k + 1 < names.len() { "<Down>" } else { "" });
+        }
+        // around to the first, back up to the last but one, and that one is taken
+        typ(&mut app, "<Down><Up><Up>");
+        let rows = entries(&super::buffer(&app), r);
+        assert_eq!(rows.iter().filter(|e| e.1).map(|e| e.0.clone()).collect::<Vec<_>>(), [names[6].clone()]);
+        typ(&mut app, "<Enter>");
+        assert_eq!(text(&app, "Welcome.md").split('\n').nth(at - 1), Some(format!("line [[{}]]", names[6]).as_str()));
+    }
+}

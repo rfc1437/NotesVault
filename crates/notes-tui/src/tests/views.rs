@@ -113,7 +113,7 @@ fn an_embedded_base_is_a_table_of_links() {
     let short = s.split(" Short").nth(1).unwrap();
     assert!(short.contains("Dune") && !short.contains("Emma"), "{short}");
     for w in [12, 30, 60] {
-        let p = crate::read::page(&app.core.vault, Path::new("Reading.md"), w, app.theme, None);
+        let p = crate::read::page(&app.core.vault, Path::new("Reading.md"), w, app.theme);
         assert!(p.lines.iter().all(|l| l.width() <= w), "{w}");
     }
     typ(&mut app, "n<Enter>");

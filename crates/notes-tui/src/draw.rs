@@ -20,6 +20,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use unicode_width::UnicodeWidthStr;
+use crate::read::cols;
 
 /// Below this the terminal is too small to show anything sensible.
 pub const MIN_W: u16 = 30;
@@ -557,10 +558,22 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
             let at = find.map_or(usize::MAX, |fd| fd.cur(hits.len()));
             let rows = scroll..(scroll + h).min(page.lines.len());
             let marks = crate::read::marks(&hits, at, rows.clone());
-            let lines: Vec<Line> = page.lines[rows]
+            // the link moved to (`n`/`N`) is marked here, in the rows in sight: the page is
+            // the same whichever it is; what is found is marked over it
+            let link = app.view().link.and_then(|i| page.links.get(i));
+            let lines: Vec<Line> = page.lines[rows.clone()]
                 .iter()
+                .zip(rows)
                 .zip(&marks)
-                .map(|(l, mine)| if mine.is_empty() { l.clone() } else { mark_ranges(l, mine, th.mark(), th.selected()) })
+                .map(|((l, row), mine)| {
+                    let own: Vec<(usize, usize, bool)> = link.map_or(vec![], |k| k.shown_in(row).iter().map(|p| (p.1, p.2, true)).collect());
+                    match (own.is_empty(), mine.is_empty()) {
+                        (true, true) => l.clone(),
+                        (true, false) => mark_ranges(l, mine, th.mark(), th.selected()),
+                        (false, true) => mark_ranges(l, &own, th.selected(), th.selected()),
+                        (false, false) => mark_ranges(&mark_ranges(l, &own, th.selected(), th.selected()), mine, th.mark(), th.selected()),
+                    }
+                })
                 .collect();
             f.render_widget(Paragraph::new(lines), column(app, r));
             if page.lines.len() > h {
@@ -632,15 +645,47 @@ fn editor(f: &mut Frame, app: &App, r: Rect) {
     let (Some(o), Some(at)) = (offer, st.cursor_screen_position()) else { return };
     let sel = ed.pick.min(o.items.len() - 1);
     let shown: Vec<String> = o.items.iter().map(|(n, _)| n.split_once('#').map_or(n.clone(), |(a, b)| format!("{a} › {b}"))).collect();
-    let w = (shown.iter().map(|s| s.width()).max().unwrap_or(0) as u16 + 4).min(r.width).max(12);
-    let h = (shown.len() as u16 + 2).min(r.height);
-    // under what is typed (its first entry under it), else over it; kept inside the note
-    let y = if at.y + 1 + h <= r.bottom() { at.y + 1 } else { at.y.saturating_sub(h).max(r.y) };
-    let x = at.x.saturating_sub(o.query.width() as u16 + 2).min(r.right().saturating_sub(w)).max(r.x);
-    let b = Rect { x, y, width: w, height: h };
-    let lines: Vec<Line> = shown.into_iter().enumerate().map(|(i, s)| Line::styled(format!(" {s} "), if i == sel { th.selected() } else { Style::new() })).collect();
+    let b = offer_box(r, at, shown.iter().map(|s| cols(s)).max().unwrap_or(0), shown.len(), cols(&o.query));
+    // the entries in sight (the one moved to among them), each cut to the list: none is
+    // handed on longer than it is shown
+    let (rows, room) = ((b.height as usize).saturating_sub(2), (b.width as usize).saturating_sub(4));
+    let top = (sel + 1).saturating_sub(rows);
+    let lines: Vec<Line> = shown.iter().enumerate().skip(top).take(rows).map(|(i, s)| Line::styled(format!(" {} ", crate::base::cut(s, room)), if i == sel { th.selected() } else { Style::new() })).collect();
     f.render_widget(Clear, b);
     f.render_widget(Paragraph::new(lines).block(Block::bordered().border_style(th.dim())), b);
+}
+
+/// Where the list of a completion goes in the note's place `r`: `items` entries, the widest
+/// of them `widest` columns, for what was typed (`query` columns of it) up to the cursor
+/// `at`. Under what is typed (its first entry under it) where it has room there, else over
+/// it; where neither side has room for all of it, on the side with more rows and as high as
+/// that side, so what is typed stays in sight (the entries scroll). Never outside `r`.
+///
+/// Counted in `usize`, and narrowed to the screen's `u16` only once it is no more than `r`: a
+/// heading offered, or what is typed, may be wider than a `u16` holds.
+fn offer_box(r: Rect, at: ratatui::layout::Position, widest: usize, items: usize, query: usize) -> Rect {
+    let (rw, rh) = (r.width as usize, r.height as usize);
+    let w = widest.saturating_add(4).max(12).min(rw);
+    let h = items.saturating_add(2).min(rh);
+    // the cursor, counted from the corner of the place and inside it
+    let cx = (at.x.saturating_sub(r.x) as usize).min(rw.saturating_sub(1));
+    let cy = (at.y.saturating_sub(r.y) as usize).min(rh.saturating_sub(1));
+    let (above, below) = (cy, rh.saturating_sub(cy + 1));
+    let (y, h) = if below >= h {
+        (cy + 1, h)
+    } else if above >= h {
+        (cy - h, h)
+    } else if below >= above && below >= 3 {
+        (cy + 1, below)
+    } else if above >= 3 {
+        (0, above)
+    } else {
+        // (no side holds an entry in its frame: over what is typed, as far up as it goes)
+        (cy.saturating_sub(h), h)
+    };
+    let x = cx.saturating_sub(query.saturating_add(2)).min(rw - w);
+    // (each no more than the place is wide or high: they are a `u16` again)
+    Rect { x: r.x + x as u16, y: r.y + y as u16, width: w as u16, height: h as u16 }
 }
 
 pub fn inset(r: Rect, by: u16) -> Rect {

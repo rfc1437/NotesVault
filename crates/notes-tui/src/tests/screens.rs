@@ -79,7 +79,7 @@ pub const FILES: &[(&str, &str)] = &[
 ];
 
 fn page_text(app: &App, rel: &str, w: usize) -> String {
-    let p = crate::read::page(&app.core.vault, std::path::Path::new(rel), w, app.theme, None);
+    let p = crate::read::page(&app.core.vault, std::path::Path::new(rel), w, app.theme);
     p.lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>().trim_end().to_string()).collect::<Vec<_>>().join("\n")
 }
 
@@ -466,7 +466,7 @@ fn the_reading_view_fits_any_width() {
     let (_d, app) = app("fit", &[("Long.md", &long), ("Sample.md", SAMPLE), ("Other.md", "x")], 100, 30);
     for w in [12, 20, 33, 60] {
         for rel in ["Long.md", "Sample.md"] {
-            let p = crate::read::page(&app.core.vault, std::path::Path::new(rel), w, app.theme, None);
+            let p = crate::read::page(&app.core.vault, std::path::Path::new(rel), w, app.theme);
             for l in &p.lines {
                 assert!(l.width() <= w, "{} columns at {w}: {l:?}", l.width());
             }
