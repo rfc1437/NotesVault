@@ -1,6 +1,6 @@
 [package]
 name = "notes-core"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "The notes, files and documents of Notes Vault, without any user interface"
 license = "MIT"

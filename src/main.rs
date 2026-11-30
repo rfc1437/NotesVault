@@ -2157,7 +2157,10 @@ mod view;
 /// Where the project lives (Help ▸ Homepage, Community, Help Center).
 const HOMEPAGE: &str = "https://git.rfc1437.de/hugo/NotesVault";
 
-const RELEASE_NOTES: &str = "Version 0.1\n\n\
+const RELEASE_NOTES: &str = "Version 0.2\n\n\
+• Notes Vault in the terminal: notes-vault-tui, or notes-vault --tui, on the same vault, settings and tabs.\n\
+• Notes keep the line endings of their file.\n\n\
+Version 0.1\n\n\
 • Notes with Live Preview, Source mode and Reading view; properties, callouts, tables, footnotes, math and diagrams.\n\
 • Bases with table, cards, list, kanban and map views, filters, formulas and summaries.\n\
 • Canvas, graph view, daily notes, templates, bookmarks and search.\n\

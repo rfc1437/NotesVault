@@ -3326,7 +3326,7 @@ dependencies = [
 
 [[package]]
 name = "notes-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "hayro",
  "jiff",
@@ -3340,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "notes-tui"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "crossterm",
  "edtui",
@@ -3355,7 +3355,7 @@ dependencies = [
 
 [[package]]
 name = "notes-vault"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "eframe",
