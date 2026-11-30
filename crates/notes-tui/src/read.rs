@@ -7,16 +7,18 @@
 //! links, to be checked and edited. What the user folded (`folds`) is left out, as the
 //! window leaves it out. What is found in the page (`Page::find`) is looked for in its texts
 //! as they are before they are wrapped (`Text`), and shown in the rows they are wrapped to.
+//! A row ends, and a text is cut, between two characters as they are seen (`glyphs`), each
+//! as wide as the screen draws it.
 use crate::theme::Theme;
 use notes_core::mathtext;
 use notes_core::md::doc::{self, Embedded, Kind, Marker};
 use notes_core::md::{Span as Md, footnote_num, inline_note_index, spans, strip_block_id};
 use notes_core::props::{self, Val};
 use notes_core::vault::Vault;
+use ratatui::buffer::CellWidth;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::path::Path;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Where a link leads.
 #[derive(Clone, Debug, PartialEq)]
@@ -173,6 +175,13 @@ fn step() {
     work::STEPS.with(|s| s.set(s.get() + 1));
 }
 
+/// A step of the rows a text is wrapped to, counted in tests (`work`): a character told from
+/// the next (`glyphs`), a character put in its row, a link looked up.
+fn lay() {
+    #[cfg(test)]
+    work::LAID.with(|s| s.set(s.get() + 1));
+}
+
 /// Embedded notes are shown in place this deep (as the window shows them); deeper, a line
 /// names them.
 const EMBED_DEPTH: u8 = 1;
@@ -232,8 +241,9 @@ fn piece(text: &str, style: Style, link: Option<usize>) -> Piece {
     Piece { text: text.to_string(), style, link }
 }
 
+/// The columns the spans take on the screen.
 fn width(spans: &[Span]) -> usize {
-    spans.iter().map(|s| s.content.width()).sum()
+    spans.iter().map(|s| cols(&s.content)).sum()
 }
 
 /// What the terminal is given of a character: a tab or another control character is a blank
@@ -242,8 +252,45 @@ fn shown_char(c: char) -> char {
     if c.is_control() { ' ' } else { c }
 }
 
-/// A character of a line, in its style, part of a link or not.
-type Ch = (char, Style, Option<usize>);
+/// A character as it is seen (a grapheme cluster: an emoji of several joined, a letter with
+/// its accents, a flag): its bytes `a..b` of the text it is in, and the columns it takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Glyph {
+    pub a: usize,
+    pub b: usize,
+    pub w: usize,
+}
+
+/// The characters of `text` as they are seen, in their order: told apart and measured as
+/// the screen does it (`Paragraph` places these very clusters, each `cell_width` columns
+/// wide), so a row is as wide here as it is there, and what is one sign on the screen is in
+/// one row, one style and one mark. A control character is none of them, as it is not shown
+/// (the texts of the page have none: `shown_char`).
+pub(crate) fn glyphs(text: &str) -> Vec<Glyph> {
+    let start = text.as_ptr() as usize;
+    Span::raw(text)
+        .styled_graphemes(Style::new())
+        .map(|g| {
+            lay();
+            // (each is a part of `text`: where it starts there)
+            let a = g.symbol.as_ptr() as usize - start;
+            Glyph { a, b: a + g.symbol.len(), w: g.symbol.cell_width() as usize }
+        })
+        .collect()
+}
+
+/// The columns `text` takes on the screen: those of its characters as they are seen.
+pub(crate) fn cols(text: &str) -> usize {
+    Span::raw(text).styled_graphemes(Style::new()).map(|g| {
+        lay();
+        g.symbol.cell_width() as usize
+    }).sum()
+}
+
+/// The columns the pieces take in one row.
+fn pieces_width(pieces: &[Piece]) -> usize {
+    cols(&pieces.iter().flat_map(|p| p.text.chars().map(shown_char)).collect::<String>())
+}
 
 /// Lines, the row each link in them starts on, and the text they are wrapped from (`first`
 /// and the pieces; its rows counted from the first of these lines).
@@ -257,89 +304,152 @@ fn bytes(spans: &[Span]) -> usize {
     spans.iter().map(|s| s.content.len()).sum()
 }
 
+/// The rows of a text being wrapped (`wrap`): the one being filled, those before it, the
+/// text they are found in, and the links met so far.
+struct Rows<'a> {
+    pieces: &'a [Piece],
+    /// what is shown of the pieces, one after the other, and the byte each ends before
+    shown: &'a str,
+    ends: &'a [usize],
+    /// the piece the character last put starts in (they are put in their order)
+    piece: usize,
+    lines: Vec<Line<'static>>,
+    /// the row being filled: its spans, its columns, the bytes of its text
+    cur: Vec<Span<'static>>,
+    w: usize,
+    at: usize,
+    /// what stands before every row after the first: its spans, columns and bytes
+    rest: Vec<Span<'static>>,
+    rest_w: usize,
+    rest_b: usize,
+    text: Text,
+    /// the row each link starts on, in the order they are met; those met (each is asked
+    /// for once where its characters follow one another: not once for every character,
+    /// and never by going over the links before it)
+    links: Vec<(usize, usize)>,
+    met: std::collections::HashSet<usize>,
+    last: Option<usize>,
+}
+
+impl Rows<'_> {
+    /// The row being filled is done: the next one starts after `rest`.
+    fn new_row(&mut self) {
+        self.lines.push(Line::from(std::mem::replace(&mut self.cur, self.rest.clone())));
+        (self.w, self.at) = (self.rest_w, self.rest_b);
+    }
+
+    /// The character `g` at the end of the row being filled, and of the text: whole, in the
+    /// style of the piece it starts in. `word`: no blank between words (a link starts on
+    /// the row of the first of its characters that is none).
+    fn put(&mut self, g: Glyph, word: bool) {
+        lay();
+        while self.ends[self.piece] <= g.a {
+            self.piece += 1;
+        }
+        let p = &self.pieces[self.piece];
+        let row = self.lines.len();
+        if word
+            && let Some(l) = p.link
+            && self.last != Some(l)
+        {
+            lay();
+            self.last = Some(l);
+            if self.met.insert(l) {
+                self.links.push((l, row));
+            }
+        }
+        let s = &self.shown[g.a..g.b];
+        match self.cur.last_mut() {
+            Some(sp) if sp.style == p.style && !sp.content.is_empty() => sp.content.to_mut().push_str(s),
+            _ => self.cur.push(Span::styled(s.to_string(), p.style)),
+        }
+        match self.text.segs.last_mut() {
+            Some(sg) if sg.row == row && sg.at + sg.len == self.text.text.len() && sg.col + sg.len == self.at => sg.len += s.len(),
+            _ => self.text.segs.push(Seg { at: self.text.text.len(), len: s.len(), row, col: self.at }),
+        }
+        self.text.text.push_str(s);
+        self.at += s.len();
+        self.w += g.w;
+    }
+}
+
 /// The pieces wrapped at blanks to `cols` columns, the first line after `first`, the others
-/// after `rest`; a word longer than a line is cut. With the row each link starts on.
+/// after `rest`; a word longer than a line is cut, between two characters as they are seen
+/// (`glyphs`: never inside one, whatever its pieces and their styles). With the row each
+/// link starts on.
 fn wrap(pieces: &[Piece], cols: usize, first: Vec<Span<'static>>, rest: Vec<Span<'static>>) -> Wrapped {
     // the text as it is found in: what stands before the first row, then every character
     // shown and the blanks a row ended at
     let lead: String = first.iter().map(|s| s.content.as_ref()).collect();
-    let mut text = Text { segs: if lead.is_empty() { vec![] } else { vec![Seg { at: 0, len: lead.len(), row: 0, col: 0 }] }, text: lead };
-    // how many bytes the text of the row being filled has
-    let mut at = text.text.len();
-    let rest_b = bytes(&rest);
-    // the words, each a run of (char, style, link) without a blank; blanks between them
-    let mut words: Vec<(bool, Vec<Ch>)> = vec![];
-    for p in pieces {
-        for c in p.text.chars().map(shown_char) {
-            let space = c == ' ';
-            match words.last_mut() {
-                Some((s, w)) if *s == space => w.push((c, p.style, p.link)),
-                _ => words.push((space, vec![(c, p.style, p.link)])),
-            }
-        }
-    }
-    let mut lines = vec![];
-    let mut links: Vec<(usize, usize)> = vec![];
-    let mut cur = first;
-    let mut w = width(&cur);
-    let rest_w = width(&rest);
-    let mut content = false;
-    let mut gap: Vec<Ch> = vec![];
-    let cw = |c: char| c.width().unwrap_or(0);
-    // a character shown: at the end of the row being filled, and of the text
-    let push = |cur: &mut Vec<Span<'static>>, text: &mut Text, at: &mut usize, row: usize, c: char, st: Style| {
-        match cur.last_mut() {
-            Some(s) if s.style == st && !s.content.is_empty() => s.content.to_mut().push(c),
-            _ => cur.push(Span::styled(c.to_string(), st)),
-        }
-        let n = c.len_utf8();
-        match text.segs.last_mut() {
-            Some(s) if s.row == row && s.at + s.len == text.text.len() && s.col + s.len == *at => s.len += n,
-            _ => text.segs.push(Seg { at: text.text.len(), len: n, row, col: *at }),
-        }
-        text.text.push(c);
-        *at += n;
+    let text = Text { segs: if lead.is_empty() { vec![] } else { vec![Seg { at: 0, len: lead.len(), row: 0, col: 0 }] }, text: lead };
+    let mut shown = String::new();
+    let ends: Vec<usize> = pieces
+        .iter()
+        .map(|p| {
+            shown.extend(p.text.chars().map(shown_char));
+            shown.len()
+        })
+        .collect();
+    let seen = glyphs(&shown);
+    let blank = |g: &Glyph| &shown[g.a..g.b] == " ";
+    let mut r = Rows {
+        pieces,
+        shown: &shown,
+        ends: &ends,
+        piece: 0,
+        lines: vec![],
+        w: width(&first),
+        at: text.text.len(),
+        cur: first,
+        rest_w: width(&rest),
+        rest_b: bytes(&rest),
+        rest,
+        text,
+        links: vec![],
+        met: Default::default(),
+        last: None,
     };
-    for (space, word) in words {
+    // the words, each a run of characters without a blank, and the blanks between them:
+    // those before a word are shown with it, or are what the row ends at
+    let mut content = false;
+    let mut gap: &[Glyph] = &[];
+    let mut k = 0;
+    while k < seen.len() {
+        let space = blank(&seen[k]);
+        let n = seen[k..].iter().take_while(|g| blank(g) == space).count();
+        let run = &seen[k..k + n];
+        k += n;
         if space {
             if content {
-                gap.extend(word);
+                gap = run;
             }
             continue;
         }
-        let ww: usize = word.iter().map(|(c, ..)| cw(*c)).sum();
-        let gw: usize = gap.iter().map(|(c, ..)| cw(*c)).sum();
-        if content && w + gw + ww > cols {
+        let ww: usize = run.iter().map(|g| g.w).sum();
+        let gw: usize = gap.iter().map(|g| g.w).sum();
+        if content && r.w + gw + ww > cols {
             // (the blanks the row ends at: part of the text, shown in no row)
-            text.text.extend(gap.iter().map(|(c, ..)| *c));
-            lines.push(Line::from(std::mem::replace(&mut cur, rest.clone())));
-            (w, at) = (rest_w, rest_b);
+            if let (Some(a), Some(b)) = (gap.first(), gap.last()) {
+                r.text.text.push_str(&shown[a.a..b.b]);
+            }
+            r.new_row();
             content = false;
         } else {
-            for (c, st, _) in gap.iter() {
-                push(&mut cur, &mut text, &mut at, lines.len(), *c, *st);
+            for g in gap {
+                r.put(*g, false);
             }
-            w += gw;
         }
-        gap.clear();
-        for (c, st, link) in word {
-            let n = cw(c);
-            if w + n > cols && content {
-                lines.push(Line::from(std::mem::replace(&mut cur, rest.clone())));
-                (w, at) = (rest_w, rest_b);
+        gap = &[];
+        for g in run {
+            if r.w + g.w > cols && content {
+                r.new_row();
             }
-            if let Some(l) = link
-                && !links.iter().any(|(k, _)| *k == l)
-            {
-                links.push((l, lines.len()));
-            }
-            push(&mut cur, &mut text, &mut at, lines.len(), c, st);
-            w += n;
+            r.put(*g, true);
             content = true;
         }
     }
-    lines.push(Line::from(cur));
-    Wrapped { lines, links, text }
+    r.lines.push(Line::from(r.cur));
+    Wrapped { lines: r.lines, links: r.links, text: r.text }
 }
 
 /// Text cut or filled with blanks to `w` columns.
@@ -347,25 +457,27 @@ fn fit(spans: Vec<Span<'static>>, w: usize) -> Vec<Span<'static>> {
     fit_kept(spans, w).0
 }
 
-/// `fit`, and how many bytes of the text are kept (before the blanks it is filled with).
+/// `fit`, and how many bytes of the text are kept (before the blanks it is filled with):
+/// cut before the first character as it is seen (`glyphs`) that has no room, not inside it.
 fn fit_kept(spans: Vec<Span<'static>>, w: usize) -> (Vec<Span<'static>>, usize) {
     let mut out = vec![];
     let mut at = 0;
     let mut kept = 0;
     let mut cut = false;
     for s in spans {
-        let mut t = String::new();
-        for c in s.content.chars() {
-            let n = c.width().unwrap_or(0);
-            if cut || at + n > w {
-                cut = true;
-                break;
+        let mut end = 0;
+        if !cut {
+            end = s.content.len();
+            for g in glyphs(&s.content) {
+                if at + g.w > w {
+                    (cut, end) = (true, g.a);
+                    break;
+                }
+                at += g.w;
             }
-            t.push(c);
-            at += n;
         }
-        kept += t.len();
-        out.push(Span::styled(t, s.style));
+        kept += end;
+        out.push(Span::styled(s.content[..end].to_string(), s.style));
     }
     if at < w {
         out.push(Span::raw(" ".repeat(w - at)));
@@ -557,7 +669,7 @@ impl Builder<'_> {
                         Marker::Task(false) => (Span::styled("[ ] ", th.accent()), Style::new()),
                         Marker::Task(true) => (Span::styled("[x] ", th.accent()), th.strike()),
                     };
-                    let rest = vec![Span::raw(format!("{indent}{}", " ".repeat(mark.content.width())))];
+                    let rest = vec![Span::raw(format!("{indent}{}", " ".repeat(cols(&mark.content))))];
                     let mut first = vec![Span::raw(indent), mark];
                     // a task of the note itself can be moved to and checked: its box is its "link"
                     if matches!(marker, Marker::Task(_)) && depth == 0 {
@@ -601,7 +713,7 @@ impl Builder<'_> {
                 Kind::Code { lang, lines } => self.code(lang, &lines),
                 Kind::Math(src) => {
                     let t = mathtext::to_text(&src);
-                    let free = self.width.saturating_sub(width(&self.pre) + t.width()) / 2;
+                    let free = self.width.saturating_sub(width(&self.pre) + cols(&t)) / 2;
                     let p = [piece(t.trim(), Style::new().add_modifier(Modifier::ITALIC), None)];
                     self.emit(&p, vec![Span::raw(" ".repeat(free))], vec![]);
                 }
@@ -614,7 +726,7 @@ impl Builder<'_> {
                 Kind::Footnote { id, text } => {
                     let n = footnote_num(all, id);
                     let label = format!("{}. ", if n > 0 { n.to_string() } else { id.to_string() });
-                    let rest = vec![Span::raw(" ".repeat(label.width()))];
+                    let rest = vec![Span::raw(" ".repeat(cols(&label)))];
                     let p = self.inline(text, th.dim(), all);
                     self.emit(&p, vec![Span::styled(label, th.dim())], rest);
                 }
@@ -658,7 +770,7 @@ impl Builder<'_> {
             None => rows.into_iter().map(|(k, v)| (k, vec![piece(v, Style::new(), None)])).collect(),
         };
         self.raw(vec![Span::styled(notes_core::i18n::tr("Properties").to_string(), th.dim())]);
-        let kw = props.iter().map(|(k, _)| k.width()).max().unwrap_or(0).min(16);
+        let kw = props.iter().map(|(k, _)| cols(k)).max().unwrap_or(0).min(16);
         for (k, v) in props {
             // (a line that is no entry, kept as it is, is no property to edit)
             let sel = (own && !k.is_empty()).then(|| self.link(Target::Prop(k.clone()))).is_some_and(|(_, sel)| sel);
@@ -761,32 +873,30 @@ impl Builder<'_> {
         let th = self.theme;
         let inner = self.width.saturating_sub(width(&self.pre) + 2).max(1);
         let head = if lang.is_empty() { "╭".to_string() } else { format!("╭─ {lang} ") };
-        let fill = (inner + 2).saturating_sub(head.width());
+        let fill = (inner + 2).saturating_sub(cols(&head));
         self.raw(vec![Span::styled(format!("{head}{}", "─".repeat(fill)), th.dim())]);
         for l in lines {
-            let l = l.replace('\t', "    ");
-            let mut chunk = String::new();
-            let mut w = 0;
+            let l: String = l.replace('\t', "    ").chars().map(shown_char).collect();
+            // (cut between two characters as they are seen, as the rows of a text are)
+            let (mut from, mut w) = (0, 0);
             let mut out = vec![];
-            for c in l.chars().map(shown_char) {
-                let n = c.width().unwrap_or(0);
-                if w + n > inner {
-                    out.push(std::mem::take(&mut chunk));
-                    w = 0;
+            for g in glyphs(&l) {
+                if w + g.w > inner {
+                    out.push(&l[from..g.a]);
+                    (from, w) = (g.a, 0);
                 }
-                chunk.push(c);
-                w += n;
+                w += g.w;
             }
-            out.push(chunk);
+            out.push(&l[from..]);
             // the line is one text, whatever rows it is cut into
             let mut text = Text::default();
             let col = bytes(&self.pre) + "│ ".len();
             for part in out {
                 if !part.is_empty() {
                     text.segs.push(Seg { at: text.text.len(), len: part.len(), row: self.page.lines.len(), col });
-                    text.text.push_str(&part);
+                    text.text.push_str(part);
                 }
-                self.row(vec![Span::styled("│ ", th.dim()), Span::styled(part, th.code())]);
+                self.row(vec![Span::styled("│ ", th.dim()), Span::styled(part.to_string(), th.code())]);
             }
             if !text.segs.is_empty() {
                 self.page.texts.push(text);
@@ -880,7 +990,7 @@ impl Builder<'_> {
         }
         let cells: Vec<Vec<Vec<Piece>>> =
             rows.iter().enumerate().map(|(r, row)| (0..cols).map(|c| self.inline(row.get(c).map_or("", String::as_str), if r == 0 { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() }, all)).collect()).collect();
-        let natural = |c: usize| cells.iter().map(|row| row[c].iter().map(|p| p.text.width()).sum::<usize>()).max().unwrap_or(0).max(1);
+        let natural = |c: usize| cells.iter().map(|row| pieces_width(&row[c])).max().unwrap_or(0).max(1);
         let mut colw: Vec<usize> = (0..cols).map(natural).collect();
         let avail = self.width.saturating_sub(width(&self.pre) + 3 * (cols - 1)).max(cols * 3);
         while colw.iter().sum::<usize>() > avail {
@@ -938,9 +1048,15 @@ impl Builder<'_> {
 #[cfg(test)]
 pub(crate) mod work {
     thread_local! { pub static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    thread_local! { pub static LAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
     /// The steps since the last call.
     pub fn take() -> usize {
         STEPS.with(|s| s.replace(0))
+    }
+
+    /// The steps of the rows texts were wrapped to (`lay`) since the last call.
+    pub fn take_laid() -> usize {
+        LAID.with(|s| s.replace(0))
     }
 }

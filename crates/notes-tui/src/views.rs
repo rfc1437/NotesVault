@@ -183,6 +183,16 @@ pub struct Find {
     pub at: usize,
 }
 
+impl Find {
+    /// The match shown as the one moved to, of the `n` found now: `at`, or the last one
+    /// where fewer are found than when it was moved to (the note was changed outside, a
+    /// heading folded). What is counted, what is marked and where the next one is gone to
+    /// from are this one.
+    pub fn cur(&self, n: usize) -> usize {
+        self.at.min(n.saturating_sub(1))
+    }
+}
+
 /// The widest the column of a note is where the settings ask for a readable line length
 /// (the window's is 700 points: about this many characters of its font).
 pub const READABLE: usize = 80;
@@ -609,7 +619,10 @@ impl App {
                 }
                 let n = hits.len();
                 let Some(f) = &mut self.find else { return };
-                f.at = if a == Act::FindNext { (f.at + 1) % n } else { (f.at + n - 1) % n };
+                // (from the match that is shown as moved to: `at` may be of more matches than
+                // there are now)
+                let cur = f.cur(n);
+                f.at = if a == Act::FindNext { (cur + 1) % n } else { (cur + n - 1) % n };
                 let (row, last) = (hits[f.at].row, hits[f.at].last_row());
                 self.show_rows(row, last);
             }

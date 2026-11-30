@@ -27,6 +27,7 @@ mod reading;
 mod recovery;
 mod screens;
 mod views;
+mod wraps;
 
 /// A vault for one test, and the data folder of its settings; gone again at its end.
 pub struct Dir(pub PathBuf);

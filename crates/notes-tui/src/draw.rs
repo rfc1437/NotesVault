@@ -538,7 +538,7 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
             if let Some(fd) = find {
                 // the find, on the last row of the note's place
                 let line = Rect { y: r.bottom().saturating_sub(1), height: 1.min(r.height), ..column(app, r) };
-                let count = if fd.field.text.is_empty() { String::new() } else if hits.is_empty() { format!("  {}", tr("No matches.")) } else { format!("  {} / {}", fd.at.min(hits.len() - 1) + 1, hits.len()) };
+                let count = if fd.field.text.is_empty() { String::new() } else if hits.is_empty() { format!("  {}", tr("No matches.")) } else { format!("  {} / {}", fd.cur(hits.len()) + 1, hits.len()) };
                 let room = Rect { width: line.width.saturating_sub(count.width() as u16), ..line };
                 field(f, app, room, Span::styled(format!("{} ", tr("Find:")), th.accent()), &fd.field, app.focus == Focus::Main && app.overlay.is_none());
                 f.render_widget(Line::styled(count, th.dim()), Rect { x: room.right(), width: line.width - room.width, ..line });
@@ -547,7 +547,7 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
             let Some(page) = app.page() else { return };
             let h = r.height as usize;
             let scroll = app.view().scroll.min(page.lines.len().saturating_sub(h));
-            let at = find.map_or(usize::MAX, |fd| fd.at.min(hits.len().saturating_sub(1)));
+            let at = find.map_or(usize::MAX, |fd| fd.cur(hits.len()));
             let rows = scroll..(scroll + h).min(page.lines.len());
             let marks = crate::read::marks(&hits, at, rows.clone());
             let lines: Vec<Line> = page.lines[rows]
@@ -924,20 +924,43 @@ fn confirm(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
     f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), inner);
 }
 
-/// `line` with the byte ranges `marks` of its text marked (the one that is `true` as the
-/// match moved to).
+/// `line` with the byte ranges `marks` of its text (in their order) marked, the one that is
+/// `true` as the match moved to. A character as it is seen (`read::glyphs`: an emoji of
+/// several joined, a letter with its accents) is marked whole where a part of it is found:
+/// cut into two styles it would be drawn as two signs, wider than the row was made for.
 fn mark_ranges(line: &Line<'static>, marks: &[(usize, usize, bool)], mark: Style, current: Style) -> Line<'static> {
     let mut out = vec![];
     let mut at = 0;
+    let mut remaining = marks;
     for sp in &line.spans {
         let text = sp.content.as_ref();
         let end = at + text.len();
-        let mut from = 0;
+        while remaining.first().is_some_and(|m| m.1 <= at) {
+            remaining = &remaining[1..];
+        }
+        let marks = &remaining[..remaining.partition_point(|m| m.0 < end)];
+        // (plain letters are each their own: nothing to look up)
+        let glyphs = if text.is_ascii() || marks.is_empty() { vec![] } else { crate::read::glyphs(text) };
+        // the byte `x` of the span, or where the character it is inside of starts or ends
+        let whole = |x: usize, up: bool| match glyphs.get(glyphs.partition_point(|g| g.b <= x)) {
+            Some(g) if g.a < x => if up { g.b } else { g.a },
+            _ => x,
+        };
+        // what is marked of this span; two matches in one character are one mark
+        let mut mine: Vec<(usize, usize, bool)> = vec![];
         for &(a, b, cur) in marks {
             let (a, b) = (a.max(at).min(end) - at, b.max(at).min(end) - at);
-            if a >= b || a < from || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
+            if a >= b || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
                 continue;
             }
+            let (a, b) = (whole(a, false), whole(b, true));
+            match mine.last_mut() {
+                Some(m) if a < m.1 => *m = (m.0, m.1.max(b), m.2 || cur),
+                _ => mine.push((a, b, cur)),
+            }
+        }
+        let mut from = 0;
+        for (a, b, cur) in mine {
             out.push(Span::styled(text[from..a].to_string(), sp.style));
             out.push(Span::styled(text[a..b].to_string(), sp.style.patch(if cur { current } else { mark })));
             from = b;

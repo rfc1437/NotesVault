@@ -11,7 +11,8 @@ use notes_core::i18n::tr;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::path::PathBuf;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use ratatui::buffer::CellWidth;
+use crate::read::cols;
 
 /// The widest a column is shown in a base's tab.
 pub const CAP: usize = 30;
@@ -63,7 +64,7 @@ impl Layout {
             return Layout { natural: vec![], body: vec![], rows: vec![] };
         }
         // the width each column needs: its heading, its cells, its summaries
-        let mut natural: Vec<usize> = t.heads.iter().map(|h| shown(h).width().max(1)).collect();
+        let mut natural: Vec<usize> = t.heads.iter().map(|h| cols(&shown(h)).max(1)).collect();
         let (mut body, mut rows) = (vec![], vec![]);
         for (pi, p) in t.parts.iter().enumerate() {
             if p.label.is_some() {
@@ -71,13 +72,13 @@ impl Layout {
             }
             for (ri, r) in p.rows.iter().enumerate() {
                 for (w, c) in natural.iter_mut().zip(&r.cells) {
-                    *w = (*w).max(text(c).width());
+                    *w = (*w).max(cols(&text(c)));
                 }
                 body.push(Body::Row(pi, ri, rows.len()));
                 rows.push(body.len() - 1);
             }
             for (w, s) in natural.iter_mut().zip(&p.summaries) {
-                *w = (*w).max(s.as_ref().map_or(0, |s| s.width()));
+                *w = (*w).max(s.as_ref().map_or(0, |s| cols(s)));
             }
             if p.summaries.iter().any(Option::is_some) {
                 body.push(Body::Sums(pi));
@@ -156,27 +157,21 @@ pub struct Drawn {
 
 /// `s` cut to `w` columns, an ellipsis where it was cut.
 pub fn cut(s: &str, w: usize) -> String {
-    if s.width() <= w {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    let mut at = 0;
-    for c in s.chars() {
-        let n = c.width().unwrap_or(0);
-        if at + n + 1 > w {
-            break;
+    if w == 0 { return String::new(); }
+    let mut used = 0;
+    let mut prefix = 0;
+    for glyph in Span::raw(s).styled_graphemes(Style::default()) {
+        used += glyph.symbol.cell_width() as usize;
+        if used > w {
+            return format!("{}…", &s[..prefix]);
         }
-        out.push(c);
-        at += n;
+        if used < w { prefix += glyph.symbol.len(); }
     }
-    if w > 0 {
-        out.push('…');
-    }
-    out
+    s.to_owned()
 }
 
 fn pad(s: String, w: usize) -> String {
-    let n = s.width();
+    let n = cols(&s);
     s + &" ".repeat(w.saturating_sub(n))
 }
 
@@ -221,7 +216,7 @@ fn cut_line(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
     let mut out = vec![];
     let mut left = width;
     for s in spans {
-        let w = s.content.width();
+        let w = cols(&s.content);
         if w <= left {
             left -= w;
             out.push(s);
