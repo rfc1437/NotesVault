@@ -418,6 +418,7 @@ static DE: &[(&str, &str)] = &[
     ("Not created yet", "Noch nicht erstellt"),
     ("Not quit: not all could be saved", "Nicht beendet: nicht alles konnte gespeichert werden"),
     ("Not stopped: an edit could be kept nowhere.", "Nicht angehalten: Eine Änderung konnte nirgends aufbewahrt werden."),
+    ("Not suspended: no shell is there to continue the program.", "Nicht angehalten: Keine Shell ist da, die das Programm fortsetzen könnte."),
     ("Note", "Notiz"),
     ("Note composer: Extract current selection", "Notizen-Komponist: Aktuelle Auswahl extrahieren"),
     ("Note composer: Merge current file with another file…", "Notizen-Komponist: Aktuelle Datei mit anderer zusammenführen…"),

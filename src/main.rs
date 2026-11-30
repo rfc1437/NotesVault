@@ -2275,7 +2275,8 @@ fn main() -> eframe::Result {
             egui_extras::install_image_loaders(&cc.egui_ctx);
             // the shared settings (`notes_core::settings`); eframe's storage keeps the window's own state
             // (with the language they name: the menu bar is built once, so it must be known first)
-            let (store, stored) = if shot.is_none() { notes_core::app::Core::open_store() } else { (None, settings::Settings::default()) };
+            // (a warning about damaged settings is shown in the window: a bundled app has no stderr)
+            let (store, stored, warning) = if shot.is_none() { notes_core::app::Core::load_store() } else { (None, settings::Settings::default(), None) };
             // (of the menu's checks, these are settings)
             let flag = |k: &str| {
                 shot.is_none()
@@ -2310,6 +2311,10 @@ fn main() -> eframe::Result {
             if shot.is_none() {
                 app.core.store = store;
                 app.restore_settings(stored);
+                if let Some(w) = warning {
+                    eprintln!("{w}");
+                    app.error = Some((w, None));
+                }
             } else {
                 app.shot_scene(fixture.clone().expect("made before the window"), &view, &cc.egui_ctx);
             }

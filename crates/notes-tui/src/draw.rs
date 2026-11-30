@@ -413,7 +413,7 @@ fn side_lines_plain(rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<Option<u
 /// columns: a few words before it stay, an ellipsis for what is left out.
 fn near(text: &str, q: &str, w: usize) -> String {
     let low = text.to_lowercase();
-    let Some(i) = low.find(q).filter(|_| low.len() == text.len() && !q.is_empty()) else { return text.to_string() };
+    let Some(i) = low.find(q).filter(|&i| low.len() == text.len() && text.is_char_boundary(i) && !q.is_empty()) else { return text.to_string() };
     if text[..i].width() + q.width() < w {
         return text.to_string();
     }
@@ -1401,4 +1401,15 @@ fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
 
 fn pad(s: &str, w: usize) -> String {
     format!("{s}{}", " ".repeat(w.saturating_sub(s.width())))
+}
+
+#[cfg(test)]
+mod near_tests {
+    /// Lower case of the same length is not the same bytes: what was found there may stand
+    /// inside a character of the line (`İ` grows by a byte, `Ω` shrinks by one).
+    #[test]
+    fn a_line_whose_lower_case_shifts_bytes_is_shown_whole() {
+        assert_eq!(super::near("İ ö Ω", "ö", 3), "İ ö Ω");
+        assert_eq!(super::near("one two three four", "four", 10), "… four");
+    }
 }

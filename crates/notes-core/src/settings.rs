@@ -433,9 +433,9 @@ fn kept_names(dir: &Path) -> impl Iterator<Item = PathBuf> {
 /// `settings.json` (which is replaced at each save, and so cannot carry a lock), locked as
 /// the system locks files for programs that ask (`File::try_lock`: `flock`, `LockFileEx`).
 /// It is never removed. Waited for for `wait` at most (not at all: tried once): `None`
-/// where another program held it for all of that. An error where it cannot be had at all (a
-/// system or file system without such locks, a lock file that cannot be opened). Either
-/// way, what needs the lock is not done.
+/// where another program held it for all of that. An error where the lock file cannot be
+/// opened or locked: either way, what needs the lock is not done. On a file system that has
+/// no such locks at all (`lockless`) the file is handed back unlocked, and the save goes on.
 fn lock_within(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<std::fs::File>> {
     let file = open_lock(&dir.join(LOCK)).map_err(|e| std::io::Error::new(e.kind(), format!("the lock file of the settings could not be opened ({e})")))?;
     let start = std::time::Instant::now();
@@ -444,9 +444,26 @@ fn lock_within(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<
             Ok(()) => return Ok(Some(file)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            // ponytail: saved without the lock there, as before there was one. The file is
+            // still replaced whole; only two programs that save in the same moment may lose
+            // one's change. A lock of another kind (a lock file with an owner) if that matters.
+            Err(std::fs::TryLockError::Error(e)) if lockless(&e) => return Ok(Some(file)),
             Err(std::fs::TryLockError::Error(e)) => return Err(std::io::Error::new(e.kind(), format!("the settings could not be locked ({e})"))),
         }
     }
+}
+
+/// The file system has no locks to give (some network and FUSE mounts): `ENOTSUP`, `ENOSYS`
+/// and their like, `ENOLCK`, and what Windows says for a volume without `LockFileEx`.
+fn lockless(e: &std::io::Error) -> bool {
+    let no_locks: &[i32] = if cfg!(windows) {
+        &[1, 50] // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+    } else if cfg!(target_os = "linux") {
+        &[37] // ENOLCK
+    } else {
+        &[77] // ENOLCK (macOS, the BSDs)
+    };
+    e.kind() == std::io::ErrorKind::Unsupported || e.raw_os_error().is_some_and(|n| no_locks.contains(&n))
 }
 
 /// `lock_within`, waiting as a save does that cannot look again (`Store::save`): an error

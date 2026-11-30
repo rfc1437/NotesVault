@@ -24,6 +24,8 @@ edtui.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 signal-hook.workspace = true
+# (signal-hook's own: the process group, `term::resumable`)
+libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # the console of the shell `--tui` was started from (the app is a GUI program there)

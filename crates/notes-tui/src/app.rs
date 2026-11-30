@@ -254,6 +254,9 @@ pub struct App {
     /// as with the quit, only a key received after the frame that showed the question was
     /// out answers it (`conflict_shown`, `conflict_answerable`). A key typed ahead (into the
     /// note, while the file changed on disk) is no answer.
+    /// the backlinks of the note shown with the line each links from (`backlinks`), for the
+    /// state of the vault they were made from: the sidebar is drawn on every frame
+    back_cache: RefCell<Option<(Made, PathBuf, Rc<Vec<(String, PathBuf, String)>>)>>,
     pub(crate) conflict_drawn: RefCell<Option<PathBuf>>,
     conflict_open: Option<PathBuf>,
     /// the app ended without all of it saved, and not by the user's word (`hangup`): what
@@ -335,6 +338,7 @@ impl App {
             quit_no: 0,
             quit_drawn: Cell::new(None),
             quit_open: None,
+            back_cache: RefCell::new(None),
             conflict_drawn: RefCell::new(None),
             conflict_open: None,
             left_unsaved: None,
@@ -531,10 +535,17 @@ impl App {
 
     /// The entries of the right sidebar for the note shown: the notes linking to it, or its
     /// headings (level, text, line). Empty for anything else.
-    pub fn backlinks(&self) -> Vec<(String, PathBuf, String)> {
-        let Tab::Note(rel) = self.core.ws.tab() else { return vec![] };
+    pub fn backlinks(&self) -> Rc<Vec<(String, PathBuf, String)>> {
+        let Tab::Note(rel) = self.core.ws.tab() else { return Rc::default() };
         let v = &self.core.vault;
-        v.backlinks(&rel).into_iter().map(|n| (n.name.clone(), n.rel.clone(), notes_core::md::link_lines(&n.text, &|t| v.resolve(t).as_ref() == Some(&rel)).first().map(|l| l.trim().to_string()).unwrap_or_default())).collect()
+        let mut cache = self.back_cache.borrow_mut();
+        if let Some((_, _, found)) = cache.as_ref().filter(|(made, of, _)| *made == v.made_from() && *of == rel) {
+            return found.clone();
+        }
+        let found: Vec<_> = v.backlinks(&rel).into_iter().map(|n| (n.name.clone(), n.rel.clone(), notes_core::md::link_lines(&n.text, &|t| v.resolve(t).as_ref() == Some(&rel)).first().map(|l| l.trim().to_string()).unwrap_or_default())).collect();
+        let found = Rc::new(found);
+        *cache = Some((v.made_from(), rel, found.clone()));
+        found
     }
 
     pub fn outline(&self) -> Vec<(usize, String, usize)> {
@@ -569,7 +580,7 @@ impl App {
                 if back.is_empty() {
                     out.push(side(tr("No backlinks found."), Look::Note, None));
                 }
-                for (name, rel, ctx) in back {
+                for (name, rel, ctx) in back.iter().cloned() {
                     out.push(side(name, Look::Item, Some(Go::Open(rel))));
                     if !ctx.is_empty() {
                         out.push(side(format!("  {ctx}"), Look::Sub, None));

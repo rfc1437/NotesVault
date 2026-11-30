@@ -57,6 +57,8 @@ and CI files, none of which the build needs.
      and `EditorState::set_line_shift` (how `>>`/`<<` shift a line; a tab by default);
      `KeyEventHandler::pending` and `reset` (the keys typed of a sequence not complete yet,
      dropped again: the host takes `gt`/`gT` after edtui's `g`).
+   - *Lines taken out in one move* (`remove_rows` in `src/actions/vim.rs`): deleting, changing
+     or joining many lines moves the lines after them once, not once per line.
    - *Bounds on counts* (`src/actions/vim.rs`): a count is at most `MAX_COUNT` (999 999; one
      typed, both counts of `2d3w` multiplied, or given to an action directly saturates there,
      as vim's does at its own limit), so the cursor arithmetic cannot overflow and nothing

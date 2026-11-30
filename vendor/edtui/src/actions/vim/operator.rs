@@ -2,7 +2,7 @@
 //! mode that take a count: `p` `P`, `r`, `~`, `J` `gJ`.
 use super::motion::Kind;
 use super::visual::selection_region;
-use super::{class, clamped, count_of, insert_rows, may_grow, first_non_blank, first_non_blank_or_end, insert_text, is_blank, len, line, Motion, Region, TextObject, Walk};
+use super::{class, clamped, count_of, insert_rows, may_grow, remove_rows, first_non_blank, first_non_blank_or_end, insert_text, is_blank, len, line, Motion, Region, TextObject, Walk};
 use crate::actions::{Execute, SwitchMode};
 use crate::clipboard::ClipboardTrait;
 use crate::{EditorMode, EditorState, Index2, Lines};
@@ -204,9 +204,7 @@ pub(crate) fn apply(state: &mut EditorState, op: Operator, region: Region, times
                     // one line in their place, with the indent of the first (as vim with
                     // 'autoindent')
                     let indent: Vec<char> = line(&state.lines, first).iter().copied().take_while(|&c| is_blank(c)).collect();
-                    for _ in first..last.min(lines_len(state) - 1) {
-                        state.lines.remove(RowIndex::new(first + 1));
-                    }
+                    remove_rows(&mut state.lines, first + 1, last.saturating_sub(first));
                     let col = indent.len();
                     if let Some(l) = state.lines.get_mut(RowIndex::new(first)) {
                         *l = indent;
@@ -433,9 +431,9 @@ impl Execute for Join {
         }
         state.capture();
         let mut col = 0;
-        for _ in 0..joins {
-            let next = state.lines.remove(RowIndex::new(row + 1));
-            let Some(l) = state.lines.get_mut(RowIndex::new(row)) else { return };
+        let taken = remove_rows(&mut state.lines, row + 1, joins);
+        let Some(l) = state.lines.get_mut(RowIndex::new(row)) else { return };
+        for next in &taken {
             let mut next = next.as_slice();
             col = l.len();
             if self.spaces {

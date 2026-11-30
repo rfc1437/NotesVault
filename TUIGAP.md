@@ -313,7 +313,9 @@ whether that is a limit of a terminal or something not built yet.
   and not while their save waits for another program (`"Saving the settings"`: it is not
   waited for, and goes through by itself).
 - **Supported — suspend.** `Ctrl-z` (or `SIGTSTP`) saves, gives the terminal back and stops;
-  `fg` continues. On Windows it says `"A program cannot be suspended on this system."`
+  `fg` continues. Where no shell with job control started the program (`ssh -t host
+  notes-vault-tui`, the terminal's own command), nothing could continue it: it is not stopped
+  and says `"Not suspended: no shell is there to continue the program."` On Windows it says `"A program cannot be suspended on this system."`
 - **Partial — the mouse.** A click selects a tab, opens a row of the tree, the search, the
   bookmarks or the right sidebar, and focuses the note; the wheel scrolls what is under it (in
   the editor it moves the cursor). There is no dragging, no right-click menu, no click on a

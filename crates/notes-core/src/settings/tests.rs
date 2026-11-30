@@ -936,3 +936,11 @@ fn a_later_format_written_meanwhile_is_not_replaced() {
     let m = object(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(m["version"], 1);
 }
+
+/// A file system without locks is one the settings are saved on all the same; any other
+/// failure to lock is an error.
+#[test]
+fn a_file_system_without_locks_is_told_from_a_lock_that_failed() {
+    assert!(lockless(&std::io::ErrorKind::Unsupported.into()));
+    assert!(!lockless(&std::io::ErrorKind::PermissionDenied.into()));
+}

@@ -122,6 +122,12 @@ impl Term {
     /// Give the terminal back and stop the program until the shell continues it (`fg`), as
     /// `stopped` allows it. Then the terminal is the app's again, drawn anew.
     fn suspend(&mut self, app: &mut App) -> io::Result<()> {
+        #[cfg(unix)]
+        if !resumable() {
+            app.note(notes_core::i18n::tr("Not suspended: no shell is there to continue the program.").to_string());
+            app.dirty = true;
+            return Ok(());
+        }
         stopped(app, |app| {
             restore();
             #[cfg(unix)]
@@ -143,6 +149,16 @@ impl Term {
         self.0.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
         Ok(size)
     }
+}
+
+/// Whether a shell with job control started this program, and so can continue it (`fg`). Such
+/// a shell gives each job a process group of its own; in the group of the session's leader
+/// (`ssh -t host notes-vault-tui`, the terminal's own command, a shell without job control)
+/// nobody would, and a stopped program stays stopped.
+#[cfg(unix)]
+fn resumable() -> bool {
+    // SAFETY: both only read ids of this process
+    unsafe { libc::getpgrp() != libc::getsid(0) }
 }
 
 /// Stop the program for the shell with `stop` (which returns when it is continued), all saved

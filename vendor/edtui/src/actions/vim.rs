@@ -71,6 +71,20 @@ pub(crate) fn insert_rows(lines: &mut Lines, at: usize, rows: impl IntoIterator<
     lines.append(&mut tail);
 }
 
+/// The `n` lines from line `at` on taken out (fewer where there are no more), in one move of
+/// the lines after them. (NotesVault: `Lines::remove` moves them once per line.)
+pub(crate) fn remove_rows(lines: &mut Lines, at: usize, n: usize) -> Vec<Vec<char>> {
+    if n == 0 || at >= lines.len() {
+        return Vec::new();
+    }
+    let mut out = lines.split_off(Index2::new(at, 0));
+    if n < out.len() {
+        let mut rest = out.split_off(Index2::new(n, 0));
+        lines.append(&mut rest);
+    }
+    out.into_vecs()
+}
+
 /// How `>>`/`<<` shift a line (see [`EditorState::set_line_shift`]).
 pub type LineShift = Rc<dyn Fn(&str, bool) -> String>;
 
@@ -192,11 +206,7 @@ impl Region {
     pub(crate) fn remove(&self, lines: &mut Lines) {
         match *self {
             Region::Lines { first, last } => {
-                for _ in first..=last.min(lines.len().saturating_sub(1)) {
-                    if first < lines.len() {
-                        lines.remove(RowIndex::new(first));
-                    }
-                }
+                remove_rows(lines, first, (last + 1).saturating_sub(first));
                 if lines.is_empty() {
                     lines.push(Vec::new());
                 }
@@ -206,11 +216,7 @@ impl Region {
                     let l = line(lines, end.row);
                     l[end.col.min(l.len())..].to_vec()
                 };
-                for _ in start.row..end.row {
-                    if start.row + 1 < lines.len() {
-                        lines.remove(RowIndex::new(start.row + 1));
-                    }
-                }
+                remove_rows(lines, start.row + 1, end.row.saturating_sub(start.row));
                 if let Some(row) = lines.get_mut(RowIndex::new(start.row)) {
                     row.truncate(start.col.min(row.len()));
                     row.extend(tail);

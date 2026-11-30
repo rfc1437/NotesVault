@@ -5,6 +5,8 @@ edition = "2024"
 description = "A fast, local-first Markdown notes app with wiki links, graph view and canvas"
 license = "MIT"
 readme = "README.md"
+# (path-only crates and a patched one: not for crates.io)
+publish = false
 default-run = "notes-vault"
 
 [dependencies]

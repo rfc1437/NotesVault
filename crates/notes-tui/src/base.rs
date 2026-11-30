@@ -159,13 +159,15 @@ pub struct Drawn {
 pub fn cut(s: &str, w: usize) -> String {
     if w == 0 { return String::new(); }
     let mut used = 0;
-    let mut prefix = 0;
+    // (what is drawn of `s`, glyph by glyph: control characters are not, so their bytes
+    // cannot be counted to cut `s` itself)
+    let mut kept = String::new();
     for glyph in Span::raw(s).styled_graphemes(Style::default()) {
         used += glyph.symbol.cell_width() as usize;
         if used > w {
-            return format!("{}…", &s[..prefix]);
+            return format!("{kept}…");
         }
-        if used < w { prefix += glyph.symbol.len(); }
+        if used < w { kept.push_str(glyph.symbol); }
     }
     s.to_owned()
 }
@@ -355,4 +357,14 @@ pub fn embedded(m: &Made, th: Theme, width: usize) -> Drawn {
     let mut lines = f.head.clone();
     lines.extend(f.lines(m, th, 0, m.layout.lines(), None));
     Drawn { lines, rows }
+}
+
+#[cfg(test)]
+mod cut_tests {
+    /// A control character is not drawn, and so not counted where the text is cut.
+    #[test]
+    fn a_text_with_a_tab_is_cut_at_a_character() {
+        assert_eq!(super::cut("a\t日本語日本語", 6), "a日本…");
+        assert_eq!(super::cut("abc", 3), "abc");
+    }
 }
