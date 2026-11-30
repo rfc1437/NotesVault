@@ -313,7 +313,10 @@ pub fn format_date(d: &DateTime, fmt: &str) -> String {
     out.replace("%%", "%")
 }
 
+/// The local time: what is computed from it holds for a day at least (`today()`; what
+/// reads the time of day says so itself, `clock::read`).
 pub fn now_local() -> DateTime {
+    crate::clock::read(crate::clock::Reads::Day);
     crate::clock::now().datetime()
 }
 
@@ -825,7 +828,10 @@ impl Env<'_> {
         let a = self.argv(args)?;
         let s0 = || a.first().map(|v| display(self.ix, v)).unwrap_or_default();
         Ok(match f {
-            "now" => Value::Date(now_local(), true),
+            "now" => {
+                crate::clock::read(crate::clock::Reads::Second);
+                Value::Date(now_local(), true)
+            }
             "today" => Value::Date(now_local().date().to_datetime(jiff::civil::Time::midnight()), false),
             "date" => match a.first() {
                 Some(Value::Date(d, t)) => Value::Date(*d, *t),
@@ -1060,6 +1066,7 @@ fn slice_range(len: usize, a: Option<f64>, b: Option<f64>) -> (usize, usize) {
 }
 
 fn relative(d: &DateTime) -> String {
+    crate::clock::read(crate::clock::Reads::Second);
     let now = now_local();
     let secs = (now.since(*d).ok().and_then(|s| s.total((jiff::Unit::Second, jiff::SpanRelativeTo::days_are_24_hours())).ok())).unwrap_or(0.0);
     let (a, future) = (secs.abs(), secs < 0.0);

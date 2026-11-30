@@ -217,4 +217,65 @@ mod tests {
         let bad = table(&Base::parse("views: soon\n"), 0, &ix, None, true);
         assert!(bad.parts.is_empty() && bad.total == 0 && !bad.errors.is_empty());
     }
+
+    /// What a view reads of the clock is known once it ran: nothing, the day (`today()`), or
+    /// the time (`now()`, `relative()`, by the second). It is stale when that day or second
+    /// is over, and what read no clock never is; what a row never evaluates is not read.
+    #[test]
+    fn a_view_says_what_it_read_of_the_clock() {
+        use crate::clock::{Reads, TEST_NOW, seen};
+        use std::time::Duration;
+        let clock = |at: &str| TEST_NOW.with(|n| *n.borrow_mut() = Some(at.parse().unwrap()));
+        clock("2026-12-02T23:59:30[UTC]");
+        let ix = Index::new(vec![row("A", "", vec![("due", Value::Date(expr::parse_date("2026-12-03").unwrap().0, false))])]);
+        let view = |formula: &str, filter: &str| {
+            let b = Base::parse(&format!("formulas:\n  f: '{formula}'\nviews:\n  - type: table\n    filters:\n      and:\n        - '{filter}'\n    order: [file.name, formula.f]\n"));
+            seen(|| table(&b, 0, &ix, None, false))
+        };
+        let (t, plain) = view("1 + 1", "true");
+        assert_eq!((t.total, plain.reads, plain.due_in()), (1, Reads::None, None));
+        let (t, day) = view("1 + 1", "due <= today()");
+        assert_eq!((t.total, day.reads, day.due_in()), (0, Reads::Day, Some(Duration::from_secs(30))));
+        let (_, time) = view("now()", "true");
+        let (_, rel) = view("due.relative()", "true");
+        assert_eq!((time.reads, rel.reads, time.due_in()), (Reads::Second, Reads::Second, Some(Duration::from_secs(1))));
+        // a formula no row gets to (the filter lets none through) reads nothing
+        assert_eq!(view("now()", "false").1.reads, Reads::None);
+        // one inside another counts for both
+        let (inner, outer) = seen(|| view("1 + 1", "due <= today()").1);
+        assert_eq!((inner.reads, outer.reads), (Reads::Day, Reads::Day));
+        // within the second: the same; the next second within the same minute: the time is
+        // stale, and the wait for it is over at once (it went by before the wait began)
+        clock("2026-12-02T23:59:30.9[UTC]");
+        assert!(![&plain, &day, &time].iter().any(|s| s.stale()), "the same second");
+        assert_eq!(time.due_in(), Some(Duration::from_millis(100)));
+        clock("2026-12-02T23:59:31[UTC]");
+        assert_eq!([plain.stale(), day.stale(), time.due()], [false, false, true]);
+        assert_eq!((time.due_in(), day.due_in()), (Some(Duration::ZERO), Some(Duration::from_secs(29))));
+        // a row filtered by the second it is, within one minute
+        let (t, sec) = view("now().second", "now().second >= 40");
+        assert_eq!((t.total, sec.reads), (0, Reads::Second));
+        clock("2026-12-02T23:59:40[UTC]");
+        assert!(sec.stale());
+        let (t, _) = view("now().second", "now().second >= 40");
+        assert_eq!((t.total, t.parts[0].rows[0].cells[1].text.as_str()), (1, "40"));
+        clock("2026-12-03T00:00:00[UTC]");
+        assert_eq!([plain.stale(), day.stale(), time.stale()], [false, true, true]);
+        assert_eq!(day.due_in(), Some(Duration::ZERO), "a midnight gone by is not waited for again");
+        assert_eq!(view("1 + 1", "due <= today()").0.total, 1);
+        clock("2026-12-03T10:00:00[UTC]");
+        assert_eq!(view("1", "due <= today()").1.due_in(), Some(Duration::from_secs(3600)), "a day is looked at once an hour at least");
+        // what took long to make rests as long as it took before it is made again, stale or not
+        crate::clock::TEST_COST.set(Some(Duration::from_secs(2)));
+        let (_, slow) = view("now()", "true");
+        crate::clock::TEST_COST.set(None);
+        clock("2026-12-03T10:00:05[UTC]");
+        assert!(slow.stale() && !slow.due());
+        let rest = slow.due_in().unwrap();
+        assert!(rest > Duration::from_millis(1900) && rest <= Duration::from_secs(2), "{rest:?}");
+        let (_, cheap) = view("now()", "true");
+        clock("2026-12-03T10:00:06[UTC]");
+        assert!(cheap.due(), "what is cheap is made again at once");
+        TEST_NOW.with(|n| *n.borrow_mut() = None);
+    }
 }

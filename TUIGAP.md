@@ -155,7 +155,13 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — computing.** A `.base` file opens in its tab as the view the core computes:
   filtered, sorted, grouped, limited, with formulas and the summary row. `>`/`<` switch views,
   `h`/`l` scroll the columns sideways, `Enter` opens a row's note. "Bases: Create new base" and
-  "Bases: Insert new base" are in the palette.
+  "Bases: Insert new base" are in the palette. A view that asks for `today()` is computed
+  again when the day changes, one that asks for `now()` or `relative()` each second, in its
+  tab and embedded, without a key (the window computes a view whenever it draws it). Finer
+  than a second (`now().millisecond`) shows the value of when that second was first drawn;
+  a view that takes long to compute waits as long again before it is computed anew. A view
+  out of sight (under a sidebar, the file recovery, a terminal too small) is computed only
+  when it comes into sight.
 - **Partial — views.** All views are text tables. A cards view says `"Cards view, shown as a table."`,
   a list view `"List view, shown as a table."`, a kanban view `"Kanban view, shown as a table by its groups."`
   (a heading row per group), a map view `"▢ Map view: the map is not shown in the terminal. Its rows:"`

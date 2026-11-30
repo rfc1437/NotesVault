@@ -172,7 +172,7 @@ fn a_right_sidebar_out_of_sight_costs_an_edit_nothing() {
 
 /// What the watcher thread reported of `rel`, taken by the loop's next turns: the first
 /// waits for the burst to settle, the second reads the file.
-fn changed_outside(app: &mut App, rel: &str) {
+pub(super) fn changed_outside(app: &mut App, rel: &str) {
     use notes_core::watch::SETTLE;
     let abs = app.core.vault.root.clone().unwrap().join(rel);
     app.core.vault.watch().as_ref().unwrap().queue().lock().unwrap().push(abs);

@@ -676,15 +676,13 @@ impl Builder<'_> {
     /// A base embedded in the note (```` ```base ```` or `![[x.base#View]]`): the view named,
     /// else the first, as a table that fits the width; each row a link to its note.
     fn base(&mut self, yaml: &str, view: Option<&str>) {
-        let b = notes_core::bases::Base::parse(yaml);
-        let vi = view.and_then(|v| b.views.iter().position(|x| x.name == v)).unwrap_or(0);
         let ix = self.ix.get_or_insert_with(|| self.vault.base_index()).clone();
-        let t = notes_core::bases::table::table(&b, vi, &ix, ix.rel_index(self.this), true);
+        let m = crate::base::make(yaml, Err(view), &ix, ix.rel_index(self.this), true);
         let room = self.width.saturating_sub(width(&self.pre));
         // the rows are links: which one is selected is known once they are counted
         let first_link = self.page.links.len();
         let sel = self.sel.filter(|s| *s >= first_link).map(|s| s - first_link);
-        let d = crate::base::draw(&t, self.theme, room, 0, true, sel);
+        let d = crate::base::embedded(&m, self.theme, room, sel);
         let base = self.page.lines.len();
         for (row, rel) in d.rows {
             self.page.links.push(Link { row: base + row, target: Target::Open(rel) });

@@ -924,22 +924,21 @@ fn mark_ranges(line: &Line<'static>, marks: &[(usize, usize, bool)], mark: Style
 fn base_tab(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
     let c = content(r);
-    let Some((d, bv)) = app.base_drawn(c.width as usize) else { return };
-    let head = d.head.min(c.height as usize);
-    let body = (c.height as usize).saturating_sub(head + 1);
-    let mut lines: Vec<Line> = d.lines[..head].to_vec();
-    lines.extend(d.lines[d.head..].iter().skip(bv.top).take(body).cloned());
+    let Some(s) = app.base_shown_in(c.width as usize, c.height as usize) else { return };
+    let mut lines: Vec<Line> = s.frame.head[..s.head].to_vec();
+    lines.extend(s.frame.lines(&s.made, th, s.view.top, s.view.top + s.body, Some(s.view.sel)));
     f.render_widget(Paragraph::new(lines), c);
     // the last row: the rows, and the columns shown where not all are
-    let (first, last, n) = d.cols;
-    let mut info = format!("{} {}", d.rows.len(), tr(if d.rows.len() == 1 { "result" } else { "results" }));
+    let (first, last, n) = s.frame.cols;
+    let rows = s.made.layout.rows();
+    let mut info = format!("{rows} {}", tr(if rows == 1 { "result" } else { "results" }));
     if n > 0 && (first > 0 || last < n) {
         info.push_str(&format!("  ·  {} {}–{} / {n}  (h l)", tr("columns"), first + 1, last));
     }
-    if d.rows.len() > body {
-        info.push_str(&format!("  ·  {} {}", tr("row"), bv.sel + 1));
+    if s.made.layout.lines() > s.body {
+        info.push_str(&format!("  ·  {} {}", tr("row"), s.view.sel + 1));
     }
-    if c.height > 0 {
+    if s.footer {
         f.render_widget(Line::styled(cut(&info, c.width as usize), th.dim()), Rect { y: c.bottom() - 1, height: 1, ..c });
     }
 }

@@ -4,11 +4,10 @@
 //! note (`Find`), the folds, the properties, the tree's collapse and reveal. The state is the
 //! terminal's; what is computed and changed is the core's.
 use crate::app::{App, Focus, LeftView, Overlay, Question, keep_in_sight, list_move};
-use crate::base::{self, Drawn};
+use crate::base::{self, Frame, Made};
 use crate::keys::Act;
 use crate::pick::{Ask, Field, PKind, Prompt};
 use crate::read::{Hit, Target};
-use notes_core::bases::table::Table;
 use notes_core::command::Command;
 use notes_core::i18n::tr;
 use notes_core::snapshots::{SnapEntry, fmt_ts, read_snap, snaps_in};
@@ -26,6 +25,32 @@ pub struct BaseView {
     pub sel: usize,
     pub col: usize,
     pub top: usize,
+}
+
+/// What the tab of a base shows now: the view made, its headings and columns at the width,
+/// its state as it holds for this view (`App::base_shown_in`), and how many lines its
+/// headings and its rows have, and whether the line about them is shown (`base_split`).
+pub struct BaseShown {
+    pub made: Rc<Made>,
+    pub frame: Frame,
+    pub view: BaseView,
+    pub head: usize,
+    pub body: usize,
+    pub footer: bool,
+}
+
+/// `h` rows of a base's tab shared out between its `head` lines of headings, its rows, and
+/// the last line that counts them: (headings, rows, that line). A row is shown before all
+/// else, then that line, then as many of the headings as there is room for (the first ones).
+pub fn base_split(h: usize, head: usize) -> (usize, usize, bool) {
+    match h {
+        0 => (0, 0, false),
+        1 => (0, 1, false),
+        _ => {
+            let head = head.min(h - 2);
+            (head, h - 1 - head, true)
+        }
+    }
 }
 
 /// The file recovery: the notes that have snapshots (`Vault::snapshot_files`), the one
@@ -157,28 +182,44 @@ impl App {
     }
 
     /// The view of the base the active tab shows, as text (made again when the base, the
-    /// vault or the view changed).
-    pub fn base_table(&self) -> Option<Rc<Table>> {
+    /// vault or the view changed, and when it read a clock that shows another day or second
+    /// now: `Seen::due`).
+    pub fn base_made(&self) -> Option<Rc<Made>> {
         let bv = self.base_view()?;
         let text = self.doc_text(&bv.rel).unwrap_or_default();
-        let key = (bv.rel.clone(), bv.view, self.core.vault.made_from(), text.clone());
-        if let Some((k, t)) = &*self.table.borrow()
+        let key = (bv.rel.clone(), bv.view, self.core.vault.made_from(), text);
+        if let Some((k, m)) = &*self.table.borrow()
             && *k == key
+            && !m.seen.due()
         {
-            return Some(t.clone());
+            return Some(m.clone());
         }
-        let b = notes_core::bases::Base::parse(&text);
         let ix = self.core.vault.base_index();
-        let t = Rc::new(notes_core::bases::table::table(&b, bv.view, &ix, None, false));
-        *self.table.borrow_mut() = Some((key, t.clone()));
-        Some(t)
+        let m = Rc::new(base::make(&key.3, Ok(bv.view), &ix, None, false));
+        *self.table.borrow_mut() = Some((key, m.clone()));
+        Some(m)
     }
 
-    /// The view drawn `width` columns wide, from its first column shown.
-    pub fn base_drawn(&self, width: usize) -> Option<(Drawn, BaseView)> {
-        let bv = self.base_view()?;
-        let t = self.base_table()?;
-        Some((base::draw(&t, self.theme, width, bv.col, false, Some(bv.sel)), bv))
+    /// What the tab of a base shows where the note's place is (`base_shown_in`).
+    pub fn base_shown(&self) -> Option<BaseShown> {
+        let c = crate::draw::content(self.areas()?.main);
+        self.base_shown_in(c.width as usize, c.height as usize)
+    }
+
+    /// What the tab of a base shows in `w` columns and `h` rows: its headings, its rows and
+    /// a last line about them (`base_split`), and its state as it holds for the view as it
+    /// is now: one that lost rows, columns or views since has its selection on what is left,
+    /// and no line empty under its rows. What is drawn and what a key acts on are this.
+    pub fn base_shown_in(&self, w: usize, h: usize) -> Option<BaseShown> {
+        let mut view = self.base_view()?;
+        let made = self.base_made()?;
+        view.view = made.table.view;
+        view.col = view.col.min(made.table.heads.len().saturating_sub(1));
+        let frame = base::frame(&made, self.theme, w, view.col, false);
+        let (head, body, footer) = base_split(h, frame.head.len());
+        view.sel = view.sel.min(made.layout.rows().saturating_sub(1));
+        view.top = made.layout.top_for(view.top, view.sel, body);
+        Some(BaseShown { made, frame, view, head, body, footer })
     }
 
     fn set_base_view(&mut self, bv: BaseView) {
@@ -187,26 +228,43 @@ impl App {
         }
     }
 
+    /// The tab of a base keeps its state as it holds now (`base_shown_in`): a view that lost
+    /// rows and gets them back does not jump to where the selection once was. Only while it
+    /// is in sight (`main_shown`): a view under a sidebar or the file recovery is not made
+    /// for a change of the vault; it is settled when it comes into sight (`revealed`), and
+    /// what is drawn and what a key acts on are clamped to it as it is then anyway.
+    pub(crate) fn settle_base(&mut self) {
+        if !self.main_shown() {
+            return;
+        }
+        if let Some(s) = self.base_shown()
+            && self.base_view().is_some_and(|bv| bv != s.view)
+        {
+            self.set_base_view(s.view);
+        }
+    }
+
     /// A key in a base's tab: rows, columns, views, a row's note opened.
     pub(crate) fn base_act(&mut self, a: Act) {
-        let (w, h) = self.main_size();
-        let Some((d, mut bv)) = self.base_drawn(w) else { return };
-        let n = d.rows.len();
-        let body = h.saturating_sub(d.head).max(1);
-        if !list_move(&mut bv.sel, n, &a, body) {
+        let Some(s) = self.base_shown() else { return };
+        let mut bv = s.view.clone();
+        if !list_move(&mut bv.sel, s.made.layout.rows(), &a, s.body.max(1)) {
             match a {
                 Act::Left => bv.col = bv.col.saturating_sub(1),
-                Act::Right if d.cols.1 < d.cols.2 => bv.col += 1,
+                Act::Right if s.frame.cols.1 < s.frame.cols.2 => bv.col += 1,
                 Act::Right => {}
                 Act::View(next) => {
-                    let views = self.base_table().map_or(1, |t| t.views.len().max(1));
+                    let views = s.made.table.views.len().max(1);
                     bv.view = if next { (bv.view + 1) % views } else { (bv.view + views - 1) % views };
                     (bv.sel, bv.col, bv.top) = (0, 0, 0);
                     return self.set_base_view(bv);
                 }
                 Act::Enter | Act::EnterNewTab => {
-                    match d.rows.get(bv.sel) {
-                        Some((_, rel)) => self.run(Command::Open { rel: rel.clone(), new_tab: a == Act::EnterNewTab }),
+                    match s.made.layout.file(&s.made.table, bv.sel).cloned() {
+                        Some(rel) => {
+                            self.set_base_view(bv);
+                            self.run(Command::Open { rel, new_tab: a == Act::EnterNewTab })
+                        }
                         None => self.note(tr("No results").to_string()),
                     }
                     return;
@@ -215,9 +273,7 @@ impl App {
             }
         }
         // the row selected in sight, below the headings that stay
-        if let Some((line, _)) = d.rows.get(bv.sel) {
-            bv.top = keep_in_sight(bv.top, line - d.head, body);
-        }
+        bv.top = s.made.layout.top_for(bv.top, bv.sel, s.body);
         self.set_base_view(bv);
     }
 

@@ -395,24 +395,39 @@ fn event_loop(app: &mut App, term: &mut Term, rx: &Receiver<Ev>) -> io::Result<(
         if app.quit {
             return Ok(());
         }
-        let first = match app.deadline() {
-            Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        let first = match first {
-            Ok(e) => Some(e),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("the input thread is gone")),
-        };
-        // all that came meanwhile, then one drawing
-        for e in first.into_iter().chain(rx.try_iter()) {
-            take(app, e)?;
-            if app.quit || app.suspend {
-                break;
-            }
-        }
-        app.tick(Instant::now());
+        turn(app, rx)?;
     }
+}
+
+// Called once a turn has waited, before it takes anything in: a test moves its clock on.
+#[cfg(test)]
+thread_local!(static WAITED: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) });
+
+/// One turn of the loop, after the drawing: wait for what wakes it (input, or the time the
+/// app wants to look again: `App::deadline`), take in all that came, and look (`App::tick`).
+fn turn(app: &mut App, rx: &Receiver<Ev>) -> io::Result<()> {
+    let first = match app.deadline() {
+        Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
+        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+    };
+    #[cfg(test)]
+    if let Some(f) = WAITED.take() {
+        f();
+    }
+    let first = match first {
+        Ok(e) => Some(e),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("the input thread is gone")),
+    };
+    // all that came meanwhile, then one drawing
+    for e in first.into_iter().chain(rx.try_iter()) {
+        take(app, e)?;
+        if app.quit || app.suspend {
+            break;
+        }
+    }
+    app.tick(Instant::now());
+    Ok(())
 }
 
 /// One thing that woke the loop, taken in. An error: the terminal is gone.
@@ -439,6 +454,67 @@ mod tests {
     use notes_core::workspace::Tab;
     use std::fs;
     use std::path::Path;
+
+    /// A view of today in a base's tab, nothing typed and nothing changed in the vault: the
+    /// turn of the loop waits until midnight and no longer, and has the view of the new day
+    /// drawn. For a view that reads no clock the loop has nothing to wake for.
+    #[test]
+    fn the_loop_wakes_at_midnight_for_a_view_of_today() {
+        use notes_core::clock::TEST_NOW;
+        let clock = |at: &str| TEST_NOW.with(|n| *n.borrow_mut() = Some(at.parse().unwrap()));
+        clock("2026-12-02T23:59:59.85[UTC]");
+        let base = "views:\n  - type: table\n    name: Due\n    filters:\n      and:\n        - due <= today()\n    order: [file.name, due]\n  - type: table\n    name: All\n    order: [file.name, due]\n";
+        let (_d, mut app) = app("loop-midnight", &[("A.md", "---\ndue: 2026-12-03\n---\n"), ("T.base", base)], 60, 12);
+        app.run(Command::Open { rel: "T.base".into(), new_tab: false });
+        let s = screen(&app);
+        assert!(s.contains("0 results") && s.contains("No results"), "{s}");
+        (app.dirty, app.wake_at) = (false, None);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // (a loop that does not wake of itself is woken late, and found out below)
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let _ = tx.send(Ev::Wake);
+        });
+        WAITED.set(Some(|| TEST_NOW.with(|n| *n.borrow_mut() = Some("2026-12-03T00:00:00.01[UTC]".parse().unwrap()))));
+        let from = Instant::now();
+        turn(&mut app, &rx).unwrap();
+        let waited = from.elapsed();
+        assert!(waited >= std::time::Duration::from_millis(140) && waited < std::time::Duration::from_secs(2), "until midnight: {waited:?}");
+        assert!(app.dirty, "the view of the new day is drawn");
+        let s = screen(&app);
+        assert!(s.contains("1 result") && s.contains("Dec 3, 2026"), "{s}");
+        // the other view reads no clock: a key is all that ends the wait
+        typ(&mut app, ">");
+        screen(&app);
+        (app.dirty, app.wake_at) = (false, None);
+        assert!(app.deadline().is_none());
+        TEST_NOW.with(|n| *n.borrow_mut() = None);
+    }
+
+    /// A view of the time, drawn in one second; the next second comes before the loop waits:
+    /// the turn does not wait for the one after it (or a key), it draws the second it is.
+    #[test]
+    fn the_loop_does_not_wait_for_a_second_that_went_by() {
+        use notes_core::clock::TEST_NOW;
+        let clock = |at: &str| TEST_NOW.with(|n| *n.borrow_mut() = Some(at.parse().unwrap()));
+        clock("2026-12-04T08:00:00.5[UTC]");
+        let base = "formulas:\n  ss: 'now().format(\"ss\")'\nviews:\n  - type: table\n    order: [file.name, formula.ss]\n";
+        let (_d, mut app) = app("loop-second", &[("A.md", "a\n"), ("T.base", base)], 60, 12);
+        app.run(Command::Open { rel: "T.base".into(), new_tab: false });
+        assert!(screen(&app).contains("│ 00"));
+        (app.dirty, app.wake_at) = (false, None);
+        clock("2026-12-04T08:00:01.2[UTC]");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let _ = tx.send(Ev::Wake);
+        });
+        let from = Instant::now();
+        turn(&mut app, &rx).unwrap();
+        assert!(from.elapsed() < std::time::Duration::from_millis(200), "{:?}", from.elapsed());
+        assert!(app.dirty && screen(&app).contains("│ 01"));
+        TEST_NOW.with(|n| *n.borrow_mut() = None);
+    }
 
     /// A hangup (or a signal to end) saves the edit not saved yet and ends the app; so does
     /// input that ends (`run` ends the app after the loop as after a hangup).

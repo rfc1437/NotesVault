@@ -21,6 +21,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent
 use edtui::actions::{Motion, Move, SwitchMode};
 use edtui::{EditorMode, Index2};
 use notes_core::app::{Core, Quit};
+use notes_core::clock::Seen;
 use notes_core::command::Command;
 use notes_core::edit::{self, Offer};
 use notes_core::i18n::tr;
@@ -249,8 +250,9 @@ pub struct App {
     pub docs_seen: u64,
     /// the canvases held (`crate::docs`): what the core changes of them is saved from here
     pub docs: crate::docs::OpenDocs,
-    page: RefCell<Option<(PageKey, Rc<Page>)>>,
-    pub(crate) table: RefCell<Option<(TableKey, Rc<notes_core::bases::table::Table>)>>,
+    /// (with what the page read of the clock: a base embedded in it that asks for today)
+    page: RefCell<Option<(PageKey, Seen, Rc<Page>)>>,
+    pub(crate) table: RefCell<Option<(TableKey, Rc<crate::base::Made>)>>,
     /// the snapshot shown, as read when its file was as it is now (`snapshot_text`)
     pub(crate) recovery_text: RefCell<Option<crate::views::SnapText>>,
     /// the rows the file recovery shows of it, and what they were made of (`recovery_rows`)
@@ -409,24 +411,27 @@ impl App {
     }
 
     /// The reading view of the note the active tab shows, as wide as it is shown; made again
-    /// only when the note, the width or the link selected changed.
+    /// only when the note, the width or the link selected changed, or a base embedded in it
+    /// read a clock that shows another day or second now (`Seen::due`).
     pub fn page(&self) -> Option<Rc<Page>> {
         let (Tab::Note(rel) | Tab::Canvas(rel)) = self.core.ws.tab() else { return None };
         let width = self.main_size().0;
         let folds = self.folds.get(&rel).cloned().unwrap_or_default();
         let key = (rel.clone(), width, self.shown_from(), self.view().link, self.theme, folds, notes_core::i18n::lang());
-        if let Some((k, p)) = &*self.page.borrow()
+        if let Some((k, seen, p)) = &*self.page.borrow()
             && *k == key
+            && !seen.due()
         {
             return Some(p.clone());
         }
         // (a canvas or base embedded is the document its own tab would show: `doc_text`)
         let docs = |r: &Path| self.doc_text(r);
-        let p = Rc::new(match self.core.ws.tab() {
+        let (p, seen) = notes_core::clock::seen(|| match self.core.ws.tab() {
             Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, key.3, &docs),
             _ => read::page_with(&self.core.vault, &rel, width, self.theme, key.3, &key.5, &docs),
         });
-        *self.page.borrow_mut() = Some((key, p.clone()));
+        let p = Rc::new(p);
+        *self.page.borrow_mut() = Some((key, seen, p.clone()));
         Some(p)
     }
 
@@ -617,6 +622,14 @@ impl App {
     /// The search of the left sidebar is on the screen: the sidebar shows it, is switched on,
     /// and is given room by the layout (a narrow terminal shows one panel, a medium one a
     /// single sidebar: `draw::layout`).
+    /// The note's place is on the screen and shows the active tab: the terminal is not too
+    /// small, no sidebar covers it (a narrow terminal), the file recovery is not over it.
+    /// What is made for it (a base's view, a page and what it read of the clock) is made
+    /// only then: what is not in sight is not to cost a key or wake the loop.
+    pub fn main_shown(&self) -> bool {
+        self.recovery.is_none() && self.areas().is_some_and(|a| !a.main_hidden)
+    }
+
     pub fn search_shown(&self) -> bool {
         self.left && self.left_view == LeftView::Search && self.areas().is_some_and(|a| a.left.is_some())
     }
@@ -672,9 +685,29 @@ impl App {
         [(self.left, Focus::Tree), (true, Focus::Main), (self.right, Focus::Right)].into_iter().filter(|(on, _)| *on).map(|(_, f)| f).collect()
     }
 
-    /// When the loop is to wake without input: the core asked, or a note goes.
+    /// When the loop is to wake without input: the core asked, a note goes, or what is
+    /// shown read the clock and is to be made again then (`clock_seen`, `Seen::due_in`: at
+    /// once where the day or second went by since it was made).
     pub fn deadline(&self) -> Option<Instant> {
-        [self.wake_at, self.msg.as_ref().and_then(|m| m.until)].into_iter().flatten().min()
+        let clock = self.clock_seen().and_then(|s| s.due_in()).map(|d| Instant::now() + d);
+        [self.wake_at, self.msg.as_ref().and_then(|m| m.until), clock].into_iter().flatten().min()
+    }
+
+    /// What the content shown read of the clock when it was made last: a base in its tab,
+    /// a note or canvas with a base embedded, whose formulas or filters ask for today or
+    /// now. None where it read none (most content: the loop is not woken for it) and
+    /// where it is not shown (the editor, the file recovery, a sidebar over it, a terminal
+    /// too small: `main_shown`); what comes into sight is made as it is then.
+    fn clock_seen(&self) -> Option<Seen> {
+        if !self.main_shown() {
+            return None;
+        }
+        let seen = match self.core.ws.tab() {
+            Tab::Base(rel) => self.table.borrow().as_ref().filter(|(k, _)| k.0 == rel).map(|(_, m)| m.seen.clone()),
+            Tab::Note(rel) | Tab::Canvas(rel) if self.editor().is_none() => self.page.borrow().as_ref().filter(|(k, ..)| k.0 == rel).map(|(_, seen, _)| seen.clone()),
+            _ => None,
+        };
+        seen.filter(|s| s.reads != notes_core::clock::Reads::None)
     }
 
     // ---------- input ----------
@@ -752,19 +785,22 @@ impl App {
     }
 
     /// Whether the right sidebar and the search of the left one are on the screen.
-    fn sides_shown(&self) -> (bool, bool) {
-        (self.right_shown(), self.search_shown())
+    fn sides_shown(&self) -> (bool, bool, bool) {
+        (self.right_shown(), self.search_shown(), self.main_shown())
     }
 
-    /// The right sidebar or the search came into sight by what was just done (`shown`: what
-    /// was before, `sides_shown`): its selection, left alone while it was out of sight, is
-    /// put on its list (`clamp_right`, `clamp_search`).
-    fn revealed(&mut self, (right, search): (bool, bool)) {
+    /// The right sidebar, the search or the note's place came into sight by what was just
+    /// done (`shown`: what was before, `sides_shown`): its selection, left alone while it was
+    /// out of sight, is put on its list (`clamp_right`, `clamp_search`, `settle_base`).
+    fn revealed(&mut self, (right, search, main): (bool, bool, bool)) {
         if !right {
             self.clamp_right();
         }
         if !search {
             self.clamp_search();
+        }
+        if !main {
+            self.settle_base();
         }
     }
 
@@ -1952,6 +1988,11 @@ impl App {
             self.wake_at = None;
         }
         let was = self.shown_from();
+        // what is shown was made on another day (or second) than it is now: it is made
+        // again, without a key and without a change of the vault
+        if self.clock_seen().is_some_and(|s| s.due()) {
+            self.dirty = true;
+        }
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
         self.core.release(&mut self.docs);
@@ -2099,6 +2140,7 @@ impl App {
         self.pull();
         // a selection past the end of a list that got shorter (of the lists on the screen)
         self.clamp_right();
+        self.settle_base();
         self.mark_sel = self.mark_sel.min(self.bookmarks().len().saturating_sub(1));
         self.clamp_search();
     }
