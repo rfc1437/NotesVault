@@ -216,6 +216,10 @@ pub struct App {
     pub wake_at: Option<Instant>,
     /// the editor of each tab that was edited, by the tab (`TabS::id`), while it shows that note
     pub editors: HashMap<u64, Ed>,
+    /// counts the buffers compared with their note's text (`pull`): the tests see that an
+    /// edit of one note compares no other's
+    #[cfg(test)]
+    pub compared: u64,
     /// the register of the editors (and what goes to the system clipboard)
     pub clip: Clip,
     /// a prefix was pressed (`Ctrl-w`, `g`, `z`): the next key is looked up after it
@@ -275,6 +279,8 @@ impl App {
             repaint: false,
             wake_at: None,
             editors: HashMap::new(),
+            #[cfg(test)]
+            compared: 0,
             clip: Clip::default(),
             prefix: None,
             last_focus: None,
@@ -1048,9 +1054,10 @@ impl App {
         }
         let Some(id) = self.active_id() else { return };
         self.pull();
-        let (made, clip) = (self.core.vault.made_from(), self.clip.clone());
+        let clip = self.clip.clone();
         if self.editors.get(&id).is_none_or(|e| e.rel != rel) {
-            self.editors.insert(id, Ed::new(rel, &text, made, &clip));
+            let rev = self.core.vault.note(&rel).map_or(0, |n| n.rev);
+            self.editors.insert(id, Ed::new(rel, &text, rev, &clip));
         }
         let row = self.editors[&id].state.borrow().cursor.row;
         let (_, h) = self.main_size();
@@ -1163,25 +1170,33 @@ impl App {
         }
         let c = Command::SetText { rel: ed.rel.clone(), text: ed.text() };
         let fx = self.core.run(c, &mut self.docs);
-        ed.made = self.core.vault.made_from();
+        // (the note holds the buffer's text now; an editor of the same note in another tab
+        // sees another text than its own, and takes it: `pull`, from `take_in`)
+        if let Some(n) = self.core.vault.note(&ed.rel) {
+            ed.rev = n.rev;
+        }
         self.take_in(fx);
     }
 
     /// Each editor takes its note's text where the core changed it otherwise (reloaded from
-    /// disk, changed by a command, a conflict answered): looked at only when the vault
-    /// changed since the two were last the same.
+    /// disk, changed by a command, a conflict answered, typed in another tab of the same
+    /// note): the two are compared only when the note holds another text than when they were
+    /// last the same (`Note::rev`). An edit of one note compares no other note's buffer:
+    /// this runs with every key.
     fn pull(&mut self) {
-        let made = self.core.vault.made_from();
         for ed in self.editors.values_mut() {
-            if ed.made == made {
+            let Some(n) = self.core.vault.note(&ed.rel) else { continue };
+            if ed.rev == n.rev {
                 continue;
             }
-            if let Some(n) = self.core.vault.note(&ed.rel)
-                && !ed.holds(&n.text)
+            #[cfg(test)]
             {
+                self.compared += 1;
+            }
+            if !ed.holds(&n.text) {
                 ed.reload(&n.text, &self.clip);
             }
-            ed.made = made;
+            ed.rev = n.rev;
         }
     }
 

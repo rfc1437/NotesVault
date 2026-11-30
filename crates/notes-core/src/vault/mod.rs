@@ -225,7 +225,7 @@ impl Vault {
     /// is returned, for the user to be told.
     pub fn rescan(&mut self) -> Option<PathBuf> {
         let v = self.root.clone()?;
-        let keep: Vec<(PathBuf, String, crate::md::Eol)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone(), n.eol)).collect();
+        let keep: Vec<(PathBuf, String, crate::md::Eol, Option<String>)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone(), n.eol, n.raw.clone())).collect();
         let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.rel.clone(), n)).collect();
         let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));
         let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.unreadable).into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
@@ -254,20 +254,21 @@ impl Vault {
         self.note_ix.get_mut().0 = usize::MAX; // other notes now, whatever their number
         reconcile_saved_notes(&mut self.written, self.notes.iter());
         let mut added = false;
-        for (rel, text, eol) in keep {
+        for (rel, text, eol, raw) in keep {
             match self.note_mut(&rel) {
-                // (the edit is written in the style it was made in, whatever the file has now)
-                Some(n) if n.text != text => {
-                    n.take_edit(text);
-                    n.eol = eol;
-                    n.reparse();
+                // (the edit is written in the form it waited in, whatever the file has now:
+                // also where the file holds the same text in another style, `Note::keep_pending`;
+                // read through again only where the text is another one than the file's)
+                Some(n) => {
+                    if n.keep_pending(text, eol, raw) {
+                        n.reparse();
+                    }
                 }
-                Some(_) => {}
                 // the file is gone (its folder was removed, say) and the edit could not be
                 // written: the note stays, with its text, until that is saved or put into a draft
                 None => {
                     let mut n = Note::new(rel, text);
-                    n.eol = eol;
+                    (n.eol, n.raw) = (eol, raw);
                     self.notes.push(n);
                     added = true;
                 }

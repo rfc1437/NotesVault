@@ -14,7 +14,6 @@ use edtui::clipboard::ClipboardTrait;
 use edtui::{EditorEventHandler, EditorMode, EditorState, Index2, Lines};
 use notes_core::edit;
 use notes_core::md::{Eol, unify};
-use notes_core::vault::Made;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -60,9 +59,10 @@ pub struct Ed {
     pub keys: EditorEventHandler,
     /// the editor is shown (else the tab shows the reading view)
     pub on: bool,
-    /// the state of the vault when the text was last the same in both (`App::pull` looks
-    /// again only when that changed)
-    pub made: Made,
+    /// which text of the note the buffer was last the same as (`Note::rev`): `App::pull`
+    /// compares the two again only when the note holds another one, not with every edit of
+    /// any note
+    pub rev: u64,
     /// the completion closed (Escape) for what was typed; shown again once that changes
     pub dismissed: Option<String>,
     /// the entry selected in the completion
@@ -82,8 +82,8 @@ fn state_of(text: &str, clip: &Clip) -> EditorState {
 }
 
 impl Ed {
-    pub fn new(rel: PathBuf, text: &str, made: Made, clip: &Clip) -> Ed {
-        Ed { rel, state: RefCell::new(state_of(text, clip)), keys: EditorEventHandler::vim_mode(), on: false, made, dismissed: None, pick: 0 }
+    pub fn new(rel: PathBuf, text: &str, rev: u64, clip: &Clip) -> Ed {
+        Ed { rel, state: RefCell::new(state_of(text, clip)), keys: EditorEventHandler::vim_mode(), on: false, rev, dismissed: None, pick: 0 }
     }
 
     /// The buffer holds `text`, whatever its line ends (`same`).
@@ -109,7 +109,10 @@ impl Ed {
     /// Take `text` over (the core's, changed elsewhere): the cursor stays on its line and
     /// column where they still are, the mode and the viewport stay. The undo history starts
     /// anew, as in the window: its steps lead back from a text that is no more, and would put
-    /// it over the change.
+    /// it over the change. What was half typed of a command (an operator that waits for its
+    /// motion, a count, the `g` of `gg`, an `f` that waits for its char) was typed at the
+    /// text that is gone, and is dropped: the next key is a command of its own on this one
+    /// (`d`, then the note is replaced, then `w` moves and deletes nothing).
     pub fn reload(&mut self, text: &str, clip: &Clip) {
         let st = self.state.get_mut();
         let (cur, mode, view) = (st.cursor, st.mode, st.viewport_offset());
@@ -123,6 +126,7 @@ impl Ed {
             m => new.mode = m,
         }
         *st = new;
+        self.keys.key_handler.reset();
     }
 
     /// An edit the app makes itself (`edit::on_enter`, a completion…): `f` changes the text

@@ -68,8 +68,9 @@ and CI files, none of which the build needs.
      after them (`insert_rows`).
    - *A paste in insert mode* (`events/paste.rs`, `InsertText`) is typed text: at the cursor,
      the cursor after it, part of the session's undo step and of what `.` replays. Upstream
-     put it as `p` does (after the cursor's char, or as whole lines below). Normal and visual
-     mode are as upstream.
+     put it as `p` does (after the cursor's char, or as whole lines below). In normal mode
+     it is put as `p` puts it (`Put`): upstream's `Paste` put whole lines above the last line
+     where the cursor was on it. Visual mode is as upstream.
    - *Word chars* are Unicode letters and digits, in the new motions and in upstream's
      `CharacterClass` (insert mode's `Ctrl-w`, `Ctrl-←/→`), which took only ASCII and stopped
      at every other letter; `normalize_shift` takes Shift from the char (`$` with Shift, `G`

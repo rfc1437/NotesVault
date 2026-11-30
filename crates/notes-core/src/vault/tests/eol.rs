@@ -291,3 +291,67 @@ fn an_open_canvas_keeps_the_line_ends_of_its_file() {
     assert_eq!(v.outside_change(c, &mut shown), (false, vec![]));
     shown.0.clear();
 }
+
+/// An edit of a CRLF note waits, another program writes the same text with other line ends
+/// (LF, or mixed), and the vault is read again: the edit still waits as it was, CRLF. What
+/// is written over the other version, once the user says so, is the version here, not the
+/// file's own bytes; and the note, which reads the same, is not read through a second time.
+#[test]
+fn an_edit_that_waits_keeps_its_line_ends_over_the_same_text_in_another_style() {
+    use crate::test_hooks::YAML_PARSES;
+    for (name, theirs) in [("e-same-lf", "one\ntwo\nthree\n"), ("e-same-mixed", "one\r\ntwo\nthree\n")] {
+        let (dir, idle) = (Dir::new(name, &[("C.md", "one\r\ntwo\r\n")]), Dir::new(&format!("{name}-idle"), &[]));
+        let mut v = opened(&dir, &idle);
+        let c = Path::new("C.md");
+        v.set_text(c, "one\ntwo\nthree\n".into());
+        dir.write("C.md", theirs);
+        v.forget_stamps();
+        let parses = YAML_PARSES.get();
+        assert_eq!(v.rescan(), None);
+        assert_eq!(YAML_PARSES.get() - parses, 1, "{name}: read once, from its file");
+        let n = v.note(c).unwrap();
+        assert_eq!((n.text.as_str(), n.eol, n.raw.as_deref(), n.stamp), ("one\ntwo\nthree\n", Eol::Crlf, None, None), "{name}");
+        assert_eq!(v.pending_text(c, &()).as_deref(), Some("one\r\ntwo\r\nthree\r\n"), "{name}");
+        // the file is another program's version: asked about, not written over
+        assert_eq!(v.outside_change(c, &mut ()), (false, vec![Effect::Conflict(c.into())]), "{name}");
+        assert_eq!(v.flush(&mut ()), [], "{name}");
+        assert_eq!(disk(&dir, "C.md"), theirs, "{name}");
+        // read once more while the question is open: still the edit as it waited
+        assert_eq!(v.rescan(), None);
+        assert_eq!(v.pending_text(c, &()).as_deref(), Some("one\r\ntwo\r\nthree\r\n"), "{name}");
+        assert_eq!(v.answer_conflict(c, false, &mut ()), [Effect::Written(c.into()), Effect::NoteSaved(c.into())], "{name}");
+        assert_eq!(disk(&dir, "C.md"), "one\r\ntwo\r\nthree\r\n", "{name}");
+        assert_eq!(v.note(c).unwrap().eol, Eol::Crlf, "{name}");
+    }
+}
+
+/// A note with mixed line ends that waits without an edit (a conflict about a file that was
+/// only read here) is the file as it was, byte for byte, through a read of the vault: also
+/// when the file holds the same text in one style by now. An edit whose file is gone keeps
+/// its style as well.
+#[test]
+fn what_waits_unedited_keeps_its_mixed_line_ends_through_a_rescan() {
+    let mixed = "a\r\nb\nc\r\n";
+    let (dir, idle) = (Dir::new("e-raw-waits", &[("M.md", mixed), ("G.md", "g\r\nh\r\n")]), Dir::new("e-raw-waits-idle", &[]));
+    let mut v = opened(&dir, &idle);
+    let (m, g) = (Path::new("M.md"), Path::new("G.md"));
+    v.keep_pending(m);
+    let _ = v.add_conflict(m);
+    dir.write("M.md", "a\nb\nc\n");
+    v.set_text(g, "g\nh\ni\n".into());
+    fs::remove_file(dir.0.join(g)).unwrap();
+    v.forget_stamps();
+    assert_eq!(v.rescan(), None);
+    let n = v.note(m).unwrap();
+    assert_eq!((n.text.as_str(), n.eol, n.raw.as_deref()), ("a\nb\nc\n", Eol::Crlf, Some(mixed)));
+    assert_eq!(v.pending_text(m, &()).as_deref(), Some(mixed));
+    assert_eq!(v.pending_text(g, &()).as_deref(), Some("g\r\nh\r\ni\r\n"));
+    let _ = v.answer_conflict(m, false, &mut ());
+    assert_eq!(disk(&dir, "M.md"), mixed);
+    // the file's version taken: the note is what the file holds, in its style
+    v.keep_pending(m);
+    dir.write("M.md", "a\nb\nc\n");
+    let _ = v.answer_conflict(m, true, &mut ());
+    let n = v.note(m).unwrap();
+    assert_eq!((n.eol, n.raw.as_deref(), &*n.file_text()), (Eol::Lf, None, "a\nb\nc\n"));
+}

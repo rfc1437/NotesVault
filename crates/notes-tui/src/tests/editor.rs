@@ -621,3 +621,190 @@ fn huge_counts_leave_the_note_alone() {
     typ(&mut app, "3p");
     assert_eq!(text(&app, "Welcome.md"), "# Welcome\n\nfirst line\nfirst line\nfirst line\nfirst line\nsecond line\n");
 }
+
+/// What was half typed of a command when another program replaced the note (an operator
+/// that waits for its motion, a count, a `g`, an `f` that waits for its char) is dropped
+/// with the text it was typed at: the next key is a command of its own, and changes nothing
+/// of the text taken over unless it would by itself.
+#[test]
+fn a_reload_drops_what_was_half_typed_of_a_command() {
+    let (d, mut app) = app("ed-reload-keys", &[("A.md", "one two three\nsecond line\nthird\n")], 80, 12);
+    app.run(Command::Open { rel: "A.md".into(), new_tab: false });
+    typ(&mut app, "e");
+    let mut n = 0;
+    let mut replaced = |app: &mut App| {
+        n += 1;
+        let new = format!("new{n} words here\nline two\nline three\nline four\n");
+        outside(app, &d, "A.md", &new);
+        assert_eq!(buffer(app), new, "taken over");
+        new
+    };
+    // `d`, then `w`: a move of one word, nothing deleted
+    typ(&mut app, "d");
+    let new = replaced(&mut app);
+    typ(&mut app, "w");
+    assert_eq!((buffer(&app), text(&app, "A.md"), cursor(&app)), (new.clone(), new, Index2::new(0, 5)));
+    assert!(app.core.vault.dirty().is_empty(), "nothing was changed");
+    // a count, then `j`: one line down, not three; a count after an operator (`d2`), then
+    // `j`: one more, nothing deleted
+    typ(&mut app, "3");
+    let new = replaced(&mut app);
+    typ(&mut app, "j");
+    assert_eq!((text(&app, "A.md"), cursor(&app).row), (new, 1));
+    typ(&mut app, "d2");
+    let new = replaced(&mut app);
+    typ(&mut app, "j");
+    assert_eq!((text(&app, "A.md"), cursor(&app).row), (new, 2));
+    // `g` (of `gg`), then `g`: the first of a new `gg`, which the second ends
+    typ(&mut app, "g");
+    let new = replaced(&mut app);
+    typ(&mut app, "g");
+    assert_eq!(cursor(&app).row, 2);
+    typ(&mut app, "g");
+    assert_eq!((text(&app, "A.md"), cursor(&app).row), (new, 0));
+    // `df`, then `w`: not "delete up to the next w", a move
+    typ(&mut app, "df");
+    let new = replaced(&mut app);
+    typ(&mut app, "w");
+    assert_eq!((text(&app, "A.md"), cursor(&app)), (new, Index2::new(0, 5)));
+    // a command typed whole after it works as ever
+    typ(&mut app, "dw");
+    assert_eq!(text(&app, "A.md"), "new5 here\nline two\nline three\nline four\n");
+}
+
+/// Whole lines the terminal pastes in normal mode go below the cursor's line as `p` puts
+/// them, also below the last line; the cursor on the first of them. One undo step, `.` puts
+/// them again, the register holds them for `p`, and nothing is sent back to the terminal.
+#[test]
+fn a_paste_of_whole_lines_in_normal_mode_goes_below_the_line_also_the_last() {
+    let (_d, mut app) = app("ed-paste-lines", &[("A.md", "one\ntwo")], 80, 12);
+    app.run(Command::Open { rel: "A.md".into(), new_tab: false });
+    typ(&mut app, "eGl");
+    app.paste("\n  new\r\nlines".into());
+    assert_eq!((text(&app, "A.md").as_str(), cursor(&app), app.ctx()), ("one\ntwo\n  new\nlines", Index2::new(2, 2), Ctx::Editor(Vim::Normal)));
+    assert_eq!(buffer(&app), text(&app, "A.md"));
+    assert!(app.clip.take_out().is_empty(), "a paste is not sent back");
+    typ(&mut app, "u");
+    assert_eq!(text(&app, "A.md"), "one\ntwo");
+    // below a line in the middle, and again with `.`; `p` and `P` put the same lines
+    typ(&mut app, "gg");
+    app.paste("\nX".into());
+    assert_eq!((text(&app, "A.md").as_str(), cursor(&app)), ("one\nX\ntwo", Index2::new(1, 0)));
+    typ(&mut app, "G.");
+    assert_eq!((text(&app, "A.md").as_str(), cursor(&app)), ("one\nX\ntwo\nX", Index2::new(3, 0)));
+    typ(&mut app, "p");
+    assert_eq!((text(&app, "A.md").as_str(), cursor(&app)), ("one\nX\ntwo\nX\nX", Index2::new(4, 0)));
+    typ(&mut app, "ggP");
+    assert_eq!(text(&app, "A.md"), "X\none\nX\ntwo\nX\nX");
+    typ(&mut app, "uuuu");
+    assert_eq!((text(&app, "A.md").as_str(), buffer(&app).as_str()), ("one\ntwo", "one\ntwo"));
+    assert!(app.clip.take_out().is_empty());
+    // chars, as before: after the cursor's char, the cursor on the last of them; into an
+    // empty note; several lines of chars leave the cursor at their start, as `p` does
+    typ(&mut app, "gg0");
+    app.paste("AB".into());
+    assert_eq!((text(&app, "A.md").as_str(), cursor(&app)), ("oABne\ntwo", Index2::new(0, 2)));
+    typ(&mut app, "u");
+    app.paste("A\nB".into());
+    assert_eq!((text(&app, "A.md").as_str(), cursor(&app)), ("oA\nBne\ntwo", Index2::new(0, 1)));
+    typ(&mut app, "uggdGdd");
+    assert_eq!(text(&app, "A.md"), "");
+    app.paste("\nonly".into());
+    assert_eq!(text(&app, "A.md"), "\nonly");
+}
+
+/// The editors of other notes are not looked at with every key: a buffer is compared with
+/// its note's text only when that note holds another text (`Note::rev`), though every edit
+/// makes the vault another one (`Vault::made_from`). Two tabs of the same note follow each
+/// other, and what changes a note otherwise (another program, a read of the vault, a move,
+/// a command) reaches its editor.
+#[test]
+fn an_edit_compares_no_buffer_of_another_note() {
+    let files: &[(&str, &str)] = &[("A.md", "a\n"), ("B.md", "b\n"), ("C.md", "c\n"), ("Sub/keep.md", "k")];
+    let (d, mut app) = app("ed-pull", files, 80, 12);
+    app.run(Command::Open { rel: "A.md".into(), new_tab: false });
+    typ(&mut app, "e");
+    for rel in ["B.md", "C.md"] {
+        app.run(Command::Open { rel: rel.into(), new_tab: true });
+        typ(&mut app, "e");
+    }
+    // (a second tab of A, as a session can hold one: opening a note goes to the tab it has)
+    let mode = app.core.ws.tabs[0].mode;
+    app.core.ws.tabs.push(notes_core::workspace::TabS::new(Tab::Note("A.md".into()), mode));
+    app.core.ws.active = 3;
+    typ(&mut app, "e");
+    assert_eq!(app.editors.len(), 4);
+    let buffers = |app: &App| -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = app.editors.values().map(|e| (e.rel.to_string_lossy().into_owned(), e.text())).collect();
+        all.sort();
+        all
+    };
+    let in_step = |app: &App| {
+        for e in app.editors.values() {
+            assert_eq!(e.text(), text(app, &e.rel.to_string_lossy()), "{}", e.rel.display());
+        }
+    };
+
+    // typing in C (one tab of it): 40 keys, each an edit of the vault, and no buffer compared
+    app.run(Command::Open { rel: "C.md".into(), new_tab: false });
+    assert!(app.editor().is_some_and(|e| e.rel == Path::new("C.md")));
+    let (was, made) = (app.compared, app.core.vault.made_from());
+    typ(&mut app, "i");
+    for _ in 0..10 {
+        typ(&mut app, "word");
+    }
+    typ(&mut app, "<Esc>");
+    assert_ne!(app.core.vault.made_from(), made);
+    assert_eq!(app.compared - was, 0, "no other note's buffer was compared");
+    assert_eq!(text(&app, "C.md"), format!("{}c\n", "word".repeat(10)));
+    in_step(&app);
+    // moves, undo, a put and a paste there as well
+    typ(&mut app, "yyp");
+    app.paste("x".into());
+    typ(&mut app, "uuggjk");
+    assert_eq!(app.compared - was, 0);
+    in_step(&app);
+
+    // typing in A: its other tab takes each change (one buffer compared per edit), B and C none
+    app.run(Command::Open { rel: "A.md".into(), new_tab: false });
+    let was = app.compared;
+    typ(&mut app, "ixyz<Esc>");
+    assert_eq!(app.compared - was, 3, "the other tab of the same note, once per char typed");
+    assert_eq!(buffers(&app), [("A.md".into(), "xyza\n".into()), ("A.md".into(), "xyza\n".into()), ("B.md".into(), "b\n".into()), ("C.md".into(), format!("{}c\n", "word".repeat(10)))]);
+    typ(&mut app, "<C-s>");
+    assert!(app.core.vault.dirty().is_empty());
+
+    // another program writes B: its editor takes it, and only it is compared
+    let was = app.compared;
+    outside(&mut app, &d, "B.md", "b outside\n");
+    assert_eq!(app.compared - was, 1);
+    in_step(&app);
+    assert!(buffers(&app).contains(&("B.md".into(), "b outside\n".into())));
+
+    // the vault read again, with every file read anew and one changed meanwhile
+    fs::write(d.vault().join("C.md"), "c outside\n").unwrap();
+    app.core.vault.forget_stamps();
+    let fx = app.core.rescan(&mut app.docs);
+    app.take_in(fx);
+    in_step(&app);
+    assert!(buffers(&app).contains(&("C.md".into(), "c outside\n".into())));
+    let was = app.compared;
+    typ(&mut app, "ia<Esc>");
+    assert_eq!(app.compared - was, 1, "the other tab of A alone, after the read as before it");
+
+    // a note moved and renamed: its editors go with it and still follow it
+    app.run(Command::Move { from: "A.md".into(), to_folder: "Sub".into() });
+    app.run(Command::Rename { rel: "Sub/A.md".into(), name: "Z".into() });
+    assert_eq!(app.editors.values().filter(|e| e.rel == Path::new("Sub/Z.md")).count(), 2);
+    in_step(&app);
+    let was = app.compared;
+    typ(&mut app, "ib<Esc>");
+    assert_eq!(app.compared - was, 1);
+    in_step(&app);
+    assert_eq!(text(&app, "Sub/Z.md"), "xybaza\n");
+
+    // a command that changes the text of a note from outside its editor
+    app.run(Command::SetText { rel: "B.md".into(), text: "b by command\n".into() });
+    in_step(&app);
+    assert!(buffers(&app).contains(&("B.md".into(), "b by command\n".into())));
+}

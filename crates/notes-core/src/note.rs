@@ -37,6 +37,18 @@ pub struct Note {
     /// a scan that finds both unchanged keeps the note as it is (see `scan`). `None` for
     /// what must be read again in any case.
     pub stamp: Option<(SystemTime, u64)>,
+    /// Which text it holds: another number with every text it takes (`take_file`,
+    /// `take_edit`, `keep_pending`), and none is given twice while the program runs. What is
+    /// made of the text of this one note (the buffer of an editor) asks this, and is made
+    /// anew or compared only when it is another one: the state of the vault (`Vault::made_from`)
+    /// is another one with every edit of any note.
+    pub rev: u64,
+}
+
+/// The next `Note::rev`.
+fn next_rev() -> u64 {
+    static REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Note {
@@ -47,7 +59,7 @@ impl Note {
     /// As `new`, the style `eol` where `file` has no line break (it was the note's before).
     pub fn with_eol(rel: PathBuf, file: String, eol: Eol) -> Self {
         let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut n = Note { rel, name, text: String::new(), eol, raw: None, links: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None };
+        let mut n = Note { rel, name, text: String::new(), eol, raw: None, links: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None, rev: 0 };
         n.take_file(file);
         n.reparse();
         n
@@ -56,6 +68,7 @@ impl Note {
     /// have (one without a line break keeps the style the note had), and the text is held
     /// with `\n` alone. (`reparse` is the caller's.)
     pub fn take_file(&mut self, file: String) {
+        self.rev = next_rev();
         self.eol = line_ending(&file).unwrap_or(self.eol);
         // (a file without `\r\n` is the same text in its style: `\n`, or no line break at all)
         (self.text, self.raw) = match unify(&file, Eol::Lf) {
@@ -69,11 +82,33 @@ impl Note {
     /// The note holds `text` now, an edit: with `\n` alone, as every text it holds, and
     /// written in its style from now on. (`reparse` is the caller's.)
     pub fn take_edit(&mut self, text: String) {
+        self.rev = next_rev();
         self.raw = None;
         self.text = match unify(&text, Eol::Lf) {
             Cow::Borrowed(_) => text,
             Cow::Owned(t) => t,
         };
+    }
+    /// The note was read from its file again while an edit of it waited (`Vault::rescan`),
+    /// and holds that edit again as it waited: its `text`, and the form it is written in,
+    /// its style `eol` and its `raw` (of a note that waits without having been edited: its
+    /// file as it was, mixed line ends and all). Also where the file holds the same text by
+    /// now, in another style or with mixed line ends: what is written over it, once the
+    /// user says so, is the version here, not the file's own bytes in the edit's name.
+    /// True where the text is another one than the file's (`reparse` is the caller's then;
+    /// the same text reads the same). What is remembered of the file (`stamp`) goes where
+    /// the note is not what the file holds: it is read again by the next scan.
+    pub fn keep_pending(&mut self, text: String, eol: Eol, raw: Option<String>) -> bool {
+        let retext = self.text != text;
+        if retext || self.eol != eol || self.raw != raw {
+            self.stamp = None;
+            (self.eol, self.raw) = (eol, raw);
+        }
+        if retext {
+            self.rev = next_rev();
+            self.text = text;
+        }
+        retext
     }
     /// The text its file holds while the note is as it was read, and the text it is written
     /// as: `text` with its lines ending in its style (`eol`).

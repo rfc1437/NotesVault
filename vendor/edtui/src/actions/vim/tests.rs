@@ -947,3 +947,35 @@ fn a_paste_in_insert_mode_is_typed_text() {
     paste(&mut h, &mut st, "ä\nö");
     assert_eq!(text(&st), "ä\nöcd\nsecond");
 }
+
+/// A paste of the terminal in normal mode is put as `p` puts it: whole lines below the
+/// cursor's line, also below the last one (upstream's `Paste` put them above it); one undo
+/// step, and `.` puts them again. Insert mode types it, visual mode puts it over the selection.
+#[test]
+fn a_paste_event_in_normal_mode_is_a_put() {
+    use crate::actions::{Execute, Undo};
+    let (mut h, mut st) = (EditorEventHandler::vim_mode(), EditorState::new(Lines::from("one\ntwo")));
+    st.set_clipboard(crate::clipboard::InternalClipboard::default());
+    st.cursor = Index2::new(1, 2);
+    h.on_paste_event("\n  new\nlines".into(), &mut st);
+    assert_eq!((text(&st).as_str(), st.cursor), ("one\ntwo\n  new\nlines", Index2::new(2, 2)));
+    Undo.execute(&mut st);
+    assert_eq!(text(&st), "one\ntwo");
+    st.cursor = Index2::new(0, 0);
+    h.on_paste_event("\nX".into(), &mut st);
+    assert_eq!((text(&st).as_str(), st.cursor), ("one\nX\ntwo", Index2::new(1, 0)));
+    typ(&mut h, &mut st, "G.");
+    assert_eq!((text(&st).as_str(), st.cursor), ("one\nX\ntwo\nX", Index2::new(3, 0)));
+    typ(&mut h, &mut st, "ggp");
+    assert_eq!(text(&st), "one\nX\nX\ntwo\nX");
+    // chars: after the cursor's char
+    h.on_paste_event("ab".into(), &mut st);
+    assert_eq!((text(&st).as_str(), st.cursor), ("one\nXab\nX\ntwo\nX", Index2::new(1, 2)));
+    // insert mode: typed at the cursor; visual mode: over the selection
+    typ(&mut h, &mut st, "ggi");
+    h.on_paste_event("\nI".into(), &mut st);
+    assert_eq!((text(&st).as_str(), st.cursor), ("\nIone\nXab\nX\ntwo\nX", Index2::new(1, 1)));
+    typ(&mut h, &mut st, "<Esc>Gv");
+    h.on_paste_event("V".into(), &mut st);
+    assert_eq!(text(&st), "\nIone\nXab\nX\ntwo\nV");
+}
