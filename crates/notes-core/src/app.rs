@@ -45,11 +45,24 @@ pub struct Core {
     /// another vault was opened in this call: the frontend shows nothing more of the last one
     /// (`Effect::Opened`), so what it shows elsewhere keeps nothing open
     fresh: bool,
+    /// why the last save could not write the settings and the tabs (`settings_error`)
+    settings_error: Option<String>,
+}
+
+/// What came of quitting (`Core::shutdown`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quit {
+    /// all is saved: the frontend ends
+    Saved,
+    /// an edit could be saved nowhere, not even as a draft: the frontend stays, and holds it
+    Edits,
+    /// the edits are safe, but the settings and the tabs could not be written (`Core::settings_error`)
+    Settings,
 }
 
 impl Default for Core {
     fn default() -> Self {
-        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, hand_off: true, fresh: false }
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, hand_off: true, fresh: false, settings_error: None }
     }
 }
 
@@ -168,27 +181,51 @@ impl Core {
 
     /// Save: the pending edits, the tabs of the open vault, and the settings (`keep`, then
     /// the store).
+    ///
+    /// The user is told where the settings could not be written (and `settings_error` says
+    /// so until a save writes them): the edits are saved all the same, and the next save
+    /// tries again.
     pub fn save(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
-        let out = self.flush(docs);
+        self.save_telling(docs, true)
+    }
+
+    /// `save`, as a frontend does it by itself every so often: a failure to write the
+    /// settings is told when it is new, and not again at each try while it lasts.
+    pub fn save_in_background(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
+        self.save_telling(docs, false)
+    }
+
+    /// Why the last save could not write the settings and the tabs; none once one did.
+    pub fn settings_error(&self) -> Option<&str> {
+        self.settings_error.as_deref()
+    }
+
+    fn save_telling(&mut self, docs: &mut dyn Docs, again: bool) -> Vec<Effect> {
+        let mut out = self.flush(docs);
         if let Some(v) = &self.vault.root {
             // open tabs of this vault, restored on the next start
             self.sessions.insert(v.clone(), self.ws.session());
         }
         self.keep();
-        if let Some(Err(e)) = self.store.as_mut().map(|store| store.save(&self.stored)) {
-            eprintln!("Notes Vault: the settings could not be saved: {e}");
+        let failed = self.store.as_mut().and_then(|store| store.save(&self.stored).err()).map(|e| e.to_string());
+        if let Some(e) = failed.as_ref().filter(|e| again || self.settings_error.as_ref() != Some(*e)) {
+            out.push(Effect::Error { msg: format!("{} ({e})", tr("The settings could not be saved.")), file: None });
         }
+        self.settings_error = failed;
         out
     }
 
     /// Quit: what cannot be saved goes into drafts (`stash_draft`), then all is saved (`save`).
-    /// False when an edit could be saved nowhere: the user is told, and the frontend stays.
-    pub fn shutdown(&mut self, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+    /// Anything but `Quit::Saved` is told to the user, and the frontend stays: an edit could
+    /// be saved nowhere (nothing else is saved then), or the settings and the tabs could not
+    /// be written. Quitting again tries all of it again.
+    pub fn shutdown(&mut self, docs: &mut dyn Docs) -> (Quit, Vec<Effect>) {
         let (stashed, mut out) = self.stash_draft(docs);
-        if stashed {
-            out.extend(self.save(docs));
+        if !stashed {
+            return (Quit::Edits, out);
         }
-        (stashed, out)
+        out.extend(self.save(docs));
+        (if self.settings_error.is_some() { Quit::Settings } else { Quit::Saved }, out)
     }
 
     /// Put what cannot be saved into drafts (`Vault::stash_draft`). False when an edit could

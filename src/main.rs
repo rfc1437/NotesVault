@@ -339,6 +339,9 @@ struct App {
     collapsed: HashSet<PathBuf>,
     /// the changes could be saved nowhere: quitting asks first
     quit_ask: bool,
+    /// what `quit_ask` asks about is the settings and the tabs, which could not be written
+    /// for this reason; none: edits that could be saved nowhere
+    quit_settings: Option<String>,
     quit_anyway: bool,
     /// The title being typed, per title field (window and place in it): two notes side by
     /// side, or one note shown twice, each keep their own text until the field is left.
@@ -481,6 +484,7 @@ impl App {
             },
             collapsed: HashSet::new(),
             quit_ask: false,
+            quit_settings: None,
             quit_anyway: false,
             titles: HashMap::new(),
             links: vec![],

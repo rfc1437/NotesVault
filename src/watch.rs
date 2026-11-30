@@ -440,22 +440,31 @@ impl App {
         self.apply_effects(fx, None);
     }
 
-    /// Quitting was held back because changes could be saved nowhere (the reason is shown by
-    /// `error_ui`): stay, or quit and lose them.
+    /// Quitting was held back because changes could be saved nowhere, or because the settings
+    /// and the tabs could not be written (`quit_settings`; the reason is shown here and by
+    /// `error_ui`): stay, try to save and quit again, or quit and lose them.
     pub(crate) fn quit_ui(&mut self, ctx: &egui::Context, p: &Pal) {
         if !self.quit_ask {
             return;
         }
         let tr = crate::i18n::tr;
+        let (title, text) = match &self.quit_settings {
+            Some(e) => (tr("Settings not saved"), format!("{} ({e})", tr("The settings and the open tabs could not be saved. Quitting now loses the changes to them."))),
+            None => (tr("Unsaved changes"), tr("Some changes could not be saved, neither in the vault nor as a draft. Quitting now loses them.").to_string()),
+        };
         egui::Modal::new(Id::new("quit")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(bold(RichText::new(tr("Unsaved changes")).size(17.0)));
+            ui.label(bold(RichText::new(title).size(17.0)));
             ui.add_space(8.0);
-            ui.label(tr("Some changes could not be saved, neither in the vault nor as a draft. Quitting now loses them."));
+            ui.label(text);
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(tr("Stay")).color(Color32::WHITE)).fill(p.accent)).clicked() {
                     self.quit_ask = false;
+                }
+                // (as closing the window once more: all is saved again, and it closes if that works)
+                if ui.button(tr("Try again")).clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if ui.button(tr("Quit anyway")).clicked() {
                     self.quit_anyway = true;

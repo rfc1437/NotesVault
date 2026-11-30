@@ -234,3 +234,105 @@ fn the_mouse_clicks_and_scrolls() {
 }
 
 use notes_core::command::Command;
+
+/// An app with the note `Sub/N.md` open and an edit of it that can be saved nowhere: its
+/// folder is gone, and a file stands where the snapshots would go.
+fn held_edit(name: &str) -> (Dir, App) {
+    let (d, mut app) = app(name, &[("Welcome.md", "w"), ("Sub/N.md", "n")], 100, 20);
+    app.run(Command::Open { rel: "Sub/N.md".into(), new_tab: false });
+    typ(&mut app, "eA typed<Esc>");
+    fs::remove_dir_all(d.vault().join("Sub")).unwrap();
+    fs::create_dir_all(d.0.join("data")).unwrap();
+    fs::write(d.0.join("data").join("recovery"), "").unwrap();
+    (d, app)
+}
+
+fn held_text(app: &App) -> String {
+    app.core.vault.note(Path::new("Sub/N.md")).unwrap().text.clone()
+}
+
+/// A quit that could not save asks once: only a quit right after it leaves without the edit.
+/// Anything done in between ends that, and the next quit saves (and asks) anew, so that
+/// what was typed since is not thrown away by a question answered long ago.
+#[test]
+fn a_held_quit_is_forgotten_with_the_next_input() {
+    let (_d, mut app) = held_edit("quit-held");
+    typ(&mut app, "<C-c>");
+    assert!(!app.quit && app.quit_ask.is_some());
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("Press q again")), "{:?}", app.msg);
+    let mut held = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    held.kind = KeyEventKind::Repeat;
+    app.key(held);
+    assert!(!app.quit && app.quit_ask.is_some());
+    // more is typed: the question is over, and a quit holds again, with the new text here
+    typ(&mut app, "A more<Esc>");
+    assert_eq!(app.quit_ask, None);
+    typ(&mut app, "<C-c>");
+    assert!(!app.quit && app.quit_ask.is_some(), "the quit left with an edit made after the question");
+    assert_eq!(held_text(&app), "n typed more");
+    // so do a move, the mouse and pasted text
+    typ(&mut app, "j");
+    assert_eq!(app.quit_ask, None);
+    typ(&mut app, "<C-c>");
+    app.apply(Act::Wheel { x: 40, y: 6, down: true });
+    assert_eq!(app.quit_ask, None);
+    typ(&mut app, "<C-c>");
+    app.paste("x".into());
+    assert_eq!(app.quit_ask, None);
+    typ(&mut app, "<C-c>");
+    assert!(!app.quit && app.quit_ask.is_some());
+    // the quit right after the question is the answer to it
+    typ(&mut app, "<C-c>");
+    assert!(app.quit);
+}
+
+/// The quit after the question saves first: where that works by now, nothing is left behind.
+#[test]
+fn a_repeated_quit_saves_what_can_be_saved_by_then() {
+    let (d, mut app) = held_edit("quit-recovered");
+    typ(&mut app, "<C-c>");
+    assert!(!app.quit && app.quit_ask.is_some());
+    fs::create_dir(d.vault().join("Sub")).unwrap();
+    typ(&mut app, "<C-c>");
+    assert!(app.quit);
+    assert_eq!(fs::read_to_string(d.vault().join("Sub/N.md")).unwrap(), "n typed");
+}
+
+/// Settings and tabs that cannot be written hold the quit as well: the user reads why, a
+/// quit after other input tries again (and writes them once it can), the quit right after
+/// the question leaves without them. The edits are saved in any case.
+#[test]
+fn settings_that_cannot_be_saved_hold_the_quit() {
+    let (d, mut app) = app("quit-settings", FILES, 100, 20);
+    let data = d.0.join("data");
+    app.core.store = Some(notes_core::settings::Store::at(&data));
+    fs::create_dir_all(data.join("settings.json.lock")).unwrap();
+    app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
+    typ(&mut app, "q");
+    assert!(!app.quit && app.quit_ask.is_some());
+    let m = app.msg.clone().expect("why");
+    assert!(m.error && m.text.starts_with("The settings could not be saved.") && m.text.ends_with("Press q again to quit without saving them."), "{m:?}");
+    assert!(screen(&app).contains("The settings could not be saved."), "{}", screen(&app));
+    // other input, then a quit: tried again, and asked again
+    typ(&mut app, "j");
+    typ(&mut app, "q");
+    assert!(!app.quit && app.quit_ask.is_some() && !data.join("settings.json").exists());
+    // it can be written now: the quit saves it
+    typ(&mut app, "j");
+    fs::remove_dir(data.join("settings.json.lock")).unwrap();
+    typ(&mut app, "q");
+    assert!(app.quit);
+    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Sample.md"));
+
+    // and the quit right after the question leaves without them
+    let (d, mut app) = app_again("quit-settings-anyway");
+    typ(&mut app, "qq");
+    assert!(app.quit && !d.0.join("data/settings.json").exists());
+}
+
+fn app_again(name: &str) -> (Dir, App) {
+    let (d, mut app) = app(name, FILES, 100, 20);
+    app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
+    fs::create_dir_all(d.0.join("data/settings.json.lock")).unwrap();
+    (d, app)
+}

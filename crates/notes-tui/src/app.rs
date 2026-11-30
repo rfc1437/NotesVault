@@ -20,7 +20,7 @@ use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use edtui::actions::{Motion, Move, SwitchMode};
 use edtui::{EditorMode, Index2};
-use notes_core::app::Core;
+use notes_core::app::{Core, Quit};
 use notes_core::command::Command;
 use notes_core::edit::{self, Offer};
 use notes_core::i18n::tr;
@@ -202,8 +202,10 @@ pub struct App {
     pub views: HashMap<u64, View>,
     pub overlay: Option<Overlay>,
     pub msg: Option<Msg>,
-    /// an edit could be saved nowhere when the user quit: the next quit leaves all the same
-    pub quit_ask: bool,
+    /// quitting was held back for this (an edit could be saved nowhere, or the settings
+    /// could not be written), and nothing was done since: a quit right after it that fails
+    /// the same way leaves all the same. Any other input ends it; a quit then saves anew.
+    pub quit_ask: Option<Quit>,
     /// the app is done (the core was shut down)
     pub quit: bool,
     /// something changed that is shown: draw again
@@ -267,7 +269,7 @@ impl App {
             views: HashMap::new(),
             overlay: None,
             msg: None,
-            quit_ask: false,
+            quit_ask: None,
             quit: false,
             dirty: true,
             repaint: false,
@@ -643,7 +645,14 @@ impl App {
         }
         let was = self.focus;
         let shown = self.right_shown();
-        match keys::lookup(ctx, &k) {
+        let act = keys::lookup(ctx, &k);
+        if act == Some(Act::Quit) && k.kind == KeyEventKind::Repeat {
+            return; // holding a key is not confirmation to discard an edit
+        }
+        if act != Some(Act::Quit) {
+            self.quit_ask = None; // (typed text and the keys of a field do not come by `apply`)
+        }
+        match act {
             Some(a) => self.apply(a),
             None if ctx == Ctx::Editor(Vim::Normal) && self.tab_after_g(&k) => {}
             None if matches!(ctx, Ctx::Editor(_) | Ctx::Complete) => self.edit_key(k),
@@ -713,6 +722,7 @@ impl App {
     /// typed, the cursor after it; in normal mode it is put as `p` puts it, in visual mode
     /// over the selection.
     pub fn paste(&mut self, text: String) {
+        self.quit_ask = None;
         if matches!(self.ctx(), Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find) {
             // one line: its line breaks are blanks
             let line: String = text.trim_end_matches(['\r', '\n']).chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
@@ -766,6 +776,9 @@ impl App {
     /// Carry out `a`. A note in the status bar goes with it (an error stays).
     pub fn apply(&mut self, a: Act) {
         self.dirty = true;
+        if a != Act::Quit {
+            self.quit_ask = None;
+        }
         if a != Act::Escape {
             self.clear_note();
         }
@@ -1774,21 +1787,25 @@ impl App {
         }
     }
 
-    /// Save all and leave. Where an edit could be saved nowhere, the user is told and asked to
-    /// quit again (the window keeps its text then; the terminal has none to show yet).
+    /// Save all and leave. Where an edit could be saved nowhere, or the settings and the tabs
+    /// could not be written, the user is told and stays (the window keeps its text then; the
+    /// terminal has none to show yet). Quitting again tries all of it again, and leaves once
+    /// it works; where it fails the same way and nothing was done in between (`quit_ask`),
+    /// that second quit is the user's word to leave without it.
     fn quit_app(&mut self) {
-        if self.quit_ask {
+        let asked = self.quit_ask.take();
+        let (quit, fx) = self.core.shutdown(&mut self.docs);
+        self.take_in(fx);
+        if quit == Quit::Saved || asked == Some(quit) {
             self.quit = true;
             return;
         }
-        let (stashed, fx) = self.core.shutdown(&mut self.docs);
-        self.take_in(fx);
-        if stashed {
-            self.quit = true;
-        } else {
-            self.quit_ask = true;
-            self.msg = Some(Msg { text: tr("An edit could be saved nowhere. Press q again to quit without it.").to_string(), error: true, file: None, until: None });
-        }
+        let text = match (quit, self.core.settings_error()) {
+            (Quit::Settings, Some(e)) => format!("{} ({e}) {}", tr("The settings could not be saved."), tr("Press q again to quit without saving them.")),
+            _ => tr("An edit could be saved nowhere. Press q again to quit without it.").to_string(),
+        };
+        self.quit_ask = Some(quit);
+        self.msg = Some(Msg { text, error: true, file: None, until: None });
     }
 
     // ---------- the core ----------

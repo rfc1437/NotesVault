@@ -616,6 +616,52 @@ fn a_save_without_the_lock_replaces_nothing() {
     assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
 }
 
+/// A named pipe under the lock file's name is not waited for: opening it for the lock would
+/// wait for a reader for ever, before the wait for the lock itself (which ends) begins. The
+/// save fails at once, replaces nothing, and goes through once a regular file can be there.
+#[cfg(unix)]
+#[test]
+fn a_pipe_as_the_lock_file_is_not_waited_for() {
+    let d = Dir::new("lock-pipe");
+    // a lock file that is not there yet is made, as a regular file
+    assert!(!d.0.join(LOCK).exists());
+    Store::at(&d.0).save(&sample()).unwrap();
+    assert!(fs::symlink_metadata(d.0.join(LOCK)).unwrap().is_file());
+    let before = fs::read(d.0.join(FILE)).unwrap();
+    fs::remove_file(d.0.join(LOCK)).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(d.0.join(LOCK)).status().unwrap().success());
+    // (another thread: a regression waits for ever, and the test says so in place of hanging)
+    let (dir, (tx, rx)) = (d.0.clone(), std::sync::mpsc::channel());
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let mut store = Store::at(&dir);
+        let (mut s, origin) = store.load();
+        s.smart_quotes = false;
+        let _ = tx.send((origin, store.save(&s).map_err(|e| e.to_string()), lock(&dir).is_err(), start.elapsed()));
+    });
+    let (origin, saved, no_lock, took) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the lock waits for a reader of the pipe");
+    assert_eq!(origin, Origin::File);
+    assert!(saved.as_ref().is_err_and(|e| e.contains("lock file")) && no_lock, "{saved:?}");
+    assert!(took < LOCK_WAIT, "{took:?}: not even the wait for a held lock is due");
+    assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
+    // a link to the pipe is no way around it
+    let pipe = d.0.join("pipe");
+    fs::rename(d.0.join(LOCK), &pipe).unwrap();
+    std::os::unix::fs::symlink(&pipe, d.0.join(LOCK)).unwrap();
+    assert!(lock(&d.0).is_err());
+    fs::remove_file(d.0.join(LOCK)).unwrap();
+    // an existing regular lock file is opened as before, and held against the others
+    let mut store = Store::at(&d.0);
+    let (mut s, _) = store.load();
+    s.smart_quotes = false;
+    assert!(store.save(&s).unwrap());
+    let held = lock(&d.0).unwrap();
+    let other = fs::OpenOptions::new().write(true).open(d.0.join(LOCK)).unwrap();
+    assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    drop(held);
+    other.try_lock().unwrap();
+}
+
 /// A link under the name of the kept file is no copy: it may lead to `settings.json` itself.
 #[cfg(unix)]
 #[test]

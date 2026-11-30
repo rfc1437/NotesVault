@@ -38,10 +38,21 @@ impl eframe::App for App {
         self.core_call(|c, d| ((), c.tick(now, d)), Some(&ctx));
 
         // quitting: an edit that cannot be saved goes into a draft; when even that fails the
-        // window stays open, so the text is still there to copy
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway && !self.stash_draft() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.quit_ask = true;
+        // window stays open, so the text is still there to copy. So it does where the settings
+        // and the tabs cannot be written (the edits are safe by then): the user is asked
+        // (`quit_ui`), and each further try to close saves again, and closes once that works.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway {
+            self.quit_ask = false;
+            self.quit_settings = None;
+            if !self.stash_draft() {
+                self.quit_ask = true;
+            } else if let Some(e) = self.save_all() {
+                self.quit_ask = true;
+                self.quit_settings = Some(e);
+            }
+            if self.quit_ask {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
 
         // notesvault:// links from the system or the command line. They are followed on the
@@ -550,6 +561,9 @@ impl eframe::App for App {
         media::gc(&ctx);
     }
 
+    /// eframe's save, every so often and once more when the window closes: a failure to
+    /// write the settings is told once while it lasts (`Core::save_in_background`); the one
+    /// that matters at the end was asked about before the window closed (`save_all`).
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
         if self.shot.is_some() {
             self.flush();
@@ -557,7 +571,7 @@ impl eframe::App for App {
         }
         // the window's settings, then the core's with its edits and tabs (`Core::save`)
         self.keep_settings();
-        self.core_call(|c, d| ((), c.save(d)), None);
+        self.core_call(|c, d| ((), c.save_in_background(d)), None);
     }
 
     fn on_exit(&mut self) {
@@ -566,6 +580,19 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Save all there is to save before the window closes: the edits, the window's settings,
+    /// the core's and the tabs (`Core::save`). Why the settings could not be written, where
+    /// they could not: the user is told, and the window stays for a choice (`quit_ui`).
+    pub(crate) fn save_all(&mut self) -> Option<String> {
+        if self.shot.is_some() {
+            self.flush();
+            return None;
+        }
+        self.keep_settings();
+        self.core_call(|c, d| ((), c.save(d)), None);
+        self.core.settings_error().map(str::to_string)
+    }
+
     /// Take the shared settings loaded at the start (`notes_core::settings`): the window's,
     /// then the core's (`Core::restore`), which opens the vault open last.
     pub(crate) fn restore_settings(&mut self, s: settings::Settings) {

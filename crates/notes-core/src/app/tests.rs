@@ -115,7 +115,7 @@ fn a_session_of_commands_is_back_at_the_next_start() {
     // an edit not saved yet is saved when the app quits
     core.run(Command::SetText { rel: "Untitled.md".into(), text: "See [[Goal]]\nlast\n".into() }, docs);
     let (quit, _) = core.shutdown(docs);
-    assert!(quit);
+    assert_eq!(quit, Quit::Saved);
     assert_eq!(read(&v, "Untitled.md"), "See [[Goal]]\nlast\n");
     assert!(dir.0.join("data").join("settings.json").is_file());
 
@@ -371,4 +371,48 @@ fn a_vault_not_made_is_said_and_a_snapshot_is_restored() {
     assert_eq!(core.vault.doc_text(Path::new("L.base")).as_deref(), Some("views: []\n"));
     let kept = core.vault.base_index();
     assert!(std::rc::Rc::ptr_eq(&kept, &core.vault.base_index_now()));
+}
+
+/// Settings that cannot be written are no silent loss: a save tells the user, quitting says
+/// so (`Quit::Settings`) while the edits are saved all the same, and the next try writes them.
+#[test]
+fn settings_that_cannot_be_saved_are_told_and_hold_the_quit() {
+    let dir = Dir::new("settings-fail");
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.start(docs);
+    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    *core.vault.watch_mut() = None;
+    let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
+    let told = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::Error { msg, .. } if msg.starts_with("The settings could not be saved."))).count();
+    assert!(core.save(docs).is_empty() && core.settings_error().is_none());
+    let before = fs::read(data.join("settings.json")).unwrap();
+
+    // (no lock, no save: a folder has the lock file's name)
+    let lock = data.join("settings.json.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    core.run(Command::NewNote(PathBuf::new()), docs);
+    core.run(Command::SetText { rel: "Untitled.md".into(), text: "typed\n".into() }, docs);
+    let (quit, fx) = core.shutdown(docs);
+    assert_eq!((quit, told(&fx)), (Quit::Settings, 1), "{fx:?}");
+    assert!(core.settings_error().is_some());
+    assert_eq!(read(&v, "Untitled.md"), "typed\n", "the edit is saved without the settings");
+    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before);
+    // each save asked for tells it; the ones a frontend makes by itself only what is new
+    assert_eq!(told(&core.save_in_background(docs)), 0);
+    assert_eq!(told(&core.save(docs)), 1);
+    assert_eq!(core.shutdown(docs).0, Quit::Settings);
+
+    // the obstacle is gone: quitting again saves them, with the tab opened meanwhile
+    fs::remove_dir(&lock).unwrap();
+    let (quit, fx) = core.shutdown(docs);
+    assert_eq!((quit, told(&fx), core.settings_error()), (Quit::Saved, 0, None), "{fx:?}");
+    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Untitled.md"));
+    // a failure that comes back is new, and told again
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    core.run(Command::SetPref(crate::settings::Pref::Reading(true)), docs);
+    assert_eq!(told(&core.save_in_background(docs)), 1);
+    assert_eq!(told(&core.save_in_background(docs)), 0);
 }

@@ -352,7 +352,7 @@ fn kept_names(dir: &Path) -> impl Iterator<Item = PathBuf> {
 /// where it cannot be had at all (a system or file system without such locks, a lock file
 /// that cannot be opened): what needs the lock is then not done.
 fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
-    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(LOCK))?;
+    let file = open_lock(&dir.join(LOCK)).map_err(|e| std::io::Error::new(e.kind(), format!("the lock file of the settings could not be opened ({e})")))?;
     let start = std::time::Instant::now();
     loop {
         match file.try_lock() {
@@ -362,6 +362,28 @@ fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
             Err(std::fs::TryLockError::Error(e)) => return Err(std::io::Error::new(e.kind(), format!("the settings could not be locked ({e})"))),
         }
     }
+}
+
+/// Open the lock file, never waiting for it: a new one is made as a regular file (and only
+/// where the name is free: nothing is followed or opened by the making), one that is there
+/// is opened only if it is a regular file (`fs::open_regular`). A named pipe under the name
+/// would let a plain open wait for a reader for ever, before the wait for the lock, which
+/// has an end, has even begun; such a name is an error at once. The name can change hands
+/// between the two tries, so they are made again a few times.
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::ErrorKind::{AlreadyExists, NotFound};
+    let mut last = None;
+    for _ in 0..8 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            Err(e) if e.kind() == AlreadyExists => {}
+            done => return done,
+        }
+        match crate::fs::open_regular(path, std::fs::OpenOptions::new().write(true), true) {
+            Err(e) if e.kind() == NotFound => last = Some(e),
+            done => return done,
+        }
+    }
+    Err(last.unwrap_or_else(|| NotFound.into()))
 }
 
 /// The bytes of the regular file of this very name: no link is followed.

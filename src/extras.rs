@@ -976,6 +976,56 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    /// Closing the window with settings and tabs that cannot be written: it stays open and
+    /// says why, with the choice; closing again saves again, and closes once that works.
+    #[test]
+    fn a_window_stays_open_while_the_settings_cannot_be_saved() {
+        let dir = std::env::temp_dir().join(format!("nv-close-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (vault, data) = (dir.join("vault"), dir.join("data"));
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(vault.join("N.md"), "n").unwrap();
+        let mut app = App::new();
+        app.open_vault(vault.clone());
+        *app.core.vault.watch_mut() = None;
+        app.core.store = Some(notes_core::settings::Store::at(&data));
+        // (no lock, no save: a folder has the lock file's name)
+        fs::create_dir_all(data.join("settings.json.lock")).unwrap();
+        app.set_text(Path::new("N.md"), "typed".into());
+
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut run = |app: &mut App, close: bool| {
+            let mut input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), ..Default::default() };
+            if close {
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            }
+            let mut out = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+            out.textures_delta.clear();
+            out.viewport_output.values().flat_map(|v| v.commands.clone()).collect::<Vec<_>>()
+        };
+        for _ in 0..2 {
+            assert!(run(&mut app, true).contains(&egui::ViewportCommand::CancelClose));
+            assert!(app.quit_ask && app.quit_settings.is_some() && !app.quit_anyway);
+            assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")), "{:?}", app.shown_error());
+            run(&mut app, false);
+            assert!(ctx.memory(|m| m.area_rect(Id::new("quit"))).is_some(), "the question is not shown");
+            // the edit is saved all the same
+            assert_eq!(fs::read_to_string(vault.join("N.md")).unwrap(), "typed");
+            assert!(!data.join("settings.json").exists());
+        }
+        // the saves eframe makes by itself say the same failure no second time
+        app.dismiss_error();
+        app.core_call(|c, d| ((), c.save_in_background(d)), None);
+        assert_eq!(app.error, None);
+        // what was in the way is gone: closing again saves, and closes
+        fs::remove_dir(data.join("settings.json.lock")).unwrap();
+        assert!(!run(&mut app, true).contains(&egui::ViewportCommand::CancelClose));
+        assert!(!app.quit_ask && app.quit_settings.is_none());
+        assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("N.md"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
     /// FIXES 6: when the destination cannot be written, the source keeps its text.
     #[test]
     fn merge_keeps_the_source_when_the_target_fails() {
