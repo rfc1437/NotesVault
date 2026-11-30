@@ -243,7 +243,16 @@ whether that is a limit of a terminal or something not built yet.
   the autosave delay before the session was killed was on disk afterwards. Where not all
   could be saved then (an edit that can be written nowhere, settings that cannot be written),
   the program says what was left once the terminal is given back, and ends with status 1
-  (`tests/shutdown_signal.rs`, on a pseudo-terminal); with all saved it ends with 0. Where the signals
+  (`tests/shutdown_signal.rs`, on a pseudo-terminal); with all saved it ends with 0. The edits
+  and the settings are each tried for themselves: the tabs and the settings are written also
+  where an edit could be kept nowhere, and where neither could be saved, both are said (the
+  edits are tried once, and what is said of them is what came of that try). A lock another
+  program holds on the settings is waited for then, as there is no later try, but for two
+  seconds at most: who ends the program may not wait long itself. On Windows the system ends
+  a program five seconds after its console was closed; the wait for the lock is the one part
+  of ending that another program decides, and it leaves more than half of that time for the
+  edits, the terminal and the message about what was left (said before the program lets the
+  system end it). That is compiled for Windows, not run there. Where the signals
   cannot be caught, the status bar says `"Signals cannot be caught: a lost connection may lose the last edits."`
 - **Supported — quitting.** `q` (or `Ctrl-c`) saves all first, as closing the window does;
   an edit a save cannot write (a conflict waits for its answer, the write fails) is kept in
@@ -256,6 +265,22 @@ whether that is a limit of a terminal or something not built yet.
   whether the terminal tells it is held or sends it again and again, never quits without
   what could not be saved. Once what held the quit is over by itself (the edit or the
   settings were written meanwhile), the box goes, with the message of the failure.
+  While another program (the window, a second terminal) is writing the settings, `q` does not
+  wait for it: a box titled `"Saving the settings"` says so, the program takes its keys as
+  ever (`Esc` stays, `y` quits without the settings, any other key stays and does what it
+  does), and it quits by itself once the settings are written, with what the other program
+  saved kept. After ten seconds of that it asks as for any save that failed. A start that
+  changes nothing has nothing to save: quitting right after it writes no settings, and the
+  recent files are the ones opened by hand, not the tabs a start or another vault brought back.
+  What a start leaves out of what it shows is no change either: a recent file or a vault that
+  is not there now (a drive not plugged in), a saved tab whose note is gone, the first note
+  shown where no tabs were saved. The lists and tabs show what is there, as before, and that
+  alone is never saved; with the first thing the user changes, the settings are written as
+  they are shown, as before.
+- **Supported — `Ctrl-s`.** Saves the pending edits and says `"All saved."` only where all
+  is: not while an edit waits for the answer to a conflict (its question is shown), not
+  while the settings could not be written (the save tries them again and says why), and not
+  while their save waits for another program (`"Saving the settings"`).
 - **Supported — suspend.** `Ctrl-z` (or `SIGTSTP`) saves, gives the terminal back and stops;
   `fg` continues. On Windows it says `"A program cannot be suspended on this system."`
 - **Partial — the mouse.** A click selects a tab, opens a row of the tree, the search, the

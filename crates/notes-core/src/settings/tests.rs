@@ -479,6 +479,34 @@ fn a_save_waits_for_the_lock() {
     assert!(!Store::at(&d.0).load().0.smart_quotes);
 }
 
+/// A save that does not wait for the lock (`save_within`), while another program holds it (a
+/// real lock, held by another process): it comes back at once, and has done nothing. The
+/// file is as it was, also one that program left damaged meanwhile, which is not kept aside
+/// either. Once the lock is free the same save keeps the damaged file aside and writes.
+#[test]
+fn a_save_that_does_not_wait_does_nothing_without_the_lock() {
+    use crate::test_hooks::Peer;
+    let d = Dir::new("lock-no-wait");
+    Store::at(&d.0).save(&sample()).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    let peer = Peer::hold(&d.0, "app::tests::another_program_holds_the_settings");
+    fs::write(d.0.join(FILE), "{ not json").unwrap();
+    s.smart_quotes = !s.smart_quotes;
+    let from = std::time::Instant::now();
+    for wait in [std::time::Duration::ZERO, LOCK_MOMENT] {
+        assert_eq!(store.save_within(&s, wait).unwrap(), None);
+    }
+    assert!(from.elapsed() < LOCK_WAIT / 5, "{:?}", from.elapsed());
+    assert!(!d.0.join(DAMAGED).exists(), "kept aside without the lock");
+    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), "{ not json", "written without the lock");
+    peer.release("");
+    assert_eq!(store.save_within(&s, std::time::Duration::ZERO).unwrap(), Some(true));
+    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), "{ not json");
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+}
+
 const CHILD: &str = "NV_SETTINGS_CHILD";
 const ROUNDS: usize = 25;
 

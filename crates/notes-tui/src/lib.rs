@@ -19,10 +19,15 @@ mod tests;
 mod theme;
 mod views;
 
-pub use term::run;
-
 use std::ffi::OsString;
 use std::path::PathBuf;
+
+/// Run the terminal frontend and release any console handler waiting for shutdown.
+pub fn run(vault: Option<PathBuf>) -> std::io::Result<()> {
+    let result = term::run(vault);
+    term::ended();
+    result
+}
 
 /// What the command line asks of the terminal app.
 #[derive(Debug, PartialEq, Eq)]
@@ -86,8 +91,13 @@ pub fn main(args: &[OsString], prog: &str) -> u8 {
             return 2;
         }
         Cli::Run(dir) => {
-            if let Err(e) = run(dir) {
+            let ran = term::run(dir);
+            if let Err(e) = &ran {
                 eprintln!("{prog}: {e}");
+            }
+            // (only now: what could not be saved is said before the system may end the program)
+            term::ended();
+            if ran.is_err() {
                 return 1;
             }
         }

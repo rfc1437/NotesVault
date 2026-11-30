@@ -25,9 +25,14 @@ pub enum Effect {
     Error { msg: String, file: Option<PathBuf> },
     /// The file holds what the vault has now: a message about a failed save of it is over.
     Written(PathBuf),
+    /// The settings and the tabs could not be written (`crate::app::Core::settings_error`):
+    /// the message for the user, in the language of the interface as it is now. A frontend
+    /// knows the message it shows for this by the effect, never by its text (the language
+    /// may be another by the time it is over): `SettingsWritten` ends it.
+    SettingsError(String),
     /// The settings and the tabs were written after a save had failed to
     /// (`crate::app::Core::settings_error` is none again): the message that told of that
-    /// failure is over, and a quit held back for it no longer is.
+    /// failure (`SettingsError`) is over, and a quit held back for it no longer is.
     SettingsWritten,
     /// A save wrote this note (a snapshot of it was taken, where one was due).
     NoteSaved(PathBuf),

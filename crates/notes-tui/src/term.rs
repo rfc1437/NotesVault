@@ -214,8 +214,9 @@ fn signals(tx: Sender<Ev>) -> io::Result<()> {
 /// The events of the console into the loop (Windows): Ctrl-c or Ctrl-Break where they are
 /// signals, the console window closed, a logoff, a shutdown. The system ends the program once
 /// the handler returns (a close: after five seconds at most), so it waits until the loop has
-/// saved (`ended`). Until the app has started there is nothing to save: the terminal is given
-/// back and the program exits with the Windows console interrupt status.
+/// saved, the terminal is given back and what could not be saved is said (`ended`), for
+/// `CONSOLE_WAIT` at most. Until the app has started there is nothing to save: the terminal
+/// is given back and the program exits with the Windows console interrupt status.
 #[cfg(windows)]
 fn signals(tx: Sender<Ev>) -> io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
@@ -234,7 +235,7 @@ fn signals(tx: Sender<Ev>) -> io::Result<()> {
         }
         let (lock, cv) = &ENDED;
         let done = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = cv.wait_timeout_while(done, std::time::Duration::from_millis(4500), |d| !*d);
+        let _ = cv.wait_timeout_while(done, CONSOLE_WAIT, |d| !*d);
         1
     }
     *CONSOLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
@@ -245,13 +246,25 @@ fn signals(tx: Sender<Ev>) -> io::Result<()> {
     Ok(())
 }
 
+/// How long a console event (Windows, `signals`) waits for the program to have ended by
+/// itself: the system gives a program five seconds after its console was closed, and ends
+/// it then whatever it does. All an app that is ended waits for has to be over well within
+/// this (`END_LOCK_WAIT`, the one wait in it that another program decides): the rest of it
+/// is for the edits, the terminal and what is said at the end.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CONSOLE_WAIT: std::time::Duration = std::time::Duration::from_millis(4500);
+const _: () = assert!(crate::app::END_LOCK_WAIT.as_millis() * 2 <= CONSOLE_WAIT.as_millis());
+
 #[cfg(windows)]
 static CONSOLE: Mutex<Option<Sender<Ev>>> = Mutex::new(None);
 #[cfg(windows)]
 static ENDED: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
-/// All is saved: a console event waiting for it (Windows) lets the program end.
-fn ended() {
+/// All is saved, the terminal is the shell's again and what could not be saved is said: a
+/// console event waiting for that (Windows) lets the program end. Called by who prints what
+/// `run` returned (`crate::main`), after it: the system may end the program as soon as the
+/// event's handler returns.
+pub(crate) fn ended() {
     #[cfg(windows)]
     {
         let (lock, cv) = &ENDED;
@@ -286,7 +299,7 @@ fn check_terminal() -> io::Result<()> {
 /// With the app comes the warning about damaged settings, if there is one: shown in the
 /// status bar (until another message takes its place), and for the caller to print once the
 /// terminal is the shell's again.
-fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() -> io::Result<(T, (u16, u16))>) -> io::Result<(T, App, Option<String>)> {
+pub(crate) fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() -> io::Result<(T, (u16, u16))>) -> io::Result<(T, App, Option<String>)> {
     use notes_core::vault::Effect;
     let vault = match vault {
         Some(d) if !d.is_dir() => return Err(io::Error::new(io::ErrorKind::NotFound, format!("“{}” is no folder", d.display()))),
@@ -321,7 +334,8 @@ fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() -> io::Resu
 /// error, and nothing opened or changed, where there is no terminal to run in; an error as
 /// well where the app was ended from outside (a signal, a hangup, input that ended) and not
 /// all could be saved, or the terminal failed (`outcome`): said once the terminal is the
-/// shell's again.
+/// shell's again, by the caller, who then lets a console event that waits for the end go on
+/// (`ended`).
 pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
     check_terminal()?;
     let (tx, rx) = mpsc::channel();
@@ -355,7 +369,6 @@ pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
     if let Some(w) = warning {
         eprintln!("{w}");
     }
-    ended();
     outcome(ran, app.left_unsaved.take())
 }
 
@@ -591,6 +604,29 @@ mod tests {
         assert!(left.contains("without saving the settings") && left.contains("the lock file of the settings could not be opened") && left.contains("the notes are saved"), "{left}");
         assert!(outcome(Ok(()), app.left_unsaved.take()).is_err());
 
+        // an edit that could be kept nowhere, and settings that can be written: the tabs and
+        // the settings are written all the same (the two are tried each for itself), and
+        // only the edit is said to be lost
+        let (d, mut app) = nowhere("hup-nowhere-settings");
+        let data = d.0.join("data");
+        app.core.store = Some(notes_core::settings::Store::at(&data));
+        take(&mut app, Ev::Signal(Sig::End)).unwrap();
+        let left = app.left_unsaved.clone().expect("the edit was lost, and nothing said so");
+        assert!(app.quit && left.contains("could be saved nowhere") && left.contains("“Sub/N.md”") && !left.contains("settings"), "{left}");
+        let (s, _) = notes_core::settings::Store::at(&data).load();
+        assert_eq!(s.sessions.get(&d.vault()).map(String::as_str), Some("0\nlive\tSub/N.md"), "the tabs were not saved because an edit could not be");
+
+        // neither can be saved: both are said, each with its reason
+        let (d, mut app) = nowhere("hup-nowhere-both");
+        let data = d.0.join("data");
+        app.core.store = Some(notes_core::settings::Store::at(&data));
+        fs::create_dir_all(data.join("settings.json.lock")).unwrap();
+        take(&mut app, Ev::Signal(Sig::End)).unwrap();
+        let left = app.left_unsaved.clone().expect("nothing was saved, and nothing said so");
+        assert!(left.contains("could be saved nowhere, and they are lost") && left.contains("“Sub/N.md”"), "{left}");
+        assert!(left.contains("the settings and the open tabs could not be saved either") && left.contains("the lock file of the settings could not be opened") && !left.contains("the notes are saved"), "{left}");
+        assert!(outcome(Ok(()), app.left_unsaved.take()).is_err() && !data.join("settings.json").exists());
+
         // all saved: the app ends well; an error of the loop alone is that error
         let (d, mut app) = crate::tests::app("hup-saved", &[("Welcome.md", "hello")], 80, 12);
         app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
@@ -610,6 +646,117 @@ mod tests {
         assert!(app.quit);
         app.hangup(); // as `run` does after the loop
         assert!(outcome(Ok(()), app.left_unsaved.take()).is_ok());
+    }
+
+    /// The other program of the test below (`test_hooks::Peer`); as a test of its own it
+    /// does nothing.
+    #[test]
+    fn another_program_holds_the_settings() {
+        notes_core::test_hooks::settings_peer();
+    }
+
+    /// The loop itself while another program holds the lock of the settings (a real lock,
+    /// in another process): a held `q` that the terminal sent as forty keys, then Esc and
+    /// more keys, all waiting in the queue, are taken in one turn that waits for no lock.
+    /// The quit was given up by the Esc, and the keys after it were typed. A `q` after
+    /// that leaves the loop turning by itself (it is woken to look again, with no input),
+    /// and it ends once the other program has saved and let go, nothing of either lost.
+    /// A signal to end meanwhile cannot look again: it waits for the lock, and saves.
+    #[test]
+    fn the_loop_takes_input_while_another_program_holds_the_settings() {
+        use crate::tests::key;
+        use crossterm::event::{KeyCode, KeyModifiers};
+        use notes_core::settings::{LOCK_WAIT, Pref, Store};
+        use notes_core::test_hooks::Peer;
+        const PEER: &str = "term::tests::another_program_holds_the_settings";
+        let (d, mut app) = app("loop-lock", &[("Welcome.md", "hello")], 80, 12);
+        let data = d.0.join("data");
+        app.core.store = Some(Store::at(&data));
+        app.run(Command::SetPref(Pref::SmartQuotes(true)));
+        typ(&mut app, "e");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let keys = |keys: &str| {
+            for c in keys.chars() {
+                let code = if c == '\x1b' { KeyCode::Esc } else { KeyCode::Char(c) };
+                tx.send(Ev::Term(Event::Key(key(code, if c.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE })))).unwrap();
+            }
+        };
+        let peer = Peer::hold(&data, PEER);
+        // (Esc: out of the editor, where q is typed; then the burst, the Esc that gives the
+        // quit up, and an edit)
+        keys(&format!("\x1b{}\x1beA world", "q".repeat(40)));
+        let from = Instant::now();
+        turn(&mut app, &rx).unwrap();
+        assert!(from.elapsed() < LOCK_WAIT / 5, "the turn waited for the lock: {:?}", from.elapsed());
+        assert!(!app.quit && app.quit_ask.is_none());
+        assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world", "the keys after the Esc were not taken");
+        // q: the loop turns by itself until the settings are written, and then ends
+        keys("\x1b\x1bq");
+        turn(&mut app, &rx).unwrap();
+        assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Waiting) && screen(&app).contains("Saving the settings"), "{}", screen(&app));
+        let from = Instant::now();
+        for _ in 0..3 {
+            turn(&mut app, &rx).unwrap();
+        }
+        assert!(!app.quit && from.elapsed() < LOCK_WAIT / 5, "the loop is not woken to look again: {:?}", from.elapsed());
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            peer.release(r#"{"smart_dashes": true}"#);
+        });
+        while !app.quit {
+            assert!(from.elapsed() < LOCK_WAIT, "the loop did not end when the lock was free");
+            turn(&mut app, &rx).unwrap();
+        }
+        letting_go.join().unwrap();
+        assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "hello world");
+        let (s, _) = Store::at(&data).load();
+        assert!(s.smart_quotes && s.smart_dashes && s.sessions.get(&d.vault()).is_some_and(|t| t.contains("Welcome.md")), "{s:?}");
+
+        // a signal to end while the lock is held: the app waits for it (there is no later
+        // try), and ends as one that saved all
+        let mut app = crate::tests::reopen(&d, 80, 12);
+        app.core.store = Some(Store::at(&data));
+        app.run(Command::SetPref(Pref::SmartQuotes(false)));
+        app.run(Command::SetPref(Pref::TextReplace(true)));
+        assert!(app.msg.is_none());
+        let peer = Peer::hold(&data, PEER);
+        app.run(Command::SetPref(Pref::SmartQuotes(true)));
+        assert!(app.core.settings_waiting());
+        let held_for = std::time::Duration::from_millis(300);
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(held_for);
+            peer.release("");
+        });
+        let from = Instant::now();
+        take(&mut app, Ev::Signal(Sig::End)).unwrap();
+        assert!(from.elapsed() >= held_for && app.quit && app.left_unsaved.is_none(), "{:?} {:?}", from.elapsed(), app.left_unsaved);
+        letting_go.join().unwrap();
+        let (s, _) = Store::at(&data).load();
+        assert!(s.smart_quotes && s.text_replace);
+
+        // a lock that is not let go of: the app that is ended waits for it no longer than
+        // it may (`END_LOCK_WAIT`), well within what a console event waits for the end
+        // (`CONSOLE_WAIT`: the terminal is given back and the outcome said in what is
+        // left). The edit is saved, the settings are not, nothing was written without the
+        // lock, and the app ends as one that did not save all, saying which.
+        let mut app = crate::tests::reopen(&d, 80, 12);
+        app.core.store = Some(Store::at(&data));
+        let before = fs::read(data.join("settings.json")).unwrap();
+        let mut peer = Peer::hold(&data, PEER);
+        app.run(Command::SetPref(Pref::SmartQuotes(false)));
+        typ(&mut app, "eA!<Esc>");
+        let from = Instant::now();
+        take(&mut app, Ev::Signal(Sig::End)).unwrap();
+        let took = from.elapsed();
+        assert!(took >= crate::app::END_LOCK_WAIT, "ended without waiting for the other program's save: {took:?}");
+        assert!(took < CONSOLE_WAIT - std::time::Duration::from_secs(1), "no time is left to give the terminal back: {took:?}");
+        assert!(app.quit && peer.holds());
+        assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "hello world!");
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
+        let left = app.left_unsaved.clone().expect("the settings were not saved, and nothing said so");
+        assert!(left.contains("without saving the settings") && left.contains(notes_core::settings::BUSY) && left.contains("the notes are saved"), "{left}");
+        assert!(outcome(Ok(()), app.left_unsaved.take()).is_err());
+        peer.release("");
     }
 
     /// While the app starts, a signal to end ends the program at once, the terminal given

@@ -343,7 +343,18 @@ struct App {
     /// what `quit_ask` asks about is the settings and the tabs, which could not be written
     /// for this reason; none: edits that could be saved nowhere
     quit_settings: Option<String>,
+    /// the close was held back while another program writes the settings (`Quit::Waiting`):
+    /// the window says so, is drawn and answers as ever meanwhile (stay, or quit all the
+    /// same), and closes once they are written (`quit_ui`)
+    quit_wait: bool,
     quit_anyway: bool,
+    /// the message shown (`error`) because the settings could not be written
+    /// (`Effect::SettingsError`), as it was told: over when they are written. Known by
+    /// this, not by a text of the language of the interface, which may be another by then.
+    settings_told: Option<String>,
+    /// the context of the window's frames, from the first one on: what is done between two
+    /// frames (eframe's save) asks it for the frame that looks again (`Effect::WakeAfter`)
+    ctx: Option<egui::Context>,
     /// The title being typed, per title field (window and place in it): two notes side by
     /// side, or one note shown twice, each keep their own text until the field is left.
     titles: HashMap<(egui::ViewportId, Id), String>,
@@ -486,7 +497,10 @@ impl App {
             collapsed: HashSet::new(),
             quit_ask: false,
             quit_settings: None,
+            quit_wait: false,
             quit_anyway: false,
+            settings_told: None,
+            ctx: None,
             titles: HashMap::new(),
             links: vec![],
             link_choices: vec![],

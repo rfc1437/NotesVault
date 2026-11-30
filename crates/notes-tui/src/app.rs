@@ -133,14 +133,28 @@ fn side(text: impl Into<String>, look: Look, go: Option<Go>) -> SideRow {
 }
 
 /// A message in the status bar: an error stays until it is dismissed (Esc) or, for a save
-/// that failed, until the file is written; a note goes by itself (`until`).
+/// that failed, until the file is written (`file`) or the settings are (`settings`); a note
+/// goes by itself (`until`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Msg {
     pub text: String,
     pub error: bool,
     pub file: Option<PathBuf>,
     pub until: Option<Instant>,
+    /// the settings could not be written (`Effect::SettingsError`): over when they are
+    /// (`Effect::SettingsWritten`). Known by this, not by the text, which is in the
+    /// language of the interface as it was when the save failed.
+    pub settings: bool,
 }
+
+/// How long an app that is ended from outside (`App::hangup`) waits for a lock another
+/// program holds on the settings. A save holds that lock for a moment
+/// (`notes_core::settings::LOCK_MOMENT`), so this is long for one that is going on; and it
+/// is well within the time the program is given to end in where that is the least: the
+/// system ends a Windows program five seconds after its console was closed (`term`), and
+/// the edits are saved, the terminal is given back and what could not be saved is said in
+/// what is left of them.
+pub const END_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long a note in the status bar stays.
 const NOTE_FOR: Duration = Duration::from_secs(4);
@@ -207,7 +221,10 @@ pub struct App {
     /// quitting was held back for this (an edit could be kept nowhere, or the settings could
     /// not be written): the question is asked over all else (`Ctx::QuitAsk`, `draw`) until
     /// it is answered (y quits all the same, q tries again, Esc stays), any other input is
-    /// made, or what held it is over (`tick`: `Core::quit_held`)
+    /// made, or what held it is over (`tick`: `Core::quit_held`). `Quit::Waiting`: another
+    /// program is writing the settings just now; the app takes input as ever, the core looks
+    /// again by itself, and once the settings are written the app leaves as it was asked to
+    /// (`tick`), unless that was answered otherwise meanwhile (the same keys).
     pub quit_ask: Option<Quit>,
     /// why the quit was held back, as the last try found it: shown with the question
     pub quit_why: Vec<String>,
@@ -746,7 +763,8 @@ impl App {
     /// A key while a quit is held back (`quit_ask`): one of the question's (`Ctx::QuitAsk`)
     /// is its answer, and nothing else; a key held down answers nothing (where a terminal
     /// tells that it is held; from one that does not, a held q tries again and again, and
-    /// never gives anything up). Any other key ends the question and is taken as usual.
+    /// never gives anything up; no try waits for a lock on the settings, so a burst of them
+    /// is over as fast as it came). Any other key ends the question and is taken as usual.
     /// Whether the key was the question's.
     fn quit_key(&mut self, k: &KeyEvent) -> bool {
         if self.quit_ask.is_none() {
@@ -764,8 +782,10 @@ impl App {
         match a {
             Act::Quit => self.quit_app(),
             Act::QuitAnyway => {
-                // (all that can be saved now is: the obstacle may be gone)
-                let (_, fx) = self.core.shutdown(&mut self.docs);
+                // (all that can be saved now is, the edits and the settings each for itself:
+                // the obstacle may be gone. Nothing is waited for but the moment two saves
+                // that meet need: it is the user's word.)
+                let (_, fx) = self.core.end(notes_core::settings::LOCK_MOMENT, &mut self.docs);
                 self.take_in(fx);
                 self.end_quit_ask();
                 self.quit = true;
@@ -1336,14 +1356,27 @@ impl App {
         self.take_in(fx);
     }
 
-    /// Save the pending edits now (a conflict's waits for its answer).
+    /// Save the pending edits now (a conflict's waits for its answer). Where the last save
+    /// of the settings failed, they are tried again with the edits (`Core::save`: this is
+    /// the next save), and the failure is told anew while it lasts.
+    ///
+    /// “All saved.” is said only where that is so: no edit is left pending, none waits for
+    /// the answer to a conflict (its question is the one shown then), and the settings are
+    /// neither unwritten nor still waiting for another program that writes them (said in
+    /// its place: that save goes on by itself, `Core::tick`).
     fn save_now(&mut self) {
-        let fx = self.core.vault.flush(&mut self.docs);
-        let fx = self.core.settle(fx, &mut self.docs);
+        let fx = if self.core.settings_error().is_some() {
+            self.core.save(&mut self.docs)
+        } else {
+            let fx = self.core.vault.flush(&mut self.docs);
+            self.core.settle(fx, &mut self.docs)
+        };
         self.take_in(fx);
-        if !self.core.vault.saves_waiting() && self.msg.is_none() {
-            self.note(tr("All saved.").to_string());
+        let vault = &self.core.vault;
+        if self.msg.is_some() || vault.saves_waiting() || !vault.conflicts().is_empty() || self.core.settings_error().is_some() {
+            return;
         }
+        self.note(tr(if self.core.settings_waiting() { "Saving the settings" } else { "All saved." }).to_string());
     }
 
     /// The program is about to be stopped for the shell (Ctrl-z, SIGTSTP), and may never be
@@ -1355,13 +1388,15 @@ impl App {
     /// must not be stopped.
     pub fn before_stop(&mut self) -> bool {
         self.push();
-        let fx = self.core.save(&mut self.docs);
+        // (a lock another program holds on the settings is waited for here: once stopped,
+        // the program cannot look again)
+        let fx = self.core.save_at_once(&mut self.docs);
         self.take_in(fx);
         let (all, fx) = self.core.vault.keep_copies(&self.docs);
         if !all {
             self.take_in(fx);
             let why = self.msg.take().map(|m| m.text).unwrap_or_default();
-            self.msg = Some(Msg { text: format!("{} {why}", tr("Not stopped: an edit could be kept nowhere.")), error: true, file: None, until: None });
+            self.msg = Some(Msg { text: format!("{} {why}", tr("Not stopped: an edit could be kept nowhere.")), error: true, file: None, until: None, settings: false });
         }
         self.dirty = true;
         all
@@ -1381,21 +1416,28 @@ impl App {
     }
 
     /// The terminal is gone (a hangup, a signal to end, the input ended): what can be saved
-    /// is saved, and the app ends; there is no one left to ask. What could not be saved is
-    /// said for whoever started the program (`left_unsaved`): the app does not end as one
-    /// that saved all.
+    /// is saved, and the app ends; there is no one left to ask. The edits and the settings
+    /// are each tried for themselves (`Core::end`): the tabs and the settings are written
+    /// also where an edit could be kept nowhere. What could not be saved is said for whoever
+    /// started the program (`left_unsaved`; both where both failed): the app does not end as
+    /// one that saved all. An app the user left by their own word is not ended again here.
+    ///
+    /// A lock another program holds on the settings is waited for, as there is no later
+    /// try, but for `END_LOCK_WAIT` at most: who ends the program may not wait for long.
     pub fn hangup(&mut self) {
         if !self.quit {
-            let (quit, fx) = self.core.shutdown(&mut self.docs);
-            self.left_unsaved = match quit {
-                Quit::Saved => None,
-                Quit::Edits => {
-                    // (each says its file and the system's reason)
-                    let why: Vec<&str> = fx.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.as_str()) } else { None }).collect();
-                    Some(format!("the program ended with changes that could be saved nowhere, and they are lost: {}", why.join(" ")))
-                }
-                Quit::Settings => Some(format!("the program ended without saving the settings and the open tabs ({}); the notes are saved", self.core.settings_error().unwrap_or_default())),
-            };
+            let (ended, fx) = self.core.end(END_LOCK_WAIT, &mut self.docs);
+            let mut left = vec![];
+            if !ended.kept {
+                // (each says its file and the system's reason)
+                left.push(format!("the program ended with changes that could be saved nowhere, and they are lost: {}", ended.lost.join(" ")));
+            }
+            match &ended.settings {
+                Some(e) if ended.kept => left.push(format!("the program ended without saving the settings and the open tabs ({e}); the notes are saved")),
+                Some(e) => left.push(format!("the settings and the open tabs could not be saved either ({e})")),
+                None => {}
+            }
+            self.left_unsaved = (!left.is_empty()).then(|| left.join("; "));
             self.take_in(fx);
         }
         self.quit = true;
@@ -1941,7 +1983,7 @@ impl App {
     /// A note in the status bar, gone again after a while, or with the next key that does
     /// something.
     pub(crate) fn note(&mut self, text: String) {
-        self.msg = Some(Msg { text, error: false, file: None, until: Some(Instant::now() + NOTE_FOR) });
+        self.msg = Some(Msg { text, error: false, file: None, until: Some(Instant::now() + NOTE_FOR), settings: false });
     }
 
     fn clear_note(&mut self) {
@@ -1955,22 +1997,32 @@ impl App {
     /// conflict as it was, and asks over all else (`quit_ask`, `Ctx::QuitAsk`): y quits all
     /// the same, q tries again (this), Esc stays. Quitting is never given up for by the key
     /// to quit alone, however often it comes.
+    ///
+    /// Where another program is writing the settings just now (`Quit::Waiting`), nothing
+    /// waits here: the app says so, takes input as before (the same keys), and leaves once
+    /// they are written (`tick`); a try made meanwhile is this one again, and none of them
+    /// takes longer for the lock being held.
     fn quit_app(&mut self) {
         let (quit, fx) = self.core.shutdown(&mut self.docs);
-        let mut why: Vec<String> = fx.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.clone()) } else { None }).collect();
+        let mut why: Vec<String> = fx.iter().filter_map(|e| if let Effect::Error { msg, .. } | Effect::SettingsError(msg) = e { Some(msg.clone()) } else { None }).collect();
         self.take_in(fx);
         if quit == Quit::Saved {
             self.end_quit_ask();
             self.quit = true;
             return;
         }
-        if why.is_empty()
-            && let Some(e) = self.core.settings_error()
-        {
-            why.push(format!("{} ({e})", tr("The settings could not be saved.")));
+        if quit == Quit::Waiting {
+            why.clear();
+        } else if why.is_empty() {
+            why.extend(self.settings_why());
         }
         (self.quit_ask, self.quit_why) = (Some(quit), why);
         self.dirty = true;
+    }
+
+    /// Why the settings are not written, as the question about a quit held back says it.
+    fn settings_why(&self) -> Option<String> {
+        self.core.settings_error().map(|e| format!("{} ({e})", tr("The settings could not be saved.")))
     }
 
     // ---------- the core ----------
@@ -1996,6 +2048,15 @@ impl App {
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
         self.core.release(&mut self.docs);
+        // a quit that waited for another program to be done with the settings: they are
+        // written now, and the app leaves as it was asked to (all is saved once more, which
+        // finds nothing to do); or they could not be, and that is asked about
+        if self.quit_ask == Some(Quit::Waiting) && !self.core.settings_waiting() {
+            match self.settings_why() {
+                None => self.quit_app(),
+                Some(why) => (self.quit_ask, self.quit_why, self.dirty) = (Some(Quit::Settings), vec![why], true),
+            }
+        }
         // a quit held back for what is over now (saved meanwhile, answered, a copy made):
         // nothing is left to ask about (from what the core holds, the disk is not read)
         if self.quit_ask.is_some_and(|q| !self.core.quit_held(q, &self.docs)) {
@@ -2027,14 +2088,16 @@ impl App {
                 self.dirty = true;
             }
             match e {
-                Effect::Error { msg, file } => self.msg = Some(Msg { text: msg, error: true, file, until: None }),
+                Effect::Error { msg, file } => self.msg = Some(Msg { text: msg, error: true, file, until: None, settings: false }),
+                Effect::SettingsError(msg) => self.msg = Some(Msg { text: msg, error: true, file: None, until: None, settings: true }),
                 Effect::Written(rel) => {
                     if self.msg.as_ref().is_some_and(|m| m.file.as_deref() == Some(rel.as_path())) {
                         self.msg = None; // the save that failed went through now
                     }
                 }
                 Effect::SettingsWritten => {
-                    if self.msg.as_ref().is_some_and(|m| m.error && m.file.is_none() && notes_core::app::Core::is_settings_error(&m.text)) {
+                    // (its own message only, whatever language that was told in)
+                    if self.msg.as_ref().is_some_and(|m| m.settings) {
                         self.msg = None; // the settings are written now
                     }
                 }

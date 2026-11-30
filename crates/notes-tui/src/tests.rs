@@ -22,6 +22,7 @@ mod input;
 mod moves;
 mod panels;
 mod pickers;
+mod quitting;
 mod reading;
 mod recovery;
 mod screens;

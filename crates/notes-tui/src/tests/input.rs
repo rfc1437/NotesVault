@@ -419,7 +419,7 @@ fn settings_that_cannot_be_saved_hold_the_quit() {
     app.run(Command::SetPref(notes_core::settings::Pref::Reading(true)));
     app.tick(std::time::Instant::now());
     assert!(app.quit_ask.is_none() && app.msg.is_none(), "{:?}", app.msg);
-    app.msg = Some(crate::app::Msg { text: "Something else failed.".into(), error: true, file: None, until: None });
+    app.msg = Some(crate::app::Msg { text: "Something else failed.".into(), error: true, file: None, until: None, settings: false });
     app.take_in(vec![notes_core::vault::Effect::SettingsWritten]);
     assert!(app.msg.as_ref().is_some_and(|m| m.text == "Something else failed."));
 }

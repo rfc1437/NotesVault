@@ -3,7 +3,8 @@
 //! saved, the terminal is given back, and the program ends well. Where not all could be
 //! saved (the settings cannot be written; an edit can be kept nowhere), it says what was
 //! left on the screen of the shell, after the terminal was given back, and ends as a
-//! program that failed.
+//! program that failed. While another program holds the lock of the settings, `q` waits
+//! for nothing: the program takes its keys, and leaves once the settings are written.
 #![cfg(target_os = "linux")]
 mod common;
 use common::{ENTER, LEAVE, find, modes, pty, wait};
@@ -173,28 +174,44 @@ fn a_signal_with_settings_that_cannot_be_written_ends_as_a_failure() {
 /// An edit that can be written nowhere when the signal comes (its folder takes no writes,
 /// and a file stands where the snapshots would go): the program cannot stay, so it says
 /// which file's changes are lost and why, once the terminal is given back, and ends as one
-/// that failed. The file is as it was.
+/// that failed. The file is as it was. The tabs and the settings are tried for themselves:
+/// they are written where they can be (and nothing is said of them), and where they cannot
+/// be either, both failures are said.
 #[test]
 fn a_signal_with_an_edit_that_can_be_kept_nowhere_ends_as_a_failure() {
     let root = root("shutdown-nowhere");
-    let mut run = Run::start(&root, "0");
-    for data in &run.data {
-        fs::create_dir_all(data).unwrap();
-        let _ = fs::remove_dir_all(data.join("recovery"));
-        fs::write(data.join("recovery"), "").unwrap();
+    for (n, settings_blocked) in [false, true].into_iter().enumerate() {
+        let mut run = Run::start(&root, &format!("{n}"));
+        for data in &run.data {
+            fs::create_dir_all(data).unwrap();
+            let _ = fs::remove_dir_all(data.join("recovery"));
+            fs::write(data.join("recovery"), "").unwrap();
+            if settings_blocked {
+                let _ = fs::remove_file(data.join("settings.json.lock"));
+                fs::create_dir(data.join("settings.json.lock")).unwrap();
+            }
+        }
+        run.type_world();
+        // A regular file in place of the vault prevents both the save and a sibling draft,
+        // including when the test runner has permission to bypass directory mode bits.
+        let moved = run.vault.with_extension("original");
+        fs::rename(&run.vault, &moved).unwrap();
+        fs::write(&run.vault, "blocked").unwrap();
+        run.signal(libc::SIGTERM);
+        let (status, after) = run.ended();
+        assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
+        assert!(after.contains("notes-vault-tui: the program ended with changes that could be saved nowhere, and they are lost:") && after.contains("“Welcome.md”"), "{after:?}");
+        assert_eq!(fs::read_to_string(moved.join("Welcome.md")).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(&run.vault).unwrap(), "blocked");
+        let written = run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md")));
+        if settings_blocked {
+            assert!(after.contains("the settings and the open tabs could not be saved either") && after.contains("the lock file of the settings could not be opened"), "{after:?}");
+            assert!(!written);
+        } else {
+            assert!(written, "the tabs were not saved because an edit could not be: {after:?}");
+            assert!(!after.contains("settings"), "{after:?}");
+        }
     }
-    run.type_world();
-    // A regular file in place of the vault prevents both the save and a sibling draft,
-    // including when the test runner has permission to bypass directory mode bits.
-    let moved = run.vault.with_extension("original");
-    fs::rename(&run.vault, &moved).unwrap();
-    fs::write(&run.vault, "blocked").unwrap();
-    run.signal(libc::SIGTERM);
-    let (status, after) = run.ended();
-    assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
-    assert!(after.contains("notes-vault-tui: the program ended with changes that could be saved nowhere, and they are lost:") && after.contains("“Welcome.md”"), "{after:?}");
-    assert_eq!(fs::read_to_string(moved.join("Welcome.md")).unwrap(), "hello");
-    assert_eq!(fs::read_to_string(&run.vault).unwrap(), "blocked");
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -243,5 +260,60 @@ fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
         let written = run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md")));
         assert_eq!(written, unblock);
     }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The other program of the test below (`notes_core::test_hooks::Peer`): this test binary run
+/// again; as a test of its own it does nothing.
+#[test]
+fn another_program_holds_the_settings() {
+    notes_core::test_hooks::settings_peer();
+}
+
+/// `q` on a real terminal while another program (another process) holds the lock of the
+/// settings: the program does not hang on it. It says that the settings are being saved, a
+/// burst of `q` (a key held down) and an Esc later it is back where it was, and takes what
+/// is typed. `q` again waits again, and when the other program has saved and let go, the
+/// program ends well by itself: the edit saved, and the settings holding what both wrote.
+#[test]
+fn a_quit_takes_keys_while_another_program_holds_the_settings() {
+    use notes_core::test_hooks::Peer;
+    let root = root("quit-lock");
+    let mut run = Run::start(&root, "0");
+    // (whichever folder the program keeps its data in)
+    let peers = run.data.each_ref().map(|data| Peer::hold(data, "another_program_holds_the_settings"));
+    run.type_world();
+    for key in [b"\x1b", b"\x1b", b"q"] {
+        run.keys(key);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    // (the title, which is drawn in one piece: of plain text only what changed on the
+    // screen is sent, word by word)
+    run.shows("that it waits for the other program", "Saving the settings");
+    run.shows("why", "Another");
+    assert!(find(&run.out(), b"Not quit").is_none(), "nothing has failed");
+    // forty more, then Esc: each would wait ten seconds for the lock if any did
+    run.keys(&[b'q'; 40]);
+    run.keys(b"\x1b");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    run.keys(b"eA again");
+    run.shows("what is typed after the quit was given up", "again");
+    assert!(run.child.try_wait().unwrap().is_none(), "the program ended while the settings were not saved");
+    assert!(!run.data.iter().any(|d| d.join("settings.json").exists()), "written without the lock");
+    for key in [b"\x1b", b"\x1b", b"q"] {
+        run.keys(key);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    assert!(run.child.try_wait().unwrap().is_none(), "the program ended while the settings were not saved");
+    // the other program saves a layout of its own, and lets go
+    for peer in peers {
+        peer.release(r#"{"workspaces": {"Theirs": "true\tfalse\n0"}}"#);
+    }
+    let (status, after) = run.ended();
+    assert_eq!((status.code(), status.signal()), (Some(0), None), "{status:?} {after:?}");
+    assert!(!after.contains("notes-vault-tui:"), "{after:?}");
+    assert_eq!(run.note(), "hello world again");
+    let both = |d: &PathBuf| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md") && s.contains("Theirs"));
+    assert!(run.data.iter().any(both), "{:?}", run.data.each_ref().map(|d| fs::read_to_string(d.join("settings.json"))));
     fs::remove_dir_all(&root).unwrap();
 }

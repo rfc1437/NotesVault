@@ -4,6 +4,9 @@ use super::*;
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.ctx.is_none() {
+            self.ctx = Some(ctx.clone()); // (for what is done between two frames: `save`)
+        }
         #[cfg(target_os = "windows")]
         sys::fix_dpi_drag();
         let p = pal(self.dark);
@@ -36,6 +39,12 @@ impl eframe::App for App {
         #[cfg(test)]
         let now = crate::extras::review_tests::AUTOSAVE_NOW.get().unwrap_or_else(Instant::now);
         self.core_call(|c, d| ((), c.tick(now, d)), Some(&ctx));
+        // a save that found the settings locked by another program is tried again by the
+        // core (above), whoever asked for it: each try that finds them locked still asks
+        // for the next one here (the first was asked for by the save itself)
+        if self.core.settings_waiting() {
+            ctx.request_repaint_after(notes_core::app::SETTINGS_RETRY);
+        }
 
         // quitting (the window's close button, the system's, Quit in the menu, "Try again"):
         // all is saved, and an edit that cannot be saved is kept in a draft; when even that
@@ -43,6 +52,9 @@ impl eframe::App for App {
         // the settings and the tabs cannot be written (the edits are safe by then): the user
         // is asked (`quit_ui`), and each further try to close saves again, and closes once
         // that works. A window that stays holds every edit and conflict as before (`try_quit`).
+        // No try waits for another program that is writing the settings just now: the window
+        // stays for that too, drawn and answering as ever, and closes once they are written
+        // (`quit_ui`).
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway && self.try_quit() != Quit::Saved {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -556,6 +568,12 @@ impl eframe::App for App {
     /// eframe's save, every so often and once more when the window closes: a failure to
     /// write the settings is told once while it lasts (`Core::save_in_background`); the one
     /// that matters at the end was asked about before the window closed (`try_quit`).
+    ///
+    /// eframe makes it after a frame, not in one, and no frame need follow by itself: a
+    /// window nobody touches is not drawn. Where the save found the settings locked by
+    /// another program, the frame that tries again (`Effect::WakeAfter`) is therefore asked
+    /// of the window here, with the context of its frames; it asks for the next one
+    /// itself, until the settings are written or the save has failed.
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
         if self.shot.is_some() {
             self.flush();
@@ -563,7 +581,8 @@ impl eframe::App for App {
         }
         // the window's settings, then the core's with its edits and tabs (`Core::save`)
         self.keep_settings();
-        self.core_call(|c, d| ((), c.save_in_background(d)), None);
+        let ctx = self.ctx.clone();
+        self.core_call(|c, d| ((), c.save_in_background(d)), ctx.as_ref());
     }
 
     fn on_exit(&mut self) {
@@ -576,7 +595,9 @@ impl App {
     /// when it is quit (`Core::shutdown`: the edits, a copy of each that cannot be saved, the
     /// window's settings, the core's and the tabs). Anything but `Quit::Saved`: the user is
     /// told why, and the window stays for a choice (`quit_ui`, which asks about what this
-    /// try left: `quit_ask`, `quit_settings`), with all it held.
+    /// try left: `quit_ask`, `quit_settings`), with all it held. Where another program is
+    /// writing the settings just now (`Quit::Waiting`), nothing waits for it here: the
+    /// window stays, and `quit_ui` closes it once they are written (`quit_wait`).
     pub(crate) fn try_quit(&mut self) -> Quit {
         let quit = if self.shot.is_some() {
             // (a screenshot run writes no settings: those are the user's, and it changed
@@ -588,6 +609,7 @@ impl App {
         };
         self.quit_ask = quit != Quit::Saved;
         self.quit_settings = (quit == Quit::Settings).then(|| self.core.settings_error().unwrap_or_default().to_string());
+        self.quit_wait = quit == Quit::Waiting;
         quit
     }
 
@@ -611,21 +633,32 @@ impl App {
     }
 
     /// The window's settings as they are now, over those loaded (`Core::stored`); the core
-    /// puts in its own when it saves (`Core::keep`).
+    /// puts in its own when it saves (`Core::keep`). A value the window holds in another
+    /// form than the settings (the hotkeys it could read of them, a theme of those it has,
+    /// the accent as a colour of the screen) is put in only where it is no longer what the
+    /// stored one gives (`restore_settings`): what the window made of them by reading them
+    /// is no change to save.
     pub(crate) fn keep_settings(&mut self) {
         let s = &mut self.core.stored;
         s.dark = self.dark;
         s.font_size = self.font_size;
         s.readable = self.readable;
-        s.hotkeys = extras::hotkeys_to_text(&self.hotkeys);
-        s.theme = self.theme;
+        let hotkeys = extras::hotkeys_to_text(&self.hotkeys);
+        if hotkeys != extras::hotkeys_to_text(&extras::hotkeys_from_text(&s.hotkeys)) {
+            s.hotkeys = hotkeys;
+        }
+        if self.theme != s.theme.min(md::THEMES.len() - 1) {
+            s.theme = self.theme;
+        }
         s.web_links = self.web_links;
         s.doc_backlinks = self.doc_backlinks;
         s.smart_quotes = self.smart_quotes;
         s.smart_dashes = self.smart_dashes;
         s.text_replace = self.text_replace;
         s.ribbon = self.ribbon;
-        s.accent = self.accent.map(|c| c.to_srgba_unmultiplied());
+        if self.accent != s.accent.map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)) {
+            s.accent = self.accent.map(|c| c.to_srgba_unmultiplied());
+        }
     }
 
     pub(crate) fn note_view(&mut self, ui: &mut egui::Ui, rel: &Path, mode: Mode, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {

@@ -31,8 +31,16 @@ const KEPT: usize = 10;
 pub const RECENT_MAX: usize = 10;
 /// The file the programs that save settings lock meanwhile (`lock`).
 const LOCK: &str = "settings.json.lock";
-/// How long a save waits for another program's save to end.
-const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a save waits for another program's save to end: here, where the caller cannot
+/// look again (`Store::save`), or by looking again and again (`Store::save_within`, as
+/// `crate::app::Core` does for a frontend that takes input meanwhile).
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a save that is to keep its caller no longer still waits for the lock: about what
+/// another program's save takes, so that two saves that meet are both made at once. A lock
+/// held for longer is looked at again later, not waited for.
+pub const LOCK_MOMENT: std::time::Duration = std::time::Duration::from_millis(100);
+/// Why a save gave up that found the lock held by another program for all of `LOCK_WAIT`.
+pub const BUSY: &str = "another program is writing the settings";
 
 /// The folder eframe keeps the state of the app `app_id` in, worked out exactly as
 /// `eframe::storage_dir` does (eframe 0.37), without eframe: the settings, snapshots and
@@ -344,13 +352,22 @@ impl Store {
     /// aside: they stay where they are. So what was changed here and is not in the file is
     /// never told as saved.
     pub fn save(&mut self, s: &Settings) -> std::io::Result<bool> {
+        self.save_within(s, LOCK_WAIT)?.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
+    }
+
+    /// `save`, waiting for the lock for `wait` at most (not at all: it is tried once):
+    /// `None`, and nothing read or written, where another program held it for all of that.
+    /// For a caller that takes input meanwhile and looks again shortly
+    /// (`crate::app::Core`): the save itself is the same one, under the same lock, and is
+    /// never made without it.
+    pub fn save_within(&mut self, s: &Settings, wait: std::time::Duration) -> std::io::Result<Option<bool>> {
         let text = s.to_json();
         if (self.synced || self.held) && self.view.as_ref() == Some(&text) {
-            return Ok(false);
+            return Ok(Some(false));
         }
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(FILE);
-        let _lock = lock(&self.dir)?;
+        let Some(_lock) = lock_within(&self.dir, wait)? else { return Ok(None) };
         let disk = match read_bytes(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -381,7 +398,7 @@ impl Store {
         }
         self.view = Some(text);
         (self.synced, self.held) = (true, false);
-        Ok(wrote)
+        Ok(Some(wrote))
     }
 
     /// Keep the bytes of a damaged `settings.json` beside it, under a name of `kept_names`
@@ -415,20 +432,27 @@ fn kept_names(dir: &Path) -> impl Iterator<Item = PathBuf> {
 /// The lock of the settings in `dir`, held until it is dropped: a file of its own beside
 /// `settings.json` (which is replaced at each save, and so cannot carry a lock), locked as
 /// the system locks files for programs that ask (`File::try_lock`: `flock`, `LockFileEx`).
-/// It is never removed. An error where another program held it for all of `LOCK_WAIT`, and
-/// where it cannot be had at all (a system or file system without such locks, a lock file
-/// that cannot be opened): what needs the lock is then not done.
-fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
+/// It is never removed. Waited for for `wait` at most (not at all: tried once): `None`
+/// where another program held it for all of that. An error where it cannot be had at all (a
+/// system or file system without such locks, a lock file that cannot be opened). Either
+/// way, what needs the lock is not done.
+fn lock_within(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<std::fs::File>> {
     let file = open_lock(&dir.join(LOCK)).map_err(|e| std::io::Error::new(e.kind(), format!("the lock file of the settings could not be opened ({e})")))?;
     let start = std::time::Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => std::thread::sleep(std::time::Duration::from_millis(2)),
-            Err(std::fs::TryLockError::WouldBlock) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "another program is writing the settings")),
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             Err(std::fs::TryLockError::Error(e)) => return Err(std::io::Error::new(e.kind(), format!("the settings could not be locked ({e})"))),
         }
     }
+}
+
+/// `lock_within`, waiting as a save does that cannot look again (`Store::save`): an error
+/// where another program held the lock for all of `LOCK_WAIT`.
+pub(crate) fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    lock_within(dir, LOCK_WAIT)?.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
 }
 
 /// Open the lock file, never waiting for it: a new one is made as a regular file (and only

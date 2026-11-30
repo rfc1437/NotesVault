@@ -5,7 +5,6 @@
 use super::merge_and_move::{BOARD, board};
 use super::*;
 use egui::ViewportCommand as Cmd;
-use notes_core::vault::Effect;
 
 /// The window as eframe runs it: frames with input, and what each asks of the system.
 struct Win {
@@ -305,16 +304,534 @@ fn a_window_that_stays_keeps_the_card_of_a_closed_canvas_for_overwrite() {
     assert_eq!(drafts, 1);
 }
 
-/// The message that the settings could not be saved goes once they are; a message about
-/// something else stays.
+/// eframe's own save, as it makes it every so often and once more when the window closes
+/// (`eframe::App::save`: the window's settings, then the core's).
+fn eframe_saves(app: &mut App) {
+    struct NoStorage;
+    impl eframe::Storage for NoStorage {
+        fn get_string(&self, _key: &str) -> Option<String> {
+            None
+        }
+        fn set_string(&mut self, _key: &str, _value: String) {}
+        fn remove_string(&mut self, _key: &str) {}
+        fn flush(&mut self) {}
+    }
+    eframe::App::save(app, &mut NoStorage);
+}
+
+/// The message that the settings could not be saved goes once they are, also where the
+/// language of the interface was changed in between (it was told in the one, and is over in
+/// the other): it is known as that message, not by its text.
+#[test]
+fn the_message_of_unsaved_settings_goes_when_they_are_saved_in_any_language() {
+    for to in [0, 1] {
+        let (_vault, data, mut app) = blocked_settings(&format!("quit-settings-msg-{to}"));
+        eframe_saves(&mut app);
+        assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")), "{:?}", app.shown_error());
+        crate::i18n::set_lang(to); // (as the settings of the window set it)
+        unblock(&data);
+        eframe_saves(&mut app);
+        crate::i18n::set_lang(0);
+        assert!(app.core.settings_error().is_none() && settings::Store::at(&data).load().0.language == to);
+        assert_eq!(app.shown_error(), None, "the message stays though the settings are saved (language {to})");
+    }
+}
+
+/// Only its own message: another one that took its place meanwhile (a file that is not in
+/// the vault was asked for) stays when the settings are written, in either language; and
+/// what is told when they fail anew is in the language of then, and stays while that lasts.
 #[test]
 fn the_settings_written_end_only_their_own_message() {
-    let (_vault, mut app) = Vault::open("quit-other-error", &[("N.md", b"n")]);
-    app.take_in(vec![Effect::Error { msg: format!("{} (x)", crate::i18n::tr("The settings could not be saved.")), file: None }], None);
-    app.take_in(vec![Effect::SettingsWritten], None);
+    for to in [0, 1] {
+        let (_vault, data, mut app) = blocked_settings(&format!("quit-other-error-{to}"));
+        eframe_saves(&mut app);
+        assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")));
+        app.open("/etc/hosts".into(), false);
+        let other = app.shown_error().expect("the other failure is told");
+        assert!(other.contains("is not a file in the vault"), "{other}");
+        crate::i18n::set_lang(to);
+        unblock(&data);
+        eframe_saves(&mut app);
+        assert!(app.core.settings_error().is_none());
+        assert_eq!(app.shown_error().as_ref(), Some(&other), "language {to}");
+        // failed anew: told in the language of now, and over only when they are written
+        fs::remove_file(data.join("settings.json.lock")).unwrap();
+        fs::create_dir(data.join("settings.json.lock")).unwrap();
+        app.dark = !app.dark;
+        eframe_saves(&mut app);
+        let again = app.shown_error().expect("told again");
+        crate::i18n::set_lang(0);
+        assert!(again.starts_with(if to == 1 { "Die Einstellungen konnten nicht gespeichert werden." } else { "The settings could not be saved." }), "{again}");
+        Win::new().idle(&mut app, 2);
+        assert_eq!(app.shown_error(), Some(again));
+    }
+}
+
+/// A vault of four notes in a folder of the test's own, and the settings of a last run in
+/// it (`.data`): two tabs (B the active one), three recent files, and settings of the
+/// window that are not the defaults. The recent files as saved.
+fn last_run(name: &str) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
+    let root = std::env::temp_dir().join(format!("nv-review-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let (v, data) = (root.join("V"), root.join(".data"));
+    fs::create_dir_all(&v).unwrap();
+    for f in ["Welcome.md", "A.md", "B.md", "C.md"] {
+        fs::write(v.join(f), f).unwrap();
+    }
+    let recent = ["B.md", "C.md", "A.md"].map(|f| v.join(f)).to_vec();
+    let mut s = settings::Settings::default();
+    s.vault = Some(v.clone());
+    s.vaults = vec![v.clone()];
+    s.sessions.insert(v.clone(), "1\nlive\tA.md\nlive\tB.md".into());
+    s.recent = recent.clone();
+    (s.dark, s.font_size, s.readable, s.ribbon, s.theme, s.accent) = (false, 18.5, false, false, 1, Some([10, 120, 200, 255]));
+    (s.web_links, s.doc_backlinks, s.smart_quotes) = (true, true, true);
+    s.hotkeys = extras::hotkeys_to_text(&[("Graph view".to_string(), Modifiers::COMMAND | Modifiers::SHIFT, Key::G)]);
+    s.bookmarks = vec![(v.clone(), "A.md".into())];
+    settings::Store::at(&data).save(&s).unwrap();
+    (Vault(root), v, data, recent)
+}
+
+/// The window as the program starts it: the settings of the last run loaded, the window's
+/// taken from them and the core's, which opens the vault open last with its tabs.
+fn started(data: &Path) -> App {
+    let mut store = settings::Store::at(data);
+    let (stored, origin) = store.load();
+    assert_eq!(origin, settings::Origin::File);
+    let mut app = App::new();
+    app.core.store = Some(store);
+    app.restore_settings(stored);
+    *app.core.vault.watch_mut() = None;
+    app
+}
+
+/// Opened and closed at once, nothing done in between: the tabs of the last run are back,
+/// File ▸ Open Recent lists the files of the last run in their order (no tab that came back
+/// and no note the vault showed first was opened anew), and the window closes without a
+/// question. Neither the close nor a save eframe makes by itself has anything to write, so
+/// none asks for the lock: it closes where no save could be made.
+#[test]
+fn a_window_closed_right_after_the_start_saves_nothing_and_keeps_the_recent_files() {
+    let (_root, _v, data, recent) = last_run("quit-no-op");
+    let file = data.join("settings.json");
+    let before = fs::read(&file).unwrap();
+    fs::remove_file(data.join("settings.json.lock")).unwrap();
+    fs::create_dir(data.join("settings.json.lock")).unwrap();
+    for round in 0..2 {
+        let mut app = started(&data);
+        let mut win = Win::new();
+        win.idle(&mut app, 3);
+        assert_eq!(app.core.ws.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), [Tab::Note("A.md".into()), Tab::Note("B.md".into())]);
+        assert_eq!(app.core.ws.recent, recent, "the start changed the recent files ({round})");
+        assert_eq!(app.recent_items().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), ["B", "C", "A"]);
+        eframe_saves(&mut app);
+        assert_eq!((app.core.settings_error(), app.shown_error()), (None, None), "a save with nothing changed had something to write ({round})");
+        assert!(win.close(&mut app), "held back with nothing changed ({round}): {:?}", app.quit_settings);
+        assert!(!app.quit_ask && app.shown_error().is_none());
+        eframe_saves(&mut app);
+        eframe::App::on_exit(&mut app);
+        assert_eq!(app.shown_error(), None);
+        assert_eq!(fs::read(&file).unwrap(), before, "{round}");
+    }
+}
+
+/// What is done after the start is saved as ever, and holds the close where it cannot be: a
+/// note opened is the newest recent file and a tab of the next start, a setting of the
+/// window changed is in the file.
+#[test]
+fn what_is_done_after_the_start_is_saved_and_holds_the_close() {
+    let (_root, v, data, recent) = last_run("quit-after-start");
+    let file = data.join("settings.json");
+    let before = fs::read(&file).unwrap();
+    let block = || {
+        fs::remove_file(data.join("settings.json.lock")).unwrap();
+        fs::create_dir(data.join("settings.json.lock")).unwrap();
+    };
+    block();
+    let mut app = started(&data);
+    let mut win = Win::new();
+    win.idle(&mut app, 2);
+    app.open("C.md".into(), false);
+    let opened = ["C.md", "B.md", "A.md"].map(|f| v.join(f));
+    assert_eq!(app.core.ws.recent, opened);
+    assert!(!win.close(&mut app), "closed with the tabs and the recent files not saved");
+    assert!(app.quit_ask && app.quit_settings.is_some());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    unblock(&data);
+    assert!(win.close(&mut app));
+    let (s, _) = settings::Store::at(&data).load();
+    assert_eq!((s.recent.as_slice(), s.sessions.get(&v).map(String::as_str)), (&opened[..], Some("1\nlive\tA.md\nlive\tC.md")));
+    assert_ne!(s.recent, recent);
+
+    // the next start has it, and nothing to save; a setting of the window changed is one
+    block();
+    let mut app = started(&data);
+    let mut win = Win::new();
+    assert_eq!(app.core.ws.recent, opened);
+    assert!(win.close(&mut app));
+    let mut app = started(&data);
+    app.dark = !app.dark;
+    assert!(!win.close(&mut app) && app.quit_settings.is_some());
+    unblock(&data);
+    assert!(win.close(&mut app));
+    assert!(settings::Store::at(&data).load().0.dark);
+}
+
+/// `last_run`, with more in the settings than a start can show now, of the core's and of
+/// the window's: a known vault and a recent file on a drive that is not plugged in, `tabs`
+/// as the saved tabs of the vault (none: settings an earlier version left, which saved no
+/// tabs for it), a theme this version does not have, an accent the screen shows as another
+/// colour than the one written (it is not opaque), and a hotkey line that cannot be read.
+fn last_run_with_more_than_is_there(name: &str, tabs: Option<&str>) -> (Vault, PathBuf, PathBuf, Vec<PathBuf>) {
+    let (root, v, data, recent) = last_run(name);
+    let away = root.0.join("Unplugged");
+    let mut store = settings::Store::at(&data);
+    let (mut s, _) = store.load();
+    s.vaults = vec![v.clone(), away.clone()];
+    s.recent = vec![recent[0].clone(), away.join("Far.md"), recent[1].clone(), recent[2].clone(), v.join("Gone.md")];
+    s.sessions.insert(away, "0\nlive\tFar.md".into());
+    match tabs {
+        Some(t) => s.sessions.insert(v.clone(), t.into()),
+        None => s.sessions.remove(&v),
+    };
+    (s.theme, s.accent) = (99, Some([10, 120, 200, 77]));
+    s.hotkeys = format!("{}\nGraph view\tno key at all", s.hotkeys);
+    assert!(store.save(&s).unwrap());
+    (root, v, data, recent)
+}
+
+/// What a start leaves out of what it shows is not the user's doing, and nothing to save:
+/// a recent file and a vault that are not there now, a saved tab whose note is gone, the
+/// first note shown where no tabs were saved, and what the window makes of its own
+/// settings by reading them. The settings are a file that can be read, no save can be made
+/// (the lock cannot be had), and the window closes without a question at each of two
+/// starts; neither the close nor the saves eframe makes by itself write anything, and the
+/// file holds the bytes it held.
+#[test]
+fn a_window_that_shows_less_than_the_settings_hold_closes_without_a_save() {
+    // (the saved tabs, and the tabs a start shows of them)
+    let cases = [(Some("2\nlive\tA.md\nlive\tGone.md\nlive\tB.md"), vec![Tab::Note("A.md".into()), Tab::Note("B.md".into())]), (None, vec![Tab::Note("Welcome.md".into())])];
+    for (i, (saved, shown)) in cases.into_iter().enumerate() {
+        let (_root, v, data, recent) = last_run_with_more_than_is_there(&format!("quit-shows-less-{i}"), saved);
+        let file = data.join("settings.json");
+        let before = fs::read(&file).unwrap();
+        fs::remove_file(data.join("settings.json.lock")).unwrap();
+        fs::create_dir(data.join("settings.json.lock")).unwrap();
+        for round in 0..2 {
+            let mut app = started(&data);
+            let mut win = Win::new();
+            win.idle(&mut app, 3);
+            // shown as ever: what is there, and what the window can show of its settings
+            assert_eq!(app.core.ws.tabs.iter().map(|t| t.tab.clone()).collect::<Vec<_>>(), shown, "{i} {round}");
+            assert_eq!((&app.core.ws.recent, &app.core.vaults), (&recent, &vec![v.clone()]), "{i} {round}");
+            assert_eq!(app.recent_items().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), ["B", "C", "A"]);
+            assert_eq!((app.theme, app.hotkeys.len()), (md::THEMES.len() - 1, 1));
+            eframe_saves(&mut app);
+            assert_eq!((app.core.settings_error(), app.shown_error()), (None, None), "a save with nothing changed had something to write ({i} {round})");
+            assert!(win.close(&mut app), "held back with nothing changed ({i} {round}): {:?}", app.quit_settings);
+            assert!(!app.quit_ask && app.shown_error().is_none());
+            eframe_saves(&mut app);
+            eframe::App::on_exit(&mut app);
+            assert_eq!(app.shown_error(), None);
+            assert_eq!(fs::read(&file).unwrap(), before, "{i} {round}");
+        }
+    }
+}
+
+/// The control of the test above: after the same start, what the user does is a change to
+/// save, and holds the close where it cannot be saved. With it the core's lists and tabs
+/// are written as they are shown, as they always were; a setting of the window that it
+/// holds in another form stays as the settings held it until the user sets it.
+#[test]
+fn what_is_done_in_such_a_window_is_saved_and_holds_the_close() {
+    let saved = "2\nlive\tA.md\nlive\tGone.md\nlive\tB.md";
+    let (_root, v, data, recent) = last_run_with_more_than_is_there("quit-shows-less-changed", Some(saved));
+    let file = data.join("settings.json");
+    let before = fs::read(&file).unwrap();
+    let held = settings::Store::at(&data).load().0;
+    let block = || {
+        let _ = fs::remove_file(data.join("settings.json.lock"));
+        fs::create_dir(data.join("settings.json.lock")).unwrap();
+    };
+    // a note opened
+    block();
+    let mut app = started(&data);
+    let mut win = Win::new();
+    win.idle(&mut app, 2);
+    app.open("C.md".into(), false);
+    assert!(!win.close(&mut app), "closed with the tabs and the recent files not saved");
+    assert!(app.quit_ask && app.quit_settings.is_some());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    unblock(&data);
+    assert!(win.close(&mut app));
+    let (s, _) = settings::Store::at(&data).load();
+    assert_eq!(s.recent, ["C.md", "B.md", "A.md"].map(|f| v.join(f)));
+    assert_eq!(s.sessions.get(&v).map(String::as_str), Some("1\nlive\tA.md\nlive\tC.md"));
+    assert_ne!(s.recent, recent);
+    assert_eq!(s.vaults, [v.clone()]);
+    assert_eq!((s.theme, s.accent, &s.hotkeys), (held.theme, held.accent, &held.hotkeys), "a setting of the window that was not touched is not as the settings held it");
+
+    // a setting of the window: the theme chosen, the accent taken off
+    block();
+    let saved = fs::read(&file).unwrap();
+    let mut app = started(&data);
+    let mut win = Win::new();
+    assert!(win.close(&mut app), "(nothing changed again)");
+    let mut app = started(&data);
+    (app.theme, app.accent) = (0, None);
+    assert!(!win.close(&mut app) && app.quit_settings.is_some());
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    unblock(&data);
+    assert!(win.close(&mut app));
+    let (s, _) = settings::Store::at(&data).load();
+    assert_eq!((s.theme, s.accent, &s.hotkeys), (0, None, &held.hotkeys));
+}
+
+/// The other program of the tests below (`notes_core::test_hooks::Peer`); as a test of its
+/// own it does nothing.
+#[test]
+fn another_program_holds_the_settings() {
+    notes_core::test_hooks::settings_peer();
+}
+
+const PEER: &str = "extras::review_tests::quitting::another_program_holds_the_settings";
+/// What the other program saves before it lets go of the lock: a layout, and a preference.
+const THEIRS: &str = r#"{"workspaces": {"Theirs": "true\tfalse\n0"}, "smart_dashes": true}"#;
+/// What a close may take while another program holds the lock: far less than a save that
+/// waits for the lock does (`settings::LOCK_WAIT`).
+const SOON: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A window on a vault with settings that were written once (a setting of the window's) and
+/// a tab opened since, which the next save has to write.
+fn with_a_change_to_save(name: &str) -> (Vault, PathBuf, App) {
+    let (vault, mut app) = Vault::open(name, &[("N.md", b"n"), ("Other.md", b"o")]);
+    let data = vault.0.join(".data");
+    app.core.store = Some(settings::Store::at(&data));
+    app.font_size = 21.0;
+    eframe_saves(&mut app);
+    assert!(app.shown_error().is_none() && data.join("settings.json").is_file());
+    app.open("Other.md".into(), true);
+    (vault, data, app)
+}
+
+/// The settings in `data` hold what both programs saved: our tabs and our setting, and what
+/// the other one wrote while it held the lock.
+fn both_saved(vault: &Vault, data: &Path) -> bool {
+    let (s, _) = settings::Store::at(data).load();
+    s.sessions.get(&vault.0).is_some_and(|t| t.contains("Other.md")) && s.font_size == 21.0 && s.smart_dashes && s.workspaces.contains_key("Theirs")
+}
+
+/// The buttons of the notice shown while a close waits for another program, from the left:
+/// "Stay" and "Quit anyway". Click the one asked for (found by clicking along their row).
+fn choose_while_waiting(win: &mut Win, app: &mut App, anyway: bool) -> Vec<Cmd> {
+    assert!(app.quit_ask && app.quit_wait, "the window does not wait");
+    win.run(app, vec![], false);
+    let row = win.row("quit");
+    for pos in if anyway { row.into_iter().rev().collect::<Vec<_>>() } else { row } {
+        let cmds = win.click(app, pos);
+        let (stays, quits) = (!app.quit_ask, app.quit_anyway);
+        assert!(!(stays && anyway) && !(quits && !anyway), "the other button was clicked first");
+        if stays || quits {
+            return cmds;
+        }
+    }
+    panic!("the button cannot be clicked");
+}
+
+/// The window is closed while another program holds the lock of the settings (a real lock,
+/// in another process): the close does not wait for it. The window stays and says that the
+/// settings are being saved; frames come and go, further closes and the saves eframe makes
+/// by itself wait for nothing either, and nothing is written without the lock. "Stay" gives
+/// the close up: the window is used as before. The settings are saved by themselves once
+/// the other program lets go, nothing of either program lost, and the window is still
+/// open; the next close closes it.
+#[test]
+fn a_close_does_not_wait_for_another_program_and_can_be_given_up() {
+    let (vault, data, mut app) = with_a_change_to_save("quit-lock-stay");
+    let before = fs::read(data.join("settings.json")).unwrap();
+    let mut win = Win::new();
+    let mut peer = notes_core::test_hooks::Peer::hold(&data, PEER);
+    let from = Instant::now();
+    assert!(!win.close(&mut app), "closed with the settings not saved");
+    assert!(from.elapsed() < SOON, "the close waited for the lock: {:?}", from.elapsed());
+    assert!(app.quit_ask && app.quit_wait && app.quit_settings.is_none() && app.shown_error().is_none(), "{:?}", app.shown_error());
+    let from = Instant::now();
+    for _ in 0..20 {
+        win.idle(&mut app, 1);
+        assert!(!win.close(&mut app));
+        eframe_saves(&mut app);
+        assert!(app.quit_wait && app.core.settings_waiting() && app.shown_error().is_none());
+    }
+    assert!(from.elapsed() < SOON, "a frame, a close or a save waited for the lock: {:?}", from.elapsed());
+    assert!(peer.holds());
+    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
+    // the notice is the one that is shown: no question, nothing failed
+    win.run(&mut app, vec![], false);
+    assert!(win.ctx.memory(|m| m.area_rect(Id::new("quit"))).is_some(), "the notice is not shown");
+    // "Stay": the window is used as before
+    let cmds = choose_while_waiting(&mut win, &mut app, false);
+    assert!(!app.quit_ask && !app.quit_wait && !app.quit_anyway && !cmds.contains(&Cmd::Close), "{cmds:?}");
+    app.set_text(Path::new("N.md"), "typed".into());
+    app.flush();
+    assert_eq!(fs::read_to_string(vault.0.join("N.md")).unwrap(), "typed");
+    win.idle(&mut app, 3);
+    assert!(app.core.settings_waiting() && !app.quit_ask);
+    // the other program saves and lets go: ours is saved with the next frame, nothing closes
+    peer.release(THEIRS);
+    win.idle(&mut app, 3);
+    assert!(!app.core.settings_waiting() && !app.quit_ask && app.shown_error().is_none(), "{:?}", app.shown_error());
+    assert!(both_saved(&vault, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
+    assert!(win.close(&mut app));
+}
+
+/// eframe's own save in a window nobody touches, while another program holds the lock of
+/// the settings (a real lock, in another process). eframe makes that save after a frame,
+/// and draws the next one only when it is asked to: here the frames are drawn as its loop
+/// draws them, one for each the window asked for (`Context::request_repaint…`, recorded),
+/// after the time it asked for, with no input at all. The save finds the lock held and
+/// asks for the frame that tries again; each such frame asks for the next while the lock
+/// is held; once the other program has saved and let go, the settings are written (ours,
+/// and theirs kept), and the window asks for nothing more. A window at rest asks for no
+/// frame, nor does a save that has nothing to wait for.
+#[test]
+fn eframes_save_wakes_the_window_until_the_settings_another_program_holds_are_written() {
+    use std::sync::{Arc, Mutex};
+    let (vault, data, mut app) = with_a_change_to_save("save-lock-wake");
+    let before = fs::read(data.join("settings.json")).unwrap();
+    let mut win = Win::new();
+    let asked: Arc<Mutex<Vec<std::time::Duration>>> = Arc::default();
+    win.ctx.set_request_repaint_callback({
+        let asked = asked.clone();
+        move |info| asked.lock().unwrap().push(info.delay)
+    });
+    // (the soonest frame asked for since the last look, if any was)
+    let next = || std::mem::take(&mut *asked.lock().unwrap()).into_iter().min();
+    // the window comes to rest: frames while it asks for them, then none
+    let mut frames = 0;
+    win.idle(&mut app, 1);
+    while next().is_some() {
+        frames += 1;
+        assert!(frames < 50, "the window asks for a frame after every frame");
+        win.idle(&mut app, 1);
+    }
+    // a save with the lock free: written, and no frame asked for
+    eframe_saves(&mut app);
+    assert!(!app.core.settings_waiting() && fs::read(data.join("settings.json")).unwrap() != before);
+    assert_eq!(next(), None, "a save that waits for nothing asked for a frame");
+    app.font_size = 22.0;
+    let before = fs::read(data.join("settings.json")).unwrap();
+
+    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
+    assert_eq!(next(), None);
+    let from = Instant::now();
+    eframe_saves(&mut app);
+    assert!(from.elapsed() < SOON, "the save waited for the lock: {:?}", from.elapsed());
+    assert!(app.core.settings_waiting() && app.shown_error().is_none());
+    let mut wake = next().expect("the save found the settings locked, and no frame was asked for to try again");
+    assert!(wake <= notes_core::app::SETTINGS_RETRY, "{wake:?}");
+    // the loop: a frame when one was asked for, and only then
+    let (mut frames, mut peer_holds) = (0, Some(peer));
+    loop {
+        std::thread::sleep(wake);
+        win.idle(&mut app, 1);
+        frames += 1;
+        if frames == 5 {
+            let mut peer = peer_holds.take().unwrap();
+            assert!(peer.holds() && app.core.settings_waiting());
+            assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
+            peer.release(THEIRS);
+        }
+        match next() {
+            Some(after) => wake = after,
+            None => break,
+        }
+        assert!(frames < 10 || !app.core.settings_waiting(), "the settings are not written though the lock is free");
+        assert!(frames < 60, "the window asks for frames for ever");
+    }
+    assert!(frames >= 5, "no frame was asked for while the settings waited (after {frames})");
+    assert!(!app.core.settings_waiting() && app.core.settings_error().is_none() && app.shown_error().is_none(), "{:?}", app.shown_error());
+    let (s, _) = settings::Store::at(&data).load();
+    assert!(s.font_size == 22.0 && s.sessions.get(&vault.0).is_some_and(|t| t.contains("Other.md")) && s.smart_dashes && s.workspaces.contains_key("Theirs"), "{s:?}");
+    assert!(!app.quit_ask);
+}
+
+/// A close that waits for another program closes the window by itself once the settings
+/// are written: with what that program saved meanwhile kept, and ours with it.
+#[test]
+fn a_close_that_waited_closes_once_the_other_program_is_done() {
+    let (vault, data, mut app) = with_a_change_to_save("quit-lock-through");
+    let mut win = Win::new();
+    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
+    assert!(!win.close(&mut app));
+    win.idle(&mut app, 3);
+    assert!(app.quit_ask && app.quit_wait);
+    peer.release(THEIRS);
+    // the frame that finds them written asks the window to close; that close closes
+    let cmds = win.run(&mut app, vec![], false);
+    assert!(cmds.contains(&Cmd::Close) && !cmds.contains(&Cmd::CancelClose), "{cmds:?}");
+    assert!(!app.quit_ask && !app.quit_wait && !app.quit_anyway);
+    assert!(win.close(&mut app));
     assert_eq!(app.shown_error(), None);
-    app.take_in(vec![Effect::Error { msg: "Something else failed.".into(), file: None }, Effect::SettingsWritten], None);
-    assert_eq!(app.shown_error().as_deref(), Some("Something else failed."));
+    assert!(both_saved(&vault, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
+}
+
+/// "Quit anyway" while the close waits is the user's word: the window closes with the next
+/// frame, and eframe's last save does not wait for the lock either; nothing is written over
+/// the lock the other program holds.
+#[test]
+fn quit_anyway_closes_at_once_while_another_program_holds_the_settings() {
+    let (_vault, data, mut app) = with_a_change_to_save("quit-lock-anyway");
+    let before = fs::read(data.join("settings.json")).unwrap();
+    let mut win = Win::new();
+    let mut peer = notes_core::test_hooks::Peer::hold(&data, PEER);
+    assert!(!win.close(&mut app));
+    let from = Instant::now();
+    let cmds = choose_while_waiting(&mut win, &mut app, true);
+    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
+    assert!(win.close(&mut app), "the window stays after “Quit anyway”");
+    eframe_saves(&mut app);
+    eframe::App::on_exit(&mut app);
+    assert!(from.elapsed() < SOON, "the end waited for the lock: {:?}", from.elapsed());
+    assert!(peer.holds());
+    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
+    peer.release("");
+}
+
+/// A lock that is not let go of: after the time a save waits for one, the close is asked
+/// about as any save that failed, with why; "Try again" waits anew, and closes once the
+/// lock is free.
+#[test]
+fn a_lock_never_let_go_is_asked_about_and_try_again_waits_anew() {
+    let (vault, data, mut app) = with_a_change_to_save("quit-lock-long");
+    let mut win = Win::new();
+    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
+    assert!(!win.close(&mut app));
+    assert!(app.quit_wait);
+    // (the clock of the frames, as the autosave reads it: past the time a save waits)
+    AUTOSAVE_NOW.set(Some(Instant::now() + settings::LOCK_WAIT + std::time::Duration::from_secs(1)));
+    win.idle(&mut app, 2);
+    AUTOSAVE_NOW.set(None);
+    assert!(app.quit_ask && !app.quit_wait, "the window waits for ever");
+    assert_eq!(app.quit_settings.as_deref(), Some(settings::BUSY));
+    assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.") && e.contains(settings::BUSY)), "{:?}", app.shown_error());
+    // (where the buttons of the question are: found on another window that asks the same,
+    // since every close of this one waits anew)
+    let at = {
+        let (_vault, _data, mut other) = blocked_settings("quit-lock-long-buttons");
+        let mut win = Win::new();
+        assert!(!win.close(&mut other));
+        win.quit_buttons(&mut other)
+    };
+    let cmds = win.choose(&mut app, at, Choice::TryAgain);
+    assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
+    assert!(!win.close(&mut app));
+    assert!(app.quit_ask && app.quit_wait && app.quit_settings.is_none());
+    peer.release(THEIRS);
+    let cmds = win.run(&mut app, vec![], false);
+    assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
+    assert!(win.close(&mut app));
+    assert_eq!(app.shown_error(), None, "the message of the failure stays though the settings are saved");
+    assert!(both_saved(&vault, &data));
 }
 
 /// A vault with `A.md` changed here and by another program (a conflict: it gets a draft at

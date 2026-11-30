@@ -810,34 +810,35 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
 
 /// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses,
 /// and its keys (`Ctx::QuitAsk`). Over all else, a conflict too: its keys come first.
+///
+/// While the save of the settings waits for another program (`Quit::Waiting`), that is said
+/// in its place: nothing failed, the app leaves by itself once they are written, and the
+/// same keys answer meanwhile.
 fn quit_ask(f: &mut Frame, app: &App, area: Rect, q: notes_core::app::Quit) {
+    use notes_core::app::Quit;
     let th = app.theme;
     let w = area.width.saturating_sub(4).min(68);
     let loses = match q {
-        notes_core::app::Quit::Settings => tr("Quitting now loses the changes to the settings and the open tabs; the notes are saved."),
+        Quit::Settings | Quit::Waiting => tr("Quitting now loses the changes to the settings and the open tabs; the notes are saved."),
         _ => tr("Quitting now loses the changes that could be kept nowhere."),
     };
     let mut text: Vec<Line> = app.quit_why.iter().map(|w| Line::raw(w.clone())).collect();
-    text.extend([
-        Line::raw(""),
-        Line::styled(loses, th.dim()),
-        Line::raw(""),
-        Line::from(vec![
-            Span::styled("y", th.accent().patch(th.bold())),
-            Span::raw(format!(" {}    ", tr("Quit anyway"))),
-            Span::styled("q", th.accent().patch(th.bold())),
-            Span::raw(format!(" {}    ", tr("Try again"))),
-            Span::styled("Esc", th.accent().patch(th.bold())),
-            Span::raw(format!(" {}", tr("Stay"))),
-        ]),
-    ]);
+    if q == Quit::Waiting {
+        text.push(Line::raw(tr("Another program is writing the settings just now. Notes Vault quits as soon as they are saved.")));
+    }
+    let mut keys = vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Quit anyway")))];
+    if q != Quit::Waiting {
+        keys.extend([Span::styled("q", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr("Try again")))]);
+    }
+    keys.extend([Span::styled("Esc", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Stay")))]);
+    text.extend([Line::raw(""), Line::styled(loses, th.dim()), Line::raw(""), Line::from(keys)]);
     let inner = w.saturating_sub(4).max(1) as usize;
     let rows: usize = text.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
     let h = (rows as u16 + 3).min(area.height);
     let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
-    let title = format!(" {} ", tr("Not quit: not all could be saved"));
+    let (title, border) = if q == Quit::Waiting { (tr("Saving the settings"), th.accent()) } else { (tr("Not quit: not all could be saved"), th.error()) };
     f.render_widget(Clear, b);
-    let block = Block::bordered().title(Span::styled(title, th.bold())).border_style(th.error()).padding(ratatui::widgets::Padding::horizontal(1));
+    let block = Block::bordered().title(Span::styled(format!(" {title} "), th.bold())).border_style(border).padding(ratatui::widgets::Padding::horizontal(1));
     f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
 }
 

@@ -161,13 +161,21 @@ impl App {
         for e in fx {
             match e {
                 Effect::Error { msg, file } => self.error = Some((msg, file)),
+                Effect::SettingsError(msg) => {
+                    self.settings_told = Some(msg.clone());
+                    self.error = Some((msg, None));
+                }
                 Effect::Written(rel) => {
                     if self.error.as_ref().is_some_and(|(_, p)| p.as_deref() == Some(rel.as_path())) {
                         self.error = None; // the save that failed went through now
                     }
                 }
                 Effect::SettingsWritten => {
-                    if self.error.as_ref().is_some_and(|(msg, p)| p.is_none() && notes_core::app::Core::is_settings_error(msg)) {
+                    // (its own message only, as it was told, whatever the language is now:
+                    // another message that took its place meanwhile stays)
+                    if let Some(told) = self.settings_told.take()
+                        && self.error.as_ref().is_some_and(|(msg, p)| p.is_none() && *msg == told)
+                    {
                         self.error = None; // the settings are written now
                     }
                 }
@@ -455,9 +463,29 @@ impl App {
     /// another try wrote what was left) or every pending edit has its copy, there is nothing
     /// to ask about, and the question goes; no frame brings it back but a close that fails
     /// anew (`try_quit`).
+    ///
+    /// A close held back while another program writes the settings (`quit_wait`) asks
+    /// nothing yet: the window says that it waits, with the choice to stay or to quit all the
+    /// same, and every frame is drawn and answers as ever (the core looks again by itself,
+    /// `Core::tick`). Once the settings are written the window closes, as it was
+    /// asked to; where they could not be after all, that is asked about as above.
     pub(crate) fn quit_ui(&mut self, ctx: &egui::Context, p: &Pal) {
         if !self.quit_ask {
             return;
+        }
+        if self.quit_wait {
+            if self.core.settings_waiting() {
+                return self.quit_wait_ui(ctx, p);
+            }
+            self.quit_wait = false;
+            match self.core.settings_error() {
+                // written: the window closes (which saves once more, and finds nothing to do)
+                None => {
+                    self.quit_ask = false;
+                    return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Some(e) => self.quit_settings = Some(e.to_string()),
+            }
         }
         let held = if self.quit_settings.is_some() { Quit::Settings } else { Quit::Edits };
         if !self.with_core(|c, d| c.quit_held(held, d)) {
@@ -486,6 +514,29 @@ impl App {
                 // (as closing the window once more: all is saved again, and it closes if that works)
                 if ui.button(tr("Try again")).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                if ui.button(tr("Quit anyway")).clicked() {
+                    self.quit_anyway = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+    }
+
+    /// The window is to close, and waits for another program to be done with the settings
+    /// (`quit_ui`): stay (the save goes on by itself, and the window stays open), or quit
+    /// without them.
+    fn quit_wait_ui(&mut self, ctx: &egui::Context, p: &Pal) {
+        let tr = crate::i18n::tr;
+        egui::Modal::new(Id::new("quit")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(bold(RichText::new(tr("Saving the settings")).size(17.0)));
+            ui.add_space(8.0);
+            ui.label(tr("Another program is writing the settings just now. Notes Vault quits as soon as they are saved."));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(tr("Stay")).color(Color32::WHITE)).fill(p.accent)).clicked() {
+                    (self.quit_ask, self.quit_wait) = (false, false);
                 }
                 if ui.button(tr("Quit anyway")).clicked() {
                     self.quit_anyway = true;
