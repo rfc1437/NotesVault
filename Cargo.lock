@@ -3334,6 +3334,7 @@ dependencies = [
  "ron",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
  "yaml-rust2",
 ]
 
@@ -3343,6 +3344,7 @@ version = "0.1.1"
 dependencies = [
  "crossterm",
  "edtui",
+ "libc",
  "notes-core",
  "ratatui",
  "serde_json",

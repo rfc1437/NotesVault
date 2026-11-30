@@ -22,5 +22,10 @@ serde.workspace = true
 serde_json.workspace = true
 yaml-rust2.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# where the shell has the roaming application data folder (`settings::storage_dir`); the
+# version and calls eframe 0.37 finds its folder with
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+
 [dev-dependencies]
 hayro.workspace = true

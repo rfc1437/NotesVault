@@ -9,6 +9,12 @@
 //! the program; `fg` takes it up again.
 //!
 //! Nothing is read or opened before the terminal is the app's (`begin`).
+//!
+//! The signals are caught before the terminal is taken, so none finds it taken and the
+//! program still ending as the system would end it. While the app starts (the settings and
+//! the vault are read: `begin`, which can take long) there is no edit to save and no loop to
+//! tell: a signal to end gives the terminal back and ends the program there and then, as the
+//! signal ends one (`ends_now`).
 use crate::app::App;
 use crate::draw;
 use crate::theme::Theme;
@@ -20,7 +26,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io::{self, Stdout, Write};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Instant;
 
@@ -46,6 +52,30 @@ enum Sig {
 
 static WAKE: Mutex<Option<Sender<Ev>>> = Mutex::new(None);
 
+/// How far the program is, for a signal that comes meanwhile (`ends_now`). Held while the
+/// terminal is taken or given back, and while a signal is acted on: a signal at the start
+/// finds the terminal taken whole or not at all, and the start goes no further once a signal
+/// ends the program.
+struct Stage {
+    /// the terminal is the app's (raw mode, the alternate screen), or is being taken
+    taken: bool,
+    /// the app has started: the loop takes the signals
+    running: bool,
+}
+
+static STAGE: Mutex<Stage> = Mutex::new(Stage { taken: false, running: false });
+
+fn stage() -> MutexGuard<'static, Stage> {
+    STAGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether the signal `sig` ends the program at once, without the loop: while the app starts,
+/// a signal to end does (a stop waits for the loop, which stops the program as soon as the
+/// app has started). If so, whether the terminal has to be given back first.
+fn ends_now(st: &Stage, sig: Sig) -> Option<bool> {
+    (!st.running && sig == Sig::End).then_some(st.taken)
+}
+
 fn wake() {
     if let Some(tx) = &*WAKE.lock().unwrap_or_else(|e| e.into_inner()) {
         let _ = tx.send(Ev::Wake);
@@ -62,7 +92,13 @@ impl Term {
     fn enter() -> io::Result<(Term, (u16, u16))> {
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            restore();
+            // (not waiting for the stage: a panic of the thread that holds it would wait for ever)
+            match STAGE.try_lock() {
+                Ok(mut st) => st.taken = false,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().taken = false,
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            give_back();
             hook(info);
         }));
         let made = (|| {
@@ -117,6 +153,9 @@ fn stopped(app: &mut App, stop: impl FnOnce(&mut App) -> io::Result<()>) -> io::
 
 /// Raw mode, the alternate screen, the mouse, pastes told as pastes.
 fn take_terminal() -> io::Result<()> {
+    let mut st = stage();
+    // (said first: a terminal taken in part is given back as well)
+    st.taken = true;
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste)
 }
@@ -129,20 +168,40 @@ impl Drop for Term {
 
 /// The terminal as it was: no raw mode, the screen of the shell, a cursor.
 fn restore() {
+    let mut st = stage();
+    st.taken = false;
+    give_back();
+}
+
+/// `restore`, by whoever holds the stage.
+fn give_back() {
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, crossterm::cursor::Show);
 }
 
 /// Signals into the loop (Unix): from a thread of their own that waits for them (signal-hook's
 /// self-pipe; nothing polls). Their default actions are off from here on: a hangup no longer
-/// ends the program before it has saved.
+/// ends the program before it has saved. Until the app has started, a signal to end ends the
+/// program as its default action would (the same status for whoever waits for it), the
+/// terminal given back first (`ends_now`).
 #[cfg(unix)]
 fn signals(tx: Sender<Ev>) -> io::Result<()> {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP};
     let mut s = signal_hook::iterator::Signals::new([SIGHUP, SIGTERM, SIGINT, SIGQUIT, SIGTSTP])?;
     std::thread::spawn(move || {
         for sig in s.forever() {
-            if tx.send(Ev::Signal(if sig == SIGTSTP { Sig::Stop } else { Sig::End })).is_err() {
+            let kind = if sig == SIGTSTP { Sig::Stop } else { Sig::End };
+            let st = stage();
+            if let Some(taken) = ends_now(&st, kind) {
+                if taken {
+                    give_back();
+                }
+                // (the stage stays held: the start takes or draws nothing more)
+                let _ = signal_hook::low_level::emulate_default_handler(sig);
+                std::process::exit(128 + sig);
+            }
+            drop(st);
+            if tx.send(Ev::Signal(kind)).is_err() {
                 break;
             }
         }
@@ -153,11 +212,21 @@ fn signals(tx: Sender<Ev>) -> io::Result<()> {
 /// The events of the console into the loop (Windows): Ctrl-c or Ctrl-Break where they are
 /// signals, the console window closed, a logoff, a shutdown. The system ends the program once
 /// the handler returns (a close: after five seconds at most), so it waits until the loop has
-/// saved (`ended`).
+/// saved (`ended`). Until the app has started there is nothing to save: the terminal is given
+/// back and the program exits with the Windows console interrupt status.
 #[cfg(windows)]
 fn signals(tx: Sender<Ev>) -> io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
     unsafe extern "system" fn on_event(_kind: u32) -> windows_sys::Win32::Foundation::BOOL {
+        let st = stage();
+        if let Some(taken) = ends_now(&st, Sig::End) {
+            if taken {
+                give_back();
+            }
+            // End while holding the stage so startup cannot retake the terminal.
+            std::process::exit(0xC000013A_u32 as i32); // STATUS_CONTROL_C_EXIT
+        }
+        drop(st);
         if let Some(tx) = &*CONSOLE.lock().unwrap_or_else(|e| e.into_inner()) {
             let _ = tx.send(Ev::Signal(Sig::End));
         }
@@ -252,11 +321,12 @@ pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
     check_terminal()?;
     let (tx, rx) = mpsc::channel();
     *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
+    // before the terminal is taken: a signal while the app starts gives it back (`ends_now`).
+    // Nothing is read or written for it.
+    signals(tx.clone()).map_err(|e| io::Error::new(e.kind(), format!("could not register terminal signal handlers: {e}")))?;
     let (mut term, mut app, warning) = begin(vault, wake, Term::enter)?;
-    // (without them the app runs all the same, as before: a hangup ends it unsaved)
-    if let Err(e) = signals(tx.clone()) {
-        app.take_in(vec![notes_core::vault::Effect::Error { msg: format!("{} ({e})", notes_core::i18n::tr("Signals cannot be caught: a lost connection may lose the last edits.")), file: None }]);
-    }
+    // (waits where a signal is ending the program just now)
+    stage().running = true;
     std::thread::spawn(move || {
         loop {
             match event::read() {
@@ -374,6 +444,18 @@ mod tests {
         let (_d, mut app) = app("tstp", &[("Welcome.md", "hello")], 80, 12);
         take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
         assert!(app.suspend && !app.quit);
+    }
+
+    /// While the app starts, a signal to end ends the program at once, the terminal given
+    /// back if it was taken (in part, even); a stop, and every signal once the app runs, is
+    /// the loop's.
+    #[test]
+    fn a_signal_at_the_start_ends_the_program_and_later_is_the_loops() {
+        for (taken, running) in [(false, false), (true, false), (true, true), (false, true)] {
+            let st = Stage { taken, running };
+            assert_eq!(ends_now(&st, Sig::End), (!running).then_some(taken), "{taken} {running}");
+            assert_eq!(ends_now(&st, Sig::Stop), None);
+        }
     }
 
     /// The names in the folder `dir`, sorted.

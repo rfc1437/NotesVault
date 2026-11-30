@@ -31,21 +31,56 @@ const LOCK: &str = "settings.json.lock";
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The folder eframe keeps the state of the app `app_id` in, worked out exactly as
-/// `eframe::storage_dir` does (eframe 0.37), without eframe. On Windows the roaming
-/// application data folder is taken from `%APPDATA%`, which eframe asks the shell for.
+/// `eframe::storage_dir` does (eframe 0.37), without eframe: the settings, snapshots and
+/// window state an earlier version left are found where it left them. On Windows that is
+/// under the roaming application data folder as the shell names it (`roaming_appdata`), not
+/// as `%APPDATA%` does: the variable can be changed for one program, or be missing, and the
+/// folder can be redirected without it.
 pub fn storage_dir(app_id: &str) -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     if cfg!(target_arch = "wasm32") {
         None
     } else if cfg!(target_os = "macos") {
         std::env::home_dir().map(|p| p.join("Library").join("Application Support").join(app_id.replace(|c: char| c.is_ascii_whitespace(), "-")))
-    } else if cfg!(all(target_os = "windows", not(target_vendor = "uwp"))) {
-        var("APPDATA").filter(|p| p.is_absolute()).or_else(|| std::env::home_dir().map(|p| p.join("AppData").join("Roaming"))).map(|p| p.join(app_id).join("data"))
+    } else if cfg!(target_os = "windows") {
+        roaming_appdata().map(|p| p.join(app_id).join("data"))
     } else if cfg!(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd")) {
         var("XDG_DATA_HOME").filter(|p| p.is_absolute()).or_else(|| std::env::home_dir().map(|p| p.join(".local").join("share"))).map(|p| p.join(app_id.to_lowercase().replace(|c: char| c.is_ascii_whitespace(), "")))
     } else {
         None
     }
+}
+
+/// The roaming application data folder of the user (Windows), asked of the shell as eframe
+/// asks: `SHGetKnownFolderPath(FOLDERID_RoamingAppData)`, the folder not checked or made
+/// (`KF_FLAG_DONT_VERIFY`). None where the shell names none; eframe has no other source
+/// either, so there is none here.
+#[cfg(all(windows, not(target_vendor = "uwp")))]
+fn roaming_appdata() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Win32::Foundation::S_OK;
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: the shell allocates the path and writes its address to `raw`; no token (the
+    // user of the process).
+    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY as u32, std::ptr::null_mut(), &raw mut raw) };
+    let path = (result == S_OK && !raw.is_null()).then(|| {
+        // SAFETY: on success `raw` is a string of 16-bit units that ends with a zero
+        let wide = unsafe {
+            let len = (0..).take_while(|&i| *raw.add(i) != 0).count();
+            std::slice::from_raw_parts(raw, len)
+        };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: allocated by the shell for us to free (also where the call failed; null frees nothing)
+    unsafe { CoTaskMemFree(raw.cast()) };
+    path
+}
+
+#[cfg(any(not(windows), target_vendor = "uwp"))]
+fn roaming_appdata() -> Option<PathBuf> {
+    None
 }
 
 /// The data folder of the app (`storage_dir(APP_ID)`). In tests, the folder the test named

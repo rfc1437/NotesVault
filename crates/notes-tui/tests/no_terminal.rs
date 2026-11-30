@@ -16,7 +16,8 @@ fn without_a_terminal_nothing_is_opened_or_written() {
         if named {
             cmd.arg(&vault);
         }
-        // the data folder of the app, wherever this build looks for it: under `home`
+        // the data folder of the app, wherever this build looks for it: under `home` (a test
+        // build: in the folder for temporary files, whatever the system)
         let out = cmd.env("HOME", &home).env("XDG_DATA_HOME", &home).env("APPDATA", &home).env("TMPDIR", &home).env("TMP", &home).env("TEMP", &home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{err}");

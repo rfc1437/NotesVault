@@ -327,6 +327,38 @@ fn the_data_folder_of_a_test_is_its_own() {
     assert!(data_dir().unwrap().starts_with(std::env::temp_dir()));
 }
 
+/// On Windows the folder is the shell's roaming application data folder, as eframe has it:
+/// `%APPDATA%` is not asked, so a value of its own for this program (or none) does not move
+/// the settings away from the ones the window left.
+#[cfg(windows)]
+#[test]
+fn the_data_folder_is_the_shells_roaming_folder_whatever_appdata_says() {
+    let roaming = roaming_appdata().expect("the shell names the folder");
+    assert!(roaming.is_absolute(), "{roaming:?}");
+    assert_eq!(storage_dir(APP_ID), Some(roaming.join(APP_ID).join("data")));
+    assert_eq!(storage_dir(OLD_APP_ID), Some(roaming.join(OLD_APP_ID).join("data")));
+    // a child with another `%APPDATA%` (and one with none) finds the same folder: this very
+    // test, run again, compares its folder with the one handed down
+    const WANT: &str = "NV_TEST_ROAMING_WANTED";
+    if let Some(want) = std::env::var_os(WANT) {
+        assert_eq!(roaming.as_os_str(), want, "APPDATA={:?}", std::env::var_os("APPDATA"));
+        return;
+    }
+    let elsewhere = std::env::temp_dir().join("nv-settings-not-the-roaming-folder");
+    assert_ne!(elsewhere, roaming);
+    for appdata in [Some(&elsewhere), None] {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "settings::tests::the_data_folder_is_the_shells_roaming_folder_whatever_appdata_says", "--test-threads=1"]).env(WANT, &roaming);
+        match appdata {
+            Some(dir) => cmd.env("APPDATA", dir),
+            None => cmd.env_remove("APPDATA"),
+        };
+        let out = crate::test_hooks::output(&mut cmd).unwrap();
+        assert!(out.status.success(), "{appdata:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
 #[test]
 fn the_data_folder_is_where_eframe_keeps_it() {
     // (the GUI's tests compare it with eframe's own function)
