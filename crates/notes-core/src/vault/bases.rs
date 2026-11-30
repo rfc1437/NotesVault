@@ -47,44 +47,39 @@ impl Vault {
 
     /// Index of all files for Bases. It is read from the whole vault only after the lists of
     /// notes and files changed. After an edit of single notes (every keystroke is one) only
-    /// their rows are read anew: the rows stand as the notes do, notes first.
-    pub fn base_index(&mut self) -> Rc<Index> {
+    /// their rows are read anew: the rows stand as the notes do, notes first. It is read when
+    /// it is asked for and kept from then on, whoever asks: also what only draws the vault
+    /// (a base embedded in a note, however deep) and so cannot change it. Nothing is read
+    /// for a vault whose bases are never shown.
+    pub fn base_index(&self) -> Rc<Index> {
         let made = self.made_from();
-        if let Some((m, ix)) = &self.index_cache {
+        let mut cache = self.index_cache.borrow_mut();
+        let mut touched = self.index_touched.borrow_mut();
+        if let Some((m, ix)) = &*cache {
             if *m == made {
                 return ix.clone();
             }
-            if let Some(mut touched) = self.index_touched.take().filter(|_| (m.1, m.2) == (made.1, made.2)) {
-                touched.sort();
-                touched.dedup();
-                let rows: Option<Vec<(usize, Row)>> = touched.iter().map(|rel| self.note_at(rel).map(|i| (i, self.note_row(&self.notes[i])))).collect();
+            if let Some(mut edited) = touched.take().filter(|_| (m.1, m.2) == (made.1, made.2)) {
+                edited.sort();
+                edited.dedup();
+                let rows: Option<Vec<(usize, Row)>> = edited.iter().map(|rel| self.note_at(rel).map(|i| (i, self.note_row(&self.notes[i])))).collect();
                 if let Some(rows) = rows.filter(|rows| rows.iter().all(|(i, row)| ix.rows.get(*i).is_some_and(|old| old.rel == row.rel))) {
                     let mut ix = ix.clone();
-                    self.index_cache = None; // the only holder, if no view kept it: no copy is made
+                    *cache = None; // the only holder, if no view kept it: no copy is made
                     let patched = Rc::make_mut(&mut ix);
                     for (i, row) in rows {
                         patched.rows[i] = row;
                     }
-                    self.index_cache = Some((made, ix.clone()));
-                    self.index_touched = Some(vec![]);
+                    *cache = Some((made, ix.clone()));
+                    *touched = Some(vec![]);
                     return ix;
                 }
             }
         }
         let ix = self.whole_index();
-        self.index_cache = Some((made, ix.clone()));
-        self.index_touched = Some(vec![]);
+        *cache = Some((made, ix.clone()));
+        *touched = Some(vec![]);
         ix
-    }
-
-    /// The index for Bases as `base_index` gives it, for a caller that cannot change the
-    /// vault (one drawing it): the one kept where it is up to date, else one read anew and
-    /// not kept (`base_index` keeps it the next time).
-    pub fn base_index_now(&self) -> Rc<Index> {
-        match &self.index_cache {
-            Some((m, ix)) if *m == self.made_from() => ix.clone(),
-            _ => self.whole_index(),
-        }
     }
 
     /// The text of the canvas or base at `rel`: as the tab that shows it read it, else as it

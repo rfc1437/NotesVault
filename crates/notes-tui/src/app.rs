@@ -169,7 +169,7 @@ pub struct Row {
 /// For what the reading view of a note (or the outline of a canvas) was made (`page`): the
 /// file, the width, the state of the vault and of the canvases read (`docs_seen`), the link
 /// selected, the colours, the folds, the language.
-type PageKey = (PathBuf, usize, (Made, u64), Option<usize>, Theme, Vec<usize>, usize);
+type PageKey = (PathBuf, usize, (Made, u64, u64), Option<usize>, Theme, Vec<usize>, usize);
 
 /// For what the view of a base's tab was made: the base, its view, the vault, its text.
 type TableKey = (PathBuf, usize, Made, String);
@@ -406,27 +406,30 @@ impl App {
         let (Tab::Note(rel) | Tab::Canvas(rel)) = self.core.ws.tab() else { return None };
         let width = self.main_size().0;
         let folds = self.folds.get(&rel).cloned().unwrap_or_default();
-        let key = (rel.clone(), width, (self.core.vault.made_from(), self.docs_seen + self.docs.changes), self.view().link, self.theme, folds, notes_core::i18n::lang());
+        let key = (rel.clone(), width, self.shown_from(), self.view().link, self.theme, folds, notes_core::i18n::lang());
         if let Some((k, p)) = &*self.page.borrow()
             && *k == key
         {
             return Some(p.clone());
         }
+        // (a canvas or base embedded is the document its own tab would show: `doc_text`)
+        let docs = |r: &Path| self.doc_text(r);
         let p = Rc::new(match self.core.ws.tab() {
-            Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.canvas_text(&rel), width, self.theme, key.3),
-            _ => read::page_with(&self.core.vault, &rel, width, self.theme, key.3, &key.5),
+            Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, key.3, &docs),
+            _ => read::page_with(&self.core.vault, &rel, width, self.theme, key.3, &key.5, &docs),
         });
         *self.page.borrow_mut() = Some((key, p.clone()));
         Some(p)
     }
 
-    /// The text of the canvas at `rel` as it is shown: what the vault knows of its file, or,
-    /// while a change the core made to it (its cards followed a file) is not on disk yet, the
-    /// document held with that change.
-    fn canvas_text(&self, rel: &Path) -> String {
+    /// The text of the canvas or base at `rel` as it is shown, in a tab of its own and
+    /// embedded in a note alike: what the vault knows of its file, or, while a change the
+    /// core made to a canvas (its cards followed a file) is not on disk yet, the document
+    /// held with that change. None where it cannot be read.
+    pub fn doc_text(&self, rel: &Path) -> Option<String> {
         use notes_core::vault::Docs;
         let pending = self.docs.unsaved(rel) || self.core.vault.dirty().contains_key(rel);
-        pending.then(|| self.docs.text(rel)).flatten().or_else(|| self.core.vault.doc_text(rel)).unwrap_or_default()
+        pending.then(|| self.docs.text(rel)).flatten().or_else(|| self.core.vault.doc_text(rel))
     }
 
     /// The rows of the file tree that are in sight (inside open folders), in the order the
@@ -603,6 +606,31 @@ impl App {
         self.right_sel.min(rows.iter().filter(|r| r.go.is_some()).count().saturating_sub(1))
     }
 
+    /// The search of the left sidebar is on the screen: the sidebar shows it, is switched on,
+    /// and is given room by the layout (a narrow terminal shows one panel, a medium one a
+    /// single sidebar: `draw::layout`).
+    pub fn search_shown(&self) -> bool {
+        self.left && self.left_view == LeftView::Search && self.areas().is_some_and(|a| a.left.is_some())
+    }
+
+    /// The selection of the search on a result it has (its list got shorter). Only while it
+    /// is on the screen: its results are searched for in the whole vault, which a search not
+    /// in sight is not to cost on every edit. However it comes into sight again, what uses
+    /// the selection puts it on the list it then has: drawing it (`search_sel_in`), moving
+    /// in it and opening from it (`search_act`, `selected`, a click).
+    fn clamp_search(&mut self) {
+        if self.search_shown() {
+            let rows = self.search_rows();
+            self.search_sel = self.search_sel_in(&rows);
+        }
+    }
+
+    /// The result selected in the search's list `rows`: the selection kept, on the last
+    /// result where the list is shorter than it was when the search was last in sight.
+    pub fn search_sel_in(&self, rows: &[SideRow]) -> usize {
+        self.search_sel.min(rows.iter().filter(|r| r.go.is_some()).count().saturating_sub(1))
+    }
+
     /// Where the entry `sel` of the list `rows` leads (counting only entries that lead somewhere).
     fn go_of(rows: Vec<SideRow>, sel: usize) -> Option<Go> {
         rows.into_iter().filter_map(|r| r.go).nth(sel)
@@ -620,10 +648,14 @@ impl App {
                 rows.get(self.tree_index(&rows)).map(|r| r.path.clone())
             }
             LeftView::Bookmarks => self.bookmarks().get(self.mark_sel).cloned(),
-            LeftView::Search => match App::go_of(self.search_rows(), self.search_sel) {
-                Some(Go::Open(rel) | Go::At(rel, _)) => Some(rel),
-                _ => None,
-            },
+            LeftView::Search => {
+                let rows = self.search_rows();
+                let sel = self.search_sel_in(&rows);
+                match App::go_of(rows, sel) {
+                    Some(Go::Open(rel) | Go::At(rel, _)) => Some(rel),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -650,7 +682,7 @@ impl App {
             self.dirty = true;
         }
         let was = self.focus;
-        let shown = self.right_shown();
+        let shown = self.sides_shown();
         let act = keys::lookup(ctx, &k);
         if act == Some(Act::Quit) && k.kind == KeyEventKind::Repeat {
             return; // holding a key is not confirmation to discard an edit
@@ -668,14 +700,23 @@ impl App {
         if self.focus != was {
             self.last_focus = Some(was);
         }
-        self.right_revealed(shown);
+        self.revealed(shown);
     }
 
-    /// The right sidebar came into sight by what was just done (`shown`: it was before): its
-    /// selection, left alone while it was out of sight, is put on its list (`clamp_right`).
-    fn right_revealed(&mut self, shown: bool) {
-        if !shown {
+    /// Whether the right sidebar and the search of the left one are on the screen.
+    fn sides_shown(&self) -> (bool, bool) {
+        (self.right_shown(), self.search_shown())
+    }
+
+    /// The right sidebar or the search came into sight by what was just done (`shown`: what
+    /// was before, `sides_shown`): its selection, left alone while it was out of sight, is
+    /// put on its list (`clamp_right`, `clamp_search`).
+    fn revealed(&mut self, (right, search): (bool, bool)) {
+        if !right {
             self.clamp_right();
+        }
+        if !search {
+            self.clamp_search();
         }
     }
 
@@ -759,7 +800,7 @@ impl App {
         // (a prefix waits for a key, not for the mouse)
         self.prefix = None;
         let was = self.focus;
-        let shown = self.right_shown();
+        let shown = self.sides_shown();
         match m.kind {
             MouseEventKind::Down(crossterm::event::MouseButton::Left) => self.apply(Act::Click(m.column, m.row)),
             MouseEventKind::ScrollDown => self.apply(Act::Wheel { x: m.column, y: m.row, down: true }),
@@ -769,13 +810,13 @@ impl App {
         if self.focus != was {
             self.last_focus = Some(was);
         }
-        self.right_revealed(shown);
+        self.revealed(shown);
     }
 
     pub fn resize(&mut self, w: u16, h: u16) {
-        let shown = self.right_shown();
+        let shown = self.sides_shown();
         self.size = (w, h);
-        self.right_revealed(shown);
+        self.revealed(shown);
         self.dirty = true;
     }
 
@@ -1434,6 +1475,8 @@ impl App {
             return;
         }
         let rows = self.search_rows();
+        // (on its list, also where that changed while the search was out of sight)
+        self.search_sel = self.search_sel_in(&rows);
         let h = self.areas().and_then(|a| a.left).map_or(10, |r| r.height.saturating_sub(2) as usize).max(1);
         let mut sel = self.search_sel;
         if list_move(&mut sel, rows.iter().filter(|r| r.go.is_some()).count(), &a, h) {
@@ -1725,7 +1768,9 @@ impl App {
                     if !results.contains(at) {
                         return self.show_left(LeftView::Search);
                     }
-                    if let Some(i) = draw::side_pick(self.search_rows(), results, self.search_sel, y) {
+                    let rows = self.search_rows();
+                    let sel = self.search_sel_in(&rows);
+                    if let Some(i) = draw::side_pick(rows, results, sel, y) {
                         (self.search_sel, self.search_typing) = (i, false);
                         self.search_act(Act::Enter);
                     }
@@ -1837,16 +1882,26 @@ impl App {
         if self.wake_at.is_some_and(|t| t <= now) {
             self.wake_at = None;
         }
+        let was = self.shown_from();
         let fx = self.core.tick(now, &mut self.docs);
-        if fx.iter().any(|e| !matches!(e, Effect::WakeAfter(_))) {
-            self.dirty = true;
-        }
         self.take_in(fx);
         self.core.release(&mut self.docs);
+        // What another program changed is shown without a key, also where no effect names it:
+        // a canvas or base no tab holds (embedded in the note shown, a row of a base), a
+        // file's size and times in a base. A tick that found nothing draws nothing.
+        if self.shown_from() != was {
+            self.dirty = true;
+        }
         if self.msg.as_ref().is_some_and(|m| m.until.is_some_and(|t| t <= now)) {
             self.msg = None;
             self.dirty = true;
         }
+    }
+
+    /// What the content shown is made from: the state of the vault, and of the canvases held
+    /// and read again (as the pages are kept by, `PageKey`).
+    fn shown_from(&self) -> (Made, u64, u64) {
+        (self.core.vault.made_from(), self.docs_seen, self.docs.changes)
     }
 
     /// Take in what came of a call of the core, in the order it happened: what is shown beside
@@ -1963,14 +2018,10 @@ impl App {
         let tabs: HashMap<u64, &Tab> = self.core.ws.tabs.iter().map(|t| (t.id, &t.tab)).collect();
         self.editors.retain(|id, ed| tabs.get(id).is_some_and(|t| **t == Tab::Note(ed.rel.clone())) && v.note(&ed.rel).is_some() && !v.unreadable().contains(&ed.rel));
         self.pull();
-        // a selection past the end of a list that got shorter
+        // a selection past the end of a list that got shorter (of the lists on the screen)
         self.clamp_right();
         self.mark_sel = self.mark_sel.min(self.bookmarks().len().saturating_sub(1));
-        if self.left_view == LeftView::Search && self.left {
-            let n = self.search_rows().iter().filter(|r| r.go.is_some()).count();
-            self.search_sel = self.search_sel.min(n.saturating_sub(1));
-        }
-        self.warm_index();
+        self.clamp_search();
     }
 }
 

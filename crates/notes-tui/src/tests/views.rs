@@ -533,3 +533,55 @@ fn a_mixed_note_is_edited_without_carriage_returns_and_saved_in_one_style() {
     assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty());
     assert_eq!(rows(&app), ["one!", "two", "three", "four", ""]);
 }
+
+/// A base shown however deep (in a note embedded in the one shown, in a card of a canvas, in
+/// a canvas embedded in a note) reads the index of the vault once: the page made again for a
+/// link moved to reads no row, an edit the row of its note only. A note that shows no base
+/// reads none at all.
+#[test]
+fn a_base_shown_however_deep_reads_the_index_once() {
+    use notes_core::test_hooks::BASE_INDEX_ROWS;
+    let fence = "```base\nfilters: file.hasTag(\"book\")\nviews:\n  - type: table\n    name: Deep\n    order: [file.name, pages]\n```";
+    let board = serde_json::json!({"nodes": [{"type": "text", "id": "1", "text": fence, "x": 0, "y": 0, "width": 70, "height": 80}], "edges": []}).to_string();
+    let mut files = BOOKS.to_vec();
+    files.extend([
+        ("Outer.md", "[[Plain]] and [[Holder]]\n\n![[Reading]]\n"),
+        ("Board.canvas", board.as_str()),
+        ("Holder.md", "[[Plain]] and [[Outer]]\n\n![[Board.canvas]]\n"),
+        ("Plain.md", "No base here, [[Outer]] and [[Holder]].\n"),
+    ]);
+    let (_d, mut app) = app("deepbase", &files, 100, 40);
+    app.left = false;
+    let notes = app.core.vault.notes().len();
+    let edit = |app: &mut App, pages: usize| app.run(Command::SetText { rel: "Books/Ubik.md".into(), text: format!("---\nauthor: Dick {pages}\nstatus: done\npages: {pages}\nrating: 4\ntags: [book]\n---\nUbik\n") });
+    BASE_INDEX_ROWS.set(0);
+    app.run(Command::Open { rel: "Plain.md".into(), new_tab: false });
+    let _ = screen(&app);
+    typ(&mut app, "nn");
+    edit(&mut app, 201);
+    let _ = screen(&app);
+    assert_eq!(BASE_INDEX_ROWS.get(), 0, "no base is shown: no row is read");
+
+    for (k, (rel, shows)) in [("Outer.md", " Short"), ("Board.canvas", " Deep"), ("Holder.md", " Deep")].into_iter().enumerate() {
+        BASE_INDEX_ROWS.set(0);
+        app.run(Command::Open { rel: rel.into(), new_tab: false });
+        let s = screen(&app);
+        assert!(s.contains(shows) && s.contains("Ubik"), "{rel}: {s}");
+        assert_eq!(BASE_INDEX_ROWS.get(), if k == 0 { notes } else { 0 }, "{rel}: read once, and kept");
+        BASE_INDEX_ROWS.set(0);
+        for _ in 0..3 {
+            typ(&mut app, "n");
+            let _ = screen(&app);
+        }
+        assert!(app.view().link.is_some(), "{rel}");
+        assert_eq!(BASE_INDEX_ROWS.get(), 0, "{rel}: a link moved to reads no row");
+        edit(&mut app, 300 + k);
+        let s = screen(&app);
+        assert!(s.contains(&(300 + k).to_string()), "{rel}: {s}");
+        assert_eq!(BASE_INDEX_ROWS.get(), 1, "{rel}: an edit reads the row of its note");
+        // (the save of the edit is another state of that note: its file's time is another)
+        saved(&mut app);
+        let _ = screen(&app);
+        assert!(BASE_INDEX_ROWS.get() <= 2, "{rel}: and so does its save");
+    }
+}

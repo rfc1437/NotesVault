@@ -122,10 +122,11 @@ pub struct Vault {
     held: HashSet<PathBuf>,
     /// bumped whenever note contents or the file list change
     data_gen: u64,
-    index_cache: Option<(Made, Rc<crate::bases::expr::Index>)>,
+    /// (kept by what reads it, `base_index`: also one that only draws, and cannot change the vault)
+    index_cache: RefCell<Option<(Made, Rc<crate::bases::expr::Index>)>>,
     /// the notes edited since `index_cache` was made, while nothing else changed (`None`:
     /// something else did, and the index is read anew): see `base_index`
-    index_touched: Option<Vec<PathBuf>>,
+    index_touched: RefCell<Option<Vec<PathBuf>>>,
     /// counts the changes of the notes' aliases, of their headings or aliases, and of their
     /// links or aliases (see `reshaped`)
     shape_gen: [u64; 3],
@@ -171,8 +172,8 @@ impl Default for Vault {
             stages: vec![],
             held: HashSet::new(),
             data_gen: 0,
-            index_cache: None,
-            index_touched: None,
+            index_cache: Default::default(),
+            index_touched: Default::default(),
             shape_gen: [0; 3],
             lists_gen: 0,
             tree_cache: Default::default(),
@@ -318,7 +319,7 @@ impl Vault {
     fn changed_all(&mut self) {
         self.data_gen += 1;
         self.shape_gen.iter_mut().for_each(|g| *g += 1);
-        self.index_touched = None;
+        *self.index_touched.get_mut() = None;
     }
 
     /// An edit changed the aliases, headings or links of a note (see `Note::reparse`): what
@@ -334,7 +335,10 @@ impl Vault {
     /// made anew, and the index for Bases only as far as this note goes.
     fn edited(&mut self, rel: &Path) {
         self.data_gen += 1;
-        if let Some(touched) = &mut self.index_touched {
+        // (once for a run of edits of the same note, as typing is)
+        if let Some(touched) = self.index_touched.get_mut()
+            && touched.last().is_none_or(|last| last.as_path() != rel)
+        {
             touched.push(rel.to_path_buf());
         }
     }
@@ -343,7 +347,7 @@ impl Vault {
     /// are other ones now.
     fn file_changed(&mut self) {
         self.data_gen += 1;
-        self.index_touched = None;
+        *self.index_touched.get_mut() = None;
     }
 
     /// What the caches made from the notes and files depend on: any edit, and the lists.

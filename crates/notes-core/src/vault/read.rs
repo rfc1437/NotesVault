@@ -153,6 +153,8 @@ impl Vault {
         {
             return found.clone();
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        crate::test_hooks::LINE_SEARCHES.with(|n| n.set(n.get() + 1));
         let mut found = vec![];
         for (i, n) in self.notes.iter().enumerate() {
             let hits: Vec<(usize, String)> = n.text.split('\n').enumerate().filter(|(_, l)| l.to_lowercase().contains(q)).map(|(k, l)| (k, l.trim().chars().take(140).collect())).collect();

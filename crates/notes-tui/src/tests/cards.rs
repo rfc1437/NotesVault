@@ -200,3 +200,37 @@ fn a_merge_cut_short_at_a_card_is_finished_at_the_next_start() {
 fn a_merge_cut_short_at_a_card_is_finished_in_what_the_canvas_holds_by_then() {
     merge_cut_short("cards-recover-sync", true);
 }
+
+/// A canvas whose card waits for its write (the write failed) is one document wherever it is
+/// shown: embedded in a note it has the card as its own tab has it, not as the file still does.
+#[test]
+fn a_card_that_waits_for_its_write_is_the_same_embedded_as_in_its_tab() {
+    let mut files = FILES.to_vec();
+    files.push(("Embeds.md", "![[Closed.canvas]]\n"));
+    let (d, mut app) = app("cards-embed", &files, 100, 30);
+    app.left = false;
+    app.run(Command::Open { rel: "Embeds.md".into(), new_tab: false });
+    assert!(screen(&app).contains("┃ ▤ Old.md"), "{}", screen(&app));
+    block();
+    app.run(Command::Rename { rel: "Old.md".into(), name: "New".into() });
+    assert!(held(&app, "Closed.canvas") && app.core.vault.dirty().contains_key(Path::new("Closed.canvas")));
+    assert_eq!(targets_blocked(&d), ["Old.md", "Keep.md"], "the file has the old card");
+    let s = screen(&app);
+    assert!(s.contains("┃ ▦ Closed.canvas") && s.contains("┃ ▤ New.md") && !s.contains("▤ Old.md"), "embedded: {s}");
+    app.run(Command::Open { rel: "Closed.canvas".into(), new_tab: true });
+    let s = screen(&app);
+    assert!(s.contains("▤ New.md") && !s.contains("▤ Old.md"), "in its tab: {s}");
+    app.run(Command::SelectTab(0));
+    // written at last, it is the same still
+    unblock(&d, None);
+    later(&mut app);
+    assert_eq!(targets(&d, "Closed.canvas"), ["New.md", "Keep.md"]);
+    let s = screen(&app);
+    assert!(s.contains("┃ ▤ New.md") && !s.contains("▤ Old.md"), "{s}");
+}
+
+/// The cards of `Closed.canvas` as its file says while a folder stands in its place (`block`).
+fn targets_blocked(dir: &Dir) -> Vec<String> {
+    let b: serde_json::Value = serde_json::from_slice(&fs::read(dir.vault().join("Closed.backup")).unwrap()).unwrap();
+    b["nodes"].as_array().unwrap().iter().filter_map(|n| n["file"].as_str().map(String::from)).collect()
+}

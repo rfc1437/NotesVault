@@ -169,3 +169,115 @@ fn a_right_sidebar_out_of_sight_costs_an_edit_nothing() {
     app.apply(crate::keys::Act::Up);
     assert_eq!(app.right_sel, 0, "up from the last entry, not from the ninth");
 }
+
+/// What the watcher thread reported of `rel`, taken by the loop's next turns: the first
+/// waits for the burst to settle, the second reads the file.
+fn changed_outside(app: &mut App, rel: &str) {
+    use notes_core::watch::SETTLE;
+    let abs = app.core.vault.root.clone().unwrap().join(rel);
+    app.core.vault.watch().as_ref().unwrap().queue().lock().unwrap().push(abs);
+    app.tick(Instant::now());
+    assert!(app.deadline().is_some(), "the loop looks again once the burst has settled");
+    app.core.vault.watch_mut().as_mut().unwrap().pending_mut().values_mut().for_each(|at| *at -= SETTLE);
+    app.tick(Instant::now());
+}
+
+/// A canvas or a base no tab holds, embedded in the note shown, is changed by another
+/// program: the turn of the loop that reads the change draws the note again, without a key.
+/// A turn that finds nothing draws nothing.
+#[test]
+fn an_embedded_canvas_or_base_changed_outside_is_drawn_without_a_key() {
+    let canvas = |text: &str| format!(r#"{{"nodes":[{{"type":"text","id":"1","text":"{text}","x":0,"y":0,"width":70,"height":80}}],"edges":[]}}"#);
+    let base = |view: &str| format!("views:\n  - type: table\n    name: {view}\n    order: [file.name]\n");
+    let files = [("Welcome.md", "![[Board.canvas]]\n\n![[L.base]]\n"), ("Board.canvas", &canvas("before")), ("L.base", &base("First"))];
+    let (d, mut app) = app("watchembed", &files.map(|(f, t)| (f, t as &str)), 100, 30);
+    app.left = false;
+    // (a watch of a folder nothing happens in: the test reports what the system would)
+    fs::create_dir_all(d.0.join("idle")).unwrap();
+    *app.core.vault.watch_mut() = Some(notes_core::watch::Watch::new(&d.0.join("idle"), || {}).unwrap());
+    let s = screen(&app);
+    assert!(s.contains("│ before") && s.contains(" First"), "{s}");
+    let idle = |app: &mut App| {
+        app.dirty = false;
+        app.wake_at = None;
+        app.tick(Instant::now());
+        assert!(!app.dirty && app.deadline().is_none(), "an idle turn draws nothing and asks for no other");
+    };
+    idle(&mut app);
+
+    fs::write(d.vault().join("Board.canvas"), canvas("after")).unwrap();
+    changed_outside(&mut app, "Board.canvas");
+    assert!(app.dirty, "the canvas is drawn again");
+    let s = screen(&app);
+    assert!(s.contains("│ after") && !s.contains("│ before"), "{s}");
+    idle(&mut app);
+
+    fs::write(d.vault().join("L.base"), base("Second")).unwrap();
+    changed_outside(&mut app, "L.base");
+    assert!(app.dirty, "the base is drawn again");
+    let s = screen(&app);
+    assert!(s.contains(" Second") && !s.contains(" First"), "{s}");
+    idle(&mut app);
+}
+
+/// The search of the left sidebar switched on with a query, but given no room by the layout
+/// (a narrow terminal showing the note, a medium one showing the right sidebar): an edit does
+/// not search the vault again. Its selection is on its list as soon as it is in sight again:
+/// by the focus, by the size of the terminal, and when it is drawn or moved in whatever
+/// brought it back.
+#[test]
+fn a_search_out_of_sight_costs_an_edit_nothing() {
+    use crate::app::{Focus, LeftView};
+    use crate::draw::{NARROW, WIDE};
+    use notes_core::test_hooks::LINE_SEARCHES;
+    let files = [("Welcome.md", "text\n"), ("A.md", "needle\n"), ("B.md", "needle\n"), ("C.md", "needle\n")];
+    let results = |app: &App| app.search_rows().iter().filter(|r| r.go.is_some()).count();
+    // narrow: one panel, the one with the focus
+    let (_d, mut app) = app("unseensearch", &files, NARROW - 10, 20);
+    typ(&mut app, "Sneedle<Enter>G");
+    assert!(app.search_shown() && (app.left_view, app.search_sel) == (LeftView::Search, 5));
+    typ(&mut app, "<Esc>");
+    assert!(app.focus == Focus::Main && app.left && !app.search_shown());
+    LINE_SEARCHES.set(0);
+    typ(&mut app, "ione two<Esc>dwu");
+    app.run(Command::SetText { rel: "C.md".into(), text: "nothing".into() });
+    app.tick(Instant::now());
+    let _ = screen(&app);
+    assert_eq!(LINE_SEARCHES.get(), 0, "narrow: nothing of the search out of sight is worked out");
+    assert_eq!(app.search_sel, 5, "left alone");
+    typ(&mut app, "<Esc><Esc>");
+    app.key(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!((app.focus, app.search_shown(), app.search_sel), (Focus::Tree, true, 3), "shown by the focus");
+    assert!(LINE_SEARCHES.get() >= 1);
+    // while in sight it follows its list
+    app.run(Command::SetText { rel: "B.md".into(), text: "nothing".into() });
+    assert_eq!(app.search_sel, 1);
+
+    // medium: one sidebar, the right one while it has the focus
+    let (_d, mut app) = crate::tests::app("unseensearch-medium", &files, WIDE - 10, 20);
+    typ(&mut app, "Sneedle<Enter>G<Esc>");
+    app.apply(crate::keys::Act::ToggleRight);
+    assert!(app.left && app.right && app.focus == Focus::Right && !app.search_shown() && app.search_sel == 5);
+    LINE_SEARCHES.set(0);
+    app.run(Command::SetText { rel: "C.md".into(), text: "nothing".into() });
+    app.run(Command::SetText { rel: "Welcome.md".into(), text: "typed\n".into() });
+    app.tick(Instant::now());
+    let _ = screen(&app);
+    assert_eq!((LINE_SEARCHES.get(), app.search_sel), (0, 5), "medium: left alone");
+    // room for both: shown by the size
+    app.resize(WIDE + 20, 20);
+    assert_eq!((app.search_shown(), app.search_sel), (true, 3), "shown by the size");
+    // brought back by something else than a key, the mouse or the size: drawn and moved in
+    // on the list it has
+    app.resize(WIDE - 10, 20);
+    app.run(Command::SetText { rel: "B.md".into(), text: "nothing".into() });
+    assert_eq!((app.search_shown(), app.search_sel, results(&app)), (false, 3, 2));
+    app.focus = Focus::Tree;
+    let b = buffer(&app);
+    // (what was searched for is marked in every line found; the blanks before it only in the one selected)
+    let (x, y) = find(&b, "  needle").expect("the last result on the screen");
+    assert!(b[(x, y)].modifier.contains(ratatui::style::Modifier::REVERSED), "the last result is the one selected");
+    assert_eq!(app.selected().as_deref(), Some(Path::new("A.md")));
+    app.apply(crate::keys::Act::Up);
+    assert_eq!(app.search_sel, 0);
+}

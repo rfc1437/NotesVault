@@ -70,14 +70,18 @@ const EMBED_DEPTH: u8 = 1;
 /// `sel` is shown selected.
 #[cfg(test)]
 pub fn page(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Option<usize>) -> Page {
-    page_with(vault, rel, width, theme, sel, &[])
+    page_with(vault, rel, width, theme, sel, &[], &|r| vault.doc_text(r))
 }
 
+/// The text of a canvas or base, by its file: asked of whoever holds the documents
+/// (`App::doc_text`), so that one embedded is the document its own tab shows.
+pub type DocText<'a> = &'a dyn Fn(&Path) -> Option<String>;
+
 /// `page`, with what is folded at these lines of the note left out (`md::fold_end`; a
-/// callout's line opens or closes it).
-pub fn page_with(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Option<usize>, folds: &[usize]) -> Page {
+/// callout's line opens or closes it). `docs`: the text of a canvas or base embedded in it.
+pub fn page_with(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Option<usize>, folds: &[usize], docs: DocText) -> Page {
     let text = vault.note(rel).map(|n| n.text.as_str()).unwrap_or("");
-    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds, ix: None, this: rel };
+    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds, ix: None, this: rel, docs };
     let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
     b.blank_line();
@@ -91,9 +95,10 @@ pub fn page_with(vault: &Vault, rel: &Path, width: usize, theme: Theme, sel: Opt
 }
 
 /// The canvas `rel` (its text `text`) as an outline of its cards, `width` columns wide, the
-/// link `sel` selected: headed as what it is, its layout not shown.
-pub fn canvas_page(vault: &Vault, rel: &Path, text: &str, width: usize, theme: Theme, sel: Option<usize>) -> Page {
-    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel };
+/// link `sel` selected: headed as what it is, its layout not shown. `docs`: the text of a
+/// base embedded in a card of it.
+pub fn canvas_page(vault: &Vault, rel: &Path, text: &str, width: usize, theme: Theme, sel: Option<usize>, docs: DocText) -> Page {
+    let mut b = Builder { vault, theme, sel, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, docs };
     let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
     b.emit(&[piece(notes_core::i18n::tr("Outline of a canvas — its layout is not shown."), theme.dim(), None)], vec![], vec![]);
@@ -232,10 +237,14 @@ struct Builder<'a> {
     blank: bool,
     /// the lines of the note folded
     folds: &'a [usize],
-    /// the index of the vault for Bases, read once for the page where it embeds a base
+    /// the index of the vault for Bases, asked for once where the page shows a base (in a
+    /// code block, embedded, in a note or a canvas card embedded in it): the vault keeps it
+    /// (`Vault::base_index`), so a page made again reads no row that did not change
     ix: Option<std::rc::Rc<notes_core::bases::expr::Index>>,
     /// the note (or canvas) shown: what its embedded bases run for (`this`)
     this: &'a Path,
+    /// the text of a canvas or base embedded here
+    docs: DocText<'a>,
 }
 
 impl Builder<'_> {
@@ -498,7 +507,7 @@ impl Builder<'_> {
     fn base(&mut self, yaml: &str, view: Option<&str>) {
         let b = notes_core::bases::Base::parse(yaml);
         let vi = view.and_then(|v| b.views.iter().position(|x| x.name == v)).unwrap_or(0);
-        let ix = self.ix.get_or_insert_with(|| self.vault.base_index_now()).clone();
+        let ix = self.ix.get_or_insert_with(|| self.vault.base_index()).clone();
         let t = notes_core::bases::table::table(&b, vi, &ix, ix.rel_index(self.this), true);
         let room = self.width.saturating_sub(width(&self.pre));
         // the rows are links: which one is selected is known once they are counted
@@ -615,7 +624,7 @@ impl Builder<'_> {
                 let p = [piece(&notes_core::i18n::tr("“{}” could not be found.").replace("{}", target), th.dim().add_modifier(Modifier::ITALIC), None)];
                 self.emit(&p, vec![], vec![]);
             }
-            Embedded::Base => match rel.as_deref().and_then(|r| self.vault.doc_text(r)) {
+            Embedded::Base => match rel.as_deref().and_then(|r| (self.docs)(r)) {
                 Some(yaml) => {
                     let st = th.accent().add_modifier(Modifier::BOLD);
                     self.emit(&[piece(&format!("▦ {}", with_frag(&name)), st, None)], vec![], vec![]);
@@ -627,7 +636,7 @@ impl Builder<'_> {
             Embedded::Pdf => self.placeholder("PDF", &name),
             Embedded::Audio => self.placeholder("audio", &name),
             Embedded::Canvas if depth >= EMBED_DEPTH => self.placeholder("canvas", &name),
-            Embedded::Canvas => match rel.as_deref().and_then(|r| self.vault.doc_text(r)).and_then(|t| notes_core::canvas::canvas_doc(&t)) {
+            Embedded::Canvas => match rel.as_deref().and_then(|r| (self.docs)(r)).and_then(|t| notes_core::canvas::canvas_doc(&t)) {
                 Some(doc) => {
                     let (i, sel) = self.link(Target::Wiki(target.to_string()));
                     let st = th.accent().add_modifier(Modifier::BOLD);

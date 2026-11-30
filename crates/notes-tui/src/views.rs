@@ -86,7 +86,7 @@ impl App {
     /// vault or the view changed).
     pub fn base_table(&self) -> Option<Rc<Table>> {
         let bv = self.base_view()?;
-        let text = self.core.vault.doc_text(&bv.rel).unwrap_or_default();
+        let text = self.doc_text(&bv.rel).unwrap_or_default();
         let key = (bv.rel.clone(), bv.view, self.core.vault.made_from(), text.clone());
         if let Some((k, t)) = &*self.table.borrow()
             && *k == key
@@ -94,7 +94,7 @@ impl App {
             return Some(t.clone());
         }
         let b = notes_core::bases::Base::parse(&text);
-        let ix = self.core.vault.base_index_now();
+        let ix = self.core.vault.base_index();
         let t = Rc::new(notes_core::bases::table::table(&b, bv.view, &ix, None, false));
         *self.table.borrow_mut() = Some((key, t.clone()));
         Some(t)
@@ -446,18 +446,5 @@ impl App {
         self.tree_sel = Some(rel);
         let h = self.areas().and_then(|a| a.left).map_or(10, |r| crate::draw::list_area(r, true).height as usize).max(1);
         self.tree_top = keep_in_sight(self.tree_top, i, h);
-    }
-
-    /// The index of Bases kept up to date for what is shown (`Vault::base_index`): drawing
-    /// can only read it (`base_index_now`).
-    pub(crate) fn warm_index(&mut self) {
-        let wants = match self.core.ws.tab() {
-            Tab::Base(_) => true,
-            Tab::Note(rel) => self.core.vault.note(&rel).is_some_and(|n| n.text.contains("```base") || n.text.contains(".base")),
-            _ => false,
-        };
-        if wants {
-            self.core.vault.base_index();
-        }
     }
 }

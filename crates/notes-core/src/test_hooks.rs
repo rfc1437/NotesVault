@@ -24,6 +24,9 @@ thread_local! {
     // How often the vault was searched for the notes naming one without a link
     // (`Vault::unlinked_mentions`, where it is not known for that note and state).
     pub static MENTION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // How often the notes were searched for the lines of a query (`Vault::search_lines`, where
+    // they are not known for that query and state).
+    pub static LINE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Rows of notes read for the index of Bases (`Vault::base_index`).
     pub static BASE_INDEX_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Cards examined to find the ends of arrows (`canvas::by_id`).

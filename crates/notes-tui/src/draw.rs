@@ -246,7 +246,9 @@ fn left(f: &mut Frame, app: &App, r: Rect) {
             } else {
                 field(f, app, line, lead, &app.search, typing);
             }
-            side_list(f, app, inset(list, 1), app.search_rows(), app.search_sel, focused && !app.search_typing);
+            let rows = app.search_rows();
+            let sel = app.search_sel_in(&rows);
+            side_list(f, app, inset(list, 1), rows, sel, focused && !app.search_typing);
         }
     }
 }

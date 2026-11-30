@@ -222,7 +222,7 @@ fn first_item_of_an_empty_list_survives_save_and_rescan() {
 #[test]
 fn base_index_preserves_unicode_scalars_alongside_real_dates() {
     let src = "---\nlabel: 日本語日本語\nother: 🦊🦊🦊\nwhen: 2025-01-01T12:34:56\n---\nbody";
-    let (_vault, mut app) = Vault::open("unicode-base-index", &[("A.md", src.as_bytes())]);
+    let (_vault, app) = Vault::open("unicode-base-index", &[("A.md", src.as_bytes())]);
     let ix = app.core.vault.base_index();
     let props = &ix.rows[0].props;
     let get = |name| &props.iter().find(|(k, _)| k == name).unwrap().1;
@@ -311,7 +311,7 @@ fn checking_if_a_table_cell_is_editable_has_constant_allocation_cost() {
             (0..n).map(|i| format!("  - value-{i}\n")).collect::<String>()
         };
         let text = format!("---\nvalues:\n{property}---\nbody");
-        let (_vault, mut app) = Vault::open("cell-eligibility", &[("A.md", text.as_bytes())]);
+        let (_vault, app) = Vault::open("cell-eligibility", &[("A.md", text.as_bytes())]);
         let ix = app.core.vault.base_index();
         COUNT.set(Some(0));
         let editable = cell_key(&ix.rows[0], "note.values", false);
@@ -1097,7 +1097,7 @@ fn a_base_with_what_is_no_filter_shows_no_rows_and_says_why() {
 /// What a kanban board asks for after one gesture of the mouse: `add` (the plus of the
 /// column “todo”), `drag` (the card A into the column “done”), `open` (a click on A).
 fn board(embedded: bool, gesture: &str) -> Vec<&'static str> {
-    let (_vault, mut app) = Vault::open(&format!("board-{embedded}-{gesture}"), &[("A.md", &status("todo")), ("B.md", &status("done"))]);
+    let (_vault, app) = Vault::open(&format!("board-{embedded}-{gesture}"), &[("A.md", &status("todo")), ("B.md", &status("done"))]);
     let ctx = egui::Context::default();
     let mut base = Base::parse("views:\n  - type: kanban\n    name: Board\n    groupBy:\n      property: note.status\n      direction: DESC\n    order: [file.name]\n");
     let mut state = BaseUi::default();
@@ -1164,7 +1164,7 @@ fn export_csv_of_an_embedded_base_writes_the_file_the_user_chose() {
 fn file_embeds_are_the_embeds_markdown_draws_and_a_base_finds_notes_by_them() {
     let real = "![[Real.png]] and [[Plain]]\n\\`![[After escape.png|200]]\\` ![[Note#Heading]]\n\n| ![[Cell.png\\|100]] |\n";
     let code = "`![[Real.png]]` and ``a ` ![[Real.png]]``\n\n```md\n![[Real.png]]\n```\n\n~~~~\n![[Real.png]]\n~~~\n![[Real.png]]\n~~~~\n\n\\![[Real.png]] [[Real.png]] ![[ ]]\n";
-    let (_vault, mut app) = Vault::open("file-embeds", &[("Code.md", code.as_bytes()), ("Real.md", real.as_bytes())]);
+    let (_vault, app) = Vault::open("file-embeds", &[("Code.md", code.as_bytes()), ("Real.md", real.as_bytes())]);
     let ix = app.core.vault.base_index();
     let row = |name: &str| &ix.rows[ix.rel_index(Path::new(name)).unwrap()];
     assert_eq!(row("Real.md").embeds, ["Real.png", "After escape.png", "Note", "Cell.png"]);
