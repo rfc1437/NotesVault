@@ -10,7 +10,6 @@ use common::{ENTER, LEAVE, find, modes, pty, wait};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -184,24 +183,18 @@ fn a_signal_with_an_edit_that_can_be_kept_nowhere_ends_as_a_failure() {
         let _ = fs::remove_dir_all(data.join("recovery"));
         fs::write(data.join("recovery"), "").unwrap();
     }
-    fs::set_permissions(&run.vault, fs::Permissions::from_mode(0o555)).unwrap();
-    let writable = fs::write(run.vault.join("probe"), "").is_ok();
-    if !writable {
-        run.type_world();
-        run.signal(libc::SIGTERM);
-        let (status, after) = run.ended();
-        fs::set_permissions(&run.vault, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
-        assert!(after.contains("notes-vault-tui: the program ended with changes that could be saved nowhere, and they are lost:") && after.contains("“Welcome.md”"), "{after:?}");
-        assert_eq!(run.note(), "hello");
-        let names: Vec<_> = fs::read_dir(&run.vault).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["Welcome.md"]);
-    } else {
-        // (a user whom no permission keeps from writing: nothing to see here)
-        fs::set_permissions(&run.vault, fs::Permissions::from_mode(0o755)).unwrap();
-        run.signal(libc::SIGTERM);
-        run.ended();
-    }
+    run.type_world();
+    // A regular file in place of the vault prevents both the save and a sibling draft,
+    // including when the test runner has permission to bypass directory mode bits.
+    let moved = run.vault.with_extension("original");
+    fs::rename(&run.vault, &moved).unwrap();
+    fs::write(&run.vault, "blocked").unwrap();
+    run.signal(libc::SIGTERM);
+    let (status, after) = run.ended();
+    assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
+    assert!(after.contains("notes-vault-tui: the program ended with changes that could be saved nowhere, and they are lost:") && after.contains("“Welcome.md”"), "{after:?}");
+    assert_eq!(fs::read_to_string(moved.join("Welcome.md")).unwrap(), "hello");
+    assert_eq!(fs::read_to_string(&run.vault).unwrap(), "blocked");
     fs::remove_dir_all(&root).unwrap();
 }
 

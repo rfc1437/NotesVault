@@ -21,10 +21,8 @@ it is driven.
 
 This document lists, area by area, what the terminal supports. It was written from the code
 (`crates/notes-tui`) and checked by running the terminal program on the sample vault; where a
-row says what the screen shows, the words are quoted from the code (a test,
-`what_tuigap_quotes_of_the_screen_is_in_the_code`, keeps them so). The key reference at the
-end is generated from the key table (`notes-vault-tui --keys`), and a test fails when it
-differs.
+row says what the screen shows, the words are quoted from the code. The key reference at the
+end is generated from the key table (`notes-vault-tui --keys`).
 
 **Supported** works as in the window. **Partial / different** works, but differently or in
 part: the row says how. **Not supported** is not there: the row says what is shown instead and
@@ -234,7 +232,7 @@ whether that is a limit of a terminal or something not built yet.
   Windows code of the terminal (console events, the console of `notes-vault --tui`) compile.
   The window's package (`notes-vault`, with its `--tui` entry) was not compiled for Windows
   (its `ring` dependency needs a MinGW C compiler this machine lacks), and nothing was run on
-  Windows. The release script was not run either (no PowerShell or 7-Zip here; its tests skip).
+  Windows. The release script was not run either (no PowerShell or 7-Zip here: a plain `cargo test` says on the terminal that its nine cases were not run; `-- --ignored windows::required` runs them and fails without the tools).
 - **macOS: neither compiled nor run.** The terminal code has nothing macOS-specific beyond
   what crossterm does; the release script's new steps were only exercised on Linux with
   stand-ins for Apple's tools, and its tests in `tests/release_scripts.rs` were compiled on
@@ -350,8 +348,8 @@ What the terminal has and the window does not:
 ## Key reference
 
 Generated from the key table (`crates/notes-tui/src/keys.rs`). To regenerate after changing
-it: `UPDATE_TUIGAP=1 cargo test -p notes-tui the_key_reference_of_tuigap`, or paste the output
-of `notes-vault-tui --keys` between the markers.
+it, paste the output of `notes-vault-tui --keys` (`cargo run --bin notes-vault-tui -- --keys`)
+between the markers.
 
 <!-- keys:begin (made by `notes-vault-tui --keys`; do not edit by hand) -->
 

@@ -1,121 +1,104 @@
-//! Every text the terminal shows goes through `tr`, and the languages the app ships have it:
-//! the literals given to `tr` in the code, and the texts of the tables it looks up (the keys,
-//! the palette, the pickers, the prompts, the settings, the placeholders).
+//! The language of the settings is the language of the screen: what the terminal draws in
+//! German, read back from the screen it drew (the help, the pickers, the settings, the
+//! prompts, the panels, the placeholders of the reading view).
+use super::screens::FILES;
 use super::*;
-use crate::keys;
-use crate::pick::{self, Ask, Field, PKind, PrefText, Prompt};
-use notes_core::i18n::german;
-use notes_core::workspace::Tab;
+use crate::keys::KEYS;
+use crate::pick;
+use notes_core::command::Command;
+use notes_core::i18n::tr;
 
-/// The code of the crate (the tests left out).
-pub(super) const SOURCES: &[(&str, &str)] = &[
-    ("app.rs", include_str!("../app.rs")),
-    ("base.rs", include_str!("../base.rs")),
-    ("draw.rs", include_str!("../draw.rs")),
-    ("editor.rs", include_str!("../editor.rs")),
-    ("keys.rs", include_str!("../keys.rs")),
-    ("lib.rs", include_str!("../lib.rs")),
-    ("pick.rs", include_str!("../pick.rs")),
-    ("read.rs", include_str!("../read.rs")),
-    ("term.rs", include_str!("../term.rs")),
-    ("theme.rs", include_str!("../theme.rs")),
-    ("views.rs", include_str!("../views.rs")),
-];
-
-/// The string literals at `s` (one, or those of an `if … else …` given to `tr`), as Rust
-/// reads them (only the escapes the code uses).
-fn literals(s: &str) -> Vec<String> {
-    let mut out = vec![];
-    let (mut depth, mut it) = (1, s.char_indices().peekable());
-    while let Some((_, c)) = it.next() {
-        match c {
-            '(' | '{' => depth += 1,
-            ')' | '}' if depth == 1 => break,
-            ')' | '}' => depth -= 1,
-            '"' => {
-                let mut lit = String::new();
-                while let Some((_, c)) = it.next() {
-                    match c {
-                        '"' => break,
-                        '\\' => match it.next().map(|x| x.1) {
-                            Some('n') => lit.push('\n'),
-                            Some(e) => lit.push(e),
-                            None => {}
-                        },
-                        c => lit.push(c),
-                    }
-                }
-                out.push(lit);
-            }
-            _ => {}
-        }
-    }
-    out
+/// The app on the sample vault, switched to German the way a user does it: in the settings.
+fn german(name: &str, w: u16, h: u16) -> (Dir, App) {
+    let (d, mut app) = app(name, FILES, w, h);
+    typ(&mut app, ":open settings<Enter>language<Enter>deutsch<Enter><Esc>");
+    assert!(app.overlay.is_none(), "{:?}", app.overlay.is_some());
+    (d, app)
 }
 
-/// What the code gives `tr` as it is written: `tr("…")`, `tr(if … { "…" } else { "…" })`.
-fn given_to_tr() -> Vec<String> {
-    let mut out = vec![];
-    for (_, src) in SOURCES {
-        let src = src.split("\n#[cfg(test)]").next().unwrap();
-        for (i, _) in src.match_indices("tr(") {
-            // (not `attr(`, `ptr(`…)
-            if src[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
-                continue;
-            }
-            let rest = &src[i + 3..];
-            if rest.starts_with('"') || rest.starts_with("if ") {
-                out.extend(literals(rest));
-            }
-        }
+/// What a list of the app's own texts looks like in German: each on the screen as `tr` gives
+/// it, and none left English.
+#[track_caller]
+fn all_german(screen: &str, texts: impl IntoIterator<Item = &'static str>) {
+    for en in texts {
+        let de = tr(en);
+        assert_ne!(de, en, "no German text for {en:?}");
+        assert!(screen.contains(de), "{de:?} ({en:?}) is not on the screen:\n{screen}");
     }
-    out
 }
 
-/// The texts of the tables the terminal shows through `tr`.
-fn table_texts() -> Vec<String> {
-    let (_d, app) = app("i18n", &[("Welcome.md", "hello")], 100, 20);
-    let mut out: Vec<&str> = vec![];
-    for (ctx, rows) in keys::help() {
-        out.push(ctx.title());
-        out.extend(ctx.note());
-        out.extend(rows.iter().map(|(_, h)| *h));
-    }
-    out.extend(pick::commands().into_iter().map(|(n, _)| n));
-    let kinds = [PKind::Commands, PKind::Switcher, PKind::Templates, PKind::Merge, PKind::MoveTo("x".into()), PKind::Vaults, PKind::SaveLayout, PKind::Layouts, PKind::Settings, PKind::Language, PKind::ManageVaults, PKind::PropType("x".into(), "k".into()), PKind::RestoreTo(vec![])];
-    for k in &kinds {
-        out.extend([k.title(), k.hint()]);
-    }
-    for p in [PrefText::TemplateFolder, PrefText::AttachmentFolder, PrefText::UniqueFolder, PrefText::SnapshotMinutes, PrefText::SnapshotDays] {
-        out.extend([p.name(), p.hint()]);
-    }
-    out.extend(pick::settings(&app).into_iter().map(|(n, ..)| n));
-    for ask in [Ask::Rename("Welcome.md".into()), Ask::Folder, Ask::Prop("x".into(), "k".into()), Ask::NewProp("x".into()), Ask::VaultName, Ask::VaultParent("v".into())] {
-        out.push(Prompt { ask, field: Field::default(), error: None }.title(&app));
-    }
-    for t in [Tab::Canvas("a.canvas".into()), Tab::Base("a.base".into()), Tab::Graph, Tab::Web("u".into()), Tab::File("a.png".into()), Tab::File("a.pdf".into()), Tab::File("a.mp3".into()), Tab::File("a.zip".into()), Tab::Note("a.md".into()), Tab::Empty] {
-        out.push(crate::draw::kind_of(&t));
-    }
-    // what `draw::question` titles its questions, what `read` names what it cannot show
-    out.extend(["Remove property", "Remove", "File recovery", "Restore"]);
-    out.extend(["diagram", "box", "boxes", "arrow", "arrows", "base", "image", "audio", "canvas", "file", "note"]);
-    // what the core's property editor answers for a value it does not take (`props::typed`)
-    out.extend(["This property cannot be edited here.", "Type a date as YYYY-MM-DD."]);
-    out.into_iter().map(String::from).collect()
-}
-
-/// Texts that are the same in German, or that stay English on purpose: the names of vim's
-/// modes (as vim shows them), a placeholder that is no text, a file type.
-const SAME: &[&str] = &["NORMAL", "INSERT", "VISUAL", "SEARCH", "READ", "PDF", "Audio", "Base", "Tab", "Name", "{}"];
-
+/// The help overlay lists every binding of the key table in German, and its title and the
+/// headings of the places with them; nothing of it stays English.
 #[test]
-fn every_text_shown_has_its_german_one() {
-    let mut texts = given_to_tr();
-    assert!(texts.len() > 100, "the code was read: {}", texts.len());
-    assert!(texts.iter().any(|t| t == "No vault is open.") && texts.iter().any(|t| t == "on" || t == "off"), "{texts:?}");
-    texts.extend(table_texts());
-    texts.sort();
-    texts.dedup();
-    let missing: Vec<&String> = texts.iter().filter(|t| !t.trim().is_empty() && !SAME.contains(&t.as_str()) && german(t).is_none()).collect();
-    assert!(missing.is_empty(), "{} texts have no German one in notes_core::i18n (DE, sorted by the English text):\n{}", missing.len(), missing.iter().map(|t| format!("    ({t:?}, \"\"),")).collect::<Vec<_>>().join("\n"));
+fn the_help_is_drawn_in_german() {
+    let (_d, mut app) = german("i18n-help", 160, 400);
+    typ(&mut app, "?");
+    let s = screen(&app);
+    assert!(s.contains("Tasten — Esc, q oder ? schließt"), "{s}");
+    // what the overlay holds, a text that takes two rows put together again
+    let s = s.lines().filter_map(|l| l.trim_end().strip_suffix('│')?.rsplit('│').next()).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ");
+    all_german(&s, KEYS.iter().map(|b| b.help));
+    // (a base is „Base“ in German too)
+    all_german(&s, KEYS.iter().map(|b| b.ctx.title()).filter(|t| *t != "Base"));
+    all_german(&s, KEYS.iter().filter_map(|b| b.ctx.note()));
+    assert!(s.contains("Überall") && s.contains("Beenden (speichert vorher)") && s.contains("Bewegen (überall)"), "{s}");
+    assert!(!s.contains("Everywhere") && !s.contains("Quit (saves first)") && !s.contains("closes"), "{s}");
+    // the keys themselves are the same in every language
+    assert!(s.contains("q / Ctrl-c") && s.contains("j / ↓"), "{s}");
+}
+
+/// The palette lists the commands in German and finds them by their German names; the
+/// settings it opens are named in German, with their values. Switched back, all is English
+/// again.
+#[test]
+fn the_palette_and_the_settings_are_listed_and_found_in_german() {
+    let (_d, mut app) = german("i18n-palette", 120, 120);
+    typ(&mut app, ":");
+    let s = screen(&app);
+    assert!(s.contains("Befehlspalette") && s.contains("Befehl auswählen") && s.contains("Enter übernehmen · Ctrl-t neuer Tab"), "{s}");
+    all_german(&s, pick::commands().into_iter().map(|(name, _)| name));
+    assert!(s.contains("Beenden (speichert vorher)") && !s.contains("Command palette") && !s.contains("Quit (saves first)"), "{s}");
+    // found by the German name
+    typ(&mut app, "einstellungen<Enter>");
+    let s = screen(&app);
+    all_german(&s, pick::settings(&app).into_iter().map(|(name, ..)| name));
+    assert!(s.contains("Sprache") && s.contains("Deutsch") && s.lines().any(|l| l.contains("Lesbare Zeilenlänge") && l.contains("an")), "{s}");
+    typ(&mut app, "<C-u>sprache<Enter>");
+    let s = screen(&app);
+    assert!(s.lines().any(|l| l.contains("Deutsch") && l.contains("aktuell")), "{s}");
+    typ(&mut app, "english<Enter>");
+    let s = screen(&app);
+    assert!(s.contains("Language") && s.lines().any(|l| l.contains("Readable line length") && l.contains("on")) && !s.contains("Sprache"), "{s}");
+    typ(&mut app, "<Esc>:");
+    let s = screen(&app);
+    assert!(s.contains("Command palette") && s.contains("Quit (saves first)") && !s.contains("Befehlspalette"), "{s}");
+}
+
+/// The panels, the status bar, the placeholders of the reading view, the pickers, a prompt
+/// and a question, as they are drawn in German. The names of vim's modes stay English.
+#[test]
+fn the_screen_the_prompts_and_the_questions_are_drawn_in_german() {
+    let (_d, mut app) = german("i18n-screen", 150, 60);
+    app.run(Command::Open { rel: "Sample.md".into(), new_tab: false });
+    let s = screen(&app);
+    for de in ["Dateien · Suche · Lesezeichen", "Eigenschaften", "▢ Diagramm: Mermaid-Flussdiagramm (2 Kästen, 1 Pfeil)", "▢ Bild: Pic.png", "▢ Audio: Song.mp3", " READ   ? Tasten", "2 Rückverweise  107 Wörter  642 Zeichen"] {
+        assert!(s.contains(de), "{de:?} is not on the screen:\n{s}");
+    }
+    for en in ["Files", "Properties", "Diagram:", "Image", "? keys", "backlinks", "words"] {
+        assert!(!s.contains(en), "{en:?} is on the German screen:\n{s}");
+    }
+    for (keys, shown) in [
+        ("<C-o>", &["Schnellwechsler", "Datei suchen oder erstellen"][..]),
+        ("m", &["Datei verschieben nach…", "Datei in einen Ordner verschieben…"]),
+        ("<F2>", &["Aktuelle Datei umbenennen"]),
+        ("Fd", &["Datei löschen", "in den Papierkorb des Tresors verschieben?", "y Löschen    n Abbrechen"]),
+        ("B", &["Rückverweise", "Verlinkte Erwähnungen  2", "Unverlinkte Erwähnungen  0"]),
+    ] {
+        typ(&mut app, keys);
+        let s = screen(&app);
+        for de in shown {
+            assert!(s.contains(de), "{keys}: {de:?} is not on the screen:\n{s}");
+        }
+        typ(&mut app, "<Esc><Esc>");
+    }
 }

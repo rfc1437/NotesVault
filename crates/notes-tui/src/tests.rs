@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 mod bases;
 mod cards;
-mod docs;
+mod cli;
 mod editor;
 mod effects;
 mod files;

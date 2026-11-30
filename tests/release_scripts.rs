@@ -3,6 +3,18 @@
 //! A stand-in `cargo` plays the build.
 //! What they publish in `dist` is replaced only by a run that got through: one that fails leaves
 //! what was there as it was, and nothing half made.
+//!
+//! The scripts are run for real, so these tests need the tools the scripts need: the macOS ones
+//! macOS (`lipo`, `codesign`, `hdiutil`), the Windows ones a PowerShell and a 7-Zip (`NV_PWSH`,
+//! `NV_7Z`, or `pwsh` and `7zz`/`7z` on the PATH). A plain `cargo test` runs the macOS ones on
+//! macOS and reports them as ignored elsewhere, with what they need. The Windows ones it runs
+//! in the one test `windows::cases_where_powershell_and_7zip_are` wherever both tools are, on
+//! any Unix; where one is missing that test runs none and writes so to the terminal (not held
+//! back by the harness), naming each case not run. A CI that must run them asks for each alone, the tools required:
+//!
+//!     cargo test --test release_scripts -- --ignored windows::required
+//!
+//! and a case whose tools are missing then fails and says which.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -72,7 +84,6 @@ echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x#notes-va
 echo '{"reason":"build-finished","success":true}'
 "#;
 
-#[cfg(target_os = "macos")]
 mod macos {
     use super::*;
 
@@ -134,6 +145,7 @@ cp "$FAKE_SLICES/$slice" "$tui"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn app_holds_the_executable_cargo_built_not_a_stale_one() {
         let (root, packed, tui) = release("mac", false);
         assert_eq!(packed, "x86_64", "the stale target/release/notes-vault is arm64");
@@ -142,6 +154,7 @@ cp "$FAKE_SLICES/$slice" "$tui"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn universal_app_merges_what_cargo_built_in_a_custom_target_directory() {
         let (root, packed, tui) = release("mac universal", true);
         for packed in [packed, tui] {
@@ -155,6 +168,7 @@ cp "$FAKE_SLICES/$slice" "$tui"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn a_build_that_reports_no_terminal_program_packs_nothing() {
         let root = fixture("mac no tui", &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
@@ -164,6 +178,7 @@ cp "$FAKE_SLICES/$slice" "$tui"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn a_build_that_reports_no_executable_packs_nothing() {
         let root = fixture("mac silent", "#!/bin/bash\necho '{\"reason\":\"build-finished\",\"success\":true}'\n");
         fs::create_dir_all(root.join("target/release")).unwrap();
@@ -174,6 +189,7 @@ cp "$FAKE_SLICES/$slice" "$tui"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn a_build_that_fails_packs_nothing_though_it_reported_an_executable() {
         let root = fixture("mac failed", &format!("{CARGO}{REPORT}echo 'error: could not compile' >&2\nexit 101\n"));
         let slices = slices(&root);
@@ -242,6 +258,7 @@ PATH="${PATH#*:}" exec python3 "$@"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn a_release_that_fails_at_the_image_or_at_publishing_keeps_what_was_published_and_leaves_nothing_half_made() {
         let dmg = format!("NotesVault-{}.dmg", version());
         for (fail, says) in [("create", "hdiutil: create failed"), ("verify", "image verification failed"), ("sign", "codesign: cannot sign the image"), ("notarize", "notarytool: rejected"), ("staple", "stapler: no ticket"), ("rename-dmg", "could not publish"), ("rename-app", "could not publish")] {
@@ -261,6 +278,7 @@ PATH="${PATH#*:}" exec python3 "$@"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn failed_rollback_keeps_the_previous_app_and_reports_its_folder() {
         let (root, o) = publish("mac rollback", true, "rollback");
         assert!(!o.status.success());
@@ -272,6 +290,7 @@ PATH="${PATH#*:}" exec python3 "$@"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn a_release_does_not_publish_over_something_of_another_kind() {
         let dmg = format!("NotesVault-{}.dmg", version());
         // a folder where the image goes, then a file where the app goes
@@ -296,6 +315,7 @@ PATH="${PATH#*:}" exec python3 "$@"
     }
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn a_release_that_gets_through_replaces_what_was_published() {
         let (root, o) = publish("mac replace", true, "");
         assert!(o.status.success(), "{}", said(&o));
@@ -311,7 +331,9 @@ PATH="${PATH#*:}" exec python3 "$@"
 }
 
 /// The Windows script, run by a PowerShell on this machine: `NV_PWSH` or `pwsh` on the PATH, with
-/// a 7-Zip from `NV_7Z` or the PATH. Without both there is nothing to run it with.
+/// a 7-Zip from `NV_7Z` or the PATH. Without both there is nothing to run it with:
+/// `cases_where_powershell_and_7zip_are` then runs none and says so on the terminal, and the
+/// cases asked for alone (`required`) fail.
 mod windows {
     use super::*;
 
@@ -344,6 +366,84 @@ esac
         env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
     }
 
+    /// The PowerShell and the 7-Zip to run the script with, or which of the two is missing.
+    fn tools() -> Result<(PathBuf, PathBuf), String> {
+        match (tool("NV_PWSH", &["pwsh"]), tool("NV_7Z", &["7zz", "7z"])) {
+            (Some(pwsh), Some(seven)) => Ok((pwsh, seven)),
+            (pwsh, seven) => {
+                let mut missing = vec![];
+                if pwsh.is_none() {
+                    missing.push("no PowerShell (NV_PWSH, or pwsh on the PATH)");
+                }
+                if seven.is_none() {
+                    missing.push("no 7-Zip (NV_7Z, or 7zz or 7z on the PATH)");
+                }
+                Err(format!("{} here", missing.join(" and ")))
+            }
+        }
+    }
+
+    /// The cases, run by the test `cases_where_powershell_and_7zip_are`, and each also as a
+    /// test of its own in `required`.
+    macro_rules! cases {
+        ($($case:ident),* $(,)?) => {
+            const CASES: &[(&str, fn())] = &[$((stringify!($case), $case as fn())),*];
+
+            /// Each case alone, for a CI that must run them: ignored by a plain `cargo test`
+            /// (where `cases_where_powershell_and_7zip_are` runs them, the tools there), and
+            /// failing without the tools.
+            mod required {
+                $(
+                    #[test]
+                    #[ignore = "run by windows::cases_where_powershell_and_7zip_are when both are here; alone, tools required: --ignored windows::required"]
+                    fn $case() {
+                        super::$case()
+                    }
+                )*
+            }
+        };
+    }
+
+    cases![
+        archive_holds_the_executable_and_loader_cargo_built_not_stale_ones,
+        a_build_that_reports_no_terminal_program_publishes_nothing,
+        loader_is_taken_from_the_webview2_build_when_none_lies_beside_the_executable,
+        loader_of_this_build_goes_before_one_lying_beside_the_executable,
+        gnu_release_without_a_loader_fails_and_says_where_it_looked,
+        a_release_that_fails_at_packing_testing_or_listing_keeps_the_archive_that_was_there,
+        a_release_that_cannot_put_its_archive_in_place_keeps_the_archive_that_was_there,
+        a_release_does_not_publish_into_a_folder_that_has_the_name_of_the_archive,
+        a_release_that_gets_through_replaces_the_archive_that_was_there,
+    ];
+
+    /// Every case where a PowerShell and a 7-Zip are, one after the other, each said as it
+    /// ends; all are run though one fails, and then this fails. Without the tools none is run,
+    /// and that is written to the terminal itself (past the test harness, which would keep it
+    /// from view for a test that passes), with the cases not run and what they need.
+    #[test]
+    fn cases_where_powershell_and_7zip_are() {
+        use std::io::Write;
+        let say = |line: String| {
+            let _ = writeln!(std::io::stderr().lock(), "release_scripts windows: {line}");
+        };
+        if let Err(missing) = tools() {
+            say(format!("NOT RUN, {missing}: {} cases of the Windows release script", CASES.len()));
+            for (name, _) in CASES {
+                say(format!("  not run: {name}"));
+            }
+            return;
+        }
+        let mut failed = vec![];
+        for (name, case) in CASES {
+            let ok = std::panic::catch_unwind(case).is_ok();
+            say(format!("{} {name}", if ok { "ok    " } else { "FAILED" }));
+            if !ok {
+                failed.push(*name);
+            }
+        }
+        assert!(failed.is_empty(), "{} of {} cases failed: {failed:?}", failed.len(), CASES.len());
+    }
+
     /// The 7-Zip of this machine, which fails at the step named in `FAKE_FAIL`; packing that
     /// fails leaves half an archive. With `gone` the new archive is listed, the last thing before
     /// it is published, and then is not there to be published.
@@ -359,7 +459,7 @@ exec "$REAL_7Z" "$@"
 
     const OLD_ARCHIVE: &str = "previous archive";
 
-    fn release(name: &str, loader: &str) -> Option<Result<Vec<(String, String)>, String>> {
+    fn release(name: &str, loader: &str) -> Result<Vec<(String, String)>, String> {
         release_over(name, loader, "", "")
     }
 
@@ -367,11 +467,8 @@ exec "$REAL_7Z" "$@"
     /// `file`), a folder of that name (`dir`) or nothing, with a 7-Zip that fails at the step
     /// `fail` (`a`, `t`, `l`, `gone`; none when empty), or a build that reports no terminal
     /// program (`no-tui`). The files of the archive it made, or what it said.
-    fn release_over(name: &str, loader: &str, prior: &str, fail: &str) -> Option<Result<Vec<(String, String)>, String>> {
-        let (Some(pwsh), Some(seven)) = (tool("NV_PWSH", &["pwsh"]), tool("NV_7Z", &["7zz", "7z"])) else {
-            eprintln!("skipped: no PowerShell (NV_PWSH) or 7-Zip (NV_7Z) here");
-            return None;
-        };
+    fn release_over(name: &str, loader: &str, prior: &str, fail: &str) -> Result<Vec<(String, String)>, String> {
+        let (pwsh, seven) = tools().unwrap_or_else(|missing| panic!("{missing}"));
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         // what an earlier build left where the script used to look
         let stale = root.join("target/x86_64-pc-windows-gnu/release");
@@ -416,16 +513,15 @@ exec "$REAL_7Z" "$@"
             Err(said(&o))
         };
         fs::remove_dir_all(root).unwrap();
-        Some(result)
+        result
     }
 
     fn packed(files: &[(String, String)], name: &str) -> String {
         files.iter().find(|f| f.0 == name).unwrap_or_else(|| panic!("{name} is not in {:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>())).1.clone()
     }
 
-    #[test]
     fn archive_holds_the_executable_and_loader_cargo_built_not_stale_ones() {
-        let Some(files) = release("win beside", "beside") else { return };
+        let files = release("win beside", "beside");
         let files = files.unwrap();
         assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["LICENSE", "README.md", "WebView2Loader.dll", "notes-vault-tui.exe", "notes-vault.exe"]);
         assert_eq!(packed(&files, "notes-vault.exe"), "built now");
@@ -433,64 +529,56 @@ exec "$REAL_7Z" "$@"
         assert_eq!(packed(&files, "WebView2Loader.dll"), "loader beside");
     }
 
-    #[test]
     fn a_build_that_reports_no_terminal_program_publishes_nothing() {
-        let Some(result) = release_over("win no tui", "beside", "file", "no-tui") else { return };
+        let result = release_over("win no tui", "beside", "file", "no-tui");
         let said = result.unwrap_err();
         assert!(said.contains("cargo reported no notes-vault-tui executable"), "{said}");
     }
 
-    #[test]
     fn loader_is_taken_from_the_webview2_build_when_none_lies_beside_the_executable() {
-        let Some(files) = release("win crate", "crate") else { return };
+        let files = release("win crate", "crate");
         let files = files.unwrap();
         assert_eq!(packed(&files, "notes-vault.exe"), "built now");
         assert_eq!(packed(&files, "WebView2Loader.dll"), "loader of crate");
     }
 
-    #[test]
     fn loader_of_this_build_goes_before_one_lying_beside_the_executable() {
-        let Some(files) = release("win both", "both") else { return };
+        let files = release("win both", "both");
         assert_eq!(packed(&files.unwrap(), "WebView2Loader.dll"), "loader of crate");
     }
 
-    #[test]
     fn gnu_release_without_a_loader_fails_and_says_where_it_looked() {
-        let Some(result) = release("win none", "none") else { return };
+        let result = release("win none", "none");
         let said = result.unwrap_err();
         assert!(said.contains("WebView2Loader.dll is missing") && said.contains("x86_64-pc-windows-gnu/release/WebView2Loader.dll"), "{said}");
     }
 
-    #[test]
     fn a_release_that_fails_at_packing_testing_or_listing_keeps_the_archive_that_was_there() {
         for fail in ["a", "t", "l"] {
             for prior in ["file", ""] {
-                let Some(result) = release_over(&format!("win {fail} {prior}"), "beside", prior, fail) else { return };
+                let result = release_over(&format!("win {fail} {prior}"), "beside", prior, fail);
                 let said = result.unwrap_err();
                 assert!(said.contains(&format!("7-Zip: cannot {fail}")) && said.contains("exit code 2"), "{said}");
             }
         }
     }
 
-    #[test]
     fn a_release_that_cannot_put_its_archive_in_place_keeps_the_archive_that_was_there() {
         for prior in ["file", ""] {
-            let Some(result) = release_over(&format!("win gone {prior}"), "beside", prior, "gone") else { return };
+            let result = release_over(&format!("win gone {prior}"), "beside", prior, "gone");
             let said = result.unwrap_err();
             assert!(said.contains("notes-vault.exe") && !said.contains("==> Done"), "it failed after the listing: {said}");
         }
     }
 
-    #[test]
     fn a_release_does_not_publish_into_a_folder_that_has_the_name_of_the_archive() {
-        let Some(result) = release_over("win dir", "beside", "dir", "") else { return };
+        let result = release_over("win dir", "beside", "dir", "");
         let said = result.unwrap_err();
         assert!(said.contains("is not a file"), "{said}");
     }
 
-    #[test]
     fn a_release_that_gets_through_replaces_the_archive_that_was_there() {
-        let Some(files) = release_over("win replace", "beside", "file", "") else { return };
+        let files = release_over("win replace", "beside", "file", "");
         assert_eq!(packed(&files.unwrap(), "notes-vault.exe"), "built now");
     }
 }

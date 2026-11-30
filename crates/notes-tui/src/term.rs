@@ -961,75 +961,79 @@ mod tests {
         assert!(matches!(app.core.vault.spares(), [s] if s.vault == v && s.at == v.join("Welcome (unsaved draft).md")), "{:?}", app.core.vault.spares());
     }
 
-    /// A folder that takes no writes for as long as this lives.
-    #[cfg(unix)]
-    struct Shut(PathBuf);
+    /// The folder `dir` moved aside to `moved` and a plain file put where it was, for as long
+    /// as this lives: nothing can be written into the folder by its path, whoever runs the
+    /// tests (root too, whom no mode keeps out), and what was in it stays as it was at
+    /// `moved`. Dropped, the folder is put back.
+    struct Blocked {
+        dir: PathBuf,
+        moved: PathBuf,
+    }
 
-    #[cfg(unix)]
-    impl Shut {
-        /// None for a user whom no permission keeps from writing.
-        fn new(dir: &Path) -> Option<Shut> {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
-            let shut = Shut(dir.to_path_buf());
-            let probe = dir.join("probe");
-            if fs::write(&probe, "").is_ok() {
-                fs::remove_file(probe).unwrap();
-                return None;
-            }
-            Some(shut)
+    impl Blocked {
+        fn new(dir: &Path) -> Blocked {
+            let moved = dir.with_file_name(format!("{} (moved aside)", dir.file_name().unwrap().to_string_lossy()));
+            fs::rename(dir, &moved).unwrap();
+            fs::write(dir, "a file where the folder was").unwrap();
+            assert!(fs::write(dir.join("probe"), "").is_err(), "a file stands where the folder was");
+            Blocked { dir: dir.to_path_buf(), moved }
         }
     }
 
-    #[cfg(unix)]
-    impl Drop for Shut {
+    impl Drop for Blocked {
         fn drop(&mut self) {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            let _ = fs::remove_file(&self.dir);
+            let _ = fs::rename(&self.moved, &self.dir);
         }
     }
 
     /// A stop with an edit that can be written nowhere, not to its file, not as a draft
     /// next to it and not with the snapshots: the program is not stopped, and says so. The
     /// edit stays here, and once it can be saved the stop goes through.
-    #[cfg(unix)]
     #[test]
     fn a_stop_is_refused_while_an_edit_can_be_kept_nowhere() {
-        let (d, mut app) = app("stop-nowhere", &[("Welcome.md", "hello")], 80, 12);
-        let v = d.vault();
+        let (d, mut app) = app("stop-nowhere", &[("Sub/Welcome.md", "hello")], 80, 12);
+        let (v, sub) = (d.vault(), d.vault().join("Sub"));
+        app.run(Command::Open { rel: "Sub/Welcome.md".into(), new_tab: false });
         // the folder of the snapshots cannot be made: a file stands where it would be
         fs::create_dir_all(d.0.join("data")).unwrap();
         fs::write(d.0.join("data").join("recovery"), "").unwrap();
         typ(&mut app, "eA world<Esc>");
-        let Some(shut) = Shut::new(&v) else { return };
+        let blocked = Blocked::new(&sub);
         typ(&mut app, "<C-z>");
         assert!(!stop(&mut app, |_| panic!("stopped with an edit kept nowhere")));
         assert!(!app.suspend && !app.quit);
         let m = app.msg.clone().expect("why");
-        assert!(m.error && m.text.starts_with("Not stopped: an edit could be kept nowhere.") && m.text.contains("“Welcome.md” could not be saved anywhere"), "{m:?}");
+        assert!(m.error && m.text.starts_with("Not stopped: an edit could be kept nowhere.") && m.text.contains("“Sub/Welcome.md” could not be saved anywhere"), "{m:?}");
         assert!(screen(&app).contains("Not stopped: an edit could be kept nowhere."), "{}", screen(&app));
-        assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")) && app.core.vault.spares().is_empty());
-        assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world");
-        assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello");
+        assert!(app.core.vault.dirty().contains_key(Path::new("Sub/Welcome.md")) && app.core.vault.spares().is_empty());
+        assert_eq!(app.core.vault.note(Path::new("Sub/Welcome.md")).unwrap().text, "hello world");
+        // nothing written anywhere: the note as it was, in its folder moved aside
+        assert_eq!(names(&v), ["Sub", "Sub (moved aside)"]);
+        assert_eq!(names(&blocked.moved), ["Welcome.md"]);
+        assert_eq!(fs::read_to_string(blocked.moved.join("Welcome.md")).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(&sub).unwrap(), "a file where the folder was");
         // a signal is refused as the key is
         take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
         assert!(!stop(&mut app, |_| panic!("stopped with an edit kept nowhere")));
-        drop(shut);
+        assert_eq!(fs::read_to_string(blocked.moved.join("Welcome.md")).unwrap(), "hello");
+        drop(blocked);
         typ(&mut app, "A!<Esc><C-z>");
-        assert!(stop(&mut app, |_| assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello world!")));
-        assert!(app.core.vault.dirty().is_empty() && names(&v) == ["Welcome.md"]);
+        assert!(stop(&mut app, |_| assert_eq!(fs::read_to_string(sub.join("Welcome.md")).unwrap(), "hello world!")));
+        assert!(app.core.vault.dirty().is_empty() && app.core.vault.spares().is_empty());
+        assert_eq!((names(&v), names(&sub)), (vec!["Sub".to_string()], vec!["Welcome.md".to_string()]));
     }
 
     /// A stop with an edit whose save fails and that takes no draft next to its file: it is
     /// kept with the snapshots, once for the same text, and stays pending here; the save
     /// goes through when it can.
-    #[cfg(unix)]
     #[test]
     fn a_stop_with_a_failed_save_keeps_the_edit_with_the_snapshots() {
-        let (d, mut app) = app("stop-snapshot", &[("Welcome.md", "hello")], 80, 12);
-        let v = d.vault();
+        let (d, mut app) = app("stop-snapshot", &[("Sub/Welcome.md", "hello")], 80, 12);
+        let (v, sub) = (d.vault(), d.vault().join("Sub"));
+        app.run(Command::Open { rel: "Sub/Welcome.md".into(), new_tab: false });
         typ(&mut app, "eA world<Esc>");
-        let Some(shut) = Shut::new(&v) else { return };
+        let blocked = Blocked::new(&sub);
         let mut kept = vec![];
         for round in 0..2 {
             typ(&mut app, "<C-z>");
@@ -1038,16 +1042,18 @@ mod tests {
                 assert!(!s.draft && s.at.starts_with(d.0.join("data").join("recovery")) && fs::read_to_string(&s.at).unwrap() == "hello world", "{s:?}");
                 kept.push(s.at.clone());
             }));
-            assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")), "{round}");
-            assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world");
-            assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello");
+            assert!(app.core.vault.dirty().contains_key(Path::new("Sub/Welcome.md")), "{round}");
+            assert_eq!(app.core.vault.note(Path::new("Sub/Welcome.md")).unwrap().text, "hello world");
+            assert_eq!(names(&v), ["Sub", "Sub (moved aside)"], "{round}");
+            assert_eq!(names(&blocked.moved), ["Welcome.md"], "{round}");
+            assert_eq!(fs::read_to_string(blocked.moved.join("Welcome.md")).unwrap(), "hello", "{round}");
         }
         assert_eq!(kept[0], kept[1], "one copy of one text");
         assert_eq!(names(kept[0].parent().unwrap()).len(), 1);
-        drop(shut);
+        drop(blocked);
         typ(&mut app, "<C-s>");
         assert!(app.core.vault.dirty().is_empty());
-        assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello world");
-        assert_eq!(names(&v), ["Welcome.md"]);
+        assert_eq!(fs::read_to_string(sub.join("Welcome.md")).unwrap(), "hello world");
+        assert_eq!((names(&v), names(&sub)), (vec!["Sub".to_string()], vec!["Welcome.md".to_string()]));
     }
 }

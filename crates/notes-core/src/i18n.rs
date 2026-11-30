@@ -40,12 +40,6 @@ pub fn tr(en: &str) -> &str {
     }
 }
 
-/// The German text of `en`, where the table has one: for the tests of a frontend, which cannot
-/// switch the language of the whole program while other tests run.
-pub fn german(en: &str) -> Option<&'static str> {
-    DE.binary_search_by(|(k, _)| (*k).cmp(en)).ok().map(|i| DE[i].1)
-}
-
 // sorted by the English text
 static DE: &[(&str, &str)] = &[
     ("(c) → ©, (r) → ®, (tm) → ™, -> → →, <- → ←, ... → …", "(c) → ©, (r) → ®, (tm) → ™, -> → →, <- → ←, ... → …"),
