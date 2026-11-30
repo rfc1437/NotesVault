@@ -65,6 +65,15 @@ impl App {
         self.panes[i] = p;
     }
 
+    /// What "Copy path" offers for the file `rel`: the link that opens it from anywhere, its
+    /// path in the vault, and its whole path. That one is where the file is, in the vault's
+    /// folder (`Vault::folder`): the path the vault is shown under can be a link, which
+    /// leads to another folder's file of that name once it is pointed elsewhere.
+    pub(crate) fn copy_paths(&self, rel: &Path) -> [(&'static str, String); 3] {
+        let folder = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
+        [("Copy NotesVault URL", self.uri_for(rel)), ("Copy relative path", rel_str(rel)), ("Copy absolute path", folder.join(rel).display().to_string())]
+    }
+
     /// Every tab that is shown: in all panes and windows.
     #[cfg(test)]
     pub(crate) fn each_shown_tab(&mut self, f: &mut dyn FnMut(&mut Tab)) {
@@ -495,12 +504,7 @@ impl App {
                         }
                         ui.separator();
                         ui.menu_button(tr("Copy path"), |ui| {
-                            let vault = self.core.vault.root.clone().unwrap_or_default();
-                            for (label, text) in [
-                                ("Copy NotesVault URL", self.uri_for(&cur)),
-                                ("Copy relative path", rel_str(&cur)),
-                                ("Copy absolute path", vault.join(&cur).display().to_string()),
-                            ] {
+                            for (label, text) in self.copy_paths(&cur) {
                                 if ui.button(tr(label)).clicked() {
                                     ui.ctx().copy_text(text);
                                     ui.close();
@@ -536,7 +540,8 @@ impl App {
             });
         });
 
-        let vault = self.core.vault.root.clone().unwrap_or_default();
+        // (the folder its files are read from: `Vault::folder`)
+        let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
         let size = self.font_size;
         match tab.clone() {
             Tab::Empty => {

@@ -318,8 +318,9 @@ pub(crate) fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() 
     let mut app = App::new(core, Theme::from_env());
     app.size = size;
     let (warning, fx) = app.core.start_on(vault.clone(), &mut app.docs);
+    // (the folder named is the open vault, under the path it is kept by: `Core::vault_at`)
     if let Some(d) = vault
-        && app.core.vault.root.as_deref() != Some(d.as_path())
+        && !app.core.is_open(&d)
     {
         let why = fx.into_iter().rev().find_map(|e| if let Effect::Error { msg, .. } = e { Some(msg) } else { None });
         drop(term);

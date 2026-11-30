@@ -16,7 +16,7 @@ pub(crate) use notes_core::paths::{native_bytes_path, native_path_bytes, path_by
 pub(crate) use notes_core::paths::inside;
 use notes_core::paths::shown;
 pub use notes_core::md::slides_of;
-use notes_core::snapshots::{fmt_ts, read_snap, snap_key, snapshot_meta, snaps_in};
+use notes_core::snapshots::{fmt_ts, read_snap, snap_key, snap_labels, snapshot_meta, snaps_in};
 pub(crate) use notes_core::snapshots::SnapEntry;
 #[cfg(test)]
 use notes_core::snapshots::{snap_name, snap_rel};
@@ -42,6 +42,18 @@ pub fn hotkeys_from_text(s: &str) -> Vec<(String, Modifiers, Key)> {
             Some((n.to_string(), mods_from(m), Key::from_name(k)?))
         })
         .collect()
+}
+
+/// What a frame showed of a snapshot in the file recovery (`App::recovery_ui`): the entry of
+/// the list it stands under (`SnapEntry::id`), the file of the snapshot, where it would be
+/// restored to (none chosen yet, for an entry of an earlier version) and its text as it was
+/// drawn. A restore is of all four together: another one of them is another question.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SeenSnap {
+    pub(crate) entry: String,
+    pub(crate) snap: PathBuf,
+    pub(crate) dest: Option<PathBuf>,
+    pub(crate) text: String,
 }
 
 impl App {
@@ -226,7 +238,7 @@ impl App {
         });
         k = k.min(slides.len() - 1);
         let screen = ctx.content_rect();
-        let vault = self.core.vault.root.clone().unwrap_or_default();
+        let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
         egui::Area::new(Id::new("slides")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, 0.0, p.bg);
@@ -276,7 +288,30 @@ impl App {
     }
 
     /// Settings page: pick a file, a snapshot, look at it and restore it.
+    ///
+    /// A snapshot is chosen as the file it is (`recovery_sel` holds its path), not as its
+    /// second: one note can have two snapshots of one second, in two histories of the vault
+    /// (`Vault::recovery_dirs`), and each has a line of its own in the list
+    /// (`snap_labels`) that shows and restores its own text.
+    ///
+    /// Restored is only what the user was shown: the very text a frame before this one drew
+    /// of this snapshot, under this entry, for this destination (`SeenSnap`). A click of the
+    /// mouse must have begun on that as well (`recovery_armed`): between the button going
+    /// down and coming up the file can be replaced, and the frame the click ends in would
+    /// draw the new text and restore it at once, unseen. And the file is read again when the
+    /// click or the key is taken, whatever its time and length say (the text shown is kept
+    /// by those: `snap_shown`): where it holds another text by then, is gone or cannot be
+    /// read, nothing is written, the destination stays as it is, and the snapshot is read
+    /// and shown anew, to be looked at before it is asked for again.
     pub(crate) fn recovery_ui(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        // What the frame before this one showed. (A frame can be laid out more than once:
+        // only the last time is seen, so what an earlier pass of this frame drew is dropped.)
+        let frame = ui.ctx().cumulative_frame_nr();
+        match self.recovery_drawn.take() {
+            Some(drawn) if drawn.0 < frame => self.recovery_seen = Some(drawn),
+            _ => {}
+        }
+        let seen = self.recovery_seen.clone().filter(|(at, _)| at + 1 == frame).map(|(_, seen)| seen);
         ui.horizontal(|ui| {
             ui.label(crate::i18n::tr("Snapshot interval (minutes)"));
             ui.add(egui::DragValue::new(&mut self.core.vault.config.snap_minutes).range(1..=120));
@@ -325,14 +360,15 @@ impl App {
         ui.horizontal_top(|ui| {
             egui::ScrollArea::vertical().id_salt("snaps").max_height(250.0).max_width(170.0).show(ui, |ui| {
                 ui.set_width(160.0);
-                for (ts, _) in &snaps {
-                    if ui.selectable_label(snap == Some(*ts), fmt_ts(*ts)).clicked() {
-                        snap = Some(*ts);
+                let labels = snap_labels(&snaps.iter().map(|(ts, _)| *ts).collect::<Vec<_>>());
+                for ((_, path), label) in snaps.iter().zip(labels) {
+                    if ui.selectable_label(snap.as_ref() == Some(path), label).clicked() {
+                        snap = Some(path.clone());
                     }
                 }
             });
             ui.vertical(|ui| {
-                let Some((ts, path)) = snaps.iter().find(|(ts, _)| Some(*ts) == snap) else {
+                let Some((ts, path)) = snaps.iter().find(|(_, path)| Some(path) == snap.as_ref()) else {
                     ui.label(RichText::new(crate::i18n::tr("Choose a snapshot on the left.")).color(p.muted));
                     return;
                 };
@@ -379,10 +415,46 @@ impl App {
                         });
                     });
                 }
+                // what this frame shows, and whether the one before showed the same
+                let this = SeenSnap { entry: entry.id.clone(), snap: path.clone(), dest: dest.clone(), text: t.clone() };
+                let shown = seen.as_ref() == Some(&this);
+                // (why not, where not: another text of it was shown before, or when the click
+                // began; else nothing of it was shown yet, or not for this destination)
+                let other_text = |was: &Option<SeenSnap>| was.as_ref().is_some_and(|s| s.snap == this.snap && s.text != this.text);
+                let unshown = if other_text(&seen) || other_text(&self.recovery_armed) {
+                    "The snapshot of {} changed since it was shown, so nothing was changed. Look at it again, then restore it."
+                } else {
+                    "The snapshot of {} is not shown yet, so nothing was changed. Look at it, then restore it."
+                };
+                let (pressed, released) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released()));
+                if pressed {
+                    self.recovery_armed = shown.then(|| this.clone());
+                }
+                // (a key has no beginning: it is taken of what the frame before showed)
+                let answers = shown && (!released || self.recovery_armed.as_ref() == Some(&this));
+                self.recovery_drawn = Some((frame, this));
                 ui.horizontal(|ui| {
                     if ui.add_enabled(dest.is_some(), egui::Button::new(crate::i18n::tr("Restore"))).clicked() {
                         if let Some(dest) = &dest {
-                            self.restore_snapshot(dest, &t);
+                            let told = |text: &str| crate::i18n::tr(text).replace("{}", &fmt_ts(*ts));
+                            // read again now: the file itself says what it holds, not its time and length
+                            let unseen = match read_snap(path) {
+                                _ if !answers => Some(told(unshown)),
+                                Ok(now) if now == t => None,
+                                Ok(_) => Some(told("The snapshot of {} changed since it was shown, so nothing was changed. Look at it again, then restore it.")),
+                                Err(e) => Some(format!("{} ({e})", told("“{}” could not be read, so nothing was changed."))),
+                            };
+                            match unseen {
+                                None => self.restore_snapshot(dest, &t),
+                                Some(why) => {
+                                    // shown anew as the file is now, and nothing of it counts as seen yet
+                                    if let Some(shown) = self.snap_shown.borrow_mut().as_mut() {
+                                        shown.3 = None;
+                                    }
+                                    (self.recovery_drawn, self.recovery_seen, self.recovery_armed) = (None, None, None);
+                                    self.error = Some((why, None));
+                                }
+                            }
                         }
                     }
                     if ui.button(crate::i18n::tr("Copy to clipboard")).clicked() {
@@ -550,7 +622,8 @@ impl App {
     fn follow_uri(&mut self, uri: &str, chosen: Option<PathBuf>, ctx: &egui::Context) {
         use notes_core::vaults::{Link, LinkVault};
         let Some(link) = Link::parse(uri) else { return };
-        let (vault, file) = link.vault(&self.core.vaults, self.core.vault.root.as_deref(), chosen);
+        // (a vault named as the app keeps it is the folder it was kept for: `Core::link_vault`)
+        let (vault, file) = self.core.link_vault(&link, chosen);
         match vault {
             LinkVault::Open => {}
             LinkVault::Ask(same) => {
@@ -565,7 +638,7 @@ impl App {
                 return;
             }
             LinkVault::Dir(dir) => {
-                if self.core.vault.root.as_ref() != Some(&dir) && !self.switch_vault(dir) {
+                if !self.core.is_open(&dir) && !self.switch_vault(dir) {
                     return; // the open vault could not be left: nothing is opened in the wrong one
                 }
             }

@@ -649,3 +649,327 @@ fn save_now_writes_the_tabs_and_the_settings() {
     typ(&mut app, "q");
     assert!(app.quit);
 }
+
+/// `Sub/N.md` changed here and by another program: a conflict, which no save writes, so
+/// that quitting or stopping keeps the edit in a copy.
+#[cfg(unix)]
+fn conflict_in_a_folder(name: &str) -> (Dir, App) {
+    let (d, mut app) = app(name, &[("Welcome.md", "w"), ("Sub/N.md", "base")], 90, 22);
+    let rel = Path::new("Sub/N.md");
+    app.run(Command::Open { rel: rel.into(), new_tab: false });
+    typ(&mut app, "eA LOCAL<Esc>");
+    fs::write(d.vault().join(rel), "EXTERNAL").unwrap();
+    let (_, fx) = app.core.vault.outside_change(rel, &mut app.docs);
+    app.take_in(fx);
+    assert!(app.core.vault.conflicts().contains(&rel.to_path_buf()));
+    app.msg = None;
+    (d, app)
+}
+
+/// A quit and a stop keep an edit that cannot be saved where the user finds it again. A
+/// folder that takes files and cannot be listed would take a draft and never show it in
+/// the file tree: none is written there. The edit goes to the snapshots, and the next
+/// start lists it in the file recovery for the file, byte for byte.
+#[cfg(unix)]
+#[test]
+fn a_quit_and_a_stop_write_no_draft_into_a_folder_that_hides_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, mut app) = conflict_in_a_folder("unlisted-draft");
+    let (rel, sub) = (Path::new("Sub/N.md"), d.vault().join("Sub"));
+    let mode = |m: u32| fs::set_permissions(&sub, fs::Permissions::from_mode(m)).unwrap();
+    let names = |dir: &Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    mode(0o300);
+    // (a user who may read every folder lists it: then the draft is found, and is the copy)
+    let listed = fs::read_dir(&sub).is_ok();
+    assert!(app.before_stop(), "{:?}", app.msg);
+    typ(&mut app, "<C-c>");
+    assert!(app.quit && app.quit_ask.is_none(), "{:?}, {:?}", app.quit_ask, app.msg);
+    let copies = app.core.vault.spares().to_vec();
+    mode(0o755);
+    assert!(matches!(&copies[..], [s] if s.rel == rel && s.text == "base LOCAL"), "{copies:?}");
+    if !listed {
+        assert!(!copies[0].draft, "a draft no one finds stands for the edit: {copies:?}");
+        assert_eq!(names(&sub), ["N.md"], "written where no one would find it");
+        // the next start: the file recovery has it for the file, and shows it
+        drop(app);
+        let mut app = reopen(&d, 90, 22);
+        typ(&mut app, ":file recovery<Enter>");
+        assert!(screen(&app).contains("Sub/N.md"), "{}", screen(&app));
+        typ(&mut app, "<Enter>");
+        assert!(screen(&app).contains("base LOCAL"), "{}", screen(&app));
+        typ(&mut app, "r");
+        typ(&mut app, "y");
+        assert_eq!(fs::read_to_string(d.vault().join(rel)).unwrap(), "base LOCAL", "{:?}", app.msg);
+    }
+}
+
+/// Where neither is possible (the folder hides a draft, and the snapshots take nothing),
+/// the edit is kept nowhere: the quit is held and says why, the stop is refused, and the
+/// edit stays pending with its conflict. A draft that was a copy stops being one when its
+/// folder is listed no more.
+#[cfg(unix)]
+#[test]
+fn a_quit_and_a_stop_are_held_while_a_draft_would_not_be_shown_and_nothing_else_keeps_the_edit() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, mut app) = conflict_in_a_folder("unlisted-nowhere");
+    let (rel, sub) = (Path::new("Sub/N.md"), d.vault().join("Sub"));
+    let mode = |m: u32| fs::set_permissions(&sub, fs::Permissions::from_mode(m)).unwrap();
+    // a draft, while its folder is listed
+    assert!(app.before_stop());
+    let draft = sub.join("N (unsaved draft).md");
+    assert!(matches!(app.core.vault.spares(), [s] if s.draft && s.at == draft), "{:?}", app.core.vault.spares());
+    // the snapshots take nothing: a file stands where their folder would be
+    fs::create_dir_all(d.0.join("data")).unwrap();
+    fs::write(d.0.join("data/recovery"), "unavailable").unwrap();
+    mode(0o300);
+    if fs::read_dir(&sub).is_err() {
+        assert!(!app.before_stop());
+        let m = app.msg.clone().unwrap();
+        assert!(m.error && m.text.starts_with("Not stopped: an edit could be kept nowhere.") && m.text.contains("“Sub/N.md” could not be saved anywhere"), "{m:?}");
+        typ(&mut app, "<C-c>");
+        assert!(!app.quit && app.quit_ask == Some(Quit::Edits), "{:?}", app.quit_ask);
+        assert!(screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."), "{}", screen(&app));
+        assert!(app.core.vault.spares().is_empty() && app.core.vault.dirty().contains_key(rel));
+        typ(&mut app, "<Esc>");
+        mode(0o755);
+        let drafts = fs::read_dir(&sub).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("unsaved draft")).count();
+        assert_eq!(drafts, 1, "another draft written unseen");
+    }
+    mode(0o755);
+    // shown again: the draft stands for the edit, and the quit goes through
+    typ(&mut app, "<C-c>");
+    assert!(app.quit, "{:?}, {:?}", app.quit_ask, app.msg);
+    assert!(matches!(app.core.vault.spares(), [s] if s.draft && s.at == draft), "{:?}", app.core.vault.spares());
+    assert!(app.core.vault.conflicts().contains(&rel.to_path_buf()));
+}
+
+/// Started on another spelling of the folder of the vault open last (`notes-vault-tui
+/// Vault/Sub/..`, or through a link), the app is in that vault: under the path it is known
+/// by, with its tabs and its snapshots, one of which is restored into the note by the keys.
+/// The spelling is no second vault afterwards.
+#[test]
+fn a_vault_named_by_another_spelling_comes_back_with_its_tabs_and_its_snapshots() {
+    let (d, _) = last_run("alias-start");
+    let v = d.vault();
+    fs::create_dir(v.join("Sub")).unwrap();
+    let a = start();
+    notes_core::test_hooks::SNAP_SECOND.set(Some(100));
+    let kept = a.core.vault.snap_new(Path::new("B.md"), b"B as it was").unwrap();
+    notes_core::test_hooks::SNAP_SECOND.set(None);
+    drop(a);
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut spellings = vec![v.join("Sub/..")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&v, d.0.join("Link")).unwrap();
+        spellings.push(d.0.join("Link"));
+    }
+    for alias in spellings {
+        fs::write(v.join("B.md"), "B.md").unwrap();
+        let (_, mut app, warning) = crate::term::begin(Some(alias.clone()), || {}, || Ok(((), (90, 22)))).unwrap();
+        assert_eq!(warning, None);
+        *app.core.vault.watch_mut() = None;
+        app.theme = Theme { color: false };
+        let why = alias.display().to_string();
+        assert_eq!((app.core.vault.root.clone(), app.core.vaults.clone()), (Some(v.clone()), vec![v.clone()]), "{why}");
+        let s = screen(&app);
+        assert!(s.lines().next().is_some_and(|tabs| tabs.contains("A │ B") && !tabs.contains("Welcome")) && s.contains("B.md"), "{why}: {s}");
+        assert!(app.core.vault.snapshot_files().iter().any(|e| e.dests == [Path::new("B.md")] && e.dirs == [kept.parent().unwrap().to_path_buf()]), "{why}");
+        // restored by the keys, from what the recovery shows
+        typ(&mut app, ":file recovery<Enter><Enter>");
+        assert!(screen(&app).contains("B as it was"), "{why}: {}", screen(&app));
+        typ(&mut app, "r");
+        typ(&mut app, "y");
+        assert_eq!(fs::read_to_string(v.join("B.md")).unwrap(), "B as it was", "{why}: {:?}", app.msg);
+        typ(&mut app, "<Esc>q");
+        assert!(app.quit, "{why}: {:?}", app.quit_ask);
+        let s = Store::at(d.0.join("data")).load().0;
+        assert_eq!((s.vault.clone(), s.vaults.clone(), s.sessions.keys().cloned().collect::<Vec<_>>()), (Some(v.clone()), vec![v.clone()], vec![v.clone()]), "{why}");
+    }
+}
+
+/// `..` after a link is the folder above where the link leads: a spelling that reads like
+/// the vault's and is another folder gets nothing of the vault.
+#[cfg(unix)]
+#[test]
+fn a_spelling_that_is_another_folder_gets_nothing_of_the_vault() {
+    let (d, _) = last_run("alias-elsewhere");
+    let v = d.vault();
+    let a = start();
+    a.core.vault.snap_new(Path::new("B.md"), b"B as it was").unwrap();
+    drop(a);
+    fs::create_dir_all(d.0.join("Other/Deep")).unwrap();
+    fs::write(d.0.join("Other/B.md"), "another B").unwrap();
+    std::os::unix::fs::symlink(d.0.join("Other/Deep"), v.join("Out")).unwrap();
+    let (_, mut app, _) = crate::term::begin(Some(v.join("Out/..")), || {}, || Ok(((), (90, 22)))).unwrap();
+    *app.core.vault.watch_mut() = None;
+    app.theme = Theme { color: false };
+    assert_eq!(app.core.vault.root, Some(fs::canonicalize(d.0.join("Other")).unwrap()));
+    assert!(app.core.vault.snapshot_files().is_empty() && app.core.ws.tabs.len() == 1, "{}", screen(&app));
+    assert!(screen(&app).contains("another B"), "{}", screen(&app));
+}
+#[cfg(unix)]
+#[test]
+fn audit_protected_draft_is_findable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d,mut app)=app("audit-unlisted-draft",&[("Welcome.md","w"),("Sub/N.md","base")],90,22);
+    let rel=Path::new("Sub/N.md"); let dir=d.vault().join("Sub");
+    app.run(Command::Open { rel:rel.into(),new_tab:false });
+    typ(&mut app,"eA LOCAL<Esc>");
+    fs::write(d.vault().join(rel),"EXTERNAL").unwrap();
+    let (_,fx)=app.core.vault.outside_change(rel,&mut app.docs);app.take_in(fx);
+    assert!(app.core.vault.conflicts().contains(&rel.to_path_buf()));
+    fs::set_permissions(&dir,fs::Permissions::from_mode(0o300)).unwrap();
+    let listed=fs::read_dir(&dir).is_ok();
+    let (quit,_)=app.core.shutdown(&mut app.docs);
+    let copies=app.core.vault.spares().to_vec();
+    fs::set_permissions(&dir,fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(listed || quit!=Quit::Saved || copies.iter().any(|s| !s.draft),"quit={quit:?}, {copies:?}");
+}
+#[test]
+fn audit_vault_alias_reopens_history() {
+    let (d,_) = last_run("audit-path");
+    let sub=d.vault().join("Sub");
+    fs::create_dir(&sub).unwrap();
+    let a=start();
+    let saved=a.core.vault.snap_new(Path::new("B.md"),b"recovery only").unwrap();
+    drop(a);
+    let (_,b,_)=crate::term::begin(Some(sub.join("..")),||{},||Ok(((),(90,22)))).unwrap();
+    assert!(b.core.vault.snapshot_files().iter().any(|e| e.dests==[Path::new("B.md")]),
+       "same folder, saved={}, active={:?}, recovery={:?}", saved.display(), b.core.ws.tab(), b.core.vault.recovery_dir());
+}
+
+/// A snapshot of `rel` as a version before this one kept it for a vault opened as `spelled`:
+/// in the folder named after that spelling. Where it is.
+fn kept_under(spelled: &Path, rel: &str, second: i64, text: &str) -> PathBuf {
+    let mut old = notes_core::vault::Vault::default();
+    old.reset(spelled.to_path_buf());
+    notes_core::test_hooks::SNAP_SECOND.set(Some(second));
+    let at = old.snap_new(Path::new(rel), text.as_bytes()).unwrap();
+    notes_core::test_hooks::SNAP_SECOND.set(None);
+    at
+}
+
+/// The app started on `vault` as `notes-vault-tui VAULT_DIR` starts it.
+fn start_on(vault: &Path) -> App {
+    let (_, mut app, warning) = crate::term::begin(Some(vault.to_path_buf()), || {}, || Ok(((), (90, 22)))).unwrap();
+    assert_eq!(warning, None);
+    *app.core.vault.watch_mut() = None;
+    app.theme = Theme { color: false };
+    app
+}
+
+/// The file recovery opened on the snapshots of `B.md`, the row of the snapshot at `path`
+/// chosen with the keys, and restored: its text is on the screen before it is asked for.
+fn restore_row(app: &mut App, path: &Path, text: &str) {
+    typ(app, ":file recovery<Enter><Enter>");
+    let rows: Vec<PathBuf> = app.recovery.as_ref().and_then(|r| r.snaps.clone()).unwrap_or_default().into_iter().map(|(_, at)| at).collect();
+    let row = rows.iter().position(|at| at == path).unwrap_or_else(|| panic!("no row for {}: {rows:?}", path.display()));
+    typ(app, &"j".repeat(row));
+    assert!(screen(app).contains(text), "row {row}: {}", screen(app));
+    typ(app, "r");
+    typ(app, "y");
+    typ(app, "<Esc>");
+}
+
+/// What was found to be the vault's when the program was started on another spelling of its
+/// folder is the vault's at the next start as ever: the history an earlier version kept
+/// under that spelling is listed with the vault's own, also a snapshot of the very second
+/// one of the vault's own has. The two have a row each, told apart on the screen, and the
+/// row chosen is the one shown and restored. A start that changes nothing writes no settings.
+#[test]
+fn a_history_found_by_another_spelling_is_there_at_the_next_start_as_ever() {
+    use notes_core::snapshots::fmt_ts;
+    let (d, _) = last_run("alias-restart");
+    let v = d.vault();
+    let settings = d.0.join("data/settings.json");
+    let saved = fs::read(&settings).unwrap();
+    fs::create_dir(v.join("Sub")).unwrap();
+    let b = Path::new("B.md");
+    let a = start();
+    notes_core::test_hooks::SNAP_SECOND.set(Some(100));
+    let own = a.core.vault.snap_new(b, b"own B of that second").unwrap();
+    notes_core::test_hooks::SNAP_SECOND.set(None);
+    drop(a);
+    let alias = v.join("Sub/..");
+    let other = kept_under(&alias, "B.md", 100, "other B of that second");
+    let listed = |app: &App| -> Vec<PathBuf> { app.core.vault.snapshots(b).into_iter().map(|s| s.path).collect() };
+
+    // as ever: the vault's own
+    assert_eq!(listed(&start()), [own.clone()]);
+    // started on the spelling, and left with the key
+    let mut app = start_on(&alias);
+    assert_eq!((app.core.vault.root.clone(), listed(&app)), (Some(v.clone()), vec![own.clone(), other.clone()]));
+    typ(&mut app, "q");
+    assert!(app.quit, "{:?}", app.quit_ask);
+    drop(app);
+    assert_eq!(fs::read(&settings).unwrap(), saved, "a start that changed nothing wrote the settings");
+
+    // started as ever: both, a row each
+    let mut app = start();
+    assert_eq!((app.core.vault.root.clone(), app.core.vaults.clone(), listed(&app)), (Some(v.clone()), vec![v.clone()], vec![own.clone(), other.clone()]));
+    typ(&mut app, ":file recovery<Enter><Enter>");
+    let (s, label) = (screen(&app), fmt_ts(100));
+    assert!(s.lines().any(|l| l.contains(&label) && !l.contains("(2)")) && s.contains(&format!("{label} (2)")), "{s}");
+    typ(&mut app, "<Esc>");
+    restore_row(&mut app, &other, "other B of that second");
+    assert_eq!(fs::read_to_string(v.join(b)).unwrap(), "other B of that second", "{:?}", app.msg);
+    restore_row(&mut app, &own, "own B of that second");
+    assert_eq!(fs::read_to_string(v.join(b)).unwrap(), "own B of that second", "{:?}", app.msg);
+    typ(&mut app, "q");
+    assert!(app.quit, "{:?}", app.quit_ask);
+    assert_eq!((fs::read_to_string(&own).unwrap().as_str(), fs::read_to_string(&other).unwrap().as_str()), ("own B of that second", "other B of that second"));
+}
+
+/// A vault opened through a link is the folder the link led to then. What is typed while
+/// the link is pointed at another folder, whose note holds the very text this one held, is
+/// saved into the first folder when the program is left; the other folder is not written
+/// to. Started again as ever, the program is in the other folder (the link the settings
+/// name leads there now), which has nothing of the first one's: no bookmark either. The
+/// first folder, started on by its own path, lists the bookmark it got under the link.
+#[cfg(unix)]
+#[test]
+fn what_is_typed_in_a_vault_opened_through_a_link_is_saved_into_its_folder() {
+    use notes_core::vaults::real;
+    let d = Dir::new("link-retarget");
+    let (one, two, link) = (d.0.join("One"), d.0.join("Two"), d.0.join("Chosen"));
+    for folder in [&one, &two] {
+        fs::create_dir(folder).unwrap();
+        fs::write(folder.join("Welcome.md"), "base").unwrap();
+    }
+    std::os::unix::fs::symlink(&one, &link).unwrap();
+    let w = Path::new("Welcome.md");
+    let mut app = start_on(&link);
+    assert_eq!((app.core.vault.root.clone(), app.core.vault.folder().map(Path::to_path_buf)), (Some(link.clone()), real(&one)));
+    notes_core::test_hooks::SNAP_SECOND.set(Some(100));
+    let kept = app.core.vault.snap_new(w, b"Welcome of One, earlier").unwrap();
+    notes_core::test_hooks::SNAP_SECOND.set(None);
+    app.run(Command::ToggleBookmark(None));
+    assert_eq!(app.bookmarks(), [w]);
+    typ(&mut app, "eA typed");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&two, &link).unwrap();
+    assert_eq!(fs::read_to_string(one.join(w)).unwrap(), "base", "not saved yet");
+    typ(&mut app, "<Esc><Esc>q");
+    assert!(app.quit, "{:?}, {:?}", app.quit_ask, app.msg);
+    assert_eq!((fs::read_to_string(one.join(w)).unwrap().as_str(), fs::read_to_string(two.join(w)).unwrap().as_str()), ("base typed", "base"));
+    drop(app);
+
+    let app = start();
+    assert_eq!((app.core.vault.root.clone(), app.core.vault.folder().map(Path::to_path_buf)), (real(&two), real(&two)));
+    assert!(app.core.vault.snapshots(w).is_empty() && app.core.vault.snapshot_files().is_empty(), "the history of One");
+    let s = screen(&app);
+    assert!(s.contains("base") && !s.contains("typed"), "{s}");
+    assert!(app.bookmarks().is_empty() && !app.core.bookmarked(w), "the bookmark of One");
+    drop(app);
+    // One, by its own path: what was kept under the link is its own
+    let app = start_on(&one);
+    assert_eq!((app.bookmarks(), app.core.bookmarked(w), app.mark_rows().len()), (vec![w.to_path_buf()], true, 1));
+    let snaps = app.core.vault.snapshots(w);
+    assert!(!snaps.is_empty() && snaps.iter().all(|s| s.path.parent() == kept.parent()), "{:?}", snaps.iter().map(|s| &s.path).collect::<Vec<_>>());
+    assert!(screen(&app).contains("base typed"), "{}", screen(&app));
+}

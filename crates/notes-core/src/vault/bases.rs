@@ -14,7 +14,7 @@ impl Vault {
     fn note_row(&self, n: &Note) -> Row {
         #[cfg(any(test, feature = "test-hooks"))]
         crate::test_hooks::BASE_INDEX_ROWS.with(|v| v.set(v.get() + 1));
-        let m = self.root.as_ref().and_then(|v| fs::metadata(v.join(&n.rel)).ok());
+        let m = self.folder().and_then(|v| fs::metadata(v.join(&n.rel)).ok());
         let source: Vec<(String, props::Val)> = props::parse(&n.text).map(|(ps, _)| ps.into_iter().filter(|p| !p.key.is_empty()).map(|p| (p.key, p.val)).collect()).unwrap_or_default();
         let props = source
             .iter()
@@ -88,12 +88,12 @@ impl Vault {
         if let Some(t) = self.known.get(rel) {
             return Some(t.clone());
         }
-        crate::fs::read_text(&self.root.as_ref()?.join(rel)).ok()
+        crate::fs::read_text(&self.folder()?.join(rel)).ok()
     }
 
     /// The index read from every note and file.
     fn whole_index(&self) -> Rc<Index> {
-        let v = self.root.clone().unwrap_or_default();
+        let v = self.dir().unwrap_or_default();
         let meta = |rel: &Path| fs::metadata(v.join(rel)).ok();
         let mut rows: Vec<Row> = self.notes.iter().map(|n| self.note_row(n)).collect();
         for f in &self.files {

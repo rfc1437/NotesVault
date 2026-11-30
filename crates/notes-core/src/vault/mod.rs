@@ -82,7 +82,17 @@ impl Config {
 /// One vault, or none (`root` is `None`): what is known of its files, and the caches of what
 /// is read from them.
 pub struct Vault {
+    /// the path the vault is kept under and shown as: the name of its tabs, bookmarks and
+    /// recent files in the settings, and of its snapshots (`recovery_dir`). The path the
+    /// user chose, which may lead through a link: no file is read or written by it
+    /// (`folder`)
     pub root: Option<PathBuf>,
+    /// the folder itself, as it was found when the vault was opened (`reset`), and the
+    /// `root` it was found for: every file of the vault is read and written there
+    /// (`folder`). And whether what is kept under `root` is another folder's
+    /// (`vaults::bound`: a link stood at this path once), so that this vault keeps its
+    /// snapshots apart from it (`recovery_dir`).
+    place: Option<(PathBuf, PathBuf, bool)>,
     /// what the settings say for the commands (folders, snapshots)
     pub config: Config,
     notes: Vec<Note>,
@@ -124,6 +134,11 @@ pub struct Vault {
     /// to be stopped (`keep_copies`): each stands for its text the next time too, while its
     /// file holds it (no second one is made of the same text). Each names its vault.
     spares: Vec<Spare>,
+    /// other paths what is kept of this vault's folder is found under (`set_aliases`): an
+    /// earlier version kept the snapshots of a vault under the spelling it was opened by,
+    /// and what it kept under these is listed with this vault's (`recovery_dirs`). Read
+    /// only, never written to.
+    aliases: Vec<PathBuf>,
     /// bumped whenever note contents or the file list change
     data_gen: u64,
     /// (kept by what reads it, `base_index`: also one that only draws, and cannot change the vault)
@@ -157,6 +172,7 @@ impl Default for Vault {
     fn default() -> Self {
         Vault {
             root: None,
+            place: None,
             config: Config::default(),
             notes: vec![],
             files: vec![],
@@ -176,6 +192,7 @@ impl Default for Vault {
             stages: vec![],
             held: HashSet::new(),
             spares: vec![],
+            aliases: vec![],
             data_gen: 0,
             index_cache: Default::default(),
             index_touched: Default::default(),
@@ -205,12 +222,25 @@ impl Vault {
     /// Leave the vault that is open for the one at `root`, not read yet: nothing of the old
     /// one stays, a relative path means another file here. The pending edits are not dropped
     /// (the caller saved them or put them into drafts), nor is the watcher.
+    ///
+    /// The folder `root` leads to is asked now, once (`vaults::real`), and is the vault's
+    /// from here on (`folder`).
     pub fn reset(&mut self, root: PathBuf) {
+        let folder = crate::vaults::real(&root).unwrap_or_else(|| root.clone());
+        self.reset_in(root, folder);
+    }
+
+    /// `reset`, for the vault kept under `root` in the folder `folder`, which the caller
+    /// found `root` to lead to.
+    pub(crate) fn reset_in(&mut self, root: PathBuf, folder: PathBuf) {
         self.written.clear();
         self.known.clear();
         self.held.clear();
         self.conflicts.clear();
+        let foreign = crate::vaults::bound(&root).is_some_and(|whose| whose != folder);
+        self.place = Some((root.clone(), folder, foreign));
         self.root = Some(root);
+        self.aliases.clear(); // (the other spellings of the last vault's folder)
         self.snapped.borrow_mut().clear();
         self.notes.clear(); // another vault's notes: none of them is this vault's, whatever its path
         self.unreadable.clear();
@@ -219,9 +249,40 @@ impl Vault {
         self.folders.clear();
     }
 
-    /// The open vault's folder, or an empty path: what settings and bookmarks are kept under.
+    /// The path the open vault is kept under, or an empty path: what its bookmarks, its
+    /// saved tabs and its recent files are kept under. Where what is kept under `root` is
+    /// another folder's (`foreign`: its bookmarks too, `Core::mark_keys`), a path of this
+    /// vault's own next to it (`vaults::own_key`), as for its snapshots (`recovery_dir`).
     pub fn key(&self) -> PathBuf {
-        self.root.clone().unwrap_or_default()
+        match &self.root {
+            Some(root) if self.foreign() => crate::vaults::own_key(root),
+            root => root.clone().unwrap_or_default(),
+        }
+    }
+
+    /// The folder of the open vault: where its files are read and written. The folder
+    /// `root` led to when the vault was opened, with every link on the way followed, and
+    /// that one for as long as the vault is open: a link in `root` that is pointed at
+    /// another folder meanwhile changes nothing here, no edit made in this vault is ever
+    /// written into that one, and nothing of that one is read as this vault's. (`root`
+    /// itself where it was set without being opened.)
+    pub fn folder(&self) -> Option<&Path> {
+        let root = self.root.as_deref()?;
+        Some(match &self.place {
+            Some((of, folder, _)) if of == root => folder,
+            _ => root,
+        })
+    }
+
+    /// `folder`, to keep.
+    fn dir(&self) -> Option<PathBuf> {
+        self.folder().map(Path::to_path_buf)
+    }
+
+    /// What the settings and the data folder keep under `root` is another folder's
+    /// (`vaults::bound`): none of it is read or written as this vault's.
+    pub fn foreign(&self) -> bool {
+        matches!((&self.place, &self.root), (Some((of, _, true)), Some(root)) if of == root)
     }
 
     /// Read the lists of notes, files and folders again. A note whose file has the time and
@@ -230,7 +291,7 @@ impl Vault {
     /// it and is read again at `blind_due`: the first such folder that was readable before
     /// is returned, for the user to be told.
     pub fn rescan(&mut self) -> Option<PathBuf> {
-        let v = self.root.clone()?;
+        let v = self.dir()?;
         let keep: Vec<(PathBuf, String, crate::md::Eol, Option<String>)> = self.dirty.keys().filter_map(|d| self.note(d)).map(|n| (n.rel.clone(), n.text.clone(), n.eol, n.raw.clone())).collect();
         let mut had: HashMap<PathBuf, Note> = std::mem::take(&mut self.notes).into_iter().map(|n| (n.rel.clone(), n)).collect();
         let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));

@@ -61,6 +61,16 @@ thread_local! {
     pub static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
+/// The folder a test makes its vaults in: the system's folder for temporary files, by its
+/// real path (`vaults::real`). On a system where that folder stands behind a link or a short
+/// name, a path made in it is then the path the files of the vault are read and written by
+/// as well (`Vault::folder`), as it is for a vault in an ordinary folder, and a test can
+/// name a draft or a copy by the path it made.
+pub fn temp_dir() -> PathBuf {
+    let temp = std::env::temp_dir();
+    crate::vaults::real(&temp).unwrap_or(temp)
+}
+
 /// Held exclusively while a child process of a test lives (`spawn`, `output`), shared while
 /// the lock of a stage folder is tried (`stage::claim`): one for the whole process, not per
 /// thread. A child holds a copy of every file the process has open from its fork until its

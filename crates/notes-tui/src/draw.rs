@@ -1150,7 +1150,7 @@ fn base_tab(f: &mut Frame, app: &App, r: Rect) {
 /// The file recovery: the notes with snapshots (or the snapshots of the one opened) on the
 /// left, the snapshot selected on the right (or what changed against the note).
 fn recovery(f: &mut Frame, app: &App, r: Rect) {
-    use notes_core::snapshots::fmt_ts;
+    use notes_core::snapshots::snap_labels;
     let th = app.theme;
     let Some(rec) = &app.recovery else { return };
     let c = content(r);
@@ -1166,7 +1166,8 @@ fn recovery(f: &mut Frame, app: &App, r: Rect) {
     let h = list.height as usize;
     // the list: the files, or the snapshots of the one opened under its name
     let (names, sel, head): (Vec<String>, usize, Option<String>) = match &rec.snaps {
-        Some(snaps) => (snaps.iter().map(|(ts, _)| fmt_ts(*ts)).collect(), rec.snap, rec.entry().map(|e| e.label.clone())),
+        // (a line of its own for each, also for two of one minute or one second: `snap_labels`)
+        Some(snaps) => (snap_labels(&snaps.iter().map(|(ts, _)| *ts).collect::<Vec<_>>()), rec.snap, rec.entry().map(|e| e.label.clone())),
         None => (rec.files.iter().map(|e| e.label.clone()).collect(), rec.file, None),
     };
     let mut top = 0;

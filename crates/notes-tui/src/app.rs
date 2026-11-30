@@ -625,8 +625,7 @@ impl App {
 
     /// The files of the open vault that are bookmarked, in the order they were.
     pub fn bookmarks(&self) -> Vec<PathBuf> {
-        let key = self.core.vault.key();
-        self.core.ws.bookmarks.iter().filter(|(v, _)| *v == key).map(|(_, r)| r.clone()).collect()
+        self.core.marks()
     }
 
     pub fn mark_rows(&self) -> Vec<SideRow> {

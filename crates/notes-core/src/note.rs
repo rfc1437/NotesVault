@@ -232,6 +232,41 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<N
     }
 }
 
+/// What `scan` comes by at `rel` in the vault at `root`, as the disk is now: `Some(true)` for a
+/// folder it lists, `Some(false)` for a file it lists, `None` where it lists neither. Asked as
+/// the scan asks, folder by folder from the vault down: each one on the way must be listed
+/// whole (one that cannot be listed shows nothing of what it holds, whatever can be opened
+/// in it by name), must have the next name in its list, and that name must be one the scan
+/// does not leave out (`.…`, a linked folder that leads back to one above it). A name the
+/// file system lists in another spelling than it was written with is found by the file it
+/// is (`same_file`). What is found here is what the file tree shows a user who looks for it.
+pub fn reached(root: &Path, rel: &Path) -> Option<bool> {
+    let mut above = vec![fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())];
+    let mut dir = root.to_path_buf();
+    let mut parts = rel.components().peekable();
+    parts.peek()?;
+    while let Some(part) = parts.next() {
+        let std::path::Component::Normal(name) = part else { return None };
+        let entries: Vec<fs::DirEntry> = fs::read_dir(&dir).and_then(|rd| rd.collect()).ok()?;
+        let at = dir.join(name);
+        let e = entries.iter().find(|e| e.file_name() == name).or_else(|| entries.iter().find(|e| crate::fs::same_file(&e.path(), &at)))?;
+        if e.file_name().to_string_lossy().starts_with('.') {
+            return None;
+        }
+        let p = e.path();
+        let linked = e.file_type().is_ok_and(|t| t.is_symlink());
+        let kind = if linked { fs::metadata(&p).map(|m| m.file_type()) } else { e.file_type() }.ok()?;
+        if kind.is_dir() {
+            let real = if linked { fs::canonicalize(&p).ok() } else { above.last().map(|a| a.join(e.file_name())) };
+            above.push(real.filter(|r| !above.contains(r))?);
+            dir = p;
+        } else {
+            return (kind.is_file() && parts.peek().is_none()).then_some(false);
+        }
+    }
+    Some(true)
+}
+
 /// What a folder holds, as the file tree shows it: its folders, and its notes and files with
 /// the name and the badge they are shown with, each in the order they are shown in.
 #[derive(Default)]

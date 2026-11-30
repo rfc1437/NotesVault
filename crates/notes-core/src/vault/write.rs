@@ -381,7 +381,7 @@ impl Vault {
     /// `write_checked`; with `unread` also over a file that could not be read. That is for a
     /// version the user picked to put in its place: the way out when a file went bad.
     fn write(&mut self, rel: &Path, text: &str, guard: bool, unread: bool, fx: &mut Vec<Effect>) -> bool {
-        let Some(v) = self.root.clone() else { return false };
+        let Some(v) = self.dir() else { return false };
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(hook) = crate::test_hooks::BEFORE_VAULT_WRITE.get() {
             hook(&v.join(rel));
@@ -465,7 +465,7 @@ impl Vault {
     /// Give a version that must not be lost a place where it is seen: next to the file at
     /// `rel`, under a name of its own. Where it is now, relative to the vault.
     pub fn keep_version(&self, rel: &Path, kept: &Path) -> PathBuf {
-        let v = self.root.clone().unwrap_or_default();
+        let v = self.dir().unwrap_or_default();
         let folder = rel.parent().unwrap_or(Path::new(""));
         let dest = self.spare(rel, "other version");
         if put_back(kept, &v.join(&dest)).is_none() {
@@ -480,27 +480,28 @@ impl Vault {
     /// name that is long already is shortened for it, so that the label still fits what a
     /// file system takes as a name.
     pub fn spare(&self, rel: &Path, label: &str) -> PathBuf {
-        let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-        let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
-        // 255 bytes for a name, with room for the number `unique` may add
-        let room = 255usize.saturating_sub(ext.len() + label.len() + " ()".len() + " 9999".len());
-        let mut end = stem.len().min(room);
-        while !stem.is_char_boundary(end) {
-            end -= 1;
-        }
-        self.unique(rel.parent().unwrap_or(Path::new("")), &format!("{} ({label})", &stem[..end]), &ext)
+        let (base, ext) = spare_name(rel, label);
+        self.unique(rel.parent().unwrap_or(Path::new("")), &base, &ext)
+    }
+
+    /// The names `spare` passed over for the file at `rel`, in their order: something stands
+    /// at each (an earlier file of that label, or whatever else took the name).
+    pub(super) fn spares_taken(&self, rel: &Path, label: &str) -> Vec<PathBuf> {
+        let (base, ext) = spare_name(rel, label);
+        let v = self.dir().unwrap_or_default();
+        numbered(rel.parent().unwrap_or(Path::new("")), &base, &ext).take_while(|p| fs::symlink_metadata(v.join(p)).is_ok()).collect()
     }
 
     /// A name in `folder` that nothing stands at: "base.ext", else "base 1.ext", and so on.
     pub fn unique(&self, folder: &Path, base: &str, ext: &str) -> PathBuf {
-        let v = self.root.clone().unwrap_or_default();
-        (0..).map(|i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") })).find(|p| fs::symlink_metadata(v.join(p)).is_err()).unwrap()
+        let v = self.dir().unwrap_or_default();
+        numbered(folder, base, ext).find(|p| fs::symlink_metadata(v.join(p)).is_err()).unwrap()
     }
 
     /// Text of a canvas or base being opened. One that cannot be read is marked, so nothing overwrites it.
     pub fn read_open(&mut self, rel: &Path) -> String {
         self.unreadable.retain(|p| p != rel);
-        match self.root.as_ref().map(|v| read_text(&v.join(rel))) {
+        match self.folder().map(|v| read_text(&v.join(rel))) {
             Some(Ok(t)) => t,
             _ => {
                 self.unreadable.push(rel.to_path_buf());
@@ -528,8 +529,11 @@ impl Vault {
     /// (`Effect::Rescan`, `Effect::Reread`).
     pub fn take_changes(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
         let mut fx = vec![];
-        let (Some(w), Some(v)) = (&mut self.watch, self.root.clone()) else { return fx };
-        let Changes::Settled { due, waiting } = w.take(&v) else {
+        // (the folder that is watched; a report that names a file by the path the vault is
+        // shown as is of the vault as well)
+        let (folder, named) = (self.dir(), self.root.clone());
+        let (Some(w), Some(v), Some(named)) = (&mut self.watch, folder, named) else { return fx };
+        let Changes::Settled { due, waiting } = w.take(&v, &named) else {
             // Every file is looked at again, as when the vault is opened: the single paths
             // that still wait are among them. And every note is read, whatever time and
             // length its file has: what was missed may be a file put in its place with both.
@@ -564,7 +568,7 @@ impl Vault {
     }
 
     fn changed_on_disk(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> bool {
-        let Some(v) = self.root.clone() else { return false };
+        let Some(v) = self.dir() else { return false };
         let abs = v.join(rel);
         // looked up: the notes by their index, files and folders in their sorted lists
         let listed = |paths: &[PathBuf]| paths.binary_search_by(|p| p.as_path().cmp(rel)).is_ok();
@@ -618,7 +622,7 @@ impl Vault {
     /// waits or its folder could not be listed; a file put there later is read anew.
     pub fn check_open_docs(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
         let mut fx = vec![];
-        let Some(v) = self.root.clone() else { return fx };
+        let Some(v) = self.dir() else { return fx };
         let under_blind = |blind: &[PathBuf], p: &Path| blind.iter().any(|b| p.starts_with(b));
         let mut open: Vec<PathBuf> = self.known.keys().cloned().collect();
         open.sort();
@@ -636,7 +640,7 @@ impl Vault {
     /// its folder was listed (what could not be listed may still be there). A folder, a pipe
     /// or a device that took the place of a file is no file to show.
     pub fn lost(&self, rel: &Path) -> bool {
-        let Some(v) = &self.root else { return false };
+        let Some(v) = self.folder() else { return false };
         let abs = v.join(rel);
         !self.dirty.contains_key(rel) && !self.blind.iter().any(|b| rel.starts_with(b)) && !abs.is_file()
     }
@@ -700,7 +704,7 @@ impl Vault {
     /// An open canvas or base (only open ones are held in memory) may have changed on disk:
     /// take the new version, or ask when there are changes here as well.
     fn check_doc(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
-        let Some(v) = self.root.clone() else { return };
+        let Some(v) = self.dir() else { return };
         if !self.known.contains_key(rel) {
             return;
         }
@@ -787,7 +791,7 @@ impl Vault {
     }
 
     fn take_disk_into(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
-        let Some(v) = self.root.clone() else { return };
+        let Some(v) = self.dir() else { return };
         match read_text(&v.join(rel)) {
             Ok(text) if self.note(rel).is_some() => {
                 self.unreadable.retain(|p| p != rel);
@@ -842,4 +846,24 @@ impl Vault {
     pub fn snapped_mut(&mut self) -> &mut HashMap<PathBuf, i64> {
         self.snapped.get_mut()
     }
+}
+
+/// "Note (label)" and ".md" for another file of the one at `rel` (`Vault::spare`). A name
+/// that is long already is shortened for it, so that the label still fits what a file
+/// system takes as a name.
+fn spare_name(rel: &Path, label: &str) -> (String, String) {
+    let ext = rel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let stem = rel.file_stem().unwrap_or_default().to_string_lossy();
+    // 255 bytes for a name, with room for the number `unique` may add
+    let room = 255usize.saturating_sub(ext.len() + label.len() + " ()".len() + " 9999".len());
+    let mut end = stem.len().min(room);
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    (format!("{} ({label})", &stem[..end]), ext)
+}
+
+/// "base.ext", "base 1.ext", "base 2.ext" and so on in `folder` (`Vault::unique`).
+fn numbered<'a>(folder: &'a Path, base: &'a str, ext: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    (0..).map(move |i| folder.join(if i == 0 { format!("{base}{ext}") } else { format!("{base} {i}{ext}") }))
 }

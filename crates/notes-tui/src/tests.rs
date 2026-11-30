@@ -34,7 +34,7 @@ pub struct Dir(pub PathBuf);
 
 impl Dir {
     pub fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("nv-tui-{name}-{}", std::process::id()));
+        let root = notes_core::test_hooks::temp_dir().join(format!("nv-tui-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("V")).unwrap();
         DATA_DIR.set(Some(root.join("data")));

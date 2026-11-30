@@ -76,6 +76,10 @@ struct Shown {
     /// the vault the settings named as open last, and its tabs as the start brought them
     /// back (`Workspace::session`)
     session: Option<(PathBuf, String)>,
+    /// the path the vault the settings named as open last is kept under (`Core::vault_at`):
+    /// the settings may name it by another spelling of its folder, and that it is open
+    /// under this one is no change of the user's
+    own: Option<PathBuf>,
 }
 
 /// How long until a save that found the settings locked is tried again (`Core::tick`).
@@ -222,12 +226,16 @@ impl Core {
         self.ws.default_reading = s.reading;
         self.vault.config.take(&s);
         self.workspaces = s.workspaces.clone();
-        self.ws.recent = s.recent.iter().filter(|p| p.exists()).cloned().collect();
         self.ws.bookmarks = s.bookmarks.clone();
         self.vaults = s.vaults.iter().filter(|v| v.is_dir()).cloned().collect();
-        let own = s.vault.clone().filter(|v| v.is_dir());
-        let last = named.or_else(|| s.vault.clone()).filter(|v| v.is_dir());
-        let mut shown = Shown { held: s.clone(), recent: self.ws.recent.clone(), vaults: self.vaults.clone(), session: None };
+        // (each where its vault's folder is, `recent_file`: one opened through a link that
+        // leads elsewhere by now is still there)
+        self.ws.recent = s.recent.iter().filter(|p| self.recent_file(p).exists()).cloned().collect();
+        // (each by the path its folder is kept under, whatever it is spelled as here: `vault_at`)
+        let own = s.vault.clone().filter(|v| v.is_dir()).map(|v| self.vault_at(&v));
+        let asked = named.or_else(|| s.vault.clone()).filter(|v| v.is_dir());
+        let last = asked.as_ref().map(|v| self.vault_at(v));
+        let mut shown = Shown { held: s.clone(), recent: self.ws.recent.clone(), vaults: self.vaults.clone(), session: None, own: own.clone() };
         if let Some(v) = &last {
             if !self.vaults.contains(v) {
                 self.vaults.push(v.clone());
@@ -244,9 +252,12 @@ impl Core {
             }
         }
         self.stored = s;
-        if let Some(v) = last {
-            if self.switch_into(v.clone(), docs, out) && own.as_ref() == Some(&v) {
-                shown.session = Some((v, self.ws.session()));
+        if let (Some(v), Some(asked)) = (last, asked) {
+            // (asked for as it was spelled: what was kept under that spelling is found too)
+            if self.switch_into(asked, docs, out) && own.as_ref() == Some(&v) {
+                // (under the path its tabs are kept by: `keep_session`)
+                let at = if self.vault.foreign() { self.vault.key() } else { v };
+                shown.session = Some((at, self.ws.session()));
             }
         }
         self.shown = Some(shown);
@@ -290,6 +301,10 @@ impl Core {
         if self.ws.recent == shown.recent {
             as_held.recent = shown.held.recent.clone();
         }
+        // (the vault open last, open again: named as the settings named it)
+        if shown.own.is_some() && s.vault == shown.own {
+            as_held.vault = shown.held.vault.clone();
+        }
         if let Some((v, tabs)) = &shown.session
             && s.sessions.get(v) == Some(tabs)
         {
@@ -306,10 +321,12 @@ impl Core {
     }
 
     /// The tabs of the open vault put where the settings take them from (`sessions`, `keep`):
-    /// restored on the next start.
+    /// restored on the next start. Under the path the vault is kept by; where what is kept
+    /// under that path is another folder's (`Vault::foreign`), under this vault's own
+    /// (`Vault::key`), and the tabs of that folder stay as they are.
     fn keep_session(&mut self) {
-        if let Some(v) = &self.vault.root {
-            self.sessions.insert(v.clone(), self.ws.session());
+        if self.vault.root.is_some() {
+            self.sessions.insert(self.vault.key(), self.ws.session());
         }
     }
 
@@ -589,7 +606,8 @@ impl Core {
                 Effect::Moved { from, to } => {
                     let remap = |p: &Path| crate::paths::moved(p, &from, &to);
                     self.ws.moved(&remap);
-                    crate::bookmarks::moved(&mut self.ws.bookmarks, &self.vault.key(), &remap);
+                    let keys = self.mark_keys();
+                    crate::bookmarks::moved_in(&mut self.ws.bookmarks, &keys, &remap);
                 }
                 Effect::Created(rel) => {
                     let new_tab = !matches!(self.ws.tab(), Tab::Empty);
@@ -738,7 +756,8 @@ impl Core {
                 if p.as_os_str().is_empty() {
                     return;
                 }
-                crate::bookmarks::toggle(&mut self.ws.bookmarks, &self.vault.key(), &p);
+                let keys = self.mark_keys();
+                crate::bookmarks::toggle_in(&mut self.ws.bookmarks, &keys, &p);
             }
             Command::SelectTab(i) => {
                 self.flush_into(docs, out);
@@ -813,7 +832,7 @@ impl Core {
             }
             Command::Reload => {
                 // a vault that could not be watched gets its watcher now, if the system allows
-                if let (false, Some(v)) = (self.vault.is_watched(), self.vault.root.clone()) {
+                if let (false, Some(v)) = (self.vault.is_watched(), self.vault.folder().map(Path::to_path_buf)) {
                     self.vault.watch_folder(&v, self.wake);
                 }
                 // Rescan checks every cached base and canvas against disk, preserving its editor.
@@ -898,12 +917,121 @@ impl Core {
 
     /// Open the vault at `dir` (`Vault::open_folder`). False when the open vault still holds
     /// changes that could be saved nowhere: it stays open. Also when `dir` cannot be read.
+    ///
+    /// One folder is one vault, whatever it is spelled as (`vault_at`): it is opened under the
+    /// path it is kept by, and `Vault::root` is that path, which need not be `dir`
+    /// (`is_open` tells whether a folder is the open vault).
     pub fn open_vault(&mut self, dir: PathBuf, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
-        self.call(|c, out| {
-            let (opened, fx) = c.vault.open_folder(dir, c.wake, docs);
-            c.settle_into(fx, docs, out);
-            opened
-        })
+        self.call(|c, out| c.enter(dir, docs, out).is_some())
+    }
+
+    /// The path the vault in the folder `dir` is opened and kept under (`vaults::spelled`,
+    /// of the open vault and the known ones): the same for every spelling of one folder
+    /// (through `..`, through a link), so that its tabs, bookmarks, recent files and
+    /// snapshots are those of the folder.
+    pub fn vault_at(&self, dir: &Path) -> PathBuf {
+        match crate::vaults::real(dir) {
+            Some(real) => self.kept_as(dir, &real),
+            None => dir.to_path_buf(),
+        }
+    }
+
+    /// `vault_at`, of the folder `real` that `dir` was found to be. The folder of the open
+    /// vault goes by the path that vault is open under, wherever that path leads by now.
+    fn kept_as(&self, dir: &Path, real: &Path) -> PathBuf {
+        match &self.vault.root {
+            Some(root) if self.vault.folder() == Some(real) => root.clone(),
+            _ => crate::vaults::spelled(self.vaults.iter(), dir, real),
+        }
+    }
+
+    /// The folder `dir` is the open vault, under whatever spelling: the folder it leads to
+    /// now (`vaults::real`) is the one the vault was opened in (`Vault::folder`). A path that
+    /// led there when the vault was opened and leads elsewhere by now is another folder.
+    pub fn is_open(&self, dir: &Path) -> bool {
+        match (self.vault.folder(), crate::vaults::real(dir)) {
+            (Some(folder), Some(real)) => folder == real,
+            // (where that cannot be asked: the path the vault is open under)
+            (Some(_), None) => self.vault.root.as_deref() == Some(dir),
+            _ => false,
+        }
+    }
+
+    /// Every other path that what is kept of the folder `folder` is found under, for the
+    /// vault kept under `root` there: an earlier version kept the tabs and the snapshots of
+    /// a vault under the spelling it was opened by, and what it kept under these is this
+    /// vault's as well (`Vault::set_aliases`, the saved tabs in `switch_into`).
+    ///
+    /// Those that lead to the folder now and are written down as no other folder's
+    /// (`vaults::bound`): the spelling it was asked for by (`asked`), the folder's own path,
+    /// and what the settings name (the vaults, the one open last, the saved tabs: also of a
+    /// vault that left the list). Then those written down as this folder's
+    /// (`vaults::bound_to`), wherever they lead by now and whether or not anything names
+    /// them any more: what was found to be this vault's once is found again by every way of
+    /// opening it. A path that is written down as another folder's is none, though it leads
+    /// here now: a link that was pointed at this folder brings nothing of the folder it
+    /// led to before.
+    fn aliases_of(&self, root: &Path, asked: &Path, folder: &Path) -> Vec<PathBuf> {
+        use crate::vaults::{bound, bound_to, real};
+        let s = &self.stored;
+        let known = self.vaults.iter().chain(&s.vaults).chain(&s.vault).chain(self.sessions.keys()).chain(s.sessions.keys());
+        let written = bound_to(folder);
+        let mut aliases: Vec<PathBuf> = vec![];
+        for a in [asked, folder].into_iter().chain(known.map(PathBuf::as_path)) {
+            if a != root && !aliases.iter().any(|have| have == a) && real(a).as_deref() == Some(folder) && bound(a).is_none_or(|whose| whose == folder) {
+                aliases.push(a.to_path_buf());
+            }
+        }
+        for a in written {
+            if a != root && !aliases.contains(&a) {
+                aliases.push(a);
+            }
+        }
+        aliases
+    }
+
+    /// The tabs the settings hold under the path `key`: those of the vaults in the list
+    /// (`sessions`), else as they were loaded (of a vault that left the list).
+    fn tabs_under(&self, key: &Path) -> Option<&String> {
+        self.sessions.get(key).or_else(|| self.stored.sessions.get(key))
+    }
+
+    /// Open the vault in the folder `dir`, under the path it is kept by (`vault_at`), with
+    /// what was kept of it under its other spellings (`aliases_of`): those, where it opened.
+    ///
+    /// The folder `dir` leads to is asked once, here, and all that follows is about that
+    /// folder: the path it is kept under, what else is its, and where its files are read
+    /// and written for as long as it is open (`Vault::folder`). Whose the data under each
+    /// of these paths is, is written down (`vaults::bind`: under the vault's own path where
+    /// that is not the folder's, and under every other one that holds tabs, snapshots,
+    /// bookmarks or recent files),
+    /// so that it stays this folder's when a link among them is pointed elsewhere, and is
+    /// found again when the vault is opened by any other way.
+    fn enter(&mut self, dir: PathBuf, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Option<Vec<PathBuf>> {
+        use crate::vaults::{bind, kept_of};
+        let folder = crate::vaults::real(&dir).unwrap_or_else(|| dir.clone());
+        let mut root = self.kept_as(&dir, &folder);
+        // (written down first: where another program wrote it down as another folder's at
+        // this moment, the path is not this vault's, and it goes by its folder)
+        if root != folder && bind(&root, &folder).is_some_and(|whose| whose != folder) {
+            root = folder.clone();
+        }
+        let aliases = self.aliases_of(&root, &dir, &folder);
+        let (opened, fx) = self.vault.open_in(root, folder.clone(), self.wake, docs);
+        self.settle_into(fx, docs, out);
+        if !opened {
+            return None;
+        }
+        // (not under the folder's own path: what is kept there is the folder's while nothing
+        // says otherwise, and follows it when the folder is moved and a link left in its place)
+        for a in aliases.iter().filter(|a| **a != folder) {
+            let marks = self.ws.bookmarks.iter().any(|(key, _)| key == a) || self.ws.recent.iter().any(|r| crate::vaults::kept_file(a, r).is_some_and(|(key, _)| key == **a));
+            if marks || self.tabs_under(a).is_some() || kept_of(a).is_some_and(|kept| kept.is_dir()) {
+                bind(a, &folder);
+            }
+        }
+        self.vault.set_aliases(aliases.clone());
+        Some(aliases)
     }
 
     /// Remember the open vault's tabs, then open `dir` and bring back its own tabs
@@ -915,12 +1043,17 @@ impl Core {
 
     fn switch_into(&mut self, dir: PathBuf, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> bool {
         self.keep_session();
-        let (opened, fx) = self.vault.open_folder(dir.clone(), self.wake, docs);
-        self.settle_into(fx, docs, out);
-        if !opened {
-            return false;
-        }
-        if let Some(s) = self.sessions.get(&dir).cloned() {
+        let Some(aliases) = self.enter(dir, docs, out) else { return false };
+        let Some(dir) = self.vault.root.clone() else { return false };
+        // The tabs saved for the vault; where none are, those an earlier version saved under
+        // another spelling of its folder. They are read, and stay where they are: from now
+        // on the tabs are saved under the vault's own path.
+        // (Where the data under the vault's path is another folder's, `Vault::foreign`, its
+        // own are kept under `Vault::key`, and those under the path stay that folder's:
+        // also under a path that is a folder of its own by now, whose vault saves apart.)
+        let own = if self.vault.foreign() { self.tabs_under(&self.vault.key()) } else { self.sessions.get(&dir) };
+        let saved = own.or_else(|| aliases.iter().find_map(|a| self.tabs_under(a))).cloned();
+        if let Some(s) = saved {
             self.session_into(&s, docs, out);
         }
         crate::vaults::remember(&mut self.vaults, &dir);
@@ -933,7 +1066,8 @@ impl Core {
     }
 
     fn session_into(&mut self, s: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        let Some(v) = self.vault.root.clone() else { return };
+        // (which of the files are still there is asked of the folder itself)
+        let Some(v) = self.vault.folder().map(Path::to_path_buf) else { return };
         let Some((tabs, active)) = Workspace::read_session(s, &v) else { return };
         self.ws.tabs.clear();
         self.ws.hist.clear();
@@ -973,7 +1107,7 @@ impl Core {
             if !md::is_image(&name) && !md::is_media(&name) {
                 if !self.hand_off {
                     out.push(Effect::Error { msg: tr("“{}” can only be opened by another program, which is not possible here.").replace("{}", &name), file: None });
-                } else if let Some(v) = &self.vault.root {
+                } else if let Some(v) = self.vault.folder() {
                     crate::sys::open_external(&v.join(&rel));
                 }
                 return;
@@ -1005,11 +1139,16 @@ impl Core {
     /// `show_into`, keeping what the tabs that are gone held: for the caller to let go.
     fn place(&mut self, tab: Tab, new_tab: bool, record: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         self.flush_into(docs, out);
-        if let (Some(p), Some(v)) = (tab.file(), &self.vault.root) {
-            let abs = v.join(p);
+        if let (Some(p), Some(_)) = (tab.file(), &self.vault.root) {
+            // (under the path the vault is kept by, as ever: `recent_place` finds its folder;
+            // of a folder in the place of a link under its own, `Vault::key`, apart from the
+            // files of the folder the link led to)
+            let abs = self.vault.key().join(p);
             let recent = &mut self.ws.recent;
             if recent.first() != Some(&abs) {
-                recent.retain(|r| *r != abs);
+                // once: not also as it was opened under another path of this vault's folder
+                let aliases = self.vault.aliases();
+                recent.retain(|r| *r != abs && !aliases.iter().any(|a| *r == a.join(p)));
                 recent.insert(0, abs);
                 recent.truncate(crate::settings::RECENT_MAX);
             }
@@ -1112,13 +1251,83 @@ impl Core {
         self.rescan_into(docs, out);
     }
 
-    /// The file `rel` of the open vault is bookmarked.
-    pub fn bookmarked(&self, rel: &Path) -> bool {
-        crate::bookmarks::marked(&self.ws.bookmarks, &self.vault.key(), rel)
+    /// The folder of the vault that something the app wrote down under the path `key` is of:
+    /// a recent file, a bookmark, a link it made (`place`, `uri_for`, `Vault::key`). They
+    /// name a vault by the path it is kept under, which can be a link, and a link can be
+    /// pointed at another folder afterwards. What was written down is still of the folder
+    /// the vault was in:
+    ///
+    /// - the open vault's own path is the folder it is open in (`Vault::folder`), unless
+    ///   what is kept under that path is another folder's (`Vault::foreign`);
+    /// - a path that is written down as a folder's (`vaults::bound`, by `enter`) is that
+    ///   folder, wherever the path leads by now;
+    /// - any other path is what it leads to, as ever (also what an earlier version wrote).
+    ///
+    /// A vault in a folder that stands where a link stood is kept under a path of its own
+    /// (`vaults::own_key`, `Vault::key`), so that what is written down of it and of the
+    /// folder the link led to stays apart, file names and all: that path is the folder
+    /// that stands there itself, for as long as one does (where a link stands there again,
+    /// or nothing, it is no folder: the path as it was given, which nothing is at).
+    ///
+    /// Not asked where the user names a folder to open (the switcher, the folder dialog, a
+    /// start on a path): that opens what the path leads to now (`enter`).
+    pub fn folder_kept(&self, key: &Path) -> PathBuf {
+        if let Some(path) = crate::vaults::own_of(key) {
+            let stands = crate::vaults::real(path).is_some_and(|folder| folder == path);
+            return if stands { path.to_path_buf() } else { key.to_path_buf() };
+        }
+        match (&self.vault.root, self.vault.folder()) {
+            (Some(root), Some(folder)) if root == key && !self.vault.foreign() => folder.to_path_buf(),
+            _ => crate::vaults::bound(key).filter(|folder| folder.is_absolute()).unwrap_or_else(|| key.to_path_buf()),
+        }
     }
 
-    /// Link that opens the file `rel` from anywhere (`vaults::uri_for`).
+    /// The vault a recent file is in (`Workspace::recent`: its whole path, under the path
+    /// its vault was kept by), and the file in it: the innermost of the known vaults and
+    /// the open one whose path it is under, as the folder to open (`folder_kept`: the one
+    /// that was kept under that path, or the one kept under its own next to it,
+    /// `vaults::kept_file`). None for a file of no vault that is known.
+    pub fn recent_place(&self, path: &Path) -> Option<(PathBuf, PathBuf)> {
+        let known = self.vaults.iter().chain(&self.vault.root).filter(|v| path.starts_with(v)).max_by_key(|v| v.components().count())?;
+        let (key, rel) = crate::vaults::kept_file(known, path)?;
+        Some((self.folder_kept(&key), rel))
+    }
+
+    /// Where the recent file `path` is found now (`recent_place`), to ask whether it is there.
+    pub fn recent_file(&self, path: &Path) -> PathBuf {
+        self.recent_place(path).map_or_else(|| path.to_path_buf(), |(folder, rel)| folder.join(rel))
+    }
+
+    /// The paths the bookmarks of the open vault are kept under: its own (`Vault::key`,
+    /// which a new one is kept under), then the other paths what is kept of its folder is
+    /// found under (`Vault::aliases`: a link it was opened through before).
+    fn mark_keys(&self) -> Vec<PathBuf> {
+        std::iter::once(self.vault.key()).chain(self.vault.aliases().iter().cloned()).collect()
+    }
+
+    /// The file `rel` of the open vault is bookmarked.
+    pub fn bookmarked(&self, rel: &Path) -> bool {
+        crate::bookmarks::marked_in(&self.ws.bookmarks, &self.mark_keys(), rel)
+    }
+
+    /// The bookmarked files of the open vault, in the order they were marked.
+    pub fn marks(&self) -> Vec<PathBuf> {
+        crate::bookmarks::files_in(&self.ws.bookmarks, &self.mark_keys())
+    }
+
+    /// Link that opens the file `rel` from anywhere (`vaults::uri_for`). Where what is kept
+    /// under the vault's path is another folder's (`Vault::foreign`), the link says that it
+    /// means the folder that stands there itself (`vaults::OWN_PARAM`): one made in the
+    /// folder the path led to before names that folder still, in the form it always had.
     pub fn uri_for(&self, rel: &Path) -> String {
-        crate::vaults::uri_for(self.vault.root.as_deref(), &self.vaults, rel)
+        let uri = crate::vaults::uri_for(self.vault.root.as_deref(), &self.vaults, rel);
+        if self.vault.foreign() { format!("{uri}&{}=1", crate::vaults::OWN_PARAM) } else { uri }
+    }
+
+    /// The vault the link `link` means, and the file in it it names (`Link::vault`). A
+    /// vault it names by the path the app keeps it under (as `uri_for` wrote it: its name,
+    /// or its whole path) is the folder that path was the vault of (`folder_kept`).
+    pub fn link_vault(&self, link: &crate::vaults::Link, chosen: Option<PathBuf>) -> (crate::vaults::LinkVault, Option<String>) {
+        link.vault_kept(&self.vaults, self.vault.root.as_deref(), chosen, &|key| self.folder_kept(key))
     }
 }

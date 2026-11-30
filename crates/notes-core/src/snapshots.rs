@@ -79,6 +79,25 @@ pub fn fmt_ts(ts: i64) -> String {
     jiff::Timestamp::from_second(ts).map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
 }
 
+/// The lines a picker shows for the snapshots of these seconds, in their order: each its
+/// date and time (`fmt_ts`), and where that reads the same for more than one (several kept
+/// within a minute; two histories of one vault that each hold one of the same second,
+/// `Vault::recovery_dirs`), all but the first with their number among those behind it. So
+/// every line is one of its own that the user can tell from the others, and each stands
+/// for one snapshot file.
+pub fn snap_labels(seconds: &[i64]) -> Vec<String> {
+    let mut seen: std::collections::HashMap<String, usize> = Default::default();
+    seconds
+        .iter()
+        .map(|ts| {
+            let label = fmt_ts(*ts);
+            let n = seen.entry(label.clone()).or_default();
+            *n += 1;
+            if *n == 1 { label } else { format!("{label} ({n})") }
+        })
+        .collect()
+}
+
 /// The name of the folder that holds the snapshots of the note at `rel`: its whole path as
 /// one name, written so that exactly this path is read back from it (`snap_rel`). Byte for
 /// byte where the system has bytes for names: the `/` between two parts is `%00`, and `%`,

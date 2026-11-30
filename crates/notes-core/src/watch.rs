@@ -62,15 +62,17 @@ impl Watch {
         Ok(Watch { _watcher: watcher, queue, pending: HashMap::new(), rescan })
     }
 
-    /// Take what was reported since the last look, for the vault at `vault`: the paths that
-    /// have settled, or that the whole vault is to be looked at again. Hidden files and
-    /// folders (a name with a leading dot: the trash, stage folders) are left out. Nothing
-    /// here touches the disk.
-    pub fn take(&mut self, vault: &Path) -> Changes {
+    /// Take what was reported since the last look, for the vault in the folder `vault`
+    /// (`Vault::folder`, the one that is watched), which is shown as `named` (`Vault::root`:
+    /// a system may report a file by the path it was asked with): the paths that have
+    /// settled, or that the whole vault is to be looked at again. Hidden files and folders
+    /// (a name with a leading dot: the trash, stage folders) are left out. Nothing here
+    /// touches the disk.
+    pub fn take(&mut self, vault: &Path, named: &Path) -> Changes {
         let now = Instant::now();
         let mut all = self.rescan.swap(false, std::sync::atomic::Ordering::SeqCst);
         for p in std::mem::take(&mut *self.queue.lock().unwrap()) {
-            match p.strip_prefix(vault) {
+            match p.strip_prefix(vault).or_else(|_| p.strip_prefix(named)) {
                 // the vault folder itself: which of its files is meant is not told
                 Ok(rel) if rel.as_os_str().is_empty() => all = true,
                 Ok(rel) if !hidden(rel) => drop(self.pending.insert(rel.to_path_buf(), now)),

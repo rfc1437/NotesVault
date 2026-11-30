@@ -3,7 +3,7 @@ use super::*;
 
 /// Click through the recovery page: the snapshot `ts` of the picker line `id`, and Restore.
 pub(super) fn restore_in_picker(app: &mut App, id: &str, ts: i64) {
-    app.recovery_sel = Some((id.into(), Some(ts)));
+    app.recovery_sel = chosen(app, id, ts);
     let ctx = egui::Context::default();
     assert!(click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false))));
 }
@@ -91,7 +91,7 @@ fn legacy_snapshot_is_restored_only_where_the_user_chose() {
 
     // chosen in the page: the file with the `\` in its name
     let ctx = egui::Context::default();
-    app.recovery_sel = Some((line.id.clone(), Some(100)));
+    app.recovery_sel = chosen(&app, &line.id, 100);
     assert!(click_label(&ctx, i18n::tr("Choose a file…"), |ui| app.recovery_ui(ui, &md::pal(false))));
     assert!(click_label(&ctx, "A\\B.md", |ui| app.recovery_ui(ui, &md::pal(false))));
     assert_eq!(app.recovery_dest, Some((line.id.clone(), name.clone())));

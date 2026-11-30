@@ -734,6 +734,7 @@ static DE: &[(&str, &str)] = &[
     ("Zoom out", "Verkleinern"),
     ("Zoom to fit", "Alles zeigen"),
     ("a date: YYYY-MM-DD", "ein Datum: JJJJ-MM-TT"),
+    ("a draft next to it would not be shown in the vault", "ein Entwurf daneben würde im Tresor nicht angezeigt"),
     ("a version is kept in “{}”", "eine Fassung liegt in „{}“"),
     ("always on", "immer an"),
     ("arrow", "Pfeil"),

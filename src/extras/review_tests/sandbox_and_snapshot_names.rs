@@ -160,7 +160,7 @@ fn only_files_the_writer_named_are_snapshots() {
     // restored: none of the others, whatever is chosen
     for line in [&id, &old_line.id] {
         for ts in [0, 200, 210, -220, 230, 240, 250, 260, 270, 300, 310, 400, 410] {
-            app.recovery_sel = Some((line.clone(), Some(ts)));
+            app.recovery_sel = chosen(&app, line, ts);
             *app.snap_shown.borrow_mut() = None;
             assert!(!click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false))), "{line} {ts}");
         }
@@ -203,7 +203,7 @@ fn snapshot_swapped_while_listed_is_not_followed() {
     SNAP_SECOND.set(None);
     let ctx = egui::Context::default();
     let draw = |app: &mut App, label: &str| frame(&ctx, vec![], label, &mut |ui| app.recovery_ui(ui, &md::pal(false))).is_some();
-    app.recovery_sel = Some(("N.md".into(), Some(100)));
+    app.recovery_sel = chosen(&app, "N.md", 100);
     // listed, read and shown: both are kept from here on
     assert!(draw(&mut app, "saved") && draw(&mut app, i18n::tr("Restore").as_ref()));
     assert!(matches!(&*app.snap_shown.borrow(), Some((_, _, snaps, Some(_))) if snaps.len() == 1));
@@ -264,7 +264,7 @@ fn linked_snapshot_folder_is_nobodys() {
 
     assert!(app.core.vault.snapshots(rel).is_empty());
     let ctx = egui::Context::default();
-    app.recovery_sel = Some(("N.md".into(), Some(100)));
+    app.recovery_sel = chosen(&app, "N.md", 100);
     assert!(!click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false))));
     assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "live");
     // the writer, asked directly and after a save, long after the days are over

@@ -436,7 +436,7 @@ struct App {
     find: Option<extras::FindBar>,
     /// presentation: note and slide number
     slides: Option<(PathBuf, usize)>,
-    recovery_sel: Option<(String, Option<i64>)>,
+    recovery_sel: Option<(String, Option<PathBuf>)>,
     /// where the snapshots of an earlier version's folder go, as chosen for that folder (see `SnapEntry`)
     recovery_dest: Option<(String, PathBuf)>,
     /// custom hotkeys: command name, keys
@@ -495,6 +495,15 @@ struct App {
     snap_list: std::cell::RefCell<Option<(Instant, Vec<extras::SnapEntry>)>>,
     /// how many snapshots the vault had kept when they were last listed (`Vault::snaps_made`)
     snaps_seen: std::cell::Cell<u64>,
+    /// what the frame that is being drawn shows of a snapshot in the file recovery, and
+    /// which frame that is (`recovery_ui`): what the next one may restore
+    recovery_drawn: Option<(u64, extras::SeenSnap)>,
+    /// what the last frame before this one that showed a snapshot showed of it, and which
+    /// frame that was: only that is restored (`recovery_ui`)
+    recovery_seen: Option<(u64, extras::SeenSnap)>,
+    /// the mouse button that is down went down while the file recovery showed this: a click
+    /// that began on anything else restores nothing (`recovery_ui`)
+    recovery_armed: Option<extras::SeenSnap>,
 }
 
 impl App {
@@ -600,6 +609,9 @@ impl App {
             snap_shown: Default::default(),
             snap_list: Default::default(),
             snaps_seen: Default::default(),
+            recovery_drawn: None,
+            recovery_seen: None,
+            recovery_armed: None,
         }
     }
 
@@ -738,10 +750,13 @@ impl App {
             }
             "new_window" => self.new_window(),
             "open_file" => {
+                // (a file of the vault, picked by the path the vault is shown as or by its folder's own)
                 let start = self.core.vault.root.clone().unwrap_or_default();
-                if let Some(f) = rfd::FileDialog::new().set_title("Open file").set_directory(&start).pick_file() {
-                    match f.strip_prefix(&start) {
-                        Ok(rel) if !start.as_os_str().is_empty() => {
+                let folder = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
+                if let Some(f) = rfd::FileDialog::new().set_title("Open file").set_directory(&folder).pick_file() {
+                    // (by the shown path only while that still leads to the vault's folder)
+                    match f.strip_prefix(&folder).ok().or_else(|| f.strip_prefix(&start).ok().filter(|_| self.core.is_open(&start))) {
+                        Some(rel) if !start.as_os_str().is_empty() => {
                             self.rescan();
                             acts.push(Act::Open(rel.to_path_buf(), true));
                         }
@@ -759,18 +774,16 @@ impl App {
                 // the path as it is on disk, in the vault that holds it most closely: an inner
                 // vault before the one around it
                 let path = text_path(&r["recent:".len()..]).unwrap_or_default();
-                let vault = self.core.vaults.iter().chain(self.core.vault.root.iter()).filter(|v| path.starts_with(v)).max_by_key(|v| v.components().count()).cloned();
-                if let Some(v) = vault {
-                    if self.core.vault.root.as_ref() == Some(&v) || self.switch_vault(v.clone()) {
-                        if let Ok(rel) = path.strip_prefix(&v) {
-                            acts.push(Act::Open(rel.to_path_buf(), false));
-                        }
+                // (in the folder its vault was in when it was opened: `Core::recent_place`)
+                if let Some((folder, rel)) = self.core.recent_place(&path) {
+                    if self.core.is_open(&folder) || self.switch_vault(folder) {
+                        acts.push(Act::Open(rel, false));
                     }
                 }
             }
             "close_window" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             s if s.starts_with("share:") => {
-                if let (Some(v), Some(c)) = (self.core.vault.root.clone(), self.current()) {
+                if let (Some(v), Some(c)) = (self.core.vault.folder().map(Path::to_path_buf), self.current()) {
                     self.flush();
                     let i: usize = s[6..].parse().unwrap_or(usize::MAX);
                     if let Some(t) = sys::share_services().get(i) {
@@ -779,7 +792,7 @@ impl App {
                 }
             }
             "export_pdf" => {
-                if let (Tab::Note(rel), Some(v)) = (self.tab(), self.core.vault.root.clone()) {
+                if let (Tab::Note(rel), Some(v)) = (self.tab(), self.core.vault.folder().map(Path::to_path_buf)) {
                     self.flush();
                     let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                     let text = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
@@ -847,7 +860,7 @@ impl App {
             "help_center" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/src/branch/main/README.md"))),
             "debug_info" => self.debug_info = true,
             "open_default" | "reveal_os" => {
-                if let (Some(v), Some(c)) = (self.core.vault.root.clone(), self.current()) {
+                if let (Some(v), Some(c)) = (self.core.vault.folder().map(Path::to_path_buf), self.current()) {
                     self.flush();
                     if id == "reveal_os" {
                         sys::reveal(&v.join(c));
@@ -1027,7 +1040,7 @@ impl App {
     /// The entries of that menu: what `menu_command` is given for one (the path as it is on
     /// disk, `path_text`), and the name it is shown with.
     fn recent_items(&self) -> Vec<(String, String)> {
-        self.core.ws.recent.iter().filter(|p| p.exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
+        self.core.ws.recent.iter().filter(|p| self.core.recent_file(p).exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
     }
 
     /// The pane or window that is drawn now, or, between frames, the one commands go to.

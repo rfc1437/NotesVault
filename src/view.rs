@@ -292,9 +292,8 @@ impl eframe::App for App {
                         });
                     }
                     LeftView::Bookmarks => {
-                        let vk = self.core.vault.key();
                         let cur = self.current();
-                        let marks: Vec<PathBuf> = self.core.ws.bookmarks.iter().filter(|(bv, _)| *bv == vk).map(|(_, r)| r.clone()).collect();
+                        let marks: Vec<PathBuf> = self.core.marks();
                         if marks.is_empty() {
                             ui.add_space(6.0);
                             ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));

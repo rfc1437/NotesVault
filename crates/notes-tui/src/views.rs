@@ -352,7 +352,7 @@ impl App {
         if v.dirty().contains_key(&rel) || notes_core::vault::Docs::unsaved(&self.docs, &rel) {
             return NowKey::Held(self.docs.changes);
         }
-        NowKey::Disk(v.root.as_ref().map(|root| std::fs::metadata(root.join(&rel)).map(|m| Stamp::of(&m)).map_err(|e| e.kind())))
+        NowKey::Disk(v.folder().map(|root| std::fs::metadata(root.join(&rel)).map(|m| Stamp::of(&m)).map_err(|e| e.kind())))
     }
 
     /// What stands where the snapshot shown would be restored to, to show the snapshot
@@ -375,7 +375,7 @@ impl App {
         {
             return Now::Text(t);
         }
-        match v.root.as_ref().map(|root| notes_core::fs::read_text(&root.join(&rel))) {
+        match v.folder().map(|root| notes_core::fs::read_text(&root.join(&rel))) {
             Some(Ok(t)) => Now::Text(t),
             Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Now::Missing,
             _ => Now::Unreadable,

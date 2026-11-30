@@ -13,7 +13,7 @@ pub(crate) struct Vault(pub(crate) PathBuf);
 
 impl Vault {
     pub(crate) fn open(name: &str, files: &[(&str, &[u8])]) -> (Self, App) {
-        let root = std::env::temp_dir().join(format!("nv-review-{name}-{}", std::process::id()));
+        let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-{name}-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let vault = Self(root);
         for (file, bytes) in files {
@@ -173,6 +173,36 @@ fn frame(ctx: &egui::Context, events: Vec<egui::Event>, label: &str, draw: &mut 
     })
 }
 
+/// The data folder of the app is `data` while this lives (`settings::data_dir`: where the
+/// snapshots of the vaults are kept, and the records of whose they are), as it is the
+/// folder of the settings in the program: nothing of the test is kept with other tests'.
+pub(crate) struct DataIn;
+
+impl DataIn {
+    pub(crate) fn new(data: &Path) -> DataIn {
+        notes_core::test_hooks::DATA_DIR.set(Some(data.to_path_buf()));
+        DataIn
+    }
+}
+
+impl Drop for DataIn {
+    fn drop(&mut self) {
+        notes_core::test_hooks::DATA_DIR.set(None);
+    }
+}
+
+/// The selection of the file recovery as a click on a row of its list leaves it: the entry
+/// `id`, and the file of its snapshot of second `ts` (the first one listed where two
+/// histories of the vault hold one of that second). Where the list has no such snapshot,
+/// the file it would be: no row is that one, and nothing is shown or restored.
+fn chosen(app: &App, id: &str, ts: i64) -> Option<(String, Option<PathBuf>)> {
+    let name = format!("{ts}.md");
+    let dirs = app.core.vault.snapshot_files().into_iter().find(|f| f.id == id).map(|f| f.dirs).unwrap_or_default();
+    let listed = snaps_in(&dirs).into_iter().find(|s| s.ts == ts).map(|s| s.path);
+    let path = listed.or_else(|| dirs.first().map(|d| d.join(&name))).unwrap_or_else(|| PathBuf::from(&name));
+    Some((id.to_string(), Some(path)))
+}
+
 fn click_label(ctx: &egui::Context, label: &str, mut draw: impl FnMut(&mut egui::Ui)) -> bool {
     frame(ctx, vec![], label, &mut draw);
     let Some(pos) = frame(ctx, vec![], label, &mut draw) else { return false };
@@ -199,7 +229,7 @@ fn unreadable_snapshot_cannot_empty_note() {
     let snapshot = dir.join("123.md");
     let ctx = egui::Context::default();
     let restore = |app: &mut App| {
-        app.recovery_sel = Some(("A.md".into(), Some(123)));
+        app.recovery_sel = chosen(app, "A.md", 123);
         click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false)))
     };
 
@@ -298,3 +328,27 @@ mod tasks_and_drafts;
 mod reconcile;
 // closing the window: the question before quitting, its buttons, and what a window that stays holds
 mod quitting;
+// the file recovery restores only what it showed: the snapshot, the destination and the bytes
+mod restore_binding;
+// what was written down of a vault opened through a link is of the folder it was opened in
+#[cfg(unix)]
+mod alias_identity;
+#[test]
+fn audit_desktop_restore_press_release() {
+    let (v,mut app)=Vault::open("audit-swap-on-click",&[("A.md",b"original")]);
+    let dir=app.core.vault.snap_dir(Path::new("A.md")).unwrap();
+    fs::create_dir_all(&dir).unwrap();
+    let _cleanup=Vault(app.core.vault.recovery_dir().unwrap());
+    let path=dir.join("123.md");
+    fs::write(&path,"reviewed").unwrap();
+    app.recovery_sel = chosen(&app, "A.md", 123);
+    let ctx=egui::Context::default();
+    let mut draw=|ui:&mut egui::Ui| app.recovery_ui(ui,&md::pal(false));
+    frame(&ctx,vec![],"Restore",&mut draw);
+    let pos=frame(&ctx,vec![],"Restore",&mut draw).unwrap();
+    let button=|pressed| egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+    frame(&ctx,vec![egui::Event::PointerMoved(pos),button(true)],"Restore",&mut draw);
+    fs::write(&path,"new unseen").unwrap();
+    frame(&ctx,vec![button(false)],"Restore",&mut draw);
+    assert_eq!(fs::read_to_string(v.0.join("A.md")).unwrap(),"original");
+}

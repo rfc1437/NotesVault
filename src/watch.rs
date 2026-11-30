@@ -193,7 +193,8 @@ impl App {
                 Effect::DocReloaded(_) | Effect::Gone(_) | Effect::Released(_) => {}
                 Effect::FileChanged(rel) => {
                     // a picture or other attachment: show the new one next time
-                    if let (Some(ctx), Some(v)) = (ctx, &self.core.vault.root) {
+                    // (by the path it is drawn from: the vault's folder, `Vault::folder`)
+                    if let (Some(ctx), Some(v)) = (ctx, self.core.vault.folder()) {
                         let abs = v.join(&rel);
                         media::forget(&abs);
                         ctx.forget_image(&format!("file://{}", abs.display()));
@@ -203,7 +204,7 @@ impl App {
                 // the core read the vault again
                 Effect::Rescan => {}
                 Effect::Reread => {
-                    let v = self.core.vault.root.clone();
+                    let v = self.core.vault.folder().map(Path::to_path_buf);
                     // ponytail: every attachment is shown anew, changed or not; compare time and
                     // length per file if a large vault shows it
                     if let (Some(ctx), Some(v)) = (ctx, v) {

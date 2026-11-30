@@ -68,7 +68,7 @@ impl Vault {
     }
 
     pub(super) fn refresh_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
-        let Some(v) = self.root.clone() else { return };
+        let Some(v) = self.dir() else { return };
         // an edit that is not on disk yet (typed just now, or held back by a failed save or an
         // unanswered conflict) must survive reading the vault again
         self.flush_into(docs, fx);
@@ -91,7 +91,7 @@ impl Vault {
     /// already there (a hidden one, say) is never replaced.
     pub fn create(&mut self, rel: &Path, body: &str, docs: &mut dyn Docs) -> Vec<Effect> {
         let mut fx = vec![];
-        let Some(v) = self.root.clone() else { return fx };
+        let Some(v) = self.dir() else { return fx };
         // ponytail: a folder the user symlinked into the vault counts as inside, as it does for the file list
         let made = if rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
             if let Some(parent) = v.join(rel).parent() {
@@ -142,7 +142,7 @@ impl Vault {
     /// A new folder in `parent`, under the first free name of "Untitled folder": where it is.
     pub fn new_folder(&mut self, parent: &Path, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
         let mut fx = vec![];
-        let Some(v) = self.root.clone() else { return (None, fx) };
+        let Some(v) = self.dir() else { return (None, fx) };
         let rel = self.unique(parent, "Untitled folder", "");
         let _ = fs::create_dir_all(v.join(&rel));
         self.refresh_into(docs, &mut fx);
@@ -163,7 +163,7 @@ impl Vault {
     /// made or removed a moment ago is seen by reading the vault again.
     pub fn find_exact(&mut self, exact: &str, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
         let mut fx = vec![];
-        let known = |v: &Vault, rel: &PathBuf| crate::paths::inside(rel) && (v.note_at(rel).is_some() || v.files.contains(rel)) && v.root.as_ref().is_some_and(|r| r.join(rel).is_file());
+        let known = |v: &Vault, rel: &PathBuf| crate::paths::inside(rel) && (v.note_at(rel).is_some() || v.files.contains(rel)) && v.folder().is_some_and(|r| r.join(rel).is_file());
         let rel = crate::paths::text_path(exact).filter(|rel| known(self, rel) || {
             self.refresh_into(docs, &mut fx);
             known(self, rel)
@@ -262,7 +262,7 @@ impl Vault {
         let name = chunk_name(&chunk);
         let folder = rel.parent().map(Path::to_path_buf).unwrap_or_default();
         let new_rel = self.unique(&folder, &name, ".md");
-        let Some(v) = self.root.clone() else { return (None, fx) };
+        let Some(v) = self.dir() else { return (None, fx) };
         // the selection only leaves the note once the new note holds it
         if let Err(e) = write_new(&v.join(&new_rel), md::unify(&chunk, eol).as_bytes()) {
             fx.push(failed("“{}” could not be written, so nothing was changed.", &new_rel, e));
@@ -324,7 +324,7 @@ impl Vault {
     /// files follow (`Docs::moved`, `Effect::Moved`).
     pub fn relocate(&mut self, from: &Path, dest: &Path, docs: &mut dyn Docs) -> Vec<Effect> {
         let mut fx = vec![];
-        let Some(v) = self.root.clone() else { return fx };
+        let Some(v) = self.dir() else { return fx };
         // The exclusive move decides whether the destination is taken. Looking it up here
         // cannot distinguish a case-only rename from a collision on every filesystem.
         if dest == from || dest.starts_with(from) {
@@ -400,7 +400,7 @@ impl Vault {
     /// nothing else of a canvas. An edit like any other. The canvases that have one now.
     /// And the canvases that could not be read for it at this moment: their cards are not made.
     pub(super) fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>, docs: &mut dyn Docs) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let Some(v) = self.root.clone() else { return (vec![], vec![]) };
+        let Some(v) = self.dir() else { return (vec![], vec![]) };
         // A canvas without a tab is held like an open one for that. Its new cards are then
         // saved with the other edits, tried again when that fails, asked about when another
         // program changed the file meanwhile, and kept as a draft when the app or the vault
@@ -436,9 +436,9 @@ impl Vault {
     /// A file whose bytes can be read but are no text is not among them: it holds no links
     /// the app could follow.
     pub(super) fn unread_referrer(&self, links: &dyn Fn(&str) -> Option<String>, docs: &dyn Docs) -> Option<PathBuf> {
-        let v = self.root.as_ref()?;
+        let v = self.folder()?;
         if let Some(folder) = self.blind.first() {
-            return Some(if folder.as_os_str().is_empty() { v.clone() } else { folder.clone() });
+            return Some(if folder.as_os_str().is_empty() { v.to_path_buf() } else { folder.clone() });
         }
         let unread = |rel: &Path| matches!(read_text(&v.join(rel)), Err(e) if e.kind() != std::io::ErrorKind::InvalidData);
         let notes = self.notes.iter().filter(|n| self.unreadable.contains(&n.rel) || (!n.links.is_empty() && md::retarget(&n.text, links).is_some())).map(|n| &n.rel);
@@ -555,7 +555,7 @@ impl Vault {
 
     pub(super) fn to_trash_into(&mut self, rel: &Path, note: Option<&dyn Fn(&Path) -> std::io::Result<()>>, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> Option<PathBuf> {
         let rel = rel.to_path_buf();
-        let v = self.root.clone()?;
+        let v = self.dir()?;
         self.flush_into(docs, fx);
         // an edit still waiting for this file (failed save, open conflict) is not in the file:
         // it would go to the trash as the older text. It stays where it is, like for a rename.
@@ -615,7 +615,7 @@ impl Vault {
     // the file list and for new notes (`create`)
     pub fn attach_dir(&self) -> std::io::Result<PathBuf> {
         use std::path::Component::{CurDir, Normal};
-        let v = self.root.clone().ok_or(std::io::ErrorKind::NotFound)?;
+        let v = self.dir().ok_or(std::io::ErrorKind::NotFound)?;
         let set = Path::new(&self.config.attach_folder);
         if !set.components().all(|c| matches!(c, Normal(_) | CurDir)) {
             return Err(std::io::Error::other(tr("the attachment folder “{}” is not a folder inside the vault").replace("{}", &self.config.attach_folder)));
@@ -633,7 +633,7 @@ impl Vault {
     /// picture gets the next name then. When it cannot be saved the user is told, and no file
     /// of it is left.
     pub fn save_pasted(&mut self, png: impl FnOnce() -> std::io::Result<Vec<u8>>) -> (Option<PathBuf>, Vec<Effect>) {
-        let Some(v) = self.root.clone() else { return (None, vec![]) };
+        let Some(v) = self.dir() else { return (None, vec![]) };
         let (d, t) = crate::clock::date_time();
         let base = format!("Pasted image {d} {}", t.replace(':', "."));
         let taken = self.files_named();
@@ -658,7 +658,7 @@ impl Vault {
     /// first name that is free there. When it cannot be done the user is told, and nothing of
     /// it is left.
     pub fn import_file(&mut self, src: &Path) -> (Option<PathBuf>, Vec<Effect>) {
-        let Some(v) = self.root.clone() else { return (None, vec![]) };
+        let Some(v) = self.dir() else { return (None, vec![]) };
         let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { return (None, vec![]) };
         let (stem, ext) = match name.rsplit_once('.') {
             Some((s, e)) => (s.to_string(), format!(".{e}")),
