@@ -774,3 +774,137 @@ fn recent_files_of_two_programs_are_the_newest_of_both() {
     b.save(&sb).unwrap();
     assert_eq!(Store::at(&d.0).load().0.recent, files(&["X"]));
 }
+
+/// The names in the folder `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+/// Settings that could not be read at the start are not written over, and what was changed
+/// since is not told as saved: a save says why until the file can be read. Then it puts the
+/// changes into what the file holds, and nothing of the file is lost for the defaults this
+/// run started from.
+#[test]
+fn settings_unreadable_at_the_start_are_kept_and_changes_told_as_unsaved() {
+    let d = Dir::new("unreadable-changed");
+    let file = d.0.join(FILE);
+    // (no file to read: a folder has its name, with something in it that must stay)
+    fs::create_dir(&file).unwrap();
+    fs::write(file.join("theirs"), "kept").unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert!(matches!(origin, Origin::Unreadable(_)) && origin.warning().is_some(), "{origin:?}");
+    assert_eq!(s, Settings::default());
+    // nothing changed: nothing to save, and nothing to say
+    assert!(!store.save(&s).unwrap());
+    // a change is not saved, and said so, each time
+    s.dark = !s.dark;
+    s.vaults.push(PathBuf::from("/home/me/New"));
+    for _ in 0..2 {
+        let e = store.save(&s).expect_err("settings that were not written were told as saved");
+        assert!(e.to_string().contains("settings.json could not be read") && e.to_string().contains("left as it is"), "{e}");
+        assert_eq!(fs::read_to_string(file.join("theirs")).unwrap(), "kept");
+    }
+    assert_eq!(names(&d.0), [FILE, LOCK], "nothing was kept aside or written");
+    // the file can be read again: it holds what another program has there
+    fs::remove_file(file.join("theirs")).unwrap();
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, sample().to_json()).unwrap();
+    assert!(store.save(&s).unwrap());
+    let (now, origin) = Store::at(&d.0).load();
+    assert_eq!(origin, Origin::File);
+    let mut want = sample();
+    want.dark = s.dark;
+    want.vaults.insert(0, PathBuf::from("/home/me/New"));
+    assert_eq!(now, want, "the file took what was changed here, and kept the rest");
+    // saved now: the same settings again are nothing new
+    assert!(!store.save(&s).unwrap());
+}
+
+/// A file that could be read at the start and cannot be read at a save is left as it is, and
+/// the save says so.
+#[test]
+fn a_file_that_cannot_be_read_at_a_save_is_left_and_said() {
+    let d = Dir::new("unreadable-later");
+    let file = d.0.join(FILE);
+    let mut store = Store::at(&d.0);
+    store.save(&sample()).unwrap();
+    let (mut s, _) = store.load();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    s.theme = 1;
+    let e = store.save(&s).expect_err("not written");
+    assert!(e.to_string().contains("could not be read"), "{e}");
+    assert!(file.is_dir());
+    fs::remove_dir(&file).unwrap();
+    assert!(store.save(&s).unwrap());
+    assert_eq!(Store::at(&d.0).load().0.theme, 1);
+}
+
+/// A `settings.json` of a later format is another version's file: read as far as it can be,
+/// with nothing of it called damaged or kept aside, and never written by this version. Its
+/// bytes stay as they are, its format number with them, and a change made here is told as
+/// not saved.
+#[test]
+fn settings_of_a_later_format_are_read_and_never_written() {
+    let d = Dir::new("newer");
+    let file = d.0.join(FILE);
+    // (a value this version cannot read is no damage in a later format)
+    let theirs = r#"{"version": 2, "future": {"kept": true}, "dark": false, "theme": "solarized", "vaults": ["/home/me/Notes"]}"#;
+    fs::write(&file, theirs).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::Newer(2));
+    let w = origin.warning().expect("told at the start");
+    assert!(w.contains("newer version") && w.contains("format 2"), "{w}");
+    assert!(!s.dark && s.vaults == [PathBuf::from("/home/me/Notes")] && s.theme == 0, "{s:?}");
+    assert_eq!(names(&d.0), [FILE], "nothing is kept aside or locked for a file that is only read");
+    // nothing changed: nothing to say
+    assert!(!store.save(&s).unwrap());
+    s.dark = true;
+    for _ in 0..2 {
+        let e = store.save(&s).expect_err("a later format was written by this version");
+        assert!(e.to_string().contains("newer version of Notes Vault (format 2") && e.to_string().contains("left as it is"), "{e}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
+    }
+    assert_eq!(names(&d.0), [FILE, LOCK]);
+    // a store that knows nothing of the file (no load) does not replace it either
+    assert!(Store::at(&d.0).save(&sample()).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
+}
+
+/// Another program, of a later version, writes its format into the file while this one
+/// runs: the next save here leaves that file as it is, and says so. Once the file is of
+/// this format again, the save goes through, into what the file holds then.
+#[test]
+fn a_later_format_written_meanwhile_is_not_replaced() {
+    let d = Dir::new("newer-meanwhile");
+    let file = d.0.join(FILE);
+    let mut store = Store::at(&d.0);
+    store.save(&sample()).unwrap();
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    let mut theirs = object(&fs::read(&file).unwrap()).unwrap();
+    theirs.insert("version".into(), 7.into());
+    theirs.insert("layout".into(), serde_json::json!({"panes": [1, 2]}));
+    let theirs = serde_json::to_string(&Value::Object(theirs)).unwrap();
+    fs::write(&file, &theirs).unwrap();
+    s.font_size = 20.0;
+    let e = store.save(&s).expect_err("a later format was written over");
+    assert!(e.to_string().contains("format 7"), "{e}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
+    assert_eq!(names(&d.0), [FILE, LOCK], "nothing was kept aside");
+    // the same settings again are still not saved
+    assert!(store.save(&s).is_err());
+    // back in this format (the other program is of this version again)
+    let mut back = sample();
+    back.theme = 2;
+    fs::write(&file, back.to_json()).unwrap();
+    assert!(store.save(&s).unwrap());
+    let (now, _) = Store::at(&d.0).load();
+    assert_eq!((now.font_size, now.theme), (20.0, 2));
+    let m = object(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(m["version"], 1);
+}

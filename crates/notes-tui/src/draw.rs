@@ -124,6 +124,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(rel) = app.core.vault.conflicts().first() {
         conflict(f, app, area, rel);
     }
+    if let Some(q) = app.quit_ask {
+        quit_ask(f, app, area, q);
+    }
 }
 
 /// The tabs as spans, with where each one stands (start and end column).
@@ -775,6 +778,39 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
     let h = (rows as u16 + 3).min(area.height);
     let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
     let title = format!(" {} ", tr("File changed on disk"));
+    f.render_widget(Clear, b);
+    let block = Block::bordered().title(Span::styled(title, th.bold())).border_style(th.error()).padding(ratatui::widgets::Padding::horizontal(1));
+    f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
+}
+
+/// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses,
+/// and its keys (`Ctx::QuitAsk`). Over all else, a conflict too: its keys come first.
+fn quit_ask(f: &mut Frame, app: &App, area: Rect, q: notes_core::app::Quit) {
+    let th = app.theme;
+    let w = area.width.saturating_sub(4).min(68);
+    let loses = match q {
+        notes_core::app::Quit::Settings => tr("Quitting now loses the changes to the settings and the open tabs; the notes are saved."),
+        _ => tr("Quitting now loses the changes that could be kept nowhere."),
+    };
+    let mut text: Vec<Line> = app.quit_why.iter().map(|w| Line::raw(w.clone())).collect();
+    text.extend([
+        Line::raw(""),
+        Line::styled(loses, th.dim()),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("y", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}    ", tr("Quit anyway"))),
+            Span::styled("q", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}    ", tr("Try again"))),
+            Span::styled("Esc", th.accent().patch(th.bold())),
+            Span::raw(format!(" {}", tr("Stay"))),
+        ]),
+    ]);
+    let inner = w.saturating_sub(4).max(1) as usize;
+    let rows: usize = text.iter().map(|l| l.width().div_ceil(inner).max(1)).sum();
+    let h = (rows as u16 + 3).min(area.height);
+    let b = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height.saturating_sub(h) / 3, width: w, height: h };
+    let title = format!(" {} ", tr("Not quit: not all could be saved"));
     f.render_widget(Clear, b);
     let block = Block::bordered().title(Span::styled(title, th.bold())).border_style(th.error()).padding(ratatui::widgets::Padding::horizontal(1));
     f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);

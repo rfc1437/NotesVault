@@ -243,11 +243,13 @@ impl Vault {
         dests
     }
 
-    /// Last resort for an edit that cannot be saved before its file goes away (the save fails,
-    /// or a conflict was left unanswered): it is kept next to the file, else with the snapshots.
-    /// That goes for notes, canvases and bases alike.
-    /// An edit stops being pending only once its draft is written. False when one could be
-    /// saved nowhere: the user is told, and the caller must not drop the notes.
+    /// Last resort for the edits that cannot be saved before their vault is left (the save
+    /// fails, or a conflict was left unanswered): each is kept next to its file, else with
+    /// the snapshots (`keep_copies`). That goes for notes, canvases and bases alike.
+    /// All of them or none: only once every one has its copy are they pending no more. False
+    /// when one could be kept nowhere: the user is told, every edit and every conflict is
+    /// still here as it was (also those whose copy was written), and the caller must not
+    /// drop the notes.
     pub fn stash_draft(&mut self, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
         let stashed = self.stash_into(docs, &mut fx);
@@ -256,25 +258,37 @@ impl Vault {
 
     fn stash_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> bool {
         self.flush_into(docs, fx);
-        let Some(v) = self.root.clone() else { return true };
-        let mut rels: Vec<PathBuf> = self.dirty.keys().cloned().collect();
-        rels.sort();
-        for rel in rels {
-            let Some(t) = self.pending_text(&rel, &*docs) else {
-                self.forget_edit(&rel);
-                continue;
-            };
-            // a draft of a canvas or base is a canvas or base, too
-            let dest = self.spare(&rel, "unsaved draft");
-            let saved = write_new(&v.join(dest), t.as_bytes()).or_else(|e| self.snap_new(&rel, t.as_bytes()).map(|_| ()).ok_or(e));
-            match saved {
-                Ok(()) => {
-                    self.forget_edit(&rel);
-                }
-                Err(e) => fx.push(failed("The changes to “{}” could not be saved anywhere. They are kept here.", &rel, e)),
-            }
+        let (all, told) = self.keep_copies(&*docs);
+        fx.extend(told);
+        if all {
+            self.dirty.clear();
         }
-        self.dirty.is_empty()
+        all
+    }
+
+    /// The copies that stand for the pending edits, as `keep_copies` last made or found them.
+    pub fn spares(&self) -> &[Spare] {
+        &self.spares
+    }
+
+    /// A pending edit of the open vault has no copy that outlasts the program: none was made
+    /// of the text pending now (`keep_copies`, `spares`). Asked of what is held here only,
+    /// the disk is not read (a copy that went from it since counts until the next
+    /// `keep_copies`): cheap enough to ask at every frame while a quit is held back.
+    pub fn uncopied(&self, docs: &dyn Docs) -> bool {
+        let Some(v) = self.root.as_ref() else { return false };
+        self.dirty.keys().any(|rel| self.pending_text(rel, docs).is_some_and(|text| !self.spares.iter().any(|s| s.vault == *v && s.rel == *rel && s.text == text)))
+    }
+
+    /// A copy of every pending edit kept where it outlasts the program (`copy_pending`, with
+    /// the copies made before: `spares`), while the edits stay pending and their conflicts
+    /// open: for a program that is about to end or to be stopped, and may yet go on (a quit
+    /// that is held back, Ctrl-z in the terminal). False, with why, when an edit could be
+    /// kept nowhere.
+    pub fn keep_copies(&mut self, docs: &dyn Docs) -> (bool, Vec<Effect>) {
+        let (all, spares, fx) = self.copy_pending(docs, &self.spares);
+        self.spares = spares;
+        (all, fx)
     }
 
     /// A copy of every pending edit kept where it outlasts the program, as `stash_draft`
@@ -309,7 +323,12 @@ impl Vault {
                 Ok((at, draft)) => spares.push(Spare { vault: v.clone(), rel, at, text, draft }),
                 Err(e) => {
                     all = false;
-                    fx.push(failed("The changes to “{}” could not be saved anywhere. They are kept here.", &rel, e));
+                    // (over once the file is written: `Effect::Written`)
+                    let why = failed("The changes to “{}” could not be saved anywhere. They are kept here.", &rel, e);
+                    fx.push(match why {
+                        Effect::Error { msg, .. } => Effect::Error { msg, file: Some(rel) },
+                        other => other,
+                    });
                 }
             }
         }

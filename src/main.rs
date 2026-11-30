@@ -41,6 +41,7 @@ use notes_core::canvas::canvas_doc;
 #[cfg(test)]
 use notes_core::canvas::file_reads;
 use notes_core::vault::{LINKS, Made};
+use notes_core::app::Quit;
 use notes_core::command::{Command, key_hint};
 use notes_core::workspace::{Mode, Tab, TabS};
 use notes_core::{demo, export, i18n, mathtext, settings};

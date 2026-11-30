@@ -408,11 +408,134 @@ fn settings_that_cannot_be_saved_are_told_and_hold_the_quit() {
     fs::remove_dir(&lock).unwrap();
     let (quit, fx) = core.shutdown(docs);
     assert_eq!((quit, told(&fx), core.settings_error()), (Quit::Saved, 0, None), "{fx:?}");
+    // the message about the failure is over now, once (a save after it says nothing)
+    assert!(fx.contains(&Effect::SettingsWritten) && Core::is_settings_error(&format!("{} (x)", tr("The settings could not be saved."))), "{fx:?}");
+    assert!(!core.save(docs).contains(&Effect::SettingsWritten));
     assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Untitled.md"));
     // a failure that comes back is new, and told again
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
-    core.run(Command::SetPref(crate::settings::Pref::Reading(true)), docs);
-    assert_eq!(told(&core.save_in_background(docs)), 1);
+    // (told by the change of a preference that could not be saved, and known from then on:
+    // the saves a frontend makes by itself do not say it a second time)
+    assert_eq!(told(&core.run(Command::SetPref(crate::settings::Pref::Reading(true)), docs)), 1);
+    assert!(core.settings_error().is_some());
     assert_eq!(told(&core.save_in_background(docs)), 0);
+    // and a save the frontend makes by itself once the obstacle is gone says it is over
+    fs::remove_dir(&lock).unwrap();
+    assert!(core.save_in_background(docs).contains(&Effect::SettingsWritten));
+    assert!(core.settings_error().is_none() && !core.quit_held(Quit::Settings, docs));
+}
+
+/// The names in the folder `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    v.sort();
+    v
+}
+
+/// A quit that is held back gives up nothing: of two edits, one gets its draft and one can
+/// be kept nowhere, and both are pending afterwards as before, the conflict of the first
+/// still open and answered as the user says. A second try makes no second draft; another
+/// vault is not opened over them either. Once the other edit can be saved, the quit goes through.
+#[test]
+fn a_quit_held_back_gives_up_no_edit_and_no_conflict() {
+    let dir = Dir::new("quit-held");
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.start(docs);
+    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    *core.vault.watch_mut() = None;
+    let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
+    fs::create_dir(v.join("Sub")).unwrap();
+    fs::write(v.join("A.md"), "a").unwrap();
+    fs::write(v.join("Sub/N.md"), "n").unwrap();
+    core.rescan(docs);
+    let (a, n) = (Path::new("A.md"), Path::new("Sub/N.md"));
+    // A: changed here and by another program. N: its folder is gone, and a file stands
+    // where the snapshots would go, so that it can be kept nowhere.
+    core.run(Command::SetText { rel: a.into(), text: "mine".into() }, docs);
+    fs::write(v.join("A.md"), "theirs").unwrap();
+    core.flush(docs);
+    assert_eq!(core.vault.conflicts(), [a]);
+    core.run(Command::SetText { rel: n.into(), text: "typed".into() }, docs);
+    fs::remove_dir_all(v.join("Sub")).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("recovery"), "").unwrap();
+
+    let pending = |core: &Core| {
+        let mut d: Vec<PathBuf> = core.vault.dirty().keys().cloned().collect();
+        d.sort();
+        d
+    };
+    let draft = v.join("A (unsaved draft).md");
+    for round in 0..2 {
+        let (quit, fx) = core.shutdown(docs);
+        assert_eq!(quit, Quit::Edits, "{round}");
+        assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("“Sub/N.md” could not be saved anywhere"))), "{fx:?}");
+        assert!(core.quit_held(quit, docs));
+        // all of it is still here: the edits, the conflict, the texts
+        assert_eq!(pending(&core), [a, n], "an edit was given up by a quit that did not happen ({round})");
+        assert_eq!(core.vault.conflicts(), [a], "{round}");
+        assert_eq!((core.vault.note(a).unwrap().text.as_str(), core.vault.note(n).unwrap().text.as_str()), ("mine", "typed"));
+        // on disk: theirs untouched, ours in one draft
+        assert_eq!((read(&v, "A.md").as_str(), fs::read_to_string(&draft).unwrap().as_str()), ("theirs", "mine"));
+        assert_eq!(names(&v), ["A (unsaved draft).md", "A.md", "Welcome.md"], "{round}");
+        // the vault is read again meanwhile: the edits outlast it
+        core.rescan(docs);
+        assert_eq!((core.vault.note(a).unwrap().text.as_str(), core.vault.note(n).unwrap().text.as_str()), ("mine", "typed"));
+    }
+    // no other vault is opened over them
+    fs::create_dir(dir.0.join("Other")).unwrap();
+    let (opened, _) = core.switch_vault(dir.0.join("Other"), docs);
+    assert!(!opened && core.vault.root.as_deref() == Some(v.as_path()));
+    assert_eq!(pending(&core), [a, n]);
+    assert_eq!(core.vault.conflicts(), [a]);
+    // what was in the way is gone, and the edit of N is saved: the quit is held for nothing
+    // more, though A waits for its answer (its text is in its draft)
+    fs::create_dir(v.join("Sub")).unwrap();
+    core.flush(docs);
+    assert_eq!((read(&v, "Sub/N.md").as_str(), pending(&core)), ("typed", vec![a.to_path_buf()]));
+    assert!(!core.quit_held(Quit::Edits, docs), "an edit kept in its draft holds the quit");
+    // a text typed since has no copy yet
+    core.run(Command::SetText { rel: a.into(), text: "mine again".into() }, docs);
+    assert!(core.quit_held(Quit::Edits, docs));
+    // the answer to the conflict does what it says
+    let fx = core.vault.answer_conflict(a, false, docs);
+    core.settle(fx, docs);
+    assert_eq!(read(&v, "A.md"), "mine again");
+    assert!(pending(&core).is_empty() && !core.quit_held(Quit::Edits, docs));
+    let (quit, _) = core.shutdown(docs);
+    assert_eq!(quit, Quit::Saved);
+    assert!(!core.quit_held(Quit::Edits, docs) && !core.quit_held(Quit::Settings, docs));
+}
+
+/// The settings of a later version are used as far as they can be read, said at the start,
+/// and never written: a quit with changes to save holds for it and says why, and the file
+/// is as the other version left it.
+#[test]
+fn settings_of_a_later_version_hold_the_quit_and_stay_as_they_are() {
+    let dir = Dir::new("newer-settings");
+    let docs = &mut ();
+    let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
+    fs::create_dir_all(&v).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(v.join("Welcome.md"), "w").unwrap();
+    fs::write(v.join("Other.md"), "o").unwrap();
+    let theirs = serde_json::json!({"version": 3, "vault": crate::paths::path_text(&v), "vaults": [crate::paths::path_text(&v)], "panels": {"left": 3}}).to_string();
+    fs::write(data.join("settings.json"), &theirs).unwrap();
+    let mut core = Core::default();
+    let (warning, _) = core.start_on(None, docs);
+    *core.vault.watch_mut() = None;
+    assert!(warning.is_some_and(|w| w.contains("newer version") && w.contains("format 3")));
+    assert_eq!(core.vault.root.as_deref(), Some(v.as_path()), "the vault it names is opened");
+    // an edit and another tab: the edit is saved, the tabs are not, and that is said
+    core.run(Command::Open { rel: "Other.md".into(), new_tab: true }, docs);
+    core.run(Command::SetText { rel: "Other.md".into(), text: "typed".into() }, docs);
+    let (quit, fx) = core.shutdown(docs);
+    assert_eq!(quit, Quit::Settings, "{fx:?}");
+    assert!(core.settings_error().is_some_and(|e| e.contains("newer version of Notes Vault (format 3")), "{:?}", core.settings_error());
+    assert_eq!(read(&v, "Other.md"), "typed");
+    assert_eq!(fs::read_to_string(data.join("settings.json")).unwrap(), theirs);
+    // (the snapshot of the note saved, the lock a save takes: nothing kept aside)
+    assert_eq!(names(&data), ["recovery", "settings.json", "settings.json.lock"]);
 }

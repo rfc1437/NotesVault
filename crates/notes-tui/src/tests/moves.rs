@@ -40,6 +40,7 @@ const NEITHER: &[Ctx] = &[
     // a question (r/o, y/n): nothing to move between
     Ctx::Conflict,
     Ctx::Confirm,
+    Ctx::QuitAsk,
     // vim's own keys (edtui): they move as vim does
     Ctx::Editor(Vim::Normal),
     Ctx::Editor(Vim::Visual),

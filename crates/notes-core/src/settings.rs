@@ -16,6 +16,10 @@ pub const APP_ID: &str = "NotesVault";
 /// The name the app had before: its settings are taken over once (`adopt_old_name`).
 pub const OLD_APP_ID: &str = "Notizen";
 const FILE: &str = "settings.json";
+/// The format of `settings.json` this version reads and writes (its `version`). A file of a
+/// later one is not this version's to write: what a known key means there is not known
+/// (`newer`). A later version that only adds keys needs no new number: those are kept.
+const VERSION: u64 = 1;
 /// What a damaged `settings.json` is kept as before the next save replaces it.
 const DAMAGED: &str = "settings.json.damaged";
 /// The file of eframe's own storage, which held these settings before.
@@ -218,9 +222,14 @@ pub enum Origin {
     /// used (`keys` names what could not; empty when none of it could, and then the values
     /// come from `app.ron` where there is one, else the defaults)
     Damaged { kept: Option<PathBuf>, keys: Vec<String> },
-    /// `settings.json` could not be read at all: the defaults, and this store never writes
-    /// it, so that what is in it is not replaced
+    /// `settings.json` could not be read at all: the defaults. What is in it is not replaced
+    /// unseen: a save writes only once the file can be read (and then into what it holds),
+    /// and says so until then (`Store::save`)
     Unreadable(String),
+    /// `settings.json` is of a later format than this version's (its `version`): what of it
+    /// can be read is used, nothing of it counts as damaged, and it is never written by this
+    /// version (`Store::save` says so where there is something to save)
+    Newer(u64),
 }
 
 impl Origin {
@@ -232,7 +241,8 @@ impl Origin {
                 let kept = kept.as_ref().map_or("it could not be kept aside".to_string(), |k| format!("it is kept as {}", k.display()));
                 Some(format!("Notes Vault: {FILE} {what}; {kept}."))
             }
-            Origin::Unreadable(e) => Some(format!("Notes Vault: {FILE} could not be read ({e}); the defaults are used and it is not written.")),
+            Origin::Unreadable(e) => Some(format!("Notes Vault: {FILE} could not be read ({e}); the defaults are used, and it is not written while it cannot be read.")),
+            Origin::Newer(v) => Some(format!("Notes Vault: {FILE} was written by a newer version of Notes Vault (format {v}, this one reads {VERSION}); it is used as far as it can be read, and changes to the settings are not saved.")),
             _ => None,
         }
     }
@@ -254,12 +264,15 @@ pub struct Store {
     view: Option<String>,
     /// the file held `view` when this store last looked: a save of the same writes nothing
     synced: bool,
-    frozen: bool,
+    /// the file was not this store's to write when it last looked (it could not be read, or
+    /// is of a later format): nothing was written, and `view` is what this store's frontend
+    /// started from. A save of the same has nothing to say; any other looks again.
+    held: bool,
 }
 
 impl Store {
     pub fn at(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into(), view: None, synced: false, frozen: false }
+        Store { dir: dir.into(), view: None, synced: false, held: false }
     }
 
     /// The store in the app's data folder (`data_dir`).
@@ -271,7 +284,8 @@ impl Store {
     /// settings eframe's `app.ron` holds (written to `settings.json` at once), or the
     /// defaults. Unknown and missing keys are no error. A damaged file is never silently
     /// replaced: it is kept aside first (`Origin::Damaged`), and where that fails, no save
-    /// of this store replaces it until it could be (`save`).
+    /// of this store replaces it until it could be (`save`). A file that cannot be read
+    /// (`Origin::Unreadable`) or is of a later format (`Origin::Newer`) is left as it is.
     pub fn load(&mut self) -> (Settings, Origin) {
         let path = self.dir.join(FILE);
         let bytes = match read_bytes(&path) {
@@ -287,11 +301,18 @@ impl Store {
                 return (s, Origin::Legacy);
             }
             Err(e) => {
-                self.frozen = true;
+                // what a later save changes of the defaults goes into the file as it is
+                // then, once it can be read: never over what it holds unseen
+                (self.view, self.held) = (Some(Settings::default().to_json()), true);
                 return (Settings::default(), Origin::Unreadable(e.to_string()));
             }
         };
         let map = object(&bytes);
+        if let Some((v, map)) = map.as_ref().and_then(|m| Some((newer(m)?, m))) {
+            let (s, _) = Settings::from_json(map);
+            (self.view, self.held) = (Some(s.to_json()), true);
+            return (s, Origin::Newer(v));
+        }
         let (s, keys) = match &map {
             Some(map) => Settings::from_json(map),
             None => (read_legacy(&self.dir.join(LEGACY)).map(|m| Settings::from_legacy(&m)).unwrap_or_default(), vec![]),
@@ -313,15 +334,18 @@ impl Store {
     /// whole of it happens under the lock of the folder and the file is replaced whole, so
     /// that no save is lost between two programs and a reader sees one whole file.
     ///
-    /// `false` where nothing was written: the same settings as last time, a file that holds
-    /// the result already, or a store that may not write (`Origin::Unreadable`). An error,
-    /// and nothing written (the next save tries again): the file cannot be read now, the
-    /// lock cannot be had (another program holds it for too long, or the system refuses
-    /// it: no file is replaced without it), or the file is damaged (as it was at the load, or since) and its bytes
-    /// could not be kept aside: they stay where they are.
+    /// `false` where nothing was written: the same settings as last time, or a file that
+    /// holds the result already. An error, and nothing written (the next save tries again,
+    /// and writes once it can): the file cannot be read now (as at the load,
+    /// `Origin::Unreadable`, or since), it is of a later format (`Origin::Newer`; also where
+    /// another program wrote such a file meanwhile), the lock cannot be had (another program
+    /// holds it for too long, or the system refuses it: no file is replaced without it), or
+    /// the file is damaged (as it was at the load, or since) and its bytes could not be kept
+    /// aside: they stay where they are. So what was changed here and is not in the file is
+    /// never told as saved.
     pub fn save(&mut self, s: &Settings) -> std::io::Result<bool> {
         let text = s.to_json();
-        if self.frozen || (self.synced && self.view.as_ref() == Some(&text)) {
+        if (self.synced || self.held) && self.view.as_ref() == Some(&text) {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.dir)?;
@@ -330,11 +354,19 @@ impl Store {
         let disk = match read_bytes(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
+            Err(e) => {
+                self.held = true;
+                return Err(std::io::Error::new(e.kind(), format!("{FILE} could not be read ({e}); it is left as it is")));
+            }
         };
         let mut result = text.clone();
         if let Some(bytes) = &disk {
-            let theirs = object(bytes).map(|map| Settings::from_json(&map));
+            let map = object(bytes);
+            if let Some(v) = map.as_ref().and_then(newer) {
+                self.held = true;
+                return Err(std::io::Error::other(format!("{FILE} was written by a newer version of Notes Vault (format {v}, this one writes {VERSION}); it is left as it is")));
+            }
+            let theirs = map.map(|map| Settings::from_json(&map));
             if theirs.as_ref().is_none_or(|(_, bad)| !bad.is_empty()) {
                 self.keep_aside(bytes)?;
             }
@@ -348,7 +380,7 @@ impl Store {
             crate::fs::write_replacing(&path, result.as_bytes())?;
         }
         self.view = Some(text);
-        self.synced = true;
+        (self.synced, self.held) = (true, false);
         Ok(wrote)
     }
 
@@ -435,6 +467,11 @@ fn object(bytes: &[u8]) -> Option<Map<String, Value>> {
         Value::Object(map) => Some(map),
         _ => None,
     }
+}
+
+/// The format of the settings in `map`, where it is a later one than this version's.
+fn newer(map: &Map<String, Value>) -> Option<u64> {
+    map.get("version").and_then(Value::as_u64).filter(|v| *v > VERSION)
 }
 
 /// `theirs` (the settings in the file now) with what `ours` changed of `base`, each the
@@ -572,7 +609,7 @@ impl Settings {
         let mut put = |k: &str, v: Value| {
             m.insert(k.into(), v);
         };
-        put("version", 1.into());
+        put("version", VERSION.into());
         put("vaults", paths(&self.vaults));
         put("vault", self.vault.as_deref().map_or(Value::Null, |v| path_text(v).into()));
         put("sessions", Value::Object(self.sessions.iter().map(|(k, v)| (path_text(k), Value::from(v.as_str()))).collect()));

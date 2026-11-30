@@ -25,6 +25,10 @@ pub enum Effect {
     Error { msg: String, file: Option<PathBuf> },
     /// The file holds what the vault has now: a message about a failed save of it is over.
     Written(PathBuf),
+    /// The settings and the tabs were written after a save had failed to
+    /// (`crate::app::Core::settings_error` is none again): the message that told of that
+    /// failure is over, and a quit held back for it no longer is.
+    SettingsWritten,
     /// A save wrote this note (a snapshot of it was taken, where one was due).
     NoteSaved(PathBuf),
     /// The file changed on disk and here at once. It waits for the user's answer
@@ -826,6 +830,9 @@ impl Vault {
     }
     pub fn written_mut(&mut self) -> &mut HashMap<PathBuf, (String, Instant)> {
         &mut self.written
+    }
+    pub fn spares_mut(&mut self) -> &mut Vec<Spare> {
+        &mut self.spares
     }
     pub fn snapped_mut(&mut self) -> &mut HashMap<PathBuf, i64> {
         self.snapped.get_mut()

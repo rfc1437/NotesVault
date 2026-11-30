@@ -251,56 +251,134 @@ fn held_text(app: &App) -> String {
     app.core.vault.note(Path::new("Sub/N.md")).unwrap().text.clone()
 }
 
-/// A quit that could not save asks once: only a quit right after it leaves without the edit.
-/// Anything done in between ends that, and the next quit saves (and asks) anew, so that
-/// what was typed since is not thrown away by a question answered long ago.
+/// The question of a quit held back is on the screen, over what else is there.
+fn asked_on_screen(app: &App) -> bool {
+    let s = screen(app);
+    s.contains("Not quit: not all could be saved") && s.contains("y Quit anyway") && s.contains("q Try again") && s.contains("Esc Stay")
+}
+
+/// A quit that could not save asks, over all else and with why: here from the editor, where
+/// `y` would be vim's. `y` pressed at once is the answer: it tries once more, and quits
+/// without the edit. That is the user's word, not a failure of the program.
 #[test]
-fn a_held_quit_is_forgotten_with_the_next_input() {
-    let (_d, mut app) = held_edit("quit-held");
+fn a_held_quit_asks_and_y_quits_without_what_could_not_be_saved() {
+    let (_d, mut app) = held_edit("quit-held-y");
+    assert_eq!(app.ctx(), Ctx::Editor(crate::editor::Vim::Normal));
     typ(&mut app, "<C-c>");
-    assert!(!app.quit && app.quit_ask.is_some());
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("Press q again")), "{:?}", app.msg);
-    let mut held = key(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    held.kind = KeyEventKind::Repeat;
-    app.key(held);
-    assert!(!app.quit && app.quit_ask.is_some());
-    // more is typed: the question is over, and a quit holds again, with the new text here
+    assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Edits));
+    assert!(app.quit_why.iter().any(|w| w.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.quit_why);
+    assert!(asked_on_screen(&app), "{}", screen(&app));
+    assert!(screen(&app).contains("could not be saved anywhere") && screen(&app).contains("Quitting now loses the changes that could be kept nowhere."), "{}", screen(&app));
+    // (an effect that comes meanwhile does not hide the question: it is drawn from the state)
+    app.msg = None;
+    assert!(asked_on_screen(&app));
+    typ(&mut app, "y");
+    assert!(app.quit && app.quit_ask.is_none());
+    assert_eq!(app.left_unsaved, None);
+    assert!(app.clip.take_out().is_empty(), "the y was the editor's");
+}
+
+/// A key held down never quits without an edit: from a terminal that says a key is held
+/// (`Repeat`) or one that sends it as pressed again and again, as fast as it likes. The
+/// key to quit tries again each time it comes, and the question stays as it was; only `y`
+/// gives up, and a `y` held down too is no answer (where the terminal tells it is held).
+#[test]
+fn a_burst_of_the_key_to_quit_never_quits_without_the_edit() {
+    for (name, code, mods) in [("q", KeyCode::Char('q'), KeyModifiers::NONE), ("ctrl-c", KeyCode::Char('c'), KeyModifiers::CONTROL)] {
+        let (_d, mut app) = held_edit(&format!("quit-burst-{name}"));
+        // (the editor takes `q` as text: the note is left first)
+        typ(&mut app, "<Esc>");
+        app.key(key(code, mods));
+        assert!(!app.quit && app.quit_ask.is_some(), "{name}");
+        let why = app.quit_why.clone();
+        for i in 0..200 {
+            let mut k = key(code, mods);
+            if i % 2 == 1 {
+                k.kind = KeyEventKind::Repeat;
+            }
+            app.key(k);
+            assert!(!app.quit, "{name}: a burst of the key quit without the edit after {i}");
+        }
+        assert!(app.quit_ask.is_some() && app.quit_why == why && asked_on_screen(&app), "{name}: the question stands as it was asked");
+        assert_eq!(held_text(&app), "n typed");
+        let mut y = key(KeyCode::Char('y'), KeyModifiers::NONE);
+        y.kind = KeyEventKind::Repeat;
+        app.key(y);
+        assert!(!app.quit && app.quit_ask.is_some(), "{name}: a held y");
+        typ(&mut app, "y");
+        assert!(app.quit, "{name}");
+    }
+}
+
+/// The question ends with Esc (which does nothing else), and with any other input, which is
+/// taken as usual: typed text is the editor's, a move, the mouse, a paste. The next quit
+/// saves (and asks) anew, so that what was typed since is not thrown away by a question
+/// answered long ago; and `y` after it is no answer any more, but the editor's.
+#[test]
+fn a_held_quit_ends_with_esc_or_other_input() {
+    let (_d, mut app) = held_edit("quit-held-esc");
+    typ(&mut app, "<C-c>");
+    assert!(app.quit_ask.is_some());
+    typ(&mut app, "<Esc>");
+    assert!(!app.quit && app.quit_ask.is_none() && app.quit_why.is_empty() && !asked_on_screen(&app), "{}", screen(&app));
+    assert_eq!(app.ctx(), Ctx::Editor(crate::editor::Vim::Normal), "the Esc was the question's");
+    // the failure itself is still said, until the edit is saved
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.msg);
+    // `y` is vim's again; more is typed, and a quit holds again with the new text
+    typ(&mut app, "yy");
+    assert!(!app.quit);
+    typ(&mut app, "<C-c>");
     typ(&mut app, "A more<Esc>");
-    assert_eq!(app.quit_ask, None);
+    assert!(app.quit_ask.is_none() && !app.quit);
+    assert_eq!(held_text(&app), "n typed more");
     typ(&mut app, "<C-c>");
     assert!(!app.quit && app.quit_ask.is_some(), "the quit left with an edit made after the question");
-    assert_eq!(held_text(&app), "n typed more");
     // so do a move, the mouse and pasted text
     typ(&mut app, "j");
     assert_eq!(app.quit_ask, None);
     typ(&mut app, "<C-c>");
-    app.apply(Act::Wheel { x: 40, y: 6, down: true });
+    app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::ScrollDown, column: 40, row: 6, modifiers: KeyModifiers::NONE });
     assert_eq!(app.quit_ask, None);
     typ(&mut app, "<C-c>");
     app.paste("x".into());
     assert_eq!(app.quit_ask, None);
-    typ(&mut app, "<C-c>");
-    assert!(!app.quit && app.quit_ask.is_some());
-    // the quit right after the question is the answer to it
-    typ(&mut app, "<C-c>");
-    assert!(app.quit);
+    assert!(!app.quit);
 }
 
-/// The quit after the question saves first: where that works by now, nothing is left behind.
+/// What held the quit is over by itself: the folder is back, and the autosave writes the
+/// edit. The question goes, with the message of the failure, and the next quit quits.
 #[test]
-fn a_repeated_quit_saves_what_can_be_saved_by_then() {
+fn a_held_quit_is_over_when_the_write_goes_through() {
     let (d, mut app) = held_edit("quit-recovered");
+    typ(&mut app, "<C-c>");
+    assert!(!app.quit && app.quit_ask.is_some() && app.msg.as_ref().is_some_and(|m| m.error));
+    // still held at a tick that cannot write either
+    app.tick(std::time::Instant::now() + std::time::Duration::from_secs(60));
+    assert!(app.quit_ask.is_some());
+    fs::create_dir(d.vault().join("Sub")).unwrap();
+    app.tick(std::time::Instant::now() + std::time::Duration::from_secs(120));
+    assert_eq!(fs::read_to_string(d.vault().join("Sub/N.md")).unwrap(), "n typed");
+    assert!(app.quit_ask.is_none() && app.msg.is_none() && !asked_on_screen(&app), "{:?} {}", app.msg, screen(&app));
+    typ(&mut app, "<C-c>");
+    assert!(app.quit && app.left_unsaved.is_none());
+}
+
+/// The quit tried again (`q` in the question) saves first: where that works by now, it
+/// quits, nothing left behind.
+#[test]
+fn a_quit_tried_again_saves_what_can_be_saved_by_then() {
+    let (d, mut app) = held_edit("quit-again");
     typ(&mut app, "<C-c>");
     assert!(!app.quit && app.quit_ask.is_some());
     fs::create_dir(d.vault().join("Sub")).unwrap();
-    typ(&mut app, "<C-c>");
+    typ(&mut app, "q");
     assert!(app.quit);
     assert_eq!(fs::read_to_string(d.vault().join("Sub/N.md")).unwrap(), "n typed");
 }
 
-/// Settings and tabs that cannot be written hold the quit as well: the user reads why, a
-/// quit after other input tries again (and writes them once it can), the quit right after
-/// the question leaves without them. The edits are saved in any case.
+/// Settings and tabs that cannot be written hold the quit as well: the user reads why, `q`
+/// tries again (and quits once they can be written), `y` quits without them. The edits are
+/// saved in any case. Written by other means meanwhile, the question and the message go.
 #[test]
 fn settings_that_cannot_be_saved_hold_the_quit() {
     let (d, mut app) = app("quit-settings", FILES, 100, 20);
@@ -309,25 +387,41 @@ fn settings_that_cannot_be_saved_hold_the_quit() {
     fs::create_dir_all(data.join("settings.json.lock")).unwrap();
     app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
     typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask.is_some());
+    assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Settings));
     let m = app.msg.clone().expect("why");
-    assert!(m.error && m.text.starts_with("The settings could not be saved.") && m.text.ends_with("Press q again to quit without saving them."), "{m:?}");
-    assert!(screen(&app).contains("The settings could not be saved."), "{}", screen(&app));
-    // other input, then a quit: tried again, and asked again
-    typ(&mut app, "j");
+    assert!(m.error && m.text.starts_with("The settings could not be saved."), "{m:?}");
+    let s = screen(&app);
+    assert!(asked_on_screen(&app) && s.contains("The settings could not be saved.") && s.contains("loses the changes to the settings"), "{s}");
+    // tried again: asked again
     typ(&mut app, "q");
     assert!(!app.quit && app.quit_ask.is_some() && !data.join("settings.json").exists());
-    // it can be written now: the quit saves it
-    typ(&mut app, "j");
+    // it can be written now: the next try saves it, and quits
     fs::remove_dir(data.join("settings.json.lock")).unwrap();
     typ(&mut app, "q");
     assert!(app.quit);
     assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Sample.md"));
 
-    // and the quit right after the question leaves without them
+    // `y` quits without them
     let (d, mut app) = app_again("quit-settings-anyway");
-    typ(&mut app, "qq");
+    typ(&mut app, "q");
+    assert!(!app.quit);
+    typ(&mut app, "y");
     assert!(app.quit && !d.0.join("data/settings.json").exists());
+    // (the user's word: the app did not end by itself with something unsaved)
+    assert_eq!(app.left_unsaved, None);
+
+    // written by a change of a preference meanwhile: the question goes at the next tick,
+    // and the message of the failure with it; another failure's message stays
+    let (d, mut app) = app_again("quit-settings-recovered");
+    typ(&mut app, "q");
+    assert!(app.quit_ask.is_some());
+    fs::remove_dir(d.0.join("data/settings.json.lock")).unwrap();
+    app.run(Command::SetPref(notes_core::settings::Pref::Reading(true)));
+    app.tick(std::time::Instant::now());
+    assert!(app.quit_ask.is_none() && app.msg.is_none(), "{:?}", app.msg);
+    app.msg = Some(crate::app::Msg { text: "Something else failed.".into(), error: true, file: None, until: None });
+    app.take_in(vec![notes_core::vault::Effect::SettingsWritten]);
+    assert!(app.msg.as_ref().is_some_and(|m| m.text == "Something else failed."));
 }
 
 fn app_again(name: &str) -> (Dir, App) {

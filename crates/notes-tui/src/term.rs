@@ -4,7 +4,9 @@
 //!
 //! An edit is not lost with the connection: a hangup or a signal to end (SIGHUP, SIGTERM,
 //! SIGINT, SIGQUIT on Unix; the console closed, a logoff or a shutdown on Windows) comes into
-//! the same loop, which saves all (`App::hangup`) and ends; so does input that ends. Ctrl-z
+//! the same loop, which saves all (`App::hangup`) and ends; so does input that ends. Where
+//! not all could be saved then, the program says what was left, on the screen of the shell,
+//! and ends as one that failed (`outcome`). Ctrl-z
 //! (or SIGTSTP) saves, keeps a copy of what cannot be saved, gives the terminal back and stops
 //! the program; `fg` takes it up again.
 //!
@@ -315,8 +317,11 @@ fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() -> io::Resu
 }
 
 /// Run the app in the terminal (`begin`: on the vault in `vault` if one is named, else the
-/// one open last). Returns when the user quits, all saved. An error, and nothing opened or
-/// changed, where there is no terminal to run in.
+/// one open last). Returns when the user quits, all saved or left by the user's word. An
+/// error, and nothing opened or changed, where there is no terminal to run in; an error as
+/// well where the app was ended from outside (a signal, a hangup, input that ended) and not
+/// all could be saved, or the terminal failed (`outcome`): said once the terminal is the
+/// shell's again.
 pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
     check_terminal()?;
     let (tx, rx) = mpsc::channel();
@@ -351,7 +356,19 @@ pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
         eprintln!("{w}");
     }
     ended();
-    ran
+    outcome(ran, app.left_unsaved.take())
+}
+
+/// What `run` tells whoever started the program: how the loop ended (`ran`: an error where
+/// the terminal or its input failed), and what the app could not save when it was ended
+/// without the user's word (`App::left_unsaved`). Either is an error, and neither hides the
+/// other; an app that saved all after a signal ended well.
+fn outcome(ran: io::Result<()>, left_unsaved: Option<String>) -> io::Result<()> {
+    match (ran, left_unsaved) {
+        (ran, None) => ran,
+        (Ok(()), Some(left)) => Err(io::Error::other(left)),
+        (Err(e), Some(left)) => Err(io::Error::new(e.kind(), format!("{e}; {left}"))),
+    }
 }
 
 fn event_loop(app: &mut App, term: &mut Term, rx: &Receiver<Ev>) -> io::Result<()> {
@@ -444,6 +461,79 @@ mod tests {
         let (_d, mut app) = app("tstp", &[("Welcome.md", "hello")], 80, 12);
         take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
         assert!(app.suspend && !app.quit);
+    }
+
+    /// An app with an edit that can be saved nowhere: the folder of its note is gone, and a
+    /// file stands where the snapshots would go.
+    fn nowhere(name: &str) -> (Dir, App) {
+        let (d, mut app) = app(name, &[("Welcome.md", "w"), ("Sub/N.md", "n")], 100, 20);
+        app.run(Command::Open { rel: "Sub/N.md".into(), new_tab: false });
+        typ(&mut app, "eA typed<Esc>");
+        fs::remove_dir_all(d.vault().join("Sub")).unwrap();
+        fs::create_dir_all(d.0.join("data")).unwrap();
+        fs::write(d.0.join("data").join("recovery"), "").unwrap();
+        (d, app)
+    }
+
+    /// A signal to end, a hangup or input that ends cannot ask: the app ends in any case.
+    /// Where not all could be saved then, it does not end as one that saved all: `run` says
+    /// what was left (which file, and why; or that the settings were not written), and
+    /// returns that as its error. An error of the terminal or its input is kept beside it.
+    /// An app that saved all ends well, and so does one the user left by their own word.
+    #[test]
+    fn an_app_ended_from_outside_says_what_it_could_not_save() {
+        // an edit that could be kept nowhere
+        let (_d, mut app) = nowhere("hup-nowhere");
+        take(&mut app, Ev::Signal(Sig::End)).unwrap();
+        assert!(app.quit);
+        let left = app.left_unsaved.clone().expect("the edit was lost, and nothing said so");
+        assert!(left.contains("could be saved nowhere") && left.contains("“Sub/N.md”") && left.contains("lost"), "{left}");
+        let e = outcome(Ok(()), app.left_unsaved.take()).expect_err("ended as if all were saved");
+        assert_eq!(e.to_string(), left);
+        // (told once: `run` ends the app once more after the loop, which changes nothing)
+        app.hangup();
+        assert_eq!(app.left_unsaved, None);
+
+        // the input ended (the loop's error), and the edit could not be saved either: both are said
+        let (_d, mut app) = nowhere("eof-nowhere");
+        let ran = take(&mut app, Ev::Lost(io::Error::new(io::ErrorKind::UnexpectedEof, "the terminal is gone")));
+        assert!(ran.is_err() && !app.quit && app.left_unsaved.is_none());
+        app.hangup(); // as `run` does after the loop
+        let e = outcome(ran, app.left_unsaved.take()).expect_err("an error");
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(e.to_string().starts_with("the terminal is gone; ") && e.to_string().contains("“Sub/N.md”"), "{e}");
+
+        // the settings and the tabs cannot be written: the edit is saved, and that is said
+        let (d, mut app) = crate::tests::app("hup-settings", &[("Welcome.md", "hello")], 80, 12);
+        app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
+        fs::create_dir_all(d.0.join("data/settings.json.lock")).unwrap();
+        typ(&mut app, "eA world");
+        take(&mut app, Ev::Signal(Sig::End)).unwrap();
+        assert!(app.quit);
+        assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "hello world");
+        let left = app.left_unsaved.clone().expect("the settings were not written, and nothing said so");
+        assert!(left.contains("without saving the settings") && left.contains("the lock file of the settings could not be opened") && left.contains("the notes are saved"), "{left}");
+        assert!(outcome(Ok(()), app.left_unsaved.take()).is_err());
+
+        // all saved: the app ends well; an error of the loop alone is that error
+        let (d, mut app) = crate::tests::app("hup-saved", &[("Welcome.md", "hello")], 80, 12);
+        app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
+        typ(&mut app, "eA world");
+        take(&mut app, Ev::Signal(Sig::End)).unwrap();
+        assert!(app.quit && app.left_unsaved.is_none());
+        assert!(outcome(Ok(()), app.left_unsaved.take()).is_ok());
+        assert!(d.0.join("data/settings.json").is_file());
+        let e = outcome(Err(io::Error::other("the input thread is gone")), None).expect_err("the loop's error");
+        assert_eq!(e.to_string(), "the input thread is gone");
+
+        // left by the user's word (y to the question): no failure of the app's
+        let (_d, mut app) = nowhere("quit-anyway");
+        typ(&mut app, "<C-c>");
+        assert!(!app.quit && app.quit_ask.is_some());
+        typ(&mut app, "y");
+        assert!(app.quit);
+        app.hangup(); // as `run` does after the loop
+        assert!(outcome(Ok(()), app.left_unsaved.take()).is_ok());
     }
 
     /// While the app starts, a signal to end ends the program at once, the terminal given
@@ -647,7 +737,7 @@ mod tests {
         let v = d.vault();
         assert!(stop(&mut app, |app| {
             assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello world", "saved before the stop");
-            assert!(app.core.vault.dirty().is_empty() && app.spares.is_empty());
+            assert!(app.core.vault.dirty().is_empty() && app.core.vault.spares().is_empty());
             assert_eq!(names(&v), ["Other.md", "Welcome.md"]);
             fs::write(v.join("Other.md"), "changed meanwhile").unwrap();
             fs::write(v.join("Welcome.md"), "hello there").unwrap();
@@ -680,7 +770,7 @@ mod tests {
                     assert_eq!(fs::read_to_string(&draft).unwrap(), "hello world", "{round}");
                     assert_eq!(names(&v), ["Welcome (unsaved draft).md", "Welcome.md"], "one copy of one text ({round})");
                     assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")]);
-                    assert!(matches!(app.spares.as_slice(), [s] if s.draft && s.at == draft && s.vault == v), "{:?}", app.spares);
+                    assert!(matches!(app.core.vault.spares(), [s] if s.draft && s.at == draft && s.vault == v), "{:?}", app.core.vault.spares());
                 }));
                 assert_eq!(names(&v), ["Welcome (unsaved draft).md", "Welcome.md"], "the draft stays ({round})");
                 assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")], "{round}");
@@ -732,7 +822,7 @@ mod tests {
         take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
         assert!(stop(&mut app, |app| {
             assert_eq!((fs::read_to_string(&draft).unwrap().as_str(), fs::read_to_string(&second).unwrap().as_str()), ("their own notes", "hello world"));
-            assert!(matches!(app.spares.as_slice(), [s] if s.at == second), "{:?}", app.spares);
+            assert!(matches!(app.core.vault.spares(), [s] if s.at == second), "{:?}", app.core.vault.spares());
             // a link where the copy was: not read through, and what it leads to stays
             #[cfg(unix)]
             {
@@ -748,10 +838,10 @@ mod tests {
                 assert!(fs::symlink_metadata(&second).unwrap().file_type().is_symlink());
                 assert_eq!(fs::read_to_string(d.0.join("outside.md")).unwrap(), "hello world");
                 assert_eq!(fs::read_to_string(&third).unwrap(), "hello world", "a link does not keep the edit");
-                assert!(matches!(app.spares.as_slice(), [s] if s.at == third), "{:?}", app.spares);
+                assert!(matches!(app.core.vault.spares(), [s] if s.at == third), "{:?}", app.core.vault.spares());
             }
             #[cfg(not(unix))]
-            assert!(matches!(app.spares.as_slice(), [s] if s.at == second), "{:?}", app.spares);
+            assert!(matches!(app.core.vault.spares(), [s] if s.at == second), "{:?}", app.core.vault.spares());
         }));
         assert_eq!(fs::read_to_string(&draft).unwrap(), "their own notes");
         assert_eq!(app.core.vault.conflicts(), [Path::new("Welcome.md")]);
@@ -771,28 +861,28 @@ mod tests {
             app.core.vault.conflicts().to_vec()
         };
         assert_eq!(conflict(&mut app, &v), [Path::new("Welcome.md")]);
-        let outer = app.spares.clone();
+        let outer = app.core.vault.spares().to_vec();
         assert!(matches!(outer.as_slice(), [s] if s.vault == v && s.at == v.join("Welcome (unsaved draft).md") && s.holds()), "{outer:?}");
         // the vault inside: its own "Welcome.md", the same text pending
         typ(&mut app, "r");
         app.run(Command::SwitchVault(sub.clone()));
         *app.core.vault.watch_mut() = None;
         assert_eq!(app.core.vault.root.as_deref(), Some(sub.as_path()));
-        app.spares = outer.clone();
+        *app.core.vault.spares_mut() = outer.clone();
         assert_eq!(conflict(&mut app, &sub), [Path::new("Welcome.md")]);
-        assert!(matches!(app.spares.as_slice(), [s] if s.vault == sub && s.at == sub.join("Welcome (unsaved draft).md")), "{:?}", app.spares);
+        assert!(matches!(app.core.vault.spares(), [s] if s.vault == sub && s.at == sub.join("Welcome (unsaved draft).md")), "{:?}", app.core.vault.spares());
         assert_eq!(fs::read_to_string(sub.join("Welcome (unsaved draft).md")).unwrap(), "hello world");
         // and the vault around it again, with the copy of the one inside at hand
-        let inner = app.spares.clone();
+        let inner = app.core.vault.spares().to_vec();
         typ(&mut app, "r");
         fs::write(v.join("Welcome.md"), "hello").unwrap();
         fs::remove_file(v.join("Welcome (unsaved draft).md")).unwrap();
         app.run(Command::SwitchVault(v.clone()));
         *app.core.vault.watch_mut() = None;
         app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
-        app.spares = inner;
+        *app.core.vault.spares_mut() = inner;
         assert_eq!(conflict(&mut app, &v), [Path::new("Welcome.md")]);
-        assert!(matches!(app.spares.as_slice(), [s] if s.vault == v && s.at == v.join("Welcome (unsaved draft).md")), "{:?}", app.spares);
+        assert!(matches!(app.core.vault.spares(), [s] if s.vault == v && s.at == v.join("Welcome (unsaved draft).md")), "{:?}", app.core.vault.spares());
     }
 
     /// A folder that takes no writes for as long as this lives.
@@ -842,7 +932,7 @@ mod tests {
         let m = app.msg.clone().expect("why");
         assert!(m.error && m.text.starts_with("Not stopped: an edit could be kept nowhere.") && m.text.contains("“Welcome.md” could not be saved anywhere"), "{m:?}");
         assert!(screen(&app).contains("Not stopped: an edit could be kept nowhere."), "{}", screen(&app));
-        assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")) && app.spares.is_empty());
+        assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")) && app.core.vault.spares().is_empty());
         assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world");
         assert_eq!(fs::read_to_string(v.join("Welcome.md")).unwrap(), "hello");
         // a signal is refused as the key is
@@ -868,7 +958,7 @@ mod tests {
         for round in 0..2 {
             typ(&mut app, "<C-z>");
             assert!(stop(&mut app, |app| {
-                let [s] = app.spares.as_slice() else { panic!("{:?}", app.spares) };
+                let [s] = app.core.vault.spares() else { panic!("{:?}", app.core.vault.spares()) };
                 assert!(!s.draft && s.at.starts_with(d.0.join("data").join("recovery")) && fs::read_to_string(&s.at).unwrap() == "hello world", "{s:?}");
                 kept.push(s.at.clone());
             }));

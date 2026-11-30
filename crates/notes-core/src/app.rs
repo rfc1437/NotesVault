@@ -206,36 +206,72 @@ impl Core {
             // open tabs of this vault, restored on the next start
             self.sessions.insert(v.clone(), self.ws.session());
         }
+        self.store_into(again, &mut out);
+        out
+    }
+
+    /// What the core holds put into the settings (`keep`) and those written (the store).
+    /// Where they could not be, `settings_error` says why until a save writes them, and the
+    /// user is told: at each try (`again`), or when the failure is a new one.
+    fn store_into(&mut self, again: bool, out: &mut Vec<Effect>) {
         self.keep();
         let failed = self.store.as_mut().and_then(|store| store.save(&self.stored).err()).map(|e| e.to_string());
         if let Some(e) = failed.as_ref().filter(|e| again || self.settings_error.as_ref() != Some(*e)) {
             out.push(Effect::Error { msg: format!("{} ({e})", tr("The settings could not be saved.")), file: None });
         }
+        if failed.is_none() && self.settings_error.is_some() {
+            out.push(Effect::SettingsWritten);
+        }
         self.settings_error = failed;
-        out
     }
 
-    /// Quit: what cannot be saved goes into drafts (`stash_draft`), then all is saved (`save`).
-    /// Anything but `Quit::Saved` is told to the user, and the frontend stays: an edit could
-    /// be saved nowhere (nothing else is saved then), or the settings and the tabs could not
-    /// be written. Quitting again tries all of it again.
+    /// Quit: all is saved (`save`), and what a save cannot write (the write fails, or a
+    /// conflict about the file waits for its answer) is kept in a copy that outlasts the
+    /// program (`keep_pending`). Anything but `Quit::Saved` is told to the user, and the
+    /// frontend stays: an edit could be kept nowhere (the settings are not written then), or
+    /// the settings and the tabs could not be written. Nothing is given up by a quit that is
+    /// held back: every edit is pending as it was, with its conflict, its canvas and its
+    /// text, also one whose copy was written, until the frontend ends for good. Quitting
+    /// again tries all of it again; a copy made before stands for the same text then.
     pub fn shutdown(&mut self, docs: &mut dyn Docs) -> (Quit, Vec<Effect>) {
-        let (stashed, mut out) = self.stash_draft(docs);
-        if !stashed {
+        let (kept, mut out) = self.keep_pending(docs);
+        if !kept {
             return (Quit::Edits, out);
         }
         out.extend(self.save(docs));
         (if self.settings_error.is_some() { Quit::Settings } else { Quit::Saved }, out)
     }
 
-    /// Put what cannot be saved into drafts (`Vault::stash_draft`). False when an edit could
-    /// be saved nowhere.
-    pub fn stash_draft(&mut self, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+    /// The pending edits saved (`flush`), and of each one a save cannot write a copy kept
+    /// where it outlasts the program (`Vault::keep_copies`: a draft next to the file, else a
+    /// snapshot). The edits stay pending here, their conflicts open. False when one could be
+    /// kept nowhere.
+    pub fn keep_pending(&mut self, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
         self.call(|c, out| {
-            let (stashed, fx) = c.vault.stash_draft(docs);
+            c.flush_into(docs, out);
+            let (kept, fx) = c.vault.keep_copies(&*docs);
             c.settle_into(fx, docs, out);
-            stashed
+            kept
         })
+    }
+
+    /// A quit that was held back is still held for its reason: a pending edit has no copy
+    /// that outlasts the program (`Quit::Edits`: `Vault::uncopied`, from what is held here,
+    /// without reading the disk), or the settings are not written (`Quit::Settings`). False
+    /// once that is over (the save went through meanwhile, the edit was saved or answered):
+    /// there is nothing left to ask about.
+    pub fn quit_held(&self, quit: Quit, docs: &dyn Docs) -> bool {
+        match quit {
+            Quit::Saved => false,
+            Quit::Edits => self.vault.uncopied(docs),
+            Quit::Settings => self.settings_error.is_some(),
+        }
+    }
+
+    /// The message told for a failure to write the settings (`Effect::Error`): it is over
+    /// when `Effect::SettingsWritten` comes.
+    pub fn is_settings_error(msg: &str) -> bool {
+        msg.starts_with(tr("The settings could not be saved."))
     }
 
     /// Once a frame: what other programs changed in the vault (once a burst has settled), a
@@ -584,10 +620,7 @@ impl Core {
             Pref::SnapshotMinutes(n) => c.snap_minutes = n.clamp(1, 120),
             Pref::SnapshotDays(n) => c.snap_days = n.clamp(1, 365),
         }
-        self.keep();
-        if let Some(Err(e)) = self.store.as_mut().map(|store| store.save(&self.stored)) {
-            out.push(Effect::Error { msg: format!("{} ({e})", tr("The settings could not be saved.")), file: None });
-        }
+        self.store_into(true, out);
     }
 
     /// A new folder in `parent` (`Command::NewFolder`): the folder made, if one was.

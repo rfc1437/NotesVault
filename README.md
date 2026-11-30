@@ -147,7 +147,7 @@ vim-style editor (lines wrap at words; vim's operators, motions, text objects an
 | Key | What it does |
 | --- | --- |
 | `?` / `F1` | all keys for where you are |
-| `q` | quit (saves first) |
+| `q` | quit (saves first; where something cannot be saved it asks: `y` quit anyway, `q` try again, `Esc` stay) |
 | `Tab` / `Shift-Tab`, `Ctrl-w` `h` / `l` | next / previous panel (file tree, note, right sidebar), the panel to the left / right |
 | `Ctrl-o` | quick switcher: open or create a note |
 | `:` / `Ctrl-p` | command palette |
@@ -163,7 +163,8 @@ vim-style editor (lines wrap at words; vim's operators, motions, text objects an
 Over SSH it needs nothing but the terminal. A yank goes to the clipboard of the machine
 you sit at as OSC 52, where the terminal allows it; inside tmux, set `set -g
 set-clipboard on`. A hangup (the connection lost, the terminal closed) saves pending edits
-before the program ends.
+before the program ends; where something could not be saved then, the program says what
+and ends with status 1.
 
 What the terminal does not do (the graph, pictures, PDFs, the canvas board, editing bases,
 split panes…) and how it differs from the window is listed in [TUIGAP.md](TUIGAP.md).

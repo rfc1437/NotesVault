@@ -236,8 +236,22 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — losing the terminal.** A hangup, `SIGTERM`, `SIGINT`, `SIGQUIT` (Unix) or the
   console closed, a logoff or a shutdown (Windows) saves all pending edits, tabs and settings
   before the program ends; so does input that ends. Checked over tmux: an edit typed less than
-  the autosave delay before the session was killed was on disk afterwards. Where the signals
+  the autosave delay before the session was killed was on disk afterwards. Where not all
+  could be saved then (an edit that can be written nowhere, settings that cannot be written),
+  the program says what was left once the terminal is given back, and ends with status 1
+  (`tests/shutdown_signal.rs`, on a pseudo-terminal); with all saved it ends with 0. Where the signals
   cannot be caught, the status bar says `"Signals cannot be caught: a lost connection may lose the last edits."`
+- **Supported — quitting.** `q` (or `Ctrl-c`) saves all first, as closing the window does;
+  an edit a save cannot write (a conflict waits for its answer, the write fails) is kept in
+  a draft next to its file, else with the snapshots. Where an edit can be kept nowhere, or
+  the settings and the tabs cannot be written, the program does not quit: it asks, over all
+  else (the editor, the question about a file changed on disk), with why, in a box titled
+  `"Not quit: not all could be saved"`. `y` quits all the same (what could not be saved is lost),
+  `q` or `Ctrl-c` tries again and quits if that works, `Esc` stays; any other key, a
+  click or a paste stays too and does what it does there. A key held down, however long and
+  whether the terminal tells it is held or sends it again and again, never quits without
+  what could not be saved. Once what held the quit is over by itself (the edit or the
+  settings were written meanwhile), the box goes, with the message of the failure.
 - **Supported — suspend.** `Ctrl-z` (or `SIGTSTP`) saves, gives the terminal back and stops;
   `fg` continues. On Windows it says `"A program cannot be suspended on this system."`
 - **Partial — the mouse.** A click selects a tab, opens a row of the tree, the search, the
@@ -610,6 +624,16 @@ Any other key: nothing.
 | `r` | Reload: take the version on disk |
 | `o` | Overwrite: keep the version here |
 | `Ctrl-c` | Quit (the edit goes into a draft) |
+
+### Quit held back (something could not be saved)
+
+Over everything else, the file changed on disk and the editor too, while it is asked. Any other key, a click or a paste: stays, and does what it does there. A key held down quits nothing: only y gives up what could not be saved.
+
+| Keys | What they do |
+| --- | --- |
+| `y` | Quit anyway: what could not be saved is lost |
+| `q`, `Ctrl-c` | Try again: save all, and quit if that works |
+| `Esc` | Stay |
 
 ### Picker (command palette, quick switcher…)
 

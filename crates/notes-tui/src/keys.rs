@@ -32,8 +32,11 @@ use notes_core::command::Command;
 /// selection, an overlay), or a command of the core (`Cmd`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    /// save, then leave
+    /// save, then leave; while a quit is held back, try that again (`Ctx::QuitAsk`)
     Quit,
+    /// a quit was held back (`Ctx::QuitAsk`): save once more, and leave also without what
+    /// could not be saved
+    QuitAnyway,
     Help,
     /// close the overlay or the message; from a side panel, back to the note
     Escape,
@@ -206,6 +209,8 @@ pub enum Ctx {
     Z,
     Help,
     Conflict,
+    /// a quit held back, as something could not be saved: over all else, a conflict too
+    QuitAsk,
     /// the left sidebar on its search results, on the line typed into, on the bookmarks
     Search,
     Query,
@@ -249,6 +254,7 @@ impl Ctx {
             Ctx::Z => "After z (note)",
             Ctx::Help => "Help",
             Ctx::Conflict => "File changed on disk",
+            Ctx::QuitAsk => "Quit held back (something could not be saved)",
             Ctx::Search => "Search results",
             Ctx::Query => "Search line",
             Ctx::Bookmarks => "Bookmarks",
@@ -274,6 +280,7 @@ impl Ctx {
             Ctx::Base => Some("Read-only. The rows move as everywhere, h and l are the columns."),
             Ctx::Recovery => Some("j k gg G choose a file or a snapshot; Ctrl-d Ctrl-u Ctrl-f Ctrl-b scroll the snapshot shown, Ctrl-e Ctrl-y by a line."),
             Ctx::Window | Ctx::G | Ctx::Z => Some("Any other key: nothing."),
+            Ctx::QuitAsk => Some("Over everything else, the file changed on disk and the editor too, while it is asked. Any other key, a click or a paste: stays, and does what it does there. A key held down quits nothing: only y gives up what could not be saved."),
             _ => None,
         }
     }
@@ -300,7 +307,7 @@ const fn ch(ctx: Ctx, c: char, act: Act, help: &'static str) -> Bind {
     b(ctx, KeyCode::Char(c), NONE, act, help)
 }
 
-use Ctx::{Base as BA, Bookmarks as BM, Complete as P, Confirm as Y, Conflict as C, Find as FI, Global as GL, Help as H, Main as M, Move as MV, Picker as K, Prompt as A, Query as Q, Recovery as RC, Right as R, Search as S, Tree as T, Window as W};
+use Ctx::{Base as BA, Bookmarks as BM, Complete as P, Confirm as Y, Conflict as C, QuitAsk as QA, Find as FI, Global as GL, Help as H, Main as M, Move as MV, Picker as K, Prompt as A, Query as Q, Recovery as RC, Right as R, Search as S, Tree as T, Window as W};
 use KeyCode::{BackTab, Delete, Down, End, Enter, Esc, F, Home, Left, PageDown, PageUp, Right, Tab, Up};
 const EN: Ctx = Ctx::Editor(Vim::Normal);
 const EI: Ctx = Ctx::Editor(Vim::Insert);
@@ -545,6 +552,11 @@ pub static KEYS: &[Bind] = &[
     ch(C, 'r', Act::Answer { reload: true }, "Reload: take the version on disk"),
     ch(C, 'o', Act::Answer { reload: false }, "Overwrite: keep the version here"),
     ctrl(C, 'c', Act::Quit, "Quit (the edit goes into a draft)"),
+    // a quit held back: what could not be saved is given up only by y
+    ch(QA, 'y', Act::QuitAnyway, "Quit anyway: what could not be saved is lost"),
+    ch(QA, 'q', Act::Quit, "Try again: save all, and quit if that works"),
+    ctrl(QA, 'c', Act::Quit, "Try again: save all, and quit if that works"),
+    b(QA, Esc, NONE, Act::Escape, "Stay"),
     // a picker: the command palette, the quick switcher, the templates, the folders…
     ctrl(K, 'j', Act::Down, "Next entry"),
     ctrl(K, 'n', Act::Down, "Next entry"),
@@ -603,7 +615,7 @@ pub fn lookup(ctx: Ctx, k: &KeyEvent) -> Option<Act> {
     match ctx {
         Ctx::Complete => own.or_else(|| find(Ctx::Editor(Vim::Insert))),
         Ctx::Global | Ctx::Tree | Ctx::Main | Ctx::Right | Ctx::Search | Ctx::Bookmarks | Ctx::Base | Ctx::Recovery => own.or_else(|| find(Ctx::Global)),
-        Ctx::Move | Ctx::Help | Ctx::Conflict | Ctx::Window | Ctx::G | Ctx::Z | Ctx::Editor(_) | Ctx::Picker | Ctx::Prompt | Ctx::Confirm | Ctx::Query | Ctx::Find => own,
+        Ctx::Move | Ctx::Help | Ctx::Conflict | Ctx::QuitAsk | Ctx::Window | Ctx::G | Ctx::Z | Ctx::Editor(_) | Ctx::Picker | Ctx::Prompt | Ctx::Confirm | Ctx::Query | Ctx::Find => own,
     }
 }
 

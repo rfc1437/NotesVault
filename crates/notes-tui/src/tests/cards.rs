@@ -234,3 +234,69 @@ fn targets_blocked(dir: &Dir) -> Vec<String> {
     let b: serde_json::Value = serde_json::from_slice(&fs::read(dir.vault().join("Closed.backup")).unwrap()).unwrap();
     b["nodes"].as_array().unwrap().iter().filter_map(|n| n["file"].as_str().map(String::from)).collect()
 }
+
+/// The names in the vault that end with `ext`, sorted.
+fn named(dir: &Dir, ext: &str) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(dir.vault()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(ext)).collect();
+    v.sort();
+    v
+}
+
+/// A quit that is held back gives up nothing of a canvas no tab shows: its card followed a
+/// rename, the write failed, another program changed the file meanwhile (a conflict), and
+/// the quit is held because the settings cannot be written. The canvas is still held then,
+/// its edit pending and its question open, so that "overwrite" writes the card that
+/// followed the rename, and "reload" takes the other program's file. Before, the quit put
+/// the edit into a draft and let go of the canvas, and the answer wrote nothing.
+#[test]
+fn a_held_quit_keeps_the_card_of_a_closed_canvas_for_the_answer_to_its_conflict() {
+    let theirs = BOARD.replace("Keep.md", "Theirs.md");
+    for (answer, want) in [("o", ["New.md", "Keep.md"]), ("r", ["Old.md", "Theirs.md"])] {
+        let (d, mut app) = app(&format!("cards-quit-held-{answer}"), FILES, 100, 30);
+        let rel = Path::new("Closed.canvas");
+        block();
+        app.run(Command::Rename { rel: "Old.md".into(), name: "New".into() });
+        unblock(&d, Some(&theirs));
+        later(&mut app);
+        assert_eq!(app.core.vault.conflicts(), [rel]);
+        // the settings cannot be written: no lock (a folder has the lock file's name)
+        app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
+        fs::create_dir_all(d.0.join("data/settings.json.lock")).unwrap();
+        for round in 0..2 {
+            typ(&mut app, "<C-c>");
+            assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Settings), "{round}");
+            // the question is asked over the conflict's, and takes its keys first
+            let s = screen(&app);
+            assert!(s.contains("Not quit: not all could be saved") && s.contains("y Quit anyway"), "{s}");
+            assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.starts_with("The settings could not be saved.")), "{:?}", app.msg);
+            // all of it is still here
+            assert!(held(&app, "Closed.canvas") && app.core.vault.dirty().contains_key(rel), "the canvas was let go by a quit that did not happen ({round})");
+            assert_eq!(app.core.vault.conflicts(), [rel], "{round}");
+            // and on disk: theirs as they wrote it, ours in one draft
+            assert_eq!(targets(&d, "Closed.canvas"), ["Old.md", "Theirs.md"], "{round}");
+            assert_eq!(named(&d, ".canvas"), ["Closed (unsaved draft).canvas", "Closed.canvas"], "{round}");
+            assert_eq!(targets(&d, "Closed (unsaved draft).canvas"), ["New.md", "Keep.md"], "{round}");
+            // stay (Esc), or another key, which neither question takes: the next quit
+            // saves and asks anew, and the conflict still waits for its answer
+            typ(&mut app, if round == 0 { "<Esc>" } else { "x" });
+            assert_eq!(app.quit_ask, None);
+            assert_eq!(app.core.vault.conflicts(), [rel], "{round}");
+        }
+        assert!(screen(&app).contains("File changed on disk"), "{}", screen(&app));
+        // asked once more: the answer to the conflict ends the question, and is taken
+        typ(&mut app, "<C-c>");
+        assert!(app.quit_ask.is_some());
+        typ(&mut app, answer);
+        assert!(app.quit_ask.is_none() && !app.quit);
+        assert_eq!(targets(&d, "Closed.canvas"), want, "{answer}");
+        assert!(app.core.vault.conflicts().is_empty() && app.core.vault.dirty().is_empty(), "{answer}");
+        later(&mut app);
+        assert!(!held(&app, "Closed.canvas"), "{answer}");
+        // the settings can be written again: the quit goes through, and nothing more is written of the canvas
+        fs::remove_dir(d.0.join("data/settings.json.lock")).unwrap();
+        typ(&mut app, "q");
+        assert!(app.quit && app.left_unsaved.is_none());
+        assert_eq!(targets(&d, "Closed.canvas"), want, "{answer}");
+        assert_eq!(named(&d, ".canvas"), ["Closed (unsaved draft).canvas", "Closed.canvas"]);
+    }
+}

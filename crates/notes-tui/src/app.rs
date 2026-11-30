@@ -202,10 +202,16 @@ pub struct App {
     pub views: HashMap<u64, View>,
     pub overlay: Option<Overlay>,
     pub msg: Option<Msg>,
-    /// quitting was held back for this (an edit could be saved nowhere, or the settings
-    /// could not be written), and nothing was done since: a quit right after it that fails
-    /// the same way leaves all the same. Any other input ends it; a quit then saves anew.
+    /// quitting was held back for this (an edit could be kept nowhere, or the settings could
+    /// not be written): the question is asked over all else (`Ctx::QuitAsk`, `draw`) until
+    /// it is answered (y quits all the same, q tries again, Esc stays), any other input is
+    /// made, or what held it is over (`tick`: `Core::quit_held`)
     pub quit_ask: Option<Quit>,
+    /// why the quit was held back, as the last try found it: shown with the question
+    pub quit_why: Vec<String>,
+    /// the app ended without all of it saved, and not by the user's word (`hangup`): what
+    /// was left, for whoever started the program (`crate::term::run`)
+    pub left_unsaved: Option<String>,
     /// the app is done (the core was shut down)
     pub quit: bool,
     /// something changed that is shown: draw again
@@ -242,10 +248,6 @@ pub struct App {
     pub docs_seen: u64,
     /// the canvases held (`crate::docs`): what the core changes of them is saved from here
     pub docs: crate::docs::OpenDocs,
-    /// the copies kept of the edits that were pending when the program was last stopped
-    /// (`before_stop`): each stands for its text at the next stop too, while its file holds
-    /// it (no second one is made of the same text)
-    pub spares: Vec<notes_core::vault::Spare>,
     page: RefCell<Option<(PageKey, Rc<Page>)>>,
     pub(crate) table: RefCell<Option<(TableKey, Rc<notes_core::bases::table::Table>)>>,
     pub(crate) recovery_text: RefCell<Option<(PathBuf, Result<String, String>)>>,
@@ -274,6 +276,8 @@ impl App {
             overlay: None,
             msg: None,
             quit_ask: None,
+            quit_why: vec![],
+            left_unsaved: None,
             quit: false,
             dirty: true,
             repaint: false,
@@ -292,7 +296,6 @@ impl App {
             recovery: None,
             docs_seen: 0,
             docs: Default::default(),
-            spares: vec![],
             page: RefCell::new(None),
             table: RefCell::new(None),
             recovery_text: RefCell::new(None),
@@ -673,8 +676,10 @@ impl App {
 
     /// A key, as the table says (`keys::lookup`) for where it is pressed (`ctx`); in the
     /// editor a key the table does not hold is the editor's. A prefix holds for one key.
+    /// While a quit is held back its question takes its keys first, wherever it was asked
+    /// (`quit_key`).
     pub fn key(&mut self, k: KeyEvent) {
-        if k.kind == KeyEventKind::Release {
+        if k.kind == KeyEventKind::Release || self.quit_key(&k) {
             return;
         }
         let ctx = self.ctx();
@@ -685,10 +690,7 @@ impl App {
         let shown = self.sides_shown();
         let act = keys::lookup(ctx, &k);
         if act == Some(Act::Quit) && k.kind == KeyEventKind::Repeat {
-            return; // holding a key is not confirmation to discard an edit
-        }
-        if act != Some(Act::Quit) {
-            self.quit_ask = None; // (typed text and the keys of a field do not come by `apply`)
+            return; // (a key held down is not asked twice to save all)
         }
         match act {
             Some(a) => self.apply(a),
@@ -701,6 +703,47 @@ impl App {
             self.last_focus = Some(was);
         }
         self.revealed(shown);
+    }
+
+    /// A key while a quit is held back (`quit_ask`): one of the question's (`Ctx::QuitAsk`)
+    /// is its answer, and nothing else; a key held down answers nothing (where a terminal
+    /// tells that it is held; from one that does not, a held q tries again and again, and
+    /// never gives anything up). Any other key ends the question and is taken as usual.
+    /// Whether the key was the question's.
+    fn quit_key(&mut self, k: &KeyEvent) -> bool {
+        if self.quit_ask.is_none() {
+            return false;
+        }
+        let Some(a) = keys::lookup(Ctx::QuitAsk, k) else {
+            self.end_quit_ask();
+            return false;
+        };
+        self.dirty = true;
+        if k.kind == KeyEventKind::Repeat {
+            return true;
+        }
+        self.prefix = None;
+        match a {
+            Act::Quit => self.quit_app(),
+            Act::QuitAnyway => {
+                // (all that can be saved now is: the obstacle may be gone)
+                let (_, fx) = self.core.shutdown(&mut self.docs);
+                self.take_in(fx);
+                self.end_quit_ask();
+                self.quit = true;
+            }
+            _ => self.end_quit_ask(),
+        }
+        true
+    }
+
+    /// The question about a quit held back is over: answered, passed by, or what held the
+    /// quit is gone. The messages of the failures stay (each goes when its save goes through).
+    fn end_quit_ask(&mut self) {
+        if self.quit_ask.take().is_some() {
+            self.quit_why.clear();
+            self.dirty = true;
+        }
     }
 
     /// Whether the right sidebar and the search of the left one are on the screen.
@@ -769,7 +812,7 @@ impl App {
     /// typed, the cursor after it; in normal mode it is put as `p` puts it, in visual mode
     /// over the selection.
     pub fn paste(&mut self, text: String) {
-        self.quit_ask = None;
+        self.end_quit_ask();
         if matches!(self.ctx(), Ctx::Picker | Ctx::Prompt | Ctx::Query | Ctx::Find) {
             // one line: its line breaks are blanks
             let line: String = text.trim_end_matches(['\r', '\n']).chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
@@ -824,7 +867,7 @@ impl App {
     pub fn apply(&mut self, a: Act) {
         self.dirty = true;
         if a != Act::Quit {
-            self.quit_ask = None;
+            self.end_quit_ask(); // (typed text and the keys of a field do not come by `apply`)
         }
         if a != Act::Escape {
             self.clear_note();
@@ -1266,15 +1309,14 @@ impl App {
     /// continued: the edits, the tabs and the settings are saved as on quitting. An edit a
     /// save cannot write (the write fails, or a conflict about its file waits for an answer)
     /// stays pending here as it is, with its conflict, and a copy of it is kept where it
-    /// outlasts the program (`Vault::copy_pending`: a draft next to the file, else a
+    /// outlasts the program (`Vault::keep_copies`: a draft next to the file, else a
     /// snapshot; it stays there). False where one could be kept nowhere: the user is told, and the program
     /// must not be stopped.
     pub fn before_stop(&mut self) -> bool {
         self.push();
         let fx = self.core.save(&mut self.docs);
         self.take_in(fx);
-        let (all, spares, fx) = self.core.vault.copy_pending(&self.docs, &self.spares);
-        self.spares = spares;
+        let (all, fx) = self.core.vault.keep_copies(&self.docs);
         if !all {
             self.take_in(fx);
             let why = self.msg.take().map(|m| m.text).unwrap_or_default();
@@ -1298,10 +1340,21 @@ impl App {
     }
 
     /// The terminal is gone (a hangup, a signal to end, the input ended): what can be saved
-    /// is saved, and the app ends; there is no one left to ask.
+    /// is saved, and the app ends; there is no one left to ask. What could not be saved is
+    /// said for whoever started the program (`left_unsaved`): the app does not end as one
+    /// that saved all.
     pub fn hangup(&mut self) {
         if !self.quit {
-            let (_, fx) = self.core.shutdown(&mut self.docs);
+            let (quit, fx) = self.core.shutdown(&mut self.docs);
+            self.left_unsaved = match quit {
+                Quit::Saved => None,
+                Quit::Edits => {
+                    // (each says its file and the system's reason)
+                    let why: Vec<&str> = fx.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.as_str()) } else { None }).collect();
+                    Some(format!("the program ended with changes that could be saved nowhere, and they are lost: {}", why.join(" ")))
+                }
+                Quit::Settings => Some(format!("the program ended without saving the settings and the open tabs ({}); the notes are saved", self.core.settings_error().unwrap_or_default())),
+            };
             self.take_in(fx);
         }
         self.quit = true;
@@ -1847,25 +1900,27 @@ impl App {
         }
     }
 
-    /// Save all and leave. Where an edit could be saved nowhere, or the settings and the tabs
-    /// could not be written, the user is told and stays (the window keeps its text then; the
-    /// terminal has none to show yet). Quitting again tries all of it again, and leaves once
-    /// it works; where it fails the same way and nothing was done in between (`quit_ask`),
-    /// that second quit is the user's word to leave without it.
+    /// Save all and leave (`Core::shutdown`). Where an edit could be kept nowhere, or the
+    /// settings and the tabs could not be written, the app stays with every edit and every
+    /// conflict as it was, and asks over all else (`quit_ask`, `Ctx::QuitAsk`): y quits all
+    /// the same, q tries again (this), Esc stays. Quitting is never given up for by the key
+    /// to quit alone, however often it comes.
     fn quit_app(&mut self) {
-        let asked = self.quit_ask.take();
         let (quit, fx) = self.core.shutdown(&mut self.docs);
+        let mut why: Vec<String> = fx.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.clone()) } else { None }).collect();
         self.take_in(fx);
-        if quit == Quit::Saved || asked == Some(quit) {
+        if quit == Quit::Saved {
+            self.end_quit_ask();
             self.quit = true;
             return;
         }
-        let text = match (quit, self.core.settings_error()) {
-            (Quit::Settings, Some(e)) => format!("{} ({e}) {}", tr("The settings could not be saved."), tr("Press q again to quit without saving them.")),
-            _ => tr("An edit could be saved nowhere. Press q again to quit without it.").to_string(),
-        };
-        self.quit_ask = Some(quit);
-        self.msg = Some(Msg { text, error: true, file: None, until: None });
+        if why.is_empty()
+            && let Some(e) = self.core.settings_error()
+        {
+            why.push(format!("{} ({e})", tr("The settings could not be saved.")));
+        }
+        (self.quit_ask, self.quit_why) = (Some(quit), why);
+        self.dirty = true;
     }
 
     // ---------- the core ----------
@@ -1886,6 +1941,11 @@ impl App {
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
         self.core.release(&mut self.docs);
+        // a quit held back for what is over now (saved meanwhile, answered, a copy made):
+        // nothing is left to ask about (from what the core holds, the disk is not read)
+        if self.quit_ask.is_some_and(|q| !self.core.quit_held(q, &self.docs)) {
+            self.end_quit_ask();
+        }
         // What another program changed is shown without a key, also where no effect names it:
         // a canvas or base no tab holds (embedded in the note shown, a row of a base), a
         // file's size and times in a base. A tick that found nothing draws nothing.
@@ -1916,6 +1976,11 @@ impl App {
                 Effect::Written(rel) => {
                     if self.msg.as_ref().is_some_and(|m| m.file.as_deref() == Some(rel.as_path())) {
                         self.msg = None; // the save that failed went through now
+                    }
+                }
+                Effect::SettingsWritten => {
+                    if self.msg.as_ref().is_some_and(|m| m.error && m.file.is_none() && notes_core::app::Core::is_settings_error(&m.text)) {
+                        self.msg = None; // the settings are written now
                     }
                 }
                 Effect::NoteSaved(_) => {}

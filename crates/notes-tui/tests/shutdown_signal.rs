@@ -1,0 +1,254 @@
+//! `notes-vault-tui` ended from outside while it runs (SIGTERM, SIGHUP, SIGINT), and left
+//! with `q`, on a real pseudo-terminal, as a shell would run it: the edit not saved yet is
+//! saved, the terminal is given back, and the program ends well. Where not all could be
+//! saved (the settings cannot be written; an edit can be kept nowhere), it says what was
+//! left on the screen of the shell, after the terminal was given back, and ends as a
+//! program that failed.
+#![cfg(target_os = "linux")]
+mod common;
+use common::{ENTER, LEAVE, find, modes, pty, wait};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+
+/// The program running on a pseudo-terminal, on a vault of its own with the note `Welcome.md`.
+struct Run {
+    child: Child,
+    master: OwnedFd,
+    slave: OwnedFd,
+    seen: Arc<Mutex<Vec<u8>>>,
+    vault: PathBuf,
+    /// where the program keeps its data: a test build's folder, and a release build's
+    data: [PathBuf; 2],
+}
+
+impl Run {
+    fn start(root: &Path, name: &str) -> Run {
+        let (vault, home) = (root.join(name).join("vault"), root.join(name).join("home"));
+        fs::create_dir_all(&vault).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        fs::write(vault.join("Welcome.md"), "hello").unwrap();
+        let (master, slave) = pty();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut from = File::from(master.try_clone().unwrap());
+        let into = seen.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                into.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        let child = Command::new(env!("CARGO_BIN_EXE_notes-vault-tui"))
+            .arg(&vault)
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", &home)
+            .env("TMPDIR", &home)
+            .env("TERM", "xterm-256color")
+            .env_remove("LANG")
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
+        let data = [home.join(format!("notesvault-test-data-{}", child.id())), home.join("notesvault")];
+        let run = Run { child, master, slave, seen, vault, data };
+        run.shows("the note is shown", "hello");
+        assert_eq!(modes(&run.slave), (false, false), "raw mode");
+        run
+    }
+
+    /// What the program wrote to the terminal so far.
+    fn out(&self) -> Vec<u8> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    /// Wait until the program has written `text` (after the terminal was taken).
+    fn shows(&self, what: &str, text: &str) {
+        wait(what, || {
+            let out = self.out();
+            find(&out, ENTER).is_some_and(|at| find(&out[at..], text.as_bytes()).is_some())
+        });
+    }
+
+    fn keys(&self, keys: &[u8]) {
+        File::from(self.master.try_clone().unwrap()).write_all(keys).unwrap();
+    }
+
+    /// The note is edited (" world" typed at its end) and the edit not saved yet: the
+    /// program is told to end before the autosave is due. (Esc alone is taken for a key
+    /// only after a moment; the text is on the screen before.)
+    fn type_world(&self) {
+        self.keys(b"eA world");
+        self.shows("the typed text is shown", "world");
+    }
+
+    fn signal(&self, sig: i32) {
+        // SAFETY: a signal to our own child, which has not been waited for
+        assert_eq!(unsafe { libc::kill(self.child.id() as i32, sig) }, 0);
+    }
+
+    /// The program has ended: how, and what it wrote after it gave the terminal back.
+    fn ended(&mut self) -> (ExitStatus, String) {
+        let mut status = None;
+        wait("the program ends", || {
+            status = self.child.try_wait().unwrap();
+            status.is_some()
+        });
+        assert_eq!(modes(&self.slave), (true, true), "canonical mode and echo are back");
+        // (what it wrote last may still be on its way)
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let out = self.out();
+        let (enter, leave) = (find(&out, ENTER).unwrap(), find(&out, LEAVE));
+        let leave = leave.filter(|l| *l > enter).unwrap_or_else(|| panic!("the alternate screen was not left: {:?}", String::from_utf8_lossy(&out)));
+        (status.unwrap(), String::from_utf8_lossy(&out[leave..]).into_owned())
+    }
+
+    fn note(&self) -> String {
+        fs::read_to_string(self.vault.join("Welcome.md")).unwrap()
+    }
+}
+
+fn root(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("nv-tui-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    root
+}
+
+/// All can be saved: a signal to end saves the edit and ends the program well, and so does `q`.
+#[test]
+fn a_signal_to_a_running_app_saves_and_ends_well() {
+    let root = root("shutdown-well");
+    for (n, sig) in [Some(libc::SIGTERM), Some(libc::SIGHUP), Some(libc::SIGINT), None].into_iter().enumerate() {
+        let mut run = Run::start(&root, &format!("{n}"));
+        run.type_world();
+        match sig {
+            Some(sig) => run.signal(sig),
+            None => {
+                // (out of insert mode, then out of the editor, which takes `q` as its own;
+                // an Esc alone is taken for the key only after a moment)
+                for key in [b"\x1b", b"\x1b", b"q"] {
+                    run.keys(key);
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                }
+            }
+        }
+        let (status, after) = run.ended();
+        assert_eq!((status.code(), status.signal()), (Some(0), None), "{sig:?}: {status:?} {after:?}");
+        assert_eq!(run.note(), "hello world", "{sig:?}");
+        assert!(!after.contains("notes-vault-tui:"), "{sig:?}: {after:?}");
+        // the settings and the tabs are written
+        assert!(run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md"))), "{sig:?}");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// The settings cannot be written when the signal comes (no lock: a folder has the lock
+/// file's name): the edit is saved, the terminal given back, and then the program says
+/// that the settings were not saved and why, and ends as one that failed.
+#[test]
+fn a_signal_with_settings_that_cannot_be_written_ends_as_a_failure() {
+    let root = root("shutdown-settings");
+    for (n, sig) in [libc::SIGTERM, libc::SIGHUP].into_iter().enumerate() {
+        let mut run = Run::start(&root, &format!("{n}"));
+        for data in &run.data {
+            fs::create_dir_all(data).unwrap();
+            let _ = fs::remove_file(data.join("settings.json.lock"));
+            fs::create_dir(data.join("settings.json.lock")).unwrap();
+        }
+        run.type_world();
+        run.signal(sig);
+        let (status, after) = run.ended();
+        assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
+        assert!(after.contains("notes-vault-tui: the program ended without saving the settings and the open tabs") && after.contains("the lock file of the settings could not be opened") && after.contains("the notes are saved"), "{after:?}");
+        assert_eq!(run.note(), "hello world");
+        assert!(!run.data.iter().any(|d| d.join("settings.json").exists()));
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// An edit that can be written nowhere when the signal comes (its folder takes no writes,
+/// and a file stands where the snapshots would go): the program cannot stay, so it says
+/// which file's changes are lost and why, once the terminal is given back, and ends as one
+/// that failed. The file is as it was.
+#[test]
+fn a_signal_with_an_edit_that_can_be_kept_nowhere_ends_as_a_failure() {
+    let root = root("shutdown-nowhere");
+    let mut run = Run::start(&root, "0");
+    for data in &run.data {
+        fs::create_dir_all(data).unwrap();
+        let _ = fs::remove_dir_all(data.join("recovery"));
+        fs::write(data.join("recovery"), "").unwrap();
+    }
+    fs::set_permissions(&run.vault, fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = fs::write(run.vault.join("probe"), "").is_ok();
+    if !writable {
+        run.type_world();
+        run.signal(libc::SIGTERM);
+        let (status, after) = run.ended();
+        fs::set_permissions(&run.vault, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((status.code(), status.signal()), (Some(1), None), "{status:?} {after:?}");
+        assert!(after.contains("notes-vault-tui: the program ended with changes that could be saved nowhere, and they are lost:") && after.contains("“Welcome.md”"), "{after:?}");
+        assert_eq!(run.note(), "hello");
+        let names: Vec<_> = fs::read_dir(&run.vault).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["Welcome.md"]);
+    } else {
+        // (a user whom no permission keeps from writing: nothing to see here)
+        fs::set_permissions(&run.vault, fs::Permissions::from_mode(0o755)).unwrap();
+        run.signal(libc::SIGTERM);
+        run.ended();
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// `q` when the settings cannot be written, on a real terminal: the program stays and asks,
+/// with why. A burst of `q` (as a terminal sends a key held down: pressed again and again)
+/// only tries again; `Esc` stays; `y` is the user's word, and the program ends well (it
+/// failed nothing it was not told to give up), the edit saved, the settings not written.
+/// With the obstacle gone, `q` in the question saves them and ends.
+#[test]
+fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
+    let root = root("quit-held");
+    for (n, unblock) in [false, true].into_iter().enumerate() {
+        let mut run = Run::start(&root, &format!("{n}"));
+        for data in &run.data {
+            fs::create_dir_all(data).unwrap();
+            let _ = fs::remove_file(data.join("settings.json.lock"));
+            fs::create_dir(data.join("settings.json.lock")).unwrap();
+        }
+        run.type_world();
+        for key in [b"\x1b", b"\x1b", b"q"] {
+            run.keys(key);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        run.shows("the question", "Not quit: not all could be saved");
+        run.shows("why", "The settings could not be saved.");
+        run.keys(&[b'q'; 40]);
+        run.keys(b"\x1b");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(run.child.try_wait().unwrap().is_none(), "a burst of q ended the program");
+        assert_eq!(run.note(), "hello world");
+        run.keys(b"q");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(run.child.try_wait().unwrap().is_none());
+        if unblock {
+            for data in &run.data {
+                fs::remove_dir(data.join("settings.json.lock")).unwrap();
+            }
+            run.keys(b"q");
+        } else {
+            run.keys(b"y");
+        }
+        let (status, after) = run.ended();
+        assert_eq!((status.code(), status.signal()), (Some(0), None), "{unblock}: {status:?} {after:?}");
+        assert!(!after.contains("notes-vault-tui:"), "{unblock}: {after:?}");
+        assert_eq!(run.note(), "hello world");
+        let written = run.data.iter().any(|d| fs::read_to_string(d.join("settings.json")).is_ok_and(|s| s.contains("Welcome.md")));
+        assert_eq!(written, unblock);
+    }
+    fs::remove_dir_all(&root).unwrap();
+}

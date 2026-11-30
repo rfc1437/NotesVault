@@ -120,6 +120,10 @@ pub struct Vault {
     /// canvases held without a tab, for an edit made from outside them (their cards followed
     /// a move): they go again once that edit is on disk
     held: HashSet<PathBuf>,
+    /// the copies kept of the edits that were pending when the app was last about to end or
+    /// to be stopped (`keep_copies`): each stands for its text the next time too, while its
+    /// file holds it (no second one is made of the same text). Each names its vault.
+    spares: Vec<Spare>,
     /// bumped whenever note contents or the file list change
     data_gen: u64,
     /// (kept by what reads it, `base_index`: also one that only draws, and cannot change the vault)
@@ -171,6 +175,7 @@ impl Default for Vault {
             snaps_made: Default::default(),
             stages: vec![],
             held: HashSet::new(),
+            spares: vec![],
             data_gen: 0,
             index_cache: Default::default(),
             index_touched: Default::default(),

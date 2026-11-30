@@ -527,10 +527,11 @@ impl App {
         self.run(|v, d| v.relocate(from, dest, d));
     }
 
-    /// Put what cannot be saved into drafts (`Vault::stash_draft`). False when an edit could
+    /// Save, and keep a copy of what cannot be saved (`Core::keep_pending`: the edits stay
+    /// pending here, their conflicts open). False when an edit could
     /// be saved nowhere: the user is told, and the caller must not drop the notes.
     pub(crate) fn stash_draft(&mut self) -> bool {
-        self.core_call(|c, d| c.stash_draft(d), None)
+        self.core_call(|c, d| c.keep_pending(d), None)
     }
 
     // ---------- notesvault:// links ----------

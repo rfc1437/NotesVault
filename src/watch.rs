@@ -164,6 +164,11 @@ impl App {
                         self.error = None; // the save that failed went through now
                     }
                 }
+                Effect::SettingsWritten => {
+                    if self.error.as_ref().is_some_and(|(msg, p)| p.is_none() && notes_core::app::Core::is_settings_error(msg)) {
+                        self.error = None; // the settings are written now
+                    }
+                }
                 Effect::NoteSaved(_) => {} // (its snapshot was taken: `Vault::snapshot`)
                 Effect::Conflict(_) => {} // `conflict_ui` asks, in the order of `Vault::conflicts`
                 Effect::NoteReloaded(rel) => {
@@ -442,10 +447,24 @@ impl App {
 
     /// Quitting was held back because changes could be saved nowhere, or because the settings
     /// and the tabs could not be written (`quit_settings`; the reason is shown here and by
-    /// `error_ui`): stay, try to save and quit again, or quit and lose them.
+    /// `error_ui`): stay, try to save and quit again, or quit and lose them. Asked only while
+    /// that still holds (`Core::quit_held`, from what the core holds: no disk is read at a
+    /// frame): once a save went through meanwhile (the storage is back, the autosave or
+    /// another try wrote what was left) or every pending edit has its copy, there is nothing
+    /// to ask about, and the question goes; no frame brings it back but a close that fails
+    /// anew (`try_quit`).
     pub(crate) fn quit_ui(&mut self, ctx: &egui::Context, p: &Pal) {
         if !self.quit_ask {
             return;
+        }
+        let held = if self.quit_settings.is_some() { Quit::Settings } else { Quit::Edits };
+        if !self.with_core(|c, d| c.quit_held(held, d)) {
+            (self.quit_ask, self.quit_settings) = (false, None);
+            return;
+        }
+        // (why they cannot be written now: a later save may have failed otherwise)
+        if let (Some(shown), Some(now)) = (&mut self.quit_settings, self.core.settings_error()) {
+            *shown = now.to_string();
         }
         let tr = crate::i18n::tr;
         let (title, text) = match &self.quit_settings {

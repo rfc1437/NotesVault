@@ -296,3 +296,5 @@ mod tasks_and_drafts;
 
 #[cfg(unix)]
 mod reconcile;
+// closing the window: the question before quitting, its buttons, and what a window that stays holds
+mod quitting;
