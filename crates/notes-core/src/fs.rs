@@ -69,8 +69,12 @@ pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
+/// (a function of its own: `fs::remove_file` itself, handed on as it is, is one for the
+/// one lifetime of its path, and `withdraw` takes what removes a path of any)
 #[cfg(not(any(test, feature = "test-hooks")))]
-use std::fs::remove_file as remove_move_source;
+fn remove_move_source(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
 #[cfg(any(test, feature = "test-hooks"))]
 use crate::test_hooks::remove_move_source;
 
