@@ -135,3 +135,49 @@ fn a_script_without_its_runner_says_so() {
     typ(&mut app, "r");
     assert!(screen(&app).contains("Open a script first"), "{}", screen(&app));
 }
+
+/// Each script of the vault is a command of the palette: found by its name, it is run, and
+/// its output shown.
+#[test]
+fn the_palette_runs_a_script_of_the_vault() {
+    let (_d, mut app) = app("script-palette", FILES, 90, 14);
+    scripts_mut(&mut app.core).unwrap().worker = Some("no-such-runner-here".into());
+    typ(&mut app, ":hello");
+    let s = screen(&app);
+    assert!(s.contains("Scripts: Run “Scripts/hello”"), "{s}");
+    typ(&mut app, "<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Output(HELLO.into()));
+    assert!(notes_script::run_of(&app.core, Path::new(HELLO)).is_some());
+}
+
+/// What a script asks the user is answered with `y`: a text in a prompt that shows the
+/// question and starts with its default, a choice in a picker of its options.
+#[test]
+fn what_a_script_asks_the_user_is_answered() {
+    use notes_script::Question;
+    let (_d, mut app) = app("script-input", FILES, 80, 16);
+    let ask = |app: &mut App, options: &[&str], default: &str| {
+        let q = Question { text: "Name of the report?".into(), options: options.iter().map(|o| o.to_string()).collect(), default: default.into() };
+        scripts_mut(&mut app.core).unwrap().runs.put(Run::stand_in(HELLO.into(), "so far\n", State::Input(q)));
+    };
+    let state = |app: &App| notes_script::run_of(&app.core, Path::new(HELLO)).map(|r| r.state.clone()).unwrap();
+    ask(&mut app, &[], "Weekly");
+    app.run(Command::Show { tab: Tab::Output(HELLO.into()), new_tab: true });
+    let s = screen(&app);
+    assert!(s.contains("Name of the report?") && s.contains("y answers it; s stops the script") && s.contains("so far"), "{s}");
+    typ(&mut app, "y");
+    let s = screen(&app);
+    assert!(s.contains("Answer the script") && s.contains("Weekly"), "{s}");
+    // leaving the prompt answers nothing
+    typ(&mut app, "<Esc>");
+    assert!(matches!(state(&app), State::Input(_)));
+    typ(&mut app, "yMonthly<Enter>");
+    assert!(app.overlay.is_none() && !matches!(state(&app), State::Input(_)), "{:?}", state(&app));
+    // a choice
+    ask(&mut app, &["all notes", "open ones"], "");
+    typ(&mut app, "y");
+    let s = screen(&app);
+    assert!(s.contains("all notes") && s.contains("open ones"), "{s}");
+    typ(&mut app, "open<Enter>");
+    assert!(app.overlay.is_none() && !matches!(state(&app), State::Input(_)), "{:?}", state(&app));
+}

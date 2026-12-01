@@ -209,7 +209,7 @@ fn every_catalogue_command_runs_on_an_empty_vault() {
     assert!(!core.vault.notes().is_empty());
     // the palette finds them by name
     let entries: Vec<_> = catalogue().into_iter().map(|e| (e.name, e.keys, e.command)).collect();
-    let found = crate::command::rank(entries, "daily");
+    let found = crate::command::rank(entries, vec![], "daily");
     assert_eq!(found.first().map(|(n, _, c)| (n.as_str(), c.clone())), Some(("Open today's daily note", Command::Daily)));
 }
 

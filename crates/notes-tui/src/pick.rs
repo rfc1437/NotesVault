@@ -145,6 +145,8 @@ pub enum PKind {
     PropType(PathBuf, String),
     /// where a snapshot kept by an earlier version goes (`SnapEntry::dests`)
     RestoreTo(Vec<PathBuf>),
+    /// an answer to what the run of this script asks (`vault.pick`)
+    ScriptPick(PathBuf),
 }
 
 impl PKind {
@@ -164,6 +166,7 @@ impl PKind {
             PKind::ManageVaults => "Manage vaults",
             PKind::PropType(..) => "Property type",
             PKind::RestoreTo(_) => "Restore to",
+            PKind::ScriptPick(_) => "Answer the script",
         }
     }
 
@@ -183,6 +186,7 @@ impl PKind {
             PKind::ManageVaults => "Create, open or remove a vault…",
             PKind::PropType(..) => "Choose a type…",
             PKind::RestoreTo(_) => "Choose a file…",
+            PKind::ScriptPick(_) => "Choose an answer…",
         }
     }
 }
@@ -278,6 +282,8 @@ pub enum Ask {
     VaultParent(String),
     /// a setting typed
     Pref(PrefText),
+    /// the answer to what the run of this script asks (`vault.ask`)
+    Script(PathBuf),
 }
 
 /// A prompt: what it asks, what is typed, why the last answer was not taken (the core's word).
@@ -298,6 +304,7 @@ impl Prompt {
             Ask::NewProp(_) => "Add file property",
             Ask::VaultName | Ask::VaultParent(_) => "Create new vault",
             Ask::Pref(p) => p.name(),
+            Ask::Script(_) => "Answer the script",
         }
     }
 
@@ -319,6 +326,7 @@ impl Prompt {
             Ask::VaultName => tr("Name").to_string(),
             Ask::VaultParent(name) => tr("Location of “{}” (~ is the home folder).").replace("{}", name),
             Ask::Pref(p) => tr(p.hint()).to_string(),
+            Ask::Script(rel) => notes_script::run_of(&app.core, rel).map(|r| r.status()).unwrap_or_default(),
         }
     }
 }
@@ -401,7 +409,15 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
     let v = &app.core.vault;
     let it = |name: String, hint: String, act: Act| Item { name, hint, act };
     match &p.kind {
-        PKind::Commands => command::rank(commands().into_iter().map(|(n, a)| (n, keys::key_of(&a), a)).collect(), q).into_iter().map(|(n, k, a)| it(n, k, a)).collect(),
+        // (each script of the vault is a command of its own)
+        PKind::Commands => command::rank(commands().into_iter().map(|(n, a)| (n, keys::key_of(&a), a)).collect(), command::scripts(v).into_iter().map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), q).into_iter().map(|(n, k, a)| it(n, k, a)).collect(),
+        PKind::ScriptPick(rel) => {
+            let options = match notes_script::run_of(&app.core, rel).map(|r| &r.state) {
+                Some(notes_script::State::Input(question)) => question.options.clone(),
+                _ => vec![],
+            };
+            options.into_iter().filter(|o| fuzzy(q, o).is_some()).map(|o| it(o.clone(), String::new(), Act::Cmd(Command::AnswerScript { rel: rel.clone(), answer: o }))).collect()
+        }
         PKind::Switcher | PKind::Templates | PKind::Merge => {
             let pool = match p.kind {
                 PKind::Templates => Pool::Templates,

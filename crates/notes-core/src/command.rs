@@ -103,6 +103,9 @@ pub enum Command {
     /// The answer to what the run of this script asks before it renames, moves or trashes
     /// (`crate::script::State::Asking`): it goes on, or is stopped.
     AllowScript { rel: PathBuf, allow: bool },
+    /// The user's answer to what the run of this script asks them (`vault.ask`,
+    /// `vault.pick`): the text typed, or the choice made.
+    AnswerScript { rel: PathBuf, answer: String },
 }
 
 /// The key a command is on, as shown: ⌘ on macOS, Ctrl elsewhere.
@@ -143,10 +146,19 @@ pub fn catalogue() -> Vec<Entry> {
     ]
 }
 
+/// The scripts of the vault as the palette lists them, each a command of its own: its name
+/// as shown ("Scripts: Run “Scripts/report”", the path without `.py`), and what runs it.
+pub fn scripts(vault: &Vault) -> Vec<(String, Command)> {
+    let name = |rel: &PathBuf| crate::i18n::tr("Scripts: Run “{}”").replace("{}", &rel_str(&rel.with_extension("")));
+    vault.files.iter().filter(|f| crate::script::is_script(f)).map(|f| (name(f), Command::RunScript(Some(f.clone())))).collect()
+}
+
 /// The palette's list for the search `q`: the entries (name, keys, what it runs) whose name,
-/// as shown or in English, matches; the best match first, equal matches (and all of them for
-/// an empty search) in the alphabetical order of the names shown. The names come back as shown.
-pub fn rank<T>(entries: Vec<(&'static str, String, T)>, q: &str) -> Vec<(String, String, T)> {
+/// as shown or in English, matches, and those of `more`, which are named as they are shown
+/// (the scripts of the vault: `scripts`); the best match first, equal matches (and all of
+/// them for an empty search) in the alphabetical order of the names shown. The names come
+/// back as shown.
+pub fn rank<T>(entries: Vec<(&'static str, String, T)>, more: Vec<(String, String, T)>, q: &str) -> Vec<(String, String, T)> {
     // the name shown is looked up once for each entry: the order compares what was looked up,
     // never the language as it is at the moment of a comparison (a sort whose keys change
     // under it is no order, and Rust's sort may panic on one)
@@ -157,6 +169,7 @@ pub fn rank<T>(entries: Vec<(&'static str, String, T)>, q: &str) -> Vec<(String,
             let score = fuzzy(q, &shown).or_else(|| fuzzy(q, en))?;
             Some((score, shown.to_lowercase(), (shown, k, a)))
         })
+        .chain(more.into_iter().filter_map(|(shown, k, a)| Some((fuzzy(q, &shown)?, shown.to_lowercase(), (shown, k, a)))))
         .collect();
     // best match first; equal matches (and an empty search) in alphabetical order, names that
     // differ in case alone by the name itself (so the order never depends on the input's)
@@ -240,6 +253,21 @@ mod tests {
         let _ = fs::remove_dir_all(d);
     }
 
+    /// Each script of the vault is a command of the palette, found by its name and folder,
+    /// among the commands the app has.
+    #[test]
+    fn the_palette_lists_the_scripts_of_the_vault() {
+        let (d, v) = vault("scripts", &[("Scripts/report.py", "print(1)"), ("tidy.PY", ""), ("Note.md", "n"), ("pic.png", "x")]);
+        let found = scripts(&v);
+        assert_eq!(found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["Scripts: Run “Scripts/report”", "Scripts: Run “tidy”"]);
+        assert_eq!(found[0].1, Command::RunScript(Some("Scripts/report.py".into())));
+        let listed = |q: &str| rank(vec![("Scripts: Run current script", String::new(), None)], found.iter().map(|(n, c)| (n.clone(), String::new(), Some(c.clone()))).collect(), q).into_iter().map(|(n, _, _)| n).collect::<Vec<_>>();
+        assert_eq!(listed(""), ["Scripts: Run current script", "Scripts: Run “Scripts/report”", "Scripts: Run “tidy”"]);
+        assert_eq!(listed("report"), ["Scripts: Run “Scripts/report”"]);
+        assert!(listed("nothing like it").is_empty());
+        let _ = fs::remove_dir_all(d);
+    }
+
     /// The palette's order is a total order of the entries, whatever order they come in: the
     /// best match first, equal ones by the name shown (case aside), in either language. (A
     /// comparison that looked the language up each time was none once another thread switched
@@ -250,7 +278,7 @@ mod tests {
         for lang in [0, 1] {
             crate::i18n::set_lang(lang);
             for q in ["", "n", "new", "open", "tab", "bases", "note", "x", "Ö"] {
-                let ranked = |order: &[&'static str]| rank(order.iter().map(|n| (*n, String::new(), *n)).collect(), q).into_iter().map(|(_, _, n)| n).collect::<Vec<_>>();
+                let ranked = |order: &[&'static str]| rank(order.iter().map(|n| (*n, String::new(), *n)).collect(), vec![], q).into_iter().map(|(_, _, n)| n).collect::<Vec<_>>();
                 let want = ranked(&names);
                 // a total order sorts every arrangement alike: reversed, rotated, swapped in pairs
                 let mut rev = names.clone();

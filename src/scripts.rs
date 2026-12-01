@@ -114,6 +114,38 @@ impl App {
                         cmd(acts, Command::AllowScript { rel: rel.to_path_buf(), allow: false });
                     }
                 }
+                // what the script asks the user: a choice of its options, or a text to type
+                Some(State::Input(q)) => {
+                    let answer = |acts: &mut Vec<Act>, answer: String| cmd(acts, Command::AnswerScript { rel: rel.to_path_buf(), answer });
+                    if q.options.is_empty() {
+                        // (the text typed so far is this question's: another one starts with its own default)
+                        let id = ui.id().with(("script answer", rel, &q.text, self.core.ws.active));
+                        let typed = ui.data_mut(|d| d.get_temp::<String>(id));
+                        // (the field has the keys when the question comes up, and is left like any other)
+                        let fresh = typed.is_none();
+                        let mut text = typed.unwrap_or_else(|| q.default.clone());
+                        let field = ui.add(egui::TextEdit::singleline(&mut text).id(id.with("field")).desired_width(240.0));
+                        if fresh {
+                            field.request_focus();
+                        }
+                        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if ui.button(tr("OK")).clicked() || entered {
+                            ui.data_mut(|d| d.remove::<String>(id));
+                            answer(acts, text);
+                        } else {
+                            ui.data_mut(|d| d.insert_temp(id, text));
+                        }
+                    } else {
+                        for option in &q.options {
+                            if ui.button(option).clicked() {
+                                answer(acts, option.clone());
+                            }
+                        }
+                    }
+                    if ui.button(tr("Stop")).clicked() {
+                        cmd(acts, Command::StopScript(Some(rel.to_path_buf())));
+                    }
+                }
                 Some(State::Running) => {
                     if ui.button(tr("Stop")).clicked() {
                         cmd(acts, Command::StopScript(Some(rel.to_path_buf())));
@@ -133,7 +165,7 @@ impl App {
         let mut clicks = vec![];
         // (while the script runs, the view follows what is printed as long as it is at its
         // end, and stays where the user scrolled to; a finished output is read from its top)
-        let running = matches!(run.as_ref().map(|r| &r.2), Some(State::Running | State::Asking(_)));
+        let running = matches!(run.as_ref().map(|r| &r.2), Some(State::Running | State::Asking(_) | State::Input(_)));
         let text = run.map(|r| r.0).unwrap_or_default();
         egui::ScrollArea::vertical().id_salt(("output", rel)).auto_shrink(false).stick_to_bottom(running).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -183,6 +215,31 @@ mod tests {
         let colors = [color("import"), color("\"ü\""), color("# notes"), color("1)"), color("vault")];
         assert!(colors.iter().enumerate().all(|(i, c)| colors[..i].iter().all(|d| d != c)), "{colors:?}");
         assert_eq!(python_job("", 14.0, &p).text, "");
+    }
+
+    /// What a script asks the user is answered in its output tab: a choice by the button of
+    /// an option, a text by the field (which starts with the default) and OK.
+    #[test]
+    fn what_a_script_asks_is_answered_in_its_output_tab() {
+        use crate::extras::review_tests::click_label;
+        use notes_script::{Question, Run};
+        let rel = Path::new("Scripts/a.py");
+        let mut app = App::new();
+        let ask = |app: &mut App, options: &[&str], default: &str| {
+            let q = Question { text: "Which notes?".into(), options: options.iter().map(|o| o.to_string()).collect(), default: default.into() };
+            notes_script::scripts_mut(&mut app.core).unwrap().runs.put(Run::stand_in(rel.into(), "so far\n", State::Input(q)));
+        };
+        let click = |app: &mut App, label: &str| {
+            let (ctx, mut acts) = (egui::Context::default(), vec![]);
+            let found = click_label(&ctx, label, |ui| app.output_view(ui, rel, Path::new(""), &md::pal(true), &mut acts));
+            let answers: Vec<String> = acts.into_iter().filter_map(|a| if let Act::Cmd(Command::AnswerScript { answer, .. }) = a { Some(answer) } else { None }).collect();
+            (found, answers)
+        };
+        ask(&mut app, &["all", "open"], "");
+        assert_eq!(click(&mut app, "open"), (true, vec!["open".to_string()]));
+        assert!(click(&mut app, "Which notes?").1.is_empty(), "the question is no button");
+        ask(&mut app, &[], "Weekly");
+        assert_eq!(click(&mut app, "OK"), (true, vec!["Weekly".to_string()]));
     }
 
     /// A `.py` file opens in the script editor (it is never handed to the system's Python);

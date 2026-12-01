@@ -88,6 +88,8 @@ names the pages with the details.
   `vault` module, and creates and changes notes the way a command does. It reads the rows of
   a base, makes bases and canvases and changes their views, cards and arrows, and exports
   notes as PDF.
+- Every script is a command of the command palette, and knows the note it was run on; it
+  can ask for a text or a choice while it runs.
 - What a script prints is shown in an output tab as Markdown, block by block while it runs:
   links in it can be clicked. The output is not saved.
 - Scripts run in a sandbox (the [Monty](https://github.com/pydantic/monty) interpreter, in a

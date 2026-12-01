@@ -6,7 +6,7 @@
 //! and what it could not get back from the trash or a snapshot it must be allowed first.
 use crate::Scripts;
 use crate::proto::{FromWorker, ToWorker};
-use crate::run::{Call, Event, Run, State};
+use crate::run::{Call, Event, Question, Run, State};
 use notes_core::app::Core;
 use notes_core::command::Command;
 use notes_core::i18n::tr;
@@ -148,6 +148,20 @@ impl Scripts {
                             break;
                         }
                         let call = Call { name, args, kwargs };
+                        // what it asks the user is answered by them (`Scripts::answer`)
+                        match question(&call) {
+                            Some(Ok(q)) => {
+                                run.input(q);
+                                break;
+                            }
+                            Some(Err((kind, msg))) => {
+                                if !run.tell(&ToWorker::Raise { kind: kind.to_string(), msg }) {
+                                    run.lost();
+                                }
+                                continue;
+                            }
+                            None => {}
+                        }
                         match (!run.allowed).then(|| asks(core, &call)).flatten() {
                             Some(what) => run.ask(what, call),
                             None => {
@@ -189,13 +203,31 @@ impl Scripts {
 
 /// Answer the call `call` of `run`.
 fn answer(core: &mut Core, run: &mut Run, call: Call, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-    let reply = match serve(core, &call, docs, out) {
+    // (what is the run's own to tell: the file it was run on)
+    let served = if call.name == "active" { Args::new(&call, &[]).map(|_| json!(run.active.as_deref().map(rel_str))) } else { serve(core, &call, docs, out) };
+    let reply = match served {
         Ok(value) => ToWorker::Return(value),
         Err((kind, msg)) => ToWorker::Raise { kind: kind.to_string(), msg },
     };
     if !run.tell(&reply) {
         run.lost();
     }
+}
+
+/// What `call` asks the user, where it is one that does (`vault.ask`, `vault.pick`).
+fn question(call: &Call) -> Option<Result<Question, Raise>> {
+    let text = |a: &Args| a.str("prompt").map(|t| t.trim().to_string());
+    Some(match call.name.as_str() {
+        "ask" => Args::new(call, &["prompt", "default"]).and_then(|a| Ok(Question { text: text(&a)?, options: vec![], default: a.opt_str("default")?.unwrap_or_default().to_string() })),
+        "pick" => Args::new(call, &["prompt", "options"]).and_then(|a| {
+            let options: Option<Vec<String>> = a.need("options")?.as_array().and_then(|items| items.iter().map(|i| i.as_str().map(str::to_string)).collect());
+            match options.filter(|o| !o.is_empty()) {
+                Some(options) => Ok(Question { text: text(&a)?, options, default: String::new() }),
+                None => Err(("TypeError", "pick(): 'options' must be a list of at least one str".to_string())),
+            }
+        }),
+        _ => return None,
+    })
 }
 
 /// What the user is asked before `call` is done, where it is one that takes files away

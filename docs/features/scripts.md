@@ -36,6 +36,10 @@ types four blanks.
 With the script open, click **Run the script** (▶) in the navigation row, or run
 **Scripts: Run current script** from the command palette. Everything you typed is saved first.
 
+Every script of the vault is also a command of its own in the command palette, named by its
+path: **Scripts: Run “Scripts/report”**. Run that way, the script need not be open, and it
+knows the file you were looking at (`vault.active()`): a script can work on "this note".
+
 What the script prints appears in a tab of its own, the **output tab**, and is shown as
 Markdown: headings, lists, tables and code blocks look as they do in a note, and links
 (`[[Note]]`, `#tag`, web addresses) can be clicked. Use `vault.link(path)` to print a link that
@@ -46,6 +50,9 @@ leads to exactly that file.
   prints nothing for a moment, the lines printed so far are shown anyway.
 - **Stop** ends a running script at once. **Run again** starts it anew; the new output replaces
   the old one.
+- A script can ask you something (`vault.ask`, `vault.pick`): the question stands at the top
+  of the output tab with a field to type the answer into (and **OK**), or with a button for
+  each choice. The script waits until you answer, or stop it.
 - An error ends the script. The Python traceback is shown under what it printed.
 - The output is not saved anywhere. It is gone when the script is run again, when another
   vault is opened, and when the app is closed. To keep a result, let the script write a note
@@ -101,6 +108,7 @@ can catch.
 | `vault.links(path)` | The links of a note: a list of `{"target", "path"}`; `path` is `None` for a note that does not exist yet. |
 | `vault.tags()` | Every tag of the vault with the number of notes that carry it: `{"#work": 3}`. |
 | `vault.properties(path)` | The [properties](../editing/properties.md) of a note: text values as `str`, lists as `list`. |
+| `vault.active()` | The path of the file that was shown when the script was run, or `None`: the file of the tab you ran it from, or, where that was the script itself or its output, the file shown before. |
 | `vault.folders()` | The paths of all folders. |
 | `vault.exists(path)` | `True` where a note, file or folder is at the path. |
 | `vault.info(path)` | What the app knows of a note or file: `{"path", "name", "folder", "ext", "size", "created", "modified", "tags", "links", "embeds"}`. The name is without its extension, the size in bytes, the times as `"2026-12-01T16:40:32"` (or `None`). |
@@ -125,6 +133,15 @@ can catch.
 | `vault.toggle_task(path, line)` | Checks or unchecks the task in that line. Returns `True` where it is checked now. |
 | `vault.bookmark(path, on=True)` | Bookmarks a file; with `False` the bookmark is taken away. |
 | `vault.export_pdf(paths, out)` | Writes a note, or a list of notes (each begins a new page), as one PDF file at `out` in the vault, and returns that path. Fails with `FileExistsError` if a file is there. What the PDF holds is said under [Export to PDF](export-to-pdf.md). |
+
+### Asking the user
+
+| Function | What it does |
+| --- | --- |
+| `vault.ask(prompt, default="")` | Asks for a text, and waits: returns what was typed (the default stands in the field). |
+| `vault.pick(prompt, options)` | Lets the user pick one of the options (a list of `str`), and waits: returns the one picked. |
+
+The time a script waits for an answer does not count against the time it may compute.
 
 ### Bases
 
@@ -200,4 +217,5 @@ The [terminal app](../advanced/terminal.md) shows a script as a listing in the s
 (the terminal's own, or bold and dim alone where `NO_COLOR` is set); `i` or `e` edits it
 in the vim-style editor (`Enter` keeps the indentation, `Tab` types blanks), `r` runs it, and
 `s` stops it. The output tab shows the output as it shows a note; `y` allows what a script
-asks for.
+asks for, and answers what it asks you: a text in a prompt, a choice in a list. The scripts
+of the vault are commands of the palette (`:`) here as well.

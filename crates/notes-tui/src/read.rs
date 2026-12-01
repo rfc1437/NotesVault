@@ -274,6 +274,7 @@ pub fn output_page(vault: &Vault, rel: &Path, run: Option<&notes_script::Run>, w
             r.status(),
             match r.state {
                 State::Asking(_) => tr("y allows it; s stops the script"),
+                State::Input(_) => tr("y answers it; s stops the script"),
                 State::Running => tr("s stops it"),
                 _ => tr("r runs it again"),
             },

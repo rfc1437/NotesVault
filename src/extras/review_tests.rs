@@ -206,7 +206,7 @@ fn chosen(app: &App, id: &str, ts: i64) -> Option<(String, Option<PathBuf>)> {
     Some((id.to_string(), Some(path)))
 }
 
-fn click_label(ctx: &egui::Context, label: &str, mut draw: impl FnMut(&mut egui::Ui)) -> bool {
+pub(crate) fn click_label(ctx: &egui::Context, label: &str, mut draw: impl FnMut(&mut egui::Ui)) -> bool {
     frame(ctx, vec![], label, &mut draw);
     let Some(pos) = frame(ctx, vec![], label, &mut draw) else { return false };
     frame(ctx, vec![egui::Event::PointerMoved(pos)], label, &mut draw);

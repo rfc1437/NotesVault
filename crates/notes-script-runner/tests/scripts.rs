@@ -589,3 +589,66 @@ for bad in [lambda: vault.canvas_add("Out/Map.canvas"), lambda: vault.canvas_add
     assert_eq!(out, "Out/Map.canvas\n[('text', 0, 0, 250, 60), ('file', 400, 0, 400, 400), ('group', 0, 440, 900, 300)]\n[(True, True, 'reads', True)]\nBooks/Dune.md 2 Group\n[('text', 20), ('link', 120)] 1\nno: ValueError\nno: FileNotFoundError\nno: ValueError\nno: ValueError\n");
     assert!(app.disk("Board.canvas").contains("\"mine\": 1"), "{}", app.disk("Board.canvas"));
 }
+
+/// A script is told the file the user was on when they ran it: the one shown where the
+/// script was run from the palette, else the one shown before the script and its output.
+#[test]
+fn a_script_knows_the_file_it_was_run_on() {
+    let mut app = App::new("active", NOTES);
+    let source = "import vault\nprint(vault.active())\n";
+    app.run(Command::Open { rel: "Ideas.md".into(), new_tab: false });
+    assert_eq!(app.script("Scripts/on.py", source), ("Ideas.md\n".to_string(), State::Done), "run on the note shown");
+    // from the output tab, and from the script's own tab: still the note before them
+    app.run(Command::RunScript(None));
+    app.settle("Scripts/on.py");
+    assert_eq!(app.shown("Scripts/on.py").0, "Ideas.md\n");
+    app.run(Command::Open { rel: "Scripts/on.py".into(), new_tab: true });
+    app.run(Command::RunScript(None));
+    app.settle("Scripts/on.py");
+    assert_eq!(app.shown("Scripts/on.py").0, "Ideas.md\n");
+    // a file that is no note counts; another script does not
+    app.run(Command::Open { rel: "pic.png".into(), new_tab: true });
+    assert_eq!(app.script("Scripts/on.py", source).0, "pic.png\n");
+}
+
+/// A script asks the user for a text or a choice and waits for it: the answer is what the
+/// call returns. A choice that is none of the options is not taken, and what is no
+/// question at all is the script's error.
+#[test]
+fn a_script_asks_the_user_and_waits_for_the_answer() {
+    let mut app = App::new("asks-user", NOTES);
+    let rel = "Scripts/ask.py";
+    let (out, state) = app.script(
+        rel,
+        r#"import vault
+print("first")
+name = vault.ask("Name of the report?", "Report")
+print("name:", repr(name))
+kind = vault.pick("Which notes?", ["all", "open"])
+print("kind:", kind)
+try:
+    vault.pick("None to pick", [])
+except TypeError as e:
+    print("no:", e)
+"#,
+    );
+    let asked = |text: &str, options: &[&str], default: &str| State::Input(notes_script::Question { text: text.into(), options: options.iter().map(|o| o.to_string()).collect(), default: default.into() });
+    assert_eq!((out.as_str(), state), ("first\n", asked("Name of the report?", &[], "Report")));
+    // nothing answers by itself, and the wrong answer command does nothing
+    app.core.tick(Instant::now(), &mut app.docs);
+    app.run(Command::AllowScript { rel: rel.into(), allow: true });
+    assert!(matches!(app.shown(rel).1, State::Input(_)));
+    app.run(Command::AnswerScript { rel: rel.into(), answer: "Weekly".into() });
+    app.settle(rel);
+    assert_eq!(app.shown(rel), ("first\nname: 'Weekly'\n".to_string(), asked("Which notes?", &["all", "open"], "")));
+    app.run(Command::AnswerScript { rel: rel.into(), answer: "none of them".into() });
+    assert!(matches!(app.shown(rel).1, State::Input(_)), "no option of the question");
+    app.run(Command::AnswerScript { rel: rel.into(), answer: "open".into() });
+    app.settle(rel);
+    assert_eq!(app.shown(rel), ("first\nname: 'Weekly'\nkind: open\nno: pick(): 'options' must be a list of at least one str\n".to_string(), State::Done));
+    // a script that waits for an answer is stopped like one that runs
+    let (_, state) = app.script(rel, "import vault\nvault.ask(\"?\")\nprint(\"never\")\n");
+    assert!(matches!(state, State::Input(_)));
+    app.run(Command::StopScript(Some(rel.into())));
+    assert_eq!(app.shown(rel), (String::new(), State::Stopped));
+}

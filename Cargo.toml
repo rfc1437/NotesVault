@@ -49,6 +49,8 @@ winit = "0.30"
 [dev-dependencies]
 # the test hooks of the core (failures and counters the GUI tests set up)
 notes-core = { workspace = true, features = ["test-hooks"] }
+# a run with no runner behind it (`notes_script::Run::stand_in`)
+notes-script = { workspace = true, features = ["test-hooks"] }
 
 [lints]
 workspace = true

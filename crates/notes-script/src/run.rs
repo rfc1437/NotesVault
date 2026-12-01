@@ -33,12 +33,25 @@ pub enum State {
     Running,
     /// It waits for the user's word before it changes this (`Command::AllowScript`).
     Asking(String),
+    /// It waits for what the user answers to this (`vault.ask`, `vault.pick`;
+    /// `Command::AnswerScript`).
+    Input(Question),
     /// The script ran to its end.
     Done,
     /// It ended with an error of its own (shown in its output), or could not be run (why).
     Failed(String),
     /// The user stopped it.
     Stopped,
+}
+
+/// What a script asks the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Question {
+    pub text: String,
+    /// the answers to pick from; none: a text is typed
+    pub options: Vec<String>,
+    /// what stands in the field before the user types (`vault.ask`)
+    pub default: String,
 }
 
 /// What the thread that reads the runner hands on.
@@ -61,6 +74,8 @@ pub(crate) struct Call {
 pub struct Run {
     /// the script, by its path in the vault (it follows a move)
     pub rel: PathBuf,
+    /// the file the user was on when they ran it (`vault.active`); it follows a move too
+    pub active: Option<PathBuf>,
     /// what it printed so far, and how much of that is shown (`crate::committed`)
     raw: String,
     shown: usize,
@@ -87,7 +102,7 @@ impl Run {
     /// A run that could not be started: `why`.
     pub(crate) fn failed(rel: PathBuf, why: String) -> Run {
         let now = Instant::now();
-        Run { rel, raw: String::new(), shown: 0, rev: 1, state: State::Failed(why), started: now, ended: Some(now), last_out: now, child: None, stdin: None, rx: None, stderr: vec![], allowed: false, held: None, calls: 0 }
+        Run { rel, active: None, raw: String::new(), shown: 0, rev: 1, state: State::Failed(why), started: now, ended: Some(now), last_out: now, child: None, stdin: None, rx: None, stderr: vec![], allowed: false, held: None, calls: 0 }
     }
 
     /// Start the runner `worker` on `source`, the script at `rel` in the vault folder
@@ -133,7 +148,7 @@ impl Run {
             });
         }
         let now = Instant::now();
-        let mut run = Run { rel: rel.clone(), raw: String::new(), shown: 0, rev: 1, state: State::Running, started: now, ended: None, last_out: now, stdin: child.stdin.take(), child: Some(child), rx: Some(rx), stderr: vec![], allowed: false, held: None, calls: 0 };
+        let mut run = Run { rel: rel.clone(), active: None, raw: String::new(), shown: 0, rev: 1, state: State::Running, started: now, ended: None, last_out: now, stdin: child.stdin.take(), child: Some(child), rx: Some(rx), stderr: vec![], allowed: false, held: None, calls: 0 };
         let start = ToWorker::Start { path: notes_core::paths::rel_str(&rel), source, vault: vault.to_string_lossy().into_owned(), limits };
         if !run.tell(&start) {
             run.end(State::Failed(notes_core::i18n::tr("The script runner ended before the script was run.").to_string()));
@@ -141,9 +156,9 @@ impl Run {
         run
     }
 
-    /// The script still runs (or waits for the user's word).
+    /// The script still runs (or waits for the user's word or answer).
     pub fn active(&self) -> bool {
-        matches!(self.state, State::Running | State::Asking(_))
+        matches!(self.state, State::Running | State::Asking(_) | State::Input(_))
     }
 
     /// What is shown of its output, as Markdown.
@@ -163,6 +178,7 @@ impl Run {
         match &self.state {
             State::Running => tr("Running…").to_string(),
             State::Asking(what) => what.clone(),
+            State::Input(q) => q.text.clone(),
             State::Done => tr("Finished in {}.").replace("{}", &secs),
             State::Failed(why) if why.is_empty() => tr("Failed after {}.").replace("{}", &secs),
             State::Failed(why) => why.clone(),
@@ -308,6 +324,28 @@ impl Run {
         self.rev += 1;
     }
 
+    /// It waits for the user's answer to `question`: the call that asked is answered then.
+    pub(crate) fn input(&mut self, question: Question) {
+        self.state = State::Input(question);
+        self.shown = self.raw.len();
+        self.rev += 1;
+    }
+
+    /// The user answered `answer`: it runs on with that. False where it asked nothing, or
+    /// not for this (a choice that is none of its options): nothing is done.
+    pub(crate) fn reply(&mut self, answer: String) -> bool {
+        match &self.state {
+            State::Input(q) if q.options.is_empty() || q.options.contains(&answer) => {}
+            _ => return false,
+        }
+        self.state = State::Running;
+        self.rev += 1;
+        if !self.tell(&ToWorker::Return(serde_json::Value::String(answer))) {
+            self.lost();
+        }
+        true
+    }
+
     /// It runs on after the user's word.
     pub(crate) fn resume(&mut self) -> Option<Call> {
         let call = self.held.take()?;
@@ -381,6 +419,9 @@ impl Runs {
         for r in &mut self.runs {
             if let Some(n) = remap(&r.rel) {
                 r.rel = n;
+            }
+            if let Some(n) = r.active.as_deref().and_then(remap) {
+                r.active = Some(n);
             }
         }
     }

@@ -22,7 +22,7 @@ pub mod highlight;
 pub mod proto;
 pub mod run;
 
-pub use run::{Run, Runs, State};
+pub use run::{Question, Run, Runs, State};
 
 /// The scripts that were run in the open vault, and how they are run: what a core holds as
 /// its `notes_core::script::Host`.
@@ -38,11 +38,12 @@ pub struct Scripts {
 }
 
 impl notes_core::script::Host for Scripts {
-    fn start(&mut self, rel: PathBuf, source: String, vault: &Path, wake: fn()) {
-        let run = match self.worker.clone().or_else(run::worker_path) {
+    fn start(&mut self, rel: PathBuf, source: String, vault: &Path, active: Option<PathBuf>, wake: fn()) {
+        let mut run = match self.worker.clone().or_else(run::worker_path) {
             Some(worker) => Run::start(&worker, rel, source, vault, self.limits, wake),
             None => Run::failed(rel, tr("The script runner ({}) was not found next to the app.").replace("{}", run::WORKER)),
         };
+        run.active = active;
         self.runs.put(run);
     }
 
@@ -59,6 +60,12 @@ impl notes_core::script::Host for Scripts {
 
     fn allow(&mut self, core: &mut Core, rel: &Path, allow: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         self.allow_into(core, rel, allow, docs, out);
+    }
+
+    fn answer(&mut self, core: &mut Core, rel: &Path, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if self.runs.get_mut(rel).is_some_and(|r| r.reply(answer)) {
+            self.pump_into(core, Instant::now(), docs, out);
+        }
     }
 
     fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {

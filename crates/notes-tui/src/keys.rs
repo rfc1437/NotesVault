@@ -83,7 +83,8 @@ pub enum Act {
     VimEscape,
     /// a new line, the list, task or quote it is in continued (`edit::on_enter`)
     NewLine,
-    /// the run shown asks before it renames, moves or trashes: let it (`Command::AllowScript`)
+    /// the run shown asks before it renames, moves or trashes: let it (`Command::AllowScript`);
+    /// or it asks the user something (`vault.ask`, `vault.pick`): answer it
     AllowScript,
     /// in a list item: indent it (or outdent it); elsewhere a tab
     Indent(bool),
@@ -448,7 +449,7 @@ pub static KEYS: &[Bind] = &[
     ch(M, '/', Act::Find, "Search current file"),
     ch(M, 'r', Act::Cmd(Command::RunScript(None)), "Scripts: Run current script"),
     ch(M, 's', Act::Cmd(Command::StopScript(None)), "Scripts: Stop running script"),
-    ch(M, 'y', Act::AllowScript, "Allow what the script asks for"),
+    ch(M, 'y', Act::AllowScript, "Allow or answer what the script asks"),
     ch(M, 'z', Act::Prefix(Pre::Z), "Folds and scrolling: then a, M, R, z, t, b"),
     ch(M, 'Z', Act::FoldAll(None), "Fold all / unfold all headings and lists"),
     ch(M, 'P', Act::AddProperty, "Add file property"),

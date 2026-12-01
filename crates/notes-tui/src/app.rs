@@ -1284,7 +1284,13 @@ impl App {
             Act::Wheel { x, y, down } => self.wheel(x, y, down),
             Act::Edit { insert } => self.enter_editor(insert),
             Act::AllowScript => match self.core.ws.tab() {
-                Tab::Output(rel) if notes_script::run_of(&self.core, &rel).is_some_and(|r| matches!(r.state, notes_script::State::Asking(_))) => self.run(Command::AllowScript { rel, allow: true }),
+                Tab::Output(rel) => match notes_script::run_of(&self.core, &rel).map(|r| r.state.clone()) {
+                    Some(notes_script::State::Asking(_)) => self.run(Command::AllowScript { rel, allow: true }),
+                    // what the script asks the user: a text in a prompt, a choice in a picker
+                    Some(notes_script::State::Input(q)) if q.options.is_empty() => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Script(rel), field: Field::selected(&q.default), error: None })),
+                    Some(notes_script::State::Input(_)) => self.open_picker(PKind::ScriptPick(rel)),
+                    _ => self.note(tr("No script asks for anything here.").to_string()),
+                },
                 _ => self.note(tr("No script asks for anything here.").to_string()),
             },
             Act::ToggleReading => {
@@ -1963,6 +1969,7 @@ impl App {
                     }
                     Ask::VaultParent(_) if text.trim().is_empty() => Err(tr("Type the folder the vault goes into.").to_string()),
                     Ask::VaultParent(name) => Ok(self.core.run(Command::CreateVault { parent: notes_core::paths::typed_dir(&text), name: name.clone() }, &mut self.docs)),
+                    Ask::Script(rel) => Ok(self.core.run(Command::AnswerScript { rel: rel.clone(), answer: text }, &mut self.docs)),
                     Ask::Pref(pt) => match pt.pref(&text) {
                         Ok(pref) => {
                             let sel = pick::settings(self).iter().position(|(n, ..)| *n == pt.name()).unwrap_or(0);

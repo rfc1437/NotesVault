@@ -35,12 +35,15 @@ pub fn is_script(rel: &Path) -> bool {
 /// to follow, from the effects it is given back.
 pub trait Host: std::any::Any {
     /// Run `source`, the script at `rel` of the vault in the folder `vault`, in place of
-    /// the last run of it; `wake` wakes the frontend from another thread.
-    fn start(&mut self, rel: PathBuf, source: String, vault: &Path, wake: fn());
+    /// the last run of it; `active` is the file the user was on when they ran it
+    /// (`Core::script_subject`), `wake` wakes the frontend from another thread.
+    fn start(&mut self, rel: PathBuf, source: String, vault: &Path, active: Option<PathBuf>, wake: fn());
     /// Stop the run of the script at `rel`; none: every run.
     fn stop(&mut self, rel: Option<&Path>);
     /// The user's word for the run of `rel` that waits for it: it goes on, or is stopped.
     fn allow(&mut self, core: &mut Core, rel: &Path, allow: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    /// The user's answer to what the run of `rel` asks them (`Command::AnswerScript`).
+    fn answer(&mut self, core: &mut Core, rel: &Path, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>);
     /// Once a frame: take in what the scripts printed, and answer what they asked.
     fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>);
     /// The runs follow their scripts where those moved.
@@ -74,9 +77,9 @@ impl Core {
         let Some(source) = docs.text(&rel).or_else(|| crate::fs::read_text(&folder.join(&rel)).ok()) else {
             return out.push(Effect::Error { msg: tr("“{}” could not be read. It was not run.").replace("{}", &rel_str(&rel)), file: None });
         };
-        let wake = self.wake;
+        let (wake, active) = (self.wake, self.script_subject());
         let Some(host) = &mut self.scripts else { return };
-        host.start(rel.clone(), source, &folder, wake);
+        host.start(rel.clone(), source, &folder, active, wake);
         self.show_into(Tab::Output(rel), true, false, docs, out);
     }
 
@@ -86,6 +89,14 @@ impl Core {
             Tab::Script(p) | Tab::Output(p) => Some(p),
             _ => None,
         }
+    }
+
+    /// The file a script that is run now is run "on" (`vault.active()`): the one the active
+    /// tab shows, where that is no script (it was run from the palette); else the file that
+    /// was shown last before the script or its output (the user went from it to the script).
+    fn script_subject(&self) -> Option<PathBuf> {
+        let subject = |t: &Tab| t.file().filter(|f| !is_script(f) && (self.vault.note(f).is_some() || self.vault.files.contains(f))).cloned();
+        subject(&self.ws.tab()).or_else(|| self.ws.hist.iter().take(self.ws.hist_pos + 1).rev().find_map(subject))
     }
 
     /// Stop the run of the script at `rel` (none: of the one the active tab shows; where

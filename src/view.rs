@@ -871,7 +871,8 @@ impl App {
                 let cur = self.current().unwrap_or_default();
                 notes_core::command::move_targets(&self.core.vault, &cur, &q).into_iter().map(|(shown, f)| (shown, String::new(), Act::Move(cur.clone(), f))).collect()
             }
-            PKind::Commands => notes_core::command::rank(commands(), &q),
+            // (each script of the vault is a command of its own)
+            PKind::Commands => notes_core::command::rank(commands(), notes_core::command::scripts(&self.core.vault).into_iter().map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), &q),
             _ => {
                 use notes_core::command::Pool;
                 let pool = match kind {

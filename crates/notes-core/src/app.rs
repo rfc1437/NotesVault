@@ -875,6 +875,7 @@ impl Core {
             Command::RunScript(rel) => self.run_script_into(rel, docs, out),
             Command::StopScript(rel) => self.stop_script(rel),
             Command::AllowScript { rel, allow } => self.with_scripts(|host, c| host.allow(c, &rel, allow, docs, out)),
+            Command::AnswerScript { rel, answer } => self.with_scripts(|host, c| host.answer(c, &rel, answer, docs, out)),
         }
     }
 
