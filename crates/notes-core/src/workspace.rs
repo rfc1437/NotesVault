@@ -23,6 +23,11 @@ pub enum Tab {
     Canvas(PathBuf),
     Base(PathBuf),
     File(PathBuf),
+    /// a Python script of the vault, in its editor (`crate::script`)
+    Script(PathBuf),
+    /// what the script at this path printed when it was last run (`crate::script::Run`): no
+    /// file, and not kept from one session to the next
+    Output(PathBuf),
     Graph,
     /// web viewer with its address
     Web(String),
@@ -38,6 +43,8 @@ impl Tab {
             Tab::Canvas(rel)
         } else if s.ends_with(".base") {
             Tab::Base(rel)
+        } else if crate::script::is_script(&rel) {
+            Tab::Script(rel)
         } else {
             Tab::File(rel)
         }
@@ -46,15 +53,23 @@ impl Tab {
     /// The file it shows.
     pub fn file(&self) -> Option<&PathBuf> {
         match self {
-            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p),
+            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) => Some(p),
             _ => None,
         }
     }
 
     fn file_mut(&mut self) -> Option<&mut PathBuf> {
         match self {
-            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => Some(p),
+            Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) => Some(p),
             _ => None,
+        }
+    }
+
+    /// The file it shows, or shows something of (the output of a script): what follows a move.
+    fn path_mut(&mut self) -> Option<&mut PathBuf> {
+        match self {
+            Tab::Output(p) => Some(p),
+            t => t.file_mut(),
         }
     }
 }
@@ -63,6 +78,9 @@ impl Tab {
 pub fn tab_title(t: &Tab) -> String {
     match t {
         Tab::Note(r) | Tab::Canvas(r) | Tab::Base(r) | Tab::File(r) => r.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        // (a script by its whole name: `plan.py` beside the note `plan`)
+        Tab::Script(r) => r.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        Tab::Output(r) => format!("▶ {}", r.file_stem().unwrap_or_default().to_string_lossy()),
         Tab::Graph => crate::i18n::tr("Graph view").into(),
         Tab::Empty => crate::i18n::tr("New tab").into(),
         Tab::Web(u) => u.split("://").nth(1).unwrap_or(u).split('/').next().unwrap_or(u).to_string(),
@@ -134,7 +152,9 @@ impl Workspace {
                 Mode::Reading => "reading",
             };
             let what = match &t.tab {
-                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) => rel_text(p),
+                Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) => rel_text(p),
+                // (named so that the active tab is still counted right; never brought back)
+                Tab::Output(_) => "\u{1}output".into(),
                 Tab::Graph => "\u{1}graph".into(),
                 Tab::Web(u) => format!("\u{1}web:{u}"),
                 Tab::Empty => "\u{1}empty".into(),
@@ -162,6 +182,8 @@ impl Workspace {
                 "\u{1}graph" => Tab::Graph,
                 w if w.starts_with("\u{1}web:") => Tab::Web(w["\u{1}web:".len()..].to_string()),
                 "\u{1}empty" => Tab::Empty,
+                // the output of a run is not kept: there is none to show
+                "\u{1}output" => continue,
                 // (a line that names a file outside the vault is no tab of the vault)
                 f => match text_path(f).filter(|f| crate::paths::inside(f) && root.join(f).is_file()) {
                     Some(f) => Tab::of_file(f),
@@ -219,7 +241,7 @@ impl Workspace {
     /// The files of the tabs, shown or in the history, follow a move (`remap`: old path ->
     /// new path).
     pub fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
-        for p in self.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.hist).filter_map(Tab::file_mut) {
+        for p in self.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.hist).filter_map(Tab::path_mut) {
             if let Some(n) = remap(p) {
                 *p = n;
             }

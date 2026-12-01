@@ -10,6 +10,8 @@ NotesVault-<version>-windows-<arch>\ with:
     notes-vault.exe       the program
     notes-vault-tui.exe   the same app in the terminal: a console program (cmd, PowerShell,
                           Windows Terminal, an SSH session), which the shell waits for
+    notes-vault-script.exe  runs the scripts of a vault for both, in a sandbox; they start it
+                          from the folder they are in
     WebView2Loader.dll    only with the GNU toolchain; the MSVC build links it statically
     LICENSE, README.md
 
@@ -46,6 +48,7 @@ Set-Location (Join-Path $PSScriptRoot '..')
 $AppName = 'NotesVault'
 $Bin = 'notes-vault'
 $TuiBin = 'notes-vault-tui'
+$ScriptBin = 'notes-vault-script'
 $Dist = 'dist'
 
 function Invoke-Checked {
@@ -104,7 +107,7 @@ Write-Host "==> Building $AppName $Version for $Triple"
 $env:CARGO_PROFILE_RELEASE_STRIP = if ($KeepSymbols) { 'none' } else { 'symbols' }
 # Cargo says where the executable is: CARGO_TARGET_DIR and Cargo's configuration move it, and a
 # file from an earlier build may still lie in target\release, so the path is never guessed.
-$BuildArgs = @('build', '--release', '--message-format=json-render-diagnostics', '--bin', $Bin, '--bin', $TuiBin)
+$BuildArgs = @('build', '--release', '--message-format=json-render-diagnostics', '--bin', $Bin, '--bin', $TuiBin, '--bin', $ScriptBin)
 if ($Target) { $BuildArgs += '--target', $Target }
 $Messages = @(& cargo @BuildArgs)
 if ($LASTEXITCODE -ne 0) { throw "cargo $($BuildArgs -join ' ') failed with exit code $LASTEXITCODE" }
@@ -121,6 +124,7 @@ function Get-Executable([string]$Name) {
 }
 $Exe = Get-Executable $Bin
 $TuiExe = Get-Executable $TuiBin
+$ScriptExe = Get-Executable $ScriptBin
 $OutDir = Split-Path -Parent $Exe
 
 # ---------- collect the files ----------
@@ -139,7 +143,7 @@ try {
     $Folder = Join-Path $New $Name
     New-Item -ItemType Directory -Path $Folder | Out-Null
 
-    Copy-Item -LiteralPath $Exe, $TuiExe -Destination $Folder
+    Copy-Item -LiteralPath $Exe, $TuiExe, $ScriptExe -Destination $Folder
     if ($Gnu) {
         # The program refuses to start without the WebView2 loader. The webview2-com-sys build
         # of this very run leaves one in its output folder, which Cargo reports: that one first.

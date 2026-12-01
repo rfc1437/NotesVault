@@ -145,6 +145,10 @@ pub trait Docs {
     fn show_canvas(&mut self, _rel: &Path, _doc: crate::canvas::Doc) {}
     /// A tab shows the base at `rel` from now on: `base`, as read (`Vault::open_base`).
     fn show_base(&mut self, _rel: &Path, _base: crate::bases::Base) {}
+    /// A tab shows the script at `rel` from now on: `text`, as read (`Vault::open_script`).
+    /// The frontend holds it (`crate::script::Open`), and tells what is typed into it
+    /// (`Vault::edit_doc`); `text` gives it back as it is shown.
+    fn show_script(&mut self, _rel: &Path, _text: &str) {}
     /// The files the frontend shows besides the tabs of the workspace (`crate::app::Core`):
     /// in other panes and windows. None while it cannot tell (a part of what it shows is
     /// being drawn on its own): nothing is let go then (`crate::app::Core::release`).
@@ -603,7 +607,7 @@ impl Vault {
                 self.reload_note_into(rel, text, fx);
             }
         } else {
-            if s.ends_with(".canvas") || s.ends_with(".base") {
+            if s.ends_with(".canvas") || s.ends_with(".base") || crate::script::is_script(rel) {
                 self.check_doc(rel, docs, fx);
             } else {
                 // a picture or other attachment: show the new one next time

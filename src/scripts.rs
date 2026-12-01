@@ -1,0 +1,155 @@
+//! Scripts in the window: the editor of a script (`Tab::Script`) and what its last run
+//! printed (`Tab::Output`), shown as Markdown while it runs. The text of an open script is
+//! held here (`App::scripts`, lent to the core with the canvases and bases: `watch::OpenDocs`)
+//! and saved by the vault like every edit; running, stopping and what a script may do are
+//! the core's (`notes_core::script`).
+use super::*;
+use notes_core::script::State;
+
+impl App {
+    /// The editor of the script at `rel`: its text in a fixed-width font, as it is typed.
+    pub(crate) fn script_view(&mut self, ui: &mut egui::Ui, rel: &Path, p: &Pal) {
+        let Some(mut text) = self.scripts.text(rel).map(str::to_string) else { return };
+        let size = self.font_size;
+        let id = self.editor_id(ui.ctx(), "script", rel);
+        // a tab key indents by four blanks, as the lines of a new script are: Python takes
+        // tabs and blanks in one block for an error
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.input_mut(|i| {
+                for e in &mut i.events {
+                    if matches!(e, egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } if modifiers.is_none()) {
+                        *e = egui::Event::Text("    ".into());
+                    }
+                }
+            });
+        }
+        egui::ScrollArea::both().id_salt(("script", rel)).auto_shrink(false).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 8, bottom: 120 }).show(ui, |ui| {
+                let r = ui.add(egui::TextEdit::multiline(&mut text).id(id).font(FontId::monospace(size)).text_color(p.text).frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(30).lock_focus(true));
+                if r.changed() && self.scripts.edit(rel, text) {
+                    // pending like any edit: saved shortly, held back by a conflict
+                    self.core.vault.edit_doc(rel);
+                }
+            });
+        });
+    }
+
+    /// What the last run of the script at `rel` printed, as Markdown (links, tags and web
+    /// addresses in it are followed as in a note), under how the run stands and what can be
+    /// done about it. While the script runs, what it prints is added block by block
+    /// (`notes_core::script::committed`); nothing of it is kept in the vault.
+    pub(crate) fn output_view(&mut self, ui: &mut egui::Ui, rel: &Path, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        let size = self.font_size;
+        let avail = ui.available_width();
+        let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
+        let side = ((avail - width) / 2.0).max(16.0);
+        let run = self.core.runs.get(rel).map(|r| (r.text().to_string(), r.status(), r.state.clone()));
+        let cmd = |acts: &mut Vec<Act>, c: Command| acts.push(Act::Cmd(c));
+        ui.horizontal(|ui| {
+            ui.add_space(side);
+            match &run {
+                None => {
+                    ui.label(RichText::new(tr("This script was not run yet.")).color(p.muted));
+                }
+                Some((_, status, state)) => {
+                    let color = if matches!(state, State::Failed(_)) { p.accent } else { p.muted };
+                    ui.label(RichText::new(status).color(color));
+                    if matches!(state, State::Running) {
+                        ui.spinner();
+                    }
+                }
+            }
+            ui.add_space(8.0);
+            match run.as_ref().map(|r| &r.2) {
+                Some(State::Asking(_)) => {
+                    if ui.button(tr("Allow")).clicked() {
+                        cmd(acts, Command::AllowScript { rel: rel.to_path_buf(), allow: true });
+                    }
+                    if ui.button(tr("Stop")).clicked() {
+                        cmd(acts, Command::AllowScript { rel: rel.to_path_buf(), allow: false });
+                    }
+                }
+                Some(State::Running) => {
+                    if ui.button(tr("Stop")).clicked() {
+                        cmd(acts, Command::StopScript(Some(rel.to_path_buf())));
+                    }
+                }
+                _ => {
+                    if ui.button(tr("Run again")).clicked() {
+                        cmd(acts, Command::RunScript(Some(rel.to_path_buf())));
+                    }
+                }
+            }
+            if ui.button(tr("Open script")).clicked() {
+                acts.push(Act::Open(rel.to_path_buf(), false));
+            }
+        });
+        ui.separator();
+        let mut clicks = vec![];
+        // (while the script runs, the view follows what is printed as long as it is at its
+        // end, and stays where the user scrolled to; a finished output is read from its top)
+        let running = matches!(run.as_ref().map(|r| &r.2), Some(State::Running | State::Asking(_)));
+        let text = run.map(|r| r.0).unwrap_or_default();
+        egui::ScrollArea::vertical().id_salt(("output", rel)).auto_shrink(false).stick_to_bottom(running).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.add_space(12.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let lines: Vec<&str> = text.split('\n').collect();
+                    let resolve = |t: &str| self.core.vault.resolve(t);
+                    let rx = Rx { lines: &lines, ..Rx::new(p, size, vault, &resolve) };
+                    md::render(ui, &lines, 0, &rx, &mut clicks);
+                    ui.add_space(60.0);
+                });
+            });
+        });
+        for c in clicks {
+            match c {
+                Click::Link(t) => acts.push(Act::OpenLink(t)),
+                Click::Open(f) => acts.push(Act::Open(f, false)),
+                Click::Tag(t) => acts.push(Act::Search(t)),
+                Click::Url(u) => acts.push(Act::OpenWeb(u)),
+                // (a task box or a heading of the output belongs to no note: nothing to check or fold)
+                Click::Task(_) | Click::Fold(_) | Click::ExportCsv(_) => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `.py` file opens in the script editor (it is never handed to the system's Python);
+    /// what is typed there is saved by the vault, with the line ends its file has; its tab
+    /// and its text follow a rename; and nothing is held of it once its tab is closed.
+    #[test]
+    fn a_script_is_opened_edited_saved_and_followed() {
+        let base = std::env::temp_dir().join(format!("nv-gui-script-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("Scripts")).unwrap();
+        let dir = base.canonicalize().unwrap();
+        fs::write(dir.join("Scripts/a.py"), "print(1)\r\n").unwrap();
+        fs::write(dir.join("Note.md"), "n").unwrap();
+        let mut app = App::new();
+        app.core.sessions.clear();
+        assert!(app.switch_vault(dir.clone()));
+        let (a, b) = (PathBuf::from("Scripts/a.py"), PathBuf::from("Scripts/b.py"));
+        app.open(a.clone(), true);
+        assert_eq!(app.tab(), Tab::Script(a.clone()));
+        assert_eq!(app.scripts.text(&a), Some("print(1)\n"));
+        assert!(app.scripts.edit(&a, "print(2)\n".into()));
+        app.core.vault.edit_doc(&a);
+        app.flush();
+        assert_eq!(fs::read_to_string(dir.join(&a)).unwrap(), "print(2)\r\n");
+        app.run_cmd(Command::Rename { rel: a.clone(), name: "b".into() });
+        assert_eq!((app.tab(), app.scripts.text(&b), app.scripts.is_open(&a)), (Tab::Script(b.clone()), Some("print(2)\n"), false));
+        assert_eq!(fs::read_to_string(dir.join(&b)).unwrap(), "print(2)\r\n");
+        app.run_cmd(Command::CloseTab(None));
+        assert!(!app.scripts.is_open(&b), "a closed script is let go");
+        let _ = fs::remove_dir_all(base);
+    }
+}

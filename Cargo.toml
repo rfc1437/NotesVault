@@ -53,12 +53,14 @@ opt-level = 3
 winresource = "0.1.34"
 
 [workspace]
-members = ["crates/notes-core", "crates/notes-tui"]
+members = ["crates/notes-core", "crates/notes-tui", "crates/notes-script"]
 # the patched editor (`[patch.crates-io]` below) is third-party code kept in the repo, not ours
 exclude = ["vendor/edtui"]
-# `cargo build` makes both programs (the window's and `notes-vault-tui`), `cargo test` tests all
-# three crates; `cargo run` starts the window (`default-run`)
-default-members = [".", "crates/notes-core", "crates/notes-tui"]
+# `cargo build` makes all three programs (the window's, `notes-vault-tui`, and
+# `notes-vault-script`, which runs the scripts of a vault for both), `cargo test` tests all
+# four crates; `cargo run` starts the window (`default-run`), which finds the script runner
+# next to itself once `cargo build` made it
+default-members = [".", "crates/notes-core", "crates/notes-tui", "crates/notes-script"]
 
 # Clippy's findings are errors, not warnings, in all three crates (`[lints] workspace = true`);
 # the commit gate (AGENTS.md) runs clippy with `-D warnings` on top, for the compiler's own

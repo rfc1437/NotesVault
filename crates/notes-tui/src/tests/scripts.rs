@@ -1,0 +1,110 @@
+//! Scripts in the terminal: a `.py` file is shown as a listing and edited in the editor
+//! (saved by the core like a note), run with `r`, and what it printed is a page of Markdown
+//! in a tab of its own. (That a script really runs is tested where its runner is built:
+//! `crates/notes-script`.)
+use super::*;
+use crate::editor::Vim;
+use crate::keys::Ctx;
+use notes_core::command::Command;
+use notes_core::script::{Run, State};
+use notes_core::vault::AUTOSAVE;
+use notes_core::workspace::Tab;
+use std::path::Path;
+use std::time::Instant;
+
+const FILES: &[(&str, &str)] = &[("Welcome.md", "# Welcome\n"), ("Scripts/hello.py", "import vault\nprint(len(vault.notes()))\n")];
+const HELLO: &str = "Scripts/hello.py";
+
+fn open(app: &mut App, rel: &str) {
+    app.run(Command::Open { rel: rel.into(), new_tab: false });
+}
+
+fn held(app: &App) -> String {
+    app.docs.scripts.text(Path::new(HELLO)).unwrap().to_string()
+}
+
+/// A script opens in a tab as a listing of its lines, with the keys that edit and run it.
+#[test]
+fn a_script_is_shown_as_a_listing() {
+    let (_d, mut app) = app("script-list", FILES, 70, 12);
+    open(&mut app, HELLO);
+    assert_eq!(app.core.ws.tab(), Tab::Script(HELLO.into()));
+    let s = screen(&app);
+    assert!(s.contains("hello.py") && s.contains("Script — r runs it; i, e edit"), "{s}");
+    assert!(s.contains("╭─ python") && s.contains("│ import vault") && s.contains("│ print(len(vault.notes()))"), "{s}");
+    assert!(!s.contains("cannot show this"), "{s}");
+}
+
+/// `i` edits the script in the editor: what is typed is held with the open scripts, pending
+/// in the vault like any edit, and written by the autosave. A new line keeps the indentation
+/// (deeper after a `:`), and the tab key types blanks.
+#[test]
+fn a_script_is_edited_and_saved() {
+    let (d, mut app) = app("script-edit", FILES, 70, 14);
+    open(&mut app, HELLO);
+    typ(&mut app, "i");
+    assert_eq!((app.editor().map(|e| e.vim()), app.ctx()), (Some(Vim::Insert), Ctx::Editor(Vim::Insert)));
+    typ(&mut app, "if True:<Enter>pass<Enter><Tab>x = 1<Enter>");
+    assert_eq!(held(&app), "if True:\n    pass\n        x = 1\n        import vault\nprint(len(vault.notes()))\n");
+    assert!(app.core.vault.dirty().contains_key(Path::new(HELLO)));
+    assert!(screen(&app).lines().last().unwrap().contains("unsaved"), "{}", screen(&app));
+    app.tick(Instant::now() + AUTOSAVE * 3);
+    assert_eq!(fs::read_to_string(d.vault().join(HELLO)).unwrap(), held(&app));
+    assert!(!app.core.vault.dirty().contains_key(Path::new(HELLO)));
+    // back in the listing, the page shows what was typed
+    typ(&mut app, "<Esc><C-e>");
+    assert!(app.editor().is_none());
+    assert!(screen(&app).contains("│ if True:"), "{}", screen(&app));
+    // no note was touched, and the script is none
+    assert!(app.core.vault.note(Path::new(HELLO)).is_none());
+}
+
+/// What a script printed is shown as Markdown under how the run stands; a link in it is
+/// followed as in a note.
+#[test]
+fn output_is_a_page_of_markdown() {
+    let (_d, mut app) = app("script-out", FILES, 70, 14);
+    app.core.runs.put(Run::stand_in(HELLO.into(), "# Result\n\n- one: [[Welcome]]\n\n| a | b |\n| - | - |\n| 1 | 2 |\n", State::Done));
+    app.run(Command::Show { tab: Tab::Output(HELLO.into()), new_tab: true });
+    let s = screen(&app);
+    assert!(s.contains("▶ hello.py") && s.contains("Finished in") && s.contains("r runs it again"), "{s}");
+    assert!(s.contains("Result") && s.contains("• one: Welcome") && !s.contains("[[Welcome]]"), "{s}");
+    assert!(s.contains("a") && s.contains("│") && !s.contains("| - |"), "the table is laid out: {s}");
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Note("Welcome.md".into()));
+}
+
+/// A run that asks before it takes files away shows its question and the keys for it; `s`
+/// stops it.
+#[test]
+fn a_run_that_asks_is_answered_by_keys() {
+    let (_d, mut app) = app("script-ask", FILES, 76, 12);
+    app.core.runs.put(Run::stand_in(HELLO.into(), "about to tidy\n", State::Asking("The script wants to rename “Welcome.md”.".into())));
+    app.run(Command::Show { tab: Tab::Output(HELLO.into()), new_tab: true });
+    let s = screen(&app);
+    assert!(s.contains("The script wants to rename “Welcome.md”.") && s.contains("y allows it; s stops the script") && s.contains("about to tidy"), "{s}");
+    typ(&mut app, "s");
+    assert_eq!(app.core.runs.get(Path::new(HELLO)).map(|r| r.state.clone()), Some(State::Stopped));
+    let s = screen(&app);
+    assert!(s.contains("Stopped after") && s.contains("r runs it again"), "{s}");
+    // nothing asks any more
+    typ(&mut app, "y");
+    assert!(screen(&app).contains("No script asks for anything here."), "{}", screen(&app));
+}
+
+/// `r` runs the script shown; where the program that runs scripts is missing, the output
+/// tab says so, and the app goes on.
+#[test]
+fn a_script_without_its_runner_says_so() {
+    let (_d, mut app) = app("script-norunner", FILES, 100, 12);
+    app.core.script_worker = Some("no-such-runner-here".into());
+    open(&mut app, HELLO);
+    typ(&mut app, "r");
+    assert_eq!(app.core.ws.tab(), Tab::Output(HELLO.into()));
+    let s = screen(&app);
+    assert!(s.contains("▶ hello.py") && s.contains("could not be started"), "{s}");
+    // on a note, the key says what it is for
+    open(&mut app, "Welcome.md");
+    typ(&mut app, "r");
+    assert!(screen(&app).contains("Open a script first"), "{}", screen(&app));
+}

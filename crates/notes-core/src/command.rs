@@ -93,6 +93,16 @@ pub enum Command {
     RestoreSnapshot { rel: PathBuf, text: String },
     /// Change a preference, and save the settings.
     SetPref(crate::settings::Pref),
+    /// A new script in this folder; none: the folder of the scripts (`crate::script::FOLDER`).
+    NewScript(Option<PathBuf>),
+    /// Run this script, and show what it prints in a tab; none: the script the active tab
+    /// shows (or shows the output of).
+    RunScript(Option<PathBuf>),
+    /// Stop the run of this script; none: of the one the active tab shows, else every run.
+    StopScript(Option<PathBuf>),
+    /// The answer to what the run of this script asks before it renames, moves or trashes
+    /// (`crate::script::State::Asking`): it goes on, or is stopped.
+    AllowScript { rel: PathBuf, allow: bool },
 }
 
 /// The key a command is on, as shown: ⌘ on macOS, Ctrl elsewhere.
@@ -127,6 +137,9 @@ pub fn catalogue() -> Vec<Entry> {
         e("Bases: Insert new base", String::new(), Command::InsertBase { at: None }),
         e("Open random note", String::new(), Command::RandomNote),
         e("Create new unique note", String::new(), Command::UniqueNote),
+        e("Scripts: Create new script", String::new(), Command::NewScript(None)),
+        e("Scripts: Run current script", String::new(), Command::RunScript(None)),
+        e("Scripts: Stop running script", String::new(), Command::StopScript(None)),
     ]
 }
 

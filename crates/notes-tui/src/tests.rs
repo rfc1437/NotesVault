@@ -26,6 +26,7 @@ mod quitting;
 mod reading;
 mod recovery;
 mod screens;
+mod scripts;
 mod views;
 mod wraps;
 

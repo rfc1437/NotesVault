@@ -8,6 +8,9 @@
 //! lose it.
 //!
 //! Bases are not held: the terminal shows them from their file and nothing changes them here.
+//!
+//! The scripts open in tabs are held as well (`notes_core::script::Open`): their text as the
+//! editor shows it, which the vault saves like every edit.
 use notes_core::canvas::{Doc, canvas_doc, recard};
 use notes_core::paths::rekey;
 use notes_core::vault::Docs;
@@ -25,15 +28,20 @@ struct Held {
 #[derive(Default)]
 pub struct OpenDocs {
     canvases: HashMap<PathBuf, Held>,
+    /// the scripts open in tabs, as their editors show them
+    pub scripts: notes_core::script::Open,
     /// counted with every change made to a document here: for the pages made of it (`App::page`)
     pub changes: u64,
 }
 
 impl Docs for OpenDocs {
     fn open(&self, rel: &Path) -> bool {
-        self.canvases.contains_key(rel)
+        self.canvases.contains_key(rel) || self.scripts.is_open(rel)
     }
     fn text(&self, rel: &Path) -> Option<String> {
+        if let Some(text) = self.scripts.text(rel) {
+            return Some(text.to_string());
+        }
         // (as the window writes a canvas out: the two save the same file)
         serde_json::to_string_pretty(&self.canvases.get(rel)?.doc).ok()
     }
@@ -41,7 +49,7 @@ impl Docs for OpenDocs {
         self.canvases.get(rel).is_some_and(|c| c.dirty)
     }
     fn paths(&self) -> Vec<PathBuf> {
-        self.canvases.keys().cloned().collect()
+        self.canvases.keys().chain(self.scripts.paths()).cloned().collect()
     }
     fn hand_over(&mut self) -> Vec<PathBuf> {
         self.canvases.iter_mut().filter_map(|(rel, c)| std::mem::take(&mut c.dirty).then(|| rel.clone())).collect()
@@ -54,18 +62,26 @@ impl Docs for OpenDocs {
             c.dirty = false;
             self.changes += 1;
         }
+        if self.scripts.is_open(rel) {
+            self.scripts.reload(rel, text);
+            self.changes += 1;
+        }
     }
     fn forget(&mut self, rel: &Path) {
         self.canvases.retain(|k, _| !k.starts_with(rel));
+        self.scripts.forget(rel);
     }
     fn release(&mut self, rel: &Path) {
         self.canvases.remove(rel);
+        self.scripts.release(rel);
     }
     fn clear(&mut self) {
         self.canvases.clear();
+        self.scripts.clear();
     }
     fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
         rekey(&mut self.canvases, remap);
+        self.scripts.moved(remap);
     }
     fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
         let mut cards = vec![];
@@ -84,6 +100,10 @@ impl Docs for OpenDocs {
     }
     fn show_canvas(&mut self, rel: &Path, doc: Doc) {
         self.canvases.insert(rel.to_path_buf(), Held { doc, dirty: false });
+        self.changes += 1;
+    }
+    fn show_script(&mut self, rel: &Path, text: &str) {
+        self.scripts.show(rel, text);
         self.changes += 1;
     }
 }

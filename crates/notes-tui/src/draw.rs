@@ -84,7 +84,7 @@ pub fn content(main: Rect) -> Rect {
 /// where the settings ask for that (the window's "Readable line length"), in the middle.
 pub fn column(app: &App, main: Rect) -> Rect {
     let r = content(main);
-    let note = matches!(app.core.ws.tab(), Tab::Note(_) | Tab::Canvas(_)) && app.recovery.is_none();
+    let note = matches!(app.core.ws.tab(), Tab::Note(_) | Tab::Canvas(_) | Tab::Output(_)) && app.recovery.is_none();
     let w = crate::views::READABLE as u16;
     if note && app.core.stored.readable && r.width > w { Rect { x: r.x + (r.width - w) / 2, width: w, ..r } } else { r }
 }
@@ -519,6 +519,8 @@ pub fn kind_of(tab: &Tab) -> &'static str {
             }
         }
         Tab::Note(_) => "Note",
+        Tab::Script(_) => "Script",
+        Tab::Output(_) => "Output of a script",
         Tab::Empty => "New tab",
     }
 }
@@ -530,11 +532,11 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
         return recovery(f, app, r);
     }
     match &tab {
-        Tab::Note(_) if app.editor().is_some() => editor(f, app, r),
+        Tab::Note(_) | Tab::Script(_) if app.editor().is_some() => editor(f, app, r),
         Tab::Base(_) => base_tab(f, app, r),
-        Tab::Note(_) | Tab::Canvas(_) => {
+        Tab::Note(_) | Tab::Canvas(_) | Tab::Script(_) | Tab::Output(_) => {
             let mut r = r;
-            if let Tab::Note(rel) = &tab
+            if let Tab::Note(rel) | Tab::Script(rel) = &tab
                 && app.unreadable()
             {
                 let text = tr("“{}” could not be read. It is shown as far as it was read, and stays untouched: it cannot be edited.").replace("{}", &rel_str(rel));

@@ -15,6 +15,7 @@ mod menu;
 mod mermaid;
 mod panes;
 mod props;
+mod scripts;
 mod sys;
 mod vaults;
 mod watch;
@@ -429,6 +430,9 @@ struct App {
     props: props::PropUi,
     /// open .base files with their view state
     bases: HashMap<PathBuf, (bases::Base, bases::ui::BaseUi)>,
+    /// the scripts open in tabs, as their editors show them (`notes_core::script::Open`): the
+    /// vault saves what is typed into them like every edit
+    scripts: notes_core::script::Open,
     /// view state of bases embedded in notes
     embed_states: std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>,
     /// folded lines per note
@@ -569,6 +573,7 @@ impl App {
             show_switcher: false,
             props: props::PropUi::default(),
             bases: HashMap::new(),
+            scripts: Default::default(),
             embed_states: Default::default(),
             folds: HashMap::new(),
             find: None,
@@ -866,6 +871,9 @@ impl App {
                     self.flush();
                     if id == "reveal_os" {
                         sys::reveal(&v.join(c));
+                    } else if notes_core::script::is_script(&c) {
+                        // (the system would run it with its own Python, outside the app's sandbox)
+                        self.error = Some((crate::i18n::tr("A script is not handed to another program: the app runs it itself.").to_string(), None));
                     } else {
                         sys::open_external(&v.join(c));
                     }
@@ -940,6 +948,15 @@ impl App {
                 self.core.ws.tabs[0].mode = Mode::Reading;
             }
             "props" => self.open(PathBuf::from("Travel/Weekend at the lake.md"), false),
+            // a new script in its editor; and run, with what it printed (the frames of the
+            // run take its output in)
+            "script" | "script-output" => {
+                self.collapsed.remove(Path::new("Scripts"));
+                self.run_cmd(Command::NewScript(None));
+                if view == "script-output" {
+                    self.run_cmd(Command::RunScript(None));
+                }
+            }
             "settings" => self.settings = true,
             "palette" => self.palette = Some((PKind::Commands, String::new(), 6)),
             "vaults" => {

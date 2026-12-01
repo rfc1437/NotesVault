@@ -6,6 +6,8 @@
 # The app bundle holds the terminal program as well, next to the app's own executable:
 # NotesVault.app/Contents/MacOS/notes-vault-tui (where Apple's bundle layout puts helper tools;
 # signed with the app). Link it onto the PATH to use it in a terminal or over SSH.
+# The program that runs the scripts of a vault, notes-vault-script, stands there as well: the
+# app and the terminal program start it from the folder they are in.
 #
 # Optional environment:
 #   SIGN_IDENTITY  codesign identity, e.g. "Developer ID Application: Name (TEAMID)".
@@ -21,6 +23,7 @@ APP_TITLE="Notes Vault"
 BUNDLE_ID="de.rfc1437.notesvault"
 BIN="notes-vault"
 TUI_BIN="notes-vault-tui"
+SCRIPT_BIN="notes-vault-script"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
@@ -39,14 +42,15 @@ NEW=""
 KEEP_STAGE=0
 trap 'rm -rf "$WORK"; [[ -z "$NEW" || "$KEEP_STAGE" == 1 ]] || rm -rf "$NEW"' EXIT
 
-# Build the app and the terminal program and set EXE and TUI_EXE to the executables Cargo says
+# Build the app, the terminal program and the script runner and set EXE, TUI_EXE and SCRIPT_EXE to the executables Cargo says
 # it made. Where they are depends on CARGO_TARGET_DIR and Cargo's configuration, and a file from
 # an earlier build may still lie in target/release, so the paths are taken from Cargo's own
 # report and never guessed.
 cargo_exe() {
-    cargo build --release --message-format=json-render-diagnostics --bin "$BIN" --bin "$TUI_BIN" "$@" >"$WORK/cargo.json" || exit 1
+    cargo build --release --message-format=json-render-diagnostics --bin "$BIN" --bin "$TUI_BIN" --bin "$SCRIPT_BIN" "$@" >"$WORK/cargo.json" || exit 1
     EXE=$(exe_of "$BIN") || exit 1
     TUI_EXE=$(exe_of "$TUI_BIN") || exit 1
+    SCRIPT_EXE=$(exe_of "$SCRIPT_BIN") || exit 1
 }
 
 # The executable named $1 in Cargo's report of the last build.
@@ -77,11 +81,14 @@ if [[ "${UNIVERSAL:-0}" == "1" ]]; then
     cargo_exe --target aarch64-apple-darwin
     ARM_EXE="$EXE"
     ARM_TUI="$TUI_EXE"
+    ARM_SCRIPT="$SCRIPT_EXE"
     cargo_exe --target x86_64-apple-darwin
     lipo -create -output "$WORK/$BIN" "$ARM_EXE" "$EXE"
     lipo -create -output "$WORK/$TUI_BIN" "$ARM_TUI" "$TUI_EXE"
+    lipo -create -output "$WORK/$SCRIPT_BIN" "$ARM_SCRIPT" "$SCRIPT_EXE"
     EXE="$WORK/$BIN"
     TUI_EXE="$WORK/$TUI_BIN"
+    SCRIPT_EXE="$WORK/$SCRIPT_BIN"
 else
     cargo_exe
 fi
@@ -91,6 +98,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$EXE" "$APP/Contents/MacOS/$BIN"
 cp "$TUI_EXE" "$APP/Contents/MacOS/$TUI_BIN"
+cp "$SCRIPT_EXE" "$APP/Contents/MacOS/$SCRIPT_BIN"
 
 # icon: the Icon Composer document AppIcon.icon (Liquid Glass on macOS 26) compiled by actool into
 # Assets.car plus a fallback AppIcon.icns; without Xcode, AppIcon.png -> AppIcon.icns via iconutil.
@@ -148,8 +156,9 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 echo "==> Signing ($SIGN_IDENTITY)"
 # codesign refuses extended attributes (Finder info, provenance) on bundle files
 xattr -cr "$APP"
-# the terminal program is nested code of the bundle: signed on its own first, then the bundle
-for code in "$APP/Contents/MacOS/$TUI_BIN" "$APP"; do
+# the terminal program and the script runner are nested code of the bundle: each signed on its
+# own first, then the bundle
+for code in "$APP/Contents/MacOS/$TUI_BIN" "$APP/Contents/MacOS/$SCRIPT_BIN" "$APP"; do
     if [[ "$SIGN_IDENTITY" == "-" ]]; then
         codesign --force --sign - "$code"
     else
@@ -157,6 +166,7 @@ for code in "$APP/Contents/MacOS/$TUI_BIN" "$APP"; do
     fi
 done
 codesign --verify --strict "$APP/Contents/MacOS/$TUI_BIN"
+codesign --verify --strict "$APP/Contents/MacOS/$SCRIPT_BIN"
 codesign --verify --strict "$APP"
 
 echo "==> Creating $DMG"

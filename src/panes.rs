@@ -456,7 +456,11 @@ impl App {
                     ui.label(RichText::new(f.as_os_str().to_string_lossy()).size(14.5).color(p.muted));
                     ui.label(RichText::new(" / ").size(14.5).color(p.faint));
                 }
-                ui.label(RichText::new(cur.file_stem().unwrap_or_default().to_string_lossy()).size(14.5));
+                // (a script by its whole name, as its tab has it)
+                let name = if matches!(tab, Tab::Script(_)) { cur.file_name() } else { cur.file_stem() };
+                ui.label(RichText::new(name.unwrap_or_default().to_string_lossy()).size(14.5));
+            } else if let Tab::Output(rel) = &tab {
+                ui.label(RichText::new(format!("{} {}", crate::i18n::tr("Output of"), rel_str(rel))).size(14.5).color(p.muted));
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
@@ -524,12 +528,26 @@ impl App {
                             }
                         });
                         ui.separator();
-                        item(ui, acts, "Open in default app", Act::Menu("open_default"));
+                        // (a script is run by the app alone, never by the system's Python)
+                        if !matches!(tab, Tab::Script(_)) {
+                            item(ui, acts, "Open in default app", Act::Menu("open_default"));
+                        }
                         item(ui, acts, if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in system explorer" }, Act::Menu("reveal_os"));
                         item(ui, acts, "Reveal file in navigation", Act::Reveal(cur.clone()));
                         ui.separator();
                         item(ui, acts, "Delete file", Act::AskDelete(cur.clone()));
                     });
+                    if let Tab::Script(rel) = &tab {
+                        // run: what it prints is shown in a tab of its own
+                        let running = self.core.runs.get(rel).is_some_and(|r| r.active());
+                        if running {
+                            if icon_btn(ui, "pause", crate::i18n::tr("Stop the script"), false, p) {
+                                acts.push(Act::Cmd(Command::StopScript(Some(rel.clone()))));
+                            }
+                        } else if icon_btn(ui, "play", crate::i18n::tr("Run the script"), false, p) {
+                            acts.push(Act::Cmd(Command::RunScript(Some(rel.clone()))));
+                        }
+                    }
                     if let Tab::Note(_) = tab {
                         let (icon, tip) = if mode == Mode::Reading { ("pencil", "Switch to editing view") } else { ("book", "Switch to reading view") };
                         if icon_btn(ui, icon, &format!("{tip} ({})", key_hint("E")), false, p) {
@@ -563,7 +581,7 @@ impl App {
                     }
                 });
             }
-            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Base(rel) if self.core.vault.unreadable().contains(&rel) => {
+            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Base(rel) | Tab::Script(rel) if self.core.vault.unreadable().contains(&rel) => {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("“{}” could not be read. It is not shown and stays untouched.").replace("{}", &rel_str(&rel))).color(p.muted)));
             }
@@ -624,6 +642,8 @@ impl App {
                 }
             }
             Tab::Note(rel) => self.note_view(ui, &rel, mode, &vault, p, acts),
+            Tab::Script(rel) => self.script_view(ui, &rel, p),
+            Tab::Output(rel) => self.output_view(ui, &rel, &vault, p, acts),
         }
     }
 

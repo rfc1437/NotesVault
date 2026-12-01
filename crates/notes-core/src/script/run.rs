@@ -1,0 +1,396 @@
+//! The runs of scripts: for each script that was run, the program that runs it (while it
+//! does), what it printed, and how it stands. The program is `notes-vault-script`, started
+//! next to the app's own; a thread reads what it tells (`super::proto`) and wakes the
+//! frontend, and the core takes it in once a frame (`crate::app::Core::tick`), answering its
+//! calls there. Nothing of a run is kept on disk: its output is text in memory, shown as
+//! Markdown, and gone with the next run of the script or with the vault.
+use super::proto::{FromWorker, Limits, ToWorker};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+/// The name of the program that runs scripts, without what the system adds to it.
+pub const WORKER: &str = "notes-vault-script";
+
+/// Output that waits for the end of its block is shown all the same once nothing came for
+/// this long (`super::committed`).
+pub const IDLE: Duration = Duration::from_millis(300);
+
+/// A run is ended where its script printed more than this: no page of that length is read,
+/// and it is drawn on every update.
+pub const MAX_OUTPUT: usize = 1 << 20;
+
+/// A run is ended where its script asked more of the app than this: each call is answered
+/// between two frames.
+pub const MAX_CALLS: usize = 200_000;
+
+/// How a run stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    Running,
+    /// It waits for the user's word before it changes this (`Command::AllowScript`).
+    Asking(String),
+    /// The script ran to its end.
+    Done,
+    /// It ended with an error of its own (shown in its output), or could not be run (why).
+    Failed(String),
+    /// The user stopped it.
+    Stopped,
+}
+
+/// What the thread that reads the runner hands on.
+pub(super) enum Event {
+    Msg(FromWorker),
+    /// a line of its error output: why it ended, where it did by itself
+    Stderr(String),
+    /// its output ended: it is gone
+    Eof,
+}
+
+/// A call the script waits for.
+pub(super) struct Call {
+    pub name: String,
+    pub args: Vec<serde_json::Value>,
+    pub kwargs: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One run of a script.
+pub struct Run {
+    /// the script, by its path in the vault (it follows a move)
+    pub rel: PathBuf,
+    /// what it printed so far, and how much of that is shown (`super::committed`)
+    raw: String,
+    shown: usize,
+    /// counted with every change of what is shown of it: its text, how it stands
+    pub rev: u64,
+    pub state: State,
+    pub started: Instant,
+    pub ended: Option<Instant>,
+    /// when it last printed
+    last_out: Instant,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    rx: Option<Receiver<Event>>,
+    /// what the runner wrote as it ended by itself
+    stderr: Vec<String>,
+    /// the user allowed it to rename, move and trash files
+    pub(super) allowed: bool,
+    /// the call that waits for that word (`State::Asking`)
+    pub(super) held: Option<Call>,
+    calls: usize,
+}
+
+impl Run {
+    /// A run that could not be started: `why`.
+    pub(super) fn failed(rel: PathBuf, why: String) -> Run {
+        let now = Instant::now();
+        Run { rel, raw: String::new(), shown: 0, rev: 1, state: State::Failed(why), started: now, ended: Some(now), last_out: now, child: None, stdin: None, rx: None, stderr: vec![], allowed: false, held: None, calls: 0 }
+    }
+
+    /// Start the runner `worker` on `source`, the script at `rel` in the vault folder
+    /// `vault`; `wake` is called on the reading thread with everything it tells.
+    pub fn start(worker: &Path, rel: PathBuf, source: String, vault: &Path, limits: Limits, wake: fn()) -> Run {
+        let mut cmd = Command::new(worker);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flashes up beside the window
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return Run::failed(rel, crate::i18n::tr("The script runner “{}” could not be started").replace("{}", &worker.display().to_string()) + &format!(" ({e})")),
+        };
+        let (tx, rx) = channel();
+        if let Some(out) = child.stdout.take() {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for line in BufReader::new(out).lines() {
+                    let Ok(line) = line else { break };
+                    let event = match serde_json::from_str::<FromWorker>(&line) {
+                        Ok(m) => Event::Msg(m),
+                        Err(_) => Event::Stderr(line), // (nothing the runner says: shown as what it is)
+                    };
+                    if tx.send(event).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+                let _ = tx.send(Event::Eof);
+                wake();
+            });
+        }
+        if let Some(err) = child.stderr.take() {
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    if tx.send(Event::Stderr(line)).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        let now = Instant::now();
+        let mut run = Run { rel: rel.clone(), raw: String::new(), shown: 0, rev: 1, state: State::Running, started: now, ended: None, last_out: now, stdin: child.stdin.take(), child: Some(child), rx: Some(rx), stderr: vec![], allowed: false, held: None, calls: 0 };
+        let start = ToWorker::Start { path: crate::paths::rel_str(&rel), source, vault: vault.to_string_lossy().into_owned(), limits };
+        if !run.tell(&start) {
+            run.end(State::Failed(crate::i18n::tr("The script runner ended before the script was run.").to_string()));
+        }
+        run
+    }
+
+    /// The script still runs (or waits for the user's word).
+    pub fn active(&self) -> bool {
+        matches!(self.state, State::Running | State::Asking(_))
+    }
+
+    /// What is shown of its output, as Markdown.
+    pub fn text(&self) -> &str {
+        &self.raw[..self.shown]
+    }
+
+    /// How long it ran, or has been running.
+    pub fn elapsed(&self) -> Duration {
+        self.ended.unwrap_or_else(Instant::now).duration_since(self.started)
+    }
+
+    /// One line that says how the run stands, in the language of the interface.
+    pub fn status(&self) -> String {
+        let tr = crate::i18n::tr;
+        let secs = format!("{:.1} s", self.elapsed().as_secs_f32());
+        match &self.state {
+            State::Running => tr("Running…").to_string(),
+            State::Asking(what) => what.clone(),
+            State::Done => tr("Finished in {}.").replace("{}", &secs),
+            State::Failed(why) if why.is_empty() => tr("Failed after {}.").replace("{}", &secs),
+            State::Failed(why) => why.clone(),
+            State::Stopped => tr("Stopped after {}.").replace("{}", &secs),
+        }
+    }
+
+    /// Send one message to the runner; false where it takes none any more.
+    pub(super) fn tell(&mut self, m: &ToWorker) -> bool {
+        let Some(stdin) = &mut self.stdin else { return false };
+        let Ok(mut line) = serde_json::to_string(m) else { return false };
+        line.push('\n');
+        stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).is_ok()
+    }
+
+    /// The next thing the runner told, if any is there; within `wait` where it is given (an
+    /// answer was just sent: the next call of a script that makes many comes at once).
+    pub(super) fn next(&mut self, wait: Option<Duration>) -> Option<Event> {
+        let rx = self.rx.as_ref()?;
+        match wait {
+            Some(d) => rx.recv_timeout(d).ok(),
+            None => match rx.try_recv() {
+                Ok(e) => Some(e),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Event::Eof),
+            },
+        }
+    }
+
+    /// The script printed `text`. False where that is more than a run may print: it is ended.
+    pub(super) fn print(&mut self, text: &str) -> bool {
+        self.raw.push_str(text);
+        self.last_out = Instant::now();
+        if self.raw.len() > MAX_OUTPUT {
+            self.raw.push_str("\n\n");
+            self.end(State::Failed(crate::i18n::tr("Stopped: the script printed more than the output tab shows.").to_string()));
+            return false;
+        }
+        true
+    }
+
+    /// A line of the runner's own error output, kept for why it ended.
+    pub(super) fn complain(&mut self, line: String) {
+        if self.stderr.len() < 20 {
+            self.stderr.push(line);
+        }
+    }
+
+    /// One more call was asked. False where that is more than a run may ask: it is ended.
+    pub(super) fn count_call(&mut self) -> bool {
+        self.calls += 1;
+        if self.calls > MAX_CALLS {
+            self.end(State::Failed(crate::i18n::tr("Stopped: the script asked more of the app than a run may.").to_string()));
+            return false;
+        }
+        true
+    }
+
+    /// Show what can be shown of the output by `now` (`super::committed`): when to look again
+    /// for what is held back, if anything is.
+    pub(super) fn commit(&mut self, now: Instant) -> Option<Duration> {
+        if !self.active() {
+            return self.show_to(self.raw.len());
+        }
+        let idle = now.saturating_duration_since(self.last_out);
+        let to = super::committed(&self.raw, idle >= IDLE);
+        self.show_to(to.max(self.shown));
+        // (a line that is not ended waits for its end, not for the clock)
+        (super::committed(&self.raw, true) > self.shown).then(|| IDLE.saturating_sub(idle))
+    }
+
+    fn show_to(&mut self, to: usize) -> Option<Duration> {
+        if to != self.shown {
+            self.shown = to;
+            self.rev += 1;
+        }
+        None
+    }
+
+    /// The script ended with the error `error` of its own, or with none.
+    pub(super) fn finish(&mut self, error: Option<String>) {
+        match error {
+            None => self.end(State::Done),
+            Some(trace) => {
+                // the traceback under what was printed, as the code it is
+                if !self.raw.is_empty() && !self.raw.ends_with('\n') {
+                    self.raw.push('\n');
+                }
+                let fence = if trace.contains("```") { "~~~~" } else { "```" };
+                self.raw.push_str(&format!("\n{fence}\n{}\n{fence}\n", trace.trim_end()));
+                self.end(State::Failed(String::new()));
+            }
+        }
+    }
+
+    /// The runner is gone without saying that the script is over: why, as far as it said.
+    pub(super) fn lost(&mut self) {
+        if !self.active() {
+            return;
+        }
+        let code = self.child.as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
+        let tr = crate::i18n::tr;
+        let mut why = match code {
+            Some(OOM_EXIT) => tr("Stopped: the script used more memory than a run may.").to_string(),
+            Some(c) => tr("The script runner ended unexpectedly (exit code {}).").replace("{}", &c.to_string()),
+            None => tr("The script runner ended unexpectedly.").to_string(),
+        };
+        if code != Some(OOM_EXIT) && !self.stderr.is_empty() {
+            why = format!("{why} {}", self.stderr.join(" "));
+        }
+        self.end(State::Failed(why));
+    }
+
+    /// The run is over as `state` says: the runner is ended where it still runs, and all
+    /// that was printed is shown.
+    pub(super) fn end(&mut self, state: State) {
+        self.state = state;
+        self.ended = Some(Instant::now());
+        self.held = None;
+        self.stdin = None;
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        self.rx = None;
+        self.shown = self.raw.len();
+        self.rev += 1;
+    }
+
+    /// The user stopped it.
+    pub fn stop(&mut self) {
+        if self.active() {
+            self.end(State::Stopped);
+        }
+    }
+
+    /// It waits for the user's word on `what` it wants to do, with the call that does it.
+    pub(super) fn ask(&mut self, what: String, call: Call) {
+        self.held = Some(call);
+        self.state = State::Asking(what);
+        // (all it printed so far is shown with the question: it may say what it is about to do)
+        self.shown = self.raw.len();
+        self.rev += 1;
+    }
+
+    /// It runs on after the user's word.
+    pub(super) fn resume(&mut self) -> Option<Call> {
+        let call = self.held.take()?;
+        self.state = State::Running;
+        self.rev += 1;
+        Some(call)
+    }
+}
+
+/// For the tests of a frontend.
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+impl Run {
+    /// A run of the script at `rel` that printed `text` and stands as `state`, with no
+    /// runner behind it.
+    pub fn stand_in(rel: PathBuf, text: &str, state: State) -> Run {
+        let mut run = Run::failed(rel, String::new());
+        (run.raw, run.shown, run.state) = (text.to_string(), text.len(), state);
+        run
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // (no script outlives the app, or the vault it was run in)
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// The exit code of a runner that ended because its script took more memory than allowed
+/// (`monty_types::OOM_EXIT_CODE`; the runner is told by its allocator).
+pub const OOM_EXIT: i32 = 65;
+
+/// The runs, one for each script that was run: the last one of it.
+#[derive(Default)]
+pub struct Runs {
+    runs: Vec<Run>,
+}
+
+impl Runs {
+    pub fn get(&self, rel: &Path) -> Option<&Run> {
+        self.runs.iter().find(|r| r.rel == rel)
+    }
+    pub fn get_mut(&mut self, rel: &Path) -> Option<&mut Run> {
+        self.runs.iter_mut().find(|r| r.rel == rel)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &Run> {
+        self.runs.iter()
+    }
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Run> {
+        self.runs.iter_mut()
+    }
+    /// A script still runs.
+    pub fn any_active(&self) -> bool {
+        self.runs.iter().any(Run::active)
+    }
+    /// `run` takes the place of the last run of its script (which is ended, where it still ran).
+    pub fn put(&mut self, run: Run) {
+        self.runs.retain(|r| r.rel != run.rel);
+        self.runs.push(run);
+    }
+    /// Nothing is kept of any run: another vault is opened.
+    pub fn clear(&mut self) {
+        self.runs.clear();
+    }
+    /// The runs follow their scripts where those moved.
+    pub fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
+        for r in &mut self.runs {
+            if let Some(n) = remap(&r.rel) {
+                r.rel = n;
+            }
+        }
+    }
+}
+
+/// Where the program that runs scripts is: next to the program that asks (as it is
+/// installed and built), under its name with what the system adds to it.
+pub fn worker_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let name = format!("{WORKER}{}", std::env::consts::EXE_SUFFIX);
+    // (a test or an example is built one folder below the programs)
+    [dir.join(&name), dir.parent()?.join(&name)].into_iter().find(|p| p.is_file())
+}

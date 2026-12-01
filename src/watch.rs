@@ -27,6 +27,7 @@ pub(crate) use notes_core::watch::{SETTLE, Watch};
 pub(crate) struct OpenDocs<'a> {
     pub(crate) canvases: &'a mut HashMap<PathBuf, canvas::View>,
     pub(crate) bases: &'a mut HashMap<PathBuf, (bases::Base, bases::ui::BaseUi)>,
+    pub(crate) scripts: &'a mut notes_core::script::Open,
     /// the other panes and windows, for the files they show (`panes::shown_elsewhere`); none
     /// while a pop-out is drawn
     pub(crate) elsewhere: Option<(&'a [panes::Pane], &'a [panes::PopOut])>,
@@ -34,11 +35,14 @@ pub(crate) struct OpenDocs<'a> {
 
 impl Docs for OpenDocs<'_> {
     fn open(&self, rel: &Path) -> bool {
-        self.canvases.contains_key(rel) || self.bases.contains_key(rel)
+        self.canvases.contains_key(rel) || self.bases.contains_key(rel) || self.scripts.is_open(rel)
     }
     fn text(&self, rel: &Path) -> Option<String> {
         if let Some(view) = self.canvases.get(rel) {
             return serde_json::to_string_pretty(&view.doc).ok();
+        }
+        if let Some(text) = self.scripts.text(rel) {
+            return Some(text.to_string());
         }
         self.bases.get(rel).map(|(b, _)| b.to_text())
     }
@@ -51,7 +55,7 @@ impl Docs for OpenDocs<'_> {
         self.unsaved(rel) || self.bases.get(rel).is_some_and(|(_, st)| st.edit.is_some() || st.draft.is_some())
     }
     fn paths(&self) -> Vec<PathBuf> {
-        self.canvases.keys().chain(self.bases.keys()).cloned().collect()
+        self.canvases.keys().chain(self.bases.keys()).chain(self.scripts.paths()).cloned().collect()
     }
     fn hand_over(&mut self) -> Vec<PathBuf> {
         self.canvases.iter_mut().filter_map(|(rel, view)| std::mem::take(&mut view.dirty).then(|| rel.clone())).collect()
@@ -69,22 +73,27 @@ impl Docs for OpenDocs<'_> {
                 *b = new;
             }
         }
+        self.scripts.reload(rel, text);
     }
     fn forget(&mut self, rel: &Path) {
         self.canvases.retain(|k, _| !k.starts_with(rel));
         self.bases.retain(|k, _| !k.starts_with(rel));
+        self.scripts.forget(rel);
     }
     fn release(&mut self, rel: &Path) {
         self.canvases.remove(rel);
         self.bases.remove(rel);
+        self.scripts.release(rel);
     }
     fn clear(&mut self) {
         self.canvases.clear();
         self.bases.clear();
+        self.scripts.clear();
     }
     fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
         rekey(self.canvases, remap);
         rekey(self.bases, remap);
+        self.scripts.moved(remap);
         // what the open bases hold of the notes (undo, an open cell, the selection) goes along
         self.bases.values_mut().for_each(|(_, st)| st.moved(remap));
     }
@@ -109,6 +118,9 @@ impl Docs for OpenDocs<'_> {
     fn show_base(&mut self, rel: &Path, base: bases::Base) {
         self.bases.insert(rel.to_path_buf(), (base, bases::ui::BaseUi::default()));
     }
+    fn show_script(&mut self, rel: &Path, text: &str) {
+        self.scripts.show(rel, text);
+    }
     fn shown_elsewhere(&self) -> Option<Vec<PathBuf>> {
         self.elsewhere.map(|(panes, popouts)| panes::shown_elsewhere(panes, popouts))
     }
@@ -120,7 +132,7 @@ impl App {
     pub(crate) fn with_core<R>(&mut self, call: impl FnOnce(&mut notes_core::app::Core, &mut dyn Docs) -> R) -> R {
         // (none while a pop-out is drawn: the main pane and the other pop-outs are off `App`)
         let elsewhere = (self.pane_key != panes::POPOUT_PANE).then_some((&self.panes[..], &self.popouts[..]));
-        call(&mut self.core, &mut OpenDocs { canvases: &mut self.canvases, bases: &mut self.bases, elsewhere })
+        call(&mut self.core, &mut OpenDocs { canvases: &mut self.canvases, bases: &mut self.bases, scripts: &mut self.scripts, elsewhere })
     }
 
     /// The same, and what came of it taken in (`take_in`). `ctx`: the frame's, where the call
@@ -267,7 +279,7 @@ impl App {
         // A folder, a pipe or a device that took the place of a file is no file to show.)
         let vault = std::mem::take(&mut self.core.vault);
         self.each_other_shown_tab(&mut |tab| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = tab
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) = tab
                 && vault.lost(p) {
                     *tab = Tab::Empty;
                 }
@@ -281,7 +293,7 @@ impl App {
     fn moved(&mut self, from: &Path, to: &Path) {
         let remap = |p: &Path| notes_core::paths::moved(p, from, to);
         self.each_other_tab(&mut |t| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = t
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) = t
                 && let Some(n) = remap(p) {
                     *p = n;
                 }

@@ -78,6 +78,7 @@ in one place.
 | [PDF and audio](features/pdf-and-audio.md) | View PDFs, play audio |
 | [Web viewer](features/web-viewer.md) | Web pages in a tab |
 | [Export to PDF](features/export-to-pdf.md) | A note as a PDF file |
+| [Scripts](features/scripts.md) | Python scripts that read and change the vault, run in a sandbox |
 | [Word count](features/word-count.md) | Words and characters in the status bar |
 
 ## Bases

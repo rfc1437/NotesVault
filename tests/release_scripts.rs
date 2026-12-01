@@ -70,13 +70,16 @@ fn version() -> String {
     toml.lines().find_map(|l| l.strip_prefix("version = \"")).unwrap().trim_end_matches('"').to_string()
 }
 
-/// What Cargo prints for a build script, another program, the program and the terminal program
-/// (`$tui`, left out with `FAKE_NO_TUI`), as the JSON it is: a quote or a backslash in a path is
+/// What Cargo prints for a build script, another program, the program, the terminal program
+/// (`$tui`, left out with `FAKE_NO_TUI`) and the script runner (`$script`, left out with
+/// `FAKE_NO_SCRIPT`), as the JSON it is: a quote or a backslash in a path is
 /// escaped.
 const REPORT: &str = r#"
 json() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
 exe_json=$(json "$exe")
 tui_json=$(json "$tui")
+script_json=$(json "$script")
+[[ -n "$FAKE_NO_SCRIPT" ]] || echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x/crates/notes-script#0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault-script\"},\"filenames\":[\"$script_json\"],\"executable\":\"$script_json\",\"fresh\":false}"
 [[ -n "$FAKE_NO_TUI" ]] || echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x/crates/notes-tui#0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault-tui\"},\"filenames\":[\"$tui_json\"],\"executable\":\"$tui_json\",\"fresh\":false}"
 echo '{"reason":"compiler-artifact","package_id":"path+file:///x#notes-vault@0.1.1","target":{"kind":["custom-build"],"crate_types":["bin"],"name":"build-script-build"},"filenames":["/x/build-script-build"],"executable":null,"fresh":false}'
 echo '{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#other@1.0.0","target":{"kind":["bin"],"crate_types":["bin"],"name":"other"},"filenames":["/x/other"],"executable":"/x/other","fresh":false}'
@@ -96,9 +99,11 @@ out="$FAKE_TARGET/${t}release"
 mkdir -p "$out"
 exe="$out/notes-vault"
 tui="$out/notes-vault-tui"
+script="$out/notes-vault-script"
 case "$t" in aarch64*) slice=arm ;; *) slice=x86 ;; esac
 cp "$FAKE_SLICES/$slice" "$exe"
 cp "$FAKE_SLICES/$slice" "$tui"
+cp "$FAKE_SLICES/$slice" "$script"
 "#;
 
     fn archs(file: &Path) -> String {
@@ -129,7 +134,7 @@ cp "$FAKE_SLICES/$slice" "$tui"
         // what earlier builds left where the script used to look: the wrong architecture
         for stale in ["target/release", "target/aarch64-apple-darwin/release", "target/x86_64-apple-darwin/release", "target/universal"] {
             fs::create_dir_all(root.join(stale)).unwrap();
-            for bin in ["notes-vault", "notes-vault-tui"] {
+            for bin in ["notes-vault", "notes-vault-tui", "notes-vault-script"] {
                 fs::copy(slices.join(if universal { "x86" } else { "arm" }), root.join(stale).join(bin)).unwrap();
             }
         }
@@ -140,6 +145,9 @@ cp "$FAKE_SLICES/$slice" "$tui"
         assert!(fs::metadata(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap().len() > 0);
         let tui = app.join("Contents/MacOS/notes-vault-tui");
         assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&tui).status().unwrap().success(), "the terminal program is signed on its own");
+        let script = app.join("Contents/MacOS/notes-vault-script");
+        assert!(Command::new("codesign").args(["--verify", "--strict"]).arg(&script).status().unwrap().success(), "the script runner is signed on its own");
+        assert_eq!(archs(&script), archs(&tui), "the script runner is the one cargo built, as the terminal program is");
         let packed = archs(&app.join("Contents/MacOS/notes-vault"));
         (root, packed, archs(&tui))
     }
@@ -343,8 +351,10 @@ out="$FAKE_TARGET/x86_64-pc-windows-gnu/release"
 mkdir -p "$out"
 exe="$out/notes-vault.exe"
 tui="$out/notes-vault-tui.exe"
+script="$out/notes-vault-script.exe"
 printf 'built now' > "$exe"
 printf 'terminal built now' > "$tui"
+printf 'runner built now' > "$script"
 case "$FAKE_LOADER" in beside | both) printf 'loader beside' > "$out/WebView2Loader.dll" ;; esac
 case "$FAKE_LOADER" in
     crate | both)
@@ -475,6 +485,7 @@ exec "$REAL_7Z" "$@"
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("notes-vault.exe"), "stale").unwrap();
         fs::write(stale.join("notes-vault-tui.exe"), "stale").unwrap();
+        fs::write(stale.join("notes-vault-script.exe"), "stale").unwrap();
         fs::write(stale.join("WebView2Loader.dll"), "stale loader").unwrap();
         let folder = format!("NotesVault-{}-windows-x64", version());
         let archive = root.join(format!("dist/{folder}.7z"));
@@ -492,6 +503,9 @@ exec "$REAL_7Z" "$@"
         cmd.args(["-NoProfile", "-NonInteractive", "-File"]).arg(root.join("packaging/release-windows.ps1")).args(["-Target", "x86_64-pc-windows-gnu", "-SevenZip"]).arg(&packer).env("FAKE_LOADER", loader).env("REAL_7Z", &seven).env("FAKE_FAIL", fail);
         if fail == "no-tui" {
             cmd.env("FAKE_NO_TUI", "1");
+        }
+        if fail == "no-script" {
+            cmd.env("FAKE_NO_SCRIPT", "1");
         }
         let o = run(&root, "custom target dir", &mut cmd);
         let result = if o.status.success() {
@@ -523,9 +537,10 @@ exec "$REAL_7Z" "$@"
     fn archive_holds_the_executable_and_loader_cargo_built_not_stale_ones() {
         let files = release("win beside", "beside");
         let files = files.unwrap();
-        assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["LICENSE", "README.md", "WebView2Loader.dll", "notes-vault-tui.exe", "notes-vault.exe"]);
+        assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["LICENSE", "README.md", "WebView2Loader.dll", "notes-vault-script.exe", "notes-vault-tui.exe", "notes-vault.exe"]);
         assert_eq!(packed(&files, "notes-vault.exe"), "built now");
         assert_eq!(packed(&files, "notes-vault-tui.exe"), "terminal built now");
+        assert_eq!(packed(&files, "notes-vault-script.exe"), "runner built now");
         assert_eq!(packed(&files, "WebView2Loader.dll"), "loader beside");
     }
 
@@ -533,6 +548,10 @@ exec "$REAL_7Z" "$@"
         let result = release_over("win no tui", "beside", "file", "no-tui");
         let said = result.unwrap_err();
         assert!(said.contains("cargo reported no notes-vault-tui executable"), "{said}");
+        // nor without the program that runs the scripts: the app would find none
+        let result = release_over("win no script", "beside", "file", "no-script");
+        let said = result.unwrap_err();
+        assert!(said.contains("cargo reported no notes-vault-script executable"), "{said}");
     }
 
     fn loader_is_taken_from_the_webview2_build_when_none_lies_beside_the_executable() {

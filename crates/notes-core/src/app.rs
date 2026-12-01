@@ -50,6 +50,13 @@ pub struct Core {
     /// a save found the settings locked by another program, and is tried again (`tick`):
     /// since when, and whether its failure is told at each try (`store_into`)
     settings_wait: Option<(Instant, bool)>,
+    /// the runs of the vault's scripts (`crate::script`): what each printed, how it stands
+    pub runs: crate::script::Runs,
+    /// the program that runs scripts, where it is not the one next to the app's own
+    /// (`crate::script::run::worker_path`): a test's
+    pub script_worker: Option<PathBuf>,
+    /// what a run of a script may take (`crate::script::proto::Limits`)
+    pub script_limits: crate::script::proto::Limits,
     /// what the start made of the settings by itself (`restore_into`), which is no change
     /// to save while nothing else is changed (`keep`); none once something was
     shown: Option<Shown>,
@@ -148,7 +155,7 @@ pub struct Ended {
 
 impl Default for Core {
     fn default() -> Self {
-        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, hand_off: true, fresh: false, settings_error: None, settings_wait: None, shown: None }
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, hand_off: true, fresh: false, settings_error: None, settings_wait: None, runs: Default::default(), script_worker: None, script_limits: Default::default(), shown: None }
     }
 }
 
@@ -542,6 +549,8 @@ impl Core {
             if c.vault.save_due(now) {
                 c.flush_into(docs, out);
             }
+            // what the scripts that run printed and asked for since the last frame
+            c.pump_scripts(now, docs, out);
             if c.vault.saves_waiting() {
                 out.push(Effect::WakeAfter(AUTOSAVE));
             }
@@ -588,7 +597,7 @@ impl Core {
         (r, out)
     }
 
-    fn settle_into(&mut self, fx: Vec<Effect>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    pub(crate) fn settle_into(&mut self, fx: Vec<Effect>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         for e in fx {
             out.push(e.clone());
             match e {
@@ -605,6 +614,7 @@ impl Core {
                 Effect::Moved { from, to } => {
                     let remap = |p: &Path| crate::paths::moved(p, &from, &to);
                     self.ws.moved(&remap);
+                    self.runs.moved(&remap);
                     let keys = self.mark_keys();
                     crate::bookmarks::moved_in(&mut self.ws.bookmarks, &keys, &remap);
                 }
@@ -615,6 +625,7 @@ impl Core {
                 Effect::Open { rel, new_tab } => self.open_into(rel, new_tab, docs, out),
                 Effect::Opened { first } => {
                     self.fresh = true;
+                    self.runs.clear(); // no script of the last vault runs on in this one
                     // ponytail: the session brings back the focused pane's tabs only; save the panes and windows with it if they should return
                     self.ws.tabs.clear();
                     self.ws.hist.clear();
@@ -635,7 +646,7 @@ impl Core {
         }
     }
 
-    fn run_into(&mut self, cmd: Command, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    pub(crate) fn run_into(&mut self, cmd: Command, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         match cmd {
             Command::Open { rel, new_tab } => self.open_into(rel, new_tab, docs, out),
             Command::OpenAt { rel, line, new_tab } => {
@@ -855,6 +866,14 @@ impl Core {
                 self.settle_into(fx, docs, out);
             }
             Command::SetPref(p) => self.pref_into(p, out),
+            Command::NewScript(folder) => {
+                let folder = folder.unwrap_or_else(|| PathBuf::from(crate::script::FOLDER));
+                let fx = self.vault.new_script(&folder, docs);
+                self.settle_into(fx, docs, out);
+            }
+            Command::RunScript(rel) => self.run_script_into(rel, docs, out),
+            Command::StopScript(rel) => self.stop_script(rel),
+            Command::AllowScript { rel, allow } => self.allow_script_into(&rel, allow, docs, out),
         }
     }
 
@@ -1114,7 +1133,7 @@ impl Core {
         self.show_into(tab, new_tab, true, docs, out);
     }
 
-    fn show_into(&mut self, tab: Tab, new_tab: bool, record: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    pub(crate) fn show_into(&mut self, tab: Tab, new_tab: bool, record: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         self.place(tab, new_tab, record, docs, out);
         self.release(docs); // of the tab this one took the place of
     }
@@ -1129,6 +1148,11 @@ impl Core {
         if let Tab::Canvas(p) = tab
             && let Some(doc) = self.vault.open_canvas(p, docs.open(p)) {
                 docs.show_canvas(p, doc);
+            }
+        if let Tab::Script(p) = tab
+            && !docs.open(p) {
+                let text = self.vault.open_script(p);
+                docs.show_script(p, &text);
             }
     }
 
@@ -1220,7 +1244,7 @@ impl Core {
         self.call(|c, out| c.flush_into(docs, out)).1
     }
 
-    fn flush_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    pub(crate) fn flush_into(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let fx = self.vault.flush(docs);
         self.settle_into(fx, docs, out);
     }

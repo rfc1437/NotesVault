@@ -26,6 +26,11 @@ Obsidian:
 - the folders for attachments, templates and daily notes: set them again in
   [Settings](../user-interface/settings.md)
 
+[Scripts](../features/scripts.md) (`.py` files) are a feature of Notes Vault alone. Obsidian
+keeps them as they are, like any file it has no view for, and hides them in its file list
+unless *Detect all file extensions* is on; see
+[Scripts and Obsidian](../features/scripts.md#scripts-and-obsidian).
+
 Files deleted in Notes Vault go to `.trash` in the vault, as with Obsidian's setting *Move to
 Obsidian trash*. Snapshots of [File recovery](../features/file-recovery.md) are each app's own.
 

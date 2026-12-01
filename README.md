@@ -82,6 +82,17 @@ names the pages with the details.
 - Cards with size, image fit and aspect ratio; lists with bullets or numbers; a manual group
   order; maps with coloured pins from a coordinates property (map tiles are loaded from the web).
 
+**Scripts** ([scripts](docs/features/scripts.md))
+- Python files (`.py`) in the vault are scripts: they open in an editor tab and run with one
+  click. A script lists, reads and searches the notes through its `vault` module, and creates
+  and changes notes the way a command does.
+- What a script prints is shown in an output tab as Markdown, block by block while it runs:
+  links in it can be clicked. The output is not saved.
+- Scripts run in a sandbox (the [Monty](https://github.com/pydantic/monty) interpreter, in a
+  program of its own): they see the vault folder read-only and nothing else of the machine, and
+  are never handed to the Python installed on the system. Renaming, moving and trashing files
+  is asked about once per run.
+
 **App** ([vaults](docs/files/manage-vaults.md), [settings](docs/user-interface/settings.md), [hotkeys](docs/user-interface/hotkeys.md), [workspaces](docs/user-interface/workspaces.md), [web viewer](docs/features/web-viewer.md), [NotesVault URL](docs/advanced/notesvault-url.md))
 - Several vaults: switch from the button at the bottom left, or manage, create and open vaults
   on the vault screen.
@@ -182,14 +193,17 @@ documentation has an introduction: [The terminal app](docs/advanced/terminal.md)
 
 ## Build and run
 
-You need a recent Rust toolchain (edition 2024). The project is a Cargo workspace of three
-crates:
+You need a recent Rust toolchain (edition 2024; the script runner's interpreter needs Rust
+1.98). The project is a Cargo workspace of four crates:
 
 - `notes-vault` (the top folder, `src/`): the window (eframe/egui) and the `notes-vault` program.
 - `crates/notes-core`: everything that is not drawing: vault, notes, links, search, Bases,
   canvas files, snapshots, settings, commands.
 - `crates/notes-tui`: the terminal frontend (ratatui, crossterm, edtui) and the
   `notes-vault-tui` program.
+- `crates/notes-script`: the `notes-vault-script` program, which runs the
+  [scripts](docs/features/scripts.md) of a vault for both frontends. They start it from the
+  folder their own program is in, so the three programs are shipped together.
 
 The terminal's editor is a patched copy of the `edtui` crate in `vendor/edtui` (word wrap, more
 of vim), used through `[patch.crates-io]`; it is not a workspace member, its own tests run with
@@ -198,12 +212,15 @@ changed and how to take a new upstream version.
 
 ```sh
 cargo run --release        # start the app
-cargo build --release      # both programs: target/release/notes-vault and notes-vault-tui
-cargo test                 # the tests of all three crates
+cargo build --release      # all three programs: target/release/notes-vault, notes-vault-tui and notes-vault-script
+cargo test                 # the tests of all four crates
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
 cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```
+
+`cargo run` builds only the program it starts. Scripts need `notes-vault-script` next to it:
+run `cargo build` (with the same profile) once, and again after changing `crates/notes-script`.
 
 On Linux the window needs a C toolchain and a few libraries to build; on Ubuntu 24.04:
 `sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev
@@ -231,7 +248,7 @@ This produces in `dist/`:
 
 | Artifact | What it is |
 | --- | --- |
-| `NotesVault.app` | app bundle (`de.rfc1437.notesvault`), icon, version from `Cargo.toml`; the terminal program is `Contents/MacOS/notes-vault-tui` |
+| `NotesVault.app` | app bundle (`de.rfc1437.notesvault`), icon, version from `Cargo.toml`; the terminal program is `Contents/MacOS/notes-vault-tui`, the script runner `Contents/MacOS/notes-vault-script` |
 | `NotesVault-<version>.dmg` | compressed disk image with the app and an Applications shortcut |
 
 The terminal program sits inside the bundle (where macOS bundles keep their helper tools, and
@@ -255,7 +272,8 @@ Options (environment variables):
 
 Run in the project folder, this makes the release build and packs it with [7-Zip](https://www.7-zip.org) into
 `dist/NotesVault-<version>-windows-<arch>.7z`. The archive holds one folder with
-`notes-vault.exe`, `notes-vault-tui.exe` (the terminal program), `WebView2Loader.dll` (GNU
+`notes-vault.exe`, `notes-vault-tui.exe` (the terminal program), `notes-vault-script.exe` (runs
+the scripts of a vault for both; keep it in the same folder), `WebView2Loader.dll` (GNU
 toolchain only), `LICENSE` and `README.md`: unpack it anywhere on the other machine and start
 `notes-vault.exe`. Options:
 
@@ -293,6 +311,8 @@ makes from it:
 | `src/icons.rs` | line icons drawn in code |
 | `crates/notes-core/` | the core of both frontends; `i18n.rs` the interface language, `mathtext.rs` math as Unicode text, `demo.rs` the sample vault |
 | `crates/notes-tui/` | the terminal frontend and `notes-vault-tui` |
+| `crates/notes-script/` | `notes-vault-script`: runs a script in the Monty sandbox and talks to the app (`notes_core::script`) |
+| `src/scripts.rs` | the script editor and the output tab of the window |
 | `vendor/edtui/` | the terminal's editor: edtui 0.11.9, patched (third-party, MIT) |
 | `packaging/` | icon and the macOS and Windows release scripts |
 | `TUIGAP.md` | what the terminal frontend supports, and its keys |

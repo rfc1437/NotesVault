@@ -192,7 +192,7 @@ pub struct Row {
 /// file, the width, the state of the vault and of the canvases read (`docs_seen`), the
 /// colours, the folds, the language. Not the link moved to: that is marked over the page
 /// where it is drawn (`read::Link::shown`).
-type PageKey = (PathBuf, usize, (Made, u64, u64), Theme, Vec<usize>, usize);
+type PageKey = (PathBuf, usize, (Made, u64, u64), Theme, Vec<usize>, usize, u8);
 
 /// For what the view of a base's tab was made: the base, its view, the vault, its text.
 type TableKey = (PathBuf, usize, Made, String);
@@ -409,7 +409,7 @@ impl App {
     /// The note of the active tab could not be read: it is shown read-only, as far as it was
     /// read, and never edited (the core writes it never).
     pub fn unreadable(&self) -> bool {
-        matches!(self.core.ws.tab(), Tab::Note(rel) if self.core.vault.unreadable().contains(&rel))
+        matches!(self.core.ws.tab(), Tab::Note(rel) | Tab::Script(rel) if self.core.vault.unreadable().contains(&rel))
     }
 
     fn active_id(&self) -> Option<u64> {
@@ -421,7 +421,21 @@ impl App {
     pub fn editor(&self) -> Option<&Ed> {
         let t = self.core.ws.tabs.get(self.core.ws.active)?;
         let ed = self.editors.get(&t.id)?;
-        (ed.on && t.tab == Tab::Note(ed.rel.clone()) && t.mode != Mode::Reading && !self.core.vault.unreadable().contains(&ed.rel)).then_some(ed)
+        (ed.on && edited(&t.tab) == Some(&ed.rel) && t.mode != Mode::Reading && !self.core.vault.unreadable().contains(&ed.rel)).then_some(ed)
+    }
+
+    /// The text an editor of the file at `rel` edits, as it is held now, and which text that
+    /// is: a note's (the core's), or an open script's (`crate::docs`).
+    fn source(&self, rel: &Path) -> Option<(&str, u64)> {
+        match self.core.vault.note(rel) {
+            Some(n) => Some((n.text.as_str(), n.rev)),
+            None => self.docs.scripts.text(rel).zip(self.docs.scripts.rev(rel)),
+        }
+    }
+
+    /// The editor shown edits a script.
+    fn editing_script(&self) -> bool {
+        self.editor().is_some_and(|e| notes_core::script::is_script(&e.rel))
     }
 
     fn editor_mut(&mut self) -> Option<&mut Ed> {
@@ -478,10 +492,17 @@ impl App {
     /// shows another day or second now (`Seen::due`). A move from link to link, a scroll, a
     /// find make none: a table or base in it is laid out once for all of them.
     pub fn page(&self) -> Option<Rc<Page>> {
-        let (Tab::Note(rel) | Tab::Canvas(rel)) = self.core.ws.tab() else { return None };
+        let tab = self.core.ws.tab();
+        let (Tab::Note(rel) | Tab::Canvas(rel) | Tab::Script(rel) | Tab::Output(rel)) = tab.clone() else { return None };
         let width = self.main_size().0;
         let folds = self.folds.get(&rel).cloned().unwrap_or_default();
-        let key = (rel.clone(), width, self.shown_from(), self.theme, folds, notes_core::i18n::lang());
+        // (a script and what it printed are two pages of one file)
+        let kind = match tab {
+            Tab::Script(_) => 1,
+            Tab::Output(_) => 2,
+            _ => 0,
+        };
+        let key = (rel.clone(), width, self.shown_from(), self.theme, folds, notes_core::i18n::lang(), kind);
         if let Some((k, seen, p)) = &*self.page.borrow()
             && *k == key
             && !seen.due()
@@ -492,6 +513,8 @@ impl App {
         let docs = |r: &Path| self.doc_text(r);
         let (p, seen) = notes_core::clock::seen(|| match self.core.ws.tab() {
             Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, &docs),
+            Tab::Script(_) => read::script_page(&self.core.vault, &rel, self.docs.scripts.text(&rel).unwrap_or_default(), self.core.runs.get(&rel).is_some_and(|r| r.active()), width, self.theme, &docs),
+            Tab::Output(_) => read::output_page(&self.core.vault, &rel, self.core.runs.get(&rel), width, self.theme, &docs),
             _ => read::page_with(&self.core.vault, &rel, width, self.theme, &key.4, &docs),
         });
         let p = Rc::new(p);
@@ -1259,6 +1282,10 @@ impl App {
             Act::Click(x, y) => self.click(x, y),
             Act::Wheel { x, y, down } => self.wheel(x, y, down),
             Act::Edit { insert } => self.enter_editor(insert),
+            Act::AllowScript => match self.core.ws.tab() {
+                Tab::Output(rel) if self.core.runs.get(&rel).is_some_and(|r| matches!(r.state, notes_core::script::State::Asking(_))) => self.run(Command::AllowScript { rel, allow: true }),
+                _ => self.note(tr("No script asks for anything here.").to_string()),
+            },
             Act::ToggleReading => {
                 if self.editor().is_some() {
                     self.leave_editor();
@@ -1333,11 +1360,11 @@ impl App {
     /// after), in insert or normal mode. Where the reading view was scrolled away from the
     /// cursor, the cursor goes to the top of what it shows.
     fn enter_editor(&mut self, insert: bool) {
-        let Tab::Note(rel) = self.core.ws.tab() else { return self.note(tr("Only a note can be edited.").to_string()) };
-        if self.unreadable() {
+        let Some(rel) = edited(&self.core.ws.tab()).cloned() else { return self.note(tr("Only a note or a script can be edited.").to_string()) };
+        if self.core.vault.unreadable().contains(&rel) {
             return self.note(tr("“{}” could not be read. It is not shown and stays untouched.").replace("{}", &notes_core::paths::rel_str(&rel)));
         }
-        let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) else { return };
+        let Some((text, rev)) = self.source(&rel).map(|(t, r)| (t.to_string(), r)) else { return };
         if self.core.ws.mode() == Mode::Reading {
             self.run(Command::ToggleReading);
         }
@@ -1345,7 +1372,6 @@ impl App {
         self.pull();
         let clip = self.clip.clone();
         if self.editors.get(&id).is_none_or(|e| e.rel != rel) {
-            let rev = self.core.vault.note(&rel).map_or(0, |n| n.rev);
             self.editors.insert(id, Ed::new(rel, &text, rev, &clip));
         }
         let row = self.editors[&id].state.borrow().cursor.row;
@@ -1414,6 +1440,10 @@ impl App {
         match a {
             Act::LeaveEditor => self.leave_editor(),
             Act::VimEscape => self.edit_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            // (a script: the next line indented as Python reads it; a tab key is four blanks)
+            Act::NewLine if self.editing_script() => self.change(|text, ci| Some(notes_core::script::on_enter(text, ci))),
+            Act::Indent(true) if self.editing_script() => self.change(|text, ci| Some(notes_core::script::indent(text, ci))),
+            Act::Indent(false) if self.editing_script() => {}
             Act::NewLine => self.change(|text, ci| Some(edit::on_enter(text, ci))),
             Act::Indent(more) => {
                 let list = self.editor().zip(self.core.ws.current()).and_then(|(e, rel)| self.core.vault.note(&rel).map(|n| edit::list_line(&n.text, e.ci())));
@@ -1453,7 +1483,17 @@ impl App {
     fn push(&mut self) {
         let Some(id) = self.active_id() else { return };
         let Some(ed) = self.editors.get_mut(&id) else { return };
-        let Some(n) = self.core.vault.note(&ed.rel) else { return };
+        let Some(n) = self.core.vault.note(&ed.rel) else {
+            // a script: held here, and pending in the vault like any edit
+            let rel = ed.rel.clone();
+            if self.docs.scripts.text(&rel).is_some_and(|t| !ed.holds(t)) && self.docs.scripts.edit(&rel, ed.text()) {
+                self.docs.changes += 1;
+                self.core.vault.edit_doc(&rel);
+                ed.rev = self.docs.scripts.rev(&rel).unwrap_or_default();
+                self.dirty = true;
+            }
+            return;
+        };
         if ed.holds(&n.text) {
             return;
         }
@@ -1474,18 +1514,22 @@ impl App {
     /// this runs with every key.
     fn pull(&mut self) {
         for ed in self.editors.values_mut() {
-            let Some(n) = self.core.vault.note(&ed.rel) else { continue };
-            if ed.rev == n.rev {
+            let held = match self.core.vault.note(&ed.rel) {
+                Some(n) => Some((n.text.as_str(), n.rev)),
+                None => self.docs.scripts.text(&ed.rel).zip(self.docs.scripts.rev(&ed.rel)),
+            };
+            let Some((text, rev)) = held else { continue };
+            if ed.rev == rev {
                 continue;
             }
             #[cfg(test)]
             {
                 self.compared += 1;
             }
-            if !ed.holds(&n.text) {
-                ed.reload(&n.text, &self.clip);
+            if !ed.holds(text) {
+                ed.reload(text, &self.clip);
             }
-            ed.rev = n.rev;
+            ed.rev = rev;
         }
     }
 
@@ -2219,7 +2263,8 @@ impl App {
     /// What the content shown is made from: the state of the vault, and of the canvases held
     /// and read again (as the pages are kept by, `PageKey`).
     fn shown_from(&self) -> (Made, u64, u64) {
-        (self.core.vault.made_from(), self.docs_seen, self.docs.changes)
+        // (and of the runs of the scripts: what each shows of its output, how it stands)
+        (self.core.vault.made_from(), self.docs_seen, self.docs.changes + self.core.runs.iter().map(|r| r.rev).sum::<u64>())
     }
 
     /// Take in what came of a call of the core, in the order it happened: what is shown beside
@@ -2279,7 +2324,7 @@ impl App {
                         self.tree_sel = Some(n);
                     }
                     for v in self.views.values_mut() {
-                        if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = &mut v.tab
+                        if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) = &mut v.tab
                             && let Some(n) = remap(p)
                         {
                             *p = n;
@@ -2341,13 +2386,22 @@ impl App {
         // the others take what the core changed of their text
         let v = &self.core.vault;
         let tabs: HashMap<u64, &Tab> = self.core.ws.tabs.iter().map(|t| (t.id, &t.tab)).collect();
-        self.editors.retain(|id, ed| tabs.get(id).is_some_and(|t| **t == Tab::Note(ed.rel.clone())) && v.note(&ed.rel).is_some() && !v.unreadable().contains(&ed.rel));
+        let scripts = &self.docs.scripts;
+        self.editors.retain(|id, ed| tabs.get(id).is_some_and(|t| edited(t) == Some(&ed.rel)) && (v.note(&ed.rel).is_some() || scripts.is_open(&ed.rel)) && !v.unreadable().contains(&ed.rel));
         self.pull();
         // a selection past the end of a list that got shorter (of the lists on the screen)
         self.clamp_right();
         self.settle_base();
         self.mark_sel = self.mark_sel.min(self.bookmarks().len().saturating_sub(1));
         self.clamp_search();
+    }
+}
+
+/// The file whose text an editor edits in a tab that shows `tab`: a note, or a script.
+fn edited(tab: &Tab) -> Option<&PathBuf> {
+    match tab {
+        Tab::Note(p) | Tab::Script(p) => Some(p),
+        _ => None,
     }
 }
 

@@ -20,6 +20,7 @@ pub mod mermaid;
 pub mod note;
 pub mod paths;
 pub mod props;
+pub mod script;
 pub mod settings;
 pub mod snapshots;
 pub mod stage;

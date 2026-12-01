@@ -152,6 +152,10 @@ pub fn recard(doc: &mut Doc, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> bool {
 /// Whether `text` is a canvas or a base the app can show and write back. What is not is left
 /// alone: saving the empty stand-in would replace it.
 pub fn file_reads(rel: &Path, text: &str) -> bool {
+    // (a script is text, whatever it says)
+    if crate::script::is_script(rel) {
+        return true;
+    }
     if rel.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) { canvas_doc(text).is_some() } else { crate::bases::Base::parse(text).error.is_none() }
 }
 

@@ -39,6 +39,7 @@ whether that is a limit of a terminal or something not built yet.
 | Graph | | | The graph view: a placeholder box |
 | Media / PDF | | Embedded pictures, PDFs, audio and other files are a line that names them | Showing pictures and PDFs, playing audio: a placeholder box |
 | Vaults & settings | Switching, opening, creating vaults and taking them off the list; saved layouts; the language | The settings a terminal can use (12 of them), as a picker | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
+| Scripts | Running a script in the sandbox, stopping it, the output tab as Markdown with links, the question before renaming, moving and trashing | Editing is the vim-style editor on the plain text (indentation kept, no syntax colours) | |
 | Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
 | Platform | Linux (run here); hangup and terminal loss save pending edits; Ctrl-z suspends (Unix); mouse clicks and the wheel; `NO_COLOR` | Windows and macOS: compiled for Windows only, run on neither (see Platform); the clipboard is OSC 52, write-only | `notesvault://` links; split panes, stacked tabs, extra windows, the menu bar, the web viewer |
 
@@ -181,6 +182,22 @@ whether that is a limit of a terminal or something not built yet.
   `Enter`), and the arrows as `from → to (label)`. "Create new canvas" makes one (empty).
 - **Not supported — the board** (terminal limit for the free layout; editing cards or arrows
   in the outline is not built).
+
+## Scripts
+
+- **Supported — running.** A `.py` file of the vault is a script. `r` runs the one shown
+  ("Scripts: Run current script"), `s` stops it; what it prints is a tab of its own
+  (`▶ name.py`), shown as Markdown like a note, added block by block while it runs. Links in
+  it are followed with `n` and `Enter`. Before a script renames, moves or trashes, the output
+  tab asks (`"The script wants to …"`): `y` allows it for this run, `s` stops the script.
+  Scripts run in the same sandbox as in the window (`notes-vault-script`, which must stand
+  next to `notes-vault-tui`); the `vault` module and its limits are the core's.
+- **Partial — editing.** A script opens as a listing in a frame (`"Script — r runs it; i, e edit"`).
+  `i` and `e` edit it in the vim-style editor: `Enter` keeps the indentation of the line (four
+  blanks deeper after a `:`), `Tab` types blanks up to the next step of four. There are no
+  syntax colours and no completion; `Shift-Tab` does nothing in a script.
+- **Different — the output tab.** A task box, a heading or a property printed by a script is
+  only shown: it is checked, folded or edited nowhere, as it belongs to no note.
 
 ## Graph
 
@@ -538,6 +555,9 @@ All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, 
 | `e` | Edit, in normal mode |
 | `Ctrl-e` | Edit / reading view |
 | `/` | Search current file |
+| `r` | Scripts: Run current script |
+| `s` | Scripts: Stop running script |
+| `y` | Allow what the script asks for |
 | `z` | Folds and scrolling: then a, M, R, z, t, b |
 | `Z` | Fold all / unfold all headings and lists |
 | `P` | Add file property |

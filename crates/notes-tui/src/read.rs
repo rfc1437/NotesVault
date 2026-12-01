@@ -243,6 +243,56 @@ pub fn canvas_page(vault: &Vault, rel: &Path, text: &str, width: usize, theme: T
     b.page
 }
 
+/// The script `rel` (its text `text`, as its tab holds it) as it is read: its name, the keys
+/// that edit and run it, and its lines as code. `running`: a run of it goes on.
+pub fn script_page(vault: &Vault, rel: &Path, text: &str, running: bool, width: usize, theme: Theme, docs: DocText) -> Page {
+    let tr = notes_core::i18n::tr;
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
+    let title = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
+    let keys = if running { tr("Running… — s stops it; i, e edit") } else { tr("Script — r runs it; i, e edit") };
+    b.emit(&[piece(keys, theme.dim(), None)], vec![], vec![]);
+    b.blank_line();
+    // (the line break at its end makes no empty line of code)
+    let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(text).split('\n').collect();
+    b.listing(&lines);
+    b.page
+}
+
+/// What the last run of the script `rel` printed (`run`; none: it was not run yet), as
+/// Markdown, under how the run stands and the keys for it. Links in it are followed as in a
+/// note; a task box or a property in it belongs to no note, and is only shown.
+pub fn output_page(vault: &Vault, rel: &Path, run: Option<&notes_core::script::Run>, width: usize, theme: Theme, docs: DocText) -> Page {
+    use notes_core::script::State;
+    let tr = notes_core::i18n::tr;
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
+    let title = format!("▶ {}", rel.file_name().unwrap_or_default().to_string_lossy());
+    b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
+    let (status, keys, failed) = match run {
+        None => (tr("This script was not run yet.").to_string(), tr("r runs it"), false),
+        Some(r) => (
+            r.status(),
+            match r.state {
+                State::Asking(_) => tr("y allows it; s stops the script"),
+                State::Running => tr("s stops it"),
+                _ => tr("r runs it again"),
+            },
+            matches!(r.state, State::Failed(_)),
+        ),
+    };
+    b.emit(&[piece(&status, if failed { theme.error() } else { theme.dim() }, None)], vec![], vec![]);
+    b.emit(&[piece(keys, theme.dim(), None)], vec![], vec![]);
+    b.blank_line();
+    // (after an empty line: what it printed first is no front matter of a note)
+    let text = format!("\n{}", run.map_or("", |r| r.text()));
+    let lines: Vec<&str> = text.split('\n').collect();
+    b.blocks(&text, &lines, 0, &lines, 0);
+    while b.page.lines.len() > 1 && b.page.lines.last().is_some_and(|l| l.width() == 0) {
+        b.page.lines.pop();
+    }
+    b.page
+}
+
 /// A piece of inline text in one style, part of the link `link` if any.
 struct Piece {
     text: String,
@@ -900,6 +950,15 @@ impl Builder<'_> {
         let fill = (inner + 2).saturating_sub(cols(&head));
         self.raw(vec![Span::styled(format!("{head}{}", "─".repeat(fill)), th.dim())]);
         for l in lines {
+            self.code_line(l, inner);
+        }
+        self.raw(vec![Span::styled(format!("╰{}", "─".repeat(inner + 1)), th.dim())]);
+    }
+
+    /// One line of a code block `inner` columns wide: cut into rows, and one text.
+    fn code_line(&mut self, l: &str, inner: usize) {
+        let th = self.theme;
+        {
             let l: String = l.replace('\t', "    ").chars().map(shown_char).collect();
             // (cut between two characters as they are seen, as the rows of a text are)
             let (mut from, mut w) = (0, 0);
@@ -925,6 +984,19 @@ impl Builder<'_> {
             if !text.segs.is_empty() {
                 self.page.texts.push(text);
             }
+        }
+    }
+
+    /// The lines of a script in a frame, as `code` shows a block: each is a line of the page
+    /// the editor's cursor is found by (`Page::rows`).
+    fn listing(&mut self, lines: &[&str]) {
+        let th = self.theme;
+        let inner = self.width.saturating_sub(width(&self.pre) + 2).max(1);
+        let head = "╭─ python ";
+        self.raw(vec![Span::styled(format!("{head}{}", "─".repeat((inner + 2).saturating_sub(cols(head)))), th.dim())]);
+        for (i, l) in lines.iter().enumerate() {
+            self.page.rows.push((i, self.page.lines.len()));
+            self.code_line(l, inner);
         }
         self.raw(vec![Span::styled(format!("╰{}", "─".repeat(inner + 1)), th.dim())]);
     }

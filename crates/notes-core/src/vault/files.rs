@@ -139,6 +139,12 @@ impl Vault {
         self.create(&rel, crate::bases::NEW_BASE, docs)
     }
 
+    /// A new script in `folder`, with a first few lines that use the `vault` module.
+    pub fn new_script(&mut self, folder: &Path, docs: &mut dyn Docs) -> Vec<Effect> {
+        let rel = self.unique(folder, "Untitled", ".py");
+        self.create(&rel, crate::script::NEW_SCRIPT, docs)
+    }
+
     /// A new folder in `parent`, under the first free name of "Untitled folder": where it is.
     pub fn new_folder(&mut self, parent: &Path, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
         let mut fx = vec![];
@@ -722,6 +728,14 @@ impl Vault {
         }
         self.known.insert(rel.to_path_buf(), txt);
         base
+    }
+
+    /// The script at `rel`, being opened, as read: what its tab shows and edits. One that
+    /// cannot be read (no text) is marked by `read_open`, and never written.
+    pub fn open_script(&mut self, rel: &Path) -> String {
+        let txt = self.read_open(rel);
+        self.known.insert(rel.to_path_buf(), txt.clone());
+        txt
     }
 
     /// Let go of the canvases and bases no tab shows any more (`shown`): the document
