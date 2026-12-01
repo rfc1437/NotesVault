@@ -177,7 +177,9 @@ fn unpaired_windows_surrogates_and_the_replacement_character_remain_distinct() {
         assert_eq!(native_bytes_path(&native_path_bytes(path)).as_ref(), Some(path));
         assert_eq!(text_path(&rel_text(path)).as_ref(), Some(path));
     }
-    assert_ne!(path_bytes(&a), path_bytes(&b));
+    // (as the records of the stages and the settings hold them; `path_bytes` is the text of a
+    // path on Windows, the same for both)
+    assert_ne!(native_path_bytes(&a), native_path_bytes(&b));
 }
 
 /// Where eframe keeps the window's state, the settings and the snapshots are, without eframe.

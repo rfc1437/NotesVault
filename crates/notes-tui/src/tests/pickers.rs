@@ -87,7 +87,8 @@ fn every_palette_entry_runs() {
             assert!(ws.active < ws.tabs.len().max(1), "{name}: tab {} of {}", ws.active, ws.tabs.len());
             assert!(app.overlay.is_none() || matches!(app.overlay, Some(Overlay::Help { .. })), "{name}: {:?}", app.overlay);
             assert_eq!(app.quit, name.starts_with("Quit"), "{name}");
-            assert_eq!(app.suspend, name.starts_with("Suspend"), "{name}");
+            // (a stop is asked for on Unix only: elsewhere the app says it cannot be suspended)
+            assert_eq!(app.suspend, cfg!(unix) && name.starts_with("Suspend"), "{name}");
             if app.overlay.is_some() {
                 typ(&mut app, "<Esc>");
             }

@@ -12,7 +12,7 @@ pub struct FindBar {
 }
 
 #[cfg(all(test, windows))]
-pub(crate) use notes_core::paths::{native_bytes_path, native_path_bytes, path_bytes};
+pub(crate) use notes_core::paths::{native_bytes_path, native_path_bytes};
 pub(crate) use notes_core::paths::inside;
 use notes_core::paths::shown;
 pub use notes_core::md::slides_of;

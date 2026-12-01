@@ -365,7 +365,12 @@ fn a_link_names_a_vault_whose_name_is_no_text_by_its_path() {
 /// File ▸ Open Recent opens the file of the entry, in the vault that holds it.
 #[test]
 fn a_recent_entry_opens_its_file_in_its_own_vault() {
-    let (v, mut app) = Vault::open("recent-exact", &[("A.md", b"a"), (r"B\C.md", b"flat"), ("tab\there.md", b"tab")]);
+    // (names with a `\` and a tab in them where the system has such names)
+    #[cfg(unix)]
+    let odd: [(&str, &[u8]); 2] = [(r"B\C.md", b"flat"), ("tab\there.md", b"tab")];
+    #[cfg(not(unix))]
+    let odd: [(&str, &[u8]); 2] = [("B C.md", b"flat"), ("100%.md", b"tab")];
+    let (v, mut app) = Vault::open("recent-exact", &[("A.md", b"a"), odd[0], odd[1]]);
     let inner = v.0.join("sub");
     fs::create_dir(&inner).unwrap();
     fs::write(inner.join("N.md"), "n").unwrap();

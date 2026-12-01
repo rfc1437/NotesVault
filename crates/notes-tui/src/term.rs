@@ -325,6 +325,9 @@ pub(crate) fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() 
     use notes_core::vault::Effect;
     let vault = match vault {
         Some(d) if !d.is_dir() => return Err(io::Error::new(io::ErrorKind::NotFound, format!("“{}” is no folder", d.display()))),
+        // (a whole path as it is spelled: Windows would take a `..` out of it by the text alone,
+        // and what was kept under that spelling is found by it, `Core::aliases_of`)
+        Some(d) if cfg!(windows) && d.is_absolute() => Some(d),
         Some(d) => Some(std::path::absolute(&d).unwrap_or(d)),
         None => None,
     };
@@ -1123,7 +1126,9 @@ mod tests {
     }
 
     /// What the loop does with a stop that was asked for (Ctrl-z or SIGTSTP), `while_stopped`
-    /// in place of the time the program is stopped. Whether it was stopped.
+    /// in place of the time the program is stopped. Whether it was stopped. Unix: nowhere else
+    /// is a stop asked for (`Act::Suspend`), so the tests of a stop are Unix ones.
+    #[cfg(unix)]
     fn stop(app: &mut App, while_stopped: impl FnOnce(&mut App)) -> bool {
         assert!(std::mem::take(&mut app.suspend), "a stop was asked for");
         stopped(app, |app| {
@@ -1292,6 +1297,7 @@ mod tests {
 
     /// Ctrl-z with an edit that can be saved: it is on disk before the program stops, no
     /// copy is made, and what another program wrote meanwhile is shown when it goes on.
+    #[cfg(unix)]
     #[test]
     fn a_stop_saves_first_and_the_vault_is_read_when_the_program_goes_on() {
         let (d, mut app) = app("stop-saved", &[("Welcome.md", "hello"), ("Other.md", "other")], 80, 12);
@@ -1317,6 +1323,7 @@ mod tests {
     /// go on). When it goes on, the edit is still the one here and the question is still
     /// asked; the draft stays (nothing is removed), and stands for the same text at the
     /// next stop: no second one is made. Either answer does what it says.
+    #[cfg(unix)]
     #[test]
     fn a_stop_with_a_conflict_keeps_the_edit_in_a_draft_and_the_question_open() {
         for answer in ["o", "r"] {
@@ -1361,6 +1368,7 @@ mod tests {
     /// stays as it is, also where it holds the very text of the draft, and so does what a
     /// link put there leads to. Where the copy no longer keeps the pending text, the next
     /// stop writes a new one under a free name.
+    #[cfg(unix)]
     #[test]
     fn what_took_the_place_of_a_draft_survives_and_a_new_copy_is_made() {
         let (d, mut app) = app("stop-replaced", &[("Welcome.md", "hello")], 80, 16);
@@ -1412,6 +1420,7 @@ mod tests {
 
     /// A copy stands for an edit of the vault it was made in only: the same path with the
     /// same text in a vault inside that one, or around it, gets a copy of its own.
+    #[cfg(unix)]
     #[test]
     fn a_copy_of_another_vault_does_not_stand_for_an_edit_here() {
         let (d, mut app) = app("stop-nested", &[("Welcome.md", "hello"), ("Sub/Welcome.md", "hello")], 80, 16);
@@ -1451,11 +1460,13 @@ mod tests {
     /// as this lives: nothing can be written into the folder by its path, whoever runs the
     /// tests (root too, whom no mode keeps out), and what was in it stays as it was at
     /// `moved`. Dropped, the folder is put back.
+    #[cfg(unix)]
     struct Blocked {
         dir: PathBuf,
         moved: PathBuf,
     }
 
+    #[cfg(unix)]
     impl Blocked {
         fn new(dir: &Path) -> Blocked {
             let moved = dir.with_file_name(format!("{} (moved aside)", dir.file_name().unwrap().to_string_lossy()));
@@ -1466,6 +1477,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Blocked {
         fn drop(&mut self) {
             let _ = fs::remove_file(&self.dir);
@@ -1476,6 +1488,7 @@ mod tests {
     /// A stop with an edit that can be written nowhere, not to its file, not as a draft
     /// next to it and not with the snapshots: the program is not stopped, and says so. The
     /// edit stays here, and once it can be saved the stop goes through.
+    #[cfg(unix)]
     #[test]
     fn a_stop_is_refused_while_an_edit_can_be_kept_nowhere() {
         let (d, mut app) = app("stop-nowhere", &[("Sub/Welcome.md", "hello")], 80, 12);
@@ -1513,6 +1526,7 @@ mod tests {
     /// A stop with an edit whose save fails and that takes no draft next to its file: it is
     /// kept with the snapshots, once for the same text, and stays pending here; the save
     /// goes through when it can.
+    #[cfg(unix)]
     #[test]
     fn a_stop_with_a_failed_save_keeps_the_edit_with_the_snapshots() {
         let (d, mut app) = app("stop-snapshot", &[("Sub/Welcome.md", "hello")], 80, 12);
@@ -1551,6 +1565,7 @@ mod tests {
     /// file): the stop is refused and the quit held back, and what the folder says stays as
     /// it is. With that gone it is said anew, the edit is kept, and after a quit and a new
     /// start the file recovery lists the copy for the file and puts it back.
+    #[cfg(unix)]
     #[test]
     fn a_copy_with_the_snapshots_counts_only_while_the_file_recovery_finds_it_for_the_file() {
         use notes_core::app::Quit;
