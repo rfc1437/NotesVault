@@ -5,6 +5,44 @@
 //! those of `notes_script`, which the core asks (`notes_core::script::Host`).
 use super::*;
 use notes_script::State;
+use notes_script::highlight::Kind;
+
+/// The colour of a part of a script (`notes_script::highlight`) in the palette `p`.
+fn syntax_color(kind: Kind, p: &Pal) -> Color32 {
+    // ponytail: strings, numbers and names are one green, orange and blue for all light and
+    // one for all dark themes; give `Pal` colours of its own for them if a theme asks for it
+    let dark = [p.bg.r(), p.bg.g(), p.bg.b()].into_iter().map(u32::from).sum::<u32>() < 384;
+    let c = |d: u32, l: u32| {
+        let h = if dark { d } else { l };
+        Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8)
+    };
+    match kind {
+        Kind::Keyword => p.accent,
+        Kind::Comment => p.faint,
+        Kind::String => c(0x98c379, 0x3a7d2c),
+        Kind::Number | Kind::Decorator => c(0xd19a66, 0xa35a00),
+        Kind::Def => c(0x61afef, 0x1f5fbf),
+    }
+}
+
+/// The text of a script as its editor shows it: in the fixed-width font, each part in the
+/// colour of what it is.
+pub(crate) fn python_job(text: &str, size: f32, p: &Pal) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let format = |color: Color32| TextFormat { font_id: FontId::monospace(size), color, ..Default::default() };
+    let mut at = 0;
+    for (a, b, kind) in notes_script::highlight::spans(text) {
+        // (never back: a part is appended once, whatever the reader says of where it is)
+        if a < at || b > text.len() {
+            continue;
+        }
+        job.append(&text[at..a], 0.0, format(p.text));
+        job.append(&text[a..b], 0.0, format(syntax_color(kind, p)));
+        at = b;
+    }
+    job.append(&text[at..], 0.0, format(p.text));
+    job
+}
 
 impl App {
     /// The editor of the script at `rel`: its text in a fixed-width font, as it is typed.
@@ -25,7 +63,13 @@ impl App {
         }
         egui::ScrollArea::both().id_salt(("script", rel)).auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 8, bottom: 120 }).show(ui, |ui| {
-                let r = ui.add(egui::TextEdit::multiline(&mut text).id(id).font(FontId::monospace(size)).text_color(p.text).frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(30).lock_focus(true));
+                // ponytail: coloured anew every frame, as a note is; keep the job by the text's revision if long scripts get slow
+                let mut lay = |ui: &egui::Ui, b: &dyn egui::TextBuffer, wrap: f32| {
+                    let mut job = python_job(b.as_str(), size, p);
+                    job.wrap.max_width = wrap;
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+                let r = ui.add(egui::TextEdit::multiline(&mut text).id(id).font(FontId::monospace(size)).text_color(p.text).frame(egui::Frame::NONE).desired_width(f32::INFINITY).desired_rows(30).lock_focus(true).layouter(&mut lay));
                 if r.changed() && self.scripts.edit(rel, text) {
                     // pending like any edit: saved shortly, held back by a conflict
                     self.core.vault.edit_doc(rel);
@@ -122,6 +166,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The editor of a script shows all of its text, a keyword, a string and a comment each
+    /// in a colour of its own, and what is plain in the colour of text.
+    #[test]
+    fn a_script_is_coloured_in_its_editor() {
+        let p = md::pal(true);
+        let text = "import vault  # notes\nprint(\"ü\", 1)\n";
+        let job = python_job(text, 14.0, &p);
+        assert_eq!(job.text, text);
+        let color = |part: &str| {
+            let at = text.find(part).unwrap();
+            job.sections.iter().find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0).unwrap().format.color
+        };
+        assert_eq!((color("import"), color("vault"), color("# notes"), color("print")), (p.accent, p.text, p.faint, p.text));
+        let colors = [color("import"), color("\"ü\""), color("# notes"), color("1)"), color("vault")];
+        assert!(colors.iter().enumerate().all(|(i, c)| colors[..i].iter().all(|d| d != c)), "{colors:?}");
+        assert_eq!(python_job("", 14.0, &p).text, "");
+    }
 
     /// A `.py` file opens in the script editor (it is never handed to the system's Python);
     /// what is typed there is saved by the vault, with the line ends its file has; its tab

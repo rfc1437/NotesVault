@@ -3866,6 +3866,8 @@ name = "notes-script"
 version = "0.2.0"
 dependencies = [
  "notes-core",
+ "ruff_python_ast",
+ "ruff_python_parser",
  "serde",
  "serde_json",
 ]

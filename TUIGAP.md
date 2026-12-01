@@ -194,8 +194,10 @@ whether that is a limit of a terminal or something not built yet.
   next to `notes-vault-tui`); the `vault` module and its limits are the core's.
 - **Partial — editing.** A script opens as a listing in a frame (`"Script — r runs it; i, e edit"`).
   `i` and `e` edit it in the vim-style editor: `Enter` keeps the indentation of the line (four
-  blanks deeper after a `:`), `Tab` types blanks up to the next step of four. There are no
-  syntax colours and no completion; `Shift-Tab` does nothing in a script.
+  blanks deeper after a `:`), `Tab` types blanks up to the next step of four. The Python is
+  coloured as in the window (keywords, strings, numbers, comments, names of definitions,
+  decorators), in the terminal's 16 colours, in the listing and in the editor. There is no
+  completion; `Shift-Tab` does nothing in a script.
 - **Different — the output tab.** A task box, a heading or a property printed by a script is
   only shown: it is checked, folded or edited nowhere, as it belongs to no note.
 

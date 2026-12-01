@@ -83,8 +83,8 @@ names the pages with the details.
   order; maps with coloured pins from a coordinates property (map tiles are loaded from the web).
 
 **Scripts** ([scripts](docs/features/scripts.md))
-- Python files (`.py`) in the vault are scripts: they open in an editor tab and run with one
-  click. A script lists, reads and searches the notes through its `vault` module, and creates
+- Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax
+  colours and run with one click. A script lists, reads and searches the notes through its `vault` module, and creates
   and changes notes the way a command does.
 - What a script prints is shown in an output tab as Markdown, block by block while it runs:
   links in it can be clicked. The output is not saved.
@@ -317,7 +317,7 @@ makes from it:
 | `src/icons.rs` | line icons drawn in code |
 | `crates/notes-core/` | the core of both frontends; `i18n.rs` the interface language, `mathtext.rs` math as Unicode text, `demo.rs` the sample vault |
 | `crates/notes-tui/` | the terminal frontend and `notes-vault-tui` |
-| `crates/notes-script/` | the runs of scripts and their `vault` module (`api.rs`), on the core's public interface; `proto.rs` what app and runner tell each other |
+| `crates/notes-script/` | the runs of scripts and their `vault` module (`api.rs`), on the core's public interface; `proto.rs` what app and runner tell each other; `highlight.rs` the colours of Python in the editors |
 | `crates/notes-script-runner/` | `notes-vault-script`: runs a script in the Monty sandbox and talks to the app (`notes_script::proto`) |
 | `src/scripts.rs` | the script editor and the output tab of the window |
 | `vendor/edtui/` | the terminal's editor: edtui 0.11.9, patched (third-party, MIT) |

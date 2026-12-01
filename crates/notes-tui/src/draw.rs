@@ -643,7 +643,13 @@ fn editor(f: &mut Frame, app: &App, r: Rect) {
         Mark::Code => th.code(),
         Mark::Tag => th.tag(),
     };
-    st.set_highlights(marks.into_iter().map(|(l, a, b, m)| Highlight::new(Index2::new(l, a), Index2::new(l, b.saturating_sub(1)), style(m))).collect());
+    let mut marked: Vec<Highlight> = marks.into_iter().map(|(l, a, b, m)| Highlight::new(Index2::new(l, a), Index2::new(l, b.saturating_sub(1)), style(m))).collect();
+    // a script: its Python, by what each part is (`notes_script::highlight`)
+    if let Some(text) = app.docs.scripts.text(&ed.rel) {
+        let rows = top.min(row.saturating_sub(h))..(top + h).max(row + h);
+        marked.extend(notes_script::highlight::marks(text, rows).into_iter().filter(|m| m.2 > m.1).map(|(l, a, b, k)| Highlight::new(Index2::new(l, a), Index2::new(l, b - 1), th.syntax(k))));
+    }
+    st.set_highlights(marked);
     f.render_widget(EditorView::new(&mut st).theme(theme).wrap(true).tab_width(4), column(app, r));
     let (Some(o), Some(at)) = (offer, st.cursor_screen_position()) else { return };
     let sel = ed.pick.min(o.items.len() - 1);

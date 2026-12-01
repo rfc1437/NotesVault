@@ -24,7 +24,9 @@ Run **Scripts: Create new script** from the [command palette](../user-interface/
 The script is made in the folder `Scripts` (created if it is missing) and opens in its editor.
 You can also put any `.py` file into the vault; a script runs from every folder.
 
-A script opens in a tab like a note. Its editor is a plain text editor in a fixed-width font;
+A script opens in a tab like a note. Its editor is a text editor in a fixed-width font that
+colours the Python as it is typed: keywords, strings, numbers, comments, the names of
+functions and classes, and decorators. A script that is not finished keeps its colours;
 what you type is saved as for notes ([Saving and outside changes](../files/saving.md)), and a
 script changed by another program is reloaded or asked about in the same way. The `Tab` key
 types four blanks.
@@ -141,7 +143,8 @@ Two things to know when a vault is used with both:
 
 ## In the terminal
 
-The [terminal app](../advanced/terminal.md) shows a script as a listing; `i` or `e` edits it
+The [terminal app](../advanced/terminal.md) shows a script as a listing in the same colours
+(the terminal's own, or bold and dim alone where `NO_COLOR` is set); `i` or `e` edits it
 in the vim-style editor (`Enter` keeps the indentation, `Tab` types blanks), `r` runs it, and
 `s` stops it. The output tab shows the output as it shows a note; `y` allows what a script
 asks for.

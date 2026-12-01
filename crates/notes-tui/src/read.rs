@@ -950,15 +950,23 @@ impl Builder<'_> {
         let fill = (inner + 2).saturating_sub(cols(&head));
         self.raw(vec![Span::styled(format!("{head}{}", "─".repeat(fill)), th.dim())]);
         for l in lines {
-            self.code_line(l, inner);
+            self.code_line(l, inner, &[]);
         }
         self.raw(vec![Span::styled(format!("╰{}", "─".repeat(inner + 1)), th.dim())]);
     }
 
-    /// One line of a code block `inner` columns wide: cut into rows, and one text.
-    fn code_line(&mut self, l: &str, inner: usize) {
+    /// One line of a code block `inner` columns wide: cut into rows, and one text. `marks`
+    /// are the parts of it in a style of their own: (first char, char after the last, style).
+    fn code_line(&mut self, l: &str, inner: usize, marks: &[(usize, usize, Style)]) {
         let th = self.theme;
         {
+            // the style of each character as it is shown (a tab is four of them)
+            let styles: Vec<Style> = if marks.is_empty() {
+                vec![]
+            } else {
+                l.chars().enumerate().flat_map(|(i, c)| std::iter::repeat_n(marks.iter().find(|m| m.0 <= i && i < m.1).map_or(th.code(), |m| m.2), if c == '\t' { 4 } else { 1 })).collect()
+            };
+            let mut shown = 0;
             let l: String = l.replace('\t', "    ").chars().map(shown_char).collect();
             // (cut between two characters as they are seen, as the rows of a text are)
             let (mut from, mut w) = (0, 0);
@@ -979,7 +987,20 @@ impl Builder<'_> {
                     text.segs.push(Seg { at: text.text.len(), len: part.len(), row: self.page.lines.len(), col });
                     text.text.push_str(part);
                 }
-                self.row(vec![Span::styled("│ ", th.dim()), Span::styled(part.to_string(), th.code())]);
+                let mut spans = vec![Span::styled("│ ", th.dim())];
+                // (runs of one style; all of it as code where nothing is marked)
+                let (mut run, mut of) = (String::new(), th.code());
+                for c in part.chars() {
+                    let style = styles.get(shown).copied().unwrap_or(th.code());
+                    if style != of && !run.is_empty() {
+                        spans.push(Span::styled(std::mem::take(&mut run), of));
+                    }
+                    of = style;
+                    run.push(c);
+                    shown += 1;
+                }
+                spans.push(Span::styled(run, of));
+                self.row(spans);
             }
             if !text.segs.is_empty() {
                 self.page.texts.push(text);
@@ -990,13 +1011,15 @@ impl Builder<'_> {
     /// The lines of a script in a frame, as `code` shows a block: each is a line of the page
     /// the editor's cursor is found by (`Page::rows`).
     fn listing(&mut self, lines: &[&str]) {
+        let marks = notes_script::highlight::marks(&lines.join("\n"), 0..lines.len());
         let th = self.theme;
         let inner = self.width.saturating_sub(width(&self.pre) + 2).max(1);
         let head = "╭─ python ";
         self.raw(vec![Span::styled(format!("{head}{}", "─".repeat((inner + 2).saturating_sub(cols(head)))), th.dim())]);
         for (i, l) in lines.iter().enumerate() {
             self.page.rows.push((i, self.page.lines.len()));
-            self.code_line(l, inner);
+            let marks: Vec<(usize, usize, Style)> = marks.iter().filter(|m| m.0 == i).map(|m| (m.1, m.2, th.syntax(m.3))).collect();
+            self.code_line(l, inner, &marks);
         }
         self.raw(vec![Span::styled(format!("╰{}", "─".repeat(inner + 1)), th.dim())]);
     }

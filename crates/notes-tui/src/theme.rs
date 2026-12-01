@@ -57,6 +57,17 @@ impl Theme {
     pub fn code(&self) -> Style {
         self.fg(Color::Yellow)
     }
+    /// A part of a script (`notes_script::highlight`), in its editor and where it is read.
+    pub fn syntax(&self, kind: notes_script::highlight::Kind) -> Style {
+        use notes_script::highlight::Kind;
+        match kind {
+            Kind::Keyword => self.fg(Color::Magenta),
+            Kind::String => self.fg(Color::Green),
+            Kind::Number | Kind::Decorator => self.fg(Color::Yellow),
+            Kind::Comment => self.dim(),
+            Kind::Def => self.fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        }
+    }
     pub fn mark(&self) -> Style {
         if self.color { Style::new().fg(Color::Black).bg(Color::Yellow) } else { Style::new().add_modifier(Modifier::REVERSED) }
     }

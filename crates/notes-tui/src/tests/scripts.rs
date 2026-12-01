@@ -6,9 +6,9 @@ use super::*;
 use crate::editor::Vim;
 use crate::keys::Ctx;
 use notes_core::command::Command;
-use notes_script::{Run, State, scripts_mut};
 use notes_core::vault::AUTOSAVE;
 use notes_core::workspace::Tab;
+use notes_script::{Run, State, scripts_mut};
 use std::path::Path;
 use std::time::Instant;
 
@@ -33,6 +33,33 @@ fn a_script_is_shown_as_a_listing() {
     assert!(s.contains("hello.py") && s.contains("Script — r runs it; i, e edit"), "{s}");
     assert!(s.contains("╭─ python") && s.contains("│ import vault") && s.contains("│ print(len(vault.notes()))"), "{s}");
     assert!(!s.contains("cannot show this"), "{s}");
+}
+
+/// The Python of a script is coloured by what each part is, in the listing and in the
+/// editor alike; without colours (`NO_COLOR`) the attributes stay.
+#[test]
+fn a_script_is_coloured() {
+    use ratatui::style::{Color, Modifier};
+    let files = &[("Scripts/hello.py", "import vault  # notes\ndef count():\n\treturn \"n\" * 2\n")];
+    let (_d, mut app) = app("script-colour", files, 70, 12);
+    app.theme = Theme { color: true };
+    open(&mut app, HELLO);
+    for editing in [false, true] {
+        let b = buffer(&app);
+        let fg = |text: &str| b[find(&b, text).unwrap_or_else(|| panic!("no {text:?} on the screen"))].fg;
+        assert_eq!((fg("import"), fg("def"), fg("return"), fg("\"n\""), fg("2")), (Color::Magenta, Color::Magenta, Color::Magenta, Color::Green, Color::Yellow), "editing: {editing}");
+        assert_eq!(fg("count"), Color::Cyan, "editing: {editing}");
+        assert!(b[find(&b, "# notes").unwrap()].modifier.contains(Modifier::DIM), "editing: {editing}");
+        assert_ne!(fg("vault"), Color::Magenta, "a name is plain (editing: {editing})");
+        if !editing {
+            typ(&mut app, "i");
+        }
+    }
+    typ(&mut app, "<Esc><C-e>");
+    app.theme = Theme { color: false };
+    let b = buffer(&app);
+    assert_eq!(b[find(&b, "import").unwrap()].fg, Color::Reset);
+    assert!(b[find(&b, "count").unwrap()].modifier.contains(Modifier::BOLD));
 }
 
 /// `i` edits the script in the editor: what is typed is held with the open scripts, pending

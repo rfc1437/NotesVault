@@ -1,6 +1,7 @@
 //! The Python scripts of a vault, run: the runs and what is shown of them (`run`), what a
 //! script can ask of the app (`api`: the `vault` module it imports), and what the app and
-//! the program that runs it tell each other (`proto`).
+//! the program that runs it tell each other (`proto`); and how the text of a script is
+//! coloured in an editor (`highlight`).
 //!
 //! A script runs in a sandboxed interpreter (Monty) in a program of its own
 //! (`notes-vault-script`, `crates/notes-script-runner`), which sees the vault folder
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub mod api;
+pub mod highlight;
 pub mod proto;
 pub mod run;
 
