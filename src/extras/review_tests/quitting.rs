@@ -595,7 +595,7 @@ fn what_is_done_in_such_a_window_is_saved_and_holds_the_close() {
     assert_eq!(s.recent, ["C.md", "B.md", "A.md"].map(|f| v.join(f)));
     assert_eq!(s.sessions.get(&v).map(String::as_str), Some("1\nlive\tA.md\nlive\tC.md"));
     assert_ne!(s.recent, recent);
-    assert_eq!(s.vaults, [v.clone()]);
+    assert_eq!(s.vaults, std::slice::from_ref(&v));
     assert_eq!((s.theme, s.accent, &s.hotkeys), (held.theme, held.accent, &held.hotkeys), "a setting of the window that was not touched is not as the settings held it");
 
     // a setting of the window: the theme chosen, the accent taken off
@@ -1303,7 +1303,7 @@ fn a_history_found_by_another_spelling_is_there_when_the_window_starts_again() {
 
     // the window as ever: the vault's own
     let app = started(&data);
-    assert_eq!(listed(&app), [own.clone()]);
+    assert_eq!(listed(&app), std::slice::from_ref(&own));
     drop(app);
     // the vault chosen by the other spelling (the folder dialog, a link), and the window closed
     let mut app = started(&data);

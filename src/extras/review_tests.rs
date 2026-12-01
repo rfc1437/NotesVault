@@ -1,7 +1,7 @@
 use super::*;
 // the hooks of the core's file operations and parsers, where the tests set them
-pub(crate) use notes_core::test_hooks::{AFTER_COPY_PLACED, AFTER_MOVE_UNLINK, AFTER_PUBLICATION, AT_PUBLICATION, BASE_INDEX_ROWS, BEFORE_MOVE_UNLINK, BEFORE_NEW_FILE, BEFORE_VAULT_WRITE, COPY_ATTEMPT, COPY_BYTES, DENY_COPY_MODE, DENY_DRAFT_MOVE, DENY_STAGE, DENY_WATCH, MAX_COPY_READ, MOVE_BACKEND, NODE_VISITS, NOTE_VISITS, SANDBOX_DIR, SHORT_COPY, SNAP_SECOND, UNLINK_ACTION, YAML_PARSES};
-pub(crate) use notes_core::test_hooks::{AFTER_RENAME, AFTER_TRASH_MOVE, BEFORE_MERGE_REPLACE, BEFORE_RENAME, BEFORE_TRASH_MOVE, DENY_READ, OBSERVE_CLAIM};
+pub(crate) use notes_core::test_hooks::{AFTER_MOVE_UNLINK, AFTER_PUBLICATION, AT_PUBLICATION, BASE_INDEX_ROWS, BEFORE_MOVE_UNLINK, BEFORE_NEW_FILE, BEFORE_VAULT_WRITE, COPY_BYTES, DENY_DRAFT_MOVE, DENY_STAGE, DENY_WATCH, MAX_COPY_READ, MOVE_BACKEND, NODE_VISITS, NOTE_VISITS, SANDBOX_DIR, SHORT_COPY, SNAP_SECOND, UNLINK_ACTION, YAML_PARSES};
+pub(crate) use notes_core::test_hooks::{AFTER_RENAME, AFTER_TRASH_MOVE, BEFORE_MERGE_REPLACE, BEFORE_RENAME, BEFORE_TRASH_MOVE, OBSERVE_CLAIM};
 
 thread_local! {
     pub(crate) static AUTOSAVE_NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
@@ -230,7 +230,7 @@ fn unreadable_snapshot_cannot_empty_note() {
     let ctx = egui::Context::default();
     let restore = |app: &mut App| {
         app.recovery_sel = chosen(app, "A.md", 123);
-        click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false)))
+        click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false)))
     };
 
     fs::write(&snapshot, "recovered").unwrap();

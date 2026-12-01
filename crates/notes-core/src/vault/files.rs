@@ -464,7 +464,7 @@ impl Vault {
     /// How a link is written once files have moved (`remap`: old path -> new path); `None`
     /// for one that stays as it is. Links are resolved as they stand, so ask before moving;
     /// the answer holds for whatever text the notes have afterwards.
-    pub(super) fn retargeter<'a>(&self, remap: &'a dyn Fn(&Path) -> Option<PathBuf>) -> Box<dyn Fn(&str) -> Option<String> + 'a> {
+    pub(super) fn retargeter<'a>(&self, remap: &'a dyn Fn(&Path) -> Option<PathBuf>) -> Retarget<'a> {
         let ix = self.link_index();
         let low = |p: &Path| rel_str(p).to_lowercase();
         let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -547,13 +547,15 @@ impl Vault {
     /// user is told). What is held of it in memory is still here; a rescan drops that.
     /// `note` is told where the file goes before it goes there, and can still stop the move;
     /// it is told again when that name was taken at the last moment and another one is tried.
-    pub fn to_trash(&mut self, rel: &Path, note: Option<&dyn Fn(&Path) -> std::io::Result<()>>, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
+    pub fn to_trash(&mut self, rel: &Path, note: TrashNote<'_>, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
         let mut fx = vec![];
         let at = self.to_trash_into(rel, note, docs, &mut fx);
         (at, fx)
     }
 
-    pub(super) fn to_trash_into(&mut self, rel: &Path, note: Option<&dyn Fn(&Path) -> std::io::Result<()>>, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> Option<PathBuf> {
+    // (named after `to_trash`, which it is the work of)
+    #[allow(clippy::wrong_self_convention)]
+    pub(super) fn to_trash_into(&mut self, rel: &Path, note: TrashNote<'_>, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> Option<PathBuf> {
         let rel = rel.to_path_buf();
         let v = self.dir()?;
         self.flush_into(docs, fx);

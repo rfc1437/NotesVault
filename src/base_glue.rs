@@ -79,11 +79,10 @@ impl App {
             let mut map = states.borrow_mut();
             let fresh = !map.contains_key(&key);
             let st = map.entry(key).or_default();
-            if fresh {
-                if let Some(v) = view {
+            if fresh
+                && let Some(v) = view {
                     st.view = b.views.iter().position(|x| x.name == v).unwrap_or(0);
                 }
-            }
             bases::ui::set_vault(&vault);
             ui.push_id(("embedded-base", yaml.len(), view), |ui| {
                 for o in bases::ui::show(ui, &mut b, st, &ix, this, "", p, true, keys) {

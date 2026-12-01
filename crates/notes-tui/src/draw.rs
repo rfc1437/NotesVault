@@ -195,8 +195,8 @@ fn tab_strip(f: &mut Frame, app: &App, r: Rect) {
     let from = tab_shift(&at, active, r.width);
     let to = from + r.width as usize;
     let mut spans = vec![];
-    for i in at.partition_point(|(_, end)| *end <= from)..at.len() {
-        let (start, end) = at[i];
+    let first = at.partition_point(|(_, end)| *end <= from);
+    for (i, &(start, end)) in at.iter().enumerate().skip(first) {
         if start > to {
             break;
         }

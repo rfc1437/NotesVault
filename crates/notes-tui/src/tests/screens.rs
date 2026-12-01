@@ -221,7 +221,7 @@ lcome │ Sample │ Other ● │ Plan │ Board",
 #[test]
 fn a_tab_strip_wider_than_any_terminal_is_shown_and_clicked_where_it_is_drawn() {
     const N: usize = 2500;
-    let name = |i: usize| format!("{i:04} {}", if i % 2 == 0 { "長".repeat(30) } else { format!("👩‍💻{}", "x".repeat(59)) });
+    let name = |i: usize| format!("{i:04} {}", if i.is_multiple_of(2) { "長".repeat(30) } else { format!("👩‍💻{}", "x".repeat(59)) });
     let files: Vec<(String, &str)> = (0..N).map(|i| (format!("{}.md", name(i)), "text")).collect();
     let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), *t)).collect();
     let (_d, mut app) = app("wide-tabs", &files, 120, 10);

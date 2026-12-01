@@ -14,6 +14,9 @@ name = "notes_tui"
 name = "notes-vault-tui"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 notes-core.workspace = true
 crossterm.workspace = true

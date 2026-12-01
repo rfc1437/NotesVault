@@ -370,5 +370,3 @@ mod dpi_drag {
     }
 }
 
-#[cfg(test)]
-pub use notes_core::fs::same_file;

@@ -751,11 +751,10 @@ impl App {
             }
             self.webviews.retain(|_, (_, _, idle)| *idle < 600);
             for (k, u, r) in want.into_iter().filter(|(k, _, _)| main.contains(k)) {
-                if !self.webviews.contains_key(&k) {
-                    if let Ok(wv) = wry::WebViewBuilder::new().with_url(&u).with_visible(!covered).with_bounds(bounds(r)).build_as_child(frame) {
+                if !self.webviews.contains_key(&k)
+                    && let Ok(wv) = wry::WebViewBuilder::new().with_url(&u).with_visible(!covered).with_bounds(bounds(r)).build_as_child(frame) {
                         self.webviews.insert(k, (wv, u, 0));
                     }
-                }
             }
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -871,7 +870,7 @@ mod tests {
         assert_eq!((order(&app), app.core.ws.active), (vec!["b".to_string(), "c".into(), "a".into()], 2));
         // the saved session carries the new order
         let session = app.session();
-        let lines: Vec<&str> = session.lines().map(|l| l.split('\t').last().unwrap_or("")).collect();
+        let lines: Vec<&str> = session.lines().map(|l| l.split('\t').next_back().unwrap_or("")).collect();
         assert_eq!(lines, ["2", "b.md", "c.md", "a.md"]);
     }
 
@@ -1348,6 +1347,7 @@ mod tests {
         };
         assert_eq!(shown(&mut app), page);
 
+        #[allow(clippy::type_complexity)]
         let covers: [(&str, fn(&mut App, bool)); 13] = [
             ("vault manager", |a, on| a.manage = on),
             ("settings", |a, on| a.settings = on),

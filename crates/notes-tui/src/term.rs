@@ -1367,7 +1367,7 @@ mod tests {
         let v = d.vault();
         typ(&mut app, "eA world<Esc><C-z>");
         fs::write(v.join("Welcome.md"), "theirs").unwrap();
-        let (draft, second, third) = (v.join("Welcome (unsaved draft).md"), v.join("Welcome (unsaved draft) 1.md"), v.join("Welcome (unsaved draft) 2.md"));
+        let (draft, second, _third) = (v.join("Welcome (unsaved draft).md"), v.join("Welcome (unsaved draft) 1.md"), v.join("Welcome (unsaved draft) 2.md"));
         // replaced by a file with the same bytes: it stays, and keeps the text all the same
         assert!(stop(&mut app, |_| {
             fs::remove_file(&draft).unwrap();

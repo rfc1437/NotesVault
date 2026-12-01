@@ -43,6 +43,9 @@ winit = "0.30"
 # the test hooks of the core (failures and counters the GUI tests set up)
 notes-core = { workspace = true, features = ["test-hooks"] }
 
+[lints]
+workspace = true
+
 [profile.release]
 opt-level = 3
 
@@ -56,6 +59,11 @@ exclude = ["vendor/edtui"]
 # `cargo build` makes both programs (the window's and `notes-vault-tui`), `cargo test` tests all
 # three crates; `cargo run` starts the window (`default-run`)
 default-members = [".", "crates/notes-core", "crates/notes-tui"]
+
+# Clippy's findings are errors, not warnings, in all three crates (`[lints] workspace = true`);
+# the commit gate (AGENTS.md) runs clippy with `-D warnings` on top, for the compiler's own
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
 notes-core = { path = "crates/notes-core" }

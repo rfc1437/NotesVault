@@ -893,11 +893,10 @@ impl Env<'_> {
     }
 
     fn method(&mut self, o: &Value, m: &str, args: &[Expr]) -> Result<Value, String> {
-        if let Value::List(l) = o {
-            if matches!(m, "map" | "filter" | "reduce") {
+        if let Value::List(l) = o
+            && matches!(m, "map" | "filter" | "reduce") {
                 return self.per_item(l, m, args);
             }
-        }
         let a = self.argv(args)?;
         let s = |i: usize| a.get(i).map(|v| display(self.ix, v)).unwrap_or_default();
         let n = |i: usize| a.get(i).and_then(|v| v.num());
@@ -1151,7 +1150,7 @@ mod tests {
         assert!(matches!(ev("[1, 2, 3].map(value * 2).join(\",\")"), Value::Str(s) if s == "2,4,6"));
         assert!(matches!(ev("[3, 1, 2].filter(value > 1).length"), Value::Num(n) if n == 2.0));
         assert!(matches!(ev("file.name"), Value::Str(s) if s == "Dune.md"));
-        assert!(matches!(parse_duration("1 week 2d"), Some(_)));
+        assert!(parse_duration("1 week 2d").is_some());
         assert!(parse("price >").is_err());
     }
 

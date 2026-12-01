@@ -37,7 +37,7 @@ pub struct BaseUi {
     /// filter being edited: [all views, this view]
     filter_buf: [Option<Filter>; 2],
     /// selected cells: group, anchor (row, column), cursor (row, column)
-    sel: Option<(usize, (usize, usize), (usize, usize))>,
+    sel: Option<(usize, At, At)>,
     /// what `sel` stands on: label of the group, (note path, column) of anchor and cursor.
     /// The places in `sel` are found again from these when the table changes (`reconcile_sel`).
     sel_ids: Option<(String, [(PathBuf, String); 2])>,
@@ -54,6 +54,9 @@ pub struct BaseUi {
 /// edit set (`None`: it removed the property). Undo puts the old value back as it was; redo
 /// makes the edit again. Each only where the property still is what the edit, or its undo,
 /// left there (`Out::History`).
+/// A cell of a table: (row, column).
+type At = (usize, usize);
+
 pub type Change = (PathBuf, String, Option<crate::props::Val>, Option<String>);
 
 impl BaseUi {
@@ -435,11 +438,10 @@ fn grouped(ui: &mut egui::Ui, res: &Results, st: &mut BaseUi, p: &Pal, mut each:
                     ui.label(RichText::new(s).size(12.5).color(p.muted));
                 }
             });
-            if ui.interact(r.response.rect, Id::new(("grp", gi, &g.label)), Sense::click()).clicked() {
-                if !st.collapsed.remove(&g.label) {
+            if ui.interact(r.response.rect, Id::new(("grp", gi, &g.label)), Sense::click()).clicked()
+                && !st.collapsed.remove(&g.label) {
                     st.collapsed.insert(g.label.clone());
                 }
-            }
             if !open {
                 continue;
             }
@@ -587,11 +589,10 @@ fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res:
             });
             if base.views.len() > 1 && ui.button(crate::i18n::tr("Delete view")).clicked() {
                 base.edit(|h| {
-                    if let Some(Yaml::Array(vs)) = h.get_mut(&ystring("views")) {
-                        if let Some(at) = super::view_at(vs, vi) {
+                    if let Some(Yaml::Array(vs)) = h.get_mut(&ystring("views"))
+                        && let Some(at) = super::view_at(vs, vi) {
                             vs.remove(at);
                         }
-                    }
                 });
                 st.view = 0;
                 st.filter_buf = Default::default();
@@ -698,11 +699,10 @@ fn toolbar(ui: &mut egui::Ui, base: &mut Base, st: &mut BaseUi, ix: &Index, res:
                         ui.add(egui::TextEdit::singleline(name).hint_text(crate::i18n::tr("Formula name")));
                         ui.add(egui::TextEdit::singleline(src).hint_text("e.g. price / pages").font(egui::TextStyle::Monospace));
                         let parsed = expr::parse(src);
-                        if let Err(e) = &parsed {
-                            if !src.is_empty() {
+                        if let Err(e) = &parsed
+                            && !src.is_empty() {
                                 ui.label(RichText::new(e).size(12.0).color(Color32::from_rgb(0xe0, 0x6c, 0x6c)));
                             }
-                        }
                         let ok = !name.trim().is_empty() && parsed.is_ok();
                         let (n, s) = (name.trim().to_string(), src.clone());
                         let (mut do_save, mut do_cancel) = (false, false);
@@ -976,8 +976,8 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         }
                         let key = cell_key(row, c, embedded);
                         // editing this cell?
-                        if let (Some((ep, ek, buf)), Some(k)) = (&mut st.edit, &key) {
-                            if !editor_shown && *ep == row.rel && ek == k && st.edit_group == g.label {
+                        if let (Some((ep, ek, buf)), Some(k)) = (&mut st.edit, &key)
+                            && !editor_shown && *ep == row.rel && ek == k && st.edit_group == g.label {
                                 editor_shown = true;
                                 // its own id: the focus stays with it when the row moves
                                 let te = ui.add(egui::TextEdit::singleline(buf).id(Id::new(("base-cell-edit", &g.label, &row.rel, k))).desired_width(f32::INFINITY));
@@ -997,7 +997,6 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                                 }
                                 return;
                             }
-                        }
                         if let (Value::Bool(b), Some(k)) = (v, &key) {
                             let mut b = *b;
                             if ui.checkbox(&mut b, "").changed() {
@@ -1417,6 +1416,7 @@ fn cards(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, ix: &Index, _st
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn list(ui: &mut egui::Ui, base: &Base, view: &View, g: &Group, cols: &[String], ix: &Index, p: &Pal, out: &mut Vec<Out>) {
     let markers = view.opt("markers").unwrap_or_else(|| "bullet".into());
     let indent = view.opt_bool("indentProperties");

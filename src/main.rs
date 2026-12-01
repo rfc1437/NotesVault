@@ -29,7 +29,7 @@ use notes_core::clock::TEST_NOW;
 use notes_core::clock::date_time;
 use notes_core::fs::read_text;
 #[cfg(test)]
-use notes_core::fs::{copy_in, move_new, temp_beside};
+use notes_core::fs::{copy_in, move_new};
 #[cfg(test)]
 use notes_core::note::Note;
 #[cfg(test)]
@@ -776,11 +776,10 @@ impl App {
                 // vault before the one around it
                 let path = text_path(&r["recent:".len()..]).unwrap_or_default();
                 // (in the folder its vault was in when it was opened: `Core::recent_place`)
-                if let Some((folder, rel)) = self.core.recent_place(&path) {
-                    if self.core.is_open(&folder) || self.switch_vault(folder) {
+                if let Some((folder, rel)) = self.core.recent_place(&path)
+                    && (self.core.is_open(&folder) || self.switch_vault(folder)) {
                         acts.push(Act::Open(rel, false));
                     }
-                }
             }
             "close_window" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             s if s.starts_with("share:") => {
@@ -1031,6 +1030,8 @@ impl App {
     /// Read the vault again once a folder that could not be listed is due for it
     /// (`Core::retry_blind`, part of `Core::tick`).
     #[cfg(test)]
+    // (the tests that use it are Unix ones)
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn retry_blind(&mut self, ctx: &egui::Context) {
         self.core_call(|c, d| ((), c.retry_blind(d)), Some(ctx));
     }
@@ -1173,7 +1174,9 @@ impl App {
 
     /// The move to the trash itself (`Vault::to_trash`), as the tests ask for it.
     #[cfg(test)]
-    fn to_trash(&mut self, rel: &Path, note: Option<&dyn Fn(&Path) -> std::io::Result<()>>) -> Option<PathBuf> {
+    // (the name of what it calls)
+    #[allow(clippy::wrong_self_convention)]
+    fn to_trash(&mut self, rel: &Path, note: notes_core::vault::TrashNote<'_>) -> Option<PathBuf> {
         let (at, fx) = self.with_docs(|v, d| v.to_trash(rel, note, d));
         self.apply_effects(fx, None);
         at
@@ -1593,12 +1596,11 @@ impl App {
         let Some(held) = tree.get(folder) else { return };
         for f in &held.folders {
             let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            if let Some((rel, buf)) = &self.renaming {
-                if rel == f {
+            if let Some((rel, buf)) = &self.renaming
+                && rel == f {
                     rename_field(ui, depth, rel, buf, acts);
                     continue;
                 }
-            }
             let open = !self.collapsed.contains(f);
             let r = tree_row(ui, depth, &name, "", Some(open), false, p);
             if r.clicked() {
@@ -1648,15 +1650,14 @@ impl App {
         }
         let below = (held.items.len() - last.max(first)) as f32 * ROW;
         for (name, rel, badge) in &held.items[first..last.max(first)] {
-            if let Some((r, buf)) = &self.renaming {
-                if r == rel {
+            if let Some((r, buf)) = &self.renaming
+                && r == rel {
                     rename_field(ui, depth, r, buf, acts);
                     continue;
                 }
-            }
-            let sel = cur.as_ref() == Some(&rel);
-            let r = tree_row(ui, depth, &name, &badge, None, sel, p);
-            if self.reveal.as_ref() == Some(&rel) {
+            let sel = cur.as_ref() == Some(rel);
+            let r = tree_row(ui, depth, name, badge, None, sel, p);
+            if self.reveal.as_ref() == Some(rel) {
                 r.scroll_to_me(Some(Align::Center));
             }
             r.dnd_set_drag_payload(rel.clone());
@@ -1677,7 +1678,7 @@ impl App {
                     ui.close();
                 }
                 if ui.button(crate::i18n::tr("Copy NotesVault URL")).clicked() {
-                    ui.ctx().copy_text(self.uri_for(&rel));
+                    ui.ctx().copy_text(self.uri_for(rel));
                     ui.close();
                 }
                 if ui.button(crate::i18n::tr("Delete")).clicked() {
@@ -1911,12 +1912,10 @@ impl App {
             let before = clicks.len();
             let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks)).response;
             if let (Some(g), Some((es, ec))) = (&mut grow, editing) {
-                if let Some(pg) = page_to {
-                    if e <= es && page_blk.is_none() && pg.y <= r.rect.bottom() {
-                        page_blk = Some((s, e));
-                    } else if s >= es + ec && pg.y >= r.rect.top() {
-                        page_blk = Some((s, e));
-                    }
+                if let Some(pg) = page_to
+                    && ((e <= es && page_blk.is_none() && pg.y <= r.rect.bottom()) || (s >= es + ec && pg.y >= r.rect.top()))
+                {
+                    page_blk = Some((s, e));
                 }
                 if e <= es {
                     prev_blk = Some(s);
@@ -1949,11 +1948,10 @@ impl App {
             }
             prev_end = e;
         }
-        if let Some((es, _)) = editing {
-            if !placed {
+        if let Some((es, _)) = editing
+            && !placed {
                 changed |= editor(ui, &mut buf, acts, es, &mut ac);
             }
-        }
         // click below the text: continue writing at the end of the note
         // (shorter when the backlinks follow the note)
         let rest_h = if self.doc_backlinks { 60.0 } else { ui.available_height().max(160.0) };
@@ -1969,8 +1967,8 @@ impl App {
             acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
             self.edit_click = Some(pg);
         }
-        if changed {
-            if let Some((es, ec)) = editing {
+        if changed
+            && let Some((es, ec)) = editing {
                 let mut all: Vec<&str> = lines.clone();
                 // delete line / cut line took the whole editor: its lines go, the next line opens
                 let gone = ac.gone && all.len() > ec;
@@ -1984,7 +1982,6 @@ impl App {
                     self.edit_click = Some(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY));
                 }
             }
-        }
         if let (Some((mut ns, mut ne)), Some((es, ec)), false) = (grow, editing, changed) {
             if grow_up {
                 ns = prev_blk.unwrap_or(ns).min(ns);

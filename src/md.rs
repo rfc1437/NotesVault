@@ -104,8 +104,8 @@ pub fn highlight(text: &str, size: f32, p: &Pal) -> LayoutJob {
                 if let Some(e) = r.find("]]") {
                     hit = Some((e + 2, base(p.accent, size, false)));
                 }
-            } else if r.starts_with("**") {
-                if let Some(e) = r[2..].find("**") {
+            } else if let Some(bold) = r.strip_prefix("**") {
+                if let Some(e) = bold.find("**") {
                     let mut f = base(p.text, size, false);
                     f.coords.push("wght", 700.0);
                     hit = Some((e + 4, f));
@@ -158,6 +158,9 @@ pub enum Click {
     ExportCsv(String),
 }
 
+/// Draws a base (YAML text, view name) inside a note (`Rx::base`).
+pub type DrawBase<'a> = &'a dyn Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>);
+
 /// What the renderer needs to know about the vault.
 #[derive(Clone, Copy)]
 pub struct Rx<'a> {
@@ -168,7 +171,7 @@ pub struct Rx<'a> {
     pub resolve: &'a dyn Fn(&str) -> Option<PathBuf>,
     pub depth: u8,
     /// draws a base (YAML text, view name) inside a note
-    pub base: Option<&'a dyn Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>)>,
+    pub base: Option<DrawBase<'a>>,
     /// every line of the note (footnotes, folding); empty outside notes
     pub lines: &'a [&'a str],
     /// folded heading / list lines
@@ -387,8 +390,8 @@ fn indent_guides(ui: &egui::Ui, row: egui::Rect, level: usize, p: &Pal) {
 pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mut Vec<Click>) {
     let (p, size) = (rx.p, rx.size);
     let mut i = 0;
-    if lines.first() == Some(&"---") && first == 0 {
-        if let Some(e) = lines[1..].iter().position(|l| *l == "---") {
+    if lines.first() == Some(&"---") && first == 0
+        && let Some(e) = lines[1..].iter().position(|l| *l == "---") {
             // front matter shown as properties
             egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -405,16 +408,14 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             ui.add_space(8.0);
             i = e + 2;
         }
-    }
     // scroll to rx.scroll_line once the element holding it is drawn
     let mut prev: Option<(usize, f32)> = None;
     let scroll = |ui: &mut egui::Ui, prev: Option<(usize, f32)>, end: usize| {
-        if let (Some((s, top)), Some(t)) = (prev, rx.scroll_line) {
-            if (s..end.max(s + 1)).contains(&t) {
+        if let (Some((s, top)), Some(t)) = (prev, rx.scroll_line)
+            && (s..end.max(s + 1)).contains(&t) {
                 let r = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top().max(top + 1.0));
                 ui.scroll_to_rect(r, Some(Align::TOP));
             }
-        }
     };
     while i < lines.len() {
         scroll(ui, prev, first + i);
@@ -436,8 +437,8 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 code.push(lines[i]);
                 i += 1;
             }
-            if lang == "base" {
-                if let Some(b) = rx.base {
+            if lang == "base"
+                && let Some(b) = rx.base {
                     egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         b(ui, &code.join("\n"), None, out);
@@ -446,7 +447,6 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                     i += 1;
                     continue;
                 }
-            }
             if lang == "mermaid" {
                 let src = code.join("\n");
                 let ok = egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| crate::mermaid::draw(ui, &src, p)).inner;
@@ -690,7 +690,7 @@ mod tests {
     fn long_lines_wrap() {
         let long = "word ".repeat(80);
         let samples = [
-            format!("{long}"),
+            long.to_string(),
             format!("- [x] {long}"),
             format!("- [ ] {long}"),
             format!("- {long}"),

@@ -18,8 +18,6 @@ use notes_core::paths::shown;
 pub use notes_core::md::slides_of;
 use notes_core::snapshots::{fmt_ts, read_snap, snap_key, snap_labels, snapshot_meta, snaps_in};
 pub(crate) use notes_core::snapshots::SnapEntry;
-#[cfg(test)]
-use notes_core::snapshots::{snap_name, snap_rel};
 
 /// "a c s m C" modifier bits as text, and back.
 fn mods_str(m: Modifiers) -> String {
@@ -277,11 +275,10 @@ impl App {
             *self.snap_list.borrow_mut() = None;
             *self.snap_shown.borrow_mut() = None;
         }
-        if let Some((at, files)) = &*self.snap_list.borrow() {
-            if at.elapsed() < Duration::from_secs(1) {
+        if let Some((at, files)) = &*self.snap_list.borrow()
+            && at.elapsed() < Duration::from_secs(1) {
                 return files.clone();
             }
-        }
         let files = self.core.vault.snapshot_files();
         *self.snap_list.borrow_mut() = Some((Instant::now(), files.clone()));
         files
@@ -434,8 +431,8 @@ impl App {
                 let answers = shown && (!released || self.recovery_armed.as_ref() == Some(&this));
                 self.recovery_drawn = Some((frame, this));
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(dest.is_some(), egui::Button::new(crate::i18n::tr("Restore"))).clicked() {
-                        if let Some(dest) = &dest {
+                    if ui.add_enabled(dest.is_some(), egui::Button::new(crate::i18n::tr("Restore"))).clicked()
+                        && let Some(dest) = &dest {
                             let told = |text: &str| crate::i18n::tr(text).replace("{}", &fmt_ts(*ts));
                             // read again now: the file itself says what it holds, not its time and length
                             let unseen = match read_snap(path) {
@@ -456,7 +453,6 @@ impl App {
                                 }
                             }
                         }
-                    }
                     if ui.button(crate::i18n::tr("Copy to clipboard")).clicked() {
                         ui.ctx().copy_text(t.clone());
                     }
@@ -492,11 +488,10 @@ impl App {
             return;
         }
         for (name, m, k) in self.hotkeys.clone() {
-            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k))) {
-                if let Some(c) = commands().into_iter().find(|c| c.0 == name) {
+            if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)))
+                && let Some(c) = commands().into_iter().find(|c| c.0 == name) {
                     acts.push(c.2);
                 }
-            }
         }
     }
 
@@ -549,6 +544,8 @@ impl App {
 
     /// Finish or undo what was cut short when the app last ran in this vault (`Vault::recover`).
     #[cfg(test)]
+    // (the tests that use it are Unix ones)
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn recover(&mut self) {
         self.run(|v, d| v.recover(d));
     }
@@ -1021,6 +1018,7 @@ mod tests {
         let quit = area("quit").expect("the question is not shown");
 
         // both choices can be used: click along the row of buttons, from the left
+        #[allow(clippy::type_complexity)]
         let click = |app: &mut App, run: &mut dyn FnMut(&mut App, Vec<egui::Event>, bool) -> Vec<egui::ViewportCommand>, pos: Pos2| {
             let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
             run(app, vec![egui::Event::PointerMoved(pos)], false);

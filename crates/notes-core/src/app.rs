@@ -236,15 +236,14 @@ impl Core {
         let asked = named.or_else(|| s.vault.clone()).filter(|v| v.is_dir());
         let last = asked.as_ref().map(|v| self.vault_at(v));
         let mut shown = Shown { held: s.clone(), recent: self.ws.recent.clone(), vaults: self.vaults.clone(), session: None, own: own.clone() };
-        if let Some(v) = &last {
-            if !self.vaults.contains(v) {
+        if let Some(v) = &last
+            && !self.vaults.contains(v) {
                 self.vaults.push(v.clone());
                 // (the vault open last, back in the list; one the user named is their change)
                 if own.as_ref() == Some(v) {
                     shown.vaults.push(v.clone());
                 }
             }
-        }
         for v in &self.vaults {
             // (an earlier version kept them under the text of the path, whatever the path)
             if let Some(text) = s.sessions.get(v).or_else(|| s.sessions.get(Path::new(&*v.to_string_lossy()))) {
@@ -668,11 +667,10 @@ impl Core {
                 let fx = self.vault.new_note(&folder, docs);
                 self.settle_into(fx, docs, out);
                 let dm = self.ws.default_mode;
-                if let Some(t) = self.ws.tabs.get_mut(self.ws.active) {
-                    if t.mode == Mode::Reading {
+                if let Some(t) = self.ws.tabs.get_mut(self.ws.active)
+                    && t.mode == Mode::Reading {
                         t.mode = dm;
                     }
-                }
             }
             Command::NewCanvas => {
                 let fx = self.vault.new_canvas(docs);
@@ -1123,17 +1121,15 @@ impl Core {
 
     /// Read the canvas or base of `tab`, unless it is held already.
     fn load_doc(&mut self, tab: &Tab, docs: &mut dyn Docs) {
-        if let Tab::Base(p) = tab {
-            if !docs.open(p) {
+        if let Tab::Base(p) = tab
+            && !docs.open(p) {
                 let base = self.vault.open_base(p);
                 docs.show_base(p, base);
             }
-        }
-        if let Tab::Canvas(p) = tab {
-            if let Some(doc) = self.vault.open_canvas(p, docs.open(p)) {
+        if let Tab::Canvas(p) = tab
+            && let Some(doc) = self.vault.open_canvas(p, docs.open(p)) {
                 docs.show_canvas(p, doc);
             }
-        }
     }
 
     /// `show_into`, keeping what the tabs that are gone held: for the caller to let go.

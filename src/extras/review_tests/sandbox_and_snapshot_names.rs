@@ -162,7 +162,7 @@ fn only_files_the_writer_named_are_snapshots() {
         for ts in [0, 200, 210, -220, 230, 240, 250, 260, 270, 300, 310, 400, 410] {
             app.recovery_sel = chosen(&app, line, ts);
             *app.snap_shown.borrow_mut() = None;
-            assert!(!click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false))), "{line} {ts}");
+            assert!(!click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false))), "{line} {ts}");
         }
     }
     assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "live");

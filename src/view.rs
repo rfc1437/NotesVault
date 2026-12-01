@@ -449,8 +449,8 @@ impl eframe::App for App {
         self.popouts_ui(&ctx, &p);
 
         // ---- floating status bar ----
-        if let Tab::Note(rel) = &tab {
-            if let Some(n) = self.core.vault.note(rel) {
+        if let Tab::Note(rel) = &tab
+            && let Some(n) = self.core.vault.note(rel) {
                 let (words, chars) = notes_core::md::counts(&n.text);
                 let back = self.core.vault.backlinks(rel).len();
                 egui::Area::new(Id::new("status")).anchor(Align2::RIGHT_BOTTOM, [0.0, 0.0]).order(egui::Order::Foreground).show(&ctx, |ui| {
@@ -482,7 +482,6 @@ impl eframe::App for App {
                     });
                 });
             }
-        }
 
         // the file being dragged in the tree follows the pointer
         if let (Some(src), Some(pos)) = (egui::DragAndDrop::payload::<PathBuf>(&ctx), ctx.pointer_hover_pos()) {
@@ -531,11 +530,10 @@ impl eframe::App for App {
             self.settings_ui(&ctx, &p, &mut acts);
         }
         // an Insert from the menu with no editor open: add it at the end of the note
-        if let Some(complete::EditOp::Insert(s)) = self.edit_op.take() {
-            if let Tab::Note(rel) = self.tab() {
+        if let Some(complete::EditOp::Insert(s)) = self.edit_op.take()
+            && let Tab::Note(rel) = self.tab() {
                 self.insert_text(&rel, &s.replace('\u{0}', ""));
             }
-        }
         self.info_windows(&ctx, &p);
         if self.help {
             let m = egui::Modal::new(Id::new("help")).show(&ctx, |ui| {
@@ -1005,11 +1003,10 @@ impl App {
                 });
             });
         });
-        if let Some(r) = resp {
-            if ctx.input(|i| i.pointer.any_click()) && !r.response.contains_pointer() {
+        if let Some(r) = resp
+            && ctx.input(|i| i.pointer.any_click()) && !r.response.contains_pointer() {
                 keep = false;
             }
-        }
         if keep {
             self.palette = Some((kind, q, sel));
         }

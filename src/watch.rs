@@ -18,7 +18,7 @@
 use super::*;
 use notes_core::paths::rekey;
 #[cfg(test)]
-pub(crate) use notes_core::stage::{Claim, Published, Stage, claim};
+pub(crate) use notes_core::stage::{Claim, Published, Stage};
 pub(crate) use notes_core::vault::{Docs, Effect};
 #[cfg(test)]
 pub(crate) use notes_core::watch::{SETTLE, Watch};
@@ -183,11 +183,10 @@ impl App {
                 Effect::Conflict(_) => {} // `conflict_ui` asks, in the order of `Vault::conflicts`
                 Effect::NoteReloaded(rel) => {
                     // The block being edited in Live Preview follows its text when that moved.
-                    if self.live_edit.as_ref().is_some_and(|(r, ..)| *r == rel) {
-                        if let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) {
+                    if self.live_edit.as_ref().is_some_and(|(r, ..)| *r == rel)
+                        && let Some(text) = self.core.vault.note(&rel).map(|n| n.text.clone()) {
                             self.follow_edit(&rel, &text);
                         }
-                    }
                 }
                 // the open canvas or base was told at once (`OpenDocs`)
                 Effect::DocReloaded(_) | Effect::Gone(_) | Effect::Released(_) => {}
@@ -268,11 +267,10 @@ impl App {
         // A folder, a pipe or a device that took the place of a file is no file to show.)
         let vault = std::mem::take(&mut self.core.vault);
         self.each_other_shown_tab(&mut |tab| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = tab {
-                if vault.lost(p) {
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = tab
+                && vault.lost(p) {
                     *tab = Tab::Empty;
                 }
-            }
         });
         self.core.vault = vault;
     }
@@ -283,11 +281,10 @@ impl App {
     fn moved(&mut self, from: &Path, to: &Path) {
         let remap = |p: &Path| notes_core::paths::moved(p, from, to);
         self.each_other_tab(&mut |t| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = t {
-                if let Some(n) = remap(p) {
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) = t
+                && let Some(n) = remap(p) {
                     *p = n;
                 }
-            }
         });
         rekey(&mut self.folds, &remap);
         rekey(&mut self.doc_ids, &remap);
@@ -447,11 +444,10 @@ impl App {
 
     /// The user's choice for one conflict; the others keep waiting for theirs.
     fn answer_conflict(&mut self, rel: &Path, reload: bool) {
-        if !reload {
-            if let Some(view) = self.canvases.get_mut(rel) {
+        if !reload
+            && let Some(view) = self.canvases.get_mut(rel) {
                 view.dirty = false; // what is shown here is written over the version on disk
             }
-        }
         let fx = self.with_docs(|v, d| v.answer_conflict(rel, reload, d));
         self.apply_effects(fx, None);
     }
@@ -1346,7 +1342,7 @@ mod reconcile_tests {
             assert_eq!(size(&mut app, rel), 5.0, "{rel}");
         }
         // a note whose text is the same and whose time is not
-        let mtime = |app: &mut App| app.core.vault.base_index().rows.iter().find(|r| r.rel == Path::new("Note.md")).unwrap().mtime.clone();
+        let mtime = |app: &mut App| app.core.vault.base_index().rows.iter().find(|r| r.rel == Path::new("Note.md")).unwrap().mtime;
         let before = mtime(&mut app);
         let later = SystemTime::now() + Duration::from_secs(3600);
         fs::File::options().write(true).open(v.0.join("Note.md")).unwrap().set_modified(later).unwrap();
@@ -1433,6 +1429,8 @@ mod special_files_and_lapses {
     }
 
     /// The reports for `rels` arrive and settle, as from the watcher thread.
+    // (the tests that use it are Unix ones)
+    #[cfg_attr(not(unix), allow(dead_code))]
     fn reported(app: &mut App, rels: &[&str]) {
         let ctx = egui::Context::default();
         let root = app.core.vault.root.clone().unwrap();

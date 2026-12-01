@@ -133,9 +133,12 @@ pub fn parse(text: &str) -> Option<(Vec<Prop>, usize)> {
     Some((entries.into_iter().map(|(p, _)| p).collect(), body))
 }
 
+/// An entry of the front matter with the lines it was read from.
+type Entry = (Prop, std::ops::Range<usize>);
+
 /// The entries of the front matter, each with the lines it was read from, and the line index
 /// where the body starts. The lines between the entries are comments and blank lines.
-fn entries(lines: &[&str]) -> Option<(Vec<(Prop, std::ops::Range<usize>)>, usize)> {
+fn entries(lines: &[&str]) -> Option<(Vec<Entry>, usize)> {
     if lines.first().map(|l| l.trim_end()) != Some("---") {
         return None;
     }
@@ -812,8 +815,8 @@ mod tests {
         assert_eq!(ps.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), ["a: b", "it's", "plain key", "a:b", "order:status"]);
         assert!(ps.iter().all(|p| !matches!(p.val, Val::Raw(_))), "{ps:?}");
         assert_eq!(replace(src, &ps), src);
-        for i in 0..4 {
-            ps[i].val = Val::Text(format!("{}", i + 5), false);
+        for (i, p) in ps.iter_mut().enumerate().take(4) {
+            p.val = Val::Text(format!("{}", i + 5), false);
         }
         ps[4].val = Val::List(vec![("x".into(), false), ("y".into(), false)]);
         ps.push(Prop { key: "new: key".into(), val: Val::Text("v".into(), false) });

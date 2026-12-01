@@ -523,7 +523,7 @@ pub fn summary(name: &str, vals: &[Value], base: &Base, ix: &Index) -> String {
             let mut v = nums.clone();
             v.sort_by(f64::total_cmp);
             let m = v.len() / 2;
-            f(if v.len() % 2 == 0 { (v[m - 1] + v[m]) / 2.0 } else { v[m] })
+            f(if v.len().is_multiple_of(2) { (v[m - 1] + v[m]) / 2.0 } else { v[m] })
         }
         "Stddev" if !nums.is_empty() => {
             let m = mean();

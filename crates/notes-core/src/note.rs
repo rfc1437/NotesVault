@@ -167,6 +167,7 @@ impl Note {
 /// A folder that cannot be listed whole at this moment (no permission, a disk that does not
 /// answer) is not an empty one: it is put into `blind`, and nothing of it into the lists. One
 /// that is gone is gone.
+#[allow(clippy::too_many_arguments)]
 pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, blind: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
     let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
         Ok(entries) => entries,

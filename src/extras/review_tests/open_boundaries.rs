@@ -192,7 +192,7 @@ fn an_embed_names_the_attachment_that_was_saved() {
     for (folder, name) in [("Z", "alias.png"), ("", "taken.png"), ("", "stem.png"), ("Z", "stem.png")] {
         app.core.vault.config.attach_folder = folder.into();
         insert(&mut app, &src.0.join(name));
-        check(&mut app, &sources.iter().find(|(n, _)| *n == name).unwrap().1.to_vec(), &format!("{name} into {folder:?}"));
+        check(&mut app, sources.iter().find(|(n, _)| *n == name).unwrap().1, &format!("{name} into {folder:?}"));
     }
     // signs that a link reads as something else, alone and in a folder
     for folder in ["", "Z"] {

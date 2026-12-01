@@ -124,11 +124,10 @@ fn links(text: &str) -> Vec<Link<'_>> {
         }
         // a paragraph ends at an empty line, and where a heading, a list item or a table row begins
         let item = t.strip_prefix(['-', '*', '+']).or_else(|| t.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(['.', ')']).filter(|_| t.starts_with(|c: char| c.is_ascii_digit())));
-        if opens || row || t.is_empty() || t.starts_with('#') || item.is_some_and(|r| r.is_empty() || r.starts_with(' ')) {
-            if let Some(p) = para.take() {
+        if (opens || row || t.is_empty() || t.starts_with('#') || item.is_some_and(|r| r.is_empty() || r.starts_with(' ')))
+            && let Some(p) = para.take() {
                 paragraph(text, p, &mut out);
             }
-        }
         if opens {
             fence = Some((t.as_bytes()[0], run));
         } else if table {
@@ -448,12 +447,11 @@ pub fn is_image(name: &str) -> bool {
 pub fn blocks(lines: &[&str]) -> Vec<(usize, usize)> {
     let mut out = vec![];
     let mut i = 0;
-    if lines.first() == Some(&"---") {
-        if let Some(e) = lines[1..].iter().position(|l| *l == "---") {
+    if lines.first() == Some(&"---")
+        && let Some(e) = lines[1..].iter().position(|l| *l == "---") {
             out.push((0, e + 2));
             i = e + 2;
         }
-    }
     while i < lines.len() {
         let t = lines[i].trim_start();
         if t.is_empty() {
@@ -642,14 +640,13 @@ pub fn footnote_num(lines: &[&str], id: &str) -> usize {
                     rest = &x[e..];
                     continue;
                 }
-            } else if let Some(x) = r.strip_prefix("^[") {
-                if let Some(e) = x.find(']') {
+            } else if let Some(x) = r.strip_prefix("^[")
+                && let Some(e) = x.find(']') {
                     inline_n += 1;
                     seen.push(format!("^{inline_n}"));
                     rest = &x[e..];
                     continue;
                 }
-            }
             rest = &r[1..];
         }
     }
@@ -746,21 +743,19 @@ pub fn spans<'a>(s: &'a str) -> Vec<Span<'a>> {
                 took = Some((if r.starts_with('~') { Span::Strike(inner) } else { Span::Mark(inner) }, e + 4));
             }
         } else if r.starts_with('*') || (r.starts_with('_') && (i == 0 || s.as_bytes()[i - 1] == b' ')) {
-            if let Some(e) = r[1..].find(&r[..1]) {
-                if e > 0 {
+            if let Some(e) = r[1..].find(&r[..1])
+                && e > 0 {
                     took = Some((Span::Italic(&r[1..1 + e]), e + 2));
                 }
-            }
-        } else if r.starts_with('`') {
-            if let Some(e) = r[1..].find('`') {
-                took = Some((Span::Code(&r[1..1 + e]), e + 2));
+        } else if let Some(code) = r.strip_prefix('`') {
+            if let Some(e) = code.find('`') {
+                took = Some((Span::Code(&code[..e]), e + 2));
             }
         } else if wr.starts_with('[') {
-            if let Some(m) = wr.find("](") {
-                if let Some(e) = wr[m..].find(')') {
+            if let Some(m) = wr.find("](")
+                && let Some(e) = wr[m..].find(')') {
                     took = Some((Span::Url(&wr[1..m], &wr[m + 2..m + e]), m + e + 1 + bang));
                 }
-            }
         } else if r.starts_with('#') && (i == 0 || s.as_bytes()[i - 1].is_ascii_whitespace()) {
             let len: usize = r[1..].chars().take_while(|c| is_tag_char(*c)).map(char::len_utf8).sum();
             if len > 0 {
@@ -1124,6 +1119,7 @@ mod tests {
         assert_eq!(retarget(row, &to_new), None);
 
         // (the row, its links as shown and counted, the row after `Book` is renamed)
+        #[allow(clippy::type_complexity)]
         let rows: &[(&str, &[(&str, &str)], Option<&str>)] = &[
             // an even number of backslashes escapes nothing: the cell ends there, no link is left
             (r"| [[Book\\|x]] |", &[], None),

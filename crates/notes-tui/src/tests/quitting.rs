@@ -902,7 +902,7 @@ fn a_history_found_by_another_spelling_is_there_at_the_next_start_as_ever() {
     let listed = |app: &App| -> Vec<PathBuf> { app.core.vault.snapshots(b).into_iter().map(|s| s.path).collect() };
 
     // as ever: the vault's own
-    assert_eq!(listed(&start()), [own.clone()]);
+    assert_eq!(listed(&start()), std::slice::from_ref(&own));
     // started on the spelling, and left with the key
     let mut app = start_on(&alias);
     assert_eq!((app.core.vault.root.clone(), listed(&app)), (Some(v.clone()), vec![own.clone(), other.clone()]));

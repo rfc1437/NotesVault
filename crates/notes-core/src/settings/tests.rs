@@ -20,9 +20,11 @@ impl Drop for Dir {
 }
 
 fn sample() -> Settings {
-    let mut s = Settings::default();
-    s.vaults = vec![PathBuf::from("/home/me/Notes"), PathBuf::from("/srv/team wiki")];
-    s.vault = Some(PathBuf::from("/srv/team wiki"));
+    let mut s = Settings {
+        vaults: vec![PathBuf::from("/home/me/Notes"), PathBuf::from("/srv/team wiki")],
+        vault: Some(PathBuf::from("/srv/team wiki")),
+        ..Default::default()
+    };
     s.sessions.insert(PathBuf::from("/home/me/Notes"), "1\nlive\ta.md\nreading\tsub/b.md".into());
     s.sessions.insert(PathBuf::from("/gone/vault"), "0\nsource\tx.md".into());
     s.recent = vec![PathBuf::from("/srv/team wiki"), PathBuf::from("/home/me/Notes")];
@@ -60,8 +62,7 @@ fn round_trip() {
     assert_eq!(origin, Origin::File);
     assert_eq!(back, s);
     // a path that is no text of its own (a tab in it) comes back exactly as well
-    let mut odd = Settings::default();
-    odd.vaults = vec![PathBuf::from("/a\tb"), PathBuf::from("C:\\x")];
+    let mut odd = Settings { vaults: vec![PathBuf::from("/a\tb"), PathBuf::from("C:\\x")], ..Default::default() };
     odd.sessions.insert(PathBuf::from("/a\tb"), "0".into());
     Store::at(&d.0).save(&odd).unwrap();
     assert_eq!(Store::at(&d.0).load().0, odd);

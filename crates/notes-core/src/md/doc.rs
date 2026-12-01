@@ -74,13 +74,12 @@ pub fn parse<'a>(lines: &[&'a str], first: usize) -> Vec<Block<'a>> {
     let mut out = vec![];
     let mut i = 0;
     let at = |i: usize| first + i;
-    if lines.first() == Some(&"---") && first == 0 {
-        if let Some(e) = lines[1..].iter().position(|l| *l == "---") {
+    if lines.first() == Some(&"---") && first == 0
+        && let Some(e) = lines[1..].iter().position(|l| *l == "---") {
             let rows = lines[1..e + 1].iter().map(|l| crate::props::key_of(l).map_or((l.trim().to_string(), ""), |(k, at)| (k.trim().to_string(), l[at + 1..].trim()))).collect();
             out.push(Block { line: 0, kind: Kind::FrontMatter(rows) });
             i = e + 2;
         }
-    }
     while i < lines.len() {
         let line = lines[i];
         let t = line.trim_start();

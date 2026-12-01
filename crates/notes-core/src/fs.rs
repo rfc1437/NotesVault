@@ -154,7 +154,7 @@ pub fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
 // ponytail: a crash between the two steps leaves the file in the hidden folder next to its
 // place; give that folder an ownership record like a stage's if this ever has to be recovered
 pub fn retire(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>) -> std::io::Result<bool> {
-    withdraw(from, ours, |held| remove_move_source(held))
+    withdraw(from, ours, remove_move_source)
 }
 
 /// `retire`, with the step that removes the file once it is known to be ours. Also for a

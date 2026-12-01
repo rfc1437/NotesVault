@@ -348,11 +348,10 @@ fn switching_vaults_isolates_panes_windows_and_navigation() {
     assert_eq!(fs::read(first.0.join("Shared.md")).unwrap(), b"old vault");
     let mut inherited = vec![];
     app.each_tab(&mut |tab| {
-        if let Tab::Note(p) = tab {
-            if p == Path::new("Private.md") || p == Path::new("Shared.md") {
+        if let Tab::Note(p) = tab
+            && (p == Path::new("Private.md") || p == Path::new("Shared.md")) {
                 inherited.push(p.clone());
             }
-        }
     });
     assert!(inherited.is_empty(), "old vault tabs or history in the new session: {inherited:?}");
 }

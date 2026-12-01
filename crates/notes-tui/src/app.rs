@@ -196,6 +196,10 @@ type PageKey = (PathBuf, usize, (Made, u64, u64), Theme, Vec<usize>, usize);
 
 /// For what the view of a base's tab was made: the base, its view, the vault, its text.
 type TableKey = (PathBuf, usize, Made, String);
+/// A backlink as the sidebar lists it (`App::backlinks`).
+type Backlink = (String, PathBuf, String);
+/// The backlinks of a note, and the state of the vault they were made from.
+type BackCache = (Made, PathBuf, Rc<Vec<Backlink>>);
 
 pub struct App {
     pub core: Core,
@@ -256,7 +260,7 @@ pub struct App {
     /// note, while the file changed on disk) is no answer.
     /// the backlinks of the note shown with the line each links from (`backlinks`), for the
     /// state of the vault they were made from: the sidebar is drawn on every frame
-    back_cache: RefCell<Option<(Made, PathBuf, Rc<Vec<(String, PathBuf, String)>>)>>,
+    back_cache: RefCell<Option<BackCache>>,
     pub(crate) conflict_drawn: RefCell<Option<PathBuf>>,
     conflict_open: Option<PathBuf>,
     /// the app ended without all of it saved, and not by the user's word (`hangup`): what

@@ -380,20 +380,17 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                 if h.drag_started() {
                     v.linking = Some((n.id.clone(), s));
                 }
-                if h.dragged() {
-                    if let Some(m) = ui.input(|i| i.pointer.hover_pos()) {
+                if h.dragged()
+                    && let Some(m) = ui.input(|i| i.pointer.hover_pos()) {
                         curve(&painter, c, normal(s), m, Vec2::ZERO, Stroke::new(2.0, p.accent), true);
                     }
-                }
-                if h.drag_stopped() {
-                    if let (Some((from, fs)), Some(m)) = (v.linking.take(), ui.input(|i| i.pointer.hover_pos())) {
-                        if let Some(t) = v.doc.nodes.iter().find(|t| t.id != from && t.kind != "group" && srect(t).contains(m)) {
+                if h.drag_stopped()
+                    && let (Some((from, fs)), Some(m)) = (v.linking.take(), ui.input(|i| i.pointer.hover_pos()))
+                        && let Some(t) = v.doc.nodes.iter().find(|t| t.id != from && t.kind != "group" && srect(t).contains(m)) {
                             let tr = srect(t);
                             let ts = SIDES.iter().min_by(|a, b| side_pt(tr, a).distance(m).total_cmp(&side_pt(tr, b).distance(m))).unwrap();
                             new_edge = Some(Edge { id: new_id(), from_node: from, to_node: t.id.clone(), from_side: Some(fs.into()), to_side: Some((*ts).into()), color: None, label: None, extra: Map::new() });
                         }
-                    }
-                }
             }
         }
     }

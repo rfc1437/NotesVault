@@ -64,8 +64,8 @@ fn copy_webview2_loader() {
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".cargo")));
-    if let Some(home) = cargo_home {
-        if let Ok(indexes) = fs::read_dir(home.join("registry").join("src")) {
+    if let Some(home) = cargo_home
+        && let Ok(indexes) = fs::read_dir(home.join("registry").join("src")) {
             for index in indexes.flatten() {
                 if let Ok(crates) = fs::read_dir(index.path()) {
                     for krate in crates.flatten() {
@@ -76,7 +76,6 @@ fn copy_webview2_loader() {
                 }
             }
         }
-    }
 
     let Some(src) = candidates.into_iter().find(|p| p.is_file()) else {
         println!("cargo:warning={dll} not found; the web viewer needs it next to the executable");

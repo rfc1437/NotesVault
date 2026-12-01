@@ -434,6 +434,7 @@ fn a_long_path_is_snapshotted_only_into_a_folder_that_says_it_is_its_own() {
     let other = PathBuf::from("a".repeat(160)).join(format!("{}.md", "c".repeat(120)));
     let beside = folder.with_file_name("its-path");
     fs::write(&beside, path_bytes(&long)).unwrap();
+    #[allow(clippy::type_complexity)]
     let states: Vec<(&str, Box<dyn Fn()>)> = vec![
         ("another note", Box::new(|| fs::write(&said, path_bytes(&other)).unwrap())),
         ("cut off", Box::new(|| fs::write(&said, &path_bytes(&long)[..40]).unwrap())),

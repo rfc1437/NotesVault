@@ -119,17 +119,17 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
     #[derive(Clone, Copy, PartialEq)]
     struct Held(u64);
     let held = |text: &str| Held(egui::util::hash(text));
-    if ui.data(|d| d.get_temp::<Held>(id)).is_some_and(|h| h != held(text)) {
-        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+    if ui.data(|d| d.get_temp::<Held>(id)).is_some_and(|h| h != held(text))
+        && let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
             st.clear_undoer();
             st.store(ui.ctx(), id);
         }
-    }
     let out = edit(ui, id, text, rows, size, p, names, ac, focus, click, op);
     ui.data_mut(|d| d.insert_temp(id, held(text)));
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<Pos2>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
     // while the popup is open, the arrow/enter/tab/escape keys belong to it
     let (mut up, mut down, mut pick, mut esc) = (false, false, false, false);
@@ -268,15 +268,13 @@ fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p:
     let changed = resp.changed() || structured;
     // substitutions right after a typed character
     let subst = SUBST.with(|s| s.get());
-    if changed && (subst.0 || subst.1 || subst.2) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
-        if let Some(cr) = out.cursor_range {
-            if let Some(nc) = smart_fix(text, cr.primary.index.0, subst) {
+    if changed && (subst.0 || subst.1 || subst.2) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_))))
+        && let Some(cr) = out.cursor_range
+            && let Some(nc) = smart_fix(text, cr.primary.index.0, subst) {
                 let mut st = out.state.clone();
                 st.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(nc))));
                 st.store(ui.ctx(), id);
             }
-        }
-    }
     let set_cursor = |ui: &egui::Ui, at: CCursor| {
         let mut st = out.state.clone();
         st.cursor.set_char_range(Some(CCursorRange::one(at)));
@@ -298,8 +296,8 @@ fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p:
     }
 
     // a pending Format/Insert menu action applies to the focused editor
-    if resp.has_focus() {
-        if let Some(o) = op.take() {
+    if resp.has_focus()
+        && let Some(o) = op.take() {
             let (a, b) = sel.map_or((text.chars().count(), text.chars().count()), |r| {
                 let (x, y) = (r.primary.index.0, r.secondary.index.0);
                 (x.min(y), x.max(y))
@@ -311,7 +309,6 @@ fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p:
             ui.ctx().request_repaint();
             return (resp, true);
         }
-    }
     ac.active = false;
     if !resp.has_focus() {
         return (resp, changed);

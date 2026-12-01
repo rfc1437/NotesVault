@@ -14,6 +14,9 @@ name = "notes_core"
 # and parsers. Never enabled in a release build.
 test-hooks = []
 
+[lints]
+workspace = true
+
 [dependencies]
 jiff.workspace = true
 notify.workspace = true

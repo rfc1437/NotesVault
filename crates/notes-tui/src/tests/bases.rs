@@ -472,7 +472,7 @@ fn written(d: &Dir, app: &mut App, files: &[(&str, &str)]) {
 /// cells made into text (`CELLS`), the characters measured and put in rows (`read::work`),
 /// and the screen.
 fn cost(app: &mut App, keys: &str) -> (usize, usize, usize, String) {
-    (MAKES.set(0), CELLS.set(0), crate::read::work::take_laid());
+    MAKES.set(0); CELLS.set(0); crate::read::work::take_laid();
     typ(app, keys);
     app.tick(Instant::now());
     let s = screen(app);

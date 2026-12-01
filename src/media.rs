@@ -248,11 +248,10 @@ fn audio_ui(ui: &mut egui::Ui, path: &Path, p: &Pal) {
                 let mut f = if tot.is_zero() { 0.0 } else { pos.as_secs_f32() / tot.as_secs_f32() };
                 ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(60.0);
                 let s = ui.add_enabled(mine && !tot.is_zero(), egui::Slider::new(&mut f, 0.0..=1.0).show_value(false));
-                if s.changed() {
-                    if let Some(pl) = &a.playing {
+                if s.changed()
+                    && let Some(pl) = &a.playing {
                         let _ = pl.player.try_seek(tot.mul_f32(f));
                     }
-                }
                 ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).size(12.5).color(p.muted));
             });
         });

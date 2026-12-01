@@ -87,11 +87,10 @@ fn next_marker(m: &str) -> String {
     if m.contains('[') {
         return format!("{}[ ] ", &m[..2]);
     }
-    if let Some(d) = m.find(['.', ')']) {
-        if let Ok(n) = m[..d].parse::<u64>() {
+    if let Some(d) = m.find(['.', ')'])
+        && let Ok(n) = m[..d].parse::<u64>() {
             return format!("{}{}", n + 1, &m[d..]);
         }
-    }
     m.to_string()
 }
 

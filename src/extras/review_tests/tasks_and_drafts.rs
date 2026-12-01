@@ -122,17 +122,17 @@ fn a_new_property_is_named_in_the_pane_that_asked() {
     let mut win = Window::new();
     let name = i18n::tr("Property name");
     let add = i18n::tr("+  Add property");
-    assert_eq!(count(&win.run(&mut app, vec![]), add.as_ref()), 2);
+    assert_eq!(count(&win.run(&mut app, vec![]), add), 2);
 
     win.click_text(&mut app, add.as_ref());
     let shown = win.run(&mut app, vec![]);
-    assert_eq!((count(&shown, name.as_ref()), count(&shown, add.as_ref())), (1, 1), "one pane names a property, the other still offers to");
+    assert_eq!((count(&shown, name), count(&shown, add)), (1, 1), "one pane names a property, the other still offers to");
     win.type_over(&mut app, "status");
     assert_eq!(text_of(&app, "Alpha.md"), TAGGED, "nothing is added while the name is typed");
     win.enter(&mut app);
     assert_eq!(text_of(&app, "Alpha.md"), "---\ntags:\n  - one\nstatus:\n---\nbody");
     let shown = win.run(&mut app, vec![]);
-    assert_eq!((count(&shown, name.as_ref()), count(&shown, add.as_ref())), (0, 2));
+    assert_eq!((count(&shown, name), count(&shown, add)), (0, 2));
     assert!(app.props.new_key.is_none());
 }
 
@@ -153,7 +153,7 @@ fn add_property_command_names_it_in_the_focused_pane() {
         app.apply(Act::AddProperty, &ctx);
         win.run(&mut app, vec![]);
         let shown = win.run(&mut app, vec![]);
-        assert_eq!(count(&shown, i18n::tr("Property name").as_ref()), 1, "same note: {same_note}");
+        assert_eq!(count(&shown, i18n::tr("Property name")), 1, "same note: {same_note}");
         win.type_over(&mut app, "kind");
         win.enter(&mut app);
         assert_eq!(text_of(&app, target), "---\ntags:\n  - one\nkind:\n---\nbody", "same note: {same_note}");
@@ -221,7 +221,7 @@ fn a_property_name_draft_stays_with_its_note() {
         app.apply(Act::SelectTab(1), &ctx);
         let shown = win.run(&mut app, vec![]);
         let draft = if typed.is_empty() { 0 } else { count(&shown, typed) };
-        assert_eq!((count(&shown, name.as_ref()), draft, count(&shown, add.as_ref())), (0, 0, 1), "Beta only offers to add one ({typed:?})");
+        assert_eq!((count(&shown, name), draft, count(&shown, add)), (0, 0, 1), "Beta only offers to add one ({typed:?})");
         win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
         win.enter(&mut app);
         assert_eq!((text_of(&app, "Alpha.md"), text_of(&app, "Beta.md")), (TAGGED.to_string(), TAGGED.to_string()), "{typed:?}");
@@ -231,7 +231,7 @@ fn a_property_name_draft_stays_with_its_note() {
         let shown = win.run(&mut app, vec![]);
         if typed.is_empty() {
             // nothing was typed: the field is gone with the visit
-            assert_eq!((count(&shown, name.as_ref()), count(&shown, add.as_ref())), (0, 1));
+            assert_eq!((count(&shown, name), count(&shown, add)), (0, 1));
             assert!(app.props.new_key.is_none());
         } else {
             // the name waits where it was typed, without taking the keyboard back
@@ -260,7 +260,7 @@ fn property_drafts_end_with_their_vault() {
         assert!(app.switch_vault(one.clone()));
         *app.core.vault.watch_mut() = None;
         let mut win = Window::new();
-        let field = if new_property { i18n::tr("+  Add property") } else { "Add tag".into() };
+        let field = if new_property { i18n::tr("+  Add property") } else { "Add tag" };
         win.click_text(&mut app, field.as_ref());
         win.type_over(&mut app, "draft");
         assert_eq!(count(&win.run(&mut app, vec![]), "draft"), 1);
@@ -269,7 +269,7 @@ fn property_drafts_end_with_their_vault() {
         *app.core.vault.watch_mut() = None;
         assert!(app.props.adding.is_empty() && app.props.new_key.is_none());
         let shown = win.run(&mut app, vec![]);
-        assert_eq!((count(&shown, "draft"), count(&shown, i18n::tr("Property name").as_ref())), (0, 0), "new property: {new_property}");
+        assert_eq!((count(&shown, "draft"), count(&shown, i18n::tr("Property name"))), (0, 0), "new property: {new_property}");
         win.run(&mut app, vec![egui::Event::Text("zzz".into())]);
         win.enter(&mut app);
         for v in [&one, &two] {

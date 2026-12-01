@@ -1,5 +1,7 @@
 use super::*;
 
+// (the tests that use it are Unix ones)
+#[cfg_attr(not(unix), allow(dead_code))]
 fn raw(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     {
@@ -261,7 +263,7 @@ fn the_settings_of_one_run_are_those_of_the_next() {
     start(&mut next);
     assert_eq!(next.core.stored.sessions.get(&gone).map(String::as_str), Some("0\nlive\tX.md"));
     // (the list keeps the vaults that were there, as it did)
-    assert_eq!(next.core.stored.vaults, [v.0.clone()]);
+    assert_eq!(next.core.stored.vaults, std::slice::from_ref(&v.0));
     assert_eq!(next.session(), app.session());
     assert_eq!(next.core.ws.bookmarks, app.core.ws.bookmarks);
     assert_eq!(next.core.workspaces, app.core.workspaces);

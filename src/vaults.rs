@@ -151,11 +151,10 @@ impl App {
                             ui.horizontal(|ui| {
                                 let shown = parent.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "–".into());
                                 ui.label(RichText::new(shown).size(12.5).color(p.muted));
-                                if ui.button(crate::i18n::tr("Browse…")).clicked() {
-                                    if let Some(d) = rfd::FileDialog::new().set_title("Location for the new vault").pick_folder() {
+                                if ui.button(crate::i18n::tr("Browse…")).clicked()
+                                    && let Some(d) = rfd::FileDialog::new().set_title("Location for the new vault").pick_folder() {
                                         *parent = Some(d);
                                     }
-                                }
                             });
                             ui.end_row();
                         });

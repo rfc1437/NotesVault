@@ -1813,7 +1813,7 @@ fn a_history_found_under_another_spelling_stays_found() {
     drop(core);
     unblock(&data);
     assert_eq!(crate::vaults::bound(&alias), crate::vaults::real(&v));
-    assert_eq!(crate::vaults::bound_to(&crate::vaults::real(&v).unwrap()), [alias.clone()]);
+    assert_eq!(crate::vaults::bound_to(&crate::vaults::real(&v).unwrap()), std::slice::from_ref(&alias));
     // every start from here on, however the vault is asked for
     for on in [None, Some(v.as_path()), Some(alias.as_path()), Some(v.join("Sub/../Sub/..").as_path())] {
         let mut core = started(on);
@@ -1869,10 +1869,10 @@ fn whose_a_spelling_s_history_is_is_written_down_once() {
         core.start_on(Some((*key).clone()), &mut ());
         *core.vault.watch_mut() = None;
         assert_eq!(core.vault.root, Some(v.clone()));
-        assert_eq!(listed(&core, "B.md").into_iter().map(|s| s.1).collect::<Vec<_>>(), [kept.clone()], "{}", key.display());
+        assert_eq!(listed(&core, "B.md").into_iter().map(|s| s.1).collect::<Vec<_>>(), std::slice::from_ref(&kept), "{}", key.display());
         assert_eq!(fs::read_to_string(&under).unwrap(), "of no folder");
     }
-    assert_eq!(bound_to(&folder), [alias.clone()]);
+    assert_eq!(bound_to(&folder), std::slice::from_ref(&alias));
 
     // a data folder that takes no record
     #[cfg(unix)]
@@ -2037,7 +2037,7 @@ fn the_history_of_a_vault_known_by_a_link_stays_with_its_folder() {
         core.start(docs);
         *core.vault.watch_mut() = None;
         is_one(&core, "N of One, earlier", &format!("start {round}"));
-        assert_eq!(core.vaults, [link.clone()]);
+        assert_eq!(core.vaults, std::slice::from_ref(&link));
         assert_eq!(core.shutdown(docs).0, Quit::Saved);
         assert_eq!(fs::read(data.join("settings.json")).unwrap(), saved, "start {round} wrote the settings");
         assert_eq!(crate::vaults::bound(&link), real(&one));

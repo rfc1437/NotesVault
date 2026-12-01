@@ -4,9 +4,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// What removes a file in place of `fs::remove_file` (`UNLINK_ACTION`).
+pub type Unlink = fn(&Path) -> std::io::Result<()>;
+/// What is shown each stage folder recovery claims (`OBSERVE_CLAIM`).
+pub type ClaimSeen = fn(&Path, &crate::stage::Claim);
+
 thread_local! {
     pub static MOVE_BACKEND: std::cell::Cell<Option<std::io::ErrorKind>> = const { std::cell::Cell::new(None) };
-    pub static UNLINK_ACTION: std::cell::Cell<Option<fn(&Path) -> std::io::Result<()>>> = const { std::cell::Cell::new(None) };
+    pub static UNLINK_ACTION: std::cell::Cell<Option<Unlink>> = const { std::cell::Cell::new(None) };
     pub static COPY_ATTEMPT: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub static MAX_COPY_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static COPY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -48,7 +53,7 @@ thread_local! {
     pub static AFTER_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     pub static AT_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
     // Called with each stage folder recovery claims, and what came of it (`Vault::recover`).
-    pub static OBSERVE_CLAIM: std::cell::Cell<Option<fn(&Path, &crate::stage::Claim)>> = const { std::cell::Cell::new(None) };
+    pub static OBSERVE_CLAIM: std::cell::Cell<Option<ClaimSeen>> = const { std::cell::Cell::new(None) };
     // Files that recovery cannot read, as with a disk that does not answer.
     pub static DENY_READ: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     // Called with the target of a merge just before its staged result takes its place.

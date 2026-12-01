@@ -111,7 +111,7 @@ pub fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -171,7 +171,7 @@ pub fn native_bytes_path(b: &[u8]) -> Option<PathBuf> {
         if !hex.len().is_multiple_of(4) || !hex.iter().all(u8::is_ascii_hexdigit) {
             return None;
         }
-        let units = hex.chunks_exact(4).map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok().filter(|&u| u != 0)).collect::<Option<Vec<_>>>()?;
+        let units = hex.as_chunks::<4>().0.iter().map(|unit| u16::from_str_radix(std::str::from_utf8(unit).ok()?, 16).ok().filter(|&u| u != 0)).collect::<Option<Vec<_>>>()?;
         return Some(PathBuf::from(std::ffi::OsString::from_wide(&units)));
     }
     bytes_path(b)
@@ -190,13 +190,12 @@ pub fn pct_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+        if b[i] == b'%' && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
                 out.push(h << 4 | l);
                 i += 3;
                 continue;
             }
-        }
         out.push(if b[i] == b'+' { b' ' } else { b[i] });
         i += 1;
     }

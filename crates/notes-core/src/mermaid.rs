@@ -119,12 +119,11 @@ pub fn parse(src: &str) -> Option<Chart> {
                 let left = rest[..i].to_string();
                 let mut after = rest[i + arrow.len()..].trim_start().to_string();
                 let mut label = String::new();
-                if let Some(r) = after.strip_prefix('|') {
-                    if let Some(e) = r.find('|') {
+                if let Some(r) = after.strip_prefix('|')
+                    && let Some(e) = r.find('|') {
                         label = r[..e].trim().to_string();
                         after = r[e + 1..].trim_start().to_string();
                     }
-                }
                 let from = if left.trim().is_empty() { prev } else { parse_node(&left, &mut chart.nodes) };
                 // the target is everything up to the next arrow
                 let next = ARROWS.iter().filter_map(|a| after.find(a)).min().unwrap_or(after.len());

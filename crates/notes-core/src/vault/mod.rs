@@ -35,6 +35,26 @@ pub const LINKS: usize = 2;
 /// What a cache made from the notes and files was made from (see `Vault::made_from`).
 pub type Made = (u64, usize, usize);
 
+/// Told where a file goes before it is moved to the trash, and can still stop the move
+/// (`Vault::to_trash`).
+pub type TrashNote<'a> = Option<&'a dyn Fn(&Path) -> std::io::Result<()>>;
+
+/// How a link is written once files have moved, `None` for one that stays as it is
+/// (`Vault::retargeter`).
+type Retarget<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
+
+/// What the file tree was made from (`Vault::tree`).
+type TreeMade = (u64, usize, usize, usize);
+/// What each folder holds (`Vault::tree_cache`).
+type Tree = HashMap<PathBuf, crate::note::Folder>;
+/// The notes that link to each file, by where they stand in `notes` (`Vault::back_cache`).
+type Backlinks = HashMap<PathBuf, Vec<usize>>;
+/// The notes a search finds, each with its first matching lines (`Vault::search_cache`).
+type Found = Vec<(usize, Vec<String>)>;
+
+/// A cache of the vault: what it was made from, and what was made.
+type Cache<T> = RefCell<Option<T>>;
+
 /// What the settings say of where commands put files and of the snapshots
 /// (`crate::settings::Settings`): kept from one vault to the next.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,7 +162,7 @@ pub struct Vault {
     /// bumped whenever note contents or the file list change
     data_gen: u64,
     /// (kept by what reads it, `base_index`: also one that only draws, and cannot change the vault)
-    index_cache: RefCell<Option<(Made, Rc<crate::bases::expr::Index>)>>,
+    index_cache: Cache<(Made, Rc<crate::bases::expr::Index>)>,
     /// the notes edited since `index_cache` was made, while nothing else changed (`None`:
     /// something else did, and the index is read anew): see `base_index`
     index_touched: RefCell<Option<Vec<PathBuf>>>,
@@ -152,17 +172,17 @@ pub struct Vault {
     /// counts the scans of the vault: what is made from the lists of files alone depends on it
     lists_gen: u64,
     /// what each folder holds, as the file tree shows it
-    tree_cache: RefCell<Option<((u64, usize, usize, usize), Rc<HashMap<PathBuf, crate::note::Folder>>)>>,
+    tree_cache: Cache<(TreeMade, Rc<Tree>)>,
     /// the names `[[` completes to
-    names_cache: RefCell<Option<(Made, Rc<Vec<String>>)>>,
-    link_cache: RefCell<Option<(Made, Rc<crate::index::LinkIndex>)>>,
-    back_cache: RefCell<Option<(Made, Rc<HashMap<PathBuf, Vec<usize>>>)>>,
+    names_cache: Cache<(Made, Rc<Vec<String>>)>,
+    link_cache: Cache<(Made, Rc<crate::index::LinkIndex>)>,
+    back_cache: Cache<(Made, Rc<Backlinks>)>,
     /// the notes that name the given note without linking to it (where they stand in `notes`)
-    mention_cache: RefCell<Option<(Made, PathBuf, Rc<Vec<usize>>)>>,
+    mention_cache: Cache<(Made, PathBuf, Rc<Vec<usize>>)>,
     /// the notes a search finds, each with its first matching lines
-    search_cache: RefCell<Option<(Made, String, Rc<Vec<(usize, Vec<String>)>>)>>,
+    search_cache: Cache<(Made, String, Rc<Found>)>,
     /// the same, each matching line with its number (`search_lines`)
-    lines_cache: RefCell<Option<(Made, String, Rc<SearchLines>)>>,
+    lines_cache: Cache<(Made, String, Rc<SearchLines>)>,
     /// where each note stands in `notes`, and how long that list was when this was read
     /// (`usize::MAX`: to be read again; see `note_at`)
     note_ix: NoteIndex,
