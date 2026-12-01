@@ -6,7 +6,7 @@ use super::*;
 use crate::editor::Vim;
 use crate::keys::Ctx;
 use notes_core::command::Command;
-use notes_core::script::{Run, State};
+use notes_script::{Run, State, scripts_mut};
 use notes_core::vault::AUTOSAVE;
 use notes_core::workspace::Tab;
 use std::path::Path;
@@ -64,7 +64,7 @@ fn a_script_is_edited_and_saved() {
 #[test]
 fn output_is_a_page_of_markdown() {
     let (_d, mut app) = app("script-out", FILES, 70, 14);
-    app.core.runs.put(Run::stand_in(HELLO.into(), "# Result\n\n- one: [[Welcome]]\n\n| a | b |\n| - | - |\n| 1 | 2 |\n", State::Done));
+    scripts_mut(&mut app.core).unwrap().runs.put(Run::stand_in(HELLO.into(), "# Result\n\n- one: [[Welcome]]\n\n| a | b |\n| - | - |\n| 1 | 2 |\n", State::Done));
     app.run(Command::Show { tab: Tab::Output(HELLO.into()), new_tab: true });
     let s = screen(&app);
     assert!(s.contains("▶ hello.py") && s.contains("Finished in") && s.contains("r runs it again"), "{s}");
@@ -79,12 +79,12 @@ fn output_is_a_page_of_markdown() {
 #[test]
 fn a_run_that_asks_is_answered_by_keys() {
     let (_d, mut app) = app("script-ask", FILES, 76, 12);
-    app.core.runs.put(Run::stand_in(HELLO.into(), "about to tidy\n", State::Asking("The script wants to rename “Welcome.md”.".into())));
+    scripts_mut(&mut app.core).unwrap().runs.put(Run::stand_in(HELLO.into(), "about to tidy\n", State::Asking("The script wants to rename “Welcome.md”.".into())));
     app.run(Command::Show { tab: Tab::Output(HELLO.into()), new_tab: true });
     let s = screen(&app);
     assert!(s.contains("The script wants to rename “Welcome.md”.") && s.contains("y allows it; s stops the script") && s.contains("about to tidy"), "{s}");
     typ(&mut app, "s");
-    assert_eq!(app.core.runs.get(Path::new(HELLO)).map(|r| r.state.clone()), Some(State::Stopped));
+    assert_eq!(notes_script::run_of(&app.core, Path::new(HELLO)).map(|r| r.state.clone()), Some(State::Stopped));
     let s = screen(&app);
     assert!(s.contains("Stopped after") && s.contains("r runs it again"), "{s}");
     // nothing asks any more
@@ -97,7 +97,7 @@ fn a_run_that_asks_is_answered_by_keys() {
 #[test]
 fn a_script_without_its_runner_says_so() {
     let (_d, mut app) = app("script-norunner", FILES, 100, 12);
-    app.core.script_worker = Some("no-such-runner-here".into());
+    scripts_mut(&mut app.core).unwrap().worker = Some("no-such-runner-here".into());
     open(&mut app, HELLO);
     typ(&mut app, "r");
     assert_eq!(app.core.ws.tab(), Tab::Output(HELLO.into()));

@@ -520,6 +520,7 @@ impl App {
             core: {
                 let mut core = notes_core::app::Core::default();
                 core.wake = sys::wake;
+                notes_script::install(&mut core);
                 core
             },
             collapsed: HashSet::new(),

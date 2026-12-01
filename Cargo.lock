@@ -3865,11 +3865,21 @@ dependencies = [
 name = "notes-script"
 version = "0.2.0"
 dependencies = [
+ "notes-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "notes-script-runner"
+version = "0.2.0"
+dependencies = [
  "monty",
  "monty-alloc",
  "monty-fs",
  "monty-types",
  "notes-core",
+ "notes-script",
  "serde_json",
 ]
 
@@ -3881,6 +3891,7 @@ dependencies = [
  "edtui",
  "libc",
  "notes-core",
+ "notes-script",
  "ratatui",
  "serde_json",
  "signal-hook",
@@ -3900,6 +3911,7 @@ dependencies = [
  "jiff 0.2.46",
  "muda",
  "notes-core",
+ "notes-script",
  "notes-tui",
  "notify",
  "objc2 0.6.5",

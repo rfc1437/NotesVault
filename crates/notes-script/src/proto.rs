@@ -46,7 +46,7 @@ pub enum FromWorker {
 }
 
 /// The functions of the `vault` module, each with how it is called and what it does: what the
-/// runner offers to a script (`import vault`), what the app answers (`super::api`), and what
+/// runner offers to a script (`import vault`), what the app answers (`crate::api`), and what
 /// the documentation lists (docs/features/scripts.md, checked against this by a test).
 pub const API: &[(&str, &str, &str)] = &[
     ("notes", "notes()", "The paths of all notes."),

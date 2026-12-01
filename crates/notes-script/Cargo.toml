@@ -2,36 +2,26 @@
 name = "notes-script"
 version = "0.2.0"
 edition = "2024"
-description = "The program that runs the Python scripts of a Notes Vault vault, in a sandbox"
+description = "The Python scripts of a Notes Vault vault: their runs and the vault module, on the public interface of the core"
 license = "MIT"
 publish = false
 
-# Started by the app next to its own program (`notes_core::script::run::worker_path`); it is
-# no part of either frontend, so that a script that goes wrong ends this program and no other.
-[[bin]]
-name = "notes-vault-script"
-path = "src/main.rs"
-
-[lints]
-workspace = true
+[lib]
+name = "notes_script"
 
 [features]
 # The tests that depend on real time (they wait, measure how long something took, or run
 # against another process that holds a lock) are run only with this: `cargo test` alone runs
 # none of them, so that it never fails for a machine that is busy.
 timing-tests = []
+# For the tests of the frontends: a run with no runner behind it (`Run::stand_in`). Never
+# enabled in a release build.
+test-hooks = []
+
+[lints]
+workspace = true
 
 [dependencies]
-# what the app and this program tell each other (`notes_core::script::proto`)
 notes-core.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-# the Python interpreter (pydantic's Monty: no CPython, nothing of the system reachable but
-# what is handed to it), the vault folder mounted into it, and the allocator that bounds the
-# memory of a script. One release of all four: they are made for each other.
-monty = "=1.7.0"
-monty-types = "=1.7.0"
-monty-fs = "=1.7.0"
-monty-alloc = { version = "=1.7.0", features = ["exit-code"] }
-
-[dev-dependencies]
-notes-core = { workspace = true, features = ["test-hooks"] }

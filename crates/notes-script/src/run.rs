@@ -1,10 +1,11 @@
 //! The runs of scripts: for each script that was run, the program that runs it (while it
 //! does), what it printed, and how it stands. The program is `notes-vault-script`, started
-//! next to the app's own; a thread reads what it tells (`super::proto`) and wakes the
-//! frontend, and the core takes it in once a frame (`crate::app::Core::tick`), answering its
-//! calls there. Nothing of a run is kept on disk: its output is text in memory, shown as
-//! Markdown, and gone with the next run of the script or with the vault.
-use super::proto::{FromWorker, Limits, ToWorker};
+//! next to the app's own; a thread reads what it tells (`crate::proto`) and wakes the
+//! frontend, and it is taken in once a frame (`notes_core::app::Core::tick`, which asks
+//! `crate::Scripts`), its calls answered there. Nothing of a run is kept on disk: its output
+//! is text in memory, shown as Markdown, and gone with the next run of the script or with
+//! the vault.
+use crate::proto::{FromWorker, Limits, ToWorker};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 pub const WORKER: &str = "notes-vault-script";
 
 /// Output that waits for the end of its block is shown all the same once nothing came for
-/// this long (`super::committed`).
+/// this long (`crate::committed`).
 pub const IDLE: Duration = Duration::from_millis(300);
 
 /// A run is ended where its script printed more than this: no page of that length is read,
@@ -41,7 +42,7 @@ pub enum State {
 }
 
 /// What the thread that reads the runner hands on.
-pub(super) enum Event {
+pub(crate) enum Event {
     Msg(FromWorker),
     /// a line of its error output: why it ended, where it did by itself
     Stderr(String),
@@ -50,7 +51,7 @@ pub(super) enum Event {
 }
 
 /// A call the script waits for.
-pub(super) struct Call {
+pub(crate) struct Call {
     pub name: String,
     pub args: Vec<serde_json::Value>,
     pub kwargs: serde_json::Map<String, serde_json::Value>,
@@ -60,7 +61,7 @@ pub(super) struct Call {
 pub struct Run {
     /// the script, by its path in the vault (it follows a move)
     pub rel: PathBuf,
-    /// what it printed so far, and how much of that is shown (`super::committed`)
+    /// what it printed so far, and how much of that is shown (`crate::committed`)
     raw: String,
     shown: usize,
     /// counted with every change of what is shown of it: its text, how it stands
@@ -76,15 +77,15 @@ pub struct Run {
     /// what the runner wrote as it ended by itself
     stderr: Vec<String>,
     /// the user allowed it to rename, move and trash files
-    pub(super) allowed: bool,
+    pub(crate) allowed: bool,
     /// the call that waits for that word (`State::Asking`)
-    pub(super) held: Option<Call>,
+    pub(crate) held: Option<Call>,
     calls: usize,
 }
 
 impl Run {
     /// A run that could not be started: `why`.
-    pub(super) fn failed(rel: PathBuf, why: String) -> Run {
+    pub(crate) fn failed(rel: PathBuf, why: String) -> Run {
         let now = Instant::now();
         Run { rel, raw: String::new(), shown: 0, rev: 1, state: State::Failed(why), started: now, ended: Some(now), last_out: now, child: None, stdin: None, rx: None, stderr: vec![], allowed: false, held: None, calls: 0 }
     }
@@ -101,7 +102,7 @@ impl Run {
         }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return Run::failed(rel, crate::i18n::tr("The script runner “{}” could not be started").replace("{}", &worker.display().to_string()) + &format!(" ({e})")),
+            Err(e) => return Run::failed(rel, notes_core::i18n::tr("The script runner “{}” could not be started").replace("{}", &worker.display().to_string()) + &format!(" ({e})")),
         };
         let (tx, rx) = channel();
         if let Some(out) = child.stdout.take() {
@@ -133,9 +134,9 @@ impl Run {
         }
         let now = Instant::now();
         let mut run = Run { rel: rel.clone(), raw: String::new(), shown: 0, rev: 1, state: State::Running, started: now, ended: None, last_out: now, stdin: child.stdin.take(), child: Some(child), rx: Some(rx), stderr: vec![], allowed: false, held: None, calls: 0 };
-        let start = ToWorker::Start { path: crate::paths::rel_str(&rel), source, vault: vault.to_string_lossy().into_owned(), limits };
+        let start = ToWorker::Start { path: notes_core::paths::rel_str(&rel), source, vault: vault.to_string_lossy().into_owned(), limits };
         if !run.tell(&start) {
-            run.end(State::Failed(crate::i18n::tr("The script runner ended before the script was run.").to_string()));
+            run.end(State::Failed(notes_core::i18n::tr("The script runner ended before the script was run.").to_string()));
         }
         run
     }
@@ -157,7 +158,7 @@ impl Run {
 
     /// One line that says how the run stands, in the language of the interface.
     pub fn status(&self) -> String {
-        let tr = crate::i18n::tr;
+        let tr = notes_core::i18n::tr;
         let secs = format!("{:.1} s", self.elapsed().as_secs_f32());
         match &self.state {
             State::Running => tr("Running…").to_string(),
@@ -170,7 +171,7 @@ impl Run {
     }
 
     /// Send one message to the runner; false where it takes none any more.
-    pub(super) fn tell(&mut self, m: &ToWorker) -> bool {
+    pub(crate) fn tell(&mut self, m: &ToWorker) -> bool {
         let Some(stdin) = &mut self.stdin else { return false };
         let Ok(mut line) = serde_json::to_string(m) else { return false };
         line.push('\n');
@@ -179,7 +180,7 @@ impl Run {
 
     /// The next thing the runner told, if any is there; within `wait` where it is given (an
     /// answer was just sent: the next call of a script that makes many comes at once).
-    pub(super) fn next(&mut self, wait: Option<Duration>) -> Option<Event> {
+    pub(crate) fn next(&mut self, wait: Option<Duration>) -> Option<Event> {
         let rx = self.rx.as_ref()?;
         match wait {
             Some(d) => rx.recv_timeout(d).ok(),
@@ -192,45 +193,45 @@ impl Run {
     }
 
     /// The script printed `text`. False where that is more than a run may print: it is ended.
-    pub(super) fn print(&mut self, text: &str) -> bool {
+    pub(crate) fn print(&mut self, text: &str) -> bool {
         self.raw.push_str(text);
         self.last_out = Instant::now();
         if self.raw.len() > MAX_OUTPUT {
             self.raw.push_str("\n\n");
-            self.end(State::Failed(crate::i18n::tr("Stopped: the script printed more than the output tab shows.").to_string()));
+            self.end(State::Failed(notes_core::i18n::tr("Stopped: the script printed more than the output tab shows.").to_string()));
             return false;
         }
         true
     }
 
     /// A line of the runner's own error output, kept for why it ended.
-    pub(super) fn complain(&mut self, line: String) {
+    pub(crate) fn complain(&mut self, line: String) {
         if self.stderr.len() < 20 {
             self.stderr.push(line);
         }
     }
 
     /// One more call was asked. False where that is more than a run may ask: it is ended.
-    pub(super) fn count_call(&mut self) -> bool {
+    pub(crate) fn count_call(&mut self) -> bool {
         self.calls += 1;
         if self.calls > MAX_CALLS {
-            self.end(State::Failed(crate::i18n::tr("Stopped: the script asked more of the app than a run may.").to_string()));
+            self.end(State::Failed(notes_core::i18n::tr("Stopped: the script asked more of the app than a run may.").to_string()));
             return false;
         }
         true
     }
 
-    /// Show what can be shown of the output by `now` (`super::committed`): when to look again
+    /// Show what can be shown of the output by `now` (`crate::committed`): when to look again
     /// for what is held back, if anything is.
-    pub(super) fn commit(&mut self, now: Instant) -> Option<Duration> {
+    pub(crate) fn commit(&mut self, now: Instant) -> Option<Duration> {
         if !self.active() {
             return self.show_to(self.raw.len());
         }
         let idle = now.saturating_duration_since(self.last_out);
-        let to = super::committed(&self.raw, idle >= IDLE);
+        let to = crate::committed(&self.raw, idle >= IDLE);
         self.show_to(to.max(self.shown));
         // (a line that is not ended waits for its end, not for the clock)
-        (super::committed(&self.raw, true) > self.shown).then(|| IDLE.saturating_sub(idle))
+        (crate::committed(&self.raw, true) > self.shown).then(|| IDLE.saturating_sub(idle))
     }
 
     fn show_to(&mut self, to: usize) -> Option<Duration> {
@@ -242,7 +243,7 @@ impl Run {
     }
 
     /// The script ended with the error `error` of its own, or with none.
-    pub(super) fn finish(&mut self, error: Option<String>) {
+    pub(crate) fn finish(&mut self, error: Option<String>) {
         match error {
             None => self.end(State::Done),
             Some(trace) => {
@@ -258,12 +259,12 @@ impl Run {
     }
 
     /// The runner is gone without saying that the script is over: why, as far as it said.
-    pub(super) fn lost(&mut self) {
+    pub(crate) fn lost(&mut self) {
         if !self.active() {
             return;
         }
         let code = self.child.as_mut().and_then(|c| c.wait().ok()).and_then(|s| s.code());
-        let tr = crate::i18n::tr;
+        let tr = notes_core::i18n::tr;
         let mut why = match code {
             Some(OOM_EXIT) => tr("Stopped: the script used more memory than a run may.").to_string(),
             Some(c) => tr("The script runner ended unexpectedly (exit code {}).").replace("{}", &c.to_string()),
@@ -277,7 +278,7 @@ impl Run {
 
     /// The run is over as `state` says: the runner is ended where it still runs, and all
     /// that was printed is shown.
-    pub(super) fn end(&mut self, state: State) {
+    pub(crate) fn end(&mut self, state: State) {
         self.state = state;
         self.ended = Some(Instant::now());
         self.held = None;
@@ -299,7 +300,7 @@ impl Run {
     }
 
     /// It waits for the user's word on `what` it wants to do, with the call that does it.
-    pub(super) fn ask(&mut self, what: String, call: Call) {
+    pub(crate) fn ask(&mut self, what: String, call: Call) {
         self.held = Some(call);
         self.state = State::Asking(what);
         // (all it printed so far is shown with the question: it may say what it is about to do)
@@ -308,7 +309,7 @@ impl Run {
     }
 
     /// It runs on after the user's word.
-    pub(super) fn resume(&mut self) -> Option<Call> {
+    pub(crate) fn resume(&mut self) -> Option<Call> {
         let call = self.held.take()?;
         self.state = State::Running;
         self.rev += 1;
@@ -359,7 +360,7 @@ impl Runs {
     pub fn iter(&self) -> impl Iterator<Item = &Run> {
         self.runs.iter()
     }
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Run> {
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Run> {
         self.runs.iter_mut()
     }
     /// A script still runs.

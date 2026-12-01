@@ -2,9 +2,9 @@
 //! printed (`Tab::Output`), shown as Markdown while it runs. The text of an open script is
 //! held here (`App::scripts`, lent to the core with the canvases and bases: `watch::OpenDocs`)
 //! and saved by the vault like every edit; running, stopping and what a script may do are
-//! the core's (`notes_core::script`).
+//! those of `notes_script`, which the core asks (`notes_core::script::Host`).
 use super::*;
-use notes_core::script::State;
+use notes_script::State;
 
 impl App {
     /// The editor of the script at `rel`: its text in a fixed-width font, as it is typed.
@@ -37,14 +37,14 @@ impl App {
     /// What the last run of the script at `rel` printed, as Markdown (links, tags and web
     /// addresses in it are followed as in a note), under how the run stands and what can be
     /// done about it. While the script runs, what it prints is added block by block
-    /// (`notes_core::script::committed`); nothing of it is kept in the vault.
+    /// (`notes_script::committed`); nothing of it is kept in the vault.
     pub(crate) fn output_view(&mut self, ui: &mut egui::Ui, rel: &Path, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;
         let size = self.font_size;
         let avail = ui.available_width();
         let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
         let side = ((avail - width) / 2.0).max(16.0);
-        let run = self.core.runs.get(rel).map(|r| (r.text().to_string(), r.status(), r.state.clone()));
+        let run = notes_script::run_of(&self.core, rel).map(|r| (r.text().to_string(), r.status(), r.state.clone()));
         let cmd = |acts: &mut Vec<Act>, c: Command| acts.push(Act::Cmd(c));
         ui.horizontal(|ui| {
             ui.add_space(side);

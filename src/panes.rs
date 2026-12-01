@@ -539,7 +539,7 @@ impl App {
                     });
                     if let Tab::Script(rel) = &tab {
                         // run: what it prints is shown in a tab of its own
-                        let running = self.core.runs.get(rel).is_some_and(|r| r.active());
+                        let running = notes_script::run_of(&self.core, rel).is_some_and(|r| r.active());
                         if running {
                             if icon_btn(ui, "pause", crate::i18n::tr("Stop the script"), false, p) {
                                 acts.push(Act::Cmd(Command::StopScript(Some(rel.clone()))));

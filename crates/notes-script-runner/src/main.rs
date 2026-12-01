@@ -2,14 +2,14 @@
 //! that sees the vault folder, read-only, under `/vault`, and nothing else of the machine: no
 //! other file, no network, no other program. What the script prints, and what it asks of the
 //! app through its `vault` module, goes to the app over this program's output; the app's
-//! answers come in over its input (`notes_core::script::proto`, one JSON value per line).
+//! answers come in over its input (`notes_script::proto`, one JSON value per line).
 //!
 //! The app starts one of these for each run and ends it when the run is stopped: a script
 //! that loops, or takes more memory than a run may, ends here and takes nothing with it.
 use monty::{MontyRun, RunProgress};
 use monty_fs::{MountCallOutcome, MountMode, MountTable};
 use monty_types::{CallArgs, CompileOptions, ExcType, ExtFunctionResult, ImportArgs, MontyException, MontyObject, MontyUuid, NameLookupResult, ObjectRef, OsFunctionCall, PrintWriter, PrintWriterCallback, ResourceLimits, ResourceTracker, find_module_file, memory_limit_with_headroom};
-use notes_core::script::proto::{API, FromWorker, ToWorker};
+use notes_script::proto::{API, FromWorker, ToWorker};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::io::{BufRead, Write};
@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 /// Bounds the memory of a script: a run that takes more ends this program with the exit
-/// code the app knows (`notes_core::script::run::OOM_EXIT`).
+/// code the app knows (`notes_script::run::OOM_EXIT`).
 #[global_allocator]
 static ALLOC: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
 

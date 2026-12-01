@@ -315,7 +315,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(core: Core, theme: Theme) -> App {
+    pub fn new(mut core: Core, theme: Theme) -> App {
+        notes_script::install(&mut core);
         App {
             core,
             theme,
@@ -513,8 +514,8 @@ impl App {
         let docs = |r: &Path| self.doc_text(r);
         let (p, seen) = notes_core::clock::seen(|| match self.core.ws.tab() {
             Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, &docs),
-            Tab::Script(_) => read::script_page(&self.core.vault, &rel, self.docs.scripts.text(&rel).unwrap_or_default(), self.core.runs.get(&rel).is_some_and(|r| r.active()), width, self.theme, &docs),
-            Tab::Output(_) => read::output_page(&self.core.vault, &rel, self.core.runs.get(&rel), width, self.theme, &docs),
+            Tab::Script(_) => read::script_page(&self.core.vault, &rel, self.docs.scripts.text(&rel).unwrap_or_default(), notes_script::run_of(&self.core, &rel).is_some_and(|r| r.active()), width, self.theme, &docs),
+            Tab::Output(_) => read::output_page(&self.core.vault, &rel, notes_script::run_of(&self.core, &rel), width, self.theme, &docs),
             _ => read::page_with(&self.core.vault, &rel, width, self.theme, &key.4, &docs),
         });
         let p = Rc::new(p);
@@ -1283,7 +1284,7 @@ impl App {
             Act::Wheel { x, y, down } => self.wheel(x, y, down),
             Act::Edit { insert } => self.enter_editor(insert),
             Act::AllowScript => match self.core.ws.tab() {
-                Tab::Output(rel) if self.core.runs.get(&rel).is_some_and(|r| matches!(r.state, notes_core::script::State::Asking(_))) => self.run(Command::AllowScript { rel, allow: true }),
+                Tab::Output(rel) if notes_script::run_of(&self.core, &rel).is_some_and(|r| matches!(r.state, notes_script::State::Asking(_))) => self.run(Command::AllowScript { rel, allow: true }),
                 _ => self.note(tr("No script asks for anything here.").to_string()),
             },
             Act::ToggleReading => {
@@ -2264,7 +2265,7 @@ impl App {
     /// and read again (as the pages are kept by, `PageKey`).
     fn shown_from(&self) -> (Made, u64, u64) {
         // (and of the runs of the scripts: what each shows of its output, how it stands)
-        (self.core.vault.made_from(), self.docs_seen, self.docs.changes + self.core.runs.iter().map(|r| r.rev).sum::<u64>())
+        (self.core.vault.made_from(), self.docs_seen, self.docs.changes + notes_script::scripts(&self.core).map_or(0, |s| s.runs.iter().map(|r| r.rev).sum::<u64>()))
     }
 
     /// Take in what came of a call of the core, in the order it happened: what is shown beside

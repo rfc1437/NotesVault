@@ -262,8 +262,8 @@ pub fn script_page(vault: &Vault, rel: &Path, text: &str, running: bool, width: 
 /// What the last run of the script `rel` printed (`run`; none: it was not run yet), as
 /// Markdown, under how the run stands and the keys for it. Links in it are followed as in a
 /// note; a task box or a property in it belongs to no note, and is only shown.
-pub fn output_page(vault: &Vault, rel: &Path, run: Option<&notes_core::script::Run>, width: usize, theme: Theme, docs: DocText) -> Page {
-    use notes_core::script::State;
+pub fn output_page(vault: &Vault, rel: &Path, run: Option<&notes_script::Run>, width: usize, theme: Theme, docs: DocText) -> Page {
+    use notes_script::State;
     let tr = notes_core::i18n::tr;
     let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
     let title = format!("▶ {}", rel.file_name().unwrap_or_default().to_string_lossy());

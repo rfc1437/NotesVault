@@ -194,15 +194,19 @@ documentation has an introduction: [The terminal app](docs/advanced/terminal.md)
 ## Build and run
 
 You need a recent Rust toolchain (edition 2024; the script runner's interpreter needs Rust
-1.98). The project is a Cargo workspace of four crates:
+1.98). The project is a Cargo workspace of five crates:
 
 - `notes-vault` (the top folder, `src/`): the window (eframe/egui) and the `notes-vault` program.
 - `crates/notes-core`: everything that is not drawing: vault, notes, links, search, Bases,
   canvas files, snapshots, settings, commands.
 - `crates/notes-tui`: the terminal frontend (ratatui, crossterm, edtui) and the
   `notes-vault-tui` program.
-- `crates/notes-script`: the `notes-vault-script` program, which runs the
-  [scripts](docs/features/scripts.md) of a vault for both frontends. They start it from the
+- `crates/notes-script`: the [scripts](docs/features/scripts.md) of a vault for both
+  frontends: their runs, the `vault` module they import, and what is told between the app
+  and the program that runs them. It works on the public interface of `notes-core` alone;
+  the core hands the script commands to it (`notes_core::script::Host`).
+- `crates/notes-script-runner`: the `notes-vault-script` program, which runs one script in
+  the sandbox (Monty is linked into this program alone). The frontends start it from the
   folder their own program is in, so the three programs are shipped together.
 
 The terminal's editor is a patched copy of the `edtui` crate in `vendor/edtui` (word wrap, more
@@ -213,7 +217,7 @@ changed and how to take a new upstream version.
 ```sh
 cargo run --release        # start the app
 cargo build --release      # all three programs: target/release/notes-vault, notes-vault-tui and notes-vault-script
-cargo test                 # the tests of all four crates
+cargo test                 # the tests of all five crates
 cargo test --workspace --features timing-tests   # also the tests that depend on real time (waits, locks held by another process)
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
@@ -221,7 +225,8 @@ cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```
 
 `cargo run` builds only the program it starts. Scripts need `notes-vault-script` next to it:
-run `cargo build` (with the same profile) once, and again after changing `crates/notes-script`.
+run `cargo build` (with the same profile) once, and again after changing
+`crates/notes-script-runner` or `crates/notes-script`.
 
 On Linux the window needs a C toolchain and a few libraries to build; on Ubuntu 24.04:
 `sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev
@@ -312,7 +317,8 @@ makes from it:
 | `src/icons.rs` | line icons drawn in code |
 | `crates/notes-core/` | the core of both frontends; `i18n.rs` the interface language, `mathtext.rs` math as Unicode text, `demo.rs` the sample vault |
 | `crates/notes-tui/` | the terminal frontend and `notes-vault-tui` |
-| `crates/notes-script/` | `notes-vault-script`: runs a script in the Monty sandbox and talks to the app (`notes_core::script`) |
+| `crates/notes-script/` | the runs of scripts and their `vault` module (`api.rs`), on the core's public interface; `proto.rs` what app and runner tell each other |
+| `crates/notes-script-runner/` | `notes-vault-script`: runs a script in the Monty sandbox and talks to the app (`notes_script::proto`) |
 | `src/scripts.rs` | the script editor and the output tab of the window |
 | `vendor/edtui/` | the terminal's editor: edtui 0.11.9, patched (third-party, MIT) |
 | `packaging/` | icon and the macOS and Windows release scripts |

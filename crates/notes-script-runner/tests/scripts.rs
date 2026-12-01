@@ -1,9 +1,10 @@
-//! Scripts run for real: the core (`notes_core::app::Core`) on a vault in a folder of the
-//! test's own, the runner this crate builds (`notes-vault-script`) started by it, and the
+//! Scripts run for real: the core (`notes_core::app::Core`) with the scripts of
+//! `notes_script` on it, on a vault in a folder of the test's own, the runner this crate builds (`notes-vault-script`) started by it, and the
 //! script's calls answered between two ticks as a frontend's frames would.
 use notes_core::app::Core;
 use notes_core::command::Command;
-use notes_core::script::{Open, State};
+use notes_core::script::Open;
+use notes_script::{State, scripts, scripts_mut};
 use notes_core::test_hooks::DATA_DIR;
 use notes_core::vault::{Docs, Effect};
 use notes_core::workspace::Tab;
@@ -74,7 +75,8 @@ impl App {
         DATA_DIR.set(Some(root.join("data")));
         let mut core = Core::default();
         core.hand_off = false;
-        core.script_worker = Some(PathBuf::from(env!("CARGO_BIN_EXE_notes-vault-script")));
+        notes_script::install(&mut core);
+        scripts_mut(&mut core).unwrap().worker = Some(PathBuf::from(env!("CARGO_BIN_EXE_notes-vault-script")));
         let mut docs = Held::default();
         core.open_vault(root.join("V"), &mut docs);
         *core.vault.watch_mut() = None; // (only the test and its scripts change the vault)
@@ -94,7 +96,7 @@ impl App {
         let (until, mut all) = (Instant::now() + Duration::from_secs(60), vec![]);
         loop {
             all.extend(self.core.tick(Instant::now(), &mut self.docs));
-            let run = self.core.runs.get(Path::new(rel)).expect("a run of the script");
+            let run = notes_script::run_of(&self.core, Path::new(rel)).expect("a run of the script");
             if run.state != State::Running {
                 return all;
             }
@@ -118,14 +120,14 @@ impl App {
     }
 
     fn shown(&self, rel: &str) -> (String, State) {
-        let run = self.core.runs.get(Path::new(rel)).unwrap();
+        let run = notes_script::run_of(&self.core, Path::new(rel)).unwrap();
         (run.text().to_string(), run.state.clone())
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
-        self.core.runs.clear();
+        scripts_mut(&mut self.core).unwrap().runs.clear();
         DATA_DIR.set(None);
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -335,9 +337,9 @@ fn a_run_is_stopped_or_ended() {
     // (none named: the script whose output the active tab shows)
     app.run(Command::StopScript(None));
     assert_eq!(app.shown(rel), ("started\n\n".to_string(), State::Stopped));
-    assert!(!app.core.runs.any_active());
+    assert!(!scripts(&app.core).unwrap().runs.any_active());
 
-    app.core.script_limits.memory = 64 << 20;
+    scripts_mut(&mut app.core).unwrap().limits.memory = 64 << 20;
     let (out, state) = app.script("Scripts/hungry.py", "print(\"eating\")\nx = []\nwhile True:\n    x.append(\"y\" * 10_000_000)\n");
     assert!(out.starts_with("eating\n"), "{out}");
     assert!(matches!(&state, State::Failed(why) if why.is_empty() && out.contains("MemoryError") || why.contains("memory")), "{state:?} {out}");
@@ -363,7 +365,7 @@ fn a_script_runs_as_shown_with_its_own_modules() {
     assert_eq!(app.core.ws.tab(), Tab::Output(rel.into()));
     app.run(Command::RunScript(None));
     app.settle("Scripts/main.py");
-    assert_eq!((app.core.runs.iter().count(), app.shown("Scripts/main.py").0.as_str()), (1, "notes: 1\n"));
+    assert_eq!((scripts(&app.core).unwrap().runs.iter().count(), app.shown("Scripts/main.py").0.as_str()), (1, "notes: 1\n"));
     // the output is no file and no tab of the next session
     assert!(!app.core.ws.session().contains("main.py\n") || app.core.ws.session().contains("\u{1}output"));
     let (tabs, _) = notes_core::workspace::Workspace::read_session(&app.core.ws.session(), &app.root.join("V")).unwrap();

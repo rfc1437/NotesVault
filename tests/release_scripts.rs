@@ -79,7 +79,7 @@ json() { local s=${1//\\/\\\\}; printf '%s' "${s//\"/\\\"}"; }
 exe_json=$(json "$exe")
 tui_json=$(json "$tui")
 script_json=$(json "$script")
-[[ -n "$FAKE_NO_SCRIPT" ]] || echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x/crates/notes-script#0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault-script\"},\"filenames\":[\"$script_json\"],\"executable\":\"$script_json\",\"fresh\":false}"
+[[ -n "$FAKE_NO_SCRIPT" ]] || echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x/crates/notes-script-runner#0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault-script\"},\"filenames\":[\"$script_json\"],\"executable\":\"$script_json\",\"fresh\":false}"
 [[ -n "$FAKE_NO_TUI" ]] || echo "{\"reason\":\"compiler-artifact\",\"package_id\":\"path+file:///x/crates/notes-tui#0.1.1\",\"target\":{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"notes-vault-tui\"},\"filenames\":[\"$tui_json\"],\"executable\":\"$tui_json\",\"fresh\":false}"
 echo '{"reason":"compiler-artifact","package_id":"path+file:///x#notes-vault@0.1.1","target":{"kind":["custom-build"],"crate_types":["bin"],"name":"build-script-build"},"filenames":["/x/build-script-build"],"executable":null,"fresh":false}'
 echo '{"reason":"compiler-artifact","package_id":"registry+https://github.com/rust-lang/crates.io-index#other@1.0.0","target":{"kind":["bin"],"crate_types":["bin"],"name":"other"},"filenames":["/x/other"],"executable":"/x/other","fresh":false}'

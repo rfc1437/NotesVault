@@ -1,21 +1,20 @@
 //! Python scripts of the vault (`.py` files): what a frontend holds of the ones open in tabs
-//! (`Open`), how one is run and what is shown of its run (`run`), what it can ask of the app
-//! (`api`: the `vault` module it imports), and what the app and the program that runs it tell
-//! each other (`proto`).
+//! (`Open`), how their text is typed (`on_enter`, `indent`), and who runs them (`Host`).
 //!
-//! A script is never run by the system's Python and never handed to the system to open: it
-//! runs in a sandboxed interpreter (Monty) in a program of its own (`notes-vault-script`),
-//! which sees the vault folder read-only and nothing else of the machine. What it changes, it
-//! changes by asking the app, which does it as it does a command of the user's.
+//! The core knows a script as a file and as the commands on it (`Command::RunScript`…). It
+//! does not run one: that is done by what a frontend installs as `Core::scripts`
+//! (`notes-script`, which works on the public interface of the core alone, and starts the
+//! sandboxed interpreter as a program of its own). A script is never run by the system's
+//! Python and never handed to the system to open.
+use crate::app::Core;
+use crate::i18n::tr;
 use crate::md::{Eol, unify};
+use crate::paths::{inside, rel_str};
+use crate::vault::{Docs, Effect};
+use crate::workspace::Tab;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-pub mod api;
-pub mod proto;
-pub mod run;
-
-pub use run::{Run, Runs, State};
+use std::time::Instant;
 
 /// The folder new scripts are made in (`Command::NewScript`); a script runs from any folder.
 pub const FOLDER: &str = "Scripts";
@@ -26,6 +25,77 @@ pub const NEW_SCRIPT: &str = "\"\"\"What this script does.\"\"\"\nimport vault\n
 /// Whether the file at `rel` is a script: shown in an editor of its own and run by the app.
 pub fn is_script(rel: &Path) -> bool {
     rel.extension().is_some_and(|x| x.eq_ignore_ascii_case("py"))
+}
+
+/// What runs the scripts of the vault for the core, installed by the frontend
+/// (`Core::scripts`). The core tells it what the commands ask (`Command::RunScript`,
+/// `StopScript`, `AllowScript`) and lets it work once a frame (`Core::tick`); what a script
+/// asks of the vault, it does through the public interface of the core it is handed. While
+/// it is asked, the core holds none (`Core::scripts` is empty): what moves then is its own
+/// to follow, from the effects it is given back.
+pub trait Host: std::any::Any {
+    /// Run `source`, the script at `rel` of the vault in the folder `vault`, in place of
+    /// the last run of it; `wake` wakes the frontend from another thread.
+    fn start(&mut self, rel: PathBuf, source: String, vault: &Path, wake: fn());
+    /// Stop the run of the script at `rel`; none: every run.
+    fn stop(&mut self, rel: Option<&Path>);
+    /// The user's word for the run of `rel` that waits for it: it goes on, or is stopped.
+    fn allow(&mut self, core: &mut Core, rel: &Path, allow: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    /// Once a frame: take in what the scripts printed, and answer what they asked.
+    fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    /// The runs follow their scripts where those moved.
+    fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>);
+    /// Another vault is opened: nothing is kept of any run.
+    fn clear(&mut self);
+}
+
+impl Core {
+    /// Ask what runs the scripts (`Core::scripts`), which is handed the core meanwhile.
+    pub(crate) fn with_scripts(&mut self, f: impl FnOnce(&mut dyn Host, &mut Core)) {
+        if let Some(mut host) = self.scripts.take() {
+            f(host.as_mut(), self);
+            self.scripts = Some(host);
+        }
+    }
+
+    /// Run the script at `rel` (none: the one the active tab shows, or shows the output of),
+    /// and show its output in a tab of its own. All that is typed is saved first: the script
+    /// reads the vault's files as they are. A run of the script that still goes on is ended.
+    pub(crate) fn run_script_into(&mut self, rel: Option<PathBuf>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let Some(rel) = rel.or_else(|| self.script_shown()) else {
+            return out.push(Effect::Error { msg: tr("Open a script first: a Python file (.py) of the vault.").to_string(), file: None });
+        };
+        let Some(folder) = self.vault.folder().map(Path::to_path_buf) else { return };
+        if !inside(&rel) || !is_script(&rel) {
+            return out.push(Effect::Error { msg: tr("“{}” is no script of the vault. It was not run.").replace("{}", &rel_str(&rel)), file: None });
+        }
+        self.flush_into(docs, out);
+        // (what its tab shows, also where that could not be saved just now)
+        let Some(source) = docs.text(&rel).or_else(|| crate::fs::read_text(&folder.join(&rel)).ok()) else {
+            return out.push(Effect::Error { msg: tr("“{}” could not be read. It was not run.").replace("{}", &rel_str(&rel)), file: None });
+        };
+        let wake = self.wake;
+        let Some(host) = &mut self.scripts else { return };
+        host.start(rel.clone(), source, &folder, wake);
+        self.show_into(Tab::Output(rel), true, false, docs, out);
+    }
+
+    /// The script the active tab shows, or shows the output of.
+    fn script_shown(&self) -> Option<PathBuf> {
+        match self.ws.tab() {
+            Tab::Script(p) | Tab::Output(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Stop the run of the script at `rel` (none: of the one the active tab shows; where
+    /// that is no script, every run).
+    pub(crate) fn stop_script(&mut self, rel: Option<PathBuf>) {
+        let rel = rel.or_else(|| self.script_shown());
+        if let Some(host) = &mut self.scripts {
+            host.stop(rel.as_deref());
+        }
+    }
 }
 
 /// The next `Held::rev`.
@@ -125,123 +195,9 @@ pub fn indent(text: &mut String, ci: usize) -> usize {
     ci + n
 }
 
-/// How much of the output `raw` of a running script is shown as Markdown: up to a place where
-/// what stands before it is not changed by what is printed next. That is the end of the last
-/// empty line outside a code block (a paragraph, a table, a list or a quote ends there), and
-/// inside a code or `$$` block the end of its last whole line (a block that is not closed
-/// yet is shown as one that runs to the end, and only grows). With `flush` (nothing came for
-/// a while) the end of the last whole line in any case: a line that reports progress is not
-/// held back for the empty one that may never follow. A line that is not ended is never shown.
-pub fn committed(raw: &str, flush: bool) -> usize {
-    let (mut at, mut safe) = (0, 0);
-    // the mark that opened the block the lines are in (``` or ~~~, or $$)
-    let mut block: Option<&str> = None;
-    for line in raw.split_inclusive('\n') {
-        if !line.ends_with('\n') {
-            break;
-        }
-        at += line.len();
-        let t = line.trim();
-        match block {
-            Some(mark) => {
-                // (a fence closes with its own mark alone on the line; `$$` at the end of one)
-                if (mark == "$$" && t.ends_with("$$")) || (mark != "$$" && t.starts_with(mark) && t.trim_start_matches(mark.chars().next().unwrap_or('`')).is_empty()) {
-                    block = None;
-                }
-                safe = at;
-            }
-            None => {
-                let opened = ["```", "~~~"].into_iter().find(|m| t.starts_with(m)).or_else(|| (t.starts_with("$$") && !(t.len() > 2 && t.ends_with("$$"))).then_some("$$"));
-                if opened.is_some() {
-                    block = opened;
-                    safe = at;
-                } else if t.is_empty() {
-                    safe = at;
-                }
-            }
-        }
-    }
-    if flush { at } else { safe }
-}
-
-/// Whether the path `path` (with `/` between its folders) matches the pattern `pattern`: `*`
-/// is any run of characters in a name, `?` one of them, `**` any run of folders (`**/*.md`:
-/// every note, at the top as well), everything else itself. Upper and lower case are the
-/// same, as the file systems the vault is shared over take them.
-pub fn glob_match(pattern: &str, path: &str) -> bool {
-    fn name(p: &[char], s: &[char]) -> bool {
-        match p.split_first() {
-            None => s.is_empty(),
-            Some(('*', rest)) => (0..=s.len()).any(|i| name(rest, &s[i..])),
-            Some(('?', rest)) => !s.is_empty() && name(rest, &s[1..]),
-            Some((c, rest)) => s.first().is_some_and(|x| x == c) && name(rest, &s[1..]),
-        }
-    }
-    fn parts(p: &[Vec<char>], s: &[Vec<char>]) -> bool {
-        match p.split_first() {
-            None => s.is_empty(),
-            Some((first, rest)) if first.iter().collect::<String>() == "**" => (0..=s.len()).any(|i| parts(rest, &s[i..])),
-            Some((first, rest)) => s.first().is_some_and(|x| name(first, x)) && parts(rest, &s[1..]),
-        }
-    }
-    let split = |t: &str| t.to_lowercase().split('/').filter(|p| !p.is_empty()).map(|p| p.chars().collect()).collect::<Vec<Vec<char>>>();
-    parts(&split(pattern), &split(path))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What is shown of the output of a running script ends where nothing printed later
-    /// changes it: after an empty line, inside a code block after each line, and never in
-    /// the middle of a line.
-    #[test]
-    fn output_is_shown_block_by_block() {
-        // a paragraph is shown once the empty line after it is there
-        assert_eq!(committed("one\ntwo", false), 0);
-        assert_eq!(committed("one\ntwo\n", false), 0);
-        assert_eq!(committed("one\ntwo\n\nthr", false), "one\ntwo\n\n".len());
-        // a table that is being printed is not shown as the paragraph it is so far
-        let table = "| a | b |\n| - | - |\n| 1 | 2 |\n";
-        assert_eq!(committed(table, false), 0);
-        assert_eq!(committed(&format!("{table}\n"), false), table.len() + 1);
-        // a code block grows line by line, also over the empty lines in it, and what follows
-        // it waits for its own empty line again
-        let code = "```\nfirst\n\nsecond\n";
-        assert_eq!(committed(code, false), code.len());
-        assert_eq!(committed(&format!("{code}third"), false), code.len());
-        let closed = format!("{code}```\n");
-        assert_eq!(committed(&format!("{closed}after\n"), false), closed.len());
-        // (a fence of another kind, or one with text after it, does not close it)
-        assert_eq!(committed("```py\na\n~~~\nb\n``` not the end\nc\n", false), "```py\na\n~~~\nb\n``` not the end\nc\n".len());
-        // math between `$$` lines is one block as well; `$$x$$` on one line is none
-        assert_eq!(committed("$$\na\n\nb\n", false), "$$\na\n\nb\n".len());
-        assert_eq!(committed("$$x$$\nafter\n", false), 0);
-        // nothing came for a while: every whole line is shown, the open one never
-        assert_eq!(committed("Working on 3 of 9\nand", true), "Working on 3 of 9\n".len());
-        assert_eq!(committed("no line end", true), 0);
-        assert_eq!(committed("", true), 0);
-    }
-
-    #[test]
-    fn glob_patterns_match_paths() {
-        for (pattern, path, want) in [
-            ("**/*.md", "Note.md", true),
-            ("**/*.md", "a/b/Note.md", true),
-            ("**/*.md", "a/pic.png", false),
-            ("*.md", "Note.md", true),
-            ("*.md", "a/Note.md", false),
-            ("Daily/*", "Daily/2026-01-01.md", true),
-            ("Daily/*", "Daily/sub/x.md", false),
-            ("Daily/**", "Daily/sub/x.md", true),
-            ("daily/2026-??-01.MD", "Daily/2026-12-01.md", true),
-            ("**/Plan*", "Work/Plans/Plan 2027.md", true),
-            ("**", "anything/at/all", true),
-            ("", "x", false),
-        ] {
-            assert_eq!(glob_match(pattern, path), want, "{pattern} on {path}");
-        }
-    }
 
     /// An open script holds what is typed with `\n` alone, tells an edit from none, and
     /// follows its file where that is moved.
