@@ -40,7 +40,8 @@ pub enum Reads {
 
 thread_local!(static READ: std::cell::Cell<Reads> = const { std::cell::Cell::new(Reads::None) });
 
-// How long a computation takes, as `seen` counts it: a test makes one slow.
+// How long a computation takes, as `seen` counts it in a test: none says no time at all, and
+// a test makes one slow by saying how long.
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local!(pub static TEST_COST: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) });
 
@@ -82,12 +83,16 @@ pub fn seen<T>(f: impl FnOnce() -> T) -> (T, Seen) {
     let out = f();
     let reads = READ.with(|c| c.replace(outer.max(c.get())));
     let ended = std::time::Instant::now();
-    #[allow(unused_mut)]
-    let mut cost = ended - started;
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let cost = ended - started;
+    // In a test the cost is what the test says, and nothing where it says nothing: never the
+    // time measured, which is another one on a machine that is busy (a test that runs beside
+    // others took longer than `CHEAP` now and then, and what it showed was not made again).
     #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(c) = TEST_COST.get() {
-        cost = c;
-    }
+    let cost = {
+        let _ = started;
+        TEST_COST.get().unwrap_or_default()
+    };
     let rest_until = (reads != Reads::None && cost >= CHEAP).then(|| ended + cost);
     (out, Seen { reads, at: stamp(reads, &before), rest_until })
 }
