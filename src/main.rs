@@ -327,6 +327,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Manage vaults", String::new(), Act::ManageVaults(true)),
         ("Open settings", key_hint(","), Act::Settings),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
+        ("Open online documentation", String::new(), Act::Menu("docs")),
     ];
     // (a command the core has that is not placed above comes last)
     v.extend(core.into_iter().flatten().map(|e| (e.name, e.keys, Act::Cmd(e.command))));
@@ -857,7 +858,7 @@ impl App {
             "release_notes" => self.release_notes = true,
             "homepage" => ctx.open_url(egui::OpenUrl::new_tab(HOMEPAGE)),
             "community" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/issues"))),
-            "help_center" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/src/branch/main/README.md"))),
+            "docs" => ctx.open_url(egui::OpenUrl::new_tab(notes_core::sys::DOCS_URL)),
             "debug_info" => self.debug_info = true,
             "open_default" | "reveal_os" => {
                 if let (Some(v), Some(c)) = (self.core.vault.folder().map(Path::to_path_buf), self.current()) {
@@ -962,6 +963,37 @@ impl App {
                 self.open(PathBuf::from("Welcome.md"), false);
                 self.apply(Act::StartEdit(PathBuf::from("Welcome.md"), 0, 1), ctx);
             }
+            // the scenes of the pictures in docs/ (they set what a click would, nothing else)
+            "search" => {
+                self.left_view = LeftView::Search;
+                self.search = "launch".into();
+            }
+            "quick" => self.palette = Some((PKind::Switcher, "re".into(), 0)),
+            "merge" => self.palette = Some((PKind::Merge, String::new(), 0)),
+            "templates" => self.palette = Some((PKind::Templates, String::new(), 0)),
+            "outline" | "tags" | "outgoing" => {
+                self.open(PathBuf::from("Study notes.md"), false);
+                self.right = true;
+                self.right_view = match view {
+                    "outline" => RightView::Outline,
+                    "tags" => RightView::Tags,
+                    _ => RightView::Outgoing,
+                };
+            }
+            "slides" => {
+                self.open(PathBuf::from("Ideas.md"), false);
+                self.slides = Some((PathBuf::from("Ideas.md"), 0));
+            }
+            "help" => self.help = true,
+            "light" => {
+                self.dark = false;
+                apply_theme(ctx, false);
+            }
+            "appearance" | "files-links" => {
+                self.settings = true;
+                self.settings_page = if view == "appearance" { 1 } else { 2 };
+            }
+            "newtab" => self.run_cmd(Command::NewTab),
             _ => {}
         }
     }
@@ -2154,8 +2186,8 @@ fn rename_field(ui: &mut egui::Ui, depth: usize, rel: &Path, buf: &str, acts: &m
 
 mod view;
 
-/// Where the project lives (Help ▸ Homepage, Community, Help Center).
-const HOMEPAGE: &str = "https://git.rfc1437.de/hugo/NotesVault";
+/// Where the project lives (Help ▸ Homepage, Community; the documentation: `sys::DOCS_URL`).
+const HOMEPAGE: &str = notes_core::sys::HOMEPAGE;
 
 const RELEASE_NOTES: &str = "Version 0.2\n\n\
 • Notes Vault in the terminal: notes-vault-tui, or notes-vault --tui, on the same vault, settings and tabs.\n\

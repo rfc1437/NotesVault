@@ -1238,6 +1238,7 @@ impl App {
                 }
                 None => self.note(tr("No file is shown.").to_string()),
             },
+            Act::Docs => self.note(format!("{} {}", tr("Web link:"), notes_core::sys::DOCS_URL)),
             Act::AskFolder => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Folder, field: Field::default(), error: None })),
             Act::LoadLayout(name) => {
                 let (panels, fx) = self.core.load_layout(&name, &mut self.docs);

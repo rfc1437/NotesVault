@@ -8,11 +8,21 @@ readable with any text editor and work with whatever backup or sync tool you alr
 Notes link to each other with `[[wiki links]]`, so the vault grows into a personal knowledge
 base you can browse, search and see as a graph.
 
-![Notes Vault showing a note with the file list](docs/screenshot.png)
+![Notes Vault showing a note with the file list](docs/images/main.png)
+
+## Documentation
+
+The **[documentation](docs/README.md)** explains every feature step by step, with pictures:
+[getting started](docs/getting-started/create-a-vault.md), the
+[window](docs/user-interface/window.md), [writing Markdown](docs/editing/basic-formatting-syntax.md),
+[links](docs/linking/internal-links.md), [Bases](docs/bases/introduction.md), the
+[canvas](docs/features/canvas.md) and more. In the app, **Help → Online Documentation** (or the
+command *Open online documentation*) opens it. The lists below are the overview; each group
+names the pages with the details.
 
 ## Features
 
-**Writing**
+**Writing** ([views](docs/editing/views-and-editing-mode.md), [formatting](docs/editing/basic-formatting-syntax.md), [editing aids](docs/editing/editing-aids.md), [properties](docs/editing/properties.md), [attachments](docs/editing/attachments.md), [saving](docs/files/saving.md))
 - Three views per tab: **Live Preview** (formatted text; the line you click turns into raw
   Markdown), **Source mode** (plain Markdown with syntax highlighting) and **Reading view**.
   Switch with ⌘E / Ctrl+E or the button in the note header.
@@ -45,7 +55,7 @@ base you can browse, search and see as a graph.
 - Note composer: merge a note into another one, or move the selected text into a new note.
 - Slides: a note split at `---` lines becomes a full-window presentation.
 
-**Organizing and finding**
+**Organizing and finding** ([files](docs/files/manage-notes.md), [tabs](docs/user-interface/tabs.md), [search](docs/features/search.md), [backlinks](docs/linking/backlinks.md), [graph](docs/features/graph-view.md), [canvas](docs/features/canvas.md), [daily notes](docs/features/daily-notes.md), [templates](docs/features/templates.md))
 - A file list with folders; create, rename, delete (into the vault's `.trash` folder) and
   bookmark files. Renaming a note updates the links that point to it.
 - Tabs with back/forward history; drag a tab along the strip to reorder it. The open tabs of each vault come back on the next start.
@@ -60,7 +70,7 @@ base you can browse, search and see as a graph.
 - Aliases from the `aliases` property work in links and the quick switcher.
 - Drag files and folders in the file list to move them; links with folder paths follow.
 
-**Bases**
+**Bases** ([introduction](docs/bases/introduction.md), [views](docs/bases/views.md), [filters](docs/bases/filters.md), [syntax](docs/bases/bases-syntax.md), [functions](docs/bases/functions.md))
 - `.base` files (and ```` ```base ```` blocks in notes) show notes as a **table**, **cards**,
   **list**, **kanban** board or **map**, with filters, formulas, sorting, grouping and summaries,
   in the same YAML format as the original app.
@@ -72,7 +82,7 @@ base you can browse, search and see as a graph.
 - Cards with size, image fit and aspect ratio; lists with bullets or numbers; a manual group
   order; maps with coloured pins from a coordinates property (map tiles are loaded from the web).
 
-**App**
+**App** ([vaults](docs/files/manage-vaults.md), [settings](docs/user-interface/settings.md), [hotkeys](docs/user-interface/hotkeys.md), [workspaces](docs/user-interface/workspaces.md), [web viewer](docs/features/web-viewer.md), [NotesVault URL](docs/advanced/notesvault-url.md))
 - Several vaults: switch from the button at the bottom left, or manage, create and open vaults
   on the vault screen.
 - Split panes (right or down), stacked tabs, and tabs in their own window.
@@ -94,7 +104,7 @@ base you can browse, search and see as a graph.
   where the name is shared, and by its exact path (`![[/pic.png]]`, from the top of the
   vault, `%XX` for signs a link reads otherwise) where neither would lead to that file.
 
-![Typed properties editor](docs/properties.png)
+![Typed properties editor](docs/images/properties.png)
 
 ## Platforms
 
@@ -167,7 +177,8 @@ before the program ends; where something could not be saved then, the program sa
 and ends with status 1.
 
 What the terminal does not do (the graph, pictures, PDFs, the canvas board, editing bases,
-split panes…) and how it differs from the window is listed in [TUIGAP.md](TUIGAP.md).
+split panes…) and how it differs from the window is listed in [TUIGAP.md](TUIGAP.md); the
+documentation has an introduction: [The terminal app](docs/advanced/terminal.md).
 
 ## Build and run
 
@@ -190,6 +201,7 @@ cargo run --release        # start the app
 cargo build --release      # both programs: target/release/notes-vault and notes-vault-tui
 cargo test                 # the tests of all three crates
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
+cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
 cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```
 
@@ -284,6 +296,7 @@ makes from it:
 | `vendor/edtui/` | the terminal's editor: edtui 0.11.9, patched (third-party, MIT) |
 | `packaging/` | icon and the macOS and Windows release scripts |
 | `TUIGAP.md` | what the terminal frontend supports, and its keys |
+| `docs/` | the user documentation (start at `docs/README.md`); its pictures in `docs/images/` are `--screenshot` runs |
 
 ## License
 

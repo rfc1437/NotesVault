@@ -160,11 +160,11 @@ pub fn menus() -> Vec<(&'static str, Vec<M>)> {
             "Help",
             vec![
                 I("help", "Open Help", ""),
+                I("docs", "Online Documentation", ""),
                 I("release_notes", "Release Notes", ""),
                 Sep,
                 I("homepage", "Homepage", ""),
                 I("community", "Community", ""),
-                I("help_center", "Help Center", ""),
                 Sep,
                 I("debug_info", "Show Debug Info", ""),
                 I("sandbox", "Open Sandbox Vault", ""),

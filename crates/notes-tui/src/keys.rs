@@ -125,6 +125,9 @@ pub enum Act {
     Extract,
     /// the link that opens the file shown from anywhere, to the clipboard (OSC 52)
     CopyUri,
+    /// where the documentation is read online: its address, in the status bar (as a web link
+    /// of a note: a browser here may be on another machine than the user)
+    Docs,
     /// ask for the folder of a vault to open
     AskFolder,
     /// bring back a saved layout (`Core::load_layout`)

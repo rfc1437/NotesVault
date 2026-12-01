@@ -2,6 +2,12 @@
 //! file manager, reading text aloud, and what a file that replaces another keeps of it.
 use std::path::Path;
 
+/// Where the project lives.
+pub const HOMEPAGE: &str = "https://git.rfc1437.de/hugo/NotesVault";
+/// The documentation (the `docs/` folder), as the project's site shows it: what the help of
+/// both frontends leads to.
+pub const DOCS_URL: &str = "https://git.rfc1437.de/hugo/NotesVault/src/branch/main/docs/README.md";
+
 /// Open an attachment (PDF, audio, …) in the system's default app.
 pub fn open_external(p: &Path) {
     #[cfg(target_os = "macos")]

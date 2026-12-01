@@ -382,6 +382,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Read the vault again", Act::Cmd(Command::Reload)),
         ("Save now", Act::Save),
         ("Show the keys", Act::Help),
+        ("Open online documentation", Act::Docs),
         ("Redraw the screen", Act::Redraw),
         ("Suspend (fg comes back)", Act::Suspend),
         ("Quit (saves first)", Act::Quit),
