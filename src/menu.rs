@@ -180,8 +180,12 @@ thread_local! {
     static RECENT_MENU: RefCell<Option<muda::Submenu>> = const { RefCell::new(None) };
     /// check-mark items with the (checked, enabled) state last shown
     #[cfg(target_os = "macos")]
-    static CHECKS: RefCell<Vec<(&'static str, muda::CheckMenuItem, (bool, bool))>> = const { RefCell::new(Vec::new()) };
+    static CHECKS: RefCell<Vec<Check>> = const { RefCell::new(Vec::new()) };
 }
+
+/// A check-mark item of the menu: its id, the item, and the (checked, enabled) state last shown.
+#[cfg(target_os = "macos")]
+type Check = (&'static str, muda::CheckMenuItem, (bool, bool));
 
 /// Show the app's current state in the check-mark items: (id, checked, enabled).
 /// Called every frame; only changed items are touched.
@@ -189,12 +193,12 @@ pub fn sync(states: &[(&str, bool, bool)]) {
     #[cfg(target_os = "macos")]
     CHECKS.with(|c| {
         for (id, item, shown) in c.borrow_mut().iter_mut() {
-            if let Some(&(_, on, en)) = states.iter().find(|s| s.0 == *id) {
-                if *shown != (on, en) {
-                    item.set_checked(on);
-                    item.set_enabled(en);
-                    *shown = (on, en);
-                }
+            if let Some(&(_, on, en)) = states.iter().find(|s| s.0 == *id)
+                && *shown != (on, en)
+            {
+                item.set_checked(on);
+                item.set_enabled(en);
+                *shown = (on, en);
             }
         }
     });

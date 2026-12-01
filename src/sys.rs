@@ -75,124 +75,12 @@ pub fn install_url_handler() {
 pub fn install_url_handler() {}
 
 pub use notes_core::paths::pct_encode;
+// (the tests that use it are Unix ones)
+#[cfg(all(test, unix))]
+pub use notes_core::fs::same_file;
 #[cfg(test)]
 pub use notes_core::paths::pct_decode;
 pub use notes_core::sys::{open_external, reveal, speak};
-
-#[cfg(test)]
-mod tests {
-    /// A new folder of this test alone (never one that was there), removed when dropped.
-    struct Own(std::path::PathBuf);
-    impl Own {
-        fn new(name: &str) -> Own {
-            (0..).map(|i| std::env::temp_dir().join(format!("nv-{name}-{}-{i}", std::process::id()))).find(|d| std::fs::create_dir(d).is_ok()).map(Own).unwrap()
-        }
-        fn names(&self) -> Vec<String> {
-            let mut v: Vec<_> = std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-            v.sort();
-            v
-        }
-    }
-    impl Drop for Own {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn share_probe_takes_no_file_that_exists_and_no_file_twice() {
-        let dir = Own::new("share-probe");
-        // files of other owners under every name the next calls would try, and the old fixed name
-        let mut theirs = vec![dir.0.join("Notes Vault share.md")];
-        let first = super::with_share_probe(&dir.0, |p| p.to_path_buf()).unwrap();
-        let n: u64 = first.file_stem().unwrap().to_str().unwrap().rsplit('-').next().unwrap().parse().unwrap();
-        theirs.extend((n + 1..n + 40).map(|i| dir.0.join(format!("Notes Vault share {}-{i}.md", std::process::id()))));
-        for t in &theirs {
-            std::fs::write(t, "someone's work").unwrap();
-        }
-        // every call holds its file while the others run
-        let gate = std::sync::Barrier::new(16);
-        let made: Vec<_> = std::thread::scope(|s| {
-            let hs: Vec<_> = (0..16)
-                .map(|_| {
-                    s.spawn(|| {
-                        super::with_share_probe(&dir.0, |p| {
-                            gate.wait();
-                            assert!(std::fs::read(p).unwrap().is_empty() && p.extension().unwrap() == "md");
-                            p.to_path_buf()
-                        })
-                        .unwrap()
-                    })
-                })
-                .collect();
-            hs.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        let distinct: std::collections::HashSet<_> = made.iter().collect();
-        assert_eq!(distinct.len(), 16, "every call has a file of its own");
-        assert!(made.iter().all(|m| !theirs.contains(m)));
-        // the probes are gone, with nothing left of their removal; the others' files are whole
-        let mut kept: Vec<_> = theirs.iter().map(|t| t.file_name().unwrap().to_str().unwrap().to_string()).collect();
-        kept.sort();
-        assert_eq!(dir.names(), kept);
-        for t in &theirs {
-            assert_eq!(std::fs::read_to_string(t).unwrap(), "someone's work", "{t:?}");
-        }
-    }
-
-    #[test]
-    fn share_probe_cleanup_keeps_a_file_that_replaced_the_probe() {
-        // another program removes the probe and puts a file of its own there while the system
-        // is asked: one with the same (empty) content, one with content, one moved onto it
-        type Replace = fn(&std::path::Path);
-        let cases: [(Replace, &str); 3] = [
-            (
-                |p| {
-                    std::fs::remove_file(p).unwrap();
-                    std::fs::write(p, "").unwrap();
-                },
-                "",
-            ),
-            (
-                |p| {
-                    std::fs::remove_file(p).unwrap();
-                    std::fs::write(p, "theirs").unwrap();
-                },
-                "theirs",
-            ),
-            (
-                |p| {
-                    let other = p.with_file_name("other");
-                    std::fs::write(&other, "moved here").unwrap();
-                    std::fs::rename(other, p).unwrap();
-                },
-                "moved here",
-            ),
-        ];
-        for (replace, content) in cases {
-            let dir = Own::new("share-replaced");
-            let probe = super::with_share_probe(&dir.0, |p| {
-                replace(p);
-                p.to_path_buf()
-            })
-            .unwrap();
-            assert_eq!(std::fs::read_to_string(&probe).unwrap(), content, "the replacement stays");
-            assert_eq!(dir.names(), [probe.file_name().unwrap().to_str().unwrap()], "and nothing else is left");
-        }
-        // a probe that is gone already is nobody's to remove, and one left alone is removed
-        let dir = Own::new("share-gone");
-        super::with_share_probe(&dir.0, |p| std::fs::remove_file(p).unwrap()).unwrap();
-        super::with_share_probe(&dir.0, |_| ()).unwrap();
-        assert!(dir.names().is_empty(), "{:?}", dir.names());
-    }
-
-    #[test]
-    fn share_menu_lists_services() {
-        // the system decides which services exist; this must just not fail
-        let names = super::share_services();
-        println!("share services: {names:?}");
-        assert!(names.iter().all(|n| !n.is_empty()));
-    }
-}
 
 /// Names of the system's share services for a note (File ▸ Share), in a fixed order.
 #[cfg(target_os = "macos")]
@@ -370,3 +258,117 @@ mod dpi_drag {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    /// A new folder of this test alone (never one that was there), removed when dropped.
+    struct Own(std::path::PathBuf);
+    impl Own {
+        fn new(name: &str) -> Own {
+            (0..).map(|i| std::env::temp_dir().join(format!("nv-{name}-{}-{i}", std::process::id()))).find(|d| std::fs::create_dir(d).is_ok()).map(Own).unwrap()
+        }
+        fn names(&self) -> Vec<String> {
+            let mut v: Vec<_> = std::fs::read_dir(&self.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            v.sort();
+            v
+        }
+    }
+    impl Drop for Own {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn share_probe_takes_no_file_that_exists_and_no_file_twice() {
+        let dir = Own::new("share-probe");
+        // files of other owners under every name the next calls would try, and the old fixed name
+        let mut theirs = vec![dir.0.join("Notes Vault share.md")];
+        let first = super::with_share_probe(&dir.0, |p| p.to_path_buf()).unwrap();
+        let n: u64 = first.file_stem().unwrap().to_str().unwrap().rsplit('-').next().unwrap().parse().unwrap();
+        theirs.extend((n + 1..n + 40).map(|i| dir.0.join(format!("Notes Vault share {}-{i}.md", std::process::id()))));
+        for t in &theirs {
+            std::fs::write(t, "someone's work").unwrap();
+        }
+        // every call holds its file while the others run
+        let gate = std::sync::Barrier::new(16);
+        let made: Vec<_> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..16)
+                .map(|_| {
+                    s.spawn(|| {
+                        super::with_share_probe(&dir.0, |p| {
+                            gate.wait();
+                            assert!(std::fs::read(p).unwrap().is_empty() && p.extension().unwrap() == "md");
+                            p.to_path_buf()
+                        })
+                        .unwrap()
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let distinct: std::collections::HashSet<_> = made.iter().collect();
+        assert_eq!(distinct.len(), 16, "every call has a file of its own");
+        assert!(made.iter().all(|m| !theirs.contains(m)));
+        // the probes are gone, with nothing left of their removal; the others' files are whole
+        let mut kept: Vec<_> = theirs.iter().map(|t| t.file_name().unwrap().to_str().unwrap().to_string()).collect();
+        kept.sort();
+        assert_eq!(dir.names(), kept);
+        for t in &theirs {
+            assert_eq!(std::fs::read_to_string(t).unwrap(), "someone's work", "{t:?}");
+        }
+    }
+
+    #[test]
+    fn share_probe_cleanup_keeps_a_file_that_replaced_the_probe() {
+        // another program removes the probe and puts a file of its own there while the system
+        // is asked: one with the same (empty) content, one with content, one moved onto it
+        type Replace = fn(&std::path::Path);
+        let cases: [(Replace, &str); 3] = [
+            (
+                |p| {
+                    std::fs::remove_file(p).unwrap();
+                    std::fs::write(p, "").unwrap();
+                },
+                "",
+            ),
+            (
+                |p| {
+                    std::fs::remove_file(p).unwrap();
+                    std::fs::write(p, "theirs").unwrap();
+                },
+                "theirs",
+            ),
+            (
+                |p| {
+                    let other = p.with_file_name("other");
+                    std::fs::write(&other, "moved here").unwrap();
+                    std::fs::rename(other, p).unwrap();
+                },
+                "moved here",
+            ),
+        ];
+        for (replace, content) in cases {
+            let dir = Own::new("share-replaced");
+            let probe = super::with_share_probe(&dir.0, |p| {
+                replace(p);
+                p.to_path_buf()
+            })
+            .unwrap();
+            assert_eq!(std::fs::read_to_string(&probe).unwrap(), content, "the replacement stays");
+            assert_eq!(dir.names(), [probe.file_name().unwrap().to_str().unwrap()], "and nothing else is left");
+        }
+        // a probe that is gone already is nobody's to remove, and one left alone is removed
+        let dir = Own::new("share-gone");
+        super::with_share_probe(&dir.0, |p| std::fs::remove_file(p).unwrap()).unwrap();
+        super::with_share_probe(&dir.0, |_| ()).unwrap();
+        assert!(dir.names().is_empty(), "{:?}", dir.names());
+    }
+
+    #[test]
+    fn share_menu_lists_services() {
+        // the system decides which services exist; this must just not fail
+        let names = super::share_services();
+        println!("share services: {names:?}");
+        assert!(names.iter().all(|n| !n.is_empty()));
+    }
+}

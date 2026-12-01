@@ -19,6 +19,9 @@ use super::*;
 use notes_core::paths::rekey;
 #[cfg(test)]
 pub(crate) use notes_core::stage::{Claim, Published, Stage};
+// (the tests that use it are Unix ones)
+#[cfg(all(test, unix))]
+pub(crate) use notes_core::stage::claim;
 pub(crate) use notes_core::vault::{Docs, Effect};
 #[cfg(test)]
 pub(crate) use notes_core::watch::{SETTLE, Watch};

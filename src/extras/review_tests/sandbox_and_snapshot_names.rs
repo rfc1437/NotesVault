@@ -205,27 +205,27 @@ fn snapshot_swapped_while_listed_is_not_followed() {
     let draw = |app: &mut App, label: &str| frame(&ctx, vec![], label, &mut |ui| app.recovery_ui(ui, &md::pal(false))).is_some();
     app.recovery_sel = chosen(&app, "N.md", 100);
     // listed, read and shown: both are kept from here on
-    assert!(draw(&mut app, "saved") && draw(&mut app, i18n::tr("Restore").as_ref()));
+    assert!(draw(&mut app, "saved") && draw(&mut app, i18n::tr("Restore")));
     assert!(matches!(&*app.snap_shown.borrow(), Some((_, _, snaps, Some(_))) if snaps.len() == 1));
 
     let folder = snap.parent().unwrap();
     let held = folder.with_file_name("original");
     fs::rename(folder, &held).unwrap();
     std::os::unix::fs::symlink(&held, folder).unwrap();
-    assert!(!draw(&mut app, "saved") && !draw(&mut app, i18n::tr("Restore").as_ref()));
+    assert!(!draw(&mut app, "saved") && !draw(&mut app, i18n::tr("Restore")));
     fs::remove_file(folder).unwrap();
     fs::rename(&held, folder).unwrap();
 
     fs::remove_file(&snap).unwrap();
     std::os::unix::fs::symlink(v.0.join("Secret.md"), &snap).unwrap();
     assert!(!draw(&mut app, "secret") && !draw(&mut app, "saved"));
-    assert!(!click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false))));
+    assert!(!click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false))));
     assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "live");
 
     // a pipe no one writes to: the page is drawn, not waited for
     fs::remove_file(&snap).unwrap();
     assert!(notes_core::test_hooks::output(std::process::Command::new("mkfifo").arg(&snap)).unwrap().status.success());
-    assert!(!click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false))));
+    assert!(!click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false))));
     assert!(read_snap(&snap).is_err());
     // nor is it what the next snapshot is compared with, or a snapshot to remove
     app.shot = None;
@@ -265,7 +265,7 @@ fn linked_snapshot_folder_is_nobodys() {
     assert!(app.core.vault.snapshots(rel).is_empty());
     let ctx = egui::Context::default();
     app.recovery_sel = chosen(&app, "N.md", 100);
-    assert!(!click_label(&ctx, i18n::tr("Restore").as_ref(), |ui| app.recovery_ui(ui, &md::pal(false))));
+    assert!(!click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false))));
     assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "live");
     // the writer, asked directly and after a save, long after the days are over
     assert!(app.core.vault.snap_new(rel, b"mine").is_none());

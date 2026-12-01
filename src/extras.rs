@@ -18,6 +18,9 @@ use notes_core::paths::shown;
 pub use notes_core::md::slides_of;
 use notes_core::snapshots::{fmt_ts, read_snap, snap_key, snap_labels, snapshot_meta, snaps_in};
 pub(crate) use notes_core::snapshots::SnapEntry;
+// (the tests that use these are Unix ones)
+#[cfg(all(test, unix))]
+use notes_core::snapshots::{snap_name, snap_rel};
 
 /// "a c s m C" modifier bits as text, and back.
 fn mods_str(m: Modifiers) -> String {

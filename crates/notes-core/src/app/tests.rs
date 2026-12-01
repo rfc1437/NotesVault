@@ -2516,7 +2516,7 @@ fn a_recent_file_of_a_path_nothing_is_written_down_about_is_where_the_path_leads
     let mut s = Settings::default();
     (s.vaults, s.vault) = (vec![link.clone(), one.clone(), inner.clone()], Some(one.clone()));
     s.recent = vec![link.join("M.md"), inner.join("X.md"), one.join("N.md"), dir.0.join("Unknown/U.md")];
-    Store::at(&dir.0.join("data")).save(&s).unwrap();
+    Store::at(dir.0.join("data")).save(&s).unwrap();
     point(&link, &two);
     let mut core = Core::default();
     core.start(docs);

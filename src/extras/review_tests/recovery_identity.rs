@@ -42,7 +42,7 @@ fn backslash_name_and_nested_path_have_their_own_snapshots() {
     for (rel, label, saved) in [(&name, "A\\B.md", "name saved"), (&nested, "A/B.md", "nested saved")] {
         let line = entry(&files, label);
         assert!(!line.legacy);
-        assert_eq!(line.dests, std::slice::from_ref(&rel));
+        assert_eq!(line.dests, std::slice::from_ref(rel));
         let snaps = app.core.vault.snapshots(rel);
         assert_eq!(snaps.len(), 1);
         assert_eq!(fs::read_to_string(&snaps[0].path).unwrap(), saved);

@@ -1378,7 +1378,7 @@ mod tests {
         let v = d.vault();
         typ(&mut app, "eA world<Esc><C-z>");
         fs::write(v.join("Welcome.md"), "theirs").unwrap();
-        let (draft, second, _third) = (v.join("Welcome (unsaved draft).md"), v.join("Welcome (unsaved draft) 1.md"), v.join("Welcome (unsaved draft) 2.md"));
+        let (draft, second) = (v.join("Welcome (unsaved draft).md"), v.join("Welcome (unsaved draft) 1.md"));
         // replaced by a file with the same bytes: it stays, and keeps the text all the same
         assert!(stop(&mut app, |_| {
             fs::remove_file(&draft).unwrap();
@@ -1410,6 +1410,7 @@ mod tests {
             {
                 assert!(fs::symlink_metadata(&second).unwrap().file_type().is_symlink());
                 assert_eq!(fs::read_to_string(d.0.join("outside.md")).unwrap(), "hello world");
+                let third = v.join("Welcome (unsaved draft) 2.md");
                 assert_eq!(fs::read_to_string(&third).unwrap(), "hello world", "a link does not keep the edit");
                 assert!(matches!(app.core.vault.spares(), [s] if s.at == third), "{:?}", app.core.vault.spares());
             }

@@ -31,6 +31,9 @@ use notes_core::clock::date_time;
 use notes_core::fs::read_text;
 #[cfg(test)]
 use notes_core::fs::{copy_in, move_new};
+// (the tests that use it are Unix ones)
+#[cfg(all(test, unix))]
+use notes_core::fs::temp_beside;
 #[cfg(test)]
 use notes_core::note::Note;
 #[cfg(test)]

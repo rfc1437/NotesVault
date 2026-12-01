@@ -567,7 +567,9 @@ fn undone_copied_move_keeps_another_writers_destination() {
     use std::io::ErrorKind as Kind;
     // (what the other writer does once the copy stands at its new name, what the source and
     // the destination hold afterwards)
-    let cases: [(&str, fn(&Path), &[u8], Option<&[u8]>); 3] = [
+    // (name, the other writer, what the source holds afterwards, and the destination)
+    type Case = (&'static str, fn(&Path), &'static [u8], Option<&'static [u8]>);
+    let cases: [Case; 3] = [
         // it moves the copy away and writes a file of its own
         (
             "replaced",
@@ -649,7 +651,8 @@ fn linked_move_under_concurrent_writers() {
         Source,
         Dest,
     }
-    let cases: [(&str, fn(&Path), Result<(), Kind>, Original, Option<&str>); 7] = [
+    type Case = (&'static str, fn(&Path), Result<(), Kind>, Original, Option<&'static str>);
+    let cases: [Case; 7] = [
         ("dest replaced", |from| replace(&dest(from), "other editor"), Err(Kind::AlreadyExists), Original::Source, Some("other editor")),
         ("dest replaced, same bytes", |from| replace(&dest(from), "original"), Err(Kind::AlreadyExists), Original::Source, Some("original")),
         ("source replaced", |from| replace(from, "other editor"), Ok(()), Original::Dest, Some("other editor")),

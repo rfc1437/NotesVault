@@ -257,14 +257,15 @@ fn write_whole(to: &Path, bytes: &[u8], permissions: Option<fs::Permissions>, pl
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    let written = (|| {
+    fn all(file: &mut fs::File, bytes: &[u8]) -> std::io::Result<()> {
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(count) = crate::test_hooks::SHORT_COPY.take() {
             file.write_all(&bytes[..count.min(bytes.len())])?;
             return Err(std::io::ErrorKind::StorageFull.into());
         }
         file.write_all(bytes)
-    })();
+    }
+    let written = all(&mut file, bytes);
     drop(file);
     #[cfg(any(test, feature = "test-hooks"))]
     if let Some(hook) = crate::test_hooks::BEFORE_NEW_FILE.get() {
