@@ -204,7 +204,9 @@ impl App {
         // the tab being dragged along the strip, and whether it was dropped this frame
         let mut drag: Option<(usize, bool)> = None;
         for (i, t) in self.core.ws.tabs.iter().enumerate() {
-            let title = tab_title(&t.tab);
+            // (the output of a script that still runs says so, whatever tab is shown)
+            let runs = matches!(&t.tab, Tab::Output(rel) if notes_script::run_of(&self.core, rel).is_some_and(|r| r.active()));
+            let title = if runs { format!("{} …", tab_title(&t.tab)) } else { tab_title(&t.tab) };
             let on = i == self.core.ws.active;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(tw, h), Sense::click_and_drag());
             rects.push(r);

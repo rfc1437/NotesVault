@@ -483,6 +483,32 @@ impl eframe::App for App {
                 });
             }
 
+        // ---- the scripts that run, wherever the user is: seen, shown and stopped from here ----
+        // (not the one whose output tab is shown: it says so itself)
+        let busy: Vec<(PathBuf, bool)> = notes_script::running(&self.core).into_iter().filter(|(rel, _)| tab != Tab::Output(rel.clone())).collect();
+        if !busy.is_empty() {
+            // above the status bar of a note
+            let up = if matches!(&tab, Tab::Note(rel) if self.core.vault.note(rel).is_some()) { 30.0 } else { 0.0 };
+            egui::Area::new(Id::new("scripts running")).anchor(Align2::RIGHT_BOTTOM, [0.0, -up]).order(egui::Order::Foreground).show(&ctx, |ui| {
+                egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+                    for (rel, waits) in busy {
+                        ui.horizontal(|ui| {
+                            if !waits {
+                                ui.add(egui::Spinner::new().size(12.0));
+                            }
+                            let text = RichText::new(notes_script::running_text(&rel, waits)).size(12.5).color(if waits { p.accent } else { p.muted });
+                            if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_text(crate::i18n::tr("Show the output")).clicked() {
+                                acts.push(Act::Cmd(Command::Show { tab: Tab::Output(rel.clone()), new_tab: true }));
+                            }
+                            if icon_btn(ui, "pause", crate::i18n::tr("Stop the script"), false, &p) {
+                                acts.push(Act::Cmd(Command::StopScript(Some(rel))));
+                            }
+                        });
+                    }
+                });
+            });
+        }
+
         // the file being dragged in the tree follows the pointer
         if let (Some(src), Some(pos)) = (egui::DragAndDrop::payload::<PathBuf>(&ctx), ctx.pointer_hover_pos()) {
             egui::Area::new(Id::new("dragging")).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(&ctx, |ui| {

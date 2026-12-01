@@ -143,7 +143,9 @@ pub fn draw(f: &mut Frame, app: &App) {
 fn tab_text(app: &App, i: usize) -> String {
     let t = &app.core.ws.tabs[i].tab;
     let unsaved = t.file().is_some_and(|p| app.core.vault.dirty().contains_key(p));
-    format!(" {}{} ", tab_title(t), if unsaved { " ●" } else { "" })
+    // (the output of a script that still runs says so, whatever tab is shown)
+    let runs = matches!(t, Tab::Output(rel) if notes_script::run_of(&app.core, rel).is_some_and(|r| r.active()));
+    format!(" {}{} ", tab_title(t), if unsaved { " ●" } else if runs { " …" } else { "" })
 }
 
 /// Where each tab stands in the whole strip (start and end column), a column between two
@@ -749,7 +751,14 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
             Span::styled(format!(" {} ", tr("saved")), th.dim())
         }
     });
-    let mode_w = mode.content.width() + saved.as_ref().map_or(0, |s| s.content.width());
+    // the scripts that run, wherever the user is (not the one whose output is shown, which
+    // says so itself): the first of them by name, and how many more
+    let busy: Vec<(std::path::PathBuf, bool)> = notes_script::running(&app.core).into_iter().filter(|(rel, _)| app.core.ws.tab() != Tab::Output(rel.clone())).collect();
+    let scripts = busy.first().map(|(rel, waits)| {
+        let more = if busy.len() > 1 { format!(" +{}", busy.len() - 1) } else { String::new() };
+        Span::styled(format!(" ▶ {}{more} ", notes_script::running_text(rel, *waits)), th.bold())
+    });
+    let mode_w = mode.content.width() + saved.as_ref().map_or(0, |s| s.content.width()) + scripts.as_ref().map_or(0, |s| s.content.width());
     // (where they leave too little room for the message, the counts give way: for an error
     // as much as it needs, as far as the row goes)
     let needs = app.msg.as_ref().filter(|m| m.error).map_or(0, |m| m.text.width() + 3).max(24);
@@ -779,6 +788,7 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     let pad = free.saturating_sub(text.width());
     let mut spans = vec![mode];
     spans.extend(saved);
+    spans.extend(scripts);
     spans.extend([Span::raw(" "), Span::styled(text, st), Span::raw(" ".repeat(pad)), Span::styled(right, th.dim())]);
     let line = Line::from(spans);
     f.render_widget(line, r);

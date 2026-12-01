@@ -181,3 +181,25 @@ fn what_a_script_asks_the_user_is_answered() {
     typ(&mut app, "open<Enter>");
     assert!(app.overlay.is_none() && !matches!(state(&app), State::Input(_)), "{:?}", state(&app));
 }
+
+/// A script that runs is seen from every tab: the status line names it (and says where it
+/// waits for the user), and the tab of its output is marked. Where its output is shown,
+/// that says it; a run that is over is named nowhere.
+#[test]
+fn a_running_script_is_seen_from_every_tab() {
+    let (_d, mut app) = app("script-running", FILES, 90, 12);
+    let put = |app: &mut App, state: State| scripts_mut(&mut app.core).unwrap().runs.put(Run::stand_in(HELLO.into(), "so far\n", state));
+    put(&mut app, State::Running);
+    app.run(Command::Show { tab: Tab::Output(HELLO.into()), new_tab: true });
+    let s = screen(&app);
+    assert!(s.contains("▶ hello …") && !s.contains("Script running"), "the output tab says it itself: {s}");
+    open(&mut app, "Welcome.md");
+    let s = screen(&app);
+    assert!(s.lines().last().unwrap().contains("▶ Script running: hello.py") && s.contains("▶ hello …"), "{s}");
+    put(&mut app, State::Asking("The script wants to rename “Welcome.md”.".into()));
+    assert!(screen(&app).lines().last().unwrap().contains("▶ Script waits for you: hello.py"), "{}", screen(&app));
+    // stopped from where the user is, by the command of the palette
+    app.run(Command::StopScript(None));
+    let s = screen(&app);
+    assert!(!s.contains("Script running") && !s.contains("Script waits") && !s.contains("▶ hello …") && s.contains("▶ hello"), "{s}");
+}

@@ -50,6 +50,11 @@ leads to exactly that file.
   prints nothing for a moment, the lines printed so far are shown anyway.
 - **Stop** ends a running script at once. **Run again** starts it anew; the new output replaces
   the old one.
+- A script that still runs is seen from every tab: its output tab is marked (`▶ report …`),
+  and above the status bar at the lower right stands **Script running: report.py** with a
+  stop button (**Script waits for you: …** where it asks something). A click on the text
+  shows the output. **Scripts: Stop running script** in the command palette stops it too:
+  the script of the tab shown, or, from any other tab, every script that runs.
 - A script can ask you something (`vault.ask`, `vault.pick`): the question stands at the top
   of the output tab with a field to type the answer into (and **OK**), or with a button for
   each choice. The script waits until you answer, or stop it.
@@ -217,5 +222,7 @@ The [terminal app](../advanced/terminal.md) shows a script as a listing in the s
 (the terminal's own, or bold and dim alone where `NO_COLOR` is set); `i` or `e` edits it
 in the vim-style editor (`Enter` keeps the indentation, `Tab` types blanks), `r` runs it, and
 `s` stops it. The output tab shows the output as it shows a note; `y` allows what a script
-asks for, and answers what it asks you: a text in a prompt, a choice in a list. The scripts
+asks for, and answers what it asks you: a text in a prompt, a choice in a list. A script that
+runs is named in the status line from every tab, and its output tab is marked (`▶ report …`);
+from another tab it is stopped with **Scripts: Stop running script** in the palette. The scripts
 of the vault are commands of the palette (`:`) here as well.

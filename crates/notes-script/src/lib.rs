@@ -98,6 +98,19 @@ pub fn scripts_mut(core: &mut Core) -> Option<&mut Scripts> {
     host.downcast_mut()
 }
 
+/// The scripts that run now, each with whether it waits for the user (their word before it
+/// takes a file away, or their answer): what a frontend shows wherever the user is, so that
+/// a run is seen and can be stopped from any tab.
+pub fn running(core: &Core) -> Vec<(PathBuf, bool)> {
+    scripts(core).map(|s| s.runs.iter().filter(|r| r.active()).map(|r| (r.rel.clone(), r.state != State::Running)).collect()).unwrap_or_default()
+}
+
+/// What is said of a script that runs (`running`), in the language of the interface.
+pub fn running_text(rel: &Path, waits: bool) -> String {
+    let name = rel.file_name().unwrap_or_default().to_string_lossy();
+    tr(if waits { "Script waits for you: {}" } else { "Script running: {}" }).replace("{}", &name)
+}
+
 /// The last run of the script at `rel`, if it was run.
 pub fn run_of<'a>(core: &'a Core, rel: &Path) -> Option<&'a Run> {
     scripts(core)?.runs.get(rel)

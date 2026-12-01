@@ -192,7 +192,10 @@ whether that is a limit of a terminal or something not built yet.
   tab asks (`"The script wants to …"`): `y` allows it for this run, `s` stops the script.
   What a script asks the user (`vault.ask`, `vault.pick`) is answered with `y` as well: a
   text in a prompt, a choice in a picker (the window has a field and buttons in the output
-  tab). Each script of the vault is a command of the palette, as in the window.
+  tab). Each script of the vault is a command of the palette, as in the window. A script that
+  runs is named in the status line from every tab (`▶ Script running: name.py`) and its
+  output tab is marked; the window's stop button beside that text is the palette's
+  "Scripts: Stop running script" here.
   Scripts run in the same sandbox as in the window (`notes-vault-script`, which must stand
   next to `notes-vault-tui`); the `vault` module and its limits are the same (`notes-script`),
   so a script exports notes as PDF here too (`vault.export_pdf`), which the terminal app has no

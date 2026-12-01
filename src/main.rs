@@ -961,6 +961,14 @@ impl App {
                     self.run_cmd(Command::RunScript(None));
                 }
             }
+            // a script that still runs while a note is shown: named above the status bar
+            "script-running" => {
+                let _ = fs::create_dir_all(d.join("Scripts"));
+                let _ = fs::write(d.join("Scripts/Slow report.py"), "import time\nprint(\"# Working\")\ntime.sleep(9)\n");
+                self.rescan();
+                self.run_cmd(Command::RunScript(Some("Scripts/Slow report.py".into())));
+                self.open(PathBuf::from("Projects/Website relaunch.md"), false);
+            }
             "settings" => self.settings = true,
             "palette" => self.palette = Some((PKind::Commands, String::new(), 6)),
             "vaults" => {
