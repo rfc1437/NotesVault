@@ -242,14 +242,17 @@ impl eframe::App for App {
             let r = egui::Panel::left("left").default_size(290.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side)).show(ui, |ui| {
                 egui::Panel::bottom("vaultbar").exact_size(44.0).show_separator_line(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        self.vault_switcher(ui, &p, &mut acts);
+                        // the running version, so a user can tell at a glance what they have
+                        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+                        let version_w = ui.painter().layout_no_wrap(version.clone(), FontId::proportional(12.0), p.faint).size().x;
+                        // the switcher leaves room for the gear, the version and the gaps between
+                        self.vault_switcher(ui, &p, &mut acts, 28.0 + version_w + 24.0);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if icon_btn(ui, "gear", crate::i18n::tr("Settings"), false, &p) {
                                 acts.push(Act::Settings);
                             }
-                            if icon_btn(ui, "help", crate::i18n::tr("Show commands"), false, &p) {
-                                acts.push(Act::Palette(PKind::Commands));
-                            }
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(version).size(12.0).color(p.faint)).on_hover_text(format!("{APP_TITLE} {}", env!("CARGO_PKG_VERSION")));
                         });
                     });
                 });

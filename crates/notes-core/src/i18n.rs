@@ -598,7 +598,6 @@ static DE: &[(&str, &str)] = &[
     ("Short", "Niedrig"),
     ("Show Debug Info", "Debug-Informationen anzeigen"),
     ("Show Substitutions", "Ersetzungen einblenden"),
-    ("Show commands", "Befehle anzeigen"),
     ("Show in system explorer", "Im Datei-Explorer anzeigen"),
     ("Show the keys", "Tasten zeigen"),
     ("Signals cannot be caught: a lost connection may lose the last edits.", "Signale können nicht abgefangen werden: Bricht die Verbindung ab, können die letzten Änderungen verloren gehen."),

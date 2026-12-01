@@ -4,10 +4,11 @@ use notes_core::paths::vault_name;
 
 impl App {
     /// The vault button at the bottom left: shows the vault list, switches with one click.
-    pub(crate) fn vault_switcher(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
+    /// `reserve` is the width the caller keeps for what sits to the right of the switcher.
+    pub(crate) fn vault_switcher(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>, reserve: f32) {
         let vname = self.core.vault.root.as_deref().map(vault_name).unwrap_or_default();
         let galley = ui.painter().layout_no_wrap(vname.clone(), FontId::proportional(14.5), p.text);
-        let w = (galley.size().x + 40.0).min(ui.available_width() - 64.0).max(60.0);
+        let w = (galley.size().x + 40.0).min(ui.available_width() - reserve).max(60.0);
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(r, 6.0, p.hover);
