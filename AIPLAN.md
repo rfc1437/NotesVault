@@ -1,0 +1,259 @@
+# The agent in Notes Vault: plan
+
+An AI agent that lives in the vault: it runs in the right sidebar of the window and the
+terminal app, talks to an OpenAI- or Anthropic-compatible endpoint the user configures, and
+works on the vault with a small set of tools. Its instructions (`AGENTS.md`) and skills
+(`Skills/`) are files of the vault, so they travel with it like notes, templates and scripts.
+
+Status: **plan, nothing built.** Written from a reading of the code and of rig-core 0.47.1.
+Decisions marked **Taken** follow from the request, from the user's answers, or from how the
+code is built. None is open at this point.
+
+## 1. Shape
+
+```
+frontend (GUI / TUI)          notes-agent                       endpoint
+  sidebar panel   ── Command ──▶ Agent (on Core's public      ◀── HTTPS ──▶ OpenAI- or
+  draws Session   ◀── Effect ──  interface, pumped per frame)               Anthropic-compatible
+                                  │  channel + wake()
+                                  ▼
+                               worker thread: rig loop (async), streams events back,
+                               sends each tool call to the UI thread and waits for the answer
+```
+
+- A new crate `crates/notes-agent`, built like `notes-script`: it depends on `notes-core`
+  (and on `notes-script` for `run_python`), is installed into the core by each frontend, gets
+  the agent's commands handed on, and is pumped once a frame.
+- `Core` is single-threaded. The rig loop runs on one background thread; a tool call crosses
+  to the UI thread as a message and is answered in the pump — the call/return pattern scripts
+  already use (`notes_script::proto`).
+- The frontends only draw a session and turn keys into commands. No LLM code in `src/` or
+  `crates/notes-tui`.
+
+## 2. Decisions
+
+### Taken
+
+| # | Decision | Why |
+| --- | --- | --- |
+| T1 | A crate of its own, `notes-agent`, on the public interface of the core | AGENTS.md: separation of crates; the pattern of `notes-script` |
+| T2 | rig-core, pinned exactly (`=0.47.1`), with its Anthropic and OpenAI providers and a custom base URL | Requested; its API moves fast between releases |
+| T3 | Five tools, no more: `glob`, `search`, `read`, `edit`, `run_python` | Requested; everything else the vault can do is reached through `run_python` and the `vault` module |
+| T4 | `run_python` runs in the existing sandbox (`notes-vault-script`), with its limits and its question before rename/move/trash/merge | It exists, and it bounds what a misled model can do |
+| T5 | Lives in the right sidebar of both frontends (a new `RightView::Agent`), and can be opened as a tab for width | Requested; tables and diagrams are cramped in a sidebar |
+| T6 | A session is drawn by the Markdown renderer the notes use (`md::render`, `read::output_page`), so links, tables, code and mermaid work as in a note | Requested; the script output tab already streams Markdown this way |
+| T7 | The vault's `AGENTS.md` (at its top) is read into the system prompt of every session | Requested |
+| T8 | Skills are folders in `Skills/` of the vault, each with a `SKILL.md` (front matter `name`, `description`); the built-in skills ship in the app and a vault skill of the same name replaces one | Requested; a visible folder like `Scripts/`, plain Markdown Obsidian shows as notes with properties |
+| T9 | A session can be saved as a note of the vault, as plain Markdown | Requested; Obsidian-compatible by construction |
+| T10 | Every agent action is a `Command` with a palette entry in both frontends | AGENTS.md |
+| T11 | The agent is off until an endpoint is configured, and nothing of the vault is sent anywhere before the user sends a message | Local-first app |
+| T12 | The built-in skill on the `vault` module is generated from `notes_script::proto::API` | One source for runner, docs and agent; a test already checks docs against it |
+| T13 | The API key is kept in the system's own password store: Keychain (macOS), Credential Manager (Windows), Secret Service (Linux: GNOME Keyring, KWallet). Never in the vault, never in a session file; in `settings.json` only in the case of T18 | Decided by the user. The `keyring` crate (4.2) covers the three |
+| T14 | What changes the vault asks first, with four answers: **Reject** (the model is told, and goes on without it), **Allow** (this once), **Allow for session** (until this session ends), **Always allow** (for this vault, kept in the app's data folder until taken back in the settings). The last two are given per *kind* of change, never per file or per piece of code: **editing notes** · **running Python that changes the vault** · **Python that renames, moves, trashes or merges** | Decided by the user: by kinds, and not per script, which gets annoying fast. The third kind is kept apart so that allowing Python to write does not allow it to trash (proposed here; say so if two kinds are enough) |
+| T15 | `AGENTS.md` and the skills of a vault are trusted without asking; the panel shows which were loaded | Decided by the user |
+| T16 | Sessions are JSON files in the app's data folder, per vault; one goes into the vault only when the user saves it as a note (T9) | Decided by the user. A vault that is synced or shared carries no conversations unasked |
+| T17 | Transport: an adapter of our own over the `ureq` already in the build (`rig_http::HttpClientExt`), tried first; rig's stock transport (tokio + reqwest) only if streaming or stopping is not solid in the spike | Decided by the user, on the figures of section 6. The choice stays inside one file of `notes-agent` |
+| T18 | On Linux without a password store (no Secret Service: the terminal app over SSH, a bare window manager) the key is kept in `settings.json` in the app's data folder. Only there, and only then: where a store answers, it is used, and a key found in the file is moved into it | Decided by the user. The settings say which of the two holds the key; the file is written readable by its owner alone (`0600`) |
+| T19 | A message carries, unasked, the path of the note shown and the text selected in it, as a line of its own above the input field: visible, and removable before sending | Decided by the user: "summarise this" works, and nothing goes out unseen |
+| T20 | The model: a default in the settings, and a picker in the panel that changes it for a session, listing what the endpoint offers where it tells | Decided by the user |
+| T21 | No sub-agents and no MCP servers, now or planned: this is a tool for inside the vault, and other agents exist for the rest. Web access is left out of this plan and named as a later package (section 7) | Decided by the user |
+
+### Open
+
+None. What comes up while building is added here.
+
+## 3. What the agent is
+
+### Tools
+
+| Tool | Arguments | Does | Built on |
+| --- | --- | --- | --- |
+| `glob` | `pattern` | Paths of notes and files that match | `vault.glob` (`notes_script::api`) |
+| `search` | `query`, `path?` (a folder or glob to stay in), `limit?` | Lines that contain the query: path, line, text | `Vault::search_lines` |
+| `read` | `path`, `offset?`, `limit?` | Text of a note or text file as the app holds it (also what is typed and not saved), with line numbers | `Docs::text`, `fs::read_text` |
+| `edit` | `path`, `old`, `new`, `all?`; an empty `old` on a missing path creates the file | Replaces an exact text; fails where `old` is absent or not unique | `Command::SetText` — saved at once, tabs follow, snapshots kept |
+| `run_python` | `code` | Runs the code in the sandbox with the `vault` module; returns what it printed and its error | `notes_script::Run` |
+
+- Results are cut to a bound (lines, bytes) with a note saying so, so that one call cannot
+  fill the context.
+- Paths are relative to the vault; dot folders (`.obsidian`, `.trash`) are refused, as for scripts.
+- **Asking (T14).** Three kinds of change, each asked for and allowed on its own:
+  - *Editing notes*: `edit` asks before it changes a note, showing the change.
+  - *Python that changes the vault*: `run_python` runs without asking as long as it only
+    reads; its first call that changes something (`vault.write`, `append`, `set_property`…)
+    asks, showing the code. The answer is for the kind, not for this code.
+  - *Python that renames, moves, trashes or merges*: asked in place of the script runner's own
+    question.
+
+  The answers are **Reject**, **Allow** (this once), **Allow for session** and **Always allow**
+  (this vault, until taken back in the settings). **Reject** is an answer to the model, not an
+  error for the user: the turn goes on. A session that is resumed starts with nothing allowed
+  for the session.
+- `run_python` needs `Run`s keyed by something other than a script's path: a synthetic key per
+  call. `vault.ask`/`vault.pick` and the question of T14 surface in the panel, not in a tab.
+
+### Instructions and skills from the vault
+
+- **`AGENTS.md`** at the top of the vault: appended to the system prompt. Read when a session
+  starts and again when the file changes (the watcher tells); the panel names it as loaded.
+- **Skills**: `Skills/<name>/SKILL.md`. Only `name` and `description` of each go into the
+  system prompt; the model reads the body with `read` when it needs it. A skill may hold
+  further files (notes, `.py` scripts) it refers to.
+- **Built-in skills**, compiled into the app (`include_str!`), listed with the same mechanism
+  under a reserved path the `read` tool serves:
+  - `vault-python` — the `vault` module (from `proto::API`), what Monty can and cannot do (no
+    packages, no network, the standard-library modules there are), when to use `run_python`
+    over the plain tools.
+  - `vault-markdown` — what this app renders: wiki links, embeds, callouts, properties, tasks,
+    math, and **mermaid `graph`/`flowchart` only** (other diagram types are not drawn).
+  - `bases` and `canvas` — their file formats and the `vault` functions for them.
+- **Commands from the vault**: a skill is also a slash command (`/name` in the input field
+  inserts its body as the message). No separate mechanism.
+
+### Chat features
+
+| Feature | Notes |
+| --- | --- |
+| Streaming answers | Drawn block by block, as script output is |
+| Stop | Ends the turn at once; what was streamed stays; a running `run_python` is stopped |
+| Tool calls shown | One folded line per call (`read Projects/Plan.md`), unfolding to arguments and result; an edit unfolds to its change |
+| Thinking shown | Where the endpoint sends it: folded, dimmed |
+| Multi-line input, history of sent messages | `Enter` sends, `Shift+Enter` breaks the line; `↑` in an empty field recalls |
+| `@` mentions | `@` completes notes and files (the completion the editor has for `[[`); a mentioned file is attached as text |
+| Slash commands | `/new`, `/clear`, `/compact`, `/save`, `/model`, `/skills`, and one per skill |
+| Sessions | New, list, resume, rename, delete; the last one of a vault is restored with the layout |
+| Edit and resend | Change an earlier message of one's own; the session forks from there (rig's `Conversation` keeps lineage) |
+| Retry | Ask again for the last answer |
+| Copy | A message, or a code block of it |
+| Insert into note | An answer, or a block of it, at the cursor of the note shown |
+| Save as note | The session as Markdown: messages under headings, tool calls as folded callouts, mermaid and code as they are |
+| Compaction | When the context nears the model's limit, older turns are replaced by a summary; also on `/compact` |
+| Usage | Tokens of the session in the panel's foot, where the endpoint tells them |
+| Errors | An endpoint's error is shown in the session with **Retry**; rate limits are retried with a wait |
+| Links | `[[Note]]`, `#tag` and web links in an answer are clicked as in a note |
+| Queued message | A message sent while a turn runs is sent when it ends |
+
+### Settings
+
+A section **AI agent** in the settings of both frontends: the kind of endpoint (OpenAI-compatible
+/ Anthropic-compatible), base URL, API key, model, a **Test connection** button, and what is always allowed in this
+vault (T14), each with a way to take it back. The key is typed into the settings and handed to
+the system's password store (T13); the settings file holds only that there is one — or, on
+Linux without such a store, the key itself (T18), and the section says so. Empty
+base URL: the agent's panel says how to set it up, and nothing else of the agent is shown.
+
+## 4. Parts to do
+
+### Phase 1 — spike: the loop, headless
+
+1. `crates/notes-agent` with rig (`=0.47.1`): endpoint config, worker thread, events over a
+   channel with `wake()`.
+2. The read-only tools (`glob`, `search`, `read`), answered on the calling thread through a
+   `Host`-like trait in `notes_core` (as `notes_core::script::Host`).
+3. A stub endpoint for tests (a local listener that replays recorded streams of both wire
+   formats); no test reaches the network.
+4. The `ureq` adapter (T17): streaming and stopping proven against the stub and one real
+   endpoint of each kind, or the fallback taken and noted here. The key read from the system's password store, or from `settings.json` on Linux
+   without one (T13, T18).
+
+Done when: a test asks a question of the sample vault through the stub, the model calls
+`search` and `read`, and the streamed answer arrives as events — for both kinds of endpoint.
+
+### Phase 2 — changing the vault
+
+1. `edit` on `Command::SetText`, with the question of T14 (Reject / Allow / Allow for session /
+   Always allow, per kind) as
+   an event of the session and a command to answer it.
+2. `run_python`: runs without a script file; output, error, `ask`/`pick` and the allow
+   question as events of the session.
+3. Built-in skills, `vault-python` generated from `proto::API`, with a test that fails when
+   the API grows and the skill does not.
+4. Bounds: size of a tool result, number of turns without the user, time of a turn.
+
+### Phase 3 — the panel in the window
+
+1. `RightView::Agent`, the input field, the session drawn with `md::render` (mermaid, tables,
+   links), tool calls folded, stop.
+2. Settings section and **Test connection**.
+3. `AGENTS.md` and `Skills/` of the vault, reloaded when they change; the panel shows what is
+   loaded (T15).
+4. `@` mentions, slash commands, the context line (T19), the model picker (T20).
+5. Commands and palette entries: **Agent: New session**, **Toggle agent**, **Stop**, **Save
+   session as note**, **Insert last answer into note**, **Open session in tab**.
+6. Save as note (T9), copy, insert into note.
+
+### Phase 4 — sessions
+
+1. Persisting rig's `Conversation` per vault in the data folder (T16); list, resume, rename, delete.
+2. Edit-and-resend, retry.
+3. Compaction and the usage line.
+4. A vault that is switched or closed ends its running turn and keeps its session.
+
+### Phase 5 — terminal, docs
+
+1. The panel in the TUI: `RightView::Agent`, input with the editor widget, the session as a
+   page (`read::output_page`'s way), the same commands and keys in the key table.
+2. `TUIGAP.md`: mermaid in a session is the line that names it, as in notes; whatever else
+   differs.
+3. `docs/features/agent.md` (set-up, what leaves the machine, tools, `AGENTS.md`, skills,
+   sessions), `docs/user-interface/settings.md`, README with a screenshot, both languages in
+   `i18n`.
+
+## 5. Risks
+
+| Risk | What is done about it |
+| --- | --- |
+| **Dependencies.** The app has no async runtime; rig's stock transport brings tokio, reqwest and hyper | Measured (section 6); the `ureq` adapter adds no runtime and no second HTTP stack (T17) |
+| **rig moves.** 0.47 differs much from older releases and from most examples | Exact pin; rig's types stay inside `notes-agent`, the frontends see the crate's own `Session`/`Event` |
+| **Prompt injection.** A note (or a web clip in the vault) can tell the model what to do | The sandbox has no network; rename/move/trash/merge ask; edits keep snapshots; the tools reach nothing outside the vault. What remains: a misled model can still edit notes and send their text to the endpoint the user chose |
+| **Privacy.** Note text leaves the machine | Off by default (T11); the docs and the settings section say what is sent and to whom; a local endpoint (Ollama, llama.cpp behind an OpenAI-compatible address) works the same |
+| **No password store** on some Linux machines; a keychain that asks the user on first use | T18: the key falls back to `settings.json`, owner-readable only, and the settings say so. It is then as safe as the user's account on that machine, and travels with a backup of the data folder |
+| **Compatible endpoints that are not quite** (tool calls, streaming, thinking differ between servers) | The stub replays streams of more than one server; **Test connection** checks a tool call, not only a greeting |
+| **Scope of "a proper agent"** | The table of chat features above is the scope; T21 and section 7 name what is left out |
+| **Parity of the two frontends** | The session and its events are the crate's; a frontend only draws them. Gaps go into `TUIGAP.md` |
+
+## 6. Transport: the two options (decided: T17)
+
+rig-core 0.47 does not do HTTP itself. It sends through a trait of three methods
+(`rig_http::HttpClientExt`: `send`, `send_multipart`, `send_streaming`); `rig-reqwest` is the
+implementation it ships. Without it, rig-core pulls in neither tokio nor reqwest and runs on
+any executor (`futures::executor::block_on` on our worker thread).
+
+Measured on this machine (macOS, aarch64, Rust 1.100) with a scratch crate, against what
+`notes-vault` builds today (403 crates):
+
+| | (a) stock: rig-core + rig-reqwest + tokio | (b) rig-core + our adapter over `ureq` |
+| --- | --- | --- |
+| New crates in the build | 58 | 29 |
+| Clean release build of the addition | 28 s (148 s of CPU) | 19 s (77 s of CPU) |
+| Async runtime | tokio, one worker thread, for the life of the process | none; `futures-executor`, which rig brings anyway |
+| HTTP stack | reqwest, hyper, h2, tower — a second one beside `ureq` (which `egui_extras` uses for images) | the `ureq` 3.5 already there |
+| TLS | rustls on **aws-lc-rs** (`aws-lc-sys`: C and assembly, needs a C compiler; the app's rustls uses `ring` today) — two crypto libraries in one program | the rustls on `ring` already there |
+| Certificates | the system's (`rustls-platform-verifier`) | `webpki-roots` as today, or the system's with a feature of `ureq` |
+| HTTP/2, system proxy, connection pool | yes | HTTP/1.1; proxy from the environment; a pool of `ureq`'s own. Enough for one conversation at a time |
+| Stopping a turn | dropping the future ends the request at once | the adapter must end a blocking read: closing the connection from the other thread, or a read timeout it polls |
+| Our code | none | the adapter: about 150–250 lines (a thread per request, chunks handed to a stream) and its tests |
+| Who keeps it working | rig's maintainers; the path every user of rig is on | us; the trait can change with any rig release (the pin holds until we move it) |
+| What goes wrong first | build trouble on a release machine (`aws-lc-sys` on Windows and for cross builds) | an endpoint that streams in a way our adapter has not seen: stalls, a chunk cut mid-event |
+
+Not measured: the size of the finished program (the scratch crate calls nothing, so the linker
+drops all of it); from programs of this kind, the stock transport adds a few megabytes, most of
+it aws-lc. Not tried: building `aws-lc-sys` for the Windows and Linux packages in `packaging/`.
+
+**In short.** (a) costs build weight and a second TLS and HTTP stack, and saves us from owning
+any network code. (b) keeps the build as it is and costs a small piece of code that is ours to
+keep correct, in the one place where a mistake shows as a hanging answer. Decided: **(b), tried
+in phase 1 against the stub endpoint and one real endpoint of each kind; if streaming or
+stopping is not solid within the spike, (a)** — the choice touches nothing outside one file of
+`notes-agent`.
+
+## 7. Not in this plan
+
+**A later package: web access.** A `web_fetch` (and perhaps `web_search`) tool. It needs
+plumbing of its own: a way to fetch and reduce pages to text, its own kind in the question of
+T14, a setting to switch it on, and an answer to what it changes for safety — today note text
+can only reach the endpoint the user configured, and a tool that fetches addresses a misled
+model chose would end that. To be planned when wanted.
+
+**Not planned.** Sub-agents and MCP servers (T21). Embeddings and semantic search; inline
+completion in the editor; images in messages; voice.
