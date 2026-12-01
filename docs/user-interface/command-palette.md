@@ -41,7 +41,7 @@ Commands that have a key show it at the right. You can give any command a key of
 | File recovery: Open saved snapshots | [File recovery](../features/file-recovery.md) |
 | Open another vault, Manage vaults | [Manage vaults](../files/manage-vaults.md) |
 | Open settings, Toggle light/dark mode | [Settings](settings.md) |
-| Open online documentation | Opens these pages in the browser |
+| Open online documentation | Opens these pages in the browser, or in a [web viewer](../features/web-viewer.md) tab with **Open web links in the app** |
 
 The palette lists the commands in the language of the app and also finds them by their English
 name.

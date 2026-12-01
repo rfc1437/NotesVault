@@ -858,6 +858,8 @@ impl App {
             "release_notes" => self.release_notes = true,
             "homepage" => ctx.open_url(egui::OpenUrl::new_tab(HOMEPAGE)),
             "community" => ctx.open_url(egui::OpenUrl::new_tab(format!("{HOMEPAGE}/issues"))),
+            // as a web link of a note: in the web viewer if the setting says so
+            "docs" if self.web_links => acts.push(Act::OpenWeb(notes_core::sys::DOCS_URL.into())),
             "docs" => ctx.open_url(egui::OpenUrl::new_tab(notes_core::sys::DOCS_URL)),
             "debug_info" => self.debug_info = true,
             "open_default" | "reveal_os" => {

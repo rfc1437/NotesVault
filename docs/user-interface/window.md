@@ -97,7 +97,8 @@ Good to know:
   interface.
 - **Window → Always on Top** keeps the window above other windows.
 - **Help → Open Help** lists the commands with their keys; **Online Documentation** opens these
-  pages; **Show Debug Info** shows version, system and vault figures to copy into a bug report.
+  pages the way [web links](settings.md#files--links) open: in the browser or in a web viewer
+  tab; **Show Debug Info** shows version, system and vault figures to copy into a bug report.
 
 ## Light and dark
 

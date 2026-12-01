@@ -327,7 +327,8 @@ whether that is a limit of a terminal or something not built yet.
   on the command line is taken as a folder and refused.
 - **Partial — the online documentation.** `"Open online documentation"` in the palette shows
   its address in the status bar (`"Web link:"`), as a web link of a note does; the window opens
-  it in the browser (Help ▸ Online Documentation).
+  it in the browser or, with "Open web links in the app", in a web viewer tab (Help ▸ Online
+  Documentation).
 - **Not supported — split panes, stacked tabs, a tab in its own window, the menu bar, the
   web viewer, Export to PDF, Share, Help ▸ Release notes and Homepage, Show Debug Info, Open
   Sandbox Vault, Clear Recent.** The panes and windows are a terminal limit (one screen); the
