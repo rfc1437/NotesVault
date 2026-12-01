@@ -673,6 +673,7 @@ fn choose_while_waiting(win: &mut Win, app: &mut App, anyway: bool) -> Vec<Cmd> 
 /// the other program lets go, nothing of either program lost, and the window is still
 /// open; the next close closes it.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_close_does_not_wait_for_another_program_and_can_be_given_up() {
     let (vault, data, mut app) = with_a_change_to_save("quit-lock-stay");
     let before = fs::read(data.join("settings.json")).unwrap();
@@ -721,6 +722,7 @@ fn a_close_does_not_wait_for_another_program_and_can_be_given_up() {
 /// and theirs kept), and the window asks for nothing more. A window at rest asks for no
 /// frame, nor does a save that has nothing to wait for.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn eframes_save_wakes_the_window_until_the_settings_another_program_holds_are_written() {
     use std::sync::{Arc, Mutex};
     let (vault, data, mut app) = with_a_change_to_save("save-lock-wake");
@@ -785,6 +787,7 @@ fn eframes_save_wakes_the_window_until_the_settings_another_program_holds_are_wr
 /// A close that waits for another program closes the window by itself once the settings
 /// are written: with what that program saved meanwhile kept, and ours with it.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_close_that_waited_closes_once_the_other_program_is_done() {
     let (vault, data, mut app) = with_a_change_to_save("quit-lock-through");
     let mut win = Win::new();
@@ -806,6 +809,7 @@ fn a_close_that_waited_closes_once_the_other_program_is_done() {
 /// frame, and eframe's last save does not wait for the lock either; nothing is written over
 /// the lock the other program holds.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn quit_anyway_closes_at_once_while_another_program_holds_the_settings() {
     let (_vault, data, mut app) = with_a_change_to_save("quit-lock-anyway");
     let before = fs::read(data.join("settings.json")).unwrap();
@@ -828,6 +832,7 @@ fn quit_anyway_closes_at_once_while_another_program_holds_the_settings() {
 /// about as any save that failed, with why; "Try again" waits anew, and closes once the
 /// lock is free.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_lock_never_let_go_is_asked_about_and_try_again_waits_anew() {
     let (vault, data, mut app) = with_a_change_to_save("quit-lock-long");
     let mut win = Win::new();

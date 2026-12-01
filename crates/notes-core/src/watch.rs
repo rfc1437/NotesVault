@@ -129,6 +129,7 @@ mod tests {
 
     /// The system watcher itself: a write inside a subfolder reaches the queue.
     #[test]
+    #[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
     fn system_reports_changes() {
         let dir = std::env::temp_dir().join(format!("nv-watch-sys-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

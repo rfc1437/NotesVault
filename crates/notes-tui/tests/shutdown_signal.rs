@@ -157,6 +157,7 @@ fn root(name: &str) -> PathBuf {
 
 /// All can be saved: a signal to end saves the edit and ends the program well, and so does `q`.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_signal_to_a_running_app_saves_and_ends_well() {
     let root = root("shutdown-well");
     for (n, sig) in [Some(libc::SIGTERM), Some(libc::SIGHUP), Some(libc::SIGINT), None].into_iter().enumerate() {
@@ -257,6 +258,7 @@ fn a_signal_with_an_edit_that_can_be_kept_nowhere_ends_as_a_failure() {
 /// failed nothing it was not told to give up), the edit saved, the settings not written.
 /// With the obstacle gone, `q` in the question saves them and ends.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
     let root = root("quit-held");
     for (n, unblock) in [false, true].into_iter().enumerate() {
@@ -309,6 +311,7 @@ fn a_quit_held_back_ends_by_y_only_or_once_all_is_saved() {
 /// it no more, and a `y` there gives nothing up either. Made large again, it shows the
 /// question anew, and that is what the `y` answers.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_y_typed_ahead_of_the_question_ends_nothing_on_a_real_terminal() {
     let root = root("quit-typed-ahead");
     let mut run = Run::start(&root, "0");
@@ -380,6 +383,7 @@ fn another_program_holds_the_settings() {
 /// is typed. `q` again waits again, and when the other program has saved and let go, the
 /// program ends well by itself: the edit saved, and the settings holding what both wrote.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_quit_takes_keys_while_another_program_holds_the_settings() {
     use notes_core::test_hooks::Peer;
     let root = root("quit-lock");
@@ -429,6 +433,7 @@ fn a_quit_takes_keys_while_another_program_holds_the_settings() {
 /// file after a new start), and what the folder says stays; with that gone the program
 /// leaves well, and the vault opened anew lists the copy for the file in its file recovery.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_stop_and_a_quit_keep_a_long_paths_edit_only_where_the_file_recovery_finds_it() {
     use notes_core::paths::path_bytes;
     use notes_core::snapshots::{SNAP_PATH, snap_key};
@@ -510,6 +515,7 @@ fn a_stop_and_a_quit_keep_a_long_paths_edit_only_where_the_file_recovery_finds_i
 /// neither stopped nor left and writes nothing there; once the folder can be listed, `q`
 /// leaves well with the edit in one copy, which the vault opened anew lists for the file.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_stop_and_a_quit_are_held_while_the_snapshots_of_the_note_cannot_be_listed() {
     use notes_core::snapshots::snap_key;
     use notes_core::test_hooks::DATA_DIR;

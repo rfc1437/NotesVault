@@ -15,6 +15,12 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# The tests that depend on real time (they wait, measure how long something took, or run
+# against another process that holds a lock) are run only with this: `cargo test` alone runs
+# none of them, so that it never fails for a machine that is busy.
+timing-tests = []
+
 [dependencies]
 # what the app and this program tell each other (`notes_core::script::proto`)
 notes-core.workspace = true

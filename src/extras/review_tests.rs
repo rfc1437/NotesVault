@@ -277,6 +277,7 @@ fn editing_empty_quoted_key_preserves_its_yaml_name() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn rename_cost_is_independent_of_attachment_position() {
     let measure = |index: usize| {
         let mut app = App::new();

@@ -214,6 +214,7 @@ changed and how to take a new upstream version.
 cargo run --release        # start the app
 cargo build --release      # all three programs: target/release/notes-vault, notes-vault-tui and notes-vault-script
 cargo test                 # the tests of all four crates
+cargo test --workspace --features timing-tests   # also the tests that depend on real time (waits, locks held by another process)
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
 cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program

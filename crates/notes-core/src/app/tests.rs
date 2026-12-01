@@ -1033,6 +1033,7 @@ fn an_app_that_ends_tries_the_edits_and_the_settings_each_for_itself() {
 /// said as what it is, nothing is written without the lock, and nothing is left to look
 /// again. Let go of within it, they are written, with what the other program saved.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn an_end_waits_for_the_lock_as_long_as_it_is_given() {
     use crate::test_hooks::Peer;
     let dir = Dir::new("end-lock");
@@ -1113,6 +1114,7 @@ const PEER: &str = "app::tests::another_program_holds_the_settings";
 /// again by itself (`tick`); once the other program has let go, the save is made, into the
 /// file as that program left it: what it wrote under its lock is kept, and so is ours.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_quit_does_not_wait_for_a_lock_another_program_holds() {
     use crate::test_hooks::Peer;
     let dir = Dir::new("lock-held");
@@ -1168,6 +1170,7 @@ fn a_quit_does_not_wait_for_a_lock_another_program_holds() {
 /// anew, and writes once the lock is free. A frontend that cannot look again (it is being
 /// stopped, or ends) does wait for the lock, and has it when the other program lets go.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_lock_held_for_too_long_fails_the_save_and_a_stop_waits_for_it() {
     use crate::test_hooks::Peer;
     let dir = Dir::new("lock-long");

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_signal_while_the_app_starts_gives_the_terminal_back() {
     let root = std::env::temp_dir().join(format!("nv-tui-startup-signal-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);

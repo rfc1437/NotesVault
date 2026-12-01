@@ -549,6 +549,7 @@ mod tests {
     /// turn of the loop waits until midnight and no longer, and has the view of the new day
     /// drawn. For a view that reads no clock the loop has nothing to wake for.
     #[test]
+    #[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
     fn the_loop_wakes_at_midnight_for_a_view_of_today() {
         use notes_core::clock::TEST_NOW;
         let clock = |at: &str| TEST_NOW.with(|n| *n.borrow_mut() = Some(at.parse().unwrap()));
@@ -584,6 +585,7 @@ mod tests {
     /// A view of the time, drawn in one second; the next second comes before the loop waits:
     /// the turn does not wait for the one after it (or a key), it draws the second it is.
     #[test]
+    #[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
     fn the_loop_does_not_wait_for_a_second_that_went_by() {
         use notes_core::clock::TEST_NOW;
         let clock = |at: &str| TEST_NOW.with(|n| *n.borrow_mut() = Some(at.parse().unwrap()));
@@ -1005,6 +1007,7 @@ mod tests {
     /// and it ends once the other program has saved and let go, nothing of either lost.
     /// A signal to end meanwhile cannot look again: it waits for the lock, and saves.
     #[test]
+    #[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
     fn the_loop_takes_input_while_another_program_holds_the_settings() {
         use crate::tests::key;
         use crossterm::event::{KeyCode, KeyModifiers};

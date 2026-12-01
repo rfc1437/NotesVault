@@ -458,6 +458,7 @@ fn a_save_keeps_keys_and_files_that_came_after_the_load() {
 
 /// A save waits for the lock another program holds, and is whole once it has it.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_save_waits_for_the_lock() {
     let d = Dir::new("lock");
     Store::at(&d.0).save(&sample()).unwrap();
@@ -485,6 +486,7 @@ fn a_save_waits_for_the_lock() {
 /// file is as it was, also one that program left damaged meanwhile, which is not kept aside
 /// either. Once the lock is free the same save keeps the damaged file aside and writes.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_save_that_does_not_wait_does_nothing_without_the_lock() {
     use crate::test_hooks::Peer;
     let d = Dir::new("lock-no-wait");
@@ -539,6 +541,7 @@ fn a_second_process_saves() {
 /// A second process and two more stores in this one, each loaded once and saving again and
 /// again against the others: at the end every change of every one of them is in the file.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn programs_at_the_same_time_lose_no_change() {
     let d = Dir::new("processes");
     let mut first = sample();
@@ -682,6 +685,7 @@ fn a_save_without_the_lock_replaces_nothing() {
 /// save fails at once, replaces nothing, and goes through once a regular file can be there.
 #[cfg(unix)]
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_pipe_as_the_lock_file_is_not_waited_for() {
     let d = Dir::new("lock-pipe");
     // a lock file that is not there yet is made, as a regular file

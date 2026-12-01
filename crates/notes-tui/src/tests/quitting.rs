@@ -205,6 +205,7 @@ fn what_is_done_after_such_a_start_is_saved_and_holds_the_quit() {
 /// that message was dismissed), not while their save waits for another program (said in
 /// its place), and not while an edit waits for the answer to a conflict.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn save_now_says_all_saved_only_where_all_is() {
     let said = |app: &App| app.msg.as_ref().map(|m| m.text.clone()).unwrap_or_default();
     // the settings could not be written
@@ -377,6 +378,7 @@ const SOON: Duration = Duration::from_secs(2);
 /// other program lets go (nothing of either program is lost), and the app has not quit:
 /// that was given up. The next `q` leaves.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_quit_does_not_wait_for_another_program_and_can_be_given_up() {
     let (d, mut app, data) = with_a_change_to_save("quit-lock-esc");
     let before = fs::read(data.join("settings.json")).unwrap();
@@ -419,6 +421,7 @@ fn a_quit_does_not_wait_for_another_program_and_can_be_given_up() {
 /// A quit that waits for another program leaves by itself once the settings are written:
 /// with what that program saved meanwhile kept, and ours with it.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_quit_that_waited_leaves_once_the_other_program_is_done() {
     let (d, mut app, data) = with_a_change_to_save("quit-lock-through");
     let peer = Peer::hold(&data, PEER);
@@ -437,6 +440,7 @@ fn a_quit_that_waited_leaves_once_the_other_program_is_done() {
 /// `y` while the quit waits is the user's word: the app leaves at once, without the
 /// settings, and writes nothing over the lock the other program holds.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn y_leaves_at_once_while_another_program_holds_the_settings() {
     let (_d, mut app, data) = with_a_change_to_save("quit-lock-y");
     let before = fs::read(data.join("settings.json")).unwrap();
@@ -459,6 +463,7 @@ fn y_leaves_at_once_while_another_program_holds_the_settings() {
 /// about as any save that failed (with why), and `q` tries again, which waits anew and goes
 /// through once the lock is free.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_lock_never_let_go_is_asked_about_and_q_tries_again() {
     let (d, mut app, data) = with_a_change_to_save("quit-lock-long");
     let peer = Peer::hold(&data, PEER);
@@ -604,6 +609,7 @@ fn y_gives_up_only_the_files_the_question_named() {
 /// asks for no lock; settings that cannot be written are said, in place of “All saved.”,
 /// and written by the next save that can; a lock another program holds is not waited for.
 #[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn save_now_writes_the_tabs_and_the_settings() {
     let said = |app: &App| app.msg.as_ref().map(|m| m.text.clone()).unwrap_or_default();
     let tabs = |d: &Dir| Store::at(d.0.join("data")).load().0.sessions.get(&d.vault()).cloned().unwrap_or_default();

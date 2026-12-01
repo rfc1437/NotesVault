@@ -9,6 +9,12 @@ readme = "README.md"
 publish = false
 default-run = "notes-vault"
 
+[features]
+# The tests that depend on real time (they wait, measure how long something took, or run
+# against another process that holds a lock) are run only with this: `cargo test` alone runs
+# none of them, so that it never fails for a machine that is busy.
+timing-tests = []
+
 [dependencies]
 notes-core.workspace = true
 # the terminal frontend (`--tui`); no window is made for it
