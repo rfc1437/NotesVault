@@ -315,10 +315,20 @@ fn wrap(text: &str, size: f32, width: f32, mono: bool) -> Vec<String> {
 
 /// The PDF file for a note.
 pub fn pdf(title: &str, md: &str) -> Vec<u8> {
+    pdf_of(&[(title, md)])
+}
+
+/// One PDF file for several notes (title, text), each beginning on a page of its own.
+pub fn pdf_of(notes: &[(&str, &str)]) -> Vec<u8> {
     // page contents
     let mut pages: Vec<String> = vec![String::new()];
     let mut y = H - MARGIN;
-    for (font, size, indent, text, before) in layout(title, md) {
+    let lines = notes.iter().enumerate().flat_map(|(i, (title, md))| layout(title, md).into_iter().enumerate().map(move |(l, line)| (i > 0 && l == 0, line)));
+    for (new_page, (font, size, indent, text, before)) in lines {
+        if new_page {
+            pages.push(String::new());
+            y = H - MARGIN;
+        }
         let mono = matches!(font, Font::Mono);
         y -= before;
         for l in wrap(&text, size, W - 2.0 * MARGIN - indent, mono) {

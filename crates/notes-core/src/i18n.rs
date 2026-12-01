@@ -697,6 +697,7 @@ static DE: &[(&str, &str)] = &[
     ("The script runner ended unexpectedly (exit code {}).", "Das Programm, das Skripte ausführt, endete unerwartet (Exit-Code {})."),
     ("The script runner ended unexpectedly.", "Das Programm, das Skripte ausführt, endete unerwartet."),
     ("The script runner “{}” could not be started", "Das Programm „{}“, das Skripte ausführt, konnte nicht gestartet werden"),
+    ("The script wants to merge “{}” into another note.", "Das Skript möchte „{}“ mit einer anderen Notiz zusammenführen."),
     ("The script wants to move “{}” to the trash.", "Das Skript möchte „{}“ in den Papierkorb verschieben."),
     ("The script wants to move “{}”.", "Das Skript möchte „{}“ verschieben."),
     ("The script wants to rename “{}”.", "Das Skript möchte „{}“ umbenennen."),

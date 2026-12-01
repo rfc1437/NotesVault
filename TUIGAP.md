@@ -191,7 +191,9 @@ whether that is a limit of a terminal or something not built yet.
   it are followed with `n` and `Enter`. Before a script renames, moves or trashes, the output
   tab asks (`"The script wants to …"`): `y` allows it for this run, `s` stops the script.
   Scripts run in the same sandbox as in the window (`notes-vault-script`, which must stand
-  next to `notes-vault-tui`); the `vault` module and its limits are the core's.
+  next to `notes-vault-tui`); the `vault` module and its limits are the same (`notes-script`),
+  so a script exports notes as PDF here too (`vault.export_pdf`), which the terminal app has no
+  command for.
 - **Partial — editing.** A script opens as a listing in a frame (`"Script — r runs it; i, e edit"`).
   `i` and `e` edit it in the vim-style editor: `Enter` keeps the indentation of the line (four
   blanks deeper after a `:`), `Tab` types blanks up to the next step of four. The Python is

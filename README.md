@@ -84,8 +84,10 @@ names the pages with the details.
 
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax
-  colours and run with one click. A script lists, reads and searches the notes through its `vault` module, and creates
-  and changes notes the way a command does.
+  colours and run with one click. A script lists, reads and searches the notes through its
+  `vault` module, and creates and changes notes the way a command does. It reads the rows of
+  a base, makes bases and canvases and changes their views, cards and arrows, and exports
+  notes as PDF.
 - What a script prints is shown in an output tab as Markdown, block by block while it runs:
   links in it can be clicked. The output is not saved.
 - Scripts run in a sandbox (the [Monty](https://github.com/pydantic/monty) interpreter, in a

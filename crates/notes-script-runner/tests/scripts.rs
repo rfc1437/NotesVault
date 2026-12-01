@@ -386,3 +386,206 @@ fn a_new_script_runs() {
     let fx = app.run(Command::RunScript(Some("One.md".into())));
     assert!(matches!(fx.as_slice(), [Effect::Error { .. }]), "{fx:?}");
 }
+
+const BOOKS: &[(&str, &str)] = &[
+    ("Books/Dune.md", "---\ntags: [book]\nstatus: read\npages: 600\n---\n# Dune\n## Notes\n- [ ] lend it\n"),
+    ("Books/Emma.md", "---\ntags: [book]\nstatus: open\npages: 450\n---\nSee [[Dune]].\n"),
+    ("Books/Ulysses.md", "---\ntags: [book]\nstatus: open\npages: 730\n---\n"),
+    ("Templates/Review.md", "## Review of {{title}}\n"),
+    ("Library.base", "filters:\n  and:\n    - file.hasTag(\"book\")\nformulas:\n  long: pages > 500\nviews:\n  - type: table\n    name: All\n    order:\n      - file.name\n      - status\n      - pages\n      - formula.long\n    sort:\n      - property: pages\n        direction: DESC\n  - type: table\n    name: By status\n    order:\n      - file.name\n    groupBy:\n      property: status\n      direction: ASC\n"),
+    ("Board.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"first\",\"x\":10,\"y\":20,\"width\":250,\"height\":60,\"mine\":1}],\"edges\":[]}"),
+];
+
+/// A script reads what the app knows besides the text of the notes: the folders, whether
+/// something is there, what a file is, the headings, the templates and the bookmarks.
+#[test]
+fn a_script_reads_folders_files_and_headings() {
+    let mut app = App::new("reads-more", BOOKS);
+    let (out, state) = app.script(
+        "Scripts/more.py",
+        r#"import vault
+print(vault.folders())
+print(vault.exists("Books"), vault.exists("Books/Dune.md"), vault.exists("Library.base"), vault.exists("Nope.md"))
+i = vault.info("Books/Emma.md")
+print(i["path"], i["name"], i["folder"], i["ext"], i["size"], i["tags"], i["links"], len(i["modified"]))
+print(vault.info("Board.canvas")["ext"])
+print(vault.headings("Books/Dune.md"))
+print(vault.templates())
+vault.bookmark("Books/Dune.md")
+vault.bookmark("Library.base")
+vault.bookmark("Library.base", False)
+vault.bookmark("Books/Dune.md")
+print(vault.bookmarks())
+try:
+    vault.info("Books")
+except ValueError as e:
+    print("folder:", e)
+"#,
+    );
+    assert_eq!(state, State::Done, "{out}");
+    assert_eq!(out, "['Books', 'Scripts', 'Templates']\nTrue True True False\nBooks/Emma.md Emma Books md 59 ['#book'] ['Dune'] 19\ncanvas\n[{'level': 1, 'line': 5, 'text': 'Dune'}, {'level': 2, 'line': 6, 'text': 'Notes'}]\n['Templates/Review.md']\n['Books/Dune.md']\nfolder: 'Books' is a folder\n");
+}
+
+/// The small changes a command makes are a script's to make: folders, today's note and a
+/// note named by the time, a template, a task, and notes as one PDF, which replaces nothing.
+#[test]
+fn a_script_makes_folders_notes_and_a_pdf() {
+    let mut app = App::new("makes", BOOKS);
+    let tabs = app.core.ws.tabs.len();
+    let (out, state) = app.script(
+        "Scripts/make.py",
+        r#"import vault
+print(vault.create_folder("Out/Deep"), vault.create_folder("Out/Deep"), vault.exists("Out/Deep"))
+try:
+    vault.create_folder("Library.base")
+except FileExistsError as e:
+    print("no folder:", e)
+today = vault.daily()
+print(today == vault.daily(), vault.exists(today), today.endswith(".md"))
+stamp = vault.unique_note()
+print(vault.exists(stamp), stamp != today)
+vault.insert_template("Books/Emma.md", "Templates/Review.md")
+print(vault.read("Books/Emma.md").endswith('## Review of Emma\n'))
+print(vault.toggle_task("Books/Dune.md", 7), vault.toggle_task("Books/Dune.md", 7), vault.toggle_task("Books/Dune.md", 7))
+try:
+    vault.toggle_task("Books/Dune.md", 5)
+except ValueError as e:
+    print("no task:", e)
+print(vault.export_pdf("Books/Dune.md", "Out/Dune.pdf"))
+print(vault.export_pdf(["Books/Dune.md", "Books/Emma.md"], "Out/Both.pdf"))
+try:
+    vault.export_pdf("Books/Dune.md", "Out/Dune.pdf")
+except FileExistsError as e:
+    print("kept:", e)
+print(sorted(f for f in vault.files() if f.endswith(".pdf")))
+"#,
+    );
+    assert_eq!(state, State::Done, "{out}");
+    assert_eq!(out, "Out/Deep Out/Deep True\nno folder: 'Library.base' is there already, and is no folder\nTrue True True\nTrue True\nTrue\nTrue False True\nno task: line 5 of 'Books/Dune.md' is no task\nOut/Dune.pdf\nOut/Both.pdf\nkept: 'Out/Dune.pdf' is there already\n['Out/Both.pdf', 'Out/Dune.pdf']\n");
+    assert!(app.disk("Books/Dune.md").contains("- [x] lend it"), "{}", app.disk("Books/Dune.md"));
+    let pdf = |name: &str| fs::read(app.root.join("V/Out").join(name)).unwrap();
+    assert!(pdf("Dune.pdf").starts_with(b"%PDF-") && pdf("Both.pdf").len() > pdf("Dune.pdf").len());
+    let pages = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).matches("/Type /Page ").count();
+    assert_eq!((pages(pdf("Dune.pdf")), pages(pdf("Both.pdf"))), (1, 2), "each note begins a page");
+    assert_eq!(app.core.ws.tabs.len(), tabs + 1, "nothing a script made is opened");
+}
+
+/// A merge takes a note away: it is asked for like a rename, and done as the command does it.
+#[test]
+fn a_script_asks_before_it_merges() {
+    let mut app = App::new("merges", BOOKS);
+    let rel = "Scripts/merge.py";
+    let (_, state) = app.script(rel, "import vault\nprint(vault.merge(\"Books/Ulysses.md\", \"Books/Emma.md\"))\nprint(vault.exists(\"Books/Ulysses.md\"))\n");
+    assert_eq!(state, State::Asking("The script wants to merge “Books/Ulysses.md” into another note.".into()));
+    app.run(Command::AllowScript { rel: rel.into(), allow: true });
+    app.settle(rel);
+    let (out, state) = app.shown(rel);
+    assert_eq!((out.as_str(), state), ("Books/Emma.md\nFalse\n", State::Done));
+}
+
+/// The rows of a base are a script's as the app shows them: filtered, sorted and grouped by
+/// the base, with its formulas, for a view by name or place, and for a base that is no file.
+#[test]
+fn a_script_reads_the_rows_of_a_base() {
+    let mut app = App::new("base-rows", BOOKS);
+    let (out, state) = app.script(
+        "Scripts/rows.py",
+        r#"import vault
+b = vault.base("Library.base")
+print(b["view"], b["columns"], b["total"], b["errors"])
+for r in b["rows"]:
+    print(r["file.path"], r["file.name"], r["status"], r["pages"], r["formula.long"])
+g = vault.base("Library.base", "By status")
+print([(x["label"], [r["file.name"] for r in x["rows"]]) for x in g["groups"]])
+print(vault.base("Library.base", 1)["view"], len(b["groups"]), b["groups"][0]["label"])
+q = vault.query("filters: pages < 500\nviews:\n  - type: table\n    name: Short\n    order: [file.name, pages]\n")
+print(q["view"], [(r["file.name"], r["pages"]) for r in q["rows"]])
+print(vault.base_csv("Library.base"))
+print(vault.base_markdown("Library.base", "By status"))
+print([(v["name"], v["type"], v.get("sort"), v.get("groupBy")) for v in vault.base_views("Library.base")])
+for bad in [lambda: vault.base("Library.base", "Nope"), lambda: vault.base("Books/Dune.md"), lambda: vault.query("filters: pages <")]:
+    try:
+        bad()
+    except ValueError as e:
+        print("no:", e)
+"#,
+    );
+    assert_eq!(state, State::Done, "{out}");
+    // (`file.name` is the name with its extension, as a formula of a base sees it)
+    assert!(out.starts_with("All ['file.name', 'status', 'pages', 'formula.long'] 3 []\nBooks/Ulysses.md Ulysses.md open 730 True\nBooks/Dune.md Dune.md read 600 True\nBooks/Emma.md Emma.md open 450 False\n[('open', ['Emma.md', 'Ulysses.md']), ('read', ['Dune.md'])]\nBy status 1 None\nShort [('Emma.md', 450)]\n"), "{out}");
+    assert!(out.contains("file name,status,pages,long\nUlysses,open,730,true\nDune,read,600,true\nEmma,open,450,false\n"), "{out}");
+    assert!(out.contains("| [[Emma]] |") && out.contains("[('All', 'table', [{'direction': 'DESC', 'property': 'pages'}], None), ('By status', 'table', None, {'direction': 'ASC', 'property': 'status'})]"), "{out}");
+    assert!(out.contains("no: base(): the base has no view 'Nope'\nno: 'Books/Dune.md' is no .base file\nno: "), "{out}");
+}
+
+/// A script makes a base and gives it views, a filter and a formula: in the YAML of its
+/// file, with what the file holds besides kept, and without being asked for (nothing is
+/// taken away that a view of the app could not take away). What is no filter is refused.
+#[test]
+fn a_script_makes_and_changes_a_base() {
+    let mut app = App::new("base-edit", BOOKS);
+    let (out, state) = app.script(
+        "Scripts/base.py",
+        r#"import vault
+print(vault.create_base("Out/Reading.base"))
+vault.set_base_filter("Out/Reading.base", {"and": ["file.hasTag(\"book\")", "status == \"open\""]})
+vault.set_formula("Out/Reading.base", "hours", "pages / 40")
+vault.add_view("Out/Reading.base", "Long first", options={"order": ["file.name", "pages", "formula.hours"], "sort": [{"property": "pages", "direction": "DESC"}], "limit": 1})
+vault.set_view("Out/Reading.base", "Table", {"order": ["file.name", "status"], "groupBy": {"property": "status", "direction": "ASC"}})
+print([v["name"] for v in vault.base_views("Out/Reading.base")])
+print([(r["file.name"], r["pages"], r["formula.hours"]) for r in vault.base("Out/Reading.base", "Long first")["rows"]])
+print([r["file.name"] for r in vault.base("Out/Reading.base")["rows"]])
+vault.set_view("Out/Reading.base", "Long first", {"limit": None})
+vault.remove_view("Out/Reading.base", "Table")
+vault.set_formula("Out/Reading.base", "hours", None)
+print([(v["name"], v.get("limit")) for v in vault.base_views("Out/Reading.base")])
+for bad in [lambda: vault.set_base_filter("Out/Reading.base", "pages <"), lambda: vault.add_view("Out/Reading.base", "Long first"), lambda: vault.set_formula("Out/Reading.base", "x", "(")]:
+    try:
+        bad()
+    except ValueError as e:
+        print("no:", e)
+vault.set_view("Library.base", "All", {"limit": 2})
+print(len(vault.base("Library.base")["rows"]))
+"#,
+    );
+    assert_eq!(state, State::Done, "{out}");
+    assert!(out.starts_with("Out/Reading.base\n['Table', 'Long first']\n[('Ulysses.md', 730, 18.25)]\n['Emma.md', 'Ulysses.md']\n[('Long first', None)]\nno: "), "{out}");
+    assert_eq!(out.matches("no: ").count(), 3, "{out}");
+    assert!(out.ends_with("\n2\n"), "{out}");
+    let text = app.disk("Out/Reading.base");
+    assert!(text.contains("filters:\n  and:") && text.contains("name: Long first") && !text.contains("formulas:") && !text.contains("limit") && !text.contains("name: Table"), "{text}");
+    // the base that was there keeps what the script did not name
+    let library = app.disk("Library.base");
+    assert!(library.contains("limit: 2") && library.contains("long: pages > 500") && library.contains("name: By status"), "{library}");
+}
+
+/// A script makes a canvas, puts cards on it and connects them; a canvas that is there
+/// keeps what the app does not know of it.
+#[test]
+fn a_script_draws_on_a_canvas() {
+    let mut app = App::new("canvas", BOOKS);
+    let (out, state) = app.script(
+        "Scripts/canvas.py",
+        r#"import vault
+print(vault.create_canvas("Out/Map.canvas"))
+a = vault.canvas_add("Out/Map.canvas", text="Start")
+b = vault.canvas_add("Out/Map.canvas", file="Books/Dune.md", x=400, y=0, color="2")
+g = vault.canvas_add("Out/Map.canvas", label="Group", width=900)
+e = vault.canvas_connect("Out/Map.canvas", a, b, label="reads")
+c = vault.canvas("Out/Map.canvas")
+print([(n["type"], n["x"], n["y"], n["width"], n["height"]) for n in c["nodes"]])
+print([(x["fromNode"] == a, x["toNode"] == b, x["label"], x["id"] == e) for x in c["edges"]])
+print(c["nodes"][1]["file"], c["nodes"][1]["color"], c["nodes"][2]["label"])
+vault.canvas_add("Board.canvas", url="https://example.org")
+print([(n["type"], n["y"]) for n in vault.canvas("Board.canvas")["nodes"]], vault.canvas("Board.canvas")["nodes"][0]["mine"])
+for bad in [lambda: vault.canvas_add("Out/Map.canvas"), lambda: vault.canvas_add("Out/Map.canvas", file="Nope.md"), lambda: vault.canvas_connect("Out/Map.canvas", a, "nope"), lambda: vault.canvas("Library.base")]:
+    try:
+        bad()
+    except (ValueError, FileNotFoundError) as e:
+        print("no:", type(e).__name__)
+"#,
+    );
+    assert_eq!(state, State::Done, "{out}");
+    assert_eq!(out, "Out/Map.canvas\n[('text', 0, 0, 250, 60), ('file', 400, 0, 400, 400), ('group', 0, 440, 900, 300)]\n[(True, True, 'reads', True)]\nBooks/Dune.md 2 Group\n[('text', 20), ('link', 120)] 1\nno: ValueError\nno: FileNotFoundError\nno: ValueError\nno: ValueError\n");
+    assert!(app.disk("Board.canvas").contains("\"mine\": 1"), "{}", app.disk("Board.canvas"));
+}

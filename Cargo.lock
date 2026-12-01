@@ -3870,6 +3870,7 @@ dependencies = [
  "ruff_python_parser",
  "serde",
  "serde_json",
+ "yaml-rust2",
 ]
 
 [[package]]

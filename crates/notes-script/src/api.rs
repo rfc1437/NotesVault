@@ -17,20 +17,23 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod bases;
+mod canvas;
+
 /// An exception for the script: its Python type, and its message.
-type Raise = (&'static str, String);
+pub(crate) type Raise = (&'static str, String);
 
 /// How long one frame goes on answering a script that calls again at once.
 const BUDGET: Duration = Duration::from_millis(8);
 
 /// The arguments of a call, by the names of its parameters: given in their order or by name.
-struct Args<'a> {
+pub(crate) struct Args<'a> {
     call: &'a Call,
     names: &'static [&'static str],
 }
 
 impl<'a> Args<'a> {
-    fn new(call: &'a Call, names: &'static [&'static str]) -> Result<Self, Raise> {
+    pub(crate) fn new(call: &'a Call, names: &'static [&'static str]) -> Result<Self, Raise> {
         let f = &call.name;
         if call.args.len() > names.len() {
             return Err(("TypeError", format!("{f}() takes {} arguments but {} were given", names.len(), call.args.len())));
@@ -45,29 +48,50 @@ impl<'a> Args<'a> {
         Ok(Args { call, names })
     }
 
-    fn get(&self, name: &str) -> Option<&'a Value> {
+    /// The argument `name` as it is given, `None` too.
+    fn given(&self, name: &str) -> Option<&'a Value> {
         let i = self.names.iter().position(|n| *n == name)?;
         self.call.args.get(i).or_else(|| self.call.kwargs.get(name))
     }
 
-    fn need(&self, name: &str) -> Result<&'a Value, Raise> {
-        self.get(name).ok_or_else(|| ("TypeError", format!("{}() missing required argument '{name}'", self.call.name)))
+    /// The argument `name`, where it is given and not `None`: one that need not be.
+    pub(crate) fn get(&self, name: &str) -> Option<&'a Value> {
+        self.given(name).filter(|v| !v.is_null())
     }
 
-    fn str(&self, name: &str) -> Result<&'a str, Raise> {
+    pub(crate) fn need(&self, name: &str) -> Result<&'a Value, Raise> {
+        self.given(name).ok_or_else(|| ("TypeError", format!("{}() missing required argument '{name}'", self.call.name)))
+    }
+
+    pub(crate) fn str(&self, name: &str) -> Result<&'a str, Raise> {
         self.need(name)?.as_str().ok_or_else(|| ("TypeError", format!("{}(): '{name}' must be a str", self.call.name)))
     }
 
     /// A file or folder of the vault (`rel_arg`).
-    fn path(&self, name: &str) -> Result<PathBuf, Raise> {
+    pub(crate) fn path(&self, name: &str) -> Result<PathBuf, Raise> {
         rel_arg(self.str(name)?)
+    }
+
+    /// A text that need not be given.
+    pub(crate) fn opt_str(&self, name: &str) -> Result<Option<&'a str>, Raise> {
+        self.get(name).map(|v| v.as_str().ok_or_else(|| ("TypeError", format!("{}(): '{name}' must be a str", self.call.name)))).transpose()
+    }
+
+    /// A number that need not be given.
+    pub(crate) fn opt_num(&self, name: &str) -> Result<Option<f64>, Raise> {
+        self.get(name).map(|v| v.as_f64().ok_or_else(|| ("TypeError", format!("{}(): '{name}' must be a number", self.call.name)))).transpose()
+    }
+
+    /// A line of a note, from 0, that need not be given.
+    pub(crate) fn opt_line(&self, name: &str) -> Result<Option<usize>, Raise> {
+        self.get(name).map(|v| v.as_u64().map(|n| n as usize).ok_or_else(|| ("TypeError", format!("{}(): '{name}' must be an int, from 0", self.call.name)))).transpose()
     }
 }
 
 /// The path in the vault a script names: with `/` between its folders, as the app's own
 /// paths are told to it; as the script's own `open()` sees it under `/vault`, too. It stays
 /// inside the vault, and names nothing the vault does not list (`.obsidian`, `.trash`).
-fn rel_arg(text: &str) -> Result<PathBuf, Raise> {
+pub(crate) fn rel_arg(text: &str) -> Result<PathBuf, Raise> {
     let t = text.strip_prefix("/vault/").unwrap_or(text).trim_matches('/');
     let rel: PathBuf = t.split(['/', '\\']).collect();
     if !inside(&rel) || t.split(['/', '\\']).any(|part| part.is_empty() || part.starts_with('.')) {
@@ -81,7 +105,7 @@ fn folder_arg(text: &str) -> Result<PathBuf, Raise> {
     if text.trim_matches('/').is_empty() { Ok(PathBuf::new()) } else { rel_arg(text) }
 }
 
-fn missing(rel: &Path) -> Raise {
+pub(crate) fn missing(rel: &Path) -> Raise {
     ("FileNotFoundError", format!("no such file in the vault: '{}'", rel_str(rel)))
 }
 
@@ -184,6 +208,7 @@ fn asks(core: &Core, call: &Call) -> Option<String> {
         "rename" => tr("The script wants to rename “{}”.").replace("{}", &name),
         "move" => tr("The script wants to move “{}”.").replace("{}", &name),
         "trash" => tr("The script wants to move “{}” to the trash.").replace("{}", &name),
+        "merge" => tr("The script wants to merge “{}” into another note.").replace("{}", &name),
         "write" if first.as_deref().is_some_and(|rel| core.vault.note(rel).is_none() && core.vault.files.iter().any(|f| f == rel)) => tr("The script wants to replace “{}”.").replace("{}", &name),
         _ => return None,
     })
@@ -192,7 +217,7 @@ fn asks(core: &Core, call: &Call) -> Option<String> {
 /// What came of a change a script asked for is taken in as that of any command, but for
 /// what would show itself: a file it made is not opened in a tab, and what failed is
 /// the script's to hear of, as an exception, not the user's to click away.
-fn settle_quiet(core: &mut Core, fx: Vec<Effect>, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
+pub(crate) fn settle_quiet(core: &mut Core, fx: Vec<Effect>, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
     let mut failed = None;
     let fx: Vec<Effect> = fx
         .into_iter()
@@ -210,7 +235,7 @@ fn settle_quiet(core: &mut Core, fx: Vec<Effect>, docs: &mut dyn Docs, out: &mut
 }
 
 /// A note the script names, which must be there and readable.
-fn note_arg(core: &Core, rel: &Path) -> Result<(), Raise> {
+pub(crate) fn note_arg(core: &Core, rel: &Path) -> Result<(), Raise> {
     if core.vault.note(rel).is_none() {
         return Err(if core.vault.files.iter().any(|f| f == rel) { ("ValueError", format!("'{}' is no note", rel_str(rel))) } else { missing(rel) });
     }
@@ -244,15 +269,7 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
             if let Some(n) = core.vault.note(&rel) {
                 return Ok(Value::String(n.text.clone()));
             }
-            if !core.vault.files.contains(&rel) {
-                return Err(missing(&rel));
-            }
-            // (an open canvas, base or script as its tab shows it)
-            let text = docs.text(&rel).map(Ok).or_else(|| core.vault.folder().map(|v| notes_core::fs::read_text(&v.join(&rel))));
-            match text {
-                Some(Ok(t)) => Ok(Value::String(t)),
-                _ => Err(("ValueError", format!("'{}' is no text file", rel_str(&rel)))),
-            }
+            doc_text(core, &rel, docs).map(Value::String)
         }
         "search" => {
             let a = Args::new(call, &["query"])?;
@@ -310,11 +327,7 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
                 out.push(Effect::StopEditing);
                 out.extend(core.flush(docs));
             } else if core.vault.files.contains(&rel) {
-                let (written, fx) = core.vault.restore(&rel, text, docs);
-                settle_quiet(core, fx, docs, out)?;
-                if !written {
-                    return Err(("OSError", format!("'{}' could not be written", rel_str(&rel))));
-                }
+                rewrite(core, &rel, text, docs, out)?;
             } else {
                 return make(core, &rel, text, docs, out);
             }
@@ -364,12 +377,144 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
             Ok(Value::Null)
         }
         "open" => {
-            let rel = Args::new(call, &["path"])?.path("path")?;
+            let a = Args::new(call, &["path", "line"])?;
+            let rel = a.path("path")?;
             if core.vault.note(&rel).is_none() && !core.vault.files.contains(&rel) {
                 return Err(missing(&rel));
             }
-            out.extend(core.run(Command::Open { rel, new_tab: true }, docs));
+            let cmd = match a.opt_line("line")? {
+                Some(line) => Command::OpenAt { rel, line, new_tab: true },
+                None => Command::Open { rel, new_tab: true },
+            };
+            out.extend(core.run(cmd, docs));
             Ok(Value::Null)
+        }
+        "folders" => {
+            Args::new(call, &[])?;
+            Ok(paths(&mut core.vault.folders.iter()))
+        }
+        "exists" => {
+            let rel = Args::new(call, &["path"])?.path("path")?;
+            Ok(json!(listed(core, &rel).is_ok()))
+        }
+        "create_folder" => {
+            let rel = Args::new(call, &["path"])?.path("path")?;
+            let Some(at) = core.vault.folder().map(|v| v.join(&rel)) else { return Err(("OSError", "no vault is open".to_string())) };
+            if !at.is_dir() {
+                if std::fs::symlink_metadata(&at).is_ok() {
+                    return Err(("FileExistsError", format!("'{}' is there already, and is no folder", rel_str(&rel))));
+                }
+                std::fs::create_dir_all(&at).map_err(|e| ("OSError", format!("'{}' could not be created: {e}", rel_str(&rel))))?;
+                out.extend(core.rescan(docs));
+            }
+            Ok(Value::String(rel_str(&rel)))
+        }
+        "info" => {
+            let rel = Args::new(call, &["path"])?.path("path")?;
+            listed(core, &rel)?;
+            let ix = core.vault.base_index();
+            let Some(r) = ix.rel_index(&rel).map(|i| &ix.rows[i]) else { return Err(("ValueError", format!("'{}' is a folder", rel_str(&rel)))) };
+            let (created, modified) = (r.ctime.map(|d| d.strftime("%Y-%m-%dT%H:%M:%S").to_string()), r.mtime.map(|d| d.strftime("%Y-%m-%dT%H:%M:%S").to_string()));
+            Ok(json!({"path": rel_str(&rel), "name": r.basename, "folder": r.folder, "ext": r.ext, "size": r.size as u64, "created": created, "modified": modified, "tags": r.tags, "links": r.links, "embeds": r.embeds}))
+        }
+        "headings" => {
+            let rel = Args::new(call, &["path"])?.path("path")?;
+            note_arg(core, &rel)?;
+            let headings = core.vault.note(&rel).map(|n| n.headings.as_slice()).unwrap_or_default();
+            Ok(Value::Array(headings.iter().map(|(level, text, line)| json!({"level": level, "text": text, "line": line})).collect()))
+        }
+        "daily" | "unique_note" => {
+            Args::new(call, &[])?;
+            let fx = if call.name == "daily" { core.vault.daily_note(docs) } else { core.vault.unique_note(docs) };
+            // (the note there is, or the one made: it is told, and shown in no tab)
+            let rel = fx.iter().find_map(|e| match e {
+                Effect::Open { rel, .. } | Effect::Created(rel) => Some(rel.clone()),
+                _ => None,
+            });
+            settle_quiet(core, fx, docs, out)?;
+            rel.map(|rel| Value::String(rel_str(&rel))).ok_or(("OSError", "the note could not be created".to_string()))
+        }
+        "templates" => {
+            Args::new(call, &[])?;
+            Ok(Value::Array(core.vault.templates().iter().map(|n| Value::String(rel_str(&n.rel))).collect()))
+        }
+        "insert_template" => {
+            let a = Args::new(call, &["path", "template", "line"])?;
+            let (rel, template, line) = (a.path("path")?, a.path("template")?, a.opt_line("line")?);
+            note_arg(core, &rel)?;
+            note_arg(core, &template)?;
+            let fx = core.vault.insert_template(&rel, &template, line, docs);
+            settle_quiet(core, fx, docs, out)?;
+            Ok(Value::Null)
+        }
+        "toggle_task" => {
+            let a = Args::new(call, &["path", "line"])?;
+            let rel = a.path("path")?;
+            let line = a.opt_line("line")?.ok_or(("TypeError", "toggle_task() missing required argument 'line'".to_string()))?;
+            note_arg(core, &rel)?;
+            let done = core.vault.note(&rel).and_then(|n| n.text.split('\n').nth(line)).and_then(notes_core::md::task).map(|t| t.done);
+            let Some(done) = done else { return Err(("ValueError", format!("line {line} of '{}' is no task", rel_str(&rel)))) };
+            let fx = core.vault.toggle_task(&rel, line, docs);
+            settle_quiet(core, fx, docs, out)?;
+            out.push(Effect::StopEditing);
+            Ok(json!(!done))
+        }
+        "bookmarks" => {
+            Args::new(call, &[])?;
+            Ok(paths(&mut core.marks().iter()))
+        }
+        "bookmark" => {
+            let a = Args::new(call, &["path", "on"])?;
+            let rel = a.path("path")?;
+            let on = a.get("on").map_or(Ok(true), |v| v.as_bool().ok_or(("TypeError", "bookmark(): 'on' must be True or False".to_string())))?;
+            listed(core, &rel)?;
+            if core.bookmarked(&rel) != on {
+                out.extend(core.run(Command::ToggleBookmark(Some(rel)), docs));
+            }
+            Ok(Value::Null)
+        }
+        "merge" => {
+            let a = Args::new(call, &["path", "into"])?;
+            let (rel, into) = (a.path("path")?, a.path("into")?);
+            note_arg(core, &rel)?;
+            note_arg(core, &into)?;
+            if rel == into {
+                return Err(("ValueError", "merge(): a note is not merged into itself".to_string()));
+            }
+            let fx = core.vault.merge_into(&rel, &into, docs);
+            settle_quiet(core, fx, docs, out)?;
+            if core.vault.note(&rel).is_some() {
+                return Err(("OSError", format!("'{}' could not be merged", rel_str(&rel))));
+            }
+            Ok(Value::String(rel_str(&into)))
+        }
+        "export_pdf" => {
+            let a = Args::new(call, &["paths", "out"])?;
+            let rels: Vec<PathBuf> = match a.need("paths")? {
+                Value::String(p) => vec![rel_arg(p)?],
+                Value::Array(ps) => ps.iter().map(|p| p.as_str().ok_or(("TypeError", "export_pdf(): 'paths' must be a path or a list of paths".to_string())).and_then(rel_arg)).collect::<Result<_, _>>()?,
+                _ => return Err(("TypeError", "export_pdf(): 'paths' must be a path or a list of paths".to_string())),
+            };
+            let dest = a.path("out")?;
+            if !dest.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) || rels.is_empty() {
+                return Err(("ValueError", "export_pdf(): at least one note, and a file name that ends in .pdf".to_string()));
+            }
+            let mut notes = vec![];
+            for rel in &rels {
+                note_arg(core, rel)?;
+                let text = core.vault.note(rel).map(|n| n.text.clone()).unwrap_or_default();
+                notes.push((rel.file_stem().unwrap_or_default().to_string_lossy().into_owned(), text));
+            }
+            let Some(at) = core.vault.folder().map(|v| v.join(&dest)) else { return Err(("OSError", "no vault is open".to_string())) };
+            // (never over a file that is there: nothing of the vault is replaced by an export)
+            if std::fs::symlink_metadata(&at).is_ok() {
+                return Err(("FileExistsError", format!("'{}' is there already", rel_str(&dest))));
+            }
+            let pdf = notes_core::export::pdf_of(&notes.iter().map(|(title, text)| (title.as_str(), text.as_str())).collect::<Vec<_>>());
+            let written = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| notes_core::fs::write_new(&at, &pdf));
+            written.map_err(|e| ("OSError", format!("'{}' could not be written: {e}", rel_str(&dest))))?;
+            out.extend(core.rescan(docs));
+            Ok(Value::String(rel_str(&dest)))
         }
         "rename" | "move" => {
             let rename = call.name == "rename";
@@ -397,18 +542,18 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
             settle_quiet(core, fx, docs, out)?;
             Ok(Value::Null)
         }
-        other => Err(("AttributeError", format!("module 'vault' has no attribute '{other}'"))),
+        other => bases::serve(core, call, docs, out).or_else(|| canvas::serve(core, call, docs, out)).unwrap_or_else(|| Err(("AttributeError", format!("module 'vault' has no attribute '{other}'")))),
     }
 }
 
 /// A note, file or folder the script names, which must be listed in the vault.
-fn listed(core: &Core, rel: &Path) -> Result<(), Raise> {
+pub(crate) fn listed(core: &Core, rel: &Path) -> Result<(), Raise> {
     let v = &core.vault;
     if v.note(rel).is_some() || v.files.iter().any(|f| f == rel) || v.folders.iter().any(|f| f == rel) { Ok(()) } else { Err(missing(rel)) }
 }
 
 /// Make the file `rel` holding `text` for a script: never over one that is there.
-fn make(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<Value, Raise> {
+pub(crate) fn make(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<Value, Raise> {
     let Some(folder) = core.vault.folder() else { return Err(("OSError", "no vault is open".to_string())) };
     if std::fs::symlink_metadata(folder.join(rel)).is_ok() {
         return Err(("FileExistsError", format!("'{}' is there already", rel_str(rel))));
@@ -420,4 +565,34 @@ fn make(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut 
         return Err(("OSError", format!("'{}' could not be created", rel_str(rel))));
     }
     Ok(Value::String(rel_str(rel)))
+}
+
+/// The text of the file at `rel` that is no note: as the tab that shows it holds it (an
+/// open canvas, base or script, with what is typed and not saved yet), else as on disk.
+pub(crate) fn doc_text(core: &Core, rel: &Path, docs: &dyn Docs) -> Result<String, Raise> {
+    if !core.vault.files.iter().any(|f| f == rel) {
+        return Err(missing(rel));
+    }
+    let text = docs.text(rel).map(Ok).or_else(|| core.vault.folder().map(|v| notes_core::fs::read_text(&v.join(rel))));
+    match text {
+        Some(Ok(t)) => Ok(t),
+        _ => Err(("ValueError", format!("'{}' is no text file", rel_str(rel)))),
+    }
+}
+
+/// The file at `rel` that is no note holds `text` from now on: written whole, and shown by
+/// the tab that has it open.
+pub(crate) fn rewrite(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
+    let (written, fx) = core.vault.restore(rel, text, docs);
+    settle_quiet(core, fx, docs, out)?;
+    if written { Ok(()) } else { Err(("OSError", format!("'{}' could not be written", rel_str(rel)))) }
+}
+
+/// The file `rel` of the vault with the extension `ext`, for a function that works on such
+/// files alone.
+pub(crate) fn of_kind(core: &Core, rel: &Path, ext: &str) -> Result<(), Raise> {
+    if !core.vault.files.iter().any(|f| f == rel) {
+        return Err(if core.vault.note(rel).is_some() { ("ValueError", format!("'{}' is no .{ext} file", rel_str(rel))) } else { missing(rel) });
+    }
+    if rel.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) { Ok(()) } else { Err(("ValueError", format!("'{}' is no .{ext} file", rel_str(rel)))) }
 }

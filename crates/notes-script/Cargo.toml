@@ -25,6 +25,8 @@ workspace = true
 notes-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# the YAML of a base, where a script changes its views (`api::bases`)
+yaml-rust2.workspace = true
 # Python as its interpreter reads it, for the colours of a script in its editor
 # (`highlight`): the parser Monty is built on, in the release Monty uses (`Cargo.lock` of
 # the workspace holds one of it)
