@@ -1,0 +1,179 @@
+//! One turn of the agent, on a thread of its own: the model is asked, its answer streamed
+//! back, the tools it calls answered, and it is asked again with their results — until it
+//! answers without calling one.
+//!
+//! The thread reaches nothing of the app. It tells the thread the core lives on what
+//! arrived (`Up`, with `wake`), and a tool call is a message like any other: the worker
+//! waits for its answer, which is given in `crate::Agent::pump`, between two frames. That
+//! is the pattern the scripts of a vault use (`notes_script::proto`).
+//!
+//! rig's futures are run here by an executor that is no runtime (`block_on`): the HTTP
+//! client under them does its own waiting on threads (`crate::http`).
+use crate::config::Endpoint;
+use crate::http::Ureq;
+use crate::provider::{self, Failure};
+use crate::tools::TOOLS;
+use futures::StreamExt;
+use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
+use rig_core::message::{ToolCall, ToolName, ToolResultContent};
+use rig_core::streaming::{Item, StreamEvent};
+use serde_json::{Map, Value};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+/// How often the model is asked in one turn at most: every call of tools is followed by
+/// another request, and a model that never stops calling is stopped here.
+pub const MAX_ROUNDS: usize = 50;
+
+/// What the agent is told before everything else. (`AGENTS.md` of the vault and its skills
+/// are added to this once they are read: AIPLAN.md, phase 3.)
+pub(crate) const PREAMBLE: &str = "You are the assistant built into Notes Vault, a local Markdown notes app whose vaults are compatible with Obsidian. You work on the vault the user has open, with the tools you are given: `glob` lists notes and files, `search` finds lines in notes, `read` gives the text of a note or file. Paths are relative to the vault. Look things up in the vault rather than guess, and say so when the vault does not hold what was asked for. Answer in Markdown, in the language the user writes in. Refer to a note as a wiki link, `[[Note name]]`, so that the user can open it.";
+
+/// What a turn tells of what happens in it.
+pub(crate) enum Up {
+    /// the answer grew by this
+    Text(String),
+    /// so did what the model thinks, where the endpoint sends that
+    Thinking(String),
+    /// the model calls a tool, and waits for what it gives (`Turn::answer`)
+    Call { name: String, args: Map<String, Value> },
+    /// a request was answered whole: what the conversation holds of it from now on (the
+    /// answer, and the results of the tools it called), and what it took
+    Step { messages: Vec<Message>, usage: Usage },
+    /// the turn is over: the model answered and called nothing
+    Done,
+    /// the turn is over: why it could not go on
+    Failed(Failure),
+}
+
+/// What a request took, as far as the endpoint tells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// tokens sent, and tokens answered
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    /// how much of the model's context the conversation fills after it
+    pub context: Option<u64>,
+}
+
+/// A turn that runs, as the thread of the core holds it.
+pub(crate) struct Turn {
+    rx: Receiver<Up>,
+    answers: Sender<Result<String, String>>,
+    http: Ureq,
+}
+
+impl Turn {
+    /// Ask the model of `endpoint` to go on from `history`. `wake` is called on the worker
+    /// thread with everything it tells.
+    pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, wake: fn()) -> Turn {
+        let (tx, rx) = channel();
+        let (answers, asked) = channel();
+        let http = Ureq::new();
+        let model = provider::model(endpoint, key, http.clone());
+        let worker = Worker { model, endpoint: endpoint.clone(), history, tx: tx.clone(), asked, wake };
+        let started = std::thread::Builder::new().name("notes-agent-turn".into()).spawn(move || worker.run());
+        if let Err(e) = started {
+            let _ = tx.send(Up::Failed(Failure::ours(e.to_string())));
+        }
+        Turn { rx, answers, http }
+    }
+
+    /// The next thing the turn told, if any is there.
+    pub(crate) fn next(&self) -> Option<Up> {
+        match self.rx.try_recv() {
+            Ok(up) => Some(up),
+            Err(TryRecvError::Empty) => None,
+            // (its worker is gone without a last word: it cannot be, short of a panic there)
+            Err(TryRecvError::Disconnected) => Some(Up::Failed(Failure::ours(notes_core::i18n::tr("The turn ended unexpectedly.").to_string()))),
+        }
+    }
+
+    /// What the tool the model called gave: it goes on with that.
+    pub(crate) fn answer(&self, result: Result<String, String>) {
+        let _ = self.answers.send(result);
+    }
+}
+
+impl Drop for Turn {
+    /// A turn that is let go is ended: its connections are closed, also under a read that
+    /// waits for the model, and its worker finds nobody to tell and ends.
+    fn drop(&mut self) {
+        self.http.stop();
+    }
+}
+
+struct Worker {
+    model: rig_core::DynModel<rig_core::operation::Completion>,
+    endpoint: Endpoint,
+    history: Vec<Message>,
+    tx: Sender<Up>,
+    asked: Receiver<Result<String, String>>,
+    wake: fn(),
+}
+
+/// The turn was let go (`Turn::drop`): there is nobody to tell anything.
+struct Dropped;
+
+impl Worker {
+    fn tell(&self, up: Up) -> Result<(), Dropped> {
+        let sent = self.tx.send(up).map_err(|_| Dropped);
+        (self.wake)();
+        sent
+    }
+
+    fn run(mut self) {
+        let end = match futures::executor::block_on(self.rounds()) {
+            Ok(Ok(())) => Up::Done,
+            Ok(Err(why)) => Up::Failed(why),
+            Err(Dropped) => return,
+        };
+        let _ = self.tell(end);
+    }
+
+    /// Ask, answer the calls, ask again. The inner error is one of the endpoint's, told to
+    /// the user; the outer one ends the worker without a word.
+    async fn rounds(&mut self) -> Result<Result<(), Failure>, Dropped> {
+        let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
+        for _ in 0..MAX_ROUNDS {
+            let request = CompletionRequest::from(self.history.clone()).preamble(PREAMBLE).tools(tools.iter().cloned());
+            let mut stream = match self.model.stream(provider::with_effort(request, &self.endpoint)) {
+                Ok(stream) => stream,
+                Err(e) => return Ok(Err(provider::failure(&e))),
+            };
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(Item::Event(StreamEvent::Text { text, .. })) => self.tell(Up::Text(text))?,
+                    Ok(Item::Event(StreamEvent::Reasoning { text, .. })) => self.tell(Up::Thinking(text))?,
+                    Ok(_) => {}
+                    Err(e) => return Ok(Err(provider::failure(&e))),
+                }
+            }
+            let response = match stream.finish().await {
+                Ok(response) => response,
+                Err(e) => return Ok(Err(provider::failure(&e))),
+            };
+            let usage = Usage { input: response.usage.input_tokens, output: response.usage.output_tokens, context: response.usage.context_tokens() };
+            let calls: Vec<ToolCall> = response.tool_calls().cloned().collect();
+            let mut messages: Vec<Message> = response.message().into_iter().collect();
+            if !calls.is_empty() {
+                let mut results = vec![];
+                for call in &calls {
+                    self.tell(Up::Call { name: call.function.name.as_str().to_string(), args: call.function.arguments.clone() })?;
+                    let given = self.asked.recv().map_err(|_| Dropped)?;
+                    let failed = given.is_err();
+                    let mut result = call.result(vec![ToolResultContent::text(given.unwrap_or_else(|e| e))]);
+                    result.is_error = failed;
+                    results.push(result);
+                }
+                messages.push(Message::tool_results(results));
+            }
+            self.history.extend(messages.iter().cloned());
+            self.tell(Up::Step { messages, usage })?;
+            if calls.is_empty() {
+                return Ok(Ok(()));
+            }
+        }
+        Ok(Err(Failure::ours(notes_core::i18n::tr("Stopped: the model called tools {} times in a row without answering.").replace("{}", &MAX_ROUNDS.to_string()))))
+    }
+}

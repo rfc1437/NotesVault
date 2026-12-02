@@ -2,6 +2,7 @@
 //! links, the safe file operations and saves, snapshots, watching the vault, bases, export,
 //! the translations. The frontends (the window, the terminal) draw it and turn input into
 //! calls of it.
+pub mod agent;
 pub mod app;
 pub mod bases;
 pub mod bookmarks;

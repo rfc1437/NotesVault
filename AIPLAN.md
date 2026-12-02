@@ -5,9 +5,10 @@ terminal app, talks to an OpenAI- or Anthropic-compatible endpoint the user conf
 works on the vault with a small set of tools. Its instructions (`AGENTS.md`) and skills
 (`Skills/`) are files of the vault, so they travel with it like notes, templates and scripts.
 
-Status: **plan, nothing built.** Written from a reading of the code and of rig-core 0.47.1.
-Decisions marked **Taken** follow from the request, from the user's answers, or from how the
-code is built. None is open at this point.
+Status: **phase 1 built** (`crates/notes-agent`, headless: no panel, no settings yet), against
+a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either kind was
+not tried (see phase 1). Decisions marked **Taken** follow from the request, from the user's
+answers, or from how the code is built. None is open at this point.
 
 ## 1. Shape
 
@@ -17,8 +18,8 @@ frontend (GUI / TUI)          notes-agent                       endpoint
   draws Session   ◀── Effect ──  interface, pumped per frame)               Anthropic-compatible
                                   │  channel + wake()
                                   ▼
-                               worker thread: rig loop (async), streams events back,
-                               sends each tool call to the UI thread and waits for the answer
+                               worker thread: our loop over rig's stream (async), streams
+                               events back, sends each tool call to the UI thread and waits
 ```
 
 - A new crate `crates/notes-agent`, built like `notes-script`: it depends on `notes-core`
@@ -37,7 +38,7 @@ frontend (GUI / TUI)          notes-agent                       endpoint
 | # | Decision | Why |
 | --- | --- | --- |
 | T1 | A crate of its own, `notes-agent`, on the public interface of the core | AGENTS.md: separation of crates; the pattern of `notes-script` |
-| T2 | rig-core, pinned exactly (`=0.47.1`), with its Anthropic and OpenAI providers and a custom base URL | Requested; its API moves fast between releases |
+| T2 | rig-core, pinned exactly (`=0.47.1`), with its Anthropic and OpenAI providers and a custom base URL. The loop of a turn (ask, answer the tool calls, ask again) is ours, about 60 lines in `turn.rs`: rig-core has none — that is the separate crate `rig-agent` — and ours must hand each call to the UI thread anyway | Requested; its API moves fast between releases |
 | T3 | Five tools, no more: `glob`, `search`, `read`, `edit`, `run_python` | Requested; everything else the vault can do is reached through `run_python` and the `vault` module |
 | T4 | `run_python` runs in the existing sandbox (`notes-vault-script`), with its limits and its question before rename/move/trash/merge | It exists, and it bounds what a misled model can do |
 | T5 | Lives in the right sidebar of both frontends (a new `RightView::Agent`), and can be opened as a tab for width | Requested; tables and diagrams are cramped in a sidebar |
@@ -58,8 +59,9 @@ frontend (GUI / TUI)          notes-agent                       endpoint
 | T20 | The model: a default in the settings, and a picker in the panel that changes it for a session, listing what the endpoint offers where it tells | Decided by the user |
 | T21 | No sub-agents and no MCP servers, now or planned: this is a tool for inside the vault, and other agents exist for the rest. Web access is left out of this plan and named as a later package (section 7) | Decided by the user |
 | T22 | **Context size** is a setting: the number of tokens the model's context holds. It is our own bound — for when to compact and for the usage line — and is not sent to the endpoint. Empty means a cautious default (32 000) | Requested. The wire formats do not tell it reliably, and a local server is often started with less than the model could hold |
-| T23 | **Reasoning effort** is a setting: **Default**, **Low**, **Medium**, **High**. **Default** sends nothing about it; the others are put into what the kind of endpoint has for it (OpenAI-compatible: `reasoning_effort`; Anthropic-compatible: its thinking parameters) | Requested. Sending nothing by default keeps servers working that refuse a parameter they do not know |
+| T23 | **Reasoning effort** is a setting: **Default**, **Low**, **Medium**, **High**. **Default** sends nothing about it; the others are put into what the kind of endpoint has for it: `reasoning_effort` for OpenAI-compatible, `output_config.effort` for Anthropic-compatible, and for Anthropic's own address what rig maps for the model (adaptive thinking where the model has it) | Requested. Sending nothing by default keeps servers working that refuse a parameter they do not know. Fixed in the spike: rig refuses its portable reasoning option for an endpoint that is only compatible, so there the parameter is written as the wire format has it |
 | T24 | Beside the model field in the settings, a button **List models** asks the endpoint, now, for its models and shows them to pick from; the one picked is put into the model field. The field stays a text field: a name can always be typed | Requested. Not every compatible server lists its models, and none should be unusable for that |
+| T25 | An endpoint that cannot be reached never holds up the app. The agent says that it is not available and takes no message meanwhile; the session stays to be read. It looks again by itself every 15 seconds, and is usable as soon as the endpoint answers. Out of reach means that no answer came at all (no such host, a refused or lost connection, a server gone silent); an endpoint that answers with an error (a refused key, an unknown model) is there: the error is shown in the session, and the agent stays usable | Decided by the user. Everything that talks to the endpoint runs on a thread of its own (a turn, the list of models, the look whether it is there), so nothing waits for it on the thread of the app |
 
 ### Open
 
@@ -133,6 +135,7 @@ None. What comes up while building is added here.
 | Compaction | When the context nears the context size of the settings (T22), older turns are replaced by a summary; also on `/compact` |
 | Usage | Tokens of the session in the panel's foot, where the endpoint tells them, and how much of the context size (T22) is filled |
 | Errors | An endpoint's error is shown in the session with **Retry**; rate limits are retried with a wait |
+| Endpoint out of reach | The panel says so in place of its input field and is read-only; it looks again by itself and comes back when the endpoint answers (T25). Nothing else of the app is affected |
 | Links | `[[Note]]`, `#tag` and web links in an answer are clicked as in a note |
 | Queued message | A message sent while a turn runs is sent when it ends |
 
@@ -159,8 +162,8 @@ base URL: the agent's panel says how to set it up, and nothing else of the agent
   never sent. Where the list of models tells a context size for the model picked (some servers
   do), it is put into the field along with the name, and can be changed after.
 - **Reasoning effort (T23).** A choice of **Default**, **Low**, **Medium**, **High**.
-  **Default** leaves the request as it is. The exact parameters per kind of endpoint are fixed
-  in the spike, against rig 0.47.1 and the stub; a server that refuses them answers with an
+  **Default** leaves the request as it is. The others send `reasoning_effort` (OpenAI-compatible)
+  or `output_config.effort` (Anthropic-compatible); a server that refuses them answers with an
   error the session shows, and **Test connection** sends the effort chosen, so that this is
   seen in the settings and not in the first conversation.
 - Model, context size and effort belong to an endpoint and are kept with it; the panel's
@@ -168,25 +171,35 @@ base URL: the agent's panel says how to set it up, and nothing else of the agent
 
 ## 4. Parts to do
 
-### Phase 1 — spike: the loop, headless
+### Phase 1 — spike: the loop, headless — built
 
-1. `crates/notes-agent` with rig (`=0.47.1`): endpoint config (kind, base URL, model, context
+1. ✅ `crates/notes-agent` with rig (`=0.47.1`): endpoint config (kind, base URL, model, context
    size, reasoning effort), worker thread, events over a channel with `wake()`.
-2. The read-only tools (`glob`, `search`, `read`), answered on the calling thread through a
-   `Host`-like trait in `notes_core` (as `notes_core::script::Host`).
-3. A stub endpoint for tests (a local listener that replays recorded streams of both wire
-   formats); no test reaches the network.
-4. The `ureq` adapter (T17): streaming and stopping proven against the stub and one real
-   endpoint of each kind, or the fallback taken and noted here. The key read from the system's password store, or from `settings.json` on Linux
-   without one (T13, T18).
-5. Listing the endpoint's models (T24) as a request of the crate, off the UI thread, answered
+2. ✅ The read-only tools (`glob`, `search`, `read`), answered on the calling thread through a
+   `Host`-like trait in `notes_core` (`notes_core::agent::Host`, pumped by `Core::tick`).
+3. ✅ A stub endpoint for tests (`notes_agent::stub`: a local listener that answers streams of
+   both wire formats); no test reaches the network. Its streams are written by hand to the
+   formats as documented, not recorded from servers: recordings of real ones (Ollama,
+   llama.cpp, OpenRouter, Anthropic) are still to be added, see the risk on compatible endpoints.
+4. ◐ The `ureq` adapter (T17, `http.rs`, about 130 lines): streaming and stopping are proven
+   against the stub — an answer is shown piece by piece while the server holds the rest back,
+   and a stop closes the connection at once (`ureq`'s `Agent::shutdown`, which ends a read that
+   waits). **Not done: no real endpoint of either kind was tried**, for want of one with a key
+   where this was built; until then T17's fallback is neither needed nor ruled out. The key:
+   `key.rs` reads and writes the system's password store (`keyring`), and decides where the
+   key goes without one (T13, T18); the reading and writing of `settings.json` for the
+   Linux fallback comes with the settings section (phase 3).
+5. ✅ Listing the endpoint's models (T24) as a request of the crate, off the UI thread, answered
    as an event; the stub serves a list in both forms, one with context sizes and one without.
-6. Reasoning effort (T23) put into the request for both kinds; a test reads what the stub
+6. ✅ Reasoning effort (T23) put into the request for both kinds; a test reads what the stub
    received for each value, and that **Default** adds nothing.
+7. ✅ An endpoint out of reach (T25): the agent is read-only, looks again every 15 seconds, and
+   comes back; a test runs it against a server that hangs up.
 
 Done when: a test asks a question of the sample vault through the stub, the model calls
 `search` and `read`, and the streamed answer arrives as events — for both kinds of endpoint;
-and the list of models arrives from the stub in both forms.
+and the list of models arrives from the stub in both forms. **Reached**, with the exception
+named in 4.
 
 ### Phase 2 — changing the vault
 
@@ -202,7 +215,9 @@ and the list of models arrives from the stub in both forms.
 ### Phase 3 — the panel in the window
 
 1. `RightView::Agent`, the input field, the session drawn with `md::render` (mermaid, tables,
-   links), tool calls folded, stop.
+   links), tool calls folded, stop. The panel asks whether the endpoint is there when it is
+   opened (`Agent::check`), and shows `Agent::notice` in place of the input field while it is
+   not (T25).
 2. Settings section: the fields, context size and reasoning effort, **List models** beside the
    model field with its list to pick from (T24), and **Test connection**.
 3. `AGENTS.md` and `Skills/` of the vault, reloaded when they change; the panel shows what is
@@ -236,7 +251,8 @@ and the list of models arrives from the stub in both forms.
 | Risk | What is done about it |
 | --- | --- |
 | **Dependencies.** The app has no async runtime; rig's stock transport brings tokio, reqwest and hyper | Measured (section 6); the `ureq` adapter adds no runtime and no second HTTP stack (T17) |
-| **rig moves.** 0.47 differs much from older releases and from most examples | Exact pin; rig's types stay inside `notes-agent`, the frontends see the crate's own `Session`/`Event` |
+| **rig moves.** 0.47 differs much from older releases and from most examples | Exact pin; rig's types stay inside `notes-agent` (`provider.rs`, `turn.rs`), the frontends see the crate's own `Session` |
+| **The endpoint is down, slow or gone** | T25: nothing waits for it on the thread of the app; the agent goes read-only and looks again by itself |
 | **Prompt injection.** A note (or a web clip in the vault) can tell the model what to do | The sandbox has no network; rename/move/trash/merge ask; edits keep snapshots; the tools reach nothing outside the vault. What remains: a misled model can still edit notes and send their text to the endpoint the user chose |
 | **Privacy.** Note text leaves the machine | Off by default (T11); the docs and the settings section say what is sent and to whom; a local endpoint (Ollama, llama.cpp behind an OpenAI-compatible address) works the same |
 | **No password store** on some Linux machines; a keychain that asks the user on first use | T18: the key falls back to `settings.json`, owner-readable only, and the settings say so. It is then as safe as the user's account on that machine, and travels with a backup of the data folder |
@@ -268,6 +284,11 @@ Measured on this machine (macOS, aarch64, Rust 1.100) with a scratch crate, agai
 | Our code | none | the adapter: about 150–250 lines (a thread per request, chunks handed to a stream) and its tests |
 | Who keeps it working | rig's maintainers; the path every user of rig is on | us; the trait can change with any rig release (the pin holds until we move it) |
 | What goes wrong first | build trouble on a release machine (`aws-lc-sys` on Windows and for cross builds) | an endpoint that streams in a way our adapter has not seen: stalls, a chunk cut mid-event |
+
+As built (phase 1, on Windows): `Cargo.lock` grew by 44 crates, more than the 29 measured
+for (b), because the lock file names the key stores of all three systems (`keyring`, with the
+Secret Service client for Linux) and rig-core's own dependencies beside the adapter's. No
+tokio, no reqwest, no hyper, no second TLS library among them.
 
 Not measured: the size of the finished program (the scratch crate calls nothing, so the linker
 drops all of it); from programs of this kind, the stock transport adds a few megabytes, most of
