@@ -11,6 +11,7 @@ use ratatui::backend::TestBackend;
 use std::fs;
 use std::path::PathBuf;
 
+mod agent;
 mod bases;
 mod cards;
 mod cli;

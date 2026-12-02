@@ -5,8 +5,8 @@ terminal app, talks to an OpenAI- or Anthropic-compatible endpoint the user conf
 works on the vault with a small set of tools. Its instructions (`AGENTS.md`) and skills
 (`Skills/`) are files of the vault, so they travel with it like notes, templates and scripts.
 
-Status: **phases 1 to 4 built**: the agent is in the window (panel, tab, settings page,
-kept sessions),
+Status: **all five phases built**: the agent is in the window (panel, tab, settings page,
+kept sessions) and in the terminal (tab, prompt, pickers, settings list),
 tested against a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either
 kind was not tried (see phase 1). Decisions marked **Taken** follow from the request, from the user's
 answers, or from how the code is built. None is open at this point.
@@ -302,17 +302,22 @@ Not done of phase 4: the risk row's "an endpoint's *context too long* error comp
 retries once". Each server words that error its own way, and guessing at the wording would
 retry requests that failed for other reasons; the error is shown, and `/compact` is at hand.
 
-### Phase 5 — terminal, docs
+### Phase 5 — terminal, docs — built
 
-1. The panel in the TUI: `RightView::Agent`, input with the editor widget, the session as a
-   page (`read::output_page`'s way), the same commands and keys in the key table. The
-   settings section with the same fields; **List models** as a key on the model field that
-   opens the list as a picker.
-2. `TUIGAP.md`: mermaid in a session is the line that names it, as in notes; whatever else
-   differs.
-3. `docs/features/agent.md` (set-up, what leaves the machine, tools, `AGENTS.md`, skills,
-   sessions), `docs/user-interface/settings.md`, README with a screenshot, both languages in
-   `i18n`.
+1. ◐ The agent in the TUI (`crates/notes-tui/src/agent.rs`): its session is a tab
+   (`Tab::Agent`), a page made by the reader that shows what a script printed
+   (`read::agent_page`); a message is typed into a prompt, what the agent asks is answered
+   from a picker, the sessions and the endpoint's models are pickers, and the endpoint is set
+   in the settings list. The commands are the core's, as in the window. **Different from
+   the plan:** no `RightView::Agent` (a conversation cannot be read in a sidebar a terminal
+   has room for: the tab is the panel), and the input is the one-line prompt the terminal
+   has, not the editor widget. The keys on the tab are those of a script's output (`i`,
+   `y`, `s`, `r`), not rows of their own in the key table.
+2. ✅ `TUIGAP.md` has a section on the agent: what is the same, what differs, what is not
+   built (the context line, edit-and-resend, thinking, renaming a session).
+3. ✅ `docs/features/agent.md` (set-up, what leaves the machine, tools, questions, `AGENTS.md`,
+   skills, sessions), `docs/user-interface/settings.md`, README, both languages in `i18n`.
+   **Not done:** a screenshot in the README (none can be taken without an endpoint).
 
 ## 5. Risks
 

@@ -105,6 +105,8 @@ pub enum Act {
     Answer { reload: bool },
     /// a command of the core
     Cmd(Command),
+    /// something asked of the agent that opens a prompt or a picker, or changes its settings
+    Agent(crate::agent::AgentAct),
     /// open a picker: the command palette, the quick switcher, the templates…
     Palette(PKind),
     /// show the left sidebar on this view (hide it when it shows that already; the search

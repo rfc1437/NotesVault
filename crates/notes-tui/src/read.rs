@@ -294,6 +294,28 @@ pub fn output_page(vault: &Vault, rel: &Path, run: Option<&notes_script::Run>, w
     b.page
 }
 
+/// The session of the agent, `text` as Markdown, under how it stands and the keys for it
+/// (`head`: the line, the keys, and whether the line tells of a failure). Links in it are
+/// followed as in a note.
+pub fn agent_page(vault: &Vault, text: &str, head: (String, &'static str, bool), width: usize, theme: Theme, docs: DocText) -> Page {
+    let tr = notes_core::i18n::tr;
+    let this = Path::new("Agent");
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this, src: None, docs };
+    b.emit(&[piece(tr("Agent"), theme.title(), None)], vec![], vec![]);
+    let (status, keys, failed) = head;
+    b.emit(&[piece(&status, if failed { theme.error() } else { theme.dim() }, None)], vec![], vec![]);
+    b.emit(&[piece(keys, theme.dim(), None)], vec![], vec![]);
+    b.blank_line();
+    // (after an empty line: what was said first is no front matter of a note)
+    let text = format!("\n{text}");
+    let lines: Vec<&str> = text.split('\n').collect();
+    b.blocks(&text, &lines, 0, &lines, 0);
+    while b.page.lines.len() > 1 && b.page.lines.last().is_some_and(|l| l.width() == 0) {
+        b.page.lines.pop();
+    }
+    b.page
+}
+
 /// A piece of inline text in one style, part of the link `link` if any.
 struct Piece {
     text: String,

@@ -91,7 +91,7 @@ names the pages with the details.
   moving and trashing files are each allowed on their own, once, for a session or for good.
 - The vault brings its own instructions (`AGENTS.md`) and skills (`Skills/`). `@` mentions a
   note, `/` lists commands; a session can be saved as a note. The API key is kept in the
-  system's password store. Window only for now.
+  system's password store. In the terminal it is a tab with a prompt (see `TUIGAP.md`).
 
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax

@@ -8,8 +8,9 @@ Until you set an endpoint there is no agent, and nothing of your vault is sent a
 one set, nothing is sent before you send a message.
 
 > [!note]
-> The agent is in the window only for now. The terminal app does not show it yet
-> ([what the terminal does](../../TUIGAP.md)).
+> This page describes the window. In the terminal app the agent is a tab with a prompt for
+> messages, and its settings are in the settings list:
+> [what the terminal does](../../TUIGAP.md#agent).
 
 ## Set it up
 

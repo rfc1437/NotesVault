@@ -317,6 +317,7 @@ pub struct App {
 impl App {
     pub fn new(mut core: Core, theme: Theme) -> App {
         notes_script::install(&mut core);
+        notes_agent::install(&mut core);
         App {
             core,
             theme,
@@ -494,13 +495,19 @@ impl App {
     /// find make none: a table or base in it is laid out once for all of them.
     pub fn page(&self) -> Option<Rc<Page>> {
         let tab = self.core.ws.tab();
-        let (Tab::Note(rel) | Tab::Canvas(rel) | Tab::Script(rel) | Tab::Output(rel)) = tab.clone() else { return None };
+        let rel = match tab.clone() {
+            Tab::Note(rel) | Tab::Canvas(rel) | Tab::Script(rel) | Tab::Output(rel) => rel,
+            // (no file: its page is made anew whenever what the session shows changed)
+            Tab::Agent => PathBuf::from(format!("\u{1}agent/{}", crate::agent::page_key(self))),
+            _ => return None,
+        };
         let width = self.main_size().0;
         let folds = self.folds.get(&rel).cloned().unwrap_or_default();
         // (a script and what it printed are two pages of one file)
         let kind = match tab {
             Tab::Script(_) => 1,
             Tab::Output(_) => 2,
+            Tab::Agent => 3,
             _ => 0,
         };
         let key = (rel.clone(), width, self.shown_from(), self.theme, folds, notes_core::i18n::lang(), kind);
@@ -516,6 +523,7 @@ impl App {
             Tab::Canvas(_) => read::canvas_page(&self.core.vault, &rel, &self.doc_text(&rel).unwrap_or_default(), width, self.theme, &docs),
             Tab::Script(_) => read::script_page(&self.core.vault, &rel, self.docs.scripts.text(&rel).unwrap_or_default(), notes_script::run_of(&self.core, &rel).is_some_and(|r| r.active()), width, self.theme, &docs),
             Tab::Output(_) => read::output_page(&self.core.vault, &rel, notes_script::run_of(&self.core, &rel), width, self.theme, &docs),
+            Tab::Agent => read::agent_page(&self.core.vault, &crate::agent::page_text(self), crate::agent::page_head(self), width, self.theme, &docs),
             _ => read::page_with(&self.core.vault, &rel, width, self.theme, &key.4, &docs),
         });
         let p = Rc::new(p);
@@ -1090,6 +1098,8 @@ impl App {
     /// Carry out `a`. A note in the status bar goes with it (an error stays).
     pub fn apply(&mut self, a: Act) {
         self.dirty = true;
+        // (on the agent's tab the keys of a script's output are the agent's)
+        let a = self.on_agent_tab(&a).unwrap_or(a);
         if a != Act::Quit {
             self.end_quit_ask(); // (typed text and the keys of a field do not come by `apply`)
         }
@@ -1347,6 +1357,7 @@ impl App {
             Act::Restore | Act::RestoreTo(_) | Act::CopyText | Act::Diff => self.recovery_act(a),
             Act::NewVault => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::VaultName, field: Field::default(), error: None })),
             Act::AskPref(p) => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Pref(p), field: Field::selected(&p.value(self)), error: None })),
+            Act::Agent(act) => self.agent_act(act),
             Act::CollapseAll => self.collapse_all(),
             Act::Reveal => self.reveal(),
             a => match self.focus {
@@ -1880,6 +1891,7 @@ impl App {
         if !pick::can_open(self, &kind) {
             return self.note(tr(if kind == PKind::Templates { "Open a note first." } else { "No file is shown." }).to_string());
         }
+        self.agent_picker_opened(&kind);
         self.overlay = Some(Overlay::Picker(Picker { kind, field: Field::default(), sel: 0 }));
     }
 
@@ -1905,6 +1917,9 @@ impl App {
                 // a setting changed, a vault taken off the list: the list stays, as the window's page does
                 let reopen = match (&again.kind, &it.act) {
                     (PKind::Settings | PKind::ManageVaults, Act::Cmd(Command::SetPref(_) | Command::ForgetVault(_))) => Some(again),
+                    // (a setting of the agent that is turned over, a session deleted)
+                    (PKind::Settings, Act::Agent(crate::agent::AgentAct::Kind | crate::agent::AgentAct::Effort | crate::agent::AgentAct::Test | crate::agent::AgentAct::Revoke(_))) => Some(again),
+                    (PKind::AgentSessions, Act::Cmd(Command::AgentDelete(_))) => Some(Picker { sel: 0, ..again }),
                     (PKind::Language, _) => Some(Picker { kind: PKind::Settings, field: Field::default(), sel: pick::settings(self).iter().position(|(n, ..)| *n == "Language").unwrap_or(0) }),
                     _ => None,
                 };
@@ -1970,6 +1985,16 @@ impl App {
                     Ask::VaultParent(_) if text.trim().is_empty() => Err(tr("Type the folder the vault goes into.").to_string()),
                     Ask::VaultParent(name) => Ok(self.core.run(Command::CreateVault { parent: notes_core::paths::typed_dir(&text), name: name.clone() }, &mut self.docs)),
                     Ask::Script(rel) => Ok(self.core.run(Command::AnswerScript { rel: rel.clone(), answer: text }, &mut self.docs)),
+                    Ask::Agent => self.agent_submit(&text),
+                    Ask::AgentAnswer => Ok(self.core.run(Command::AgentAnswer(text), &mut self.docs)),
+                    Ask::AgentPref(field) => {
+                        let done = self.agent_set(*field, &text);
+                        if done.is_ok() {
+                            let sel = pick::settings(self).iter().position(|(n, ..)| *n == field.name()).unwrap_or(0);
+                            then = Some(Overlay::Picker(Picker { kind: PKind::Settings, field: Field::default(), sel }));
+                        }
+                        done
+                    }
                     Ask::Pref(pt) => match pt.pref(&text) {
                         Ok(pref) => {
                             let sel = pick::settings(self).iter().position(|(n, ..)| *n == pt.name()).unwrap_or(0);

@@ -4152,6 +4152,7 @@ dependencies = [
  "crossterm",
  "edtui",
  "libc",
+ "notes-agent",
  "notes-core",
  "notes-script",
  "ratatui",

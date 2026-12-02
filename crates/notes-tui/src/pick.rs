@@ -147,6 +147,13 @@ pub enum PKind {
     RestoreTo(Vec<PathBuf>),
     /// an answer to what the run of this script asks (`vault.pick`)
     ScriptPick(PathBuf),
+    /// the answer to what the agent asks before a change; an answer to what its code asks
+    AgentAnswer,
+    AgentPick,
+    /// the sessions of the agent kept for this vault: one to go on with, or to delete
+    AgentSessions,
+    /// the models the agent's endpoint offers, asked for now: one for the settings
+    AgentModels,
 }
 
 impl PKind {
@@ -167,6 +174,9 @@ impl PKind {
             PKind::PropType(..) => "Property type",
             PKind::RestoreTo(_) => "Restore to",
             PKind::ScriptPick(_) => "Answer the script",
+            PKind::AgentAnswer | PKind::AgentPick => "Answer the agent",
+            PKind::AgentSessions => "Sessions",
+            PKind::AgentModels => "List models",
         }
     }
 
@@ -186,7 +196,9 @@ impl PKind {
             PKind::ManageVaults => "Create, open or remove a vault…",
             PKind::PropType(..) => "Choose a type…",
             PKind::RestoreTo(_) => "Choose a file…",
-            PKind::ScriptPick(_) => "Choose an answer…",
+            PKind::ScriptPick(_) | PKind::AgentAnswer | PKind::AgentPick => "Choose an answer…",
+            PKind::AgentSessions => "Go on with a session…",
+            PKind::AgentModels => "Choose a model…",
         }
     }
 }
@@ -284,6 +296,12 @@ pub enum Ask {
     Pref(PrefText),
     /// the answer to what the run of this script asks (`vault.ask`)
     Script(PathBuf),
+    /// a message to the agent, or a command of its field (`/new`, `/save`…)
+    Agent,
+    /// the answer to what the agent's code asks (`vault.ask`)
+    AgentAnswer,
+    /// a setting of the agent that is typed
+    AgentPref(crate::agent::AgentField),
 }
 
 /// A prompt: what it asks, what is typed, why the last answer was not taken (the core's word).
@@ -305,6 +323,9 @@ impl Prompt {
             Ask::VaultName | Ask::VaultParent(_) => "Create new vault",
             Ask::Pref(p) => p.name(),
             Ask::Script(_) => "Answer the script",
+            Ask::Agent => "Agent: Send message",
+            Ask::AgentAnswer => "Answer the agent",
+            Ask::AgentPref(field) => field.name(),
         }
     }
 
@@ -327,6 +348,9 @@ impl Prompt {
             Ask::VaultParent(name) => tr("Location of “{}” (~ is the home folder).").replace("{}", name),
             Ask::Pref(p) => tr(p.hint()).to_string(),
             Ask::Script(rel) => notes_script::run_of(&app.core, rel).map(|r| r.status()).unwrap_or_default(),
+            Ask::Agent => tr("Ask about your vault. /help lists commands, @[[Note]] sends a note along.").to_string(),
+            Ask::AgentAnswer => notes_agent::agent(&app.core).and_then(|a| a.session.input.as_ref().map(|q| q.text.clone())).unwrap_or_default(),
+            Ask::AgentPref(field) => tr(field.hint()).to_string(),
         }
     }
 }
@@ -379,7 +403,13 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Manage vaults", Act::Palette(PKind::ManageVaults)),
         ("Open settings", Act::Palette(PKind::Settings)),
         ("Reveal file in navigation", Act::Reveal),
+        ("Agent: Toggle agent", Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: false })),
+        ("Agent: Open session in tab", Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: true })),
+        ("Agent: Settings", Act::Palette(PKind::Settings)),
         // the terminal's own
+        ("Agent: Send message", Act::Agent(crate::agent::AgentAct::Write)),
+        ("Agent: Answer what it asks", Act::Agent(crate::agent::AgentAct::Answer)),
+        ("Agent: Sessions", Act::Palette(PKind::AgentSessions)),
         ("Collapse/expand all", Act::CollapseAll),
         ("Switch vault", Act::Palette(PKind::Vaults)),
         ("Move file to…", Act::MoveTo),
@@ -408,7 +438,12 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
     let q = p.field.text.as_str();
     let v = &app.core.vault;
     let it = |name: String, hint: String, act: Act| Item { name, hint, act };
+    if let Some(found) = crate::agent::items(app, &p.kind, q) {
+        return found;
+    }
     match &p.kind {
+        // (the agent's: listed above)
+        PKind::AgentAnswer | PKind::AgentPick | PKind::AgentSessions | PKind::AgentModels => vec![],
         // (each script of the vault is a command of its own)
         PKind::Commands => command::rank(commands().into_iter().map(|(n, a)| (n, keys::key_of(&a), a)).collect(), command::scripts(v).into_iter().map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), q).into_iter().map(|(n, k, a)| it(n, k, a)).collect(),
         PKind::ScriptPick(rel) => {
@@ -535,6 +570,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
     for p in [PrefText::TemplateFolder, PrefText::AttachmentFolder, PrefText::UniqueFolder, PrefText::SnapshotMinutes, PrefText::SnapshotDays] {
         v.push((p.name(), p.value(app), Act::AskPref(p)));
     }
+    v.extend(crate::agent::settings(app));
     v
 }
 

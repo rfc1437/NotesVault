@@ -26,6 +26,8 @@ timing-tests = []
 [dependencies]
 notes-core.workspace = true
 notes-script.workspace = true
+# the agent of the vault, shown in a tab
+notes-agent.workspace = true
 crossterm.workspace = true
 serde_json.workspace = true
 ratatui.workspace = true
@@ -46,6 +48,8 @@ windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Securit
 notes-core = { workspace = true, features = ["test-hooks"] }
 # a run with no runner behind it (`notes_script::Run::stand_in`)
 notes-script = { workspace = true, features = ["test-hooks"] }
+# an endpoint for the agent that is a test's (`notes_agent::stub`)
+notes-agent = { workspace = true, features = ["test-hooks"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # a pseudo-terminal for the test of a signal at the start (`tests/startup_signal.rs`); the

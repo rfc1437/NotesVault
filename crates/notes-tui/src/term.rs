@@ -339,6 +339,8 @@ pub(crate) fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() 
     let mut app = App::new(core, Theme::from_env());
     app.size = size;
     let (warning, fx) = app.core.start_on(vault.clone(), &mut app.docs);
+    // (the agent takes its endpoint from the settings, and reads its key off this thread)
+    notes_agent::setup(&mut app.core);
     // (the folder named is the open vault, under the path it is kept by: `Core::vault_at`)
     if let Some(d) = vault
         && !app.core.is_open(&d)

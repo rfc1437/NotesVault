@@ -5,6 +5,7 @@
 //! screen is drawn anew from the state each time (`draw`, `read` for the note).
 // (the modules are the crate's own: the programs use the entry below, so what nothing in it
 // uses is reported as dead code)
+mod agent;
 mod app;
 mod base;
 mod docs;
