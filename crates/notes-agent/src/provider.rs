@@ -9,6 +9,7 @@ use rig_core::completion::{CompletionRequest, options};
 use rig_core::error::ProviderError;
 use rig_core::operation::Completion;
 use rig_core::providers::{anthropic, openai};
+use std::time::Duration;
 
 /// An endpoint that speaks OpenAI's chat completions and is not known to be anyone's in
 /// particular: OpenAI's own, a local server, a gateway. No key is sent where none is set.
@@ -63,6 +64,7 @@ pub(crate) fn with_effort(request: CompletionRequest, endpoint: &Endpoint) -> Co
         Effort::Low => ("low", options::Effort::Low),
         Effort::Medium => ("medium", options::Effort::Medium),
         Effort::High => ("high", options::Effort::High),
+        Effort::XHigh => ("xhigh", options::Effort::XHigh),
     };
     match endpoint.kind {
         Kind::OpenAi => request.additional_params(serde_json::json!({"reasoning_effort": word})),
@@ -96,28 +98,84 @@ pub(crate) struct Failure {
     /// went silent): the endpoint is not there just now. An answer that is an error (a key
     /// it refuses, a model it does not know) is none of this: the endpoint is there.
     pub unreachable: bool,
+    /// the endpoint refused the request because the conversation is longer than the model's
+    /// context holds: what a summary of its older turns helps (`crate::Agent::compact`)
+    pub too_long: bool,
 }
 
 impl Failure {
     /// A failure that is none of the endpoint's.
     pub(crate) fn ours(why: String) -> Failure {
-        Failure { why, unreachable: false }
+        Failure { why, unreachable: false, too_long: false }
     }
+}
+
+/// How often a request the endpoint was too busy for is sent again.
+const RETRIES: u32 = 4;
+/// How long the first wait before such a request is sent again is, where the endpoint names
+/// none; each later one is twice the one before. (A test waits no time to speak of.)
+const BACKOFF: Duration = if cfg!(test) { Duration::from_millis(1) } else { Duration::from_secs(2) };
+/// The longest a single wait is, whatever the endpoint asks for: a turn that stands for
+/// longer is the user's to try again.
+const MAX_WAIT: Duration = Duration::from_secs(120);
+
+/// How long to wait before the request that failed with `e` is sent again, the `tries`-th
+/// time; none where it is not sent again: the endpoint did not say it was too busy (a rate
+/// limit, an overload), or was asked often enough. The wait is the one the endpoint names,
+/// where it names one.
+pub(crate) fn retry_wait(e: &ProviderError, tries: u32) -> Option<Duration> {
+    let report = e.report();
+    if tries >= RETRIES || !matches!(report.http_status, Some(429 | 503 | 529)) {
+        return None;
+    }
+    Some(report.retry_after(std::time::SystemTime::now()).unwrap_or(BACKOFF * 2u32.pow(tries)).min(MAX_WAIT))
+}
+
+/// Whether what an endpoint answered a request with (`status`, and `said`: its message)
+/// tells that the conversation is longer than the model's context holds. Each server words
+/// it its own way; these are the ways of the ones known (OpenAI and what speaks like it,
+/// Anthropic, llama.cpp, Ollama, vLLM, LiteLLM, OpenRouter).
+pub(crate) fn too_long(status: Option<u16>, said: &str) -> bool {
+    const WORDS: [&str; 12] = [
+        "context length",
+        "context_length",
+        "context window",
+        "contextwindow",
+        "context size",
+        "maximum context",
+        "prompt is too long",
+        "input is too long",
+        "too many tokens",
+        "too many input tokens",
+        "exceeds the available context",
+        "reduce the length",
+    ];
+    let said = said.to_lowercase();
+    matches!(status, None | Some(400 | 413 | 422)) && WORDS.iter().any(|w| said.contains(w))
+}
+
+/// About how many tokens `text` is: three characters to a token, which is on the careful
+/// side for prose and about right for code and JSON. For what the endpoint does not count
+/// for us: what was added since it last did.
+pub(crate) fn tokens(text: &str) -> u64 {
+    (text.chars().count() as u64).div_ceil(3)
 }
 
 pub(crate) fn failure(e: &ProviderError) -> Failure {
     // an answer that is an error: its status, and what it says went wrong, in its own words
-    let why = match e.report().provider_response {
+    let report = e.report();
+    let (why, too_long) = match report.provider_response {
         Some(answer) => {
             let said = said_in(&answer.body);
+            let long = too_long(answer.status.map(|s| s.as_u16()), &format!("{said} {}", report.code.unwrap_or_default()));
             match answer.status {
-                Some(status) => format!("{status}: {said}"),
-                None => said,
+                Some(status) => (format!("{status}: {said}"), long),
+                None => (said, long),
             }
         }
-        None => e.to_string(),
+        None => (e.to_string(), false),
     };
-    Failure { why, unreachable: matches!(e, ProviderError::Http(_) | ProviderError::Stalled(_)) }
+    Failure { why, unreachable: matches!(e, ProviderError::Http(_) | ProviderError::Stalled(_)), too_long }
 }
 
 /// How much of an answer that says nothing readable is shown.
@@ -233,7 +291,41 @@ mod tests {
         assert_eq!(said_in(" Bad Gateway \n"), "Bad Gateway");
         assert_eq!(said_in(&"x".repeat(1000)).chars().count(), SAID + 1);
         let e = ProviderError::from_http_response(rig_core::http_client::StatusCode::BAD_REQUEST, gateway);
-        assert_eq!(failure(&e), Failure { why: "400 Bad Request: Unexpected reasoning effort high.".into(), unreachable: false });
+        assert_eq!(failure(&e), Failure { why: "400 Bad Request: Unexpected reasoning effort high.".into(), unreachable: false, too_long: false });
+    }
+
+    /// A request refused for a conversation that is too long is told from other refusals,
+    /// in the words the servers known use for it.
+    #[test]
+    fn a_context_that_is_too_long_is_told_from_other_errors() {
+        for said in [
+            "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.",
+            "prompt is too long: 213462 tokens > 200000 maximum",
+            "the request exceeds the available context size, try increasing it",
+            "Input is too long for requested model.",
+            "litellm.ContextWindowExceededError: this request is too large",
+            "Please reduce the length of the messages.",
+        ] {
+            assert!(too_long(Some(400), said), "{said}");
+        }
+        assert!(too_long(Some(413), "context window exceeded") && too_long(None, "context_length_exceeded"));
+        for (status, said) in [(Some(400), "Unexpected reasoning effort high."), (Some(401), "context length"), (Some(429), "too many tokens per minute"), (Some(500), "maximum context")] {
+            assert!(!too_long(status, said), "{status:?} {said}");
+        }
+        let e = ProviderError::from_http_response(rig_core::http_client::StatusCode::BAD_REQUEST, r#"{"error":{"message":"This model's maximum context length is 4096 tokens.","code":"context_length_exceeded"}}"#);
+        assert!(failure(&e).too_long);
+        assert_eq!((tokens(""), tokens("abc"), tokens("abcd")), (0, 1, 2));
+    }
+
+    /// A request the endpoint was too busy for is sent again after a wait that grows, a few
+    /// times; any other failure is not.
+    #[test]
+    fn a_busy_endpoint_is_asked_again_after_a_wait() {
+        let busy = |status: u16| ProviderError::from_http_response(rig_core::http_client::StatusCode::from_u16(status).unwrap(), r#"{"error":{"message":"slow down"}}"#);
+        assert_eq!((retry_wait(&busy(429), 0), retry_wait(&busy(429), 1), retry_wait(&busy(503), 3)), (Some(BACKOFF), Some(BACKOFF * 2), Some(BACKOFF * 8)));
+        assert_eq!((retry_wait(&busy(429), RETRIES), retry_wait(&busy(400), 0), retry_wait(&busy(401), 0), retry_wait(&busy(500), 0)), (None, None, None, None));
+        let named = ProviderError::from_http_response(rig_core::http_client::StatusCode::TOO_MANY_REQUESTS, r#"{"error":{"message":"Rate limit reached. Please try again in 1.5s."}}"#);
+        assert_eq!(retry_wait(&named, 0), Some(Duration::from_millis(1500)), "the wait the endpoint names");
     }
 
     /// A classification is read from the JSON the model answers with, however it wraps it;

@@ -286,6 +286,9 @@ enum Act {
     AgentSettings,
 }
 
+/// How large the settings are, where the window has the room.
+const SETTINGS_SIZE: Vec2 = Vec2::new(900.0, 620.0);
+
 /// The page of the settings that is the agent's (`App::agent_settings_ui`).
 const AGENT_PAGE: usize = 7;
 
@@ -2066,8 +2069,10 @@ impl App {
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
         const PAGES: [&str; 8] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery", "AI agent"];
         let m = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
-            ui.set_width(720.0);
-            ui.set_height(440.0);
+            // (as large as its fullest page needs, the agent's, and no larger than the window)
+            let room = ctx.content_rect().size();
+            ui.set_width(SETTINGS_SIZE.x.min(room.x - 60.0).max(480.0));
+            ui.set_height(SETTINGS_SIZE.y.min(room.y - 80.0).max(320.0));
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(170.0);

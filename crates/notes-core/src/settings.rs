@@ -401,6 +401,11 @@ impl Store {
             }
         }
         let wrote = disk.as_deref() != Some(result.as_bytes());
+        // a key in it (the agent's, on a system without a password store): the file is its
+        // owner's alone to read, from before the key is in it
+        if object(result.as_bytes()).is_some_and(|map| map.get("agent_key").and_then(Value::as_str).is_some_and(|key| !key.is_empty())) {
+            owner_alone(&path)?;
+        }
         if wrote {
             crate::fs::write_replacing(&path, result.as_bytes())?;
         }
@@ -511,6 +516,26 @@ fn read_own(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 /// The JSON object these bytes are, if they are one.
+/// The file at `path` is its owner's alone to read and write from now on; where there is
+/// none yet, an empty one is made that way, for what is written into it to take its place
+/// with those permissions (`fs::write_replacing` keeps them). Where the system has no such
+/// permissions, nothing is done: there the key is in the password store, not in this file.
+fn owner_alone(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        match std::fs::metadata(path) {
+            Ok(_) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let _ = path;
+    Ok(())
+}
+
 fn object(bytes: &[u8]) -> Option<Map<String, Value>> {
     match serde_json::from_str(std::str::from_utf8(bytes).ok()?).ok()? {
         Value::Object(map) => Some(map),

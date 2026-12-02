@@ -359,13 +359,17 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
             egui::ScrollArea::vertical().id_salt("snaps").max_height(250.0).max_width(170.0).show(ui, |ui| {
-                ui.set_width(160.0);
-                let labels = snap_labels(&snaps.iter().map(|(ts, _)| *ts).collect::<Vec<_>>());
-                for ((_, path), label) in snaps.iter().zip(labels) {
-                    if ui.selectable_label(snap.as_ref() == Some(path), label).clicked() {
-                        snap = Some(path.clone());
+                // (one under the other: the scroll area stands in a row, and would lay its
+                // entries out as that row does, side by side and over each other)
+                ui.vertical(|ui| {
+                    ui.set_width(160.0);
+                    let labels = snap_labels(&snaps.iter().map(|(ts, _)| *ts).collect::<Vec<_>>());
+                    for ((_, path), label) in snaps.iter().zip(labels) {
+                        if ui.selectable_label(snap.as_ref() == Some(path), label).clicked() {
+                            snap = Some(path.clone());
+                        }
                     }
-                }
+                });
             });
             ui.vertical(|ui| {
                 let Some((ts, path)) = snaps.iter().find(|(_, path)| Some(path) == snap.as_ref()) else {

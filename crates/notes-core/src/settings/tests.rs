@@ -949,3 +949,33 @@ fn a_file_system_without_locks_is_told_from_a_lock_that_failed() {
     assert!(lockless(&std::io::ErrorKind::Unsupported.into()));
     assert!(!lockless(&std::io::ErrorKind::PermissionDenied.into()));
 }
+
+/// Settings that hold the agent's key (a system without a password store) are their owner's
+/// alone to read: the file is made that way, or made so before the key is written into it,
+/// and stays so when it is written again.
+#[cfg(unix)]
+#[test]
+fn settings_that_hold_the_agents_key_are_their_owners_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |dir: &Dir| fs::metadata(dir.0.join(FILE)).unwrap().permissions().mode() & 0o777;
+    // a file that is there, readable by others
+    let dir = Dir::new("key-there");
+    let mut store = Store::at(&dir.0);
+    let mut s = Settings::default();
+    store.save(&s).unwrap();
+    fs::set_permissions(dir.0.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
+    s.dark = false;
+    store.save(&s).unwrap();
+    assert_eq!(mode(&dir), 0o644, "without a key the file is as it was");
+    s.agent_key = "sk-secret".into();
+    store.save(&s).unwrap();
+    assert_eq!(mode(&dir), 0o600);
+    s.dark = true;
+    store.save(&s).unwrap();
+    assert_eq!(mode(&dir), 0o600, "and stays so");
+    assert!(fs::read_to_string(dir.0.join(FILE)).unwrap().contains("sk-secret"));
+    // no file yet: made for its owner alone
+    let fresh = Dir::new("key-fresh");
+    Store::at(&fresh.0).save(&s).unwrap();
+    assert_eq!(mode(&fresh), 0o600);
+}

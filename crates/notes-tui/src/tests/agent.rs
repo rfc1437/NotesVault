@@ -54,7 +54,7 @@ fn the_agent_is_set_up_in_the_settings_list() {
     assert!(app.overlay.is_none(), "not set up: there is nothing to type into");
 
     let names: Vec<&str> = crate::pick::settings(&app).iter().map(|(n, ..)| *n).collect();
-    for name in ["Agent: Endpoint", "Agent: Base URL", "Agent: API key", "Agent: Model", "Agent: List models", "Agent: Context size", "Agent: Reasoning effort", "Agent: Test connection"] {
+    for name in ["Agent: Import from opencode", "Agent: Endpoint", "Agent: Base URL", "Agent: API key", "Agent: Model", "Agent: List models", "Agent: Context size", "Agent: Reasoning effort", "Agent: Test connection"] {
         assert!(names.contains(&name), "{name} is not in the settings: {names:?}");
     }
     // typed settings come back to the list, on their entry; a switch is turned over at once

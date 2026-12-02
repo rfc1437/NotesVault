@@ -202,16 +202,21 @@ whether that is a limit of a terminal or something not built yet.
   to go on with one or to delete it. `AGENTS.md`, the skills of the vault, kept sessions,
   compaction and the read-only state while the endpoint is out of reach are the same as in
   the window: they are `notes-agent`'s.
-- **Supported — settings.** The settings list has the agent's: endpoint kind, base URL, API
-  key, model, **List models** (asks the endpoint and offers what it lists), context size,
-  reasoning effort, **Test connection**, and what is always allowed, to take back.
+- **Supported — settings.** The settings list has the agent's: **Import from opencode**,
+  endpoint kind, base URL, API key, model, **List models** (asks the endpoint and offers what
+  it lists), context size, reasoning effort, **Test connection**, and what is always allowed,
+  to take back.
+- **Supported — a message while it answers.** `i` on the tab writes a message also while a
+  turn runs: it waits, shown under the session, and is sent when the answer before it is
+  there.
 - **Different.** The agent is not a view of the right sidebar, which is too narrow to read
   a conversation in: it is a tab. A message is typed on one line, in a prompt, not in a
   field of several lines under the session; `@` and `/` are typed out, not completed. The
   keys on the tab are those of a script's output (`i`, `y`, `s`, `r`), taken to mean the
   agent there; the key table lists them under the scripts.
-- **Not supported — not built.** The note shown and its selection are not sent along with a
-  message (there is no line above the prompt for them; mention the note with `@[[…]]`).
+- **Not supported — not built.** The note shown, the cursor and the selection are not sent
+  along with a message, and **Insert last answer into note** puts the answer at the end of
+  the note, not at a cursor (there is no line above the prompt for them; mention the note with `@[[…]]`).
   An earlier message cannot be changed and sent again (`/retry` and `r` ask again for the
   last answer). What the model thought is not shown. A session cannot be renamed here, and
   the session's model is changed with `/model name`, not from a list. None is a limit of a

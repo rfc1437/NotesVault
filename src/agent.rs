@@ -27,6 +27,8 @@ struct Form {
     filter: String,
     /// why the key could not be kept
     key_error: Option<String>,
+    /// what came of taking the settings of opencode over: what was taken, or why nothing was
+    imported: Option<String>,
 }
 
 /// What the window holds of the agent beside its session.
@@ -51,6 +53,8 @@ pub(crate) struct AgentUi {
     /// the endpoint was asked whether it is there since the panel was first shown
     checked: bool,
     form: Option<Form>,
+    /// what the settings page says of an import, kept over the frame its fields are made anew in
+    imported: Option<String>,
 }
 
 impl AgentUi {
@@ -93,15 +97,20 @@ fn completing(input: &str) -> Option<(char, usize, &str)> {
 }
 
 impl App {
-    /// The note the user is looking at, and what is selected in it (in the source editor:
-    /// the other views hold no selection to read): what goes with a message, unless taken off.
-    fn agent_context(&mut self, ctx: &egui::Context) -> Option<(PathBuf, String)> {
+    /// The note the user is looking at, the line of it their cursor is in (from 0), and what
+    /// is selected in it: what goes with a message, unless taken off. The cursor is the one
+    /// of the source editor, or the block that is being edited in Live Preview; the selection
+    /// is the source editor's (the other views hold none to read).
+    fn agent_context(&mut self, ctx: &egui::Context) -> Option<(PathBuf, Option<usize>, String)> {
         let Tab::Note(rel) = self.tab() else { return None };
         let text = self.core.vault.note(&rel)?.text.clone();
+        let source = self.mode() == Mode::Source;
         let id = self.editor_id(ctx, "src", &rel);
-        let selected = egui::TextEdit::load_state(ctx, id).and_then(|st| st.cursor.char_range()).map(|r| (usize::from(r.primary.index), usize::from(r.secondary.index))).map(|(a, b)| (a.min(b), a.max(b)));
-        let selection = selected.filter(|(a, b)| a < b).map(|(a, b)| text.chars().skip(a).take(b - a).collect()).unwrap_or_default();
-        Some((rel, selection))
+        let range = egui::TextEdit::load_state(ctx, id).and_then(|st| st.cursor.char_range()).filter(|_| source).map(|r| (usize::from(r.primary.index), usize::from(r.secondary.index)));
+        let selection = range.map(|(a, b)| (a.min(b), a.max(b))).filter(|(a, b)| a < b).map(|(a, b)| text.chars().skip(a).take(b - a).collect()).unwrap_or_default();
+        let in_block = self.live_edit.as_ref().filter(|(of, ..)| *of == rel).map(|(_, start, count)| start + count.saturating_sub(1));
+        let line = in_block.or_else(|| range.map(|(at, _)| text.chars().take(at).filter(|c| *c == '\n').count()));
+        Some((rel, line, selection))
     }
 
     /// The agent is shown in the right sidebar, and its field has the keys; or, where it is
@@ -128,6 +137,8 @@ impl App {
             (st.checked, later.check) = (true, true);
         }
         let size = (self.font_size - if wide { 0.0 } else { 1.5 }).max(11.0);
+        // where text is put into the note shown: after the line the cursor is in
+        let cursor_at = context.as_ref().and_then(|(_, line, _)| line.map(|l| l + 1));
         let cmd = |acts: &mut Vec<Act>, c: Command| acts.push(Act::Cmd(c));
 
         // ---- head: the model, and what is done with the session ----
@@ -225,11 +236,17 @@ impl App {
                 return;
             }
             // what goes with the message: the note shown, and what is selected in it
-            if let Some((rel, selection)) = context.as_ref().filter(|_| !st.no_context) {
+            if let Some((rel, line, selection)) = context.as_ref().filter(|_| !st.no_context) {
                 ui.horizontal(|ui| {
                     let chars = selection.chars().count();
-                    let what = if chars > 0 { format!("{} · {}", rel_str(rel), tr("{} characters selected").replace("{}", &chars.to_string())) } else { rel_str(rel) };
-                    ui.label(RichText::new(what).size(12.0).color(p.muted)).on_hover_text(tr("Sent with your message: the note shown, and what is selected in it."));
+                    let mut what = rel_str(rel);
+                    if let Some(line) = line {
+                        what.push_str(&format!(" · {}", tr("line {}").replace("{}", &(line + 1).to_string())));
+                    }
+                    if chars > 0 {
+                        what.push_str(&format!(" · {}", tr("{} characters selected").replace("{}", &chars.to_string())));
+                    }
+                    ui.label(RichText::new(what).size(12.0).color(p.muted)).on_hover_text(tr("Sent with your message: the note shown, where your cursor is in it, and what is selected."));
                     if ui.add(egui::Label::new(RichText::new("×").size(13.0).color(p.faint)).sense(Sense::click())).on_hover_text(tr("Do not send this with the message")).clicked() {
                         st.no_context = true;
                     }
@@ -248,10 +265,8 @@ impl App {
             // what the end of the field completes: commands after `/`, notes after `@`
             let names: Vec<(String, String)> = match completing(&st.input) {
                 Some(('/', _, typed)) => message::slash_names(&self.core, typed).into_iter().map(|(name, does)| (format!("/{name} "), format!("/{name}  {does}"))).collect(),
-                Some((_, _, typed)) => {
-                    let q = typed.to_lowercase();
-                    self.core.vault.notes().iter().filter(|n| n.name.to_lowercase().contains(&q)).take(COMPLETIONS).map(|n| (format!("@[[{}]] ", self.core.vault.note_link(&n.rel)), n.name.clone())).collect()
-                }
+                // (notes by their name, scripts by their path)
+                Some((_, _, typed)) => message::mention_names(&self.core, typed, COMPLETIONS),
                 None => vec![],
             };
             let start = completing(&st.input).map_or(0, |(_, at, _)| at);
@@ -303,8 +318,8 @@ impl App {
                     send = Some(std::mem::take(&mut st.input));
                 }
                 // what the last request took, and how much of the context it fills
-                let usage = session.usage;
-                if let Some(filled) = usage.context {
+                let filled = agent.context_used();
+                if filled > 0 {
                     let all = u64::from(agent.endpoint().context());
                     let text = format!("{} / {} ({}%)", tokens(filled), tokens(all), filled * 100 / all.max(1));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(text).size(11.5).color(p.faint)).on_hover_text(tr("Tokens of the conversation, of what the model's context holds (as set in the settings)")));
@@ -356,8 +371,8 @@ impl App {
                                             if ui.small_button(tr("Copy")).clicked() {
                                                 ui.ctx().copy_text(said.trim().to_string());
                                             }
-                                            if ui.small_button(tr("Insert into note")).on_hover_text(tr("At the end of the note shown")).clicked() {
-                                                cmd(acts, Command::AgentInsert { at: None });
+                                            if ui.small_button(tr("Insert into note")).on_hover_text(tr("Into the note shown, after the line your cursor is in; at its end where it has none")).clicked() {
+                                                cmd(acts, Command::AgentInsert { at: cursor_at });
                                             }
                                             if ui.small_button(tr("Retry")).on_hover_text(tr("Ask again for this answer")).clicked() {
                                                 cmd(acts, Command::AgentRetry);
@@ -460,6 +475,19 @@ impl App {
                                 });
                             });
                         }
+                        // the endpoint is busy and is asked again; and what waits for this turn to end
+                        if let Some(waiting) = &session.waiting {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(waiting).size(12.5).color(p.muted));
+                        }
+                        for waits in &session.queued {
+                            ui.add_space(6.0);
+                            egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(tr("Waits for the answer before it")).size(11.5).color(p.faint));
+                                ui.label(RichText::new(waits).size(size).color(p.muted));
+                            });
+                        }
                         match &session.state {
             // (what did not come to an answer can be asked for again)
                             State::Failed(_) | State::Stopped => {
@@ -497,37 +525,33 @@ impl App {
         // ---- what was typed is sent, or done ----
         if let Some(text) = send.filter(|t| !t.trim().is_empty()) {
             let text = text.trim().to_string();
-            if running {
-                // (one turn at a time: what was typed stays in the field)
-                st.input = text;
-            } else {
-                st.sent.push(text.clone());
-                st.recall = None;
-                let (note, selection) = context.filter(|_| !st.no_context).map_or((None, String::new()), |(rel, sel)| (Some(rel), sel));
-                let editing = st.editing.take();
-                match message::slash(&self.core, &text) {
-                    // (an earlier message, changed: sent in its place)
-                    Slash::Message if editing.is_some() => cmd(acts, Command::AgentResend { item: editing.unwrap_or_default(), text }),
-                    Slash::Compact => cmd(acts, Command::AgentCompact),
-                    Slash::Retry => cmd(acts, Command::AgentRetry),
-                    Slash::Message => cmd(acts, Command::AgentSend { text, note, selection }),
-                    Slash::Send(text) => cmd(acts, Command::AgentSend { text, note, selection }),
-                    Slash::New => {
-                        cmd(acts, Command::AgentNew);
-                        st.open.clear();
-                    }
-                    Slash::Save => cmd(acts, Command::AgentSaveNote),
-                    Slash::Model(name) if name.is_empty() => later.say.push(tr("This session asks the model “{}”.").replace("{}", agent.model())),
-                    Slash::Model(name) => {
-                        later.say.push(tr("This session asks the model “{}” from now on.").replace("{}", &name));
-                        cmd(acts, Command::AgentModel(name));
-                    }
-                    Slash::Say(said) => later.say.push(said),
+            st.sent.push(text.clone());
+            st.recall = None;
+            let (note, line, selection) = context.filter(|_| !st.no_context).map_or((None, None, String::new()), |(rel, line, sel)| (Some(rel), line, sel));
+            let editing = st.editing.take();
+            // (while a turn runs, a message waits for its end: the agent keeps it)
+            match message::slash(&self.core, &text) {
+                // (an earlier message, changed: sent in its place)
+                Slash::Message if editing.is_some() => cmd(acts, Command::AgentResend { item: editing.unwrap_or_default(), text }),
+                Slash::Compact => cmd(acts, Command::AgentCompact),
+                Slash::Retry => cmd(acts, Command::AgentRetry),
+                Slash::Message => cmd(acts, Command::AgentSend { text, note, line, selection }),
+                Slash::Send(text) => cmd(acts, Command::AgentSend { text, note, line, selection }),
+                Slash::New => {
+                    cmd(acts, Command::AgentNew);
+                    st.open.clear();
                 }
-                // (taken off for one message: the next one names the note shown again)
-                st.no_context = false;
-                st.focus = true;
+                Slash::Save => cmd(acts, Command::AgentSaveNote),
+                Slash::Model(name) if name.is_empty() => later.say.push(tr("This session asks the model “{}”.").replace("{}", agent.model())),
+                Slash::Model(name) => {
+                    later.say.push(tr("This session asks the model “{}” from now on.").replace("{}", &name));
+                    cmd(acts, Command::AgentModel(name));
+                }
+                Slash::Say(said) => later.say.push(said),
             }
+            // (taken off for one message: the next one names the note shown again)
+            st.no_context = false;
+            st.focus = true;
         }
         self.agent_ui = st;
         if let Some(agent) = notes_agent::agent_mut(&mut self.core) {
@@ -548,7 +572,7 @@ impl App {
         let Some(agent) = notes_agent::agent(&self.core) else { return };
         let mut form = self.agent_ui.form.take().filter(|f| &f.saved == agent.endpoint()).unwrap_or_else(|| {
             let endpoint = agent.endpoint().clone();
-            Form { context: endpoint.context_size.map(|n| n.to_string()).unwrap_or_default(), saved: endpoint.clone(), endpoint, key: String::new(), key_typed: false, listing: false, filter: String::new(), key_error: None }
+            Form { context: endpoint.context_size.map(|n| n.to_string()).unwrap_or_default(), saved: endpoint.clone(), endpoint, key: String::new(), key_typed: false, listing: false, filter: String::new(), key_error: None, imported: self.agent_ui.imported.take() }
         });
         // what is done once the page is drawn: the agent is asked, or told
         enum Do {
@@ -556,16 +580,17 @@ impl App {
             Test,
             CloseList,
             Revoke(Change),
+            Import,
         }
         let mut todo = vec![];
         let mut key_left = false;
         let row = |ui: &mut egui::Ui, title: &str, desc: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(210.0);
+                    ui.set_width(300.0);
                     ui.label(RichText::new(title).size(14.5));
                     if !desc.is_empty() {
-                        ui.label(RichText::new(desc).size(12.0).color(p.muted));
+                        ui.add(egui::Label::new(RichText::new(desc).size(12.0).color(p.muted)).wrap());
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| add(ui));
@@ -576,8 +601,14 @@ impl App {
         };
         let kind_name = |k: Kind| tr(if k == Kind::OpenAi { "OpenAI-compatible" } else { "Anthropic-compatible" });
         egui::ScrollArea::vertical().id_salt("agent settings").auto_shrink(false).show(ui, |ui| {
-            ui.label(RichText::new(tr("The agent sends your messages, and the notes it reads for them, to the endpoint you name here, and nowhere else. Nothing is sent before you send a message.")).size(12.5).color(p.muted));
+            ui.add(egui::Label::new(RichText::new(tr("The agent sends your messages, and the notes it reads for them, to the endpoint you name here, and nowhere else. Nothing is sent before you send a message.")).size(12.5).color(p.muted)).wrap());
             ui.add_space(8.0);
+            let imported = form.imported.clone().unwrap_or_else(|| tr("Take over the model opencode asks by default on this machine: its address, key, model and context size.").to_string());
+            row(ui, tr("Import from opencode"), &imported, &mut |ui| {
+                if ui.button(tr("Import from opencode")).clicked() {
+                    todo.push(Do::Import);
+                }
+            });
             row(ui, tr("Endpoint"), tr("The kind of API it speaks."), &mut |ui| {
                 egui::ComboBox::from_id_salt("agent kind").selected_text(kind_name(form.endpoint.kind)).show_ui(ui, |ui| {
                     for k in [Kind::OpenAi, Kind::Anthropic] {
@@ -667,6 +698,7 @@ impl App {
                     Effort::Low => "Low",
                     Effort::Medium => "Medium",
                     Effort::High => "High",
+                    Effort::XHigh => "Extra high",
                 });
                 egui::ComboBox::from_id_salt("agent effort").selected_text(name(form.endpoint.effort)).show_ui(ui, |ui| {
                     for e in Effort::ALL {
@@ -686,7 +718,7 @@ impl App {
             });
             ui.label(RichText::new(tr("Always allowed in this vault")).size(14.5));
             if agent.allowed.always().is_empty() {
-                ui.label(RichText::new(tr("Nothing: the agent asks before every kind of change. “Always allow” in its question puts a kind here.")).size(12.0).color(p.muted));
+                ui.add(egui::Label::new(RichText::new(tr("Nothing: the agent asks before every kind of change. “Always allow” in its question puts a kind here.")).size(12.0).color(p.muted)).wrap());
             }
             for kind in agent.allowed.always() {
                 ui.horizontal(|ui| {
@@ -711,6 +743,18 @@ impl App {
         for what in todo {
             let core = &mut self.core;
             match what {
+                // what opencode is set up with is the agent's from now on, key and all
+                Do::Import => match notes_agent::opencode::read() {
+                    Ok(found) => {
+                        let key = (!found.key.is_empty()).then(|| found.key.clone());
+                        form.key_error = notes_agent::save_settings(core, found.endpoint.clone(), key).err();
+                        form.imported = Some(tr("Taken from opencode: the model “{}” of its provider “{}”.").replacen("{}", &found.endpoint.model, 1).replacen("{}", &found.provider, 1));
+                        form.context = found.endpoint.context_size.map(|n| n.to_string()).unwrap_or_default();
+                        (form.saved, form.endpoint) = (found.endpoint.clone(), found.endpoint);
+                        (form.key, form.key_typed) = (String::new(), false);
+                    }
+                    Err(why) => form.imported = Some(why),
+                },
                 Do::Revoke(kind) => {
                     let failed = notes_agent::with_agent(core, |agent, core| agent.set_always(core, kind, false)).and_then(Result::err);
                     if let Some(e) = failed {
@@ -727,6 +771,7 @@ impl App {
                 }
             }
         }
+        self.agent_ui.imported = form.imported.clone();
         self.agent_ui.form = Some(form);
     }
 
@@ -870,7 +915,7 @@ mod tests {
         let stub = Stub::start(vec![Reply::stream(openai::open() + &openai::text("Roses are **red**.") + &openai::close("stop", 40, 6))]);
         agent(&mut app).configure(Endpoint { base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Endpoint::default() }, "sk-test".into());
         app.open(PathBuf::from("Plan.md"), false);
-        app.run_cmd(Command::AgentSend { text: "A poem?".into(), note: Some("Plan.md".into()), selection: String::new() });
+        app.run_cmd(Command::AgentSend { text: "A poem?".into(), note: Some("Plan.md".into()), line: Some(0), selection: String::new() });
         let give_up = Instant::now() + Duration::from_secs(60);
         while agent(&mut app).running() {
             app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
@@ -879,11 +924,14 @@ mod tests {
         }
         assert_eq!(agent(&mut app).session.items, [Item::User("A poem?".into()), Item::Text("Roses are **red**.".into())]);
         let sent = stub.asked()[0].body["messages"].to_string();
-        assert!(sent.contains("Always answer in rhyme.") && sent.contains("[The user has the note `Plan.md` open.]"), "{sent}");
+        assert!(sent.contains("Always answer in rhyme.") && sent.contains("[The user has the note `Plan.md` open.]") && sent.contains("[Their cursor is in line 1 of it: `# Plan`]"), "{sent}");
         assert!(click(&mut app, "Insert into note").0 && click(&mut app, "Copy").0);
         // an answer is asked for again, and a message of one's own changed and sent again
         let (found, acts) = click(&mut app, "Retry");
         assert!(found && matches!(acts.as_slice(), [Act::Cmd(Command::AgentRetry)]));
+        // (no cursor in the note: the answer goes to its end)
+        let (found, acts) = click(&mut app, "Insert into note");
+        assert!(found && matches!(acts.as_slice(), [Act::Cmd(Command::AgentInsert { at: None })]));
         assert!(click(&mut app, "Edit").0);
         assert_eq!((app.agent_ui.editing, app.agent_ui.input.as_str()), (Some(0), "A poem?"));
         assert!(click(&mut app, "Cancel").0 && app.agent_ui.editing.is_none() && app.agent_ui.input.is_empty());

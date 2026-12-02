@@ -33,13 +33,22 @@ fn fenced(text: &str) -> String {
     format!("{fence}\n{}\n{fence}\n", text.trim_end())
 }
 
+/// How much of the line the cursor is in is told to the model.
+const LINE: usize = 160;
+
 /// The message the model is sent for what the user typed: `text`; under it what the user
-/// is looking at (the note `note` and what is selected in it, where the frontend says so);
-/// and under that each file the text mentions, as it is in the vault now.
-pub fn compose(core: &Core, text: &str, note: Option<&Path>, selection: &str) -> String {
+/// is looking at (the note `note`, the line `line` of it their cursor is in, from 0, and
+/// what is selected in it, where the frontend says so); and under that each file the text
+/// mentions, as it is in the vault now.
+pub fn compose(core: &Core, text: &str, note: Option<&Path>, line: Option<usize>, selection: &str) -> String {
     let mut message = text.trim().to_string();
     if let Some(note) = note {
         message.push_str(&format!("\n\n[The user has the note `{}` open.]\n", rel_str(note)));
+        // where they are in it: what "here" means, and where text for "this place" goes
+        if let Some((line, held)) = line.and_then(|l| Some((l, core.vault.note(note)?.text.lines().nth(l)?.to_string()))) {
+            let shown: String = held.chars().take(LINE).collect();
+            message.push_str(&format!("[Their cursor is in line {} of it: `{}`]\n", line + 1, shown.replace('`', "'")));
+        }
         if !selection.trim().is_empty() {
             message.push_str(&format!("[They selected this in it:]\n{}", fenced(&crate::tools::bounded(selection.to_string()))));
         }
@@ -121,6 +130,18 @@ pub fn slash(core: &Core, input: &str) -> Slash {
             None => Slash::Say(tr("There is no command “/{}”. Type /help for the commands, /skills for the skills.").replace("{}", name)),
         },
     }
+}
+
+/// The notes and scripts that complete a mention of which `typed` is typed (what stands
+/// after the `@`), at most `most`: for each what is put into the field (`@[[link]] `, by the
+/// link the vault would write to it) and what the list shows. Notes by their name, scripts
+/// by their path.
+pub fn mention_names(core: &Core, typed: &str, most: usize) -> Vec<(String, String)> {
+    let q = typed.trim_start_matches("[[").to_lowercase();
+    let v = &core.vault;
+    let notes = v.notes().iter().filter(|n| n.name.to_lowercase().contains(&q)).map(|n| (format!("@[[{}]] ", v.note_link(&n.rel)), n.name.clone()));
+    let scripts = v.files.iter().filter(|f| notes_core::script::is_script(f) && rel_str(f).to_lowercase().contains(&q)).map(|f| (format!("@[[{}]] ", v.link_to(f)), rel_str(f)));
+    notes.chain(scripts).take(most).collect()
 }
 
 /// The names that complete `typed` (what stands after the `/`): commands first, then skills.

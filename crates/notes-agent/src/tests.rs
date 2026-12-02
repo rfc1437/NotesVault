@@ -213,7 +213,6 @@ fn an_answer_arrives_as_it_is_streamed_and_a_stop_ends_it_at_once() {
         assert!(app.send("Say hello."));
         app.until(Instant::now(), |a| a.session.items.last() == Some(&Item::Text("Hel".into())));
         assert!(app.agent().running() && app.agent().session.state == State::Running);
-        assert!(!app.send("And more."), "a turn runs: nothing else is sent");
         stub.release();
         app.until(Instant::now(), |a| !a.running());
         assert_eq!((app.agent().session.items.last(), &app.agent().session.state), (Some(&Item::Text("Hello.".into())), &State::Idle));
@@ -584,9 +583,9 @@ fn a_message_carries_its_mentions_and_context_and_a_slash_is_a_command() {
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     let core = &app.core;
     assert_eq!(mentions(core, "See @[[Fruit]] and @[[Plan|the plan]], @[[Fruit]] again, @[[Nowhere]] and mail@example.com"), [PathBuf::from("Fruit.md"), PathBuf::from("Projects").join("Plan.md")]);
-    assert_eq!(compose(core, " Just this. ", None, ""), "Just this.");
-    let sent = compose(core, "Sum up @[[Fruit]]", Some(std::path::Path::new("Projects/Plan.md")), "- [ ] buy apples");
-    assert!(sent.starts_with("Sum up @[[Fruit]]\n\n[The user has the note `Projects/Plan.md` open.]\n[They selected this in it:]\n````\n- [ ] buy apples\n````\n"), "{sent}");
+    assert_eq!(compose(core, " Just this. ", None, None, ""), "Just this.");
+    let sent = compose(core, "Sum up @[[Fruit]]", Some(std::path::Path::new("Projects/Plan.md")), Some(2), "- [ ] buy apples");
+    assert!(sent.starts_with("Sum up @[[Fruit]]\n\n[The user has the note `Projects/Plan.md` open.]\n[Their cursor is in line 3 of it: `- [ ] buy apples`]\n[They selected this in it:]\n````\n- [ ] buy apples\n````\n"), "{sent}");
     assert!(sent.ends_with("[The user attached `Fruit.md`:]\n````\n# Fruit\n\nAn apple a day keeps the doctor away.\nPears are fine too.\n````\n"), "{sent}");
 
     assert_eq!(slash(core, "What is /new?"), Slash::Message);
@@ -601,7 +600,7 @@ fn a_message_carries_its_mentions_and_context_and_a_slash_is_a_command() {
     assert_eq!(slash_names(core, "va").len(), 2);
 
     // sent: the session shows what was typed, the model gets all of it
-    assert!(with_agent(&mut app.core, |agent, core| agent.send_with("Sum up @[[Fruit]]", Some(std::path::Path::new("Projects/Plan.md")), "", core)).unwrap());
+    assert!(with_agent(&mut app.core, |agent, core| agent.send_with("Sum up @[[Fruit]]", Some(std::path::Path::new("Projects/Plan.md")), None, "", core)).unwrap());
     app.until(Instant::now(), |a| !a.running());
     assert_eq!(app.agent().session.items[0], Item::User("Sum up @[[Fruit]]".into()));
     let body = stub.asked()[0].body.to_string();
@@ -806,4 +805,143 @@ fn a_full_context_is_summarised_before_the_next_message() {
     assert!(stub.asked()[6].body["messages"].to_string().contains("And plums?"), "nothing was dropped");
     // (the note of a session saved shows what was said, not what the app said of it)
     assert!(!app.agent().markdown().unwrap().contains("summarised"));
+}
+
+/// A message sent while a turn runs waits for its end, and is sent then; a stop sends none
+/// of what waited.
+#[test]
+fn a_message_sent_while_a_turn_runs_waits_for_its_end() {
+    let held = |text: &str| Reply::Stream(vec![Part::Send(openai::open() + &openai::text(text)), Part::Hold, Part::Send(openai::close("stop", 10, 2))]);
+    let stub = Stub::start(vec![held("One."), answer(Kind::OpenAi, "Two."), answer(Kind::OpenAi, "Three."), held("Four."), answer(Kind::OpenAi, "Five.")]);
+    let mut app = App::new("queue");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    assert!(app.send("First"));
+    app.until(Instant::now(), |a| a.session.items.len() == 2);
+    assert!(app.send("Second") && app.send("Third"), "taken while the turn runs");
+    assert_eq!((app.agent().session.queued.as_slice(), app.agent().session.items.len(), stub.asked().len()), (["Second".to_string(), "Third".to_string()].as_slice(), 2, 1), "waiting, not sent");
+    stub.release();
+    app.until(Instant::now(), |a| !a.running() && a.session.queued.is_empty() && a.session.items.len() == 6);
+    let said: Vec<String> = app.agent().session.items.iter().map(|i| match i { Item::User(t) | Item::Text(t) => t.clone(), other => format!("{other:?}") }).collect();
+    assert_eq!(said, ["First", "One.", "Second", "Two.", "Third", "Three."]);
+    assert_eq!(stub.asked().len(), 3);
+    assert!(stub.asked()[2].body["messages"].to_string().contains("Two."), "each is sent with what came before it");
+
+    // stopped: what waited is not sent
+    assert!(app.send("Fourth"));
+    app.until(Instant::now(), |a| a.session.items.len() == 8);
+    assert!(app.send("Never"));
+    app.agent_mut().stop();
+    assert!(app.agent().session.queued.is_empty() && !app.agent().running());
+    app.frame(Instant::now());
+    assert_eq!(stub.asked().len(), 4);
+    app.ask("Fifth");
+    assert_eq!(app.agent().session.items.last(), Some(&Item::Text("Five.".into())));
+}
+
+/// An endpoint that is too busy is asked again after a wait, which the session says; one
+/// that stays busy is told as the error it is.
+#[test]
+fn a_busy_endpoint_is_asked_again() {
+    let busy = || Reply::Json(429, json!({"error": {"message": "Rate limit reached for requests", "type": "rate_limit_error"}}));
+    let stub = Stub::start(vec![busy(), busy(), answer(Kind::OpenAi, "Here now."), busy(), busy(), busy(), busy(), busy()]);
+    let mut app = App::new("busy");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    app.ask("Hello?");
+    assert_eq!((app.agent().session.items.last(), &app.agent().session.state, stub.asked().len()), (Some(&Item::Text("Here now.".into())), &State::Idle, 3));
+    assert!(app.agent().session.waiting.is_none(), "over once it answered");
+    // busy for good: asked a few times, then told
+    app.ask("And again?");
+    let State::Failed(why) = &app.agent().session.state else { panic!("{:?}", app.agent().session.state) };
+    assert!(why.contains("429") && why.contains("Rate limit reached"), "{why}");
+    assert_eq!(stub.asked().len(), 8, "the first try and four more");
+    assert!(app.agent().available(), "busy is not out of reach");
+}
+
+/// The context is kept track of also where the endpoint counts nothing, and within a turn:
+/// a turn whose tools fill it is cut for a summary and goes on from that; and a request the
+/// endpoint refuses as too long is sent again after one.
+#[test]
+fn a_context_that_fills_up_is_made_room_in() {
+    let says = |text: &str, input: u64| Reply::stream(openai::open() + &openai::text(text) + &openai::close("stop", input, 10));
+    let uncounted = |text: &str| Reply::stream(openai::open() + &openai::text(text) + &format!("data: {}\n\ndata: [DONE]\n\n", json!({"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "stub", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})));
+    let too_long = || Reply::Json(400, json!({"error": {"message": "This model's maximum context length is 1000 tokens. However, your messages resulted in 1400 tokens.", "code": "context_length_exceeded"}}));
+    let reads = Reply::stream(openai::open() + &openai::call(0, "call_1", "read", &json!({"path": "Big.md"})) + &openai::close("tool_calls", 300, 20));
+    let stub = Stub::start(vec![
+        // an endpoint that counts nothing: the conversation is counted here
+        uncounted(&"word ".repeat(520)),
+        Reply::Json(200, openai::whole("SUMMARY A")),
+        says("Short.", 30),
+        // a turn whose tool gives much: cut, summarised, and gone on with
+        reads,
+        Reply::Json(200, openai::whole("SUMMARY B")),
+        says("It is a long note.", 60),
+        // too long for the model after all: summarised, and the message sent again
+        too_long(),
+        Reply::Json(200, openai::whole("SUMMARY C")),
+        says("Now it fits.", 40),
+        // and where that does not help either, it is told
+        too_long(),
+        Reply::Json(200, openai::whole("SUMMARY D")),
+        too_long(),
+    ]);
+    let mut app = App::new("room");
+    std::fs::write(app.root.join("V").join("Big.md"), "many words in a line\n".repeat(110)).unwrap();
+    app.core.rescan(&mut ());
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    let endpoint = Endpoint { context_size: Some(1000), ..app.agent().endpoint().clone() };
+    app.agent_mut().configure(endpoint, "sk-test".into());
+
+    app.ask("Say a lot.");
+    assert_eq!(app.agent().session.usage.context, None, "the endpoint told nothing");
+    assert!(app.agent().context_used() > 800 && app.agent().full(), "counted here: {}", app.agent().context_used());
+    app.ask("And briefly?");
+    assert!(stub.asked()[2].body["messages"].to_string().contains("SUMMARY A"));
+    assert_eq!(app.agent().context_used(), 40, "what the endpoint counted");
+
+    // within a turn: 320 tokens, and a tool that gives some 770 more
+    app.ask("Read the big note.");
+    let asked = stub.asked();
+    assert_eq!(asked.len(), 6);
+    assert!(asked[4].body["messages"].to_string().contains("It has grown too long"), "summarised in the middle of the turn");
+    let went_on = asked[5].body["messages"].to_string();
+    assert!(went_on.contains("SUMMARY B") && went_on.contains("Go on with what you were doing") && !went_on.contains("many words in a line"), "{went_on}");
+    assert_eq!((app.agent().session.items.last(), &app.agent().session.state), (Some(&Item::Text("It is a long note.".into())), &State::Idle));
+
+    // refused as too long: summarised, sent again, answered; the user sees one message
+    app.ask("One more thing.");
+    let asked = stub.asked();
+    assert_eq!(asked.len(), 9);
+    assert!(asked[8].body["messages"].to_string().contains("SUMMARY C") && asked[8].body["messages"].to_string().contains("One more thing."));
+    assert_eq!((app.agent().session.items.last(), &app.agent().session.state), (Some(&Item::Text("Now it fits.".into())), &State::Idle));
+    assert_eq!(app.agent().session.items.iter().filter(|i| matches!(i, Item::User(t) if t == "One more thing.")).count(), 1);
+
+    // refused again after the summary: told, not tried for ever
+    app.ask("And another.");
+    let State::Failed(why) = &app.agent().session.state else { panic!("{:?}", app.agent().session.state) };
+    assert!(why.contains("maximum context length"), "{why}");
+    assert_eq!(stub.asked().len(), 12);
+}
+
+/// A mention is completed from the notes, by their name, and from the scripts, by their
+/// path; what is put into the field is a link the vault leads back to the file.
+#[test]
+fn a_mention_completes_notes_and_scripts() {
+    use crate::message::{mention_names, mentions};
+    let mut app = App::new("mention");
+    let script = app.root.join("V").join("Scripts").join("tidy.py");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(script, "import vault\n").unwrap();
+    app.core.rescan(&mut ());
+    let core = &app.core;
+    assert_eq!(mention_names(core, "fru", 8), [("@[[Fruit]] ".to_string(), "Fruit".to_string())]);
+    assert_eq!(mention_names(core, "[[pl", 8), [("@[[Plan]] ".to_string(), "Plan".to_string())]);
+    let tidy = mention_names(core, "tid", 8);
+    assert_eq!(tidy.iter().map(|(_, shown)| shown.as_str()).collect::<Vec<_>>(), ["Scripts/tidy.py"]);
+    assert_eq!(mentions(core, &format!("Look at {}", tidy[0].0)), [PathBuf::from("Scripts").join("tidy.py")], "the link leads back to the script: {}", tidy[0].0);
+    // (other files are not offered: a table of numbers is nothing to mention by name)
+    assert!(mention_names(core, "data", 8).is_empty());
+    assert_eq!(mention_names(core, "", 2).len(), 2, "no more than there is room for");
+    // a mentioned script is sent along as text
+    let sent = crate::message::compose(core, &format!("Explain {}", tidy[0].0), None, None, "");
+    assert!(sent.contains("[The user attached `Scripts/tidy.py`:]") && sent.contains("import vault"), "{sent}");
 }

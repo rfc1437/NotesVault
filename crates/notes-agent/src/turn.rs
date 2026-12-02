@@ -14,7 +14,8 @@ use crate::http::Ureq;
 use crate::provider::{self, Failure};
 use crate::tools::TOOLS;
 use futures::StreamExt;
-use rig_core::completion::{CompletionRequest, Message, ToolDefinition};
+use rig_core::completion::{CompletionRequest, CompletionResponse, Message, ToolDefinition};
+use rig_core::error::ProviderError;
 use rig_core::message::{ToolCall, ToolName, ToolResultContent};
 use rig_core::streaming::{Item, StreamEvent};
 use serde_json::{Map, Value};
@@ -32,6 +33,8 @@ const PREAMBLE: &str = "You are the assistant built into Notes Vault, a local Ma
 - `glob` lists notes and files, `search` finds lines in notes, `read` gives the text of a note or file. Look things up in the vault rather than guess, and say so when the vault does not hold what was asked for.
 - `edit` replaces a text in a note or makes a new file. Read a note before you edit it, and change only what was asked for.
 - `run_python` runs Python in a sandbox with the module `vault`: for everything else the vault can do, and for work over many files.
+
+A message may name the note the user has open and the line their cursor is in. \"Here\", \"this\" and \"at the cursor\" mean that place: to put text there, use `edit` on that note with that line as the text to find.
 
 Paths are relative to the vault. The app asks the user before the vault is changed, unless they allowed it already. If the user rejects a change, do not try it again in another way: go on without it, or ask what they want instead.
 
@@ -59,8 +62,14 @@ pub(crate) enum Up {
     /// a request was answered whole: what the conversation holds of it from now on (the
     /// answer, and the results of the tools it called), and what it took
     Step { messages: Vec<Message>, usage: Usage },
+    /// the endpoint is too busy (a rate limit, an overload): the request is sent again
+    /// after this long
+    Waiting(std::time::Duration),
     /// the turn is over: the model answered and called nothing
     Done,
+    /// the turn cannot go on as it is: with what its tools gave, the conversation fills the
+    /// model's context. Its older turns are summarised, and it goes on from there.
+    Full,
     /// the turn is over: why it could not go on
     Failed(Failure),
 }
@@ -86,11 +95,12 @@ impl Turn {
     /// Ask the model of `endpoint` to go on from `history`. `wake` is called on the worker
     /// thread with everything it tells.
     pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, preamble: String, wake: fn()) -> Turn {
+        let limit = u64::from(endpoint.context());
         let (tx, rx) = channel();
         let (answers, asked) = channel();
         let http = Ureq::new();
         let model = provider::model(endpoint, key, http.clone());
-        let worker = Worker { model, endpoint: endpoint.clone(), history, preamble, tx: tx.clone(), asked, wake };
+        let worker = Worker { model, endpoint: endpoint.clone(), limit, history, preamble, tx: tx.clone(), asked, wake };
         let started = std::thread::Builder::new().name("notes-agent-turn".into()).spawn(move || worker.run());
         if let Err(e) = started {
             let _ = tx.send(Up::Failed(Failure::ours(e.to_string())));
@@ -125,6 +135,8 @@ impl Drop for Turn {
 struct Worker {
     model: rig_core::DynModel<rig_core::operation::Completion>,
     endpoint: Endpoint,
+    /// how many tokens the model's context holds, as the settings say
+    limit: u64,
     history: Vec<Message>,
     preamble: String,
     tx: Sender<Up>,
@@ -135,6 +147,18 @@ struct Worker {
 /// The turn was let go (`Turn::drop`): there is nobody to tell anything.
 struct Dropped;
 
+/// How a turn ended that did not fail.
+enum End {
+    /// the model answered
+    Done,
+    /// room must be made in the model's context before it can go on
+    Full,
+}
+
+/// How full the model's context may be, in hundredths, for a turn to ask again after its
+/// tools answered: beyond that, room is made first.
+pub const FULL_AT: u64 = 90;
+
 impl Worker {
     fn tell(&self, up: Up) -> Result<(), Dropped> {
         let sent = self.tx.send(up).map_err(|_| Dropped);
@@ -144,45 +168,75 @@ impl Worker {
 
     fn run(mut self) {
         let end = match futures::executor::block_on(self.rounds()) {
-            Ok(Ok(())) => Up::Done,
+            Ok(Ok(End::Done)) => Up::Done,
+            Ok(Ok(End::Full)) => Up::Full,
             Ok(Err(why)) => Up::Failed(why),
             Err(Dropped) => return,
         };
         let _ = self.tell(end);
     }
 
+    /// Ask the model `request` and hand on what it answers as it arrives: its answer whole,
+    /// or the error it ended with, and whether anything of the answer was handed on yet.
+    async fn answered(&self, request: &CompletionRequest) -> Result<Result<CompletionResponse, (ProviderError, bool)>, Dropped> {
+        let mut stream = match self.model.stream(request.clone()) {
+            Ok(stream) => stream,
+            Err(e) => return Ok(Err((e, false))),
+        };
+        let mut told = false;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(Item::Event(StreamEvent::Text { text, .. })) => {
+                    told = true;
+                    self.tell(Up::Text(text))?;
+                }
+                Ok(Item::Event(StreamEvent::Reasoning { text, .. })) => {
+                    told = true;
+                    self.tell(Up::Thinking(text))?;
+                }
+                Ok(_) => {}
+                Err(e) => return Ok(Err((e, told))),
+            }
+        }
+        Ok(stream.finish().await.map_err(|e| (e, told)))
+    }
+
     /// Ask, answer the calls, ask again. The inner error is one of the endpoint's, told to
     /// the user; the outer one ends the worker without a word.
-    async fn rounds(&mut self) -> Result<Result<(), Failure>, Dropped> {
+    async fn rounds(&mut self) -> Result<Result<End, Failure>, Dropped> {
         let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
         for _ in 0..MAX_ROUNDS {
-            let request = CompletionRequest::from(self.history.clone()).preamble(self.preamble.clone()).tools(tools.iter().cloned());
-            let mut stream = match self.model.stream(provider::with_effort(request, &self.endpoint)) {
-                Ok(stream) => stream,
-                Err(e) => return Ok(Err(provider::failure(&e))),
-            };
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(Item::Event(StreamEvent::Text { text, .. })) => self.tell(Up::Text(text))?,
-                    Ok(Item::Event(StreamEvent::Reasoning { text, .. })) => self.tell(Up::Thinking(text))?,
-                    Ok(_) => {}
-                    Err(e) => return Ok(Err(provider::failure(&e))),
+            let request = provider::with_effort(CompletionRequest::from(self.history.clone()).preamble(self.preamble.clone()).tools(tools.iter().cloned()), &self.endpoint);
+            // (an endpoint that is too busy is asked again after a wait, as long as nothing
+            // of its answer was shown: a request that failed half-way is not sent twice)
+            let mut tries = 0;
+            let response = loop {
+                match self.answered(&request).await? {
+                    Ok(response) => break response,
+                    Err((e, told)) => match provider::retry_wait(&e, tries).filter(|_| !told) {
+                        Some(wait) => {
+                            tries += 1;
+                            self.tell(Up::Waiting(wait))?;
+                            rig_core::wasm_compat::sleep(wait).await;
+                        }
+                        None => return Ok(Err(provider::failure(&e))),
+                    },
                 }
-            }
-            let response = match stream.finish().await {
-                Ok(response) => response,
-                Err(e) => return Ok(Err(provider::failure(&e))),
             };
             let usage = Usage { input: response.usage.input_tokens, output: response.usage.output_tokens, context: response.usage.context_tokens() };
             let calls: Vec<ToolCall> = response.tool_calls().cloned().collect();
             let mut messages: Vec<Message> = response.message().into_iter().collect();
+            // what the next request holds on top of this one: what the tools give
+            let mut added = 0;
             if !calls.is_empty() {
                 let mut results = vec![];
                 for call in &calls {
                     self.tell(Up::Call { name: call.function.name.as_str().to_string(), args: call.function.arguments.clone() })?;
                     let given = self.asked.recv().map_err(|_| Dropped)?;
                     let failed = given.is_err();
-                    let mut result = call.result(vec![ToolResultContent::text(given.unwrap_or_else(|e| e))]);
+                    let given = given.unwrap_or_else(|e| e);
+                    added += provider::tokens(&given);
+                    let mut result = call.result(vec![ToolResultContent::text(given)]);
                     result.is_error = failed;
                     results.push(result);
                 }
@@ -191,7 +245,12 @@ impl Worker {
             self.history.extend(messages.iter().cloned());
             self.tell(Up::Step { messages, usage })?;
             if calls.is_empty() {
-                return Ok(Ok(()));
+                return Ok(Ok(End::Done));
+            }
+            // the conversation would nearly fill the context with the next request: room is
+            // made first, by whoever holds the session
+            if usage.context.is_some_and(|used| (used + added) * 100 >= self.limit * FULL_AT) {
+                return Ok(Ok(End::Full));
             }
         }
         Ok(Err(Failure::ours(notes_core::i18n::tr("Stopped: the model called tools {} times in a row without answering.").replace("{}", &MAX_ROUNDS.to_string()))))

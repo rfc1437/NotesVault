@@ -18,12 +18,13 @@ Open **Settings → AI agent** (or run **Agent: Settings**).
 
 | Setting | What it is |
 | --- | --- |
+| Import from opencode | Takes over the model [opencode](https://opencode.ai) asks by default on this machine: its address, key, model and context size, from opencode's own settings. For a provider opencode knows by itself (one without an address in its settings) there is nothing to take |
 | Endpoint | **OpenAI-compatible** (chat completions: OpenAI, Ollama, llama.cpp, LM Studio, OpenRouter and most gateways) or **Anthropic-compatible** (messages) |
 | Base URL | Where the endpoint is: `http://localhost:11434/v1`, `https://api.openai.com/v1`, `https://api.anthropic.com`. Empty: there is no agent |
 | API key | The key the endpoint asks for; leave it empty for a local server that takes none |
 | Model | The name the endpoint knows the model by. **List models** asks the endpoint now for the models it offers and lets you pick one; a name can always be typed |
 | Context size | How many tokens the model's context holds (32 000 where empty). The app goes by it for what the panel shows as used. It is never sent. Picking a model from the list fills it in where the endpoint tells it |
-| Reasoning effort | **Default** sends nothing about it. **Low**, **Medium** and **High** ask the model to reason that much, in the way the kind of endpoint takes it; a server that knows no such setting answers with an error |
+| Reasoning effort | **Default** sends nothing about it. **Low**, **Medium**, **High** and **Extra high** ask the model to reason that much, in the way the kind of endpoint takes it. Which levels a server knows is the server's: one it does not know it refuses, and the session says so (some know *Extra high* and no *High*) |
 | Test connection | Asks the model to call a tool, with the settings as they stand: it tells whether the address answers, the key and the model are accepted, and the model can call tools, which the agent needs |
 | Always allowed in this vault | The kinds of change you allowed for good (see below), each with **Take back** |
 
@@ -44,19 +45,24 @@ Type a message and press `Enter`; `Shift+Enter` breaks the line. The answer appe
 written, as Markdown: links, tags and web addresses in it can be clicked like in a note.
 **Stop** ends an answer at once; what was written of it stays.
 
+You need not wait for an answer to write the next message: one sent while the agent is busy
+waits, shown under the session, and is sent when the answer before it is there. **Stop**
+sends none of what waits.
+
 | In the field | Does |
 | --- | --- |
-| `@` and a few letters | Completes a note (`Tab` takes the first): `@[[Plan]]`. A mentioned note is sent with the message |
+| `@` and a few letters | Completes a note or a script (`Tab` takes the first): `@[[Plan]]`, `@[[Scripts/tidy.py]]`. What is mentioned is sent with the message |
 | `/` | Lists commands: `/new`, `/save`, `/model name`, `/compact`, `/retry`, `/skills`, `/help`, and one for every skill |
 | `↑` in an empty field | Brings back what you sent before |
 
-Above the field a line names the note you have open, and how much you selected in it (in
-Source mode): that goes with your message, so "summarise this" works. The **×** takes it off
-for one message.
+Above the field a line names the note you have open, the line your cursor is in, and how
+much you selected (the selection in Source mode): that goes with your message, so "summarise
+this" and "add a table here" work. The **×** takes it off for one message.
 
 Each tool the agent uses is one line (`read Projects/Plan.md`); click it to see what was asked
-and what came back. Under the last answer, **Copy** copies it, **Insert into note** adds it
-to the end of the note shown, and **Retry** asks for it again. **Edit** under a message of
+and what came back. Under the last answer, **Copy** copies it, **Insert into note** puts it
+into the note shown after the line your cursor is in (at its end where there is no cursor),
+and **Retry** asks for it again. **Edit** under a message of
 your own puts it back into the field: change it and send it, and what came after it is
 replaced. The foot of the panel shows how much of the context the conversation fills.
 
@@ -77,21 +83,22 @@ carries no conversations unless you save one as a note.
 
 ### Long conversations
 
-A model's context holds only so much (the **Context size** of the settings). When a
-conversation fills four fifths of it, the app asks the model for a summary of the older turns
-before your next message, and the model goes on from that summary. The panel says so, and
-still shows everything that was said. `/compact` (**Agent: Summarise older turns**) does it
-at once. A message from before a summary cannot be edited and sent again.
+A model's context holds only so much (the **Context size** of the settings). The app keeps
+count of how full it is: by what the endpoint reports, and by its own estimate of what was
+added since (and of all of it, for an endpoint that reports nothing). The foot of the panel
+shows it.
 
-### When the endpoint cannot be reached
+- Before a message that would fill four fifths of the context, the app asks the model for a
+  summary of the older turns, and the model goes on from that summary.
+- A turn in which the agent's tools bring in so much that the context is nearly full is
+  paused for such a summary too, and then goes on.
+- If the endpoint refuses a request as too long all the same (the context size in the
+  settings is larger than what the model really holds), the app summarises and sends the
+  message again, once. Lower the context size in the settings if you see that happen.
 
-If no answer comes from the endpoint (the server is down, the address is wrong, you are
-offline), the panel says so in place of the field, and the session stays to be read. The app
-looks again every 15 seconds and the field comes back by itself. Nothing else in the app
-waits for the endpoint.
-
-An endpoint that answers with an error, such as a key it refuses or a model it does not know,
-is there: the error is shown in the session.
+The panel says when it summarised, and still shows everything that was said. `/compact`
+(**Agent: Summarise older turns**) does it at once. A message from before a summary cannot be
+edited and sent again.
 
 ## What the agent can do
 
@@ -172,9 +179,6 @@ and trusted like it: open a vault from someone else as you would run their scrip
 
 ## Limits
 
-- If the endpoint refuses a request because the conversation is too long for the model
-  after all (the context size in the settings is larger than what the model holds), the
-  error is shown: lower the context size, or summarise with `/compact`.
 - Editing a message replaces what came after it: the earlier course of the conversation is
   not kept beside the new one.
 - There is no web access.

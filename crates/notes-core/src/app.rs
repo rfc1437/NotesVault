@@ -883,7 +883,7 @@ impl Core {
             }
             Command::RunScript(rel) => self.run_script_into(rel, docs, out),
             Command::StopScript(rel) => self.stop_script(rel),
-            Command::AgentSend { text, note, selection } => self.with_agent(|host, c| host.send(c, text, note, selection)),
+            Command::AgentSend { text, note, line, selection } => self.with_agent(|host, c| host.send(c, text, note, line, selection)),
             Command::AgentStop => self.with_agent(|host, _| host.stop()),
             Command::AgentNew => self.with_agent(|host, _| host.new_session()),
             Command::AgentDecide(answer) => self.with_agent(|host, c| host.decide(c, answer, docs, out)),

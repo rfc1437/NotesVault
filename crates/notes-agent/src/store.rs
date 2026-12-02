@@ -29,6 +29,8 @@ pub(crate) struct Saved {
     pub usage: Usage,
     /// what was said before the turns that are kept, where older ones were summarised
     pub summary: Option<String>,
+    /// about how many tokens of the model's context it fills
+    pub context: u64,
 }
 
 /// A session as a list of them names it.

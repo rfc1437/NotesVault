@@ -37,6 +37,8 @@ pub enum AgentAct {
     Ask(AgentField),
     /// the model of the settings is this one, with the context size the endpoint told for it
     Model { id: String, context: Option<u32> },
+    /// take over the endpoint opencode is set up with on this machine
+    Import,
 }
 
 /// A setting of the agent that is typed (`Ask::AgentPref`).
@@ -84,6 +86,7 @@ fn effort_name(effort: Effort) -> &'static str {
         Effort::Low => "Low",
         Effort::Medium => "Medium",
         Effort::High => "High",
+        Effort::XHigh => "Extra high",
     })
 }
 
@@ -106,6 +109,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         Tested::Works(found) | Tested::Failed(found) => found.clone(),
     };
     let mut v = vec![
+        ("Agent: Import from opencode", tr("Take over the model opencode asks by default on this machine: its address, key, model and context size.").to_string(), act(AgentAct::Import)),
         ("Agent: Endpoint", kind_name(e.kind).to_string(), act(AgentAct::Kind)),
         (AgentField::BaseUrl.name(), e.base_url.clone(), act(AgentAct::Ask(AgentField::BaseUrl))),
         (AgentField::Key.name(), key, act(AgentAct::Ask(AgentField::Key))),
@@ -194,6 +198,12 @@ pub fn page_text(app: &App) -> String {
     if let Some(q) = &s.input {
         text.push_str(&format!("---\n\n**{}**\n\n", q.text));
     }
+    if let Some(waiting) = &s.waiting {
+        text.push_str(&format!("*{waiting}*\n\n"));
+    }
+    for waits in &s.queued {
+        text.push_str(&format!("> *{}*\n> {}\n\n", tr("Waits for the answer before it"), waits.trim().replace('\n', "\n> ")));
+    }
     match &s.state {
         State::Failed(why) => text.push_str(&format!("**{why}**\n\n")),
         State::Stopped => text.push_str(&format!("*{}*\n\n", tr("Stopped."))),
@@ -210,11 +220,11 @@ pub fn page_head(app: &App) -> (String, &'static str, bool) {
         return (notice.replace('\n', " "), tr("The settings have the agent's endpoint (Agent: Settings)."), true);
     }
     let model = if agent.model().is_empty() { tr("(no model)").to_string() } else { agent.model().to_string() };
-    let used = s.usage.context.map(|used| format!(" · {}%", used * 100 / u64::from(agent.endpoint().context()).max(1))).unwrap_or_default();
+    let used = Some(agent.context_used()).filter(|used| *used > 0).map(|used| format!(" · {}%", used * 100 / u64::from(agent.endpoint().context()).max(1))).unwrap_or_default();
     let keys = if s.asking.is_some() || s.input.is_some() {
         tr("y answers it; s stops the agent")
     } else if agent.running() {
-        tr("s stops it")
+        tr("s stops it; i writes a message that waits for it")
     } else if s.items.is_empty() {
         tr("i writes a message")
     } else {
@@ -303,6 +313,14 @@ impl App {
                 };
                 self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::AgentPref(field), field: Field::selected(&now), error: None }));
             }
+            AgentAct::Import => match notes_agent::opencode::read() {
+                Ok(found) => {
+                    let said = tr("Taken from opencode: the model “{}” of its provider “{}”.").replacen("{}", &found.endpoint.model, 1).replacen("{}", &found.provider, 1);
+                    self.agent_save(found.endpoint, (!found.key.is_empty()).then_some(found.key));
+                    self.note(said);
+                }
+                Err(why) => self.take_in(vec![Effect::Error { msg: why, file: None }]),
+            },
             AgentAct::Model { id, context } => {
                 let e = endpoint(self);
                 // (where the endpoint tells the size of its context, that goes with the model)
@@ -340,8 +358,8 @@ impl App {
             Ok(vec![])
         };
         match message::slash(&self.core, text) {
-            Slash::Message => run(self, Command::AgentSend { text: text.trim().to_string(), note: None, selection: String::new() }),
-            Slash::Send(text) => run(self, Command::AgentSend { text, note: None, selection: String::new() }),
+            Slash::Message => run(self, Command::AgentSend { text: text.trim().to_string(), note: None, line: None, selection: String::new() }),
+            Slash::Send(text) => run(self, Command::AgentSend { text, note: None, line: None, selection: String::new() }),
             Slash::New => run(self, Command::AgentNew),
             Slash::Save => run(self, Command::AgentSaveNote),
             Slash::Compact => run(self, Command::AgentCompact),

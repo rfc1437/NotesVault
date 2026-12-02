@@ -29,11 +29,14 @@ pub enum Effort {
     Low,
     Medium,
     High,
+    /// more than `High`, where the endpoint has such a level (some name their highest so,
+    /// and know no `high`)
+    XHigh,
 }
 
 impl Effort {
-    /// The four of them, in the order a choice shows them.
-    pub const ALL: [Effort; 4] = [Effort::Default, Effort::Low, Effort::Medium, Effort::High];
+    /// All of them, in the order a choice shows them.
+    pub const ALL: [Effort; 5] = [Effort::Default, Effort::Low, Effort::Medium, Effort::High, Effort::XHigh];
 }
 
 /// An endpoint and what is asked of it. The API key is no part of it: that is kept by the

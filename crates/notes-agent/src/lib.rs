@@ -38,6 +38,7 @@ pub mod config;
 mod http;
 pub mod key;
 pub mod message;
+pub mod opencode;
 mod provider;
 pub mod skills;
 pub mod store;
@@ -51,7 +52,7 @@ pub use allow::{Answer, Change};
 pub use config::{DEFAULT_CONTEXT, Effort, Endpoint, Kind};
 pub use notes_script::Question;
 pub use provider::ModelInfo;
-pub use turn::{MAX_ROUNDS, Usage};
+pub use turn::{FULL_AT, MAX_ROUNDS, Usage};
 
 /// The note at the top of a vault that holds the user's instructions for the agent: what it
 /// says is told to the model at the start of every turn.
@@ -136,6 +137,15 @@ pub struct Session {
     /// the turn waits for the user's answer to what its Python asks (`vault.ask`,
     /// `vault.pick`; `Agent::answer`)
     pub input: Option<Question>,
+    /// the messages the user sent while a turn ran: each is sent when the turn before it is
+    /// over, in this order
+    pub queued: Vec<String>,
+    /// the endpoint is too busy, and is asked again shortly: said in the session meanwhile
+    pub waiting: Option<String>,
+    /// about how many tokens of the model's context the conversation fills: what the
+    /// endpoint counted at its last answer, and an estimate of what was added since (and of
+    /// all of it, where the endpoint counts nothing)
+    pub context: u64,
     /// the vault it is of: where it is kept by
     vault: Option<PathBuf>,
     /// the conversation as the model is sent it
@@ -155,6 +165,7 @@ pub struct Session {
 impl Session {
     /// The model answered, or thought, `text` more.
     fn grow(&mut self, text: String, thinking: bool) {
+        self.waiting = None;
         match (self.items.last_mut(), thinking) {
             (Some(Item::Text(t)), false) | (Some(Item::Thinking(t)), true) => t.push_str(&text),
             (_, false) => self.items.push(Item::Text(text)),
@@ -176,7 +187,7 @@ impl Session {
                 *result = Some(Err(tr("Not done: the turn ended first.").to_string()));
             }
         }
-        (self.asking, self.input) = (None, None);
+        (self.asking, self.input, self.waiting) = (None, None, None);
         self.state = state;
         self.rev += 1;
     }
@@ -305,7 +316,13 @@ struct Compacting {
     asked: Asked<Result<String, provider::Failure>>,
     /// the message that is sent once that is done: the one that found the context full
     then: Option<String>,
+    /// the place in the session up to which it is summarised: where the note of it goes
+    at: usize,
 }
+
+/// What the model is sent to go on from, where a turn was cut for a summary of its
+/// conversation (`turn::Up::Full`).
+const GO_ON: &str = "[The conversation above was summarised to make room. Go on with what you were doing for the user.]";
 
 /// How full the model's context may be, in hundredths, before the older turns of a session
 /// are summarised ahead of the next message.
@@ -359,6 +376,14 @@ pub struct Agent {
     /// a test of the connection, as last asked for
     pub tested: Tested,
     testing: Option<Asked<Result<String, provider::Failure>>>,
+    /// the messages that wait for the turn that runs to end, as the model is sent them
+    /// (`Session::queued` shows them)
+    queue: Vec<String>,
+    /// the message of the user the turn that runs began with, as the model was sent it:
+    /// what is sent again where the endpoint found the conversation too long
+    last_sent: String,
+    /// the turn that runs was sent again after such a refusal: not a second time
+    recovered: bool,
     /// the session has changes its file does not hold yet (`persist`)
     unsaved: bool,
     /// the session a vault opens with is brought back with the next frame (`setup`, `clear`)
@@ -429,10 +454,22 @@ impl Agent {
         self.turn.is_some() || self.compacting.is_some()
     }
 
+    /// About how many tokens of the model's context the conversation fills
+    /// (`Session::context`).
+    pub fn context_used(&self) -> u64 {
+        self.session.context
+    }
+
+    /// With `more` tokens added, the conversation fills so much of the model's context that
+    /// its older turns are summarised first (`COMPACT_AT`).
+    fn full_with(&self, more: u64) -> bool {
+        (self.session.context + more) * 100 >= u64::from(self.endpoint.context()) * COMPACT_AT
+    }
+
     /// The conversation fills so much of the model's context that its older turns are
-    /// summarised before the next message (`COMPACT_AT`).
+    /// summarised before the next message.
     pub fn full(&self) -> bool {
-        self.session.usage.context.is_some_and(|used| used * 100 >= u64::from(self.endpoint.context()) * COMPACT_AT)
+        self.full_with(0)
     }
 
     /// The message of the user at place `item` of the session can be sent again
@@ -446,19 +483,34 @@ impl Agent {
     /// that still runs. The model is told what the vault of `core` says of itself
     /// (`turn::preamble`: its `AGENTS.md`, its skills) as it is at this moment.
     pub fn send(&mut self, text: &str, core: &Core) -> bool {
-        self.send_with(text, None, "", core)
+        self.send_with(text, None, None, "", core)
     }
 
-    /// As `send`, with what the user is looking at: the note `note`, and what is selected
-    /// in it. The session shows what was typed; the model is sent that with the note named,
-    /// the selection, and the files the text mentions under it (`message::compose`).
-    pub fn send_with(&mut self, text: &str, note: Option<&Path>, selection: &str, core: &Core) -> bool {
+    /// As `send`, with what the user is looking at: the note `note`, the line `line` of it
+    /// their cursor is in (from 0), and what is selected in it. The session shows what was
+    /// typed; the model is sent that with the note named, the cursor, the selection, and the
+    /// files the text mentions under it (`message::compose`). While a turn runs, the message
+    /// waits for its end (`Session::queued`).
+    pub fn send_with(&mut self, text: &str, note: Option<&Path>, line: Option<usize>, selection: &str, core: &Core) -> bool {
         let text = text.trim();
-        if text.is_empty() || self.running() || !self.available() {
+        if text.is_empty() || !self.available() {
             return false;
         }
-        let composed = message::compose(core, text, note, selection);
-        let full = self.full();
+        let composed = message::compose(core, text, note, line, selection);
+        if self.running() {
+            self.session.queued.push(text.to_string());
+            self.queue.push(composed);
+            self.session.rev += 1;
+            return true;
+        }
+        self.next_message(text, composed, core);
+        true
+    }
+
+    /// The message `text` of the user is next: shown in the session, and the model sent
+    /// `composed` for it — after a summary of the older turns, where the context is nearly full.
+    fn next_message(&mut self, text: &str, composed: String, core: &Core) {
+        let full = self.full_with(provider::tokens(&composed));
         let s = &mut self.session;
         if s.id.is_empty() {
             // (kept from its first message on, under the time it began and by how it began)
@@ -470,12 +522,11 @@ impl Agent {
         s.items.push(Item::User(text.to_string()));
         s.state = State::Running;
         s.rev += 1;
-        // a context that is nearly full is made room in first
-        if full && self.summarise(Some(composed.clone()), core.wake) {
-            return true;
+        let at = s.items.len() - 1;
+        if full && self.summarise(Some(composed.clone()), at, core.wake) {
+            return;
         }
         self.begin(composed, core);
-        true
     }
 
     /// Ask the model to go on from `composed`, the message of the user the session shows last.
@@ -483,7 +534,9 @@ impl Agent {
         let s = &mut self.session;
         let item = s.items.iter().rposition(|i| matches!(i, Item::User(_))).unwrap_or(0);
         s.marks.push((item, s.history.len()));
-        s.history.push(Message::user(composed));
+        s.context += provider::tokens(&composed);
+        s.history.push(Message::user(composed.clone()));
+        self.last_sent = composed;
         s.state = State::Running;
         let history = s.history.clone();
         self.turn = Some(turn::Turn::start(&self.asked_endpoint(), &self.key, history, turn::preamble(core), core.wake));
@@ -503,6 +556,8 @@ impl Agent {
         s.history.truncate(before);
         s.marks.retain(|(at, _)| *at < item);
         s.usage = Usage::default();
+        // (what is left of it is counted anew: the endpoint's count was of all of it)
+        s.context = provider::tokens(&serde_json::to_string(&s.history).unwrap_or_default());
         self.send(text, core)
     }
 
@@ -517,16 +572,16 @@ impl Agent {
     /// the model is sent the summary in their place from then on. The session shows all
     /// that was said as before. False where there is nothing to summarise, or a turn runs.
     pub fn compact(&mut self, core: &Core) -> bool {
-        !self.running() && self.available() && self.summarise(None, core.wake)
+        !self.running() && self.available() && self.summarise(None, self.session.items.len(), core.wake)
     }
 
-    /// Start to summarise what the model holds of the session; `then` is the message sent
-    /// once that is done. False where there is nothing to summarise.
-    fn summarise(&mut self, then: Option<String>, wake: fn()) -> bool {
+    /// Start to summarise what the model holds of the session: what was said up to the
+    /// place `at` of it. `then` is the message sent once that is done. False where there is
+    /// nothing to summarise.
+    fn summarise(&mut self, then: Option<String>, at: usize, wake: fn()) -> bool {
         let s = &self.session;
-        // (all that was said since the last summary, but the message that waits to be sent)
-        let upto = if then.is_some() { s.items.len().saturating_sub(1) } else { s.items.len() };
-        let said = Self::markdown_of(s.items.get(s.summarised..upto).unwrap_or_default());
+        // (all that was said since the last summary)
+        let said = Self::markdown_of(s.items.get(s.summarised..at).unwrap_or_default());
         if said.trim().is_empty() || s.history.len() < 2 {
             return false;
         }
@@ -536,20 +591,20 @@ impl Agent {
         };
         let (endpoint, key) = (self.asked_endpoint(), self.key.clone());
         let asked = Asked::ask(move |http| async move { provider::summarise(&endpoint, &key, http, &transcript).await }, wake);
-        self.compacting = Some(Compacting { asked, then });
+        self.compacting = Some(Compacting { asked, then, at });
         self.session.state = State::Running;
         self.session.rev += 1;
         true
     }
 
     /// The summary is there (or why there is none): it takes the place of what the model
-    /// held of the session, and the message that waited for it is sent.
-    fn summarised(&mut self, summary: Option<Result<String, provider::Failure>>, then: Option<String>, core: &Core) {
+    /// held of the session up to the place `at`, and the message that waited for it is sent.
+    fn summarised(&mut self, summary: Option<Result<String, provider::Failure>>, then: Option<String>, at: usize, core: &Core) {
         let s = &mut self.session;
-        // (the note of it stands before the message that waits, where one does)
-        let at = if then.is_some() { s.items.len().saturating_sub(1) } else { s.items.len() };
+        let at = at.min(s.items.len());
         match summary {
             Some(Ok(summary)) => {
+                s.context = provider::tokens(&summary);
                 s.history = vec![Message::user(format!("[What was said so far in this conversation, summarised to save room:]\n\n{summary}"))];
                 s.marks.clear();
                 (s.summary, s.summarised) = (Some(summary), at + 1);
@@ -567,6 +622,26 @@ impl Agent {
         }
     }
 
+    /// The endpoint refused the turn that runs because the conversation is too long for the
+    /// model: its older turns are summarised, and the message the turn began with is sent
+    /// again. Once for a turn. False where that cannot be done: there is nothing older to
+    /// summarise, or it was tried already.
+    fn recover_full(&mut self, core: &Core) -> bool {
+        let Some((item, before)) = self.session.marks.last().copied().filter(|_| !self.recovered) else { return false };
+        let (history, marks) = (self.session.history.clone(), self.session.marks.clone());
+        // (what the refused request added is taken back: it goes out again after the summary)
+        self.session.history.truncate(before);
+        self.session.marks.pop();
+        let composed = self.last_sent.clone();
+        if !self.summarise(Some(composed), item, core.wake) {
+            (self.session.history, self.session.marks) = (history, marks);
+            return false;
+        }
+        (self.recovered, self.turn) = (true, None);
+        self.session.partial.clear();
+        true
+    }
+
     /// Keep the session in its file, where it has changes that is not in it yet.
     fn persist(&mut self) -> std::io::Result<()> {
         if !std::mem::take(&mut self.unsaved) {
@@ -574,7 +649,7 @@ impl Agent {
         }
         let s = &self.session;
         let Some(vault) = s.vault.as_deref().filter(|_| !s.id.is_empty()) else { return Ok(()) };
-        store::save(vault, &store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items: s.items.clone(), history: s.history.clone(), marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone() })
+        store::save(vault, &store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items: s.items.clone(), history: s.history.clone(), marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone(), context: s.context })
     }
 
     /// Go on with the session kept under the name `id` for the vault `core` has open, in
@@ -586,6 +661,7 @@ impl Agent {
         self.stop();
         let _ = self.persist();
         self.allowed.new_session();
+        self.queue.clear();
         let summarised = saved.items.iter().rposition(|i| matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
         self.model = saved.model;
         self.session = Session {
@@ -593,6 +669,7 @@ impl Agent {
             title: saved.title,
             items: saved.items,
             usage: saved.usage,
+            context: saved.context,
             vault: Some(vault),
             history: saved.history,
             marks: saved.marks,
@@ -642,6 +719,12 @@ impl Agent {
 
     /// The user stops the turn that runs: at once, and what was streamed of it stays.
     pub fn stop(&mut self) {
+        // (and what waited for its end is not sent)
+        self.queue.clear();
+        if !self.session.queued.is_empty() {
+            self.session.queued.clear();
+            self.session.rev += 1;
+        }
         if self.running() {
             self.end_turn(State::Stopped);
         }
@@ -653,6 +736,7 @@ impl Agent {
         self.stop();
         let _ = self.persist();
         self.session = Session { rev: self.session.rev + 1, ..Session::default() };
+        self.queue.clear();
         self.allowed.new_session();
         self.model = None;
     }
@@ -1028,7 +1112,7 @@ impl Agent {
         if let Some(summary) = self.compacting.as_ref().and_then(|c| c.asked.taken())
             && let Some(done) = self.compacting.take()
         {
-            self.summarised(summary, done.then, core);
+            self.summarised(summary, done.then, done.at, core);
         }
         self.watch(core);
         // (one tool at a time: the next thing the turn tells waits for the answer to this one)
@@ -1067,14 +1151,43 @@ impl Agent {
             }
             turn::Up::Thinking(text) => s.grow(text, true),
             turn::Up::Call { name, args } => self.call(name, args, core, docs, out),
+            turn::Up::Waiting(wait) => {
+                s.waiting = Some(tr("The endpoint is busy: asking again in {} s.").replace("{}", &wait.as_secs().max(1).to_string()));
+                s.rev += 1;
+            }
             turn::Up::Step { messages, usage } => {
+                // how full the context is: the endpoint's count of this request and what it
+                // answered, and what the tools gave on top; all of it estimated where it counts nothing
+                let size = |ms: &[&Message]| if ms.is_empty() { 0 } else { provider::tokens(&serde_json::to_string(ms).unwrap_or_default()) };
+                s.context = match usage.context {
+                    Some(counted) => counted + size(&messages.iter().filter(|m| matches!(m, Message::User { .. })).collect::<Vec<_>>()),
+                    None => s.context + size(&messages.iter().collect::<Vec<_>>()),
+                };
+                (s.waiting, self.recovered) = (None, false);
                 s.history.extend(messages);
                 s.partial.clear();
                 s.usage = usage;
                 s.rev += 1;
                 (self.reach, self.unsaved) = (Reach::Reachable, true);
             }
-            turn::Up::Done => self.end_turn(State::Idle),
+            turn::Up::Done => {
+                self.end_turn(State::Idle);
+                // what waited for this turn to end is sent now
+                if !self.queue.is_empty() && !self.session.queued.is_empty() {
+                    let (composed, text) = (self.queue.remove(0), self.session.queued.remove(0));
+                    self.next_message(&text, composed, core);
+                }
+            }
+            turn::Up::Full => {
+                // (its worker is done; the turn goes on once room is made)
+                self.turn = None;
+                let at = self.session.items.len();
+                if !self.summarise(Some(GO_ON.to_string()), at, core.wake) {
+                    self.end_turn(State::Failed(tr("The conversation fills the model's context, and there is nothing older to summarise. Start a new session.").to_string()));
+                }
+            }
+            // (too long for the model after all: summarised, and sent again, once)
+            turn::Up::Failed(f) if f.too_long && self.recover_full(core) => {}
             turn::Up::Failed(f) => {
                 let why = if f.why.is_empty() { tr("The endpoint did not answer.").to_string() } else { f.why };
                 self.end_turn(State::Failed(why.clone()));
@@ -1122,8 +1235,8 @@ impl notes_core::agent::Host for Agent {
         Agent::compact(self, core);
     }
 
-    fn send(&mut self, core: &mut Core, text: String, note: Option<PathBuf>, selection: String) {
-        Agent::send_with(self, &text, note.as_deref(), &selection, core);
+    fn send(&mut self, core: &mut Core, text: String, note: Option<PathBuf>, line: Option<usize>, selection: String) {
+        Agent::send_with(self, &text, note.as_deref(), line, &selection, core);
     }
 
     fn stop(&mut self) {

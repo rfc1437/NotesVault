@@ -108,8 +108,8 @@ pub enum Command {
     AnswerScript { rel: PathBuf, answer: String },
     /// Send the message `text` to the agent (`crate::agent::Host`). With it goes what the
     /// user is looking at, where the frontend shows that above the field and the user left
-    /// it there: the note shown, and what is selected in it.
-    AgentSend { text: String, note: Option<PathBuf>, selection: String },
+    /// it there: the note shown, the line the cursor is in (from 0), and what is selected.
+    AgentSend { text: String, note: Option<PathBuf>, line: Option<usize>, selection: String },
     /// Stop the turn of the agent that runs.
     AgentStop,
     /// Start a new session of the agent.

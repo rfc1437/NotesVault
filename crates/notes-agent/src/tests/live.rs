@@ -18,65 +18,12 @@ use super::*;
 /// Longer than any answer asked for here takes, also from a model that thinks first.
 const LIVE_PATIENCE: Duration = Duration::from_secs(300);
 
-/// The text of a JSONC file as JSON: without its comments, and without the commas that
-/// stand before a closing bracket.
-fn jsonc(text: &str) -> String {
-    let (mut out, mut chars, mut in_string) = (String::new(), text.chars().peekable(), false);
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            match c {
-                '\\' => out.extend(chars.next()),
-                '"' => in_string = false,
-                _ => {}
-            }
-        } else if c == '"' {
-            in_string = true;
-            out.push(c);
-        } else if c == '/' && chars.peek() == Some(&'/') {
-            for d in chars.by_ref() {
-                if d == '\n' {
-                    out.push('\n');
-                    break;
-                }
-            }
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            let mut last = ' ';
-            for d in chars.by_ref().skip(1) {
-                if last == '*' && d == '/' {
-                    break;
-                }
-                last = d;
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    // (a comma with nothing but blanks between it and a closing bracket)
-    let mut json = String::new();
-    for (i, c) in out.char_indices() {
-        let closes = c == ',' && out[i + 1..].trim_start().starts_with(['}', ']']);
-        if !closes {
-            json.push(c);
-        }
-    }
-    json
-}
-
-/// The endpoint opencode asks by default, and its key.
+/// The endpoint opencode asks by default, and its key (`crate::opencode`).
 fn opencode() -> (Endpoint, String) {
-    let path = std::env::var_os("NOTES_VAULT_LIVE_CONFIG").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".config").join("opencode").join("opencode.jsonc"))).expect("a home folder");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("the live tests read opencode's settings at {}: {e}", path.display()));
-    let config: Value = serde_json::from_str(&jsonc(&text)).unwrap_or_else(|e| panic!("{} could not be read as JSON: {e}", path.display()));
-    // (`model` is "provider/model", and the model's own name may hold more slashes)
-    let (provider, model) = config["model"].as_str().and_then(|m| m.split_once('/')).expect("opencode's settings name a default model as provider/model");
-    let options = &config["provider"][provider]["options"];
-    let base_url = options["baseURL"].as_str().unwrap_or_else(|| panic!("the provider “{provider}” of opencode's settings has no baseURL")).to_string();
-    let key = options["apiKey"].as_str().unwrap_or_default().to_string();
-    let context_size = config["provider"][provider]["models"][model]["limit"]["context"].as_u64().and_then(|n| u32::try_from(n).ok());
-    let kind = if config["provider"][provider]["npm"].as_str().is_some_and(|npm| npm.contains("anthropic")) { Kind::Anthropic } else { Kind::OpenAi };
-    eprintln!("live: {provider} · {model} · {base_url} · {kind:?} · context {context_size:?} · key of {} characters", key.chars().count());
-    (Endpoint { kind, base_url, model: model.to_string(), context_size, effort: Effort::Default }, key)
+    let found = crate::opencode::read().unwrap_or_else(|why| panic!("the live tests read the endpoint from opencode's settings: {why}"));
+    let e = &found.endpoint;
+    eprintln!("live: {} · {} · {} · {:?} · context {:?} · key of {} characters", found.provider, e.model, e.base_url, e.kind, e.context_size, found.key.chars().count());
+    (found.endpoint, found.key)
 }
 
 /// The app on a vault of the test's own, its agent talking to the real endpoint.
@@ -119,7 +66,6 @@ fn shown(agent: &Agent) -> String {
 
 #[test]
 fn live_the_settings_of_opencode_are_read() {
-    assert_eq!(jsonc("{\n  // a comment\n  \"a\": \"x // y\", /* b */ \"c\": [1, 2,],\n}"), "{\n  \n  \"a\": \"x // y\",  \"c\": [1, 2]\n}");
     let (endpoint, _) = opencode();
     assert!(endpoint.configured() && !endpoint.model.is_empty(), "{endpoint:?}");
 }
@@ -204,7 +150,7 @@ fn live_an_edit_is_asked_for_and_made() {
 #[test]
 fn live_the_reasoning_effort_is_taken() {
     let mut taken = 0;
-    for effort in [Effort::Low, Effort::Medium, Effort::High] {
+    for effort in [Effort::Low, Effort::Medium, Effort::High, Effort::XHigh] {
         let mut app = live(&format!("effort-{effort:?}"), effort);
         assert!(app.send("Answer with the single word: ready"));
         wait(&mut app, |a| !a.running());

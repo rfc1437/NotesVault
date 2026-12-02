@@ -32,10 +32,11 @@ pub trait Host: std::any::Any {
     /// Another vault is opened: the turn that runs is ended, and nothing of the last vault
     /// is sent on.
     fn clear(&mut self);
-    /// The user sends `text` to the model, with the note they are looking at and what is
-    /// selected in it, where that goes with it. Nothing happens where it cannot be sent (no
-    /// endpoint, one out of reach, a turn that runs).
-    fn send(&mut self, core: &mut Core, text: String, note: Option<std::path::PathBuf>, selection: String);
+    /// The user sends `text` to the model, with the note they are looking at, the line their
+    /// cursor is in and what is selected, where that goes with it. While a turn runs the
+    /// message waits for its end. Nothing happens where it cannot be sent (no endpoint, one
+    /// out of reach).
+    fn send(&mut self, core: &mut Core, text: String, note: Option<std::path::PathBuf>, line: Option<usize>, selection: String);
     /// Stop the turn that runs.
     fn stop(&mut self);
     /// Start a new session: nothing is kept of the one there is.
