@@ -134,7 +134,7 @@ can catch.
 | `vault.create_folder(path)` | Makes a folder, with the folders above it, and returns its path. A folder that is there stays as it is. |
 | `vault.daily()` | The path of today's [daily note](daily-notes.md); it is made if there is none. |
 | `vault.unique_note()` | Makes a note named by the current time, and returns its path. |
-| `vault.insert_template(path, template, line=None)` | Inserts a template into a note, before the line or at its end, filled in as the app fills it. |
+| `vault.insert_template(path, template, line=None)` | Inserts a template into a note, before the line or at its end, filled in as the app fills it; its properties join the note's own. |
 | `vault.toggle_task(path, line)` | Checks or unchecks the task in that line. Returns `True` where it is checked now. |
 | `vault.bookmark(path, on=True)` | Bookmarks a file; with `False` the bookmark is taken away. |
 | `vault.export_pdf(paths, out)` | Writes a note, or a list of notes (each begins a new page), as one PDF file at `out` in the vault, and returns that path. Fails with `FileExistsError` if a file is there. What the PDF holds is said under [Export to PDF](export-to-pdf.md). |

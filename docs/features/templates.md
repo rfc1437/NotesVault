@@ -41,3 +41,17 @@ understood and stays in the text as written.
 
 The text goes in at the line of the cursor, or at the end of the note when no line is being
 edited.
+
+### Properties
+
+A template's [properties](../editing/properties.md) do not go in with its text: they join the note's own,
+at the top of the note.
+
+| The note | After the template |
+| --- | --- |
+| lacks the property | gets it, with the template's value |
+| has it, with a value | keeps its value |
+| has it, empty | takes the template's value |
+| has it as a list (`tags`, `aliases`) | keeps its items and gains the template's that it lacks |
+
+A template never takes a property or a value away.

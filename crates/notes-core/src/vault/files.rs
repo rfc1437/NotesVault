@@ -38,6 +38,43 @@ pub fn toggle_task_line(text: &str, line: usize) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// The note `note` with the template `tpl` (filled in: `fill_template`) put into it: the
+/// template's text before line `at` of the note (none: at its end), and its properties with
+/// the note's own, at the top, where properties are. A property the note has keeps its
+/// value: only where that is empty does the template's take its place, and of a list (tags,
+/// aliases) the template's items the note lacks are added. A property the note lacks is the
+/// template's. So a template brings its properties along, and takes none away.
+pub fn with_template(note: &str, at: Option<usize>, tpl: &str) -> String {
+    use crate::props::{Val, parse, replace};
+    let Some((theirs, tpl_body)) = parse(tpl) else { return insert_lines(note, at.unwrap_or(usize::MAX), tpl) };
+    let body = tpl.split('\n').skip(tpl_body).collect::<Vec<_>>().join("\n");
+    let (mut merged, before) = parse(note).unwrap_or((vec![], 0));
+    for theirs in theirs {
+        match merged.iter_mut().find(|mine| mine.key == theirs.key) {
+            None => merged.push(theirs),
+            Some(mine) => match (&mut mine.val, theirs.val) {
+                (Val::List(have), Val::List(more)) => {
+                    for item in more {
+                        if !have.iter().any(|h| h.0 == item.0) {
+                            have.push(item);
+                        }
+                    }
+                }
+                (Val::Text(have, _), val) if have.trim().is_empty() => mine.val = val,
+                _ => {}
+            },
+        }
+    }
+    let with_props = replace(note, &merged);
+    if body.trim().is_empty() {
+        return with_props;
+    }
+    // the line asked for, as it is counted now that the properties grew; never among them
+    let after = parse(&with_props).map_or(0, |(_, start)| start);
+    let at = at.map_or(usize::MAX, |at| if at >= before { at + (after - before.min(after)) } else { after });
+    insert_lines(&with_props, at, &body)
+}
+
 /// A template's text for the note `title`, at the date and time `date`, `time`: what it says
 /// of them (`{{title}}`, `{{date}}`, `{{time}}`) filled in.
 pub fn fill_template(tpl: &str, title: &str, date: &str, time: &str) -> String {
@@ -236,14 +273,20 @@ impl Vault {
         fx
     }
 
-    /// Insert the template at `template` into the note at `rel` (as `insert_text`), filled in
-    /// for that note at this moment (`fill_template`).
+    /// Insert the template at `template` into the note at `rel`, filled in for that note at
+    /// this moment (`fill_template`): its text before line `at` (none: at the end), its
+    /// properties with the note's own (`with_template`).
     pub fn insert_template(&mut self, rel: &Path, template: &Path, at: Option<usize>, docs: &mut dyn Docs) -> Vec<Effect> {
-        let Some(tpl) = self.note(template).map(|n| n.text.clone()) else { return vec![] };
+        let mut fx = vec![];
+        let Some(tpl) = self.note(template).map(|n| n.text.clone()) else { return fx };
+        let Some(note) = self.note(rel).map(|n| n.text.clone()) else { return fx };
         let (d, time) = crate::clock::date_time();
         let title = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let body = fill_template(&tpl, &title, &d, &time);
-        self.insert_text(rel, at, &body, docs)
+        let text = with_template(&note, at, &fill_template(&tpl, &title, &d, &time));
+        fx.push(Effect::StopEditing);
+        self.set_text(rel, text);
+        self.flush_into(docs, &mut fx);
+        fx
     }
 
     /// Tick or clear the task box of line `line` of the note at `rel`, and save it.

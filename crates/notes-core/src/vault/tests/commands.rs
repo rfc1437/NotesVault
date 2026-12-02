@@ -674,3 +674,34 @@ fn a_save_cut_short_keeps_its_staged_text_until_a_copy_of_it_is_found() {
     assert_eq!(disk(&dir, "Sub/N.md"), "on disk");
     forget_snapshots(&v);
 }
+
+/// A template brings its properties along: they go to the top of the note with the note's
+/// own, which keep their values; its text goes where it was asked for.
+#[test]
+fn a_template_brings_its_properties_into_the_note() {
+    use crate::vault::files::with_template;
+    let tpl = "---\ntags: [meeting, work]\nstatus: open\nowner:\n---\n# Agenda\n- [ ] first\n";
+    // a note without properties gets the template's, and the text at its end, or at a line
+    assert_eq!(with_template("Hello\nworld", None, tpl), "---\ntags:\n  - meeting\n  - work\nstatus: open\nowner:\n---\nHello\nworld\n# Agenda\n- [ ] first\n");
+    assert_eq!(with_template("Hello\nworld", Some(1), tpl), "---\ntags:\n  - meeting\n  - work\nstatus: open\nowner:\n---\nHello\n# Agenda\n- [ ] first\n\nworld");
+    // a note with properties keeps its values, takes what it lacks, and adds to its lists
+    let note = "---\ntags: [work, draft]\nstatus: done\nowner:\n---\nBody\nEnd";
+    let merged = with_template(note, Some(6), "---\ntags: [meeting, work]\nstatus: open\nowner: me\ndue: 2027-01-31\n---\nInserted");
+    assert_eq!(merged, "---\ntags:\n  - work\n  - draft\n  - meeting\nstatus: done\nowner: me\ndue: 2027-01-31\n---\nBody\nInserted\nEnd");
+    // (a line among the properties is no place for text: it goes under them)
+    assert!(with_template(note, Some(1), "---\nx: 1\n---\nInserted").contains("---\nInserted\nBody\nEnd"));
+    // a template of properties alone adds no line; one without properties is text as before
+    assert_eq!(with_template("Body", None, "---\nstatus: open\n---\n"), "---\nstatus: open\n---\nBody");
+    assert_eq!(with_template("first\nlast", Some(1), "# Day"), "first\n# Day\nlast");
+}
+
+/// Inserted into a note of the vault, as the command does it: saved, with the properties.
+#[test]
+fn inserting_a_template_takes_its_properties() {
+    let dir = Dir::new("c-template-props", &[("Note.md", "---\nstatus: draft\n---\nBody\n"), ("Templates/Meeting.md", "---\ntags: [meeting]\nstatus: open\n---\n## {{title}}\n")]);
+    let mut v = dir.open();
+    let fx = v.insert_template(Path::new("Note.md"), Path::new("Templates/Meeting.md"), None, &mut ());
+    assert_eq!(fx.first(), Some(&Effect::StopEditing));
+    assert_eq!(disk(&dir, "Note.md"), "---\nstatus: draft\ntags:\n  - meeting\n---\nBody\n\n## Note\n");
+    assert_eq!(v.note(Path::new("Note.md")).map(|n| n.tags.clone()), Some(vec!["#meeting".to_string()]));
+}
