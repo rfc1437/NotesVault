@@ -29,6 +29,8 @@ struct Form {
     key_error: Option<String>,
     /// what came of taking the settings of opencode over: what was taken, or why nothing was
     imported: Option<String>,
+    /// the models opencode is set up with, to choose one of: shown under the button
+    offered: Option<Vec<notes_agent::opencode::Imported>>,
 }
 
 /// What the window holds of the agent beside its session.
@@ -96,6 +98,57 @@ fn completing(input: &str) -> Option<(char, usize, &str)> {
     (starts_word && !typed.contains("]]") && !typed.contains('\n')).then(|| ('@', at, typed.trim_start_matches("[[")))
 }
 
+/// The buttons at the head of the agent's panel, laid out from the right: the session in a
+/// tab, saved as a note, the sessions kept, a new one.
+fn agent_head_buttons(ui: &mut egui::Ui, app: &App, agent: &notes_agent::Agent, st: &mut AgentUi, p: &Pal, acts: &mut Vec<Act>, wide: bool) {
+    let tr = crate::i18n::tr;
+    let cmd = |acts: &mut Vec<Act>, c: Command| acts.push(Act::Cmd(c));
+    if !wide && icon_btn(ui, "window", tr("Open session in tab"), false, p) {
+        cmd(acts, Command::Show { tab: Tab::Agent, new_tab: true });
+    }
+    if icon_btn(ui, "bookmark", tr("Save session as note"), false, p) {
+        cmd(acts, Command::AgentSaveNote);
+    }
+    // the sessions kept for this vault: go on with one, name the one there is, or let one go
+    icon_menu(ui, "list", tr("Sessions"), p, |ui| {
+        ui.set_min_width(260.0);
+        let current = &agent.session.id;
+        if !current.is_empty() {
+            let mut title = st.title.take().filter(|(id, _)| id == current).map_or_else(|| agent.session.title.clone(), |(_, t)| t);
+            let field = ui.add(egui::TextEdit::singleline(&mut title).hint_text(tr("Name of this session")).desired_width(f32::INFINITY));
+            if field.lost_focus() && title.trim() != agent.session.title {
+                cmd(acts, Command::AgentRename { id: current.clone(), title });
+            } else {
+                st.title = Some((current.clone(), title));
+            }
+            ui.separator();
+        }
+        let kept = agent.sessions(&app.core);
+        if kept.is_empty() {
+            ui.label(RichText::new(tr("No sessions are kept for this vault yet.")).color(p.muted));
+        }
+        egui::ScrollArea::vertical().id_salt(("agent sessions", wide)).max_height(320.0).show(ui, |ui| {
+            for kept in kept {
+                ui.horizontal(|ui| {
+                    let title = if kept.title.is_empty() { tr("(no name)").to_string() } else { kept.title.clone() };
+                    if ui.add(egui::Label::new(RichText::new("×").color(p.faint)).sense(Sense::click())).on_hover_text(tr("Delete this session")).clicked() {
+                        cmd(acts, Command::AgentDelete(kept.id.clone()));
+                    }
+                    if ui.selectable_label(&kept.id == current, title).clicked() && &kept.id != current {
+                        cmd(acts, Command::AgentResume(kept.id.clone()));
+                        st.open.clear();
+                        st.editing = None;
+                    }
+                });
+            }
+        });
+    });
+    if icon_btn(ui, "plus", tr("New session"), false, p) {
+        cmd(acts, Command::AgentNew);
+        st.open.clear();
+    }
+}
+
 impl App {
     /// The note the user is looking at, the line of it their cursor is in (from 0), and what
     /// is selected in it: what goes with a message, unless taken off. The cursor is the one
@@ -142,9 +195,14 @@ impl App {
         let cmd = |acts: &mut Vec<Act>, c: Command| acts.push(Act::Cmd(c));
 
         // ---- head: the model, and what is done with the session ----
+        // (the buttons keep their room at the right; the model takes what is left of the
+        // row, and its name is cut where it is longer than that)
         ui.horizontal(|ui| {
+          ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            agent_head_buttons(ui, self, agent, &mut st, p, acts, wide);
             let model = if agent.model().is_empty() { tr("(no model)").to_string() } else { agent.model().to_string() };
-            egui::ComboBox::from_id_salt(("agent model", wide)).selected_text(RichText::new(model).size(13.0)).width(if wide { 260.0 } else { 150.0 }).show_ui(ui, |ui| match &agent.models {
+            let room = (ui.available_width() - 12.0).max(60.0);
+            egui::ComboBox::from_id_salt(("agent model", wide)).selected_text(RichText::new(model).size(13.0)).width(if wide { room.min(320.0) } else { room }).truncate().show_ui(ui, |ui| match &agent.models {
                 Models::None => {
                     later.list_own = agent.configured();
                     ui.label(RichText::new(tr("Asking the endpoint for its models…")).color(p.muted));
@@ -163,53 +221,8 @@ impl App {
                         }
                     }
                 }
-            });
-            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                if !wide && icon_btn(ui, "window", tr("Open session in tab"), false, p) {
-                    cmd(acts, Command::Show { tab: Tab::Agent, new_tab: true });
-                }
-                if icon_btn(ui, "bookmark", tr("Save session as note"), false, p) {
-                    cmd(acts, Command::AgentSaveNote);
-                }
-                // the sessions kept for this vault: go on with one, name the one there is, or let one go
-                icon_menu(ui, "list", tr("Sessions"), p, |ui| {
-                    ui.set_min_width(260.0);
-                    let current = &agent.session.id;
-                    if !current.is_empty() {
-                        let mut title = st.title.take().filter(|(id, _)| id == current).map_or_else(|| agent.session.title.clone(), |(_, t)| t);
-                        let field = ui.add(egui::TextEdit::singleline(&mut title).hint_text(tr("Name of this session")).desired_width(f32::INFINITY));
-                        if field.lost_focus() && title.trim() != agent.session.title {
-                            cmd(acts, Command::AgentRename { id: current.clone(), title });
-                        } else {
-                            st.title = Some((current.clone(), title));
-                        }
-                        ui.separator();
-                    }
-                    let kept = agent.sessions(&self.core);
-                    if kept.is_empty() {
-                        ui.label(RichText::new(tr("No sessions are kept for this vault yet.")).color(p.muted));
-                    }
-                    egui::ScrollArea::vertical().id_salt(("agent sessions", wide)).max_height(320.0).show(ui, |ui| {
-                        for kept in kept {
-                            ui.horizontal(|ui| {
-                                let title = if kept.title.is_empty() { tr("(no name)").to_string() } else { kept.title.clone() };
-                                if ui.add(egui::Label::new(RichText::new("×").color(p.faint)).sense(Sense::click())).on_hover_text(tr("Delete this session")).clicked() {
-                                    cmd(acts, Command::AgentDelete(kept.id.clone()));
-                                }
-                                if ui.selectable_label(&kept.id == current, title).clicked() && &kept.id != current {
-                                    cmd(acts, Command::AgentResume(kept.id.clone()));
-                                    st.open.clear();
-                                    st.editing = None;
-                                }
-                            });
-                        }
-                    });
-                });
-                if icon_btn(ui, "plus", tr("New session"), false, p) {
-                    cmd(acts, Command::AgentNew);
-                    st.open.clear();
-                }
-            });
+            }).response.on_hover_text(agent.model());
+          });
         });
         // what of the vault the model is told: its own instructions, and the skills
         let loaded = agent.loaded(&self.core);
@@ -572,7 +585,7 @@ impl App {
         let Some(agent) = notes_agent::agent(&self.core) else { return };
         let mut form = self.agent_ui.form.take().filter(|f| &f.saved == agent.endpoint()).unwrap_or_else(|| {
             let endpoint = agent.endpoint().clone();
-            Form { context: endpoint.context_size.map(|n| n.to_string()).unwrap_or_default(), saved: endpoint.clone(), endpoint, key: String::new(), key_typed: false, listing: false, filter: String::new(), key_error: None, imported: self.agent_ui.imported.take() }
+            Form { context: endpoint.context_size.map(|n| n.to_string()).unwrap_or_default(), saved: endpoint.clone(), endpoint, key: String::new(), key_typed: false, listing: false, filter: String::new(), key_error: None, imported: self.agent_ui.imported.take(), offered: None }
         });
         // what is done once the page is drawn: the agent is asked, or told
         enum Do {
@@ -580,7 +593,9 @@ impl App {
             Test,
             CloseList,
             Revoke(Change),
-            Import,
+            /// read what opencode is set up with, to choose from; take the one at this place
+            Offer,
+            Take(usize),
         }
         let mut todo = vec![];
         let mut key_left = false;
@@ -603,12 +618,30 @@ impl App {
         egui::ScrollArea::vertical().id_salt("agent settings").auto_shrink(false).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(tr("The agent sends your messages, and the notes it reads for them, to the endpoint you name here, and nowhere else. Nothing is sent before you send a message.")).size(12.5).color(p.muted)).wrap());
             ui.add_space(8.0);
-            let imported = form.imported.clone().unwrap_or_else(|| tr("Take over the model opencode asks by default on this machine: its address, key, model and context size.").to_string());
+            let imported = form.imported.clone().unwrap_or_else(|| tr("Take over a model opencode is set up with on this machine: its address, key, model and context size.").to_string());
             row(ui, tr("Import from opencode"), &imported, &mut |ui| {
-                if ui.button(tr("Import from opencode")).clicked() {
-                    todo.push(Do::Import);
+                if ui.button(tr("Import from opencode")).on_hover_text(tr("Choose one of the models opencode is set up with")).clicked() {
+                    todo.push(Do::Offer);
                 }
             });
+            // the models opencode is set up with: one is chosen, and is the agent's
+            if let Some(offered) = &form.offered {
+                egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(tr("Choose the model to take over:")).size(12.5).color(p.muted));
+                    egui::ScrollArea::vertical().id_salt("agent opencode").max_height(170.0).show(ui, |ui| {
+                        for (i, found) in offered.iter().enumerate() {
+                            if ui.selectable_label(false, found.label()).on_hover_text(&found.endpoint.base_url).clicked() {
+                                todo.push(Do::Take(i));
+                            }
+                        }
+                    });
+                    if ui.small_button(tr("Close")).clicked() {
+                        todo.push(Do::Take(usize::MAX));
+                    }
+                });
+                ui.add_space(4.0);
+            }
             row(ui, tr("Endpoint"), tr("The kind of API it speaks."), &mut |ui| {
                 egui::ComboBox::from_id_salt("agent kind").selected_text(kind_name(form.endpoint.kind)).show_ui(ui, |ui| {
                     for k in [Kind::OpenAi, Kind::Anthropic] {
@@ -743,9 +776,13 @@ impl App {
         for what in todo {
             let core = &mut self.core;
             match what {
-                // what opencode is set up with is the agent's from now on, key and all
-                Do::Import => match notes_agent::opencode::read() {
-                    Ok(found) => {
+                Do::Offer => match notes_agent::opencode::read_all() {
+                    Ok(found) => (form.offered, form.imported) = (Some(found), None),
+                    Err(why) => (form.offered, form.imported) = (None, Some(why)),
+                },
+                // the one chosen is the agent's from now on, key and all
+                Do::Take(i) => {
+                    if let Some(found) = form.offered.take().and_then(|mut offered| (i < offered.len()).then(|| offered.swap_remove(i))) {
                         let key = (!found.key.is_empty()).then(|| found.key.clone());
                         form.key_error = notes_agent::save_settings(core, found.endpoint.clone(), key).err();
                         form.imported = Some(tr("Taken from opencode: the model “{}” of its provider “{}”.").replacen("{}", &found.endpoint.model, 1).replacen("{}", &found.provider, 1));
@@ -753,8 +790,7 @@ impl App {
                         (form.saved, form.endpoint) = (found.endpoint.clone(), found.endpoint);
                         (form.key, form.key_typed) = (String::new(), false);
                     }
-                    Err(why) => form.imported = Some(why),
-                },
+                }
                 Do::Revoke(kind) => {
                     let failed = notes_agent::with_agent(core, |agent, core| agent.set_always(core, kind, false)).and_then(Result::err);
                     if let Some(e) = failed {

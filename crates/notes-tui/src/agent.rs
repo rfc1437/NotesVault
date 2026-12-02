@@ -37,8 +37,8 @@ pub enum AgentAct {
     Ask(AgentField),
     /// the model of the settings is this one, with the context size the endpoint told for it
     Model { id: String, context: Option<u32> },
-    /// take over the endpoint opencode is set up with on this machine
-    Import,
+    /// take over this model of the ones opencode is set up with on this machine
+    Import { provider: String, model: String },
 }
 
 /// A setting of the agent that is typed (`Ask::AgentPref`).
@@ -109,7 +109,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         Tested::Works(found) | Tested::Failed(found) => found.clone(),
     };
     let mut v = vec![
-        ("Agent: Import from opencode", tr("Take over the model opencode asks by default on this machine: its address, key, model and context size.").to_string(), act(AgentAct::Import)),
+        ("Agent: Import from opencode", tr("Take over a model opencode is set up with on this machine: its address, key, model and context size.").to_string(), Act::Palette(PKind::AgentImport)),
         ("Agent: Endpoint", kind_name(e.kind).to_string(), act(AgentAct::Kind)),
         (AgentField::BaseUrl.name(), e.base_url.clone(), act(AgentAct::Ask(AgentField::BaseUrl))),
         (AgentField::Key.name(), key, act(AgentAct::Ask(AgentField::Key))),
@@ -152,6 +152,11 @@ pub fn items(app: &App, kind: &PKind, q: &str) -> Option<Vec<Item>> {
             }
             out
         }
+        // the models opencode is set up with, read as the picker is drawn: one to take over
+        PKind::AgentImport => match notes_agent::opencode::read_all() {
+            Ok(found) => found.iter().map(|f| it(f.label(), f.endpoint.base_url.clone(), Act::Agent(AgentAct::Import { provider: f.provider.clone(), model: f.endpoint.model.clone() }))).collect(),
+            Err(why) => vec![it(why, String::new(), Act::Escape)],
+        },
         PKind::AgentModels => match &agent.models {
             Models::None | Models::Asking => vec![it(tr("Asking the endpoint for its models…").to_string(), String::new(), Act::Escape)],
             Models::Failed(why) => vec![it(tr("The endpoint gave no list of models. Type the model's name into the field.").to_string(), why.clone(), Act::Agent(AgentAct::Ask(AgentField::Model)))],
@@ -313,14 +318,19 @@ impl App {
                 };
                 self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::AgentPref(field), field: Field::selected(&now), error: None }));
             }
-            AgentAct::Import => match notes_agent::opencode::read() {
-                Ok(found) => {
-                    let said = tr("Taken from opencode: the model “{}” of its provider “{}”.").replacen("{}", &found.endpoint.model, 1).replacen("{}", &found.provider, 1);
-                    self.agent_save(found.endpoint, (!found.key.is_empty()).then_some(found.key));
-                    self.note(said);
+            AgentAct::Import { provider, model } => {
+                let chosen = notes_agent::opencode::read_all().map(|found| found.into_iter().find(|f| f.provider == provider && f.endpoint.model == model));
+                match chosen {
+                    Ok(Some(found)) => {
+                        let said = tr("Taken from opencode: the model “{}” of its provider “{}”.").replacen("{}", &found.endpoint.model, 1).replacen("{}", &found.provider, 1);
+                        self.agent_save(found.endpoint, (!found.key.is_empty()).then_some(found.key));
+                        self.agent_settings_at("Agent: Import from opencode");
+                        self.note(said);
+                    }
+                    Ok(None) => {}
+                    Err(why) => self.take_in(vec![Effect::Error { msg: why, file: None }]),
                 }
-                Err(why) => self.take_in(vec![Effect::Error { msg: why, file: None }]),
-            },
+            }
             AgentAct::Model { id, context } => {
                 let e = endpoint(self);
                 // (where the endpoint tells the size of its context, that goes with the model)

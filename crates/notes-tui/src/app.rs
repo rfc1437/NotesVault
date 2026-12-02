@@ -1918,7 +1918,7 @@ impl App {
                 let reopen = match (&again.kind, &it.act) {
                     (PKind::Settings | PKind::ManageVaults, Act::Cmd(Command::SetPref(_) | Command::ForgetVault(_))) => Some(again),
                     // (a setting of the agent that is turned over, a session deleted)
-                    (PKind::Settings, Act::Agent(crate::agent::AgentAct::Kind | crate::agent::AgentAct::Effort | crate::agent::AgentAct::Test | crate::agent::AgentAct::Revoke(_) | crate::agent::AgentAct::Import)) => Some(again),
+                    (PKind::Settings, Act::Agent(crate::agent::AgentAct::Kind | crate::agent::AgentAct::Effort | crate::agent::AgentAct::Test | crate::agent::AgentAct::Revoke(_))) => Some(again),
                     (PKind::AgentSessions, Act::Cmd(Command::AgentDelete(_))) => Some(Picker { sel: 0, ..again }),
                     (PKind::Language, _) => Some(Picker { kind: PKind::Settings, field: Field::default(), sel: pick::settings(self).iter().position(|(n, ..)| *n == "Language").unwrap_or(0) }),
                     _ => None,

@@ -154,6 +154,8 @@ pub enum PKind {
     AgentSessions,
     /// the models the agent's endpoint offers, asked for now: one for the settings
     AgentModels,
+    /// the models opencode is set up with on this machine: one to take over
+    AgentImport,
 }
 
 impl PKind {
@@ -177,6 +179,7 @@ impl PKind {
             PKind::AgentAnswer | PKind::AgentPick => "Answer the agent",
             PKind::AgentSessions => "Sessions",
             PKind::AgentModels => "List models",
+            PKind::AgentImport => "Import from opencode",
         }
     }
 
@@ -198,7 +201,7 @@ impl PKind {
             PKind::RestoreTo(_) => "Choose a file…",
             PKind::ScriptPick(_) | PKind::AgentAnswer | PKind::AgentPick => "Choose an answer…",
             PKind::AgentSessions => "Go on with a session…",
-            PKind::AgentModels => "Choose a model…",
+            PKind::AgentModels | PKind::AgentImport => "Choose a model…",
         }
     }
 }
@@ -443,7 +446,7 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
     }
     match &p.kind {
         // (the agent's: listed above)
-        PKind::AgentAnswer | PKind::AgentPick | PKind::AgentSessions | PKind::AgentModels => vec![],
+        PKind::AgentAnswer | PKind::AgentPick | PKind::AgentSessions | PKind::AgentModels | PKind::AgentImport => vec![],
         // (each script of the vault is a command of its own)
         PKind::Commands => command::rank(commands().into_iter().map(|(n, a)| (n, keys::key_of(&a), a)).collect(), command::scripts(v).into_iter().map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), q).into_iter().map(|(n, k, a)| it(n, k, a)).collect(),
         PKind::ScriptPick(rel) => {

@@ -18,7 +18,7 @@ Open **Settings → AI agent** (or run **Agent: Settings**).
 
 | Setting | What it is |
 | --- | --- |
-| Import from opencode | Takes over the model [opencode](https://opencode.ai) asks by default on this machine: its address, key, model and context size, from opencode's own settings. For a provider opencode knows by itself (one without an address in its settings) there is nothing to take |
+| Import from opencode | Lists the models [opencode](https://opencode.ai) is set up with on this machine, its default first; the one you choose is taken over with its provider's address and key and its context size, from opencode's own settings. Only providers with an address of their own are listed: one opencode knows by itself has none to take |
 | Endpoint | **OpenAI-compatible** (chat completions: OpenAI, Ollama, llama.cpp, LM Studio, OpenRouter and most gateways) or **Anthropic-compatible** (messages) |
 | Base URL | Where the endpoint is: `http://localhost:11434/v1`, `https://api.openai.com/v1`, `https://api.anthropic.com`. Empty: there is no agent |
 | API key | The key the endpoint asks for; leave it empty for a local server that takes none |
