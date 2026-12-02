@@ -291,6 +291,14 @@ toolchain only), `LICENSE` and `README.md`: unpack it anywhere on the other mach
 - `-KeepSymbols`: leave the debug symbols in the executable (they are stripped by default).
 - `-SevenZip <path>`: `7z.exe` when it is neither on the PATH nor in the usual folder.
 
+To install or update the app on the machine it is built on, without the archive:
+
+```powershell
+.\packaging\install-windows.ps1
+```
+
+See [Install and run](docs/getting-started/install-and-run.md#install-from-the-project-folder-windows).
+
 The icon artwork is `packaging/icon-source.png`. `python3 packaging/make_icon.py` (needs Pillow)
 makes from it:
 

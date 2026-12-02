@@ -44,20 +44,33 @@ fn copy_webview2_loader() {
         Ok("aarch64") => "arm64",
         _ => return,
     };
-    // OUT_DIR is <target>/<profile>/build/notes-vault-<hash>/out; the executable lands in
-    // <target>/<profile>.
+    // OUT_DIR is <target>/<profile>/build/notes-vault-<hash>/out, or with a newer Cargo
+    // <target>/<profile>/build/notes-vault/<hash>/out; the executable lands in
+    // <target>/<profile>. The `build` folder is found by its name, not by counting levels.
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let Some(profile_dir) = out_dir.ancestors().nth(3).map(PathBuf::from) else { return };
+    let Some(build_dir) = out_dir.ancestors().skip(1).find(|p| p.file_name().is_some_and(|n| n == "build")) else {
+        println!("cargo:warning=no build folder above {}; WebView2Loader.dll was not copied", out_dir.display());
+        return;
+    };
+    let Some(profile_dir) = build_dir.parent().map(PathBuf::from) else { return };
 
     let dll = "WebView2Loader.dll";
     let mut candidates = Vec::new();
     // The webview2-com-sys build script copies the loader into its own OUT_DIR, which is
-    // populated before this script runs.
-    if let Ok(entries) = fs::read_dir(profile_dir.join("build")) {
+    // populated before this script runs: build/webview2-com-sys-<hash>/out, or with a newer
+    // Cargo build/webview2-com-sys/<hash>/out.
+    if let Ok(entries) = fs::read_dir(build_dir) {
         for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with("webview2-com-sys-") {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("webview2-com-sys-") {
                 candidates.push(entry.path().join("out").join(arch).join(dll));
-            }
+            } else if name == "webview2-com-sys"
+                && let Ok(hashes) = fs::read_dir(entry.path()) {
+                    for hash in hashes.flatten() {
+                        candidates.push(hash.path().join("out").join(arch).join(dll));
+                    }
+                }
         }
     }
     // Fallback: the crate source in the cargo registry.
