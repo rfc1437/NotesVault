@@ -824,6 +824,7 @@ static DE: &[(&str, &str)] = &[
     ("The provider “{}” of opencode's settings has no address (“baseURL”): it is one opencode knows by itself, and cannot be taken over.", "Der Anbieter „{}“ in den Einstellungen von opencode hat keine Adresse („baseURL“): opencode kennt ihn von sich aus, und er kann nicht übernommen werden."),
     ("The request could not be started.", "Die Anfrage konnte nicht gestartet werden."),
     ("The script runner ({}) was not found next to the app.", "Das Programm, das Skripte ausführt ({}), wurde neben der App nicht gefunden."),
+    ("The script runner could not be started:", "Das Programm, das Skripte ausführt, konnte nicht gestartet werden:"),
     ("The script runner ended before the script was run.", "Das Programm, das Skripte ausführt, endete, bevor das Skript lief."),
     ("The script runner ended unexpectedly (exit code {}).", "Das Programm, das Skripte ausführt, endete unerwartet (Exit-Code {})."),
     ("The script runner ended unexpectedly.", "Das Programm, das Skripte ausführt, endete unerwartet."),

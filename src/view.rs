@@ -449,17 +449,25 @@ impl eframe::App for App {
         }
 
         // ---- main area ----
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| {
-            self.panes_ui(ui, &mut acts, &p);
-        });
+        let main = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg))
+            .show(ui, |ui| {
+                self.panes_ui(ui, &mut acts, &p);
+            })
+            .response
+            .rect;
         self.popouts_ui(&ctx, &p);
 
         // ---- floating status bar ----
+        // In the corner of the notes area, not of the window: over a sidebar it would lie on
+        // what stands at that sidebar's foot (the agent's field and its Send button), and
+        // take the clicks meant for it. Not while the settings are shown, for the same reason.
         if let Tab::Note(rel) = &tab
+            && !self.settings
             && let Some(n) = self.core.vault.note(rel) {
                 let (words, chars) = notes_core::md::counts(&n.text);
                 let back = self.core.vault.backlinks(rel).len();
-                egui::Area::new(Id::new("status")).anchor(Align2::RIGHT_BOTTOM, [0.0, 0.0]).order(egui::Order::Foreground).show(&ctx, |ui| {
+                egui::Area::new(Id::new("status")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom()).order(egui::Order::Foreground).show(&ctx, |ui| {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
@@ -492,10 +500,10 @@ impl eframe::App for App {
         // ---- the scripts that run, wherever the user is: seen, shown and stopped from here ----
         // (not the one whose output tab is shown: it says so itself)
         let busy: Vec<(PathBuf, bool)> = notes_script::running(&self.core).into_iter().filter(|(rel, _)| tab != Tab::Output(rel.clone())).collect();
-        if !busy.is_empty() {
+        if !busy.is_empty() && !self.settings {
             // above the status bar of a note
             let up = if matches!(&tab, Tab::Note(rel) if self.core.vault.note(rel).is_some()) { 30.0 } else { 0.0 };
-            egui::Area::new(Id::new("scripts running")).anchor(Align2::RIGHT_BOTTOM, [0.0, -up]).order(egui::Order::Foreground).show(&ctx, |ui| {
+            egui::Area::new(Id::new("scripts running")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom() - Vec2::new(0.0, up)).order(egui::Order::Foreground).show(&ctx, |ui| {
                 egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                     for (rel, waits) in busy {
                         ui.horizontal(|ui| {

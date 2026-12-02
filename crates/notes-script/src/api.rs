@@ -210,6 +210,8 @@ impl Scripts {
                             }
                         }
                     }
+                    Event::Spawned(child, stdin) => run.spawned(child, stdin),
+                    Event::Unstarted(why) => run.unstarted(why),
                     Event::Msg(FromWorker::Done { error }) => run.finish(error),
                     Event::Stderr(line) => run.complain(line),
                     Event::Eof => run.lost(),
