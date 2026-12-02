@@ -62,18 +62,7 @@ impl Change {
     }
 }
 
-/// What the user answers when the agent asks before a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Answer {
-    /// not this: the model is told, and goes on without it
-    Reject,
-    /// this once
-    Allow,
-    /// this and every later change of its kind, until this session ends
-    AllowSession,
-    /// this and every later change of its kind in this vault, until taken back in the settings
-    AllowAlways,
-}
+pub use notes_core::agent::Answer;
 
 /// The file in the app's data folder that keeps what is always allowed, by vault.
 const FILE: &str = "agent-allowed.json";

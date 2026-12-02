@@ -183,6 +183,17 @@ whether that is a limit of a terminal or something not built yet.
 - **Not supported — the board** (terminal limit for the free layout; editing cards or arrows
   in the outline is not built).
 
+## Agent
+
+- **Not supported — not built yet.** The [agent](docs/features/agent.md) has no panel in the
+  terminal: a tab that shows its session says "Agent" and that the terminal cannot show it.
+  Its commands are in the palette (**Agent: New session**, **Stop**, **Save session as
+  note**, **Insert last answer into note**), since they are the core's, but there is no field
+  to send a message from, no settings for the endpoint, and nothing to answer its questions
+  with. No limit of a terminal: the session, its questions and the endpoint's settings are
+  held by `notes-agent` for both frontends, and the terminal's panel is the next step
+  (`AIPLAN.md`, phase 5).
+
 ## Scripts
 
 - **Supported — running.** A `.py` file of the vault is a script. `r` runs the one shown

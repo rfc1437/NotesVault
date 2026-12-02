@@ -100,7 +100,7 @@ impl App {
 
     /// The user sends a message: the model runs its next code.
     fn go(&mut self) {
-        assert!(agent_mut(&mut self.core).unwrap().send("Go on.", || {}));
+        assert!(with_agent(&mut self.core, |agent, core| agent.send("Go on.", core)).unwrap());
         self.settle();
     }
 

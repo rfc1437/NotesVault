@@ -3,6 +3,7 @@
 // A GUI program on Windows: no console window next to the app window. Debug builds keep the
 // console so panics and prints stay visible while developing.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod agent;
 mod base_glue;
 mod bases;
 mod canvas;
@@ -186,6 +187,8 @@ enum RightView {
     Outgoing,
     Outline,
     Tags,
+    /// the agent of the vault (`agent::agent_view`)
+    Agent,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum PKind {
@@ -277,7 +280,14 @@ enum Act {
     Reveal(PathBuf),
     ToggleStacked,
     OpenWeb(String),
+    /// show the agent in the right sidebar, or close it where it is shown
+    ToggleAgent,
+    /// open the settings on the page of the agent
+    AgentSettings,
 }
+
+/// The page of the settings that is the agent's (`App::agent_settings_ui`).
+const AGENT_PAGE: usize = 7;
 
 /// The command palette: the core's commands (`notes_core::command::catalogue`) and the
 /// window's own, in the order they were always listed.
@@ -330,6 +340,9 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Open another vault", String::new(), Act::OpenVault),
         ("Manage vaults", String::new(), Act::ManageVaults(true)),
         ("Open settings", key_hint(","), Act::Settings),
+        ("Agent: Toggle agent", String::new(), Act::ToggleAgent),
+        ("Agent: Open session in tab", String::new(), Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: true })),
+        ("Agent: Settings", String::new(), Act::AgentSettings),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
         ("Open online documentation", String::new(), Act::Menu("docs")),
     ];
@@ -436,6 +449,8 @@ struct App {
     /// the scripts open in tabs, as their editors show them (`notes_core::script::Open`): the
     /// vault saves what is typed into them like every edit
     scripts: notes_core::script::Open,
+    /// what the window holds of the agent beside its session: the field, the settings page
+    agent_ui: agent::AgentUi,
     /// view state of bases embedded in notes
     embed_states: std::rc::Rc<std::cell::RefCell<HashMap<String, bases::ui::BaseUi>>>,
     /// folded lines per note
@@ -521,6 +536,7 @@ impl App {
                 let mut core = notes_core::app::Core::default();
                 core.wake = sys::wake;
                 notes_script::install(&mut core);
+                notes_agent::install(&mut core);
                 core
             },
             collapsed: HashSet::new(),
@@ -578,6 +594,7 @@ impl App {
             props: props::PropUi::default(),
             bases: HashMap::new(),
             scripts: Default::default(),
+            agent_ui: Default::default(),
             embed_states: Default::default(),
             folds: HashMap::new(),
             find: None,
@@ -1297,6 +1314,8 @@ impl App {
             Act::ToggleRight => self.right = !self.right,
             Act::CloseTab(i) => self.command(Command::CloseTab(Some(i).filter(|i| *i != usize::MAX)), ctx),
             Act::Settings => self.settings = true,
+            Act::AgentSettings => (self.settings, self.settings_page) = (true, AGENT_PAGE),
+            Act::ToggleAgent => self.toggle_agent(),
             Act::ToggleTheme => {
                 self.dark = !self.dark;
                 apply_theme(ctx, self.dark);
@@ -2045,7 +2064,7 @@ impl App {
     }
 
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
-        const PAGES: [&str; 7] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery"];
+        const PAGES: [&str; 8] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery", "AI agent"];
         let m = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
             ui.set_width(720.0);
             ui.set_height(440.0);
@@ -2178,6 +2197,7 @@ impl App {
                         }
                         5 => self.hotkeys_ui(ui, p),
                         6 => self.recovery_ui(ui, p),
+                        AGENT_PAGE => self.agent_settings_ui(ui, p),
                         _ => {
                             let v = self.core.vault.root.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
                             row(ui, crate::i18n::tr("Current vault"), &v, &mut |ui| {
@@ -2374,6 +2394,8 @@ fn main() -> eframe::Result {
             if shot.is_none() {
                 app.core.store = store;
                 app.restore_settings(stored);
+                // (the agent takes its endpoint from them, and reads its key off this thread)
+                notes_agent::setup(&mut app.core);
                 if let Some(w) = warning {
                     eprintln!("{w}");
                     app.error = Some((w, None));

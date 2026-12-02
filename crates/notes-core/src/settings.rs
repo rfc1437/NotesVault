@@ -155,6 +155,12 @@ pub struct Settings {
     pub language: usize,
     /// the custom hotkeys, a line each: command, tab, modifiers, tab, key
     pub hotkeys: String,
+    /// the endpoint the agent talks to, as the crate that holds the agent keeps it
+    /// (`notes_agent::Endpoint`); null: there is none
+    pub agent: Value,
+    /// the agent's API key, on a system without a password store alone (Linux without a
+    /// Secret Service): everywhere else it is empty, and the key is in that store
+    pub agent_key: String,
     unknown: Map<String, Value>,
 }
 
@@ -187,6 +193,8 @@ impl Default for Settings {
             doc_backlinks: false,
             language: 0,
             hotkeys: String::new(),
+            agent: Value::Null,
+            agent_key: String::new(),
             unknown: Map::new(),
         }
     }
@@ -638,6 +646,8 @@ impl Settings {
             doc_backlinks: on("doc_backlinks"),
             language: get("lang").and_then(|v| v.parse().ok()).unwrap_or(0),
             hotkeys: get("hotkeys").unwrap_or_default(),
+            agent: Value::Null,
+            agent_key: String::new(),
             unknown: Map::new(),
         }
     }
@@ -678,6 +688,8 @@ impl Settings {
         put("doc_backlinks", self.doc_backlinks.into());
         put("language", self.language.into());
         put("hotkeys", self.hotkeys.as_str().into());
+        put("agent", self.agent.clone());
+        put("agent_key", self.agent_key.as_str().into());
         let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
         text.push('\n');
         text
@@ -710,6 +722,8 @@ impl Settings {
                 "attachment_folder" => set(&mut s.attachment_folder, v.as_str().map(str::to_string)),
                 "unique_folder" => set(&mut s.unique_folder, v.as_str().map(str::to_string)),
                 "hotkeys" => set(&mut s.hotkeys, v.as_str().map(str::to_string)),
+                "agent" => set(&mut s.agent, (v.is_null() || v.is_object()).then(|| v.clone())),
+                "agent_key" => set(&mut s.agent_key, v.as_str().map(str::to_string)),
                 "dark" => set(&mut s.dark, v.as_bool()),
                 "readable" => set(&mut s.readable, v.as_bool()),
                 "source_mode" => set(&mut s.source_mode, v.as_bool()),

@@ -82,6 +82,17 @@ names the pages with the details.
 - Cards with size, image fit and aspect ratio; lists with bullets or numbers; a manual group
   order; maps with coloured pins from a coordinates property (map tiles are loaded from the web).
 
+**Agent** ([agent](docs/features/agent.md))
+- An AI assistant in the right sidebar that works on the vault, with a model at an endpoint
+  you name: OpenAI-compatible (Ollama, llama.cpp, OpenAI, OpenRouter…) or
+  Anthropic-compatible. Without an endpoint there is no agent, and nothing is sent anywhere.
+- It finds and reads notes, edits them, and runs Python in the scripts' sandbox for the rest.
+  Before it changes anything it asks, by the kind of change: editing notes, writing scripts,
+  moving and trashing files are each allowed on their own, once, for a session or for good.
+- The vault brings its own instructions (`AGENTS.md`) and skills (`Skills/`). `@` mentions a
+  note, `/` lists commands; a session can be saved as a note. The API key is kept in the
+  system's password store. Window only for now.
+
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax
   colours and run with one click. A script lists, reads and searches the notes through its
@@ -198,7 +209,7 @@ documentation has an introduction: [The terminal app](docs/advanced/terminal.md)
 ## Build and run
 
 You need a recent Rust toolchain (edition 2024; the script runner's interpreter needs Rust
-1.98). The project is a Cargo workspace of five crates:
+1.98). The project is a Cargo workspace of six crates:
 
 - `notes-vault` (the top folder, `src/`): the window (eframe/egui) and the `notes-vault` program.
 - `crates/notes-core`: everything that is not drawing: vault, notes, links, search, Bases,
@@ -209,6 +220,10 @@ You need a recent Rust toolchain (edition 2024; the script runner's interpreter 
   frontends: their runs, the `vault` module they import, and what is told between the app
   and the program that runs them. It works on the public interface of `notes-core` alone;
   the core hands the script commands to it (`notes_core::script::Host`).
+- `crates/notes-agent`: the [agent](docs/features/agent.md) of a vault: its sessions, its
+  tools, and the endpoint it talks to (through `rig-core`, over the HTTP client the build
+  has). On the public interface of `notes-core`, like the scripts
+  (`notes_core::agent::Host`); its plan is `AIPLAN.md`.
 - `crates/notes-script-runner`: the `notes-vault-script` program, which runs one script in
   the sandbox (Monty is linked into this program alone). The frontends start it from the
   folder their own program is in, so the three programs are shipped together.
@@ -332,6 +347,8 @@ makes from it:
 | `crates/notes-script/` | the runs of scripts and their `vault` module (`api.rs`), on the core's public interface; `proto.rs` what app and runner tell each other; `highlight.rs` the colours of Python in the editors |
 | `crates/notes-script-runner/` | `notes-vault-script`: runs a script in the Monty sandbox and talks to the app (`notes_script::proto`) |
 | `src/scripts.rs` | the script editor and the output tab of the window |
+| `crates/notes-agent/` | the agent: `turn.rs` a turn on its thread, `tools.rs` what the model can ask of the vault, `allow.rs` what it may change, `skills.rs` and `skills/` its skills, `http.rs` how its requests travel, `stub.rs` an endpoint for tests |
+| `src/agent.rs` | the agent's panel and its settings page in the window |
 | `vendor/edtui/` | the terminal's editor: edtui 0.11.9, patched (third-party, MIT) |
 | `packaging/` | icon and the macOS and Windows release scripts |
 | `TUIGAP.md` | what the terminal frontend supports, and its keys |

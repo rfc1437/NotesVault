@@ -8,14 +8,49 @@ use crate::app::Core;
 use crate::vault::{Docs, Effect};
 use std::time::Instant;
 
-/// What holds the agent for the core, installed by the frontend (`Core::agent`). While it is
-/// asked, the core holds none (`Core::agent` is empty), as with `crate::script::Host`.
+/// What the user answers when the agent asks before it changes the vault
+/// (`Command::AgentDecide`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// not this: the model is told, and goes on without it
+    Reject,
+    /// this once
+    Allow,
+    /// this and every later change of its kind, until this session ends
+    AllowSession,
+    /// this and every later change of its kind in this vault, until taken back in the settings
+    AllowAlways,
+}
+
+/// What holds the agent for the core, installed by the frontend (`Core::agent`). The core
+/// tells it what the commands ask (`Command::AgentSend`…) and lets it work once a frame
+/// (`Core::tick`). While it is asked, the core holds none (`Core::agent` is empty), as with
+/// `crate::script::Host`.
 pub trait Host: std::any::Any {
     /// Once a frame: take in what the model sent, and answer what it asked of the vault.
     fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>);
     /// Another vault is opened: the turn that runs is ended, and nothing of the last vault
     /// is sent on.
     fn clear(&mut self);
+    /// The user sends `text` to the model, with the note they are looking at and what is
+    /// selected in it, where that goes with it. Nothing happens where it cannot be sent (no
+    /// endpoint, one out of reach, a turn that runs).
+    fn send(&mut self, core: &mut Core, text: String, note: Option<std::path::PathBuf>, selection: String);
+    /// Stop the turn that runs.
+    fn stop(&mut self);
+    /// Start a new session: nothing is kept of the one there is.
+    fn new_session(&mut self);
+    /// The user's word on the change the agent asks for.
+    fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    /// The user's answer to what the agent's code asks them.
+    fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    /// The model asked from the next message of this session on; empty: the one of the settings.
+    fn set_model(&mut self, model: String);
+    /// The session as a note: the name it is given, and its text as Markdown. None where
+    /// there is nothing to save.
+    fn transcript(&self) -> Option<(String, String)>;
+    /// What the model answered last, as Markdown.
+    fn last_answer(&self) -> Option<String>;
 }
 
 impl Core {
@@ -25,5 +60,32 @@ impl Core {
             f(host.as_mut(), self);
             self.agent = Some(host);
         }
+    }
+
+    /// Save the session of the agent as a note at the top of the vault, and show it.
+    pub(crate) fn save_agent_session(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let Some((name, text)) = self.agent.as_ref().and_then(|a| a.transcript()) else {
+            return out.push(Effect::Error { msg: crate::i18n::tr("There is no session of the agent to save yet.").to_string(), file: None });
+        };
+        let Some(folder) = self.vault.folder().map(std::path::Path::to_path_buf) else { return };
+        // (never over a file that is there: the next free name)
+        let free = (1..1000).map(|i| if i == 1 { format!("{name}.md") } else { format!("{name} {i}.md") }).map(std::path::PathBuf::from).find(|rel| std::fs::symlink_metadata(folder.join(rel)).is_err());
+        let Some(rel) = free else { return };
+        let fx = self.vault.create(&rel, &text, docs);
+        self.settle_into(fx, docs, out);
+    }
+
+    /// Insert what the agent answered last into the note shown, before line `at` (none: at
+    /// its end).
+    pub(crate) fn insert_agent_answer(&mut self, at: Option<usize>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let tr = crate::i18n::tr;
+        let Some(text) = self.agent.as_ref().and_then(|a| a.last_answer()) else {
+            return out.push(Effect::Error { msg: tr("The agent has not answered anything yet.").to_string(), file: None });
+        };
+        let Some(rel) = self.ws.current().filter(|rel| self.vault.note(rel).is_some()) else {
+            return out.push(Effect::Error { msg: tr("Open a note first: the answer is inserted into the note shown.").to_string(), file: None });
+        };
+        let fx = self.vault.insert_text(&rel, at, &text, docs);
+        self.settle_into(fx, docs, out);
     }
 }

@@ -20,6 +20,8 @@ notes-core.workspace = true
 # the terminal frontend (`--tui`); no window is made for it
 notes-tui.workspace = true
 notes-script.workspace = true
+# the agent of the vault, shown in the right sidebar
+notes-agent.workspace = true
 eframe = { version = "0.37.0", features = ["persistence"] }
 egui_extras = { version = "0.37.0", features = ["datepicker", "file", "http", "image", "serde"] }
 hayro.workspace = true
@@ -51,6 +53,8 @@ winit = "0.30"
 notes-core = { workspace = true, features = ["test-hooks"] }
 # a run with no runner behind it (`notes_script::Run::stand_in`)
 notes-script = { workspace = true, features = ["test-hooks"] }
+# an endpoint for the agent that is a test's (`notes_agent::stub`)
+notes-agent = { workspace = true, features = ["test-hooks"] }
 
 [lints]
 workspace = true

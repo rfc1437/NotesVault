@@ -241,7 +241,7 @@ fn search(core: &Core, query: &str, within: Option<&str>, limit: Option<usize>) 
 
 fn read(core: &Core, docs: &dyn Docs, path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<String, Refused> {
     // (a skill, which is no file, or a file of the vault)
-    let (name, text) = match crate::skills::read(path) {
+    let (name, text) = match crate::skills::read(core, path) {
         Some(skill) => (path.trim().to_string(), skill?),
         None => {
             let rel = rel_arg(path)?;

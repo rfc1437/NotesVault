@@ -52,6 +52,11 @@ impl App {
         self.agent_mut().configure(Endpoint { kind, base_url, model: "stub-model".into(), context_size: None, effort }, "sk-test".into());
     }
 
+    /// The user sends `text`: whether it was taken.
+    fn send(&mut self, text: &str) -> bool {
+        with_agent(&mut self.core, |agent, core| agent.send(text, core)).expect("the agent that was installed")
+    }
+
     /// One frame at `now`.
     fn frame(&mut self, now: Instant) -> Vec<Effect> {
         self.core.tick(now, &mut ())
@@ -72,7 +77,7 @@ impl App {
 
     /// The user sends `text`, and frames go by until the turn is over.
     fn ask(&mut self, text: &str) {
-        assert!(self.agent_mut().send(text, || {}), "the message was not taken");
+        assert!(self.send(text), "the message was not taken");
         self.until(Instant::now(), |a| !a.running());
     }
 }
@@ -202,16 +207,16 @@ fn an_answer_arrives_as_it_is_streamed_and_a_stop_ends_it_at_once() {
         let stub = Stub::start(vec![Reply::Stream(vec![Part::Send(head.clone()), Part::Hold, Part::Send(tail)]), Reply::Stream(vec![Part::Send(head), Part::Hold]), answer(kind, "Again.")]);
         let mut app = App::new(&format!("stream-{kind:?}"));
         app.talk_to(&stub, kind, Effort::Default);
-        assert!(app.agent_mut().send("Say hello.", || {}));
+        assert!(app.send("Say hello."));
         app.until(Instant::now(), |a| a.session.items.last() == Some(&Item::Text("Hel".into())));
         assert!(app.agent().running() && app.agent().session.state == State::Running);
-        assert!(!app.agent_mut().send("And more.", || {}), "a turn runs: nothing else is sent");
+        assert!(!app.send("And more."), "a turn runs: nothing else is sent");
         stub.release();
         app.until(Instant::now(), |a| !a.running());
         assert_eq!((app.agent().session.items.last(), &app.agent().session.state), (Some(&Item::Text("Hello.".into())), &State::Idle));
 
         // then: held, and stopped
-        assert!(app.agent_mut().send("Once more.", || {}));
+        assert!(app.send("Once more."));
         app.until(Instant::now(), |a| a.session.items.last() == Some(&Item::Text("Hel".into())));
         app.agent_mut().stop();
         assert_eq!((app.agent().running(), &app.agent().session.state), (false, &State::Stopped));
@@ -240,18 +245,18 @@ fn the_models_of_an_endpoint_are_listed() {
     assert_eq!(app.agent().models, Models::None);
     let endpoint = |kind, base_url: String| Endpoint { kind, base_url, ..Endpoint::default() };
 
-    app.agent_mut().list_models(endpoint(Kind::OpenAi, format!("{}/v1", stub.url)), "sk-typed".into(), || {});
+    app.agent_mut().list_models(endpoint(Kind::OpenAi, format!("{}/v1", stub.url)), Some("sk-typed".into()), || {});
     assert_eq!(app.agent().models, Models::Asking);
     app.until(Instant::now(), |a| a.models != Models::Asking);
     let model = |id: &str, name: Option<&str>, context| ModelInfo { id: id.into(), name: name.map(str::to_string), context };
     assert_eq!(app.agent().models, Models::Listed(vec![model("small", None, Some(8192)), model("large", None, None)]));
 
-    app.agent_mut().list_models(endpoint(Kind::Anthropic, stub.url.clone()), "sk-typed".into(), || {});
+    app.agent_mut().list_models(endpoint(Kind::Anthropic, stub.url.clone()), Some("sk-typed".into()), || {});
     app.until(Instant::now(), |a| a.models != Models::Asking);
     assert_eq!(app.agent().models, Models::Listed(vec![model("claude-a", Some("Claude A"), None), model("claude-b", None, None)]));
 
     // a key the endpoint refuses: told, in the list's place
-    app.agent_mut().list_models(endpoint(Kind::OpenAi, format!("{}/v1", stub.url)), "sk-wrong".into(), || {});
+    app.agent_mut().list_models(endpoint(Kind::OpenAi, format!("{}/v1", stub.url)), Some("sk-wrong".into()), || {});
     app.until(Instant::now(), |a| a.models != Models::Asking);
     let Models::Failed(why) = &app.agent().models else { panic!("{:?}", app.agent().models) };
     assert!(why.contains("that key is not known here"), "{why}");
@@ -278,13 +283,13 @@ fn an_endpoint_out_of_reach_makes_the_agent_read_only_until_it_answers() {
 
         // the turn finds nobody there
         let start = Instant::now();
-        assert!(app.agent_mut().send("Anyone there?", || {}));
+        assert!(app.send("Anyone there?"));
         app.until(start, |a| !a.running());
         let agent = app.agent_mut();
         assert!(matches!(agent.session.state, State::Failed(_)) && matches!(agent.reach, Reach::Unreachable(_)), "{:?} {:?}", agent.session.state, agent.reach);
         assert!(!agent.available() && agent.notice().is_some_and(|n| n.starts_with("The agent is not available")));
-        assert!(!agent.send("Hello?", || {}), "out of reach: no message is taken");
         assert_eq!(agent.session.items, [Item::User("Anyone there?".into())], "and what was there stays to be read");
+        assert!(!app.send("Hello?"), "out of reach: no message is taken");
 
         // it is looked for again when that is due, not before: the frontend is told when
         let fx = app.frame(start);
@@ -336,7 +341,7 @@ fn another_vault_starts_with_an_empty_session() {
     let stub = Stub::start(vec![Reply::Stream(vec![Part::Send(openai::open() + &openai::text("Hel")), Part::Hold])]);
     let mut app = App::new("vaults");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
-    assert!(app.agent_mut().send("Say hello.", || {}));
+    assert!(app.send("Say hello."));
     app.until(Instant::now(), |a| a.session.items.len() == 2);
     let other = app.root.join("W");
     std::fs::create_dir_all(&other).unwrap();
@@ -400,7 +405,7 @@ fn an_edit_is_asked_for_and_made_as_the_user_answers() {
         let disk = |app: &App, file: &str| std::fs::read_to_string(app.root.join("V").join(file)).unwrap_or_default().replace("\r\n", "\n");
         // the turn runs until it is over, or asks
         let go = |app: &mut App, text: &str| {
-            assert!(app.agent_mut().send(text, || {}));
+            assert!(app.send(text));
             app.until(Instant::now(), |a| !a.running() || a.session.asking.is_some());
         };
         let decide = |app: &mut App, answer: Answer| {
@@ -500,7 +505,7 @@ fn a_turn_that_takes_too_long_is_ended() {
     let mut app = App::new("long");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     let start = Instant::now();
-    assert!(app.agent_mut().send("Think.", || {}));
+    assert!(app.send("Think."));
     app.until(start, |a| a.session.items.len() == 2);
     app.frame(start + MAX_TURN - Duration::from_secs(1));
     assert!(app.agent().running());
@@ -509,7 +514,7 @@ fn a_turn_that_takes_too_long_is_ended() {
     assert!(!app.agent().running() && stub.closed(PATIENCE));
 
     // while the user is asked, the clock stands
-    assert!(app.agent_mut().send("Make a note.", || {}));
+    assert!(app.send("Make a note."));
     app.until(start, |a| a.session.asking.is_some());
     app.frame(start + MAX_TURN * 3);
     assert!(app.agent().running() && app.agent().session.asking.is_some());
@@ -529,4 +534,130 @@ fn the_model_is_told_of_its_tools_and_skills() {
     for skill in &skills::BUILTIN {
         assert!(told.contains(&format!("`skill:{}`", skill.name)), "{told}");
     }
+}
+
+/// The vault tells the model what it wants of it: its `AGENTS.md` is read into what every
+/// turn starts with, as it is at that moment; and its skills are listed with the app's,
+/// read like them, and stand in for one of the same name.
+#[test]
+fn the_vault_brings_its_own_instructions_and_skills() {
+    let stub = Stub::start(vec![answer(Kind::OpenAi, "One."), answer(Kind::OpenAi, "Two.")]);
+    let mut app = App::new("own");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    let write = |app: &mut App, file: &str, text: &str| {
+        let path = app.root.join("V").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        app.core.rescan(&mut ());
+    };
+    assert!(!app.agent().loaded(&app.core).agents_md);
+    app.ask("Hello?");
+    write(&mut app, "AGENTS.md", "Call me Captain.\n");
+    write(&mut app, "Skills/weekly/SKILL.md", "---\nname: weekly-review\ndescription: \"How the weekly review is written.\"\n---\n# Weekly review\n\nList what was done.\n");
+    write(&mut app, "Skills/canvas/SKILL.md", "Our own way with canvases.\n");
+    app.ask("And now?");
+
+    let told = |i: usize| stub.asked()[i].body["messages"][0]["content"].to_string();
+    assert!(!told(0).contains("Captain") && told(1).contains("Call me Captain."), "{}", told(1));
+    assert!(told(1).contains("`skill:weekly-review`: How the weekly review is written.") && told(1).contains("`skill:vault-python`"));
+
+    let loaded = app.agent().loaded(&app.core);
+    assert!(loaded.agents_md);
+    let names: Vec<(&str, bool)> = loaded.skills.iter().map(|s| (s.name.as_str(), s.note.is_some())).collect();
+    assert_eq!(names, [("canvas", true), ("weekly-review", true), ("vault-python", false), ("vault-markdown", false), ("bases", false)]);
+    let read = |path: &str| tools::run(&app.core, &(), "read", json!({"path": path}).as_object().unwrap());
+    assert_eq!(read("skill:weekly-review").unwrap(), "    1\t# Weekly review\n    2\t\n    3\tList what was done.\n");
+    assert_eq!(read("skill:canvas").unwrap(), "    1\tOur own way with canvases.\n", "the vault's stands in for the app's");
+    assert!(read("skill:bases").unwrap().contains("# Bases") && read("skill:nope").unwrap_err().contains("weekly-review"));
+}
+
+/// What is typed is sent with what it mentions and what the user looks at, each under it
+/// for the model; the session shows what was typed. A line that starts with `/` is a command.
+#[test]
+fn a_message_carries_its_mentions_and_context_and_a_slash_is_a_command() {
+    use crate::message::{Slash, compose, mentions, slash, slash_names};
+    let stub = Stub::start(vec![answer(Kind::OpenAi, "Yes.")]);
+    let mut app = App::new("message");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    let core = &app.core;
+    assert_eq!(mentions(core, "See @[[Fruit]] and @[[Plan|the plan]], @[[Fruit]] again, @[[Nowhere]] and mail@example.com"), [PathBuf::from("Fruit.md"), PathBuf::from("Projects").join("Plan.md")]);
+    assert_eq!(compose(core, " Just this. ", None, ""), "Just this.");
+    let sent = compose(core, "Sum up @[[Fruit]]", Some(std::path::Path::new("Projects/Plan.md")), "- [ ] buy apples");
+    assert!(sent.starts_with("Sum up @[[Fruit]]\n\n[The user has the note `Projects/Plan.md` open.]\n[They selected this in it:]\n````\n- [ ] buy apples\n````\n"), "{sent}");
+    assert!(sent.ends_with("[The user attached `Fruit.md`:]\n````\n# Fruit\n\nAn apple a day keeps the doctor away.\nPears are fine too.\n````\n"), "{sent}");
+
+    assert_eq!(slash(core, "What is /new?"), Slash::Message);
+    assert_eq!((slash(core, "/new"), slash(core, " /clear "), slash(core, "/save")), (Slash::New, Slash::New, Slash::Save));
+    assert_eq!((slash(core, "/model"), slash(core, "/model  gpt-x ")), (Slash::Model(String::new()), Slash::Model("gpt-x".into())));
+    let Slash::Send(skill) = slash(core, "/canvas a board of my projects") else { panic!("a skill is a command") };
+    assert!(skill.starts_with("# Canvases") && skill.ends_with("\n\na board of my projects"));
+    let Slash::Say(list) = slash(core, "/skills") else { panic!() };
+    assert!(list.contains("- `/vault-python`: ") && list.lines().count() == 4);
+    assert!(matches!(slash(core, "/nope"), Slash::Say(said) if said.contains("/nope")));
+    assert_eq!(slash_names(core, "s").into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["save", "skills"]);
+    assert_eq!(slash_names(core, "va").len(), 2);
+
+    // sent: the session shows what was typed, the model gets all of it
+    assert!(with_agent(&mut app.core, |agent, core| agent.send_with("Sum up @[[Fruit]]", Some(std::path::Path::new("Projects/Plan.md")), "", core)).unwrap());
+    app.until(Instant::now(), |a| !a.running());
+    assert_eq!(app.agent().session.items[0], Item::User("Sum up @[[Fruit]]".into()));
+    let body = stub.asked()[0].body.to_string();
+    assert!(body.contains("An apple a day keeps the doctor away.") && body.contains("has the note `Projects/Plan.md` open"), "{body}");
+    // what the app says in the session is not the model's, and is not saved with it
+    app.agent_mut().say("- `/new`".into());
+    assert_eq!(app.agent().session.items.last(), Some(&Item::Note("- `/new`".into())));
+    assert_eq!(app.agent().markdown().unwrap(), "## You\n\nSum up @[[Fruit]]\n\n## Agent\n\nYes.\n\n");
+}
+
+/// A session is asked another model than the endpoint's, until the next one starts; and the
+/// connection is tested by asking the model to call a tool, with what stands in the fields.
+#[test]
+fn a_session_asks_its_own_model_and_the_connection_is_tested() {
+    use notes_core::agent::Host;
+    let called = Reply::Json(200, json!({"id": "c", "object": "chat.completion", "created": 1, "model": "stub", "choices": [{"index": 0, "message": {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "ping", "arguments": "{\"word\":\"ok\"}"}}]}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12}}));
+    let stub = Stub::start(vec![answer(Kind::OpenAi, "One."), answer(Kind::OpenAi, "Two."), called, Reply::Json(200, openai::whole("Pong."))]);
+    let mut app = App::new("model");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    app.agent_mut().set_model(" other-model ".into());
+    assert_eq!(app.agent().model(), "other-model");
+    app.ask("Hello?");
+    app.agent_mut().new_session();
+    assert_eq!(app.agent().model(), "stub-model");
+    app.ask("Hello?");
+    assert_eq!((stub.asked()[0].body["model"].as_str(), stub.asked()[1].body["model"].as_str()), (Some("other-model"), Some("stub-model")));
+
+    // the test: a model that calls the tool, and one that only talks
+    let endpoint = Endpoint { effort: Effort::High, ..app.agent().endpoint().clone() };
+    assert_eq!(app.agent().tested, Tested::None);
+    app.agent_mut().test(endpoint.clone(), Some("sk-typed".into()), || {});
+    assert_eq!(app.agent().tested, Tested::Asking);
+    app.until(Instant::now(), |a| a.tested != Tested::Asking);
+    assert!(matches!(&app.agent().tested, Tested::Works(found) if found.contains("calls tools")), "{:?}", app.agent().tested);
+    let asked = &stub.asked()[2];
+    assert_eq!((asked.header("authorization"), asked.body["reasoning_effort"].as_str(), asked.body["tools"][0]["function"]["name"].as_str()), (Some("Bearer sk-typed"), Some("high"), Some("ping")));
+    app.agent_mut().test(endpoint, None, || {});
+    app.until(Instant::now(), |a| a.tested != Tested::Asking);
+    assert!(matches!(&app.agent().tested, Tested::Failed(why) if why.contains("did not call the tool")), "{:?}", app.agent().tested);
+    assert_eq!(stub.asked()[3].header("authorization"), Some("Bearer sk-test"), "no key typed: the agent's own");
+    app.agent_mut().close_test();
+    assert_eq!(app.agent().tested, Tested::None);
+}
+
+/// The settings hold the endpoint; the agent takes it at the start, and what the settings
+/// page saves is in the settings and with the agent at once.
+#[test]
+fn the_endpoint_is_kept_in_the_settings() {
+    let mut app = App::new("settings");
+    assert!(app.core.stored.agent.is_null() && !app.agent().configured());
+    app.core.stored.agent = json!({"kind": "anthropic", "base_url": "https://example.invalid", "model": "m", "context_size": 64000, "effort": "low"});
+    let endpoint = Endpoint { kind: Kind::Anthropic, base_url: "https://example.invalid".into(), model: "m".into(), context_size: Some(64000), effort: Effort::Low };
+    // (taken without its key, which is the password store's to give: no test asks that)
+    let taken: Endpoint = serde_json::from_value(app.core.stored.agent.clone()).unwrap();
+    assert_eq!(taken, endpoint);
+    let changed = Endpoint { model: "other".into(), ..endpoint };
+    crate::save_settings(&mut app.core, changed.clone(), None).unwrap();
+    assert_eq!((app.agent().endpoint(), app.core.stored.agent["model"].as_str()), (&changed, Some("other")));
+    // the settings file keeps it, with what else it holds
+    let text = app.core.stored.to_json();
+    assert!(text.contains("\"agent\": {") && text.contains("\"base_url\": \"https://example.invalid\"") && text.contains("\"agent_key\": \"\""), "{text}");
 }

@@ -134,6 +134,24 @@ pub(crate) async fn classify(endpoint: &Endpoint, key: &str, http: Ureq, code: &
     kinds_in(&response.text()).ok_or_else(|| Failure::ours("the classification could not be read".into()))
 }
 
+/// Ask the model of `endpoint` to call a tool, with the reasoning effort of the endpoint:
+/// what **Test connection** does. It tells that the address answers, that the key and the
+/// model are taken, that the effort is, and that the model calls tools — without which the
+/// agent can do nothing. What it found, as the user is told.
+pub(crate) async fn test(endpoint: &Endpoint, key: &str, http: Ureq) -> Result<String, Failure> {
+    use rig_core::completion::ToolDefinition;
+    use rig_core::message::ToolName;
+    let ping = ToolName::new("ping").map_err(|e| Failure::ours(e.to_string()))?;
+    let tool = ToolDefinition::new(ping, "Answers a test of the connection.", serde_json::json!({"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"]}));
+    let request = CompletionRequest::new("This is a test of the connection. Call the tool `ping` with the word \"ok\".").tool(tool);
+    let response = model(endpoint, key, http).call(with_effort(request, endpoint)).await.map_err(|e| failure(&e))?;
+    if response.tool_calls().next().is_some() {
+        Ok(notes_core::i18n::tr("The endpoint answers, and the model calls tools.").to_string())
+    } else {
+        Err(Failure::ours(notes_core::i18n::tr("The endpoint answers, but the model did not call the tool it was asked to call. The agent needs a model that can call tools.").to_string()))
+    }
+}
+
 /// The kinds a classification names: the `changes` of the JSON object in `answer`, which
 /// may stand in a code block or between other words. None where there is no such object,
 /// or it names a kind there is not.

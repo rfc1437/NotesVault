@@ -37,9 +37,15 @@ Paths are relative to the vault. The app asks the user before the vault is chang
 
 Answer in Markdown, in the language the user writes in. Refer to a note as a wiki link, `[[Note name]]`, so that the user can open it.";
 
-/// All the model is told at the start: who it is, and the skills it can read.
-pub(crate) fn preamble() -> String {
-    format!("{PREAMBLE}\n\n{}", crate::skills::index())
+/// All the model is told at the start: who it is, what the vault's own `AGENTS.md` (the note
+/// of that name at its top) says, and the skills it can read. Read anew for every turn, from
+/// the vault as the app holds it: what is typed there counts at once.
+pub(crate) fn preamble(core: &notes_core::app::Core) -> String {
+    let mut told = PREAMBLE.to_string();
+    if let Some(note) = core.vault.note(std::path::Path::new(crate::AGENTS_MD)).filter(|n| !n.text.trim().is_empty()) {
+        told.push_str(&format!("\n\nThe user's own instructions for this vault (its note `{}`):\n\n{}", crate::AGENTS_MD, note.text.trim()));
+    }
+    format!("{told}\n\n{}", crate::skills::index(core))
 }
 
 /// What a turn tells of what happens in it.
@@ -79,12 +85,12 @@ pub(crate) struct Turn {
 impl Turn {
     /// Ask the model of `endpoint` to go on from `history`. `wake` is called on the worker
     /// thread with everything it tells.
-    pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, wake: fn()) -> Turn {
+    pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, preamble: String, wake: fn()) -> Turn {
         let (tx, rx) = channel();
         let (answers, asked) = channel();
         let http = Ureq::new();
         let model = provider::model(endpoint, key, http.clone());
-        let worker = Worker { model, endpoint: endpoint.clone(), history, tx: tx.clone(), asked, wake };
+        let worker = Worker { model, endpoint: endpoint.clone(), history, preamble, tx: tx.clone(), asked, wake };
         let started = std::thread::Builder::new().name("notes-agent-turn".into()).spawn(move || worker.run());
         if let Err(e) = started {
             let _ = tx.send(Up::Failed(Failure::ours(e.to_string())));
@@ -120,6 +126,7 @@ struct Worker {
     model: rig_core::DynModel<rig_core::operation::Completion>,
     endpoint: Endpoint,
     history: Vec<Message>,
+    preamble: String,
     tx: Sender<Up>,
     asked: Receiver<Result<String, String>>,
     wake: fn(),
@@ -149,7 +156,7 @@ impl Worker {
     async fn rounds(&mut self) -> Result<Result<(), Failure>, Dropped> {
         let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
         for _ in 0..MAX_ROUNDS {
-            let request = CompletionRequest::from(self.history.clone()).preamble(preamble()).tools(tools.iter().cloned());
+            let request = CompletionRequest::from(self.history.clone()).preamble(self.preamble.clone()).tools(tools.iter().cloned());
             let mut stream = match self.model.stream(provider::with_effort(request, &self.endpoint)) {
                 Ok(stream) => stream,
                 Err(e) => return Ok(Err(provider::failure(&e))),

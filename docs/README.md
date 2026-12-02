@@ -79,6 +79,7 @@ in one place.
 | [Web viewer](features/web-viewer.md) | Web pages in a tab |
 | [Export to PDF](features/export-to-pdf.md) | A note as a PDF file |
 | [Scripts](features/scripts.md) | Python scripts that read and change the vault, run in a sandbox |
+| [Agent](features/agent.md) | An AI assistant that works on the vault, with a model at an endpoint you name |
 | [Word count](features/word-count.md) | Words and characters in the status bar |
 
 ## Bases

@@ -1,0 +1,836 @@
+//! The agent in the window: its session in the right sidebar (`RightView::Agent`) or, for
+//! width, in a tab (`Tab::Agent`), with the field a message is typed into; and its page in
+//! the settings. The agent itself is `notes_agent`'s, which the core holds
+//! (`notes_core::agent::Host`): what is drawn here is its `Session`, and what is done here
+//! becomes a command of the core (`Command::AgentSend`…), or, for what only fills the
+//! window's own fields (the list of an endpoint's models, a test of the connection), a call
+//! of the agent that waits for nothing.
+use super::*;
+use notes_agent::message::{self, Slash};
+use notes_agent::{Change, Effort, Endpoint, Item, KeyState, Kind, Models, Reach, State, Tested};
+use notes_core::agent::Answer;
+
+/// How many names a completion of the input field lists.
+const COMPLETIONS: usize = 8;
+
+/// What the settings page holds while it is shown: the endpoint as it stands in the fields.
+struct Form {
+    endpoint: Endpoint,
+    /// the endpoint as it was last saved: what the fields are compared with
+    saved: Endpoint,
+    /// the key as typed; kept by the password store once the field is left
+    key: String,
+    key_typed: bool,
+    context: String,
+    /// the list of models is shown under the model field, narrowed by this
+    listing: bool,
+    filter: String,
+    /// why the key could not be kept
+    key_error: Option<String>,
+}
+
+/// What the window holds of the agent beside its session.
+#[derive(Default)]
+pub(crate) struct AgentUi {
+    /// what is typed into the field, and what was sent before (the newest last)
+    input: String,
+    sent: Vec<String>,
+    /// which of `sent` the field shows again (`↑` in an empty field)
+    recall: Option<usize>,
+    /// the note shown is not named with the next message: the user took it off
+    no_context: bool,
+    /// the tools of the session that are unfolded, by their place in it
+    open: HashSet<usize>,
+    /// the field takes the keys with the next frame
+    focus: bool,
+    /// the endpoint was asked whether it is there since the panel was first shown
+    checked: bool,
+    form: Option<Form>,
+}
+
+impl AgentUi {
+    /// The page of the agent in the settings was shown, and holds its fields still.
+    pub(crate) fn settings_shown(&self) -> bool {
+        self.form.is_some()
+    }
+}
+
+/// What is done to the agent once its panel is drawn: calls that are no commands of the
+/// core, since they change nothing but what the window shows.
+#[derive(Default)]
+struct Later {
+    say: Vec<String>,
+    list_own: bool,
+    check: bool,
+}
+
+/// The text of a button for an answer to what the agent asks.
+const ANSWERS: [(Answer, &str); 4] = [(Answer::Reject, "Reject"), (Answer::Allow, "Allow"), (Answer::AllowSession, "Allow for session"), (Answer::AllowAlways, "Always allow")];
+
+/// `n` tokens, as the foot of the panel says them: 950, 12.3k.
+fn tokens(n: u64) -> String {
+    if n < 1000 { n.to_string() } else { format!("{:.1}k", n as f64 / 1000.0) }
+}
+
+/// What the field completes at its end: a command (`/na`), or a mention (`@na`). The kind,
+/// where what is completed starts, and what was typed of it.
+fn completing(input: &str) -> Option<(char, usize, &str)> {
+    if let Some(typed) = input.strip_prefix('/')
+        && !typed.contains(char::is_whitespace)
+    {
+        return Some(('/', 0, typed));
+    }
+    let at = input.rfind('@')?;
+    // (a mention starts a word, and one that is closed is none to complete)
+    let typed = &input[at + 1..];
+    let starts_word = input[..at].chars().next_back().is_none_or(char::is_whitespace);
+    (starts_word && !typed.contains("]]") && !typed.contains('\n')).then(|| ('@', at, typed.trim_start_matches("[[")))
+}
+
+impl App {
+    /// The note the user is looking at, and what is selected in it (in the source editor:
+    /// the other views hold no selection to read): what goes with a message, unless taken off.
+    fn agent_context(&mut self, ctx: &egui::Context) -> Option<(PathBuf, String)> {
+        let Tab::Note(rel) = self.tab() else { return None };
+        let text = self.core.vault.note(&rel)?.text.clone();
+        let id = self.editor_id(ctx, "src", &rel);
+        let selected = egui::TextEdit::load_state(ctx, id).and_then(|st| st.cursor.char_range()).map(|r| (usize::from(r.primary.index), usize::from(r.secondary.index))).map(|(a, b)| (a.min(b), a.max(b)));
+        let selection = selected.filter(|(a, b)| a < b).map(|(a, b)| text.chars().skip(a).take(b - a).collect()).unwrap_or_default();
+        Some((rel, selection))
+    }
+
+    /// The agent is shown in the right sidebar, and its field has the keys; or, where it is
+    /// shown there already, the sidebar is closed.
+    pub(crate) fn toggle_agent(&mut self) {
+        if self.right && self.right_view == RightView::Agent {
+            self.right = false;
+        } else {
+            (self.right, self.right_view, self.agent_ui.focus) = (true, RightView::Agent, true);
+        }
+    }
+
+    /// The session of the agent and the field under it. `wide`: in a tab, not in the sidebar.
+    pub(crate) fn agent_view(&mut self, ui: &mut egui::Ui, vault: &Path, p: &Pal, acts: &mut Vec<Act>, wide: bool) {
+        let tr = crate::i18n::tr;
+        let context = self.agent_context(ui.ctx());
+        let mut st = std::mem::take(&mut self.agent_ui);
+        let mut later = Later::default();
+        let Some(agent) = notes_agent::agent(&self.core) else {
+            self.agent_ui = st;
+            return;
+        };
+        if !st.checked && agent.configured() && agent.reach == Reach::Unknown {
+            (st.checked, later.check) = (true, true);
+        }
+        let size = (self.font_size - if wide { 0.0 } else { 1.5 }).max(11.0);
+        let cmd = |acts: &mut Vec<Act>, c: Command| acts.push(Act::Cmd(c));
+
+        // ---- head: the model, and what is done with the session ----
+        ui.horizontal(|ui| {
+            let model = if agent.model().is_empty() { tr("(no model)").to_string() } else { agent.model().to_string() };
+            egui::ComboBox::from_id_salt(("agent model", wide)).selected_text(RichText::new(model).size(13.0)).width(if wide { 260.0 } else { 150.0 }).show_ui(ui, |ui| match &agent.models {
+                Models::None => {
+                    later.list_own = agent.configured();
+                    ui.label(RichText::new(tr("Asking the endpoint for its models…")).color(p.muted));
+                }
+                Models::Asking => {
+                    ui.spinner();
+                }
+                Models::Failed(why) => {
+                    ui.label(RichText::new(tr("The endpoint gave no list of models. Type the model's name with /model.")).color(p.muted));
+                    ui.label(RichText::new(why).size(12.0).color(p.faint));
+                }
+                Models::Listed(models) => {
+                    for m in models {
+                        if ui.selectable_label(m.id == agent.model(), m.name.as_deref().unwrap_or(&m.id)).clicked() {
+                            cmd(acts, Command::AgentModel(m.id.clone()));
+                        }
+                    }
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if !wide && icon_btn(ui, "window", tr("Open session in tab"), false, p) {
+                    cmd(acts, Command::Show { tab: Tab::Agent, new_tab: true });
+                }
+                if icon_btn(ui, "bookmark", tr("Save session as note"), false, p) {
+                    cmd(acts, Command::AgentSaveNote);
+                }
+                if icon_btn(ui, "plus", tr("New session"), false, p) {
+                    cmd(acts, Command::AgentNew);
+                    st.open.clear();
+                }
+            });
+        });
+        // what of the vault the model is told: its own instructions, and the skills
+        let loaded = agent.loaded(&self.core);
+        let own = loaded.skills.iter().filter(|s| s.note.is_some()).count();
+        let mut told = vec![];
+        if loaded.agents_md {
+            told.push(notes_agent::AGENTS_MD.to_string());
+        }
+        told.push(tr("{} skills").replace("{}", &loaded.skills.len().to_string()) + &if own > 0 { format!(" ({} {})", own, tr("of this vault")) } else { String::new() });
+        ui.label(RichText::new(told.join(" · ")).size(11.5).color(p.faint)).on_hover_text(loaded.skills.iter().map(|s| format!("{}: {}", s.name, s.description)).collect::<Vec<_>>().join("\n"));
+        ui.add_space(2.0);
+
+        // ---- foot: the field, or why there is none ----
+        let session = &agent.session;
+        let running = agent.running();
+        let mut send: Option<String> = None;
+        egui::Panel::bottom(("agent input", wide)).resizable(false).show_separator_line(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 2 })).show(ui, |ui| {
+            if let Some(notice) = agent.notice() {
+                // out of reach, or not set up: the session stays to be read, and nothing is typed
+                ui.label(RichText::new(notice).size(13.0).color(p.muted));
+                if !agent.configured() && ui.button(tr("Open settings")).clicked() {
+                    acts.push(Act::AgentSettings);
+                }
+                return;
+            }
+            // what goes with the message: the note shown, and what is selected in it
+            if let Some((rel, selection)) = context.as_ref().filter(|_| !st.no_context) {
+                ui.horizontal(|ui| {
+                    let chars = selection.chars().count();
+                    let what = if chars > 0 { format!("{} · {}", rel_str(rel), tr("{} characters selected").replace("{}", &chars.to_string())) } else { rel_str(rel) };
+                    ui.label(RichText::new(what).size(12.0).color(p.muted)).on_hover_text(tr("Sent with your message: the note shown, and what is selected in it."));
+                    if ui.add(egui::Label::new(RichText::new("×").size(13.0).color(p.faint)).sense(Sense::click())).on_hover_text(tr("Do not send this with the message")).clicked() {
+                        st.no_context = true;
+                    }
+                });
+            }
+            let id = Id::new(("agent field", wide));
+            let focused = ui.memory(|m| m.has_focus(id));
+            // what the end of the field completes: commands after `/`, notes after `@`
+            let names: Vec<(String, String)> = match completing(&st.input) {
+                Some(('/', _, typed)) => message::slash_names(&self.core, typed).into_iter().map(|(name, does)| (format!("/{name} "), format!("/{name}  {does}"))).collect(),
+                Some((_, _, typed)) => {
+                    let q = typed.to_lowercase();
+                    self.core.vault.notes().iter().filter(|n| n.name.to_lowercase().contains(&q)).take(COMPLETIONS).map(|n| (format!("@[[{}]] ", self.core.vault.note_link(&n.rel)), n.name.clone())).collect()
+                }
+                None => vec![],
+            };
+            let start = completing(&st.input).map_or(0, |(_, at, _)| at);
+            let mut picked = None;
+            for (i, (insert, shown)) in names.iter().take(COMPLETIONS).enumerate() {
+                if ui.selectable_label(i == 0, RichText::new(shown).size(12.5)).clicked() {
+                    picked = Some(insert.clone());
+                }
+            }
+            if focused {
+                let key = |ui: &mut egui::Ui, k: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
+                // (`Tab` takes the first name; `Enter` sends, `Shift+Enter` breaks the line)
+                if !names.is_empty() && key(ui, Key::Tab) {
+                    picked = names.first().map(|(insert, _)| insert.clone());
+                } else if key(ui, Key::Enter) {
+                    send = Some(std::mem::take(&mut st.input));
+                } else if (st.input.is_empty() || st.recall.is_some()) && !st.sent.is_empty() && key(ui, Key::ArrowUp) {
+                    // an empty field recalls what was sent before, the newest first
+                    let at = st.recall.map_or(st.sent.len() - 1, |i| i.saturating_sub(1));
+                    (st.recall, st.input) = (Some(at), st.sent[at].clone());
+                }
+            }
+            if let Some(insert) = picked {
+                st.input.truncate(start);
+                st.input.push_str(&insert);
+                st.focus = true;
+            }
+            let hint = tr("Ask about your vault…  @ mentions a note, / lists commands");
+            let field = ui.add(egui::TextEdit::multiline(&mut st.input).id(id).hint_text(hint).font(FontId::proportional(size)).desired_rows(if wide { 3 } else { 2 }).desired_width(f32::INFINITY).lock_focus(true));
+            if field.changed() {
+                st.recall = None;
+            }
+            if std::mem::take(&mut st.focus) {
+                field.request_focus();
+                // (the cursor after what a completion put in)
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                    let end = egui::text::CCursor::new(st.input.chars().count());
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(ui.ctx(), id);
+                }
+            }
+            ui.horizontal(|ui| {
+                if running {
+                    if ui.button(tr("Stop")).clicked() {
+                        cmd(acts, Command::AgentStop);
+                    }
+                    ui.spinner();
+                } else if ui.add_enabled(!st.input.trim().is_empty(), egui::Button::new(tr("Send"))).clicked() {
+                    send = Some(std::mem::take(&mut st.input));
+                }
+                // what the last request took, and how much of the context it fills
+                let usage = session.usage;
+                if let Some(filled) = usage.context {
+                    let all = u64::from(agent.endpoint().context());
+                    let text = format!("{} / {} ({}%)", tokens(filled), tokens(all), filled * 100 / all.max(1));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(text).size(11.5).color(p.faint)).on_hover_text(tr("Tokens of the conversation, of what the model's context holds (as set in the settings)")));
+                }
+            });
+        });
+
+        // ---- the session ----
+        let mut clicks = vec![];
+        let last_text = session.items.iter().rposition(|i| matches!(i, Item::Text(_)));
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(("agent session", wide)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+                let width = if wide { 760.0f32.min(ui.available_width() - 32.0) } else { ui.available_width() - 6.0 };
+                let side = if wide { ((ui.available_width() - width) / 2.0).max(8.0) } else { 0.0 };
+                ui.horizontal_top(|ui| {
+                    ui.add_space(side);
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if session.items.is_empty() {
+                            ui.add_space(12.0);
+                            ui.label(RichText::new(tr("Ask the agent about your vault, or let it change notes for you. It asks before it changes anything.")).color(p.muted));
+                        }
+                        let markdown = |ui: &mut egui::Ui, text: &str, clicks: &mut Vec<Click>| {
+                            let lines: Vec<&str> = text.split('\n').collect();
+                            let resolve = |t: &str| self.core.vault.resolve(t);
+                            let rx = Rx { lines: &lines, ..Rx::new(p, size, vault, &resolve) };
+                            md::render(ui, &lines, 0, &rx, clicks);
+                        };
+                        for (i, item) in session.items.iter().enumerate() {
+                            match item {
+                                Item::User(said) => {
+                                    ui.add_space(8.0);
+                                    egui::Frame::new().fill(p.hover).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(RichText::new(said).size(size));
+                                    });
+                                    ui.add_space(4.0);
+                                }
+                                Item::Text(said) => {
+                                    markdown(ui, said, &mut clicks);
+                                    // what is done with an answer: of the last one, once it is whole
+                                    if Some(i) == last_text && !running {
+                                        ui.horizontal(|ui| {
+                                            if ui.small_button(tr("Copy")).clicked() {
+                                                ui.ctx().copy_text(said.trim().to_string());
+                                            }
+                                            if ui.small_button(tr("Insert into note")).on_hover_text(tr("At the end of the note shown")).clicked() {
+                                                cmd(acts, Command::AgentInsert { at: None });
+                                            }
+                                        });
+                                    }
+                                }
+                                Item::Note(said) => {
+                                    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        markdown(ui, said, &mut clicks);
+                                    });
+                                }
+                                Item::Thinking(thought) => {
+                                    egui::CollapsingHeader::new(RichText::new(tr("Thinking")).size(12.5).color(p.faint)).id_salt(("agent thinking", wide, i)).show(ui, |ui| {
+                                        ui.label(RichText::new(thought).size(12.5).color(p.muted));
+                                    });
+                                }
+                                Item::Tool(tool) => {
+                                    let open = st.open.contains(&i);
+                                    let row = ui.horizontal(|ui| {
+                                        let mark = match &tool.result {
+                                            None => "…",
+                                            Some(Ok(_)) => if open { "▾" } else { "▸" },
+                                            Some(Err(_)) => "✕",
+                                        };
+                                        ui.label(RichText::new(mark).size(12.0).color(p.faint));
+                                        ui.add(egui::Label::new(RichText::new(tool.summary()).font(FontId::monospace(12.0)).color(p.muted)).truncate().sense(Sense::click()))
+                                    });
+                                    if row.inner.clicked() && !st.open.remove(&i) {
+                                        st.open.insert(i);
+                                    }
+                                    if open {
+                                        egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            egui::ScrollArea::vertical().id_salt(("agent tool", wide, i)).max_height(240.0).show(ui, |ui| {
+                                                let args = serde_json::to_string_pretty(&tool.args).unwrap_or_default();
+                                                let gave = match &tool.result {
+                                                    Some(Ok(gave)) | Some(Err(gave)) => gave.as_str(),
+                                                    None => "",
+                                                };
+                                                ui.label(RichText::new(format!("{args}\n\n{gave}")).font(FontId::monospace(12.0)).color(p.text));
+                                            });
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        // what the agent asks before it changes the vault
+                        if let Some(asking) = &session.asking {
+                            ui.add_space(8.0);
+                            egui::Frame::new().stroke(Stroke::new(1.0, p.accent)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(bold(RichText::new(&asking.what).size(size)));
+                                egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    egui::ScrollArea::vertical().id_salt(("agent asking", wide)).max_height(220.0).show(ui, |ui| {
+                                        ui.label(RichText::new(&asking.detail).font(FontId::monospace(12.0)).color(p.text));
+                                    });
+                                });
+                                ui.horizontal_wrapped(|ui| {
+                                    for (answer, label) in ANSWERS {
+                                        let tip = match answer {
+                                            Answer::AllowSession | Answer::AllowAlways => asking.kinds.iter().map(Change::label).collect::<Vec<_>>().join("; "),
+                                            _ => String::new(),
+                                        };
+                                        let button = ui.button(tr(label));
+                                        if (if tip.is_empty() { button } else { button.on_hover_text(tip) }).clicked() {
+                                            cmd(acts, Command::AgentDecide(answer));
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        // what its code asks the user: a choice of its options, or a text to type
+                        if let Some(q) = &session.input {
+                            ui.add_space(8.0);
+                            egui::Frame::new().stroke(Stroke::new(1.0, p.accent)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(bold(RichText::new(&q.text).size(size)));
+                                ui.horizontal_wrapped(|ui| {
+                                    if q.options.is_empty() {
+                                        let id = ui.id().with(("agent answer", &q.text));
+                                        let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| q.default.clone());
+                                        let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
+                                        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                        if ui.button(tr("OK")).clicked() || entered {
+                                            ui.data_mut(|d| d.remove::<String>(id));
+                                            cmd(acts, Command::AgentAnswer(text));
+                                        } else {
+                                            ui.data_mut(|d| d.insert_temp(id, text));
+                                        }
+                                    } else {
+                                        for option in &q.options {
+                                            if ui.button(option).clicked() {
+                                                cmd(acts, Command::AgentAnswer(option.clone()));
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        match &session.state {
+                            State::Failed(why) => {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(why).size(13.0).color(p.accent));
+                            }
+                            State::Stopped => {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(tr("Stopped.")).size(13.0).color(p.muted));
+                            }
+                            State::Running if session.asking.is_none() && session.input.is_none() => {
+                                ui.add_space(4.0);
+                                ui.spinner();
+                            }
+                            _ => {}
+                        }
+                        ui.add_space(16.0);
+                    });
+                });
+            });
+        });
+        for c in clicks {
+            match c {
+                Click::Link(t) => acts.push(Act::OpenLink(t)),
+                Click::Open(f) => acts.push(Act::Open(f, false)),
+                Click::Tag(t) => acts.push(Act::Search(t)),
+                Click::Url(u) => acts.push(Act::OpenWeb(u)),
+                // (a task box or a heading of an answer belongs to no note: nothing to check or fold)
+                Click::Task(_) | Click::Fold(_) | Click::ExportCsv(_) => {}
+            }
+        }
+
+        // ---- what was typed is sent, or done ----
+        if let Some(text) = send.filter(|t| !t.trim().is_empty()) {
+            let text = text.trim().to_string();
+            if running {
+                // (one turn at a time: what was typed stays in the field)
+                st.input = text;
+            } else {
+                st.sent.push(text.clone());
+                st.recall = None;
+                let (note, selection) = context.filter(|_| !st.no_context).map_or((None, String::new()), |(rel, sel)| (Some(rel), sel));
+                match message::slash(&self.core, &text) {
+                    Slash::Message => cmd(acts, Command::AgentSend { text, note, selection }),
+                    Slash::Send(text) => cmd(acts, Command::AgentSend { text, note, selection }),
+                    Slash::New => {
+                        cmd(acts, Command::AgentNew);
+                        st.open.clear();
+                    }
+                    Slash::Save => cmd(acts, Command::AgentSaveNote),
+                    Slash::Model(name) if name.is_empty() => later.say.push(tr("This session asks the model “{}”.").replace("{}", agent.model())),
+                    Slash::Model(name) => {
+                        later.say.push(tr("This session asks the model “{}” from now on.").replace("{}", &name));
+                        cmd(acts, Command::AgentModel(name));
+                    }
+                    Slash::Say(said) => later.say.push(said),
+                }
+                // (taken off for one message: the next one names the note shown again)
+                st.no_context = false;
+                st.focus = true;
+            }
+        }
+        self.agent_ui = st;
+        if let Some(agent) = notes_agent::agent_mut(&mut self.core) {
+            later.say.into_iter().for_each(|said| agent.say(said));
+            if later.list_own {
+                agent.list_own_models(sys::wake);
+            }
+            if later.check {
+                agent.check(sys::wake);
+            }
+        }
+    }
+
+    /// The page of the agent in the settings: the endpoint, its key and model, and what the
+    /// agent is always allowed in this vault.
+    pub(crate) fn agent_settings_ui(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let tr = crate::i18n::tr;
+        let Some(agent) = notes_agent::agent(&self.core) else { return };
+        let mut form = self.agent_ui.form.take().filter(|f| &f.saved == agent.endpoint()).unwrap_or_else(|| {
+            let endpoint = agent.endpoint().clone();
+            Form { context: endpoint.context_size.map(|n| n.to_string()).unwrap_or_default(), saved: endpoint.clone(), endpoint, key: String::new(), key_typed: false, listing: false, filter: String::new(), key_error: None }
+        });
+        // what is done once the page is drawn: the agent is asked, or told
+        enum Do {
+            List,
+            Test,
+            CloseList,
+            Revoke(Change),
+        }
+        let mut todo = vec![];
+        let mut key_left = false;
+        let row = |ui: &mut egui::Ui, title: &str, desc: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(210.0);
+                    ui.label(RichText::new(title).size(14.5));
+                    if !desc.is_empty() {
+                        ui.label(RichText::new(desc).size(12.0).color(p.muted));
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| add(ui));
+            });
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+        };
+        let kind_name = |k: Kind| tr(if k == Kind::OpenAi { "OpenAI-compatible" } else { "Anthropic-compatible" });
+        egui::ScrollArea::vertical().id_salt("agent settings").auto_shrink(false).show(ui, |ui| {
+            ui.label(RichText::new(tr("The agent sends your messages, and the notes it reads for them, to the endpoint you name here, and nowhere else. Nothing is sent before you send a message.")).size(12.5).color(p.muted));
+            ui.add_space(8.0);
+            row(ui, tr("Endpoint"), tr("The kind of API it speaks."), &mut |ui| {
+                egui::ComboBox::from_id_salt("agent kind").selected_text(kind_name(form.endpoint.kind)).show_ui(ui, |ui| {
+                    for k in [Kind::OpenAi, Kind::Anthropic] {
+                        ui.selectable_value(&mut form.endpoint.kind, k, kind_name(k));
+                    }
+                });
+            });
+            row(ui, tr("Base URL"), tr("Empty: there is no agent."), &mut |ui| {
+                let hint = if form.endpoint.kind == Kind::OpenAi { "http://localhost:11434/v1" } else { "https://api.anthropic.com" };
+                ui.add(egui::TextEdit::singleline(&mut form.endpoint.base_url).hint_text(hint).desired_width(300.0));
+            });
+            let key_says = match &agent.key_state {
+                Some(KeyState::Reading) => tr("Reading the key from the password store…").to_string(),
+                Some(KeyState::Read { set: true, place: notes_agent::key::Place::System }) => tr("A key is kept in the system's password store.").to_string(),
+                Some(KeyState::Read { set: true, place: notes_agent::key::Place::Settings }) => tr("This system has no password store: the key is kept in settings.json, readable by anyone who can read your files.").to_string(),
+                Some(KeyState::Unavailable(why)) => format!("{} {why}", tr("The password store could not be asked:")),
+                _ => tr("Kept in the system's password store, never in the vault.").to_string(),
+            };
+            let key_says = form.key_error.clone().unwrap_or(key_says);
+            row(ui, tr("API key"), &key_says, &mut |ui| {
+                let set = matches!(agent.key_state, Some(KeyState::Read { set: true, .. }));
+                let field = ui.add(egui::TextEdit::singleline(&mut form.key).password(true).hint_text(if set { "••••••••" } else { "" }).desired_width(300.0));
+                form.key_typed |= field.changed();
+                key_left |= field.lost_focus() && form.key_typed;
+            });
+            row(ui, tr("Model"), tr("The name the endpoint knows it by."), &mut |ui| {
+                if ui.add_enabled(form.endpoint.configured(), egui::Button::new(tr("List models"))).on_hover_text(tr("Ask the endpoint now for the models it offers")).clicked() {
+                    form.listing = true;
+                    form.filter.clear();
+                    todo.push(Do::List);
+                }
+                ui.add(egui::TextEdit::singleline(&mut form.endpoint.model).desired_width(200.0));
+            });
+            if form.listing {
+                egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match &agent.models {
+                        Models::None | Models::Asking => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new(tr("Asking the endpoint for its models…")).color(p.muted));
+                            });
+                        }
+                        Models::Failed(why) => {
+                            ui.label(RichText::new(tr("The endpoint gave no list of models. Type the model's name into the field.")).color(p.muted));
+                            ui.label(RichText::new(why).size(12.0).color(p.faint));
+                        }
+                        Models::Listed(models) => {
+                            ui.add(egui::TextEdit::singleline(&mut form.filter).hint_text(tr("Filter…")).desired_width(f32::INFINITY));
+                            let q = form.filter.to_lowercase();
+                            egui::ScrollArea::vertical().id_salt("agent models").max_height(150.0).show(ui, |ui| {
+                                for m in models.iter().filter(|m| m.id.to_lowercase().contains(&q) || m.name.as_ref().is_some_and(|n| n.to_lowercase().contains(&q))) {
+                                    let shown = match (&m.name, m.context) {
+                                        (Some(name), Some(c)) => format!("{}  ({name}, {})", m.id, tokens(u64::from(c))),
+                                        (Some(name), None) => format!("{}  ({name})", m.id),
+                                        (None, Some(c)) => format!("{}  ({})", m.id, tokens(u64::from(c))),
+                                        (None, None) => m.id.clone(),
+                                    };
+                                    if ui.selectable_label(m.id == form.endpoint.model, shown).clicked() {
+                                        form.endpoint.model = m.id.clone();
+                                        // (where the endpoint tells the size of its context, that goes with it)
+                                        if let Some(c) = m.context {
+                                            (form.endpoint.context_size, form.context) = (Some(c), c.to_string());
+                                        }
+                                        form.listing = false;
+                                        todo.push(Do::CloseList);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    if ui.small_button(tr("Close")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        form.listing = false;
+                        todo.push(Do::CloseList);
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            row(ui, tr("Context size"), tr("Tokens the model's context holds. Older turns are summarised when the conversation nears it. Never sent."), &mut |ui| {
+                if ui.add(egui::TextEdit::singleline(&mut form.context).hint_text(notes_agent::DEFAULT_CONTEXT.to_string()).desired_width(100.0)).changed() {
+                    form.endpoint.context_size = form.context.trim().parse().ok().filter(|n| *n > 0);
+                }
+            });
+            row(ui, tr("Reasoning effort"), tr("Default sends nothing about it."), &mut |ui| {
+                let name = |e: Effort| tr(match e {
+                    Effort::Default => "Default",
+                    Effort::Low => "Low",
+                    Effort::Medium => "Medium",
+                    Effort::High => "High",
+                });
+                egui::ComboBox::from_id_salt("agent effort").selected_text(name(form.endpoint.effort)).show_ui(ui, |ui| {
+                    for e in Effort::ALL {
+                        ui.selectable_value(&mut form.endpoint.effort, e, name(e));
+                    }
+                });
+            });
+            let tested = match &agent.tested {
+                Tested::None => String::new(),
+                Tested::Asking => tr("Asking…").to_string(),
+                Tested::Works(found) | Tested::Failed(found) => found.clone(),
+            };
+            row(ui, tr("Test connection"), &tested, &mut |ui| {
+                if ui.add_enabled(form.endpoint.configured() && agent.tested != Tested::Asking, egui::Button::new(tr("Test connection"))).on_hover_text(tr("Ask the model to call a tool, with the settings as they stand here")).clicked() {
+                    todo.push(Do::Test);
+                }
+            });
+            ui.label(RichText::new(tr("Always allowed in this vault")).size(14.5));
+            if agent.allowed.always().is_empty() {
+                ui.label(RichText::new(tr("Nothing: the agent asks before every kind of change. “Always allow” in its question puts a kind here.")).size(12.0).color(p.muted));
+            }
+            for kind in agent.allowed.always() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(kind.label()).size(13.0));
+                    if ui.small_button(tr("Take back")).clicked() {
+                        todo.push(Do::Revoke(*kind));
+                    }
+                });
+            }
+        });
+
+        // the fields as they stand are the settings: saved as they change, the key once its field is left
+        let new_key = key_left.then(|| std::mem::take(&mut form.key));
+        if form.endpoint != form.saved || new_key.is_some() {
+            if new_key.is_some() {
+                form.key_typed = false;
+            }
+            form.key_error = notes_agent::save_settings(&mut self.core, form.endpoint.clone(), new_key).err();
+            form.saved = form.endpoint.clone();
+        }
+        let typed_key = form.key_typed.then(|| form.key.clone());
+        for what in todo {
+            let core = &mut self.core;
+            match what {
+                Do::Revoke(kind) => {
+                    let failed = notes_agent::with_agent(core, |agent, core| agent.set_always(core, kind, false)).and_then(Result::err);
+                    if let Some(e) = failed {
+                        self.error = Some((e.to_string(), None));
+                    }
+                }
+                other => {
+                    let Some(agent) = notes_agent::agent_mut(core) else { continue };
+                    match other {
+                        Do::List => agent.list_models(form.endpoint.clone(), typed_key.clone(), sys::wake),
+                        Do::Test => agent.test(form.endpoint.clone(), typed_key.clone(), sys::wake),
+                        _ => agent.close_models(),
+                    }
+                }
+            }
+        }
+        self.agent_ui.form = Some(form);
+    }
+
+    /// The settings are closed: what their page of the agent held is let go.
+    pub(crate) fn close_agent_settings(&mut self) {
+        // (a key that was typed and whose field was never left is kept all the same)
+        if let Some(form) = self.agent_ui.form.take().filter(|f| f.key_typed) {
+            let _ = notes_agent::save_settings(&mut self.core, form.endpoint, Some(form.key));
+        }
+        if let Some(agent) = notes_agent::agent_mut(&mut self.core) {
+            agent.close_models();
+            agent.close_test();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extras::review_tests::click_label;
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_agent::{Asking, ToolUse};
+
+    /// The agent the window installs.
+    fn agent(app: &mut App) -> &mut notes_agent::Agent {
+        notes_agent::agent_mut(&mut app.core).expect("the agent the window installs")
+    }
+
+    /// The agent has an endpoint (which no test asks anything).
+    fn configured(app: &mut App) {
+        agent(app).configure(Endpoint { base_url: "http://127.0.0.1:9/v1".into(), model: "stub-model".into(), ..Endpoint::default() }, String::new());
+    }
+
+    /// Click `label` in the panel of the agent: whether it was there, and what came of it.
+    fn click(app: &mut App, label: &str) -> (bool, Vec<Act>) {
+        let (ctx, mut acts) = (egui::Context::default(), vec![]);
+        let found = click_label(&ctx, label, |ui| app.agent_view(ui, Path::new(""), &md::pal(true), &mut acts, true));
+        (found, acts)
+    }
+
+    /// A vault of a test's own in the window.
+    fn vault(name: &str, files: &[(&str, &str)]) -> (PathBuf, App) {
+        let base = std::env::temp_dir().join(format!("nv-gui-agent-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for (file, text) in files {
+            let path = base.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let dir = base.canonicalize().unwrap();
+        let mut app = App::new();
+        app.core.sessions.clear();
+        assert!(app.switch_vault(dir.clone()));
+        (dir, app)
+    }
+
+    /// What the end of the field completes: a command at its start, a mention anywhere.
+    #[test]
+    fn the_field_completes_commands_and_mentions() {
+        assert_eq!(completing("/mo"), Some(('/', 0, "mo")));
+        assert_eq!(completing("/"), Some(('/', 0, "")));
+        assert_eq!(completing("/model gpt"), None, "a command with its argument is typed, not completed");
+        assert_eq!(completing("see @Pl"), Some(('@', 4, "Pl")));
+        assert_eq!(completing("see @[[Study no"), Some(('@', 4, "Study no")));
+        assert_eq!(completing("see @[[Plan]] and"), None, "a mention that is closed");
+        assert_eq!(completing("mail me@example"), None, "an @ inside a word is none");
+        assert_eq!(completing("plain"), None);
+        assert_eq!((tokens(950), tokens(12_340)), ("950".to_string(), "12.3k".to_string()));
+    }
+
+    /// Without an endpoint the panel says so and offers the settings; with one out of reach
+    /// it says that, shows the session, and has no field to type into.
+    #[test]
+    fn the_panel_is_read_only_without_an_endpoint_in_reach() {
+        let mut app = App::new();
+        let (found, acts) = click(&mut app, "Open settings");
+        assert!(found && matches!(acts.as_slice(), [Act::AgentSettings]), "not set up: the settings are offered");
+        assert!(!click(&mut app, "Send").0);
+
+        configured(&mut app);
+        agent(&mut app).session.items.push(Item::Text("An earlier answer.".into()));
+        assert!(click(&mut app, "Send").0 || click(&mut app, "Copy").0, "in reach: the field is there");
+        agent(&mut app).reach = Reach::Unreachable("connection refused".into());
+        assert!(!click(&mut app, "Send").0 && !click(&mut app, "Open settings").0);
+        assert!(click(&mut app, "Copy").0, "the session stays to be read");
+        app.apply(Act::AgentSettings, &egui::Context::default());
+        assert!(app.settings && app.settings_page == AGENT_PAGE);
+    }
+
+    /// What the agent asks before a change is answered by its four buttons; what its code
+    /// asks, by the options; and a tool of the session unfolds to what it gave.
+    #[test]
+    fn what_the_agent_asks_is_answered_in_its_panel() {
+        let mut app = App::new();
+        configured(&mut app);
+        let decided = |acts: Vec<Act>| acts.into_iter().find_map(|a| if let Act::Cmd(Command::AgentDecide(answer)) = a { Some(answer) } else { None });
+        agent(&mut app).session.asking = Some(Asking { kinds: vec![Change::PythonNotes], what: "Run Python that will: create or change notes".into(), detail: "import vault\n".into() });
+        for (label, answer) in [("Reject", Answer::Reject), ("Allow", Answer::Allow), ("Allow for session", Answer::AllowSession), ("Always allow", Answer::AllowAlways)] {
+            let (found, acts) = click(&mut app, label);
+            assert_eq!((found, decided(acts)), (true, Some(answer)), "{label}");
+        }
+        assert!(click(&mut app, "Run Python that will: create or change notes").1.is_empty(), "the question is no button");
+
+        agent(&mut app).session.asking = None;
+        agent(&mut app).session.input = Some(notes_agent::Question { text: "Which colour?".into(), options: vec!["Red".into(), "Blue".into()], default: String::new() });
+        let (found, acts) = click(&mut app, "Blue");
+        assert!(found && matches!(acts.as_slice(), [Act::Cmd(Command::AgentAnswer(a))] if a == "Blue"));
+
+        // a tool is one line, and unfolds
+        let s = &mut agent(&mut app).session;
+        s.input = None;
+        s.items.push(Item::Tool(ToolUse { name: "read".into(), args: serde_json::json!({"path": "Plan.md"}).as_object().unwrap().clone(), result: Some(Ok("    1\t# Plan\n".into())) }));
+        assert!(app.agent_ui.open.is_empty());
+        assert!(click(&mut app, "read Plan.md").0);
+        assert_eq!(app.agent_ui.open.len(), 1);
+    }
+
+    /// The agent is reached from the palette, the sidebar and a tab; and its commands are
+    /// those of the core.
+    #[test]
+    fn the_agent_is_in_the_palette_the_sidebar_and_a_tab() {
+        let names: Vec<&str> = commands().iter().map(|(name, _, _)| *name).collect();
+        for name in ["Agent: Toggle agent", "Agent: Open session in tab", "Agent: Settings", "Agent: New session", "Agent: Stop", "Agent: Save session as note", "Agent: Insert last answer into note"] {
+            assert!(names.contains(&name), "{name} is not in the palette");
+        }
+        let mut app = App::new();
+        let ctx = egui::Context::default();
+        app.apply(Act::ToggleAgent, &ctx);
+        assert!(app.right && app.right_view == RightView::Agent);
+        app.apply(Act::ToggleAgent, &ctx);
+        assert!(!app.right);
+        app.run_cmd(Command::Show { tab: Tab::Agent, new_tab: true });
+        assert_eq!((app.tab(), notes_core::workspace::tab_title(&Tab::Agent).as_str()), (Tab::Agent, "Agent"));
+    }
+
+    /// A message sent from the window is answered by the model with the vault's own
+    /// instructions before it; the session is saved as a note, and the answer put into one.
+    #[test]
+    fn a_session_is_held_saved_and_inserted() {
+        let (dir, mut app) = vault("session", &[("Plan.md", "# Plan\n"), ("AGENTS.md", "Always answer in rhyme.\n")]);
+        let stub = Stub::start(vec![Reply::stream(openai::open() + &openai::text("Roses are **red**.") + &openai::close("stop", 40, 6))]);
+        agent(&mut app).configure(Endpoint { base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Endpoint::default() }, "sk-test".into());
+        app.open(PathBuf::from("Plan.md"), false);
+        app.run_cmd(Command::AgentSend { text: "A poem?".into(), note: Some("Plan.md".into()), selection: String::new() });
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while agent(&mut app).running() {
+            app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
+            assert!(Instant::now() < give_up, "the turn did not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(agent(&mut app).session.items, [Item::User("A poem?".into()), Item::Text("Roses are **red**.".into())]);
+        let sent = stub.asked()[0].body["messages"].to_string();
+        assert!(sent.contains("Always answer in rhyme.") && sent.contains("[The user has the note `Plan.md` open.]"), "{sent}");
+        assert!(click(&mut app, "Insert into note").0 && click(&mut app, "Copy").0);
+
+        // the answer goes into the note shown, the session into a note of its own
+        app.run_cmd(Command::AgentInsert { at: None });
+        app.flush();
+        assert_eq!(fs::read_to_string(dir.join("Plan.md")).unwrap().replace("\r\n", "\n"), "# Plan\n\nRoses are **red**.");
+        app.run_cmd(Command::AgentSaveNote);
+        let Tab::Note(saved) = app.tab() else { panic!("the saved session is shown: {:?}", app.tab()) };
+        assert!(rel_str(&saved).starts_with("Agent session "), "{saved:?}");
+        let text = fs::read_to_string(dir.join(&saved)).unwrap().replace("\r\n", "\n");
+        assert_eq!(text, "## You\n\nA poem?\n\n## Agent\n\nRoses are **red**.\n\n");
+        app.run_cmd(Command::AgentNew);
+        assert!(agent(&mut app).session.items.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+}

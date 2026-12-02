@@ -37,6 +37,7 @@ pub mod allow;
 pub mod config;
 mod http;
 pub mod key;
+pub mod message;
 mod provider;
 pub mod skills;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -50,6 +51,10 @@ pub use config::{DEFAULT_CONTEXT, Effort, Endpoint, Kind};
 pub use notes_script::Question;
 pub use provider::ModelInfo;
 pub use turn::{MAX_ROUNDS, Usage};
+
+/// The note at the top of a vault that holds the user's instructions for the agent: what it
+/// says is told to the model at the start of every turn.
+pub const AGENTS_MD: &str = "AGENTS.md";
 
 /// How long a turn may take, the time it waits for the user not counted: a model that goes
 /// on calling tools without an end is stopped by this, or by `MAX_ROUNDS`, whichever is first.
@@ -94,6 +99,9 @@ pub enum Item {
     /// what the model answered, as Markdown; it grows while it is streamed
     Text(String),
     Tool(ToolUse),
+    /// what the app says in the session, as Markdown: the answer to a command of the input
+    /// field. The model is not sent it.
+    Note(String),
 }
 
 /// What the agent asks the user before it changes the vault (`Agent::decide`).
@@ -247,6 +255,40 @@ impl<T> Drop for Asked<T> {
 
 type Listed = Result<Vec<ModelInfo>, provider::Failure>;
 
+/// How a test of the connection stands (`Agent::test`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Tested {
+    /// not asked
+    #[default]
+    None,
+    /// asked, not answered yet
+    Asking,
+    /// it works: what was found
+    Works(String),
+    /// it does not: why
+    Failed(String),
+}
+
+/// What of the vault the model is told at the start of a turn, for the panel to show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Loaded {
+    /// the vault has an `AGENTS.md` with something in it
+    pub agents_md: bool,
+    /// the skills there are: the vault's own, and the app's
+    pub skills: Vec<skills::Listed>,
+}
+
+/// Where the API key is, as the settings say it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyState {
+    /// it is being read from the system's password store
+    Reading,
+    /// read: whether there is one, and where it is kept
+    Read { set: bool, place: key::Place },
+    /// the password store could not be asked: why. There is no key to send.
+    Unavailable(String),
+}
+
 /// What the tool that is being answered waits for.
 enum Pending {
     /// the user's word on this edit
@@ -284,6 +326,14 @@ pub struct Agent {
     /// a look whether it can (`check`), and when the next one is due while it cannot
     probe: Option<Asked<Listed>>,
     probe_at: Option<Instant>,
+    /// the model asked in this session, where it is another than the endpoint's
+    model: Option<String>,
+    /// where the key is; none before the settings were taken (`setup`)
+    pub key_state: Option<KeyState>,
+    key_load: Option<Receiver<Result<key::Loaded, key::Unavailable>>>,
+    /// a test of the connection, as last asked for
+    pub tested: Tested,
+    testing: Option<Asked<Result<String, provider::Failure>>>,
     /// what it may change without asking
     pub allowed: allow::Allowed,
     pending: Option<Pending>,
@@ -307,6 +357,21 @@ impl Agent {
         &self.endpoint
     }
 
+    /// The model this session asks: the endpoint's, or the one picked for the session.
+    pub fn model(&self) -> &str {
+        self.model.as_deref().unwrap_or(&self.endpoint.model)
+    }
+
+    /// The endpoint as this session asks it.
+    fn asked_endpoint(&self) -> Endpoint {
+        Endpoint { model: self.model().to_string(), ..self.endpoint.clone() }
+    }
+
+    /// What of the vault `core` has open the model is told at the start of a turn.
+    pub fn loaded(&self, core: &Core) -> Loaded {
+        Loaded { agents_md: core.vault.note(Path::new(AGENTS_MD)).is_some_and(|n| !n.text.trim().is_empty()), skills: skills::all(core) }
+    }
+
     /// There is an endpoint to talk to: the agent is shown.
     pub fn configured(&self) -> bool {
         self.endpoint.configured()
@@ -316,13 +381,14 @@ impl Agent {
     /// known to be out of reach. Where this is false the session is shown and nothing is
     /// typed into it (`notice` says why).
     pub fn available(&self) -> bool {
-        self.configured() && !matches!(self.reach, Reach::Unreachable(_))
+        self.configured() && !matches!(self.reach, Reach::Unreachable(_)) && self.key_load.is_none()
     }
 
     /// What the panel says in place of its input field while the agent takes no message.
     pub fn notice(&self) -> Option<String> {
         match &self.reach {
             _ if !self.configured() => Some(tr("The agent is not set up: give it an endpoint in the settings.").to_string()),
+            _ if self.key_load.is_some() => Some(tr("The agent is getting ready: its key is read from the password store.").to_string()),
             Reach::Unreachable(why) => Some(format!("{}\n{why}", tr("The agent is not available: its endpoint does not answer. It is looked for again every few seconds."))),
             _ => None,
         }
@@ -335,18 +401,28 @@ impl Agent {
 
     /// The user sends `text`: the model is asked to go on from it. False where nothing was
     /// sent: no endpoint or one out of reach (`available`), an empty message, or a turn
-    /// that still runs. `wake` wakes the frontend from the worker thread.
-    pub fn send(&mut self, text: &str, wake: fn()) -> bool {
+    /// that still runs. The model is told what the vault of `core` says of itself
+    /// (`turn::preamble`: its `AGENTS.md`, its skills) as it is at this moment.
+    pub fn send(&mut self, text: &str, core: &Core) -> bool {
+        self.send_with(text, None, "", core)
+    }
+
+    /// As `send`, with what the user is looking at: the note `note`, and what is selected
+    /// in it. The session shows what was typed; the model is sent that with the note named,
+    /// the selection, and the files the text mentions under it (`message::compose`).
+    pub fn send_with(&mut self, text: &str, note: Option<&Path>, selection: &str, core: &Core) -> bool {
         let text = text.trim();
         if text.is_empty() || self.running() || !self.available() {
             return false;
         }
+        let composed = message::compose(core, text, note, selection);
         let s = &mut self.session;
         s.items.push(Item::User(text.to_string()));
-        s.history.push(Message::user(text));
+        s.history.push(Message::user(composed));
         s.state = State::Running;
         s.rev += 1;
-        self.turn = Some(turn::Turn::start(&self.endpoint, &self.key, s.history.clone(), wake));
+        let history = s.history.clone();
+        self.turn = Some(turn::Turn::start(&self.asked_endpoint(), &self.key, history, turn::preamble(core), core.wake));
         self.turn_until = None;
         true
     }
@@ -374,14 +450,89 @@ impl Agent {
         self.stop();
         self.session = Session { rev: self.session.rev + 1, ..Session::default() };
         self.allowed.new_session();
+        self.model = None;
+    }
+
+    /// The session as Markdown: what was said under headings, each tool the model called
+    /// as a folded callout with what it gave. None while nothing was said.
+    pub fn markdown(&self) -> Option<String> {
+        if self.session.items.is_empty() {
+            return None;
+        }
+        let mut text = String::new();
+        let mut last = "";
+        let mut head = |text: &mut String, who: &'static str| {
+            if last != who {
+                text.push_str(&format!("## {}\n\n", tr(who)));
+                last = who;
+            }
+        };
+        for item in &self.session.items {
+            match item {
+                Item::User(said) => {
+                    head(&mut text, "You");
+                    text.push_str(&format!("{}\n\n", said.trim()));
+                }
+                Item::Text(said) => {
+                    head(&mut text, "Agent");
+                    text.push_str(&format!("{}\n\n", said.trim()));
+                }
+                // (what it thought is not what it said, and what the app said was for the
+                // moment: left out of the note)
+                Item::Thinking(_) | Item::Note(_) => {}
+                Item::Tool(tool) => {
+                    head(&mut text, "Agent");
+                    text.push_str(&format!("> [!example]- {}\n", tool.summary()));
+                    let gave = match &tool.result {
+                        Some(Ok(gave)) | Some(Err(gave)) => gave.as_str(),
+                        None => "",
+                    };
+                    for line in gave.lines().take(TRANSCRIPT_LINES) {
+                        text.push_str(&format!("> {line}\n"));
+                    }
+                    if gave.lines().count() > TRANSCRIPT_LINES {
+                        text.push_str("> …\n");
+                    }
+                    text.push('\n');
+                }
+            }
+        }
+        Some(text)
+    }
+
+    /// Ask `endpoint` with `key` to call a tool: the test of the connection the settings
+    /// offer, with what stands in their fields at this moment. The answer is `tested`.
+    pub fn test(&mut self, endpoint: Endpoint, key: Option<String>, wake: fn()) {
+        let key = key.unwrap_or_else(|| self.key.clone());
+        self.tested = Tested::Asking;
+        self.testing = Some(Asked::ask(move |http| async move { provider::test(&endpoint, &key, http).await }, wake));
+    }
+
+    /// The test is not shown any more: one that is asked for is let go.
+    pub fn close_test(&mut self) {
+        (self.tested, self.testing) = (Tested::None, None);
     }
 
     /// Ask `endpoint` now for the models it offers, with `key`: what stands in the fields of
     /// the settings at this moment, saved or not. The answer is `models`, taken in by the
     /// next `pump` after `wake`. A list that is still asked for is let go.
-    pub fn list_models(&mut self, endpoint: Endpoint, key: String, wake: fn()) {
+    pub fn list_models(&mut self, endpoint: Endpoint, key: Option<String>, wake: fn()) {
+        // (no key typed: the one the agent has)
+        let key = key.unwrap_or_else(|| self.key.clone());
         self.models = Models::Asking;
         self.listing = Some(Asked::ask(move |http| async move { provider::list(&endpoint, &key, http).await }, wake));
+    }
+
+    /// Ask the agent's own endpoint for its models: what the picker of the panel lists.
+    pub fn list_own_models(&mut self, wake: fn()) {
+        self.list_models(self.endpoint.clone(), None, wake);
+    }
+
+    /// Something is said in the session that the model did not say and is not sent: the
+    /// answer to a command of the input field (`message::Slash::Say`).
+    pub fn say(&mut self, text: String) {
+        self.session.items.push(Item::Note(text));
+        self.session.rev += 1;
     }
 
     /// The list of models is not shown any more: one that is asked for is let go.
@@ -610,6 +761,32 @@ impl Agent {
     /// and look again for an endpoint that was out of reach, where that is due.
     fn take_in(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         self.allowed.follow(core.vault.folder());
+        if let Some(read) = self.key_load.as_ref().and_then(|rx| match rx.try_recv() {
+            Ok(read) => Some(read),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(key::Unavailable(tr("The request could not be started.").to_string()))),
+        }) {
+            self.key_load = None;
+            match read {
+                Ok(read) => {
+                    // (a key the settings held is in the store now: they let it go)
+                    if read.moved {
+                        core.stored.agent_key.clear();
+                    }
+                    self.key_state = Some(KeyState::Read { set: read.key.is_some(), place: read.place });
+                    self.key = read.key.unwrap_or_default();
+                }
+                Err(key::Unavailable(why)) => self.key_state = Some(KeyState::Unavailable(why)),
+            }
+        }
+        if let Some(tested) = self.testing.as_ref().and_then(Asked::taken) {
+            self.testing = None;
+            self.tested = match tested {
+                Some(Ok(found)) => Tested::Works(found),
+                Some(Err(f)) => Tested::Failed(f.why),
+                None => Tested::Failed(tr("The request could not be started.").to_string()),
+            };
+        }
         for key in std::mem::take(&mut self.orphans) {
             if let Some(scripts) = notes_script::scripts_mut(core) {
                 scripts.runs.take(&key);
@@ -695,6 +872,90 @@ impl notes_core::agent::Host for Agent {
         self.new_session();
         self.close_models();
     }
+
+    fn send(&mut self, core: &mut Core, text: String, note: Option<PathBuf>, selection: String) {
+        Agent::send_with(self, &text, note.as_deref(), &selection, core);
+    }
+
+    fn stop(&mut self) {
+        Agent::stop(self);
+    }
+
+    fn new_session(&mut self) {
+        Agent::new_session(self);
+    }
+
+    fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        Agent::decide(self, core, answer, docs, out);
+    }
+
+    fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        Agent::answer(self, core, answer, docs, out);
+    }
+
+    fn set_model(&mut self, model: String) {
+        let model = model.trim();
+        self.model = (!model.is_empty() && model != self.endpoint.model).then(|| model.to_string());
+        self.session.rev += 1;
+    }
+
+    fn transcript(&self) -> Option<(String, String)> {
+        let name = tr("Agent session {}").replace("{}", &notes_core::clock::now().strftime("%Y-%m-%d %H%M").to_string());
+        Some((name, self.markdown()?))
+    }
+
+    fn last_answer(&self) -> Option<String> {
+        self.session.items.iter().rev().find_map(|i| if let Item::Text(said) = i { Some(said.trim().to_string()) } else { None }).filter(|said| !said.is_empty())
+    }
+}
+
+/// How many lines of what a tool gave are kept in a session saved as a note.
+const TRANSCRIPT_LINES: usize = 30;
+
+/// The agent of `core` takes the endpoint of the settings as they were loaded
+/// (`Core::stored`), and reads its key from the system's password store — on a thread of
+/// its own, since a keychain may ask the user first: the key is there with a later frame.
+pub fn setup(core: &mut Core) {
+    let endpoint: Endpoint = serde_json::from_value(core.stored.agent.clone()).unwrap_or_default();
+    let in_settings = core.stored.agent_key.clone();
+    let wake = core.wake;
+    let Some(agent) = agent_mut(core) else { return };
+    agent.configure(endpoint, String::new());
+    let (tx, rx) = channel();
+    let started = std::thread::Builder::new().name("notes-agent-key".into()).spawn(move || {
+        let _ = tx.send(key::load(&key::System, Some(&in_settings), key::FALLBACK));
+        wake();
+    });
+    (agent.key_state, agent.key_load) = (Some(KeyState::Reading), started.is_ok().then_some(rx));
+}
+
+/// The settings of the agent are `endpoint` from now on, and its key `new_key` where one
+/// was typed (an empty one: none any more): put into the settings of `core` and into the
+/// password store, and taken by the agent at once. Why the key could not be kept, where it
+/// could not; the endpoint is taken all the same.
+pub fn save_settings(core: &mut Core, endpoint: Endpoint, new_key: Option<String>) -> Result<(), String> {
+    core.stored.agent = serde_json::to_value(&endpoint).unwrap_or_default();
+    let mut kept = Ok(());
+    let mut placed = None;
+    if let Some(new) = &new_key {
+        match key::save(&key::System, new, key::FALLBACK) {
+            Ok(place) => {
+                core.stored.agent_key = if place == key::Place::Settings { new.clone() } else { String::new() };
+                placed = Some(place);
+            }
+            Err(key::Unavailable(why)) => kept = Err(why),
+        }
+    }
+    let Some(agent) = agent_mut(core) else { return kept };
+    let key = match (&new_key, &kept) {
+        (Some(new), Ok(())) => new.clone(),
+        _ => agent.key.clone(),
+    };
+    if let Some(place) = placed {
+        (agent.key_state, agent.key_load) = (Some(KeyState::Read { set: !key.is_empty(), place }), None);
+    }
+    agent.configure(endpoint, key);
+    kept
 }
 
 /// Ask the scripts of `core` (`notes_script::Scripts`), which are handed the core meanwhile:

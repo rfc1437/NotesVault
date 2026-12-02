@@ -106,6 +106,25 @@ pub enum Command {
     /// The user's answer to what the run of this script asks them (`vault.ask`,
     /// `vault.pick`): the text typed, or the choice made.
     AnswerScript { rel: PathBuf, answer: String },
+    /// Send the message `text` to the agent (`crate::agent::Host`). With it goes what the
+    /// user is looking at, where the frontend shows that above the field and the user left
+    /// it there: the note shown, and what is selected in it.
+    AgentSend { text: String, note: Option<PathBuf>, selection: String },
+    /// Stop the turn of the agent that runs.
+    AgentStop,
+    /// Start a new session of the agent.
+    AgentNew,
+    /// The user's word on the change the agent asks for.
+    AgentDecide(crate::agent::Answer),
+    /// The user's answer to what the agent's code asks them.
+    AgentAnswer(String),
+    /// Ask this model from the next message of the session on; empty: the one of the settings.
+    AgentModel(String),
+    /// Save the session of the agent as a note of the vault, and show it.
+    AgentSaveNote,
+    /// Insert what the agent answered last into the note shown, before line `at` (none: at
+    /// its end).
+    AgentInsert { at: Option<usize> },
 }
 
 /// The key a command is on, as shown: ⌘ on macOS, Ctrl elsewhere.
@@ -143,6 +162,10 @@ pub fn catalogue() -> Vec<Entry> {
         e("Scripts: Create new script", String::new(), Command::NewScript(None)),
         e("Scripts: Run current script", String::new(), Command::RunScript(None)),
         e("Scripts: Stop running script", String::new(), Command::StopScript(None)),
+        e("Agent: New session", String::new(), Command::AgentNew),
+        e("Agent: Stop", String::new(), Command::AgentStop),
+        e("Agent: Save session as note", String::new(), Command::AgentSaveNote),
+        e("Agent: Insert last answer into note", String::new(), Command::AgentInsert { at: None }),
     ]
 }
 

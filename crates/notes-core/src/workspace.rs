@@ -28,6 +28,9 @@ pub enum Tab {
     /// what the script at this path printed when it was last run (`crate::script::Run`): no
     /// file, and not kept from one session to the next
     Output(PathBuf),
+    /// the session of the agent (`crate::agent`), where the sidebar is too narrow for it:
+    /// no file, and not kept from one session of the app to the next
+    Agent,
     Graph,
     /// web viewer with its address
     Web(String),
@@ -82,6 +85,7 @@ pub fn tab_title(t: &Tab) -> String {
         Tab::Script(r) => r.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         Tab::Output(r) => format!("▶ {}", r.file_stem().unwrap_or_default().to_string_lossy()),
         Tab::Graph => crate::i18n::tr("Graph view").into(),
+        Tab::Agent => crate::i18n::tr("Agent").into(),
         Tab::Empty => crate::i18n::tr("New tab").into(),
         Tab::Web(u) => u.split("://").nth(1).unwrap_or(u).split('/').next().unwrap_or(u).to_string(),
     }
@@ -154,7 +158,7 @@ impl Workspace {
             let what = match &t.tab {
                 Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) => rel_text(p),
                 // (named so that the active tab is still counted right; never brought back)
-                Tab::Output(_) => "\u{1}output".into(),
+                Tab::Output(_) | Tab::Agent => "\u{1}output".into(),
                 Tab::Graph => "\u{1}graph".into(),
                 Tab::Web(u) => format!("\u{1}web:{u}"),
                 Tab::Empty => "\u{1}empty".into(),

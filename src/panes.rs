@@ -646,6 +646,7 @@ impl App {
             Tab::Note(rel) => self.note_view(ui, &rel, mode, &vault, p, acts),
             Tab::Script(rel) => self.script_view(ui, &rel, p),
             Tab::Output(rel) => self.output_view(ui, &rel, &vault, p, acts),
+            Tab::Agent => self.agent_view(ui, &vault, p, acts, true),
         }
     }
 

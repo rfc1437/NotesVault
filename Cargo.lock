@@ -4172,6 +4172,7 @@ dependencies = [
  "image",
  "jiff 0.2.46",
  "muda",
+ "notes-agent",
  "notes-core",
  "notes-script",
  "notes-tui",

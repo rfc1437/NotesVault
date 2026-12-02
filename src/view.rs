@@ -363,7 +363,7 @@ impl eframe::App for App {
         if self.right {
             egui::Panel::right("right").default_size(280.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side).inner_margin(10.0)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline")] {
+                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline"), (RightView::Agent, "agent", "Agent")] {
                         if icon_btn(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p) {
                             self.right_view = v;
                         }
@@ -374,7 +374,13 @@ impl eframe::App for App {
                     Tab::Note(c) => self.core.vault.note(&c).cloned(),
                     _ => None,
                 };
+                // (the agent lays out its own: a session that scrolls over a field that stays)
+                if self.right_view == RightView::Agent {
+                    let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
+                    return self.agent_view(ui, &vault, &p, &mut acts, false);
+                }
                 egui::ScrollArea::vertical().id_salt("right").auto_shrink(false).show(ui, |ui| match self.right_view {
+                    RightView::Agent => {}
                     RightView::Backlinks => {
                         let Some(cur) = cur else { return };
                         let back = self.core.vault.backlinks(&cur.rel);
@@ -554,6 +560,9 @@ impl eframe::App for App {
 
         if self.settings {
             self.settings_ui(&ctx, &p, &mut acts);
+        } else if self.agent_ui.settings_shown() {
+            // (closed: what its page of the agent held is let go, a typed key kept)
+            self.close_agent_settings();
         }
         // an Insert from the menu with no editor open: add it at the end of the note
         if let Some(complete::EditOp::Insert(s)) = self.edit_op.take()

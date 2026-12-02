@@ -523,6 +523,7 @@ pub fn kind_of(tab: &Tab) -> &'static str {
         Tab::Note(_) => "Note",
         Tab::Script(_) => "Script",
         Tab::Output(_) => "Output of a script",
+        Tab::Agent => "Agent",
         Tab::Empty => "New tab",
     }
 }

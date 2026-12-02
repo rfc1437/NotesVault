@@ -5,8 +5,8 @@ terminal app, talks to an OpenAI- or Anthropic-compatible endpoint the user conf
 works on the vault with a small set of tools. Its instructions (`AGENTS.md`) and skills
 (`Skills/`) are files of the vault, so they travel with it like notes, templates and scripts.
 
-Status: **phases 1 and 2 built** (`crates/notes-agent`, headless: no panel, no settings yet),
-against a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either
+Status: **phases 1 to 3 built**: the agent is in the window (panel, tab, settings page),
+tested against a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either
 kind was not tried (see phase 1). Decisions marked **Taken** follow from the request, from the user's
 answers, or from how the code is built. None is open at this point.
 
@@ -239,20 +239,43 @@ named in 4.
 
 The tests of `run_python` start the real runner (`crates/notes-script-runner/tests/agent.rs`).
 
-### Phase 3 — the panel in the window
+### Phase 3 — the panel in the window — built
 
-1. `RightView::Agent`, the input field, the session drawn with `md::render` (mermaid, tables,
-   links), tool calls folded, stop. The panel asks whether the endpoint is there when it is
-   opened (`Agent::check`), and shows `Agent::notice` in place of the input field while it is
-   not (T25).
-2. Settings section: the fields, context size and reasoning effort, **List models** beside the
-   model field with its list to pick from (T24), and **Test connection**.
-3. `AGENTS.md` and `Skills/` of the vault, reloaded when they change; the panel shows what is
-   loaded (T15).
-4. `@` mentions, slash commands, the context line (T19), the model picker (T20).
-5. Commands and palette entries: **Agent: New session**, **Toggle agent**, **Stop**, **Save
-   session as note**, **Insert last answer into note**, **Open session in tab**.
-6. Save as note (T9), copy, insert into note.
+1. ✅ `RightView::Agent` (`src/agent.rs`): the input field, the session drawn with `md::render`
+   (mermaid, tables, links), tool calls as one line that unfolds, thinking folded, stop. The
+   panel asks whether the endpoint is there when it is first shown (`Agent::check`), and
+   shows `Agent::notice` in place of the input field while it is not (T25). The question
+   before a change (T14, T26) and what the agent's code asks are answered in the panel.
+   The same view is a tab (`Tab::Agent`), for width.
+2. ✅ Settings page **AI agent**: kind, base URL, key, model with **List models** beside it and
+   its list to pick from (T24; a context size the endpoint tells is taken with the model),
+   context size, reasoning effort, **Test connection** (asks for a tool call, with the effort
+   chosen), and what is always allowed with **Take back**. The endpoint is kept in
+   `settings.json` (`agent`); the key in the password store, read off the UI thread at the
+   start (`notes_agent::setup`), or in `settings.json` (`agent_key`) where there is no store
+   (T18).
+3. ✅ `AGENTS.md` and `Skills/` of the vault: read from the vault as the app holds it at the
+   start of every turn, so a change counts at once and nothing has to be watched; the panel
+   shows what is loaded (T15). A skill of the vault stands in for a built-in of its name.
+4. ✅ `@` mentions (`@[[Note]]`, completed in the field, attached as text), slash commands
+   (`/new`, `/clear`, `/save`, `/model`, `/skills`, `/help`, one per skill;
+   `notes_agent::message`, the same for both frontends), the context line (T19: the note
+   shown, and the selection in Source mode), the model picker (T20).
+5. ✅ Commands and palette entries: **Agent: New session**, **Stop**, **Save session as note**,
+   **Insert last answer into note** (the core's: `Command::Agent…`), and the window's
+   **Toggle agent**, **Open session in tab**, **Settings**.
+6. ✅ Save as note (T9), copy and insert into note (of the last answer).
+
+Not done of phase 3, and why:
+
+- **The selection for the context line** is read in Source mode only: Live Preview edits a
+  note block by block and holds no selection of the note to read.
+- **Copy** copies the last answer whole; copying one code block of it, and copying or
+  inserting an earlier answer, are not there: `md::render` draws an answer as it draws a
+  note, and has no place to hang a button on a block.
+- **`/compact`** comes with compaction (phase 4).
+- **The terminal** has no panel yet (phase 5; `TUIGAP.md` says so).
+- No screenshot of the panel in the README: there is none to take without an endpoint.
 
 ### Phase 4 — sessions
 
