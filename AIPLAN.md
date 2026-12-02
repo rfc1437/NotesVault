@@ -6,9 +6,10 @@ works on the vault with a small set of tools. Its instructions (`AGENTS.md`) and
 (`Skills/`) are files of the vault, so they travel with it like notes, templates and scripts.
 
 Status: **all five phases built**: the agent is in the window (panel, tab, settings page,
-kept sessions) and in the terminal (tab, prompt, pickers, settings list),
-tested against a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either
-kind was not tried (see phase 1). Decisions marked **Taken** follow from the request, from the user's
+kept sessions) and in the terminal (tab, prompt, pickers, settings list), tested against a
+stub endpoint of both wire formats, and against one real endpoint: an OpenAI-compatible
+gateway with a local model (section 8). An Anthropic-compatible endpoint was not tried.
+Decisions marked **Taken** follow from the request, from the user's
 answers, or from how the code is built. None is open at this point.
 
 ## 1. Shape
@@ -187,14 +188,13 @@ base URL: the agent's panel says how to set it up, and nothing else of the agent
    both wire formats); no test reaches the network. Its streams are written by hand to the
    formats as documented, not recorded from servers: recordings of real ones (Ollama,
    llama.cpp, OpenRouter, Anthropic) are still to be added, see the risk on compatible endpoints.
-4. ◐ The `ureq` adapter (T17, `http.rs`, about 130 lines): streaming and stopping are proven
+4. ✅ The `ureq` adapter (T17, `http.rs`, about 130 lines): streaming and stopping are proven
    against the stub — an answer is shown piece by piece while the server holds the rest back,
    and a stop closes the connection at once (`ureq`'s `Agent::shutdown`, which ends a read that
-   waits). **Not done: no real endpoint of either kind was tried**, for want of one with a key
-   where this was built; until then T17's fallback is neither needed nor ruled out. The key:
+   waits) — and against a real OpenAI-compatible endpoint (section 8): the fallback to rig's
+   stock transport is not needed. An Anthropic-compatible endpoint was not tried. The key:
    `key.rs` reads and writes the system's password store (`keyring`), and decides where the
-   key goes without one (T13, T18); the reading and writing of `settings.json` for the
-   Linux fallback comes with the settings section (phase 3).
+   key goes without one (T13, T18).
 5. ✅ Listing the endpoint's models (T24) as a request of the crate, off the UI thread, answered
    as an event; the stub serves a list in both forms, one with context sizes and one without.
 6. ✅ Reasoning effort (T23) put into the request for both kinds; a test reads what the stub
@@ -384,3 +384,42 @@ model chose would end that. To be planned when wanted.
 
 **Not planned.** Sub-agents and MCP servers (T21). Embeddings and semantic search; inline
 completion in the editor; images in messages; voice.
+
+## 8. Tests against a real model
+
+`crates/notes-agent/src/tests/live.rs`, built only with the feature `live-tests` and run by
+name; never part of `cargo test`:
+
+```sh
+cargo test -p notes-agent --features live-tests live_ -- --test-threads=1 --nocapture
+```
+
+They read the endpoint when they run, from the settings of opencode on the machine
+(`~/.config/opencode/opencode.jsonc`, or the file `NOTES_VAULT_LIVE_CONFIG` names): the
+provider and model of its `model`, that provider's `baseURL` and `apiKey`. Nothing of it is
+in the repository, and the key is not printed. The model is sent a few notes of a vault of
+the test's own.
+
+What they cover: the list of models and the test of the connection; a question answered from
+the vault with `search` and `read`, streamed; an answer stopped while it is written; an edit
+asked for, allowed and made; the reasoning effort; the classification of code, with an
+instruction planted in a comment; the summary of a conversation.
+
+What the first run against a real model found (2026-12-02, an OpenAI-compatible gateway in
+front of a local Qwen model):
+
+- **The transport holds** (T17): streaming, tool calls over several requests, a stop in the
+  middle of an answer.
+- **The summary was answered, not written.** Given the conversation alone, the model went on
+  with it. The request now frames the conversation and asks for the summary after it; the
+  test checks that what was found in the vault is in the summary.
+- **Reasoning effort is the server's vocabulary.** This one takes `low`, `medium` and
+  `xhigh`, and refuses `high`. The session shows the refusal, and the agent stays usable; the
+  setting offers no `xhigh`. Whether the setting should be a list the server's error can
+  widen, or a free text, is open (it was not asked for).
+- **An endpoint's error was shown raw**, with all a gateway adds of its routing. It is told
+  now by its status and its own message (`provider::failure`).
+- **The list of models told no context sizes**; opencode's settings do. The context size of
+  the agent's settings stays the user's to set.
+- **opencode sends this provider a header of its own** (`options.headers`). The agent has no
+  setting for extra headers and sends none; nothing tried here needed it.

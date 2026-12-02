@@ -8,6 +8,9 @@ use notes_core::test_hooks::DATA_DIR;
 use serde_json::json;
 use std::path::PathBuf;
 
+#[cfg(feature = "live-tests")]
+mod live;
+
 /// A bound for a test that would hang otherwise: no test depends on how long anything takes.
 const PATIENCE: Duration = Duration::from_secs(60);
 

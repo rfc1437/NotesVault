@@ -16,6 +16,21 @@ pub const AUTOSAVE: Duration = Duration::from_millis(400);
 /// Outside changes within this time of our own save are concurrent edits, not a plain update.
 pub const JUST_SAVED: Duration = Duration::from_secs(2);
 
+/// The moment a save is stamped with (`Vault::written`). In a test time stands still
+/// (`test_hooks::still`): how old a save is there is what the test says, not how long the
+/// machine took.
+fn saved_now() -> Instant {
+    #[cfg(any(test, feature = "test-hooks"))]
+    return crate::test_hooks::still();
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    Instant::now()
+}
+
+/// How long ago the save stamped `at` was made (`saved_now`).
+fn saved_for(at: Instant) -> Duration {
+    saved_now().saturating_duration_since(at)
+}
+
 /// What came of a call that writes the vault or takes in what changed on disk, in the order it
 /// happened. The vault is up to date already; these are for what a frontend holds beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -433,7 +448,7 @@ impl Vault {
         if let Some(k) = self.known.get_mut(rel) {
             *k = text.to_string();
         }
-        self.written.insert(rel.to_path_buf(), (text.to_string(), Instant::now()));
+        self.written.insert(rel.to_path_buf(), (text.to_string(), saved_now()));
         if self.note(rel).is_some() {
             // the file has another size and time now: the row Bases made of this note before
             // the write (the edit came first, the autosave later) is read anew
@@ -543,7 +558,7 @@ impl Vault {
             // length its file has: what was missed may be a file put in its place with both.
             // A file saved here a moment ago is asked first, as if its own report had come:
             // another version of it is a conflict, here as there, and not taken silently.
-            let just_saved: Vec<PathBuf> = self.written.iter().filter(|(_, (_, at))| at.elapsed() < JUST_SAVED).map(|(rel, _)| rel.clone()).collect();
+            let just_saved: Vec<PathBuf> = self.written.iter().filter(|(_, (_, at))| saved_for(*at) < JUST_SAVED).map(|(rel, _)| rel.clone()).collect();
             for rel in just_saved {
                 self.changed_on_disk(&rel, docs, &mut fx);
             }
@@ -600,7 +615,7 @@ impl Vault {
                 self.edited(rel); // the row Bases has of it: its time may be another one
                 return false; // our own write, or only the metadata changed: also under a pending edit
             }
-            let editing_here = self.dirty.contains_key(rel) || self.written.get(rel).is_some_and(|(_, t)| t.elapsed() < JUST_SAVED);
+            let editing_here = self.dirty.contains_key(rel) || self.written.get(rel).is_some_and(|(_, t)| saved_for(*t) < JUST_SAVED);
             if editing_here {
                 self.conflict(rel, fx);
             } else {

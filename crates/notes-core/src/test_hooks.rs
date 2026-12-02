@@ -66,6 +66,20 @@ thread_local! {
     pub static AFTER_RENAME: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
+thread_local! {
+    // The one moment of a test's thread (`still`).
+    static STILL: std::time::Instant = std::time::Instant::now();
+}
+
+/// The moment a save is made at, and the moment its age is asked at, in a test: one and the
+/// same for the whole test (`Vault::saved_now`, `Vault::saved_for`). So a file a test saved
+/// was "just saved" (`vault::JUST_SAVED`) however long the machine took between two of its
+/// lines, and is an old save exactly when the test moved its time back. No test's outcome
+/// depends on how fast it ran.
+pub fn still() -> std::time::Instant {
+    STILL.with(|at| *at)
+}
+
 /// The folder a test makes its vaults in: the system's folder for temporary files, by its
 /// real path (`vaults::real`). On a system where that folder stands behind a link or a short
 /// name, a path made in it is then the path the files of the vault are read and written by
