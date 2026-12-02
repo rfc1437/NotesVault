@@ -44,6 +44,44 @@ pub enum State {
     Stopped,
 }
 
+/// Who a run is for, which says what it must be allowed before it does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    /// A script of the vault, run by the user: it changes notes as it likes (they keep their
+    /// snapshots), and is allowed once per run to take files away from where they are.
+    Script,
+    /// Code the agent wrote (`crate::Scripts::run_code`): it reads without asking, and may
+    /// make the kinds of change named here; before a call of any other kind it asks.
+    Agent { may: Vec<Ask> },
+}
+
+/// The kind of change a call makes: what a run waits to be allowed (`State::Asking`), and
+/// what the agent's code is allowed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Ask {
+    /// notes made or changed: their text, properties, tasks
+    Notes,
+    /// other files made or changed: bases, canvases, folders, a PDF written
+    Files,
+    /// scripts made or changed: code that is run later, with what a script may do
+    Scripts,
+    /// files renamed or moved (the links to them are rewritten)
+    Move,
+    /// files moved to the trash, or merged into another and trashed
+    Delete,
+}
+
+/// The user's word on what a run waits to be allowed (`crate::Scripts::decide`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// not this: the call raises `PermissionError` in the script, which goes on
+    Reject,
+    /// this call, and the next of its kind is asked again
+    Once,
+    /// this call and every later one of its kind in this run
+    Kind,
+}
+
 /// What a script asks the user.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Question {
@@ -91,10 +129,13 @@ pub struct Run {
     rx: Option<Receiver<Event>>,
     /// what the runner wrote as it ended by itself
     stderr: Vec<String>,
-    /// the user allowed it to rename, move and trash files
+    /// what it must be allowed before it does it
+    pub gate: Gate,
+    /// the user allowed it to rename, move and trash files (`Gate::Script`)
     pub(crate) allowed: bool,
-    /// the call that waits for that word (`State::Asking`)
+    /// the call that waits for that word (`State::Asking`), and of which kind it is
     pub(crate) held: Option<Call>,
+    pub asking: Option<Ask>,
     calls: usize,
 }
 
@@ -102,7 +143,7 @@ impl Run {
     /// A run that could not be started: `why`.
     pub(crate) fn failed(rel: PathBuf, why: String) -> Run {
         let now = Instant::now();
-        Run { rel, active: None, raw: String::new(), shown: 0, rev: 1, state: State::Failed(why), started: now, ended: Some(now), last_out: now, child: None, stdin: None, rx: None, stderr: vec![], allowed: false, held: None, calls: 0 }
+        Run { rel, active: None, raw: String::new(), shown: 0, rev: 1, state: State::Failed(why), started: now, ended: Some(now), last_out: now, child: None, stdin: None, rx: None, stderr: vec![], gate: Gate::Script, allowed: false, held: None, asking: None, calls: 0 }
     }
 
     /// Start the runner `worker` on `source`, the script at `rel` in the vault folder
@@ -148,7 +189,7 @@ impl Run {
             });
         }
         let now = Instant::now();
-        let mut run = Run { rel: rel.clone(), active: None, raw: String::new(), shown: 0, rev: 1, state: State::Running, started: now, ended: None, last_out: now, stdin: child.stdin.take(), child: Some(child), rx: Some(rx), stderr: vec![], allowed: false, held: None, calls: 0 };
+        let mut run = Run { rel: rel.clone(), active: None, raw: String::new(), shown: 0, rev: 1, state: State::Running, started: now, ended: None, last_out: now, stdin: child.stdin.take(), child: Some(child), rx: Some(rx), stderr: vec![], gate: Gate::Script, allowed: false, held: None, asking: None, calls: 0 };
         let start = ToWorker::Start { path: notes_core::paths::rel_str(&rel), source, vault: vault.to_string_lossy().into_owned(), limits };
         if !run.tell(&start) {
             run.end(State::Failed(notes_core::i18n::tr("The script runner ended before the script was run.").to_string()));
@@ -297,7 +338,7 @@ impl Run {
     pub(crate) fn end(&mut self, state: State) {
         self.state = state;
         self.ended = Some(Instant::now());
-        self.held = None;
+        (self.held, self.asking) = (None, None);
         self.stdin = None;
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
@@ -315,9 +356,10 @@ impl Run {
         }
     }
 
-    /// It waits for the user's word on `what` it wants to do, with the call that does it.
-    pub(crate) fn ask(&mut self, what: String, call: Call) {
-        self.held = Some(call);
+    /// It waits for the user's word on `what` it wants to do, a thing of the kind `kind`,
+    /// with the call that does it.
+    pub(crate) fn ask(&mut self, kind: Ask, what: String, call: Call) {
+        (self.held, self.asking) = (Some(call), Some(kind));
         self.state = State::Asking(what);
         // (all it printed so far is shown with the question: it may say what it is about to do)
         self.shown = self.raw.len();
@@ -349,6 +391,7 @@ impl Run {
     /// It runs on after the user's word.
     pub(crate) fn resume(&mut self) -> Option<Call> {
         let call = self.held.take()?;
+        self.asking = None;
         self.state = State::Running;
         self.rev += 1;
         Some(call)
@@ -409,6 +452,11 @@ impl Runs {
     pub fn put(&mut self, run: Run) {
         self.runs.retain(|r| r.rel != run.rel);
         self.runs.push(run);
+    }
+    /// The run of `rel` is taken out: it is ended where it still ran, and nothing is kept of it.
+    pub fn take(&mut self, rel: &Path) -> Option<Run> {
+        let at = self.runs.iter().position(|r| r.rel == rel)?;
+        Some(self.runs.remove(at))
     }
     /// Nothing is kept of any run: another vault is opened.
     pub fn clear(&mut self) {

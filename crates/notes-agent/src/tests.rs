@@ -108,6 +108,19 @@ fn answer(kind: Kind, text: &str) -> Reply {
     }
 }
 
+/// A request in which the model calls the tool `name` with `args`, and nothing else.
+fn calls(kind: Kind, name: &str, args: &Value) -> Reply {
+    match kind {
+        Kind::OpenAi => Reply::stream(openai::open() + &openai::call(0, "call_1", name, args) + &openai::close("tool_calls", 50, 5)),
+        Kind::Anthropic => Reply::stream(anthropic::open(50) + &anthropic::call(0, "toolu_1", name, args) + &anthropic::close("tool_use", 5)),
+    }
+}
+
+/// The tools of the session so far, each with what it gave.
+fn results(agent: &Agent) -> Vec<Result<String, String>> {
+    agent.session.items.iter().filter_map(|i| if let Item::Tool(t) = i { t.result.clone() } else { None }).collect()
+}
+
 /// A question about the vault: the model calls `search` and `read`, which are answered from
 /// the vault, and its streamed answer arrives — for both kinds of endpoint.
 #[test]
@@ -358,5 +371,162 @@ fn the_tools_read_the_vault() {
     for refused in [json!({"path": "Nope.md"}), json!({"path": ".obsidian/app.json"}), json!({"path": "../V/Fruit.md"}), json!({"path": "Fruit.md", "offset": 9}), json!({})] {
         assert!(run("read", refused.clone()).is_err(), "{refused}");
     }
-    assert!(run("edit", json!({})).unwrap_err().contains("glob, search, read"));
+    assert!(run("nope", json!({})).unwrap_err().contains("glob, search, read, edit, run_python"));
+    // a skill is read like a file, under its own kind of path
+    assert!(run("read", json!({"path": "skill:canvas", "limit": 1})).unwrap().starts_with("    1\t# Canvases\n[Lines 1 to 1 of "));
+    assert!(run("read", json!({"path": "skill:nope"})).is_err());
+}
+
+/// An edit is asked for before it is made, with the change shown, and made as the user
+/// answers: not at all (which the model is told, and goes on from), this once, for the
+/// session, or always in this vault. An edit that cannot be made is refused without asking.
+#[test]
+fn an_edit_is_asked_for_and_made_as_the_user_answers() {
+    for kind in [Kind::OpenAi, Kind::Anthropic] {
+        let edit = |old: &str, new: &str| json!({"path": "Fruit.md", "old": old, "new": new});
+        let steps = [
+            edit("Pears are fine too.", "Pears are better."), // rejected
+            edit("Pears are fine too.", "Pears are better."), // allowed once
+            edit("Pears are better.", "Pears are best."),     // asked again: allowed for the session
+            edit("Pears are best.", "Pears."),                // not asked
+            edit("Pears are fine too.", "Plums."),            // not in the file any more: refused, not asked
+            json!({"path": "Notes/New.md", "old": "", "new": "# New\n"}), // a new session: asked again, always allowed
+            edit("Pears.", "Quinces."),                       // not asked, also in a new session
+            edit("Quinces.", "Figs."),                        // taken back: asked again
+        ];
+        let stub = Stub::start(steps.iter().flat_map(|args| [calls(kind, "edit", args), answer(kind, "Done.")]).collect());
+        let mut app = App::new(&format!("edit-{kind:?}"));
+        app.talk_to(&stub, kind, Effort::Default);
+        let disk = |app: &App, file: &str| std::fs::read_to_string(app.root.join("V").join(file)).unwrap_or_default().replace("\r\n", "\n");
+        // the turn runs until it is over, or asks
+        let go = |app: &mut App, text: &str| {
+            assert!(app.agent_mut().send(text, || {}));
+            app.until(Instant::now(), |a| !a.running() || a.session.asking.is_some());
+        };
+        let decide = |app: &mut App, answer: Answer| {
+            let mut fx = vec![];
+            with_agent(&mut app.core, |agent, core| agent.decide(core, answer, &mut (), &mut fx));
+            assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
+            app.until(Instant::now(), |a| !a.running());
+        };
+
+        // asked, with the change shown and nothing changed yet; rejected: the model is told, and the turn goes on
+        go(&mut app, "Make the pears better.");
+        let asking = app.agent().session.asking.clone().expect("the edit is asked for");
+        assert_eq!((asking.kinds.as_slice(), asking.what.as_str(), asking.detail.as_str()), ([Change::Edit].as_slice(), "Edit “Fruit.md”", "- Pears are fine too.\n+ Pears are better.\n"));
+        assert!(app.agent().running() && disk(&app, "Fruit.md") == FRUIT);
+        decide(&mut app, Answer::Reject);
+        assert!(results(app.agent())[0].as_ref().unwrap_err().contains("did not allow"));
+        assert_eq!((app.agent().session.state.clone(), app.agent().session.items.last()), (State::Idle, Some(&Item::Text("Done.".into()))));
+        assert_eq!(disk(&app, "Fruit.md"), FRUIT);
+        assert!(stub.asked()[1].body.to_string().contains("did not allow"), "the model hears of it");
+
+        // allowed once: made, saved at once, and the next one is asked again
+        go(&mut app, "Do it.");
+        decide(&mut app, Answer::Allow);
+        assert_eq!(results(app.agent())[1], Ok("Edited “Fruit.md”.\n".to_string()));
+        assert_eq!(disk(&app, "Fruit.md"), FRUIT.replace("fine too", "better"));
+        go(&mut app, "Even better.");
+        assert!(app.agent().session.asking.is_some());
+        decide(&mut app, Answer::AllowSession);
+        assert!(disk(&app, "Fruit.md").contains("Pears are best."));
+
+        // allowed for the session: made without a question; one that cannot be made is refused
+        go(&mut app, "Shorter.");
+        assert!(!app.agent().running() && disk(&app, "Fruit.md").contains("\nPears.\n"));
+        go(&mut app, "Plums.");
+        assert!(!app.agent().running() && results(app.agent())[4].as_ref().unwrap_err().contains("`old` is not in “Fruit.md”"));
+
+        // a new session: asked again; always allowed: also in the session after it
+        app.agent_mut().new_session();
+        go(&mut app, "A new note.");
+        let asking = app.agent().session.asking.clone().expect("a new session asks again");
+        assert_eq!((asking.what.as_str(), asking.detail.as_str()), ("Create “Notes/New.md”", "+ # New\n"));
+        decide(&mut app, Answer::AllowAlways);
+        assert_eq!((disk(&app, "Notes/New.md").as_str(), results(app.agent())[0].clone()), ("# New\n", Ok("Created “Notes/New.md”.\n".to_string())));
+        assert_eq!(app.agent().allowed.always(), [Change::Edit]);
+        app.agent_mut().new_session();
+        go(&mut app, "Quinces.");
+        assert!(!app.agent().running() && disk(&app, "Fruit.md").contains("Quinces."));
+
+        // taken back in the settings: asked again
+        with_agent(&mut app.core, |agent, core| agent.set_always(core, Change::Edit, false)).unwrap().unwrap();
+        go(&mut app, "Figs.");
+        assert!(app.agent().session.asking.is_some() && disk(&app, "Fruit.md").contains("Quinces."));
+        app.agent_mut().stop();
+        assert!(app.agent().session.asking.is_none() && results(app.agent())[1].is_err(), "a stop leaves nothing asked");
+    }
+}
+
+/// What `edit` would do is worked out before anything is asked or changed.
+#[test]
+fn an_edit_is_planned_before_it_is_made() {
+    let app = App::new("plan");
+    let plan = |args: Value| tools::plan_edit(&app.core, &(), args.as_object().unwrap());
+    let made = plan(json!({"path": "Projects/Plan.md", "old": "- [ ] buy apples", "new": "- [x] buy apples"})).unwrap();
+    assert_eq!((made.text.as_str(), made.places, made.creates), ("# Plan\n\n- [x] buy apples\n", 1, false));
+    // (line ends as the model happens to write them are the same text)
+    assert!(plan(json!({"path": "Projects/Plan.md", "old": "# Plan\r\n\r\n- [ ]", "new": "# Plan\n- [ ]"})).is_ok());
+    // more than one place: all of them, or none
+    assert!(plan(json!({"path": "Fruit.md", "old": "a", "new": "o"})).unwrap_err().contains("times"));
+    let all = plan(json!({"path": "Fruit.md", "old": "ar", "new": "AR", "all": true})).unwrap();
+    assert_eq!((all.places, all.text.matches("AR").count(), all.done().as_str()), (2, 2, "Edited “Fruit.md” in 2 places.\n"));
+    assert!(all.change().ends_with("(2 places)\n"));
+    // a new file, and what is none
+    let new = plan(json!({"path": "New.md", "old": "", "new": "Hello\n"})).unwrap();
+    assert!(new.creates && new.text == "Hello\n" && new.what() == "Create “New.md”" && new.kind() == Change::Edit);
+    // (a script is a kind of its own: what is allowed for notes does not let code be written)
+    assert_eq!(plan(json!({"path": "Scripts/tidy.py", "old": "", "new": "import vault\n"})).unwrap().kind(), Change::EditScript);
+    for (refused, why) in [
+        (json!({"path": "Fruit.md", "old": "", "new": "x"}), "is there already"),
+        (json!({"path": "Nope.md", "old": "x", "new": "y"}), "There is no"),
+        (json!({"path": "Projects", "old": "", "new": "y"}), "is a folder"),
+        (json!({"path": "Fruit.md", "old": "Pears", "new": "Pears"}), "the same"),
+        (json!({"path": "Fruit.md", "old": "Quince", "new": "x"}), "is not in"),
+        (json!({"path": ".obsidian/app.json", "old": "{}", "new": "x"}), "no path of the vault"),
+        (json!({"path": "Fruit.md", "old": "Pears"}), "“new” is missing"),
+        (json!({"path": "Fruit.md", "old": "Pears", "new": "x", "all": "yes"}), "true or false"),
+    ] {
+        let said = plan(refused.clone()).unwrap_err();
+        assert!(said.contains(why), "{refused}: {said}");
+    }
+}
+
+/// A turn that goes on for too long is ended; the time it waits for the user is not counted.
+#[test]
+fn a_turn_that_takes_too_long_is_ended() {
+    let held = || Reply::Stream(vec![Part::Send(openai::open() + &openai::text("Hm")), Part::Hold]);
+    let stub = Stub::start(vec![held(), calls(Kind::OpenAi, "edit", &json!({"path": "New.md", "old": "", "new": "x"}))]);
+    let mut app = App::new("long");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    let start = Instant::now();
+    assert!(app.agent_mut().send("Think.", || {}));
+    app.until(start, |a| a.session.items.len() == 2);
+    app.frame(start + MAX_TURN - Duration::from_secs(1));
+    assert!(app.agent().running());
+    app.frame(start + MAX_TURN);
+    assert_eq!(app.agent().session.state, State::Failed("Stopped: the turn took longer than 30 minutes.".into()));
+    assert!(!app.agent().running() && stub.closed(PATIENCE));
+
+    // while the user is asked, the clock stands
+    assert!(app.agent_mut().send("Make a note.", || {}));
+    app.until(start, |a| a.session.asking.is_some());
+    app.frame(start + MAX_TURN * 3);
+    assert!(app.agent().running() && app.agent().session.asking.is_some());
+}
+
+/// The model is told of all five tools and of the skills it can read.
+#[test]
+fn the_model_is_told_of_its_tools_and_skills() {
+    let stub = Stub::start(vec![answer(Kind::OpenAi, "Hello.")]);
+    let mut app = App::new("told");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    app.ask("Hello?");
+    let body = &stub.asked()[0].body;
+    let names: Vec<&str> = body["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+    assert_eq!(names, ["glob", "search", "read", "edit", "run_python"]);
+    let told = body["messages"][0]["content"].to_string();
+    for skill in &skills::BUILTIN {
+        assert!(told.contains(&format!("`skill:{}`", skill.name)), "{told}");
+    }
 }

@@ -36,3 +36,5 @@ monty-alloc = { version = "=1.7.0", features = ["exit-code"] }
 [dev-dependencies]
 # the end-to-end tests: the core with the scripts of `notes-script` on it, and this program
 notes-core = { workspace = true, features = ["test-hooks"] }
+# the agent, whose `run_python` runs this program too, and a model for it that is a test's
+notes-agent = { workspace = true, features = ["test-hooks"] }

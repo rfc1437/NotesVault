@@ -27,7 +27,20 @@ pub const MAX_ROUNDS: usize = 50;
 
 /// What the agent is told before everything else. (`AGENTS.md` of the vault and its skills
 /// are added to this once they are read: AIPLAN.md, phase 3.)
-pub(crate) const PREAMBLE: &str = "You are the assistant built into Notes Vault, a local Markdown notes app whose vaults are compatible with Obsidian. You work on the vault the user has open, with the tools you are given: `glob` lists notes and files, `search` finds lines in notes, `read` gives the text of a note or file. Paths are relative to the vault. Look things up in the vault rather than guess, and say so when the vault does not hold what was asked for. Answer in Markdown, in the language the user writes in. Refer to a note as a wiki link, `[[Note name]]`, so that the user can open it.";
+const PREAMBLE: &str = "You are the assistant built into Notes Vault, a local Markdown notes app whose vaults are compatible with Obsidian. You work on the vault the user has open, with the tools you are given.
+
+- `glob` lists notes and files, `search` finds lines in notes, `read` gives the text of a note or file. Look things up in the vault rather than guess, and say so when the vault does not hold what was asked for.
+- `edit` replaces a text in a note or makes a new file. Read a note before you edit it, and change only what was asked for.
+- `run_python` runs Python in a sandbox with the module `vault`: for everything else the vault can do, and for work over many files.
+
+Paths are relative to the vault. The app asks the user before the vault is changed, unless they allowed it already. If the user rejects a change, do not try it again in another way: go on without it, or ask what they want instead.
+
+Answer in Markdown, in the language the user writes in. Refer to a note as a wiki link, `[[Note name]]`, so that the user can open it.";
+
+/// All the model is told at the start: who it is, and the skills it can read.
+pub(crate) fn preamble() -> String {
+    format!("{PREAMBLE}\n\n{}", crate::skills::index())
+}
 
 /// What a turn tells of what happens in it.
 pub(crate) enum Up {
@@ -136,7 +149,7 @@ impl Worker {
     async fn rounds(&mut self) -> Result<Result<(), Failure>, Dropped> {
         let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
         for _ in 0..MAX_ROUNDS {
-            let request = CompletionRequest::from(self.history.clone()).preamble(PREAMBLE).tools(tools.iter().cloned());
+            let request = CompletionRequest::from(self.history.clone()).preamble(preamble()).tools(tools.iter().cloned());
             let mut stream = match self.model.stream(provider::with_effort(request, &self.endpoint)) {
                 Ok(stream) => stream,
                 Err(e) => return Ok(Err(provider::failure(&e))),

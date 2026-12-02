@@ -6,7 +6,7 @@
 //! and what it could not get back from the trash or a snapshot it must be allowed first.
 use crate::Scripts;
 use crate::proto::{FromWorker, ToWorker};
-use crate::run::{Call, Event, Question, Run, State};
+use crate::run::{Ask, Call, Event, Gate, Question, Run, State, Verdict};
 use notes_core::app::Core;
 use notes_core::command::Command;
 use notes_core::i18n::tr;
@@ -128,6 +128,44 @@ impl Scripts {
         self.pump_into(core, Instant::now(), docs, out);
     }
 
+    /// The user's word for a run of the agent's code that waits for it (`State::Asking`):
+    /// the call is done, this once or with all later ones of its kind, or it is refused —
+    /// which the code is told as a `PermissionError`, and goes on from.
+    pub fn decide(&mut self, core: &mut Core, rel: &Path, verdict: Verdict, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let seen = out.len();
+        if let Some(run) = self.runs.get_mut(rel).filter(|r| matches!(r.state, State::Asking(_))) {
+            if let (Verdict::Kind, Some(kind), Gate::Agent { may }) = (verdict, run.asking, &mut run.gate)
+                && !may.contains(&kind)
+            {
+                may.push(kind);
+            }
+            if let Some(call) = run.resume() {
+                if verdict == Verdict::Reject {
+                    let refused = ToWorker::Raise { kind: "PermissionError".into(), msg: format!("the user did not allow {}()", call.name) };
+                    if !run.tell(&refused) {
+                        run.lost();
+                    }
+                } else {
+                    answer(core, run, call, docs, out);
+                }
+            }
+        }
+        self.follow(&out[seen..]);
+        self.pump_into(core, Instant::now(), docs, out);
+    }
+
+    /// Run `source`, code that is no file of the vault (the agent's), under the name `key`,
+    /// which no file of the vault has; `gate` says what it must be allowed first. Its run is
+    /// read like a script's (`crate::run_of`), and taken out when it is over (`Runs::take`).
+    pub fn run_code(&mut self, key: PathBuf, source: String, vault: &Path, active: Option<PathBuf>, gate: Gate, wake: fn()) {
+        let mut run = match self.worker.clone().or_else(crate::run::worker_path) {
+            Some(worker) => Run::start(&worker, key, source, vault, self.limits, wake),
+            None => Run::failed(key, tr("The script runner ({}) was not found next to the app.").replace("{}", crate::run::WORKER)),
+        };
+        (run.active, run.gate) = (active, gate);
+        self.runs.put(run);
+    }
+
     /// Once a frame (`Core::tick`): what the runners told since the last one. What a script
     /// printed is added to its output, each of its calls is answered (the next one waited
     /// for a moment, so a script that makes many does not take a frame for each), a script
@@ -162,8 +200,8 @@ impl Scripts {
                             }
                             None => {}
                         }
-                        match (!run.allowed).then(|| asks(core, &call)).flatten() {
-                            Some(what) => run.ask(what, call),
+                        match asks(core, run, &call) {
+                            Some((kind, what)) => run.ask(kind, what, call),
                             None => {
                                 answer(core, run, call, docs, out);
                                 if Instant::now() < until {
@@ -230,20 +268,73 @@ fn question(call: &Call) -> Option<Result<Question, Raise>> {
     })
 }
 
-/// What the user is asked before `call` is done, where it is one that takes files away
-/// from where they are: a rename (the links to it are rewritten in every note), a move,
-/// the trash, and a file that is no note written over (a note has its snapshots).
-fn asks(core: &Core, call: &Call) -> Option<String> {
+/// The kind of change `call` makes; none where it changes nothing. What a file is, its name
+/// says: a script, a note, or another file.
+pub fn kind_of(call_name: &str, path: Option<&Path>) -> Option<Ask> {
+    let by_file = || match path {
+        Some(rel) if notes_core::script::is_script(rel) => Ask::Scripts,
+        Some(rel) if rel.extension().is_none_or(|x| x.eq_ignore_ascii_case("md")) => Ask::Notes,
+        _ => Ask::Files,
+    };
+    match call_name {
+        "rename" | "move" => Some(Ask::Move),
+        "trash" | "merge" => Some(Ask::Delete),
+        "create" | "write" | "append" | "insert" | "set_property" | "insert_template" | "toggle_task" => Some(by_file()),
+        "daily" | "unique_note" | "bookmark" => Some(Ask::Notes),
+        name if crate::proto::CHANGES.contains(&name) => Some(Ask::Files),
+        _ => None,
+    }
+}
+
+/// What the user is asked before `call` of `run` is done, and of which kind that is; none
+/// where the run may do it. A script of the vault is asked for a call that takes files away
+/// from where they are — a rename (the links to it are rewritten in every note), a move,
+/// the trash, and a file that is no note written over (a note has its snapshots). The
+/// agent's code is asked for every change of a kind it may not make (`Gate::Agent`).
+fn asks(core: &Core, run: &Run, call: &Call) -> Option<(Ask, String)> {
     let first = call.args.first().or_else(|| call.kwargs.get("path")).and_then(Value::as_str).and_then(|p| rel_arg(p).ok());
     let name = first.as_deref().map(rel_str).unwrap_or_default();
-    Some(match call.name.as_str() {
-        "rename" => tr("The script wants to rename “{}”.").replace("{}", &name),
-        "move" => tr("The script wants to move “{}”.").replace("{}", &name),
-        "trash" => tr("The script wants to move “{}” to the trash.").replace("{}", &name),
-        "merge" => tr("The script wants to merge “{}” into another note.").replace("{}", &name),
-        "write" if first.as_deref().is_some_and(|rel| core.vault.note(rel).is_none() && core.vault.files.iter().any(|f| f == rel)) => tr("The script wants to replace “{}”.").replace("{}", &name),
-        _ => return None,
-    })
+    let kind = kind_of(&call.name, first.as_deref())?;
+    let over_file = call.name == "write" && first.as_deref().is_some_and(|rel| core.vault.note(rel).is_none() && core.vault.files.iter().any(|f| f == rel));
+    let what = match call.name.as_str() {
+        "rename" => tr("The script wants to rename “{}”."),
+        "move" => tr("The script wants to move “{}”."),
+        "trash" => tr("The script wants to move “{}” to the trash."),
+        "merge" => tr("The script wants to merge “{}” into another note."),
+        _ if over_file => tr("The script wants to replace “{}”."),
+        _ => "",
+    };
+    match &run.gate {
+        Gate::Script => (!what.is_empty() && !run.allowed).then(|| (kind, what.replace("{}", &name))),
+        Gate::Agent { may } if may.contains(&kind) => None,
+        Gate::Agent { .. } if !what.is_empty() => Some((kind, what.replace("{}", &name))),
+        Gate::Agent { .. } => {
+            let call = if name.is_empty() { format!("vault.{}()", call.name) } else { format!("vault.{}(“{name}”)", call.name) };
+            Some((kind, tr("The script wants to change the vault: {}").replace("{}", &call)))
+        }
+    }
+}
+
+/// The file at `rel` holds `text` from now on, for a caller that is no script (the agent's
+/// `edit`): a note takes it as typed and is saved at once, another file is written whole
+/// and shown by the tab that has it open, and a file that is not there is made. Why not,
+/// where it could not be.
+pub fn write_file(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), String> {
+    write(core, rel, text, docs, out).map_err(|(_, why)| why)
+}
+
+fn write(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
+    if core.vault.note(rel).is_some() {
+        note_arg(core, rel)?;
+        core.vault.set_text(rel, text.to_string());
+        out.push(Effect::StopEditing);
+        out.extend(core.flush(docs));
+    } else if core.vault.files.iter().any(|f| f == rel) {
+        rewrite(core, rel, text, docs, out)?;
+    } else {
+        make(core, rel, text, docs, out)?;
+    }
+    Ok(())
 }
 
 /// What came of a change a script asked for is taken in as that of any command, but for
@@ -353,16 +444,7 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
         "write" => {
             let a = Args::new(call, &["path", "text"])?;
             let (rel, text) = (a.path("path")?, a.str("text")?);
-            if core.vault.note(&rel).is_some() {
-                note_arg(core, &rel)?;
-                core.vault.set_text(&rel, text.to_string());
-                out.push(Effect::StopEditing);
-                out.extend(core.flush(docs));
-            } else if core.vault.files.contains(&rel) {
-                rewrite(core, &rel, text, docs, out)?;
-            } else {
-                return make(core, &rel, text, docs, out);
-            }
+            write(core, &rel, text, docs, out)?;
             Ok(Value::String(rel_str(&rel)))
         }
         "append" | "insert" => {

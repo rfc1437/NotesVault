@@ -8,6 +8,12 @@
 //! reaches the vault only by asking here: a tool call is answered in `Agent::pump`, on the
 //! thread the core lives on, as a command of the user's is.
 //!
+//! What changes the vault is asked for first (`allow`): the session then holds a question
+//! (`Session::asking`), which the user answers (`Agent::decide`). Before code runs
+//! (`run_python`), the model is asked in a request of its own, which holds the code and
+//! nothing else, what kinds of change the code makes: the user is asked for those kinds,
+//! and the sandbox holds the code to them.
+//!
 //! A frontend draws a `Session` and turns keys into calls of `Agent`. It sees nothing of
 //! rig: those types stay in `provider` and `turn`.
 //!
@@ -18,25 +24,36 @@
 use notes_core::app::Core;
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
+use notes_script::{Ask, Gate, Scripts, Verdict};
+use std::path::Path;
 use rig_core::completion::Message;
 use serde_json::{Map, Value};
 use std::any::Any;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+pub mod allow;
 pub mod config;
 mod http;
 pub mod key;
 mod provider;
+pub mod skills;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub mod stub;
 pub mod tools;
 mod turn;
 
+pub use allow::{Answer, Change};
 pub use config::{DEFAULT_CONTEXT, Effort, Endpoint, Kind};
+pub use notes_script::Question;
 pub use provider::ModelInfo;
 pub use turn::{MAX_ROUNDS, Usage};
+
+/// How long a turn may take, the time it waits for the user not counted: a model that goes
+/// on calling tools without an end is stopped by this, or by `MAX_ROUNDS`, whichever is first.
+pub const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 
 /// How a session stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +73,7 @@ pub enum State {
 pub struct ToolUse {
     pub name: String,
     pub args: Map<String, Value>,
-    /// what it gave, or what it refused with; none while it is answered
+    /// what it gave, or what it refused with; none while it runs, or waits for the user
     pub result: Option<Result<String, String>>,
 }
 
@@ -79,6 +96,17 @@ pub enum Item {
     Tool(ToolUse),
 }
 
+/// What the agent asks the user before it changes the vault (`Agent::decide`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    /// the kinds of change: what an answer for more than this once allows
+    pub kinds: Vec<Change>,
+    /// what it wants to do, in a line
+    pub what: String,
+    /// the change itself: the lines that go and come, or the code that would run
+    pub detail: String,
+}
+
 /// A conversation with the model: what a frontend draws.
 pub struct Session {
     pub items: Vec<Item>,
@@ -87,6 +115,11 @@ pub struct Session {
     pub rev: u64,
     /// what the last request took, as far as the endpoint told
     pub usage: Usage,
+    /// the turn waits for the user's word on this change (`Agent::decide`)
+    pub asking: Option<Asking>,
+    /// the turn waits for the user's answer to what its Python asks (`vault.ask`,
+    /// `vault.pick`; `Agent::answer`)
+    pub input: Option<Question>,
     /// the conversation as the model is sent it
     history: Vec<Message>,
     /// what the model answered in the request that runs, which `history` holds only once
@@ -96,7 +129,7 @@ pub struct Session {
 
 impl Default for Session {
     fn default() -> Session {
-        Session { items: vec![], state: State::Idle, rev: 0, usage: Usage::default(), history: vec![], partial: String::new() }
+        Session { items: vec![], state: State::Idle, rev: 0, usage: Usage::default(), asking: None, input: None, history: vec![], partial: String::new() }
     }
 }
 
@@ -112,13 +145,29 @@ impl Session {
     }
 
     /// The turn is over as `state` says. Of a request that was not answered whole, the
-    /// conversation keeps what the user saw of its answer.
+    /// conversation keeps what the user saw of its answer; a tool that was not answered
+    /// is shown as that.
     fn end(&mut self, state: State) {
         let seen = std::mem::take(&mut self.partial);
         if !seen.trim().is_empty() {
             self.history.push(Message::assistant(seen));
         }
+        for item in &mut self.items {
+            if let Item::Tool(ToolUse { result: result @ None, .. }) = item {
+                *result = Some(Err(tr("Not done: the turn ended first.").to_string()));
+            }
+        }
+        (self.asking, self.input) = (None, None);
         self.state = state;
+        self.rev += 1;
+    }
+
+    /// The tool that waits for its answer has it.
+    fn answered(&mut self, given: Result<String, String>) {
+        if let Some(Item::Tool(tool)) = self.items.iter_mut().rev().find(|i| matches!(i, Item::Tool(ToolUse { result: None, .. }))) {
+            tool.result = Some(given);
+        }
+        (self.asking, self.input) = (None, None);
         self.rev += 1;
     }
 }
@@ -198,6 +247,18 @@ impl<T> Drop for Asked<T> {
 
 type Listed = Result<Vec<ModelInfo>, provider::Failure>;
 
+/// What the tool that is being answered waits for.
+enum Pending {
+    /// the user's word on this edit
+    Edit(tools::Edit),
+    /// the answer to what kinds of change this code makes (`provider::classify`)
+    Classify { code: String, asked: Asked<Result<Vec<Ask>, provider::Failure>> },
+    /// the user's word on this code, which was found to make these kinds of change
+    Code { code: String, kinds: Vec<Ask> },
+    /// the end of this code, which runs under the name `key` (`notes_script::run_of`)
+    Python { key: PathBuf, code: String },
+}
+
 /// The agent of the open vault: what a core holds as its `notes_core::agent::Host`.
 ///
 /// Nothing it does waits for the endpoint on the thread it is called on: a turn, a list of
@@ -212,6 +273,9 @@ pub struct Agent {
     key: String,
     pub session: Session,
     turn: Option<turn::Turn>,
+    /// when the turn is stopped for taking too long (`MAX_TURN`); none while it waits for
+    /// the user, and before its first frame
+    turn_until: Option<Instant>,
     /// the models of an endpoint, as last asked for
     pub models: Models,
     listing: Option<Asked<Listed>>,
@@ -220,6 +284,13 @@ pub struct Agent {
     /// a look whether it can (`check`), and when the next one is due while it cannot
     probe: Option<Asked<Listed>>,
     probe_at: Option<Instant>,
+    /// what it may change without asking
+    pub allowed: allow::Allowed,
+    pending: Option<Pending>,
+    /// code of a turn that is over, which may still run: ended with the next frame
+    orphans: Vec<PathBuf>,
+    /// how many pieces of code it ran: each under a name of its own
+    codes: u64,
 }
 
 impl Agent {
@@ -276,20 +347,33 @@ impl Agent {
         s.state = State::Running;
         s.rev += 1;
         self.turn = Some(turn::Turn::start(&self.endpoint, &self.key, s.history.clone(), wake));
+        self.turn_until = None;
         true
+    }
+
+    /// The turn that runs is over as `state` says: nothing of it goes on, and code it ran
+    /// is ended with the next frame.
+    fn end_turn(&mut self, state: State) {
+        self.turn = None;
+        if let Some(Pending::Python { key, .. }) = self.pending.take() {
+            self.orphans.push(key);
+        }
+        self.session.end(state);
     }
 
     /// The user stops the turn that runs: at once, and what was streamed of it stays.
     pub fn stop(&mut self) {
-        if self.turn.take().is_some() {
-            self.session.end(State::Stopped);
+        if self.running() {
+            self.end_turn(State::Stopped);
         }
     }
 
-    /// A new session: the turn that runs is ended, and nothing is kept of the last one.
+    /// A new session: the turn that runs is ended, nothing is kept of the last one, and
+    /// nothing that was allowed for it is allowed any more.
     pub fn new_session(&mut self) {
-        self.turn = None;
+        self.stop();
         self.session = Session { rev: self.session.rev + 1, ..Session::default() };
+        self.allowed.new_session();
     }
 
     /// Ask `endpoint` now for the models it offers, with `key`: what stands in the fields of
@@ -325,9 +409,212 @@ impl Agent {
         (self.reach, self.probe_at) = (Reach::Unreachable(why), Some(now + RETRY));
     }
 
+    /// The user's word on the change the agent asks for (`Session::asking`): it is made,
+    /// this once or with every later one of its kind, or it is not — which the model is
+    /// told, and goes on from.
+    pub fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let Some(asking) = self.session.asking.take() else { return };
+        self.session.rev += 1;
+        for kind in asking.kinds {
+            match answer {
+                Answer::AllowSession => self.allowed.allow_session(kind),
+                Answer::AllowAlways => {
+                    // (where it could not be kept, it holds until the app ends, and the user is told)
+                    if let Err(e) = self.allowed.set_always(kind, true) {
+                        out.push(Effect::Error { msg: tr("What the agent is always allowed could not be saved ({}). It holds until the app is closed.").replace("{}", &e.to_string()), file: None });
+                    }
+                }
+                Answer::Reject | Answer::Allow => {}
+            }
+        }
+        let rejected = || Err("The user did not allow this change. Do not try it again in another way: go on without it, or ask the user what they want instead.".to_string());
+        match self.pending.take() {
+            Some(Pending::Edit(_) | Pending::Code { .. }) if answer == Answer::Reject => self.answer_tool(rejected()),
+            Some(Pending::Edit(edit)) => self.apply(core, &edit, docs, out),
+            // (the code may make the kinds of change the user just allowed, and those allowed before)
+            Some(Pending::Code { code, kinds }) => self.start(code, kinds, core),
+            Some(waiting @ Pending::Classify { .. }) => self.pending = Some(waiting),
+            Some(Pending::Python { key, code }) => {
+                let verdict = match answer {
+                    Answer::Reject => Verdict::Reject,
+                    Answer::Allow => Verdict::Once,
+                    Answer::AllowSession | Answer::AllowAlways => Verdict::Kind,
+                };
+                with_scripts(core, |scripts, core| scripts.decide(core, &key, verdict, docs, out));
+                self.pending = Some(Pending::Python { key, code });
+                self.watch(core);
+            }
+            None => {}
+        }
+    }
+
+    /// The user's answer to what the agent's Python asks them (`Session::input`).
+    pub fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let (Some(_), Some(Pending::Python { key, .. })) = (self.session.input.take(), &self.pending) else { return };
+        self.session.rev += 1;
+        let key = key.clone();
+        with_scripts(core, |scripts, core| notes_core::script::Host::answer(scripts, core, &key, answer, docs, out));
+        self.watch(core);
+    }
+
+    /// `kind` is always allowed in the vault `core` has open from now on (`on`), or no
+    /// longer: what the settings do. Why it could not be kept, where it could not.
+    pub fn set_always(&mut self, core: &Core, kind: Change, on: bool) -> std::io::Result<()> {
+        self.allowed.follow(core.vault.folder());
+        self.allowed.set_always(kind, on)
+    }
+
+    /// The tool the turn waits for gave `given`: the model goes on with that.
+    fn answer_tool(&mut self, given: Result<String, String>) {
+        let given = given.map(tools::bounded).map_err(tools::bounded);
+        if let Some(turn) = &self.turn {
+            turn.answer(given.clone());
+        }
+        self.pending = None;
+        self.session.answered(given);
+    }
+
+    /// Make the change `edit`, and tell the model that it is made.
+    fn apply(&mut self, core: &mut Core, edit: &tools::Edit, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let made = notes_script::write_file(core, &edit.rel, &edit.text, docs, out).map(|()| edit.done());
+        self.answer_tool(made);
+    }
+
+    /// The model calls the tool `name` with `args`: it is answered at once where it only
+    /// reads, or may do what it does; else the user is asked, or its code is started.
+    fn call(&mut self, name: String, args: Map<String, Value>, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        self.session.items.push(Item::Tool(ToolUse { name: name.clone(), args: args.clone(), result: None }));
+        self.session.rev += 1;
+        match name.as_str() {
+            "edit" => match tools::plan_edit(core, docs, &args) {
+                Err(refused) => self.answer_tool(Err(refused)),
+                Ok(edit) if self.allowed.has(edit.kind()) => self.apply(core, &edit, docs, out),
+                Ok(edit) => {
+                    self.session.asking = Some(Asking { kinds: vec![edit.kind()], what: edit.what(), detail: edit.change() });
+                    self.pending = Some(Pending::Edit(edit));
+                }
+            },
+            "run_python" => match args.get("code").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) {
+                None => self.answer_tool(Err("The argument “code” is missing.".into())),
+                Some(code) => self.run_python(code.to_string(), core),
+            },
+            _ => {
+                let given = tools::run(core, docs, &name, &args);
+                self.answer_tool(given);
+            }
+        }
+    }
+
+    /// The model wants to run `code`. What kinds of change it makes is asked first, in a
+    /// request of its own — unless every kind is allowed anyway.
+    fn run_python(&mut self, code: String, core: &mut Core) {
+        if Change::PYTHON.iter().all(|(_, change)| self.allowed.has(*change)) {
+            return self.start(code, vec![], core);
+        }
+        let (endpoint, key, asked) = (self.endpoint.clone(), self.key.clone(), code.clone());
+        let asked = Asked::ask(move |http| async move { provider::classify(&endpoint, &key, http, &asked).await }, core.wake);
+        self.pending = Some(Pending::Classify { code, asked });
+    }
+
+    /// The code that waits to be classified was found to make the changes `kinds`; none
+    /// where that could not be found out. What of it is not allowed yet, the user is asked
+    /// for before the code runs; where nothing is, or nothing is known, it runs — held by
+    /// the sandbox to what is allowed, which asks before any other change.
+    fn classified(&mut self, code: String, kinds: Option<Vec<Ask>>, core: &mut Core) {
+        let kinds = kinds.unwrap_or_default();
+        let needed: Vec<Change> = kinds.iter().map(|k| Change::of(*k)).filter(|c| !self.allowed.has(*c)).collect();
+        if needed.is_empty() {
+            return self.start(code, kinds, core);
+        }
+        let what = tr("Run Python that will: {}").replace("{}", &needed.iter().map(Change::label).collect::<Vec<_>>().join("; "));
+        self.session.asking = Some(Asking { kinds: needed, what, detail: code.clone() });
+        self.session.rev += 1;
+        self.pending = Some(Pending::Code { code, kinds });
+    }
+
+    /// Start `code` in the sandbox the scripts of the vault run in. It reads without
+    /// asking, and may make the changes of the kinds `kinds` and of those that are allowed;
+    /// before any other it asks.
+    fn start(&mut self, code: String, kinds: Vec<Ask>, core: &mut Core) {
+        let Some(vault) = core.vault.folder().map(Path::to_path_buf) else {
+            return self.answer_tool(Err("No vault is open.".into()));
+        };
+        self.codes += 1;
+        // (a name no file of a vault has: folders that start with a dot are not listed)
+        let key = PathBuf::from(".agent").join(format!("python-{}.py", self.codes));
+        let may = Change::PYTHON.iter().filter(|(kind, change)| kinds.contains(kind) || self.allowed.has(*change)).map(|(kind, _)| *kind).collect();
+        let wake = core.wake;
+        let started = notes_script::scripts_mut(core).map(|scripts| scripts.run_code(key.clone(), code.clone(), &vault, None, Gate::Agent { may }, wake));
+        match started {
+            Some(()) => self.pending = Some(Pending::Python { key, code }),
+            None => self.answer_tool(Err("Python is not available in this build of the app.".into())),
+        }
+    }
+
+    /// Look at the code that runs for the turn: it is over (the model gets what it
+    /// printed), or it waits for the user (the session asks them), or it runs on.
+    fn watch(&mut self, core: &mut Core) {
+        if let Some(Pending::Classify { asked, .. }) = &self.pending
+            && let Some(answer) = asked.taken()
+            && let Some(Pending::Classify { code, .. }) = self.pending.take()
+        {
+            // (an answer that is none, or cannot be read: nothing is known of the code)
+            return self.classified(code, answer.and_then(Result::ok), core);
+        }
+        let Some(Pending::Python { key, code }) = &self.pending else { return };
+        let Some(run) = notes_script::run_of(core, key) else {
+            return self.answer_tool(Err("The code was stopped.".into()));
+        };
+        let s = &mut self.session;
+        match &run.state {
+            notes_script::State::Running => {
+                if s.asking.is_some() || s.input.is_some() {
+                    (s.asking, s.input) = (None, None);
+                    s.rev += 1;
+                }
+            }
+            notes_script::State::Asking(what) => {
+                if s.asking.is_none() {
+                    // (a change the code was not found to make, or one the user allowed once already)
+                    let kinds = run.asking.map(Change::of).into_iter().collect();
+                    s.asking = Some(Asking { kinds, what: what.clone(), detail: code.clone() });
+                    s.rev += 1;
+                }
+            }
+            notes_script::State::Input(question) => {
+                if s.input.as_ref() != Some(question) {
+                    s.input = Some(question.clone());
+                    s.rev += 1;
+                }
+            }
+            over => {
+                let printed = run.text().to_string();
+                let given = match over {
+                    notes_script::State::Done if printed.trim().is_empty() => Ok("(The code ran, and printed nothing.)\n".to_string()),
+                    notes_script::State::Done => Ok(printed),
+                    notes_script::State::Stopped => Err(format!("{printed}\n[The user stopped the code.]\n")),
+                    // (its traceback is the end of what it printed; what else went wrong is said)
+                    notes_script::State::Failed(why) => Err(format!("{printed}\n{why}").trim_end().to_string() + "\n"),
+                    _ => Err(printed),
+                };
+                let key = key.clone();
+                if let Some(scripts) = notes_script::scripts_mut(core) {
+                    scripts.runs.take(&key);
+                }
+                self.answer_tool(given);
+            }
+        }
+    }
+
     /// Take in what was answered since the last look, answer the tools the model called,
     /// and look again for an endpoint that was out of reach, where that is due.
-    fn take_in(&mut self, core: &Core, now: Instant, docs: &dyn Docs, out: &mut Vec<Effect>) {
+    fn take_in(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        self.allowed.follow(core.vault.folder());
+        for key in std::mem::take(&mut self.orphans) {
+            if let Some(scripts) = notes_script::scripts_mut(core) {
+                scripts.runs.take(&key);
+            }
+        }
         if let Some(listed) = self.listing.as_ref().and_then(Asked::taken) {
             self.listing = None;
             // (what was asked may be another endpoint than the agent's — the fields of the
@@ -346,8 +633,20 @@ impl Agent {
                 _ => (self.reach, self.probe_at) = (Reach::Reachable, None),
             }
         }
-        while let Some(up) = self.turn.as_ref().and_then(turn::Turn::next) {
-            self.take(up, core, now, docs);
+        self.watch(core);
+        // (one tool at a time: the next thing the turn tells waits for the answer to this one)
+        while self.pending.is_none()
+            && let Some(up) = self.turn.as_ref().and_then(turn::Turn::next)
+        {
+            self.take(up, core, now, docs, out);
+        }
+        if self.running() {
+            if self.session.asking.is_some() || self.session.input.is_some() {
+                // (the user's time is not the turn's)
+                self.turn_until = None;
+            } else if now >= *self.turn_until.get_or_insert(now + MAX_TURN) {
+                self.end_turn(State::Failed(tr("Stopped: the turn took longer than {} minutes.").replace("{}", &(MAX_TURN.as_secs() / 60).to_string())));
+            }
         }
         if matches!(self.reach, Reach::Unreachable(_)) && self.probe.is_none() {
             if self.probe_at.is_none_or(|due| due <= now) {
@@ -359,7 +658,7 @@ impl Agent {
         }
     }
 
-    fn take(&mut self, up: turn::Up, core: &Core, now: Instant, docs: &dyn Docs) {
+    fn take(&mut self, up: turn::Up, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let s = &mut self.session;
         match up {
             turn::Up::Text(text) => {
@@ -367,14 +666,7 @@ impl Agent {
                 s.grow(text, false);
             }
             turn::Up::Thinking(text) => s.grow(text, true),
-            turn::Up::Call { name, args } => {
-                let result = tools::run(core, docs, &name, &args);
-                if let Some(turn) = &self.turn {
-                    turn.answer(result.clone());
-                }
-                s.items.push(Item::Tool(ToolUse { name, args, result: Some(result) }));
-                s.rev += 1;
-            }
+            turn::Up::Call { name, args } => self.call(name, args, core, docs, out),
             turn::Up::Step { messages, usage } => {
                 s.history.extend(messages);
                 s.partial.clear();
@@ -382,14 +674,10 @@ impl Agent {
                 s.rev += 1;
                 self.reach = Reach::Reachable;
             }
-            turn::Up::Done => {
-                self.turn = None;
-                s.end(State::Idle);
-            }
+            turn::Up::Done => self.end_turn(State::Idle),
             turn::Up::Failed(f) => {
-                self.turn = None;
                 let why = if f.why.is_empty() { tr("The endpoint did not answer.").to_string() } else { f.why };
-                s.end(State::Failed(why.clone()));
+                self.end_turn(State::Failed(why.clone()));
                 if f.unreachable {
                     self.lost(why, now);
                 }
@@ -409,6 +697,16 @@ impl notes_core::agent::Host for Agent {
     }
 }
 
+/// Ask the scripts of `core` (`notes_script::Scripts`), which are handed the core meanwhile:
+/// for what they do on it for a run of the agent's code.
+fn with_scripts<R>(core: &mut Core, f: impl FnOnce(&mut Scripts, &mut Core) -> R) -> Option<R> {
+    let mut host = core.scripts.take()?;
+    let any: &mut dyn Any = host.as_mut();
+    let done = any.downcast_mut::<Scripts>().map(|scripts| f(scripts, core));
+    core.scripts = Some(host);
+    done
+}
+
 /// `core` has an agent from now on: an `Agent` of its own, with no endpoint yet (`Agent::configure`).
 pub fn install(core: &mut Core) {
     core.agent = Some(Box::new(Agent::default()));
@@ -424,6 +722,17 @@ pub fn agent(core: &Core) -> Option<&Agent> {
 pub fn agent_mut(core: &mut Core) -> Option<&mut Agent> {
     let host: &mut dyn Any = core.agent.as_deref_mut()?;
     host.downcast_mut()
+}
+
+/// Tell the agent of `core` something it does on the core: the user's word on a change
+/// (`Agent::decide`), their answer to its code (`Agent::answer`). It is handed the core
+/// meanwhile, as in `Core::tick`.
+pub fn with_agent<R>(core: &mut Core, f: impl FnOnce(&mut Agent, &mut Core) -> R) -> Option<R> {
+    let mut host = core.agent.take()?;
+    let any: &mut dyn Any = host.as_mut();
+    let done = any.downcast_mut::<Agent>().map(|agent| f(agent, core));
+    core.agent = Some(host);
+    done
 }
 
 #[cfg(test)]

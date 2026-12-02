@@ -2,8 +2,11 @@
 //! thread the core lives on (`crate::Agent::pump`), on the public interface of the core, as
 //! a command of the user's is.
 //!
-//! So far the three that only read: `glob`, `search`, `read`. What a tool gives back is
-//! text, cut to a bound with a line that says so: one call cannot fill the context.
+//! Three only read: `glob`, `search`, `read` (`run`). Two change the vault, and are asked
+//! for first (`crate::allow`): `edit` replaces a text in a file (`plan_edit` says what would
+//! be done, `crate::Agent` does it once it may), and `run_python` runs code in the sandbox
+//! the scripts of a vault run in. What a tool gives back is text, cut to a bound with a
+//! line that says so: one call cannot fill the context.
 use notes_core::app::Core;
 use notes_core::paths::{inside, rel_str};
 use notes_core::vault::Docs;
@@ -19,7 +22,7 @@ pub struct Tool {
 }
 
 /// The tools there are.
-pub const TOOLS: [Tool; 3] = [
+pub const TOOLS: [Tool; 5] = [
     Tool {
         name: "glob",
         description: "List the notes and files of the vault whose path matches a pattern. `*` is any run of characters in a name, `?` one character, `**` any run of folders: `**/*.md` is every note, `Projects/**` everything under Projects. Paths are relative to the vault.",
@@ -48,7 +51,7 @@ pub const TOOLS: [Tool; 3] = [
     },
     Tool {
         name: "read",
-        description: "Read a note or a text file of the vault, with line numbers. Long files are given in parts: ask for the next with `offset`.",
+        description: "Read a note or a text file of the vault, with line numbers. Long files are given in parts: ask for the next with `offset`. A skill is read the same way, under the path `skill:<name>`.",
         parameters: || {
             json!({
                 "type": "object",
@@ -58,6 +61,33 @@ pub const TOOLS: [Tool; 3] = [
                     "limit": {"type": "integer", "description": "How many lines at most (400 where not given)"},
                 },
                 "required": ["path"],
+            })
+        },
+    },
+    Tool {
+        name: "edit",
+        description: "Replace a text in a note or text file of the vault. `old` must be in the file exactly as given (blanks and line breaks included, without the line numbers `read` shows) and only once, unless `all` is true. To make a new file, give its path, an empty `old`, and its text as `new`. The user may be asked before the change is made.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The path in the vault"},
+                    "old": {"type": "string", "description": "The text to replace; empty to make a new file"},
+                    "new": {"type": "string", "description": "The text that takes its place"},
+                    "all": {"type": "boolean", "description": "Replace every place `old` is at, not only one"},
+                },
+                "required": ["path", "old", "new"],
+            })
+        },
+    },
+    Tool {
+        name: "run_python",
+        description: "Run Python code in a sandbox with the module `vault`, and get back what it printed. For everything the other tools cannot do, and for work over many files: properties, tags, backlinks, tasks, bases, canvases, renaming and moving. No packages, no network. Read the skill `skill:vault-python` before the first use. Before it runs, the app works out what the code would change, and asks the user where that is not allowed yet.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {"code": {"type": "string", "description": "The code to run. It starts with `import vault`, and prints what you want to know."}},
+                "required": ["code"],
             })
         },
     },
@@ -75,11 +105,11 @@ pub const MAX_READ_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 48 << 10;
 
 /// What the model asked for, and could not have: told to it, not to the user.
-type Refused = String;
+pub type Refused = String;
 
-/// Do what the tool `name` is asked with `args`, and give its answer: text for the model. An
-/// error is one for the model too (a file that is not there, an argument that is missing):
-/// it goes on with that.
+/// Do what the tool `name`, one that only reads, is asked with `args`, and give its answer:
+/// text for the model. An error is one for the model too (a file that is not there, an
+/// argument that is missing): it goes on with that.
 pub fn run(core: &Core, docs: &dyn Docs, name: &str, args: &Map<String, Value>) -> Result<String, Refused> {
     let text = match name {
         "glob" => glob(core, text_arg(args, "pattern")?),
@@ -95,6 +125,8 @@ pub fn summary(name: &str, args: &Map<String, Value>) -> String {
     let main = match name {
         "glob" => "pattern",
         "search" => "query",
+        // (its first line says what it is about, as far as one line can)
+        "run_python" => return format!("{name} {}", args.get("code").and_then(Value::as_str).and_then(|c| c.lines().find(|l| !l.trim().is_empty() && l.trim() != "import vault")).unwrap_or_default().trim()).trim_end().to_string(),
         _ => "path",
     };
     match args.get(main).and_then(Value::as_str) {
@@ -138,7 +170,7 @@ fn rel_arg(text: &str) -> Result<PathBuf, Refused> {
 }
 
 /// `text`, cut to what a tool may give, at the end of a line where there is one.
-fn bounded(mut text: String) -> String {
+pub fn bounded(mut text: String) -> String {
     if text.len() <= MAX_BYTES {
         return text;
     }
@@ -208,15 +240,21 @@ fn search(core: &Core, query: &str, within: Option<&str>, limit: Option<usize>) 
 }
 
 fn read(core: &Core, docs: &dyn Docs, path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<String, Refused> {
-    let rel = rel_arg(path)?;
-    let text = file_text(core, docs, &rel)?;
+    // (a skill, which is no file, or a file of the vault)
+    let (name, text) = match crate::skills::read(path) {
+        Some(skill) => (path.trim().to_string(), skill?),
+        None => {
+            let rel = rel_arg(path)?;
+            (rel_str(&rel), file_text(core, docs, &rel)?)
+        }
+    };
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
-        return Ok(format!("“{}” is empty.\n", rel_str(&rel)));
+        return Ok(format!("“{name}” is empty.\n"));
     }
     let first = offset.unwrap_or(1).max(1);
     if first > lines.len() {
-        return Err(format!("“{}” has {} lines: there is no line {first}.", rel_str(&rel), lines.len()));
+        return Err(format!("“{name}” has {} lines: there is no line {first}.", lines.len()));
     }
     let count = limit.unwrap_or(READ_LINES).clamp(1, MAX_READ_LINES);
     let last = (first - 1 + count).min(lines.len());
@@ -246,6 +284,92 @@ fn file_text(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<String, Refused
     }
 }
 
+/// A change `edit` was asked for, worked out and not made yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub rel: PathBuf,
+    /// what the file holds once it is made
+    pub text: String,
+    /// the file is not there yet: it is made
+    pub creates: bool,
+    /// how many places are replaced
+    pub places: usize,
+    /// what is replaced by what, as given
+    pub old: String,
+    pub new: String,
+}
+
+impl Edit {
+    /// The kind of change it is: an edit of a script is asked for on its own.
+    pub fn kind(&self) -> crate::Change {
+        if notes_core::script::is_script(&self.rel) { crate::Change::EditScript } else { crate::Change::Edit }
+    }
+
+    /// One line that says what it does, for the user who is asked.
+    pub fn what(&self) -> String {
+        let path = rel_str(&self.rel);
+        notes_core::i18n::tr(if self.creates { "Create “{}”" } else { "Edit “{}”" }).replace("{}", &path)
+    }
+
+    /// The change, as the user is shown it: the lines that go, and the lines that come.
+    pub fn change(&self) -> String {
+        let marked = |mark: char, text: &str| text.lines().map(|l| format!("{mark} {l}\n")).collect::<String>();
+        let mut shown = marked('-', &self.old) + &marked('+', &self.new);
+        if self.places > 1 {
+            shown.push_str(&format!("({} places)\n", self.places));
+        }
+        shown
+    }
+
+    /// What the model is told once it is made.
+    pub fn done(&self) -> String {
+        let path = rel_str(&self.rel);
+        match (self.creates, self.places) {
+            (true, _) => format!("Created “{path}”.\n"),
+            (false, 1) => format!("Edited “{path}”.\n"),
+            (false, n) => format!("Edited “{path}” in {n} places.\n"),
+        }
+    }
+}
+
+/// What `edit` would do, asked with `args`: nothing is changed here. Refused where the text
+/// to replace is not in the file, or is there more than once and not all of it is meant.
+pub fn plan_edit(core: &Core, docs: &dyn Docs, args: &Map<String, Value>) -> Result<Edit, Refused> {
+    let path = text_arg(args, "path")?;
+    let rel = rel_arg(path)?;
+    // (line ends are the file's own business: a text is compared and held with `\n`)
+    let unix = |t: &str| t.replace("\r\n", "\n");
+    let (old, new) = (unix(opt_text(args, "old")?.unwrap_or_default()), unix(text_arg(args, "new")?));
+    let all = match args.get("all") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("The argument “all” must be true or false.".into()),
+    };
+    let there = core.vault.note(&rel).is_some() || core.vault.files.iter().any(|f| f == &rel);
+    if !there {
+        if core.vault.folders.iter().any(|f| f == &rel) {
+            return Err(format!("“{path}” is a folder."));
+        }
+        if !old.is_empty() {
+            return Err(format!("There is no “{path}” in the vault. Use glob to find it; to make it, give an empty `old`."));
+        }
+        return Ok(Edit { rel, text: new.clone(), creates: true, places: 0, old, new });
+    }
+    if old.is_empty() {
+        return Err(format!("“{path}” is there already, and `old` is empty: give the text to replace."));
+    }
+    if old == new {
+        return Err("`old` and `new` are the same: nothing would change.".into());
+    }
+    let text = unix(&file_text(core, docs, &rel)?);
+    let places = text.matches(old.as_str()).count();
+    match places {
+        0 => Err(format!("`old` is not in “{path}” as given. It must match exactly, blanks and line breaks included, and without the line numbers `read` shows. Read the file again.")),
+        n if n > 1 && !all => Err(format!("`old` is in “{path}” {n} times. Give more of the text around the place you mean, or set `all` to replace every one.")),
+        _ => Ok(Edit { text: text.replace(old.as_str(), &new), rel, creates: false, places, old, new }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +394,8 @@ mod tests {
         assert!(opt_count(args, "bad").is_err() && opt_count(args, "worse").is_err());
         assert_eq!(summary("read", json!({"path": "a.md"}).as_object().unwrap()), "read a.md");
         assert_eq!(summary("glob", &Map::new()), "glob");
+        assert_eq!(summary("run_python", json!({"code": "import vault\n\nprint(vault.tags())\n"}).as_object().unwrap()), "run_python print(vault.tags())");
+        assert_eq!(summary("run_python", &Map::new()), "run_python");
     }
 
     #[test]

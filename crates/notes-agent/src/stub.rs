@@ -235,6 +235,11 @@ pub mod openai {
         format!("{}data: {usage}\n\ndata: [DONE]\n\n", chunk(json!({}), reason.into()))
     }
 
+    /// An answer that is not streamed: `text`, whole.
+    pub fn whole(text: &str) -> Value {
+        json!({"id": "chatcmpl-2", "object": "chat.completion", "created": 1, "model": "stub", "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}})
+    }
+
     /// The list of models, as `GET /models` gives it; `context` where the server tells one.
     pub fn models(models: &[(&str, Option<u32>)]) -> Value {
         let data: Vec<Value> = models
@@ -287,6 +292,11 @@ pub mod anthropic {
     /// The end of an answer: why it ended (`end_turn`, `tool_use`), and what it took to give.
     pub fn close(reason: &str, output: u64) -> String {
         event("message_delta", json!({"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": null}, "usage": {"output_tokens": output}})) + &event("message_stop", json!({"type": "message_stop"}))
+    }
+
+    /// An answer that is not streamed: `text`, whole.
+    pub fn whole(text: &str) -> Value {
+        json!({"id": "msg_2", "type": "message", "role": "assistant", "model": "stub", "content": [{"type": "text", "text": text}], "stop_reason": "end_turn", "stop_sequence": null, "usage": {"input_tokens": 20, "output_tokens": 5}})
     }
 
     /// The list of models, as `GET /v1/models` gives it. (It tells no context sizes.)

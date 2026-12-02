@@ -82,6 +82,8 @@ notes-tui = { path = "crates/notes-tui" }
 # the scripts of a vault: their runs and the `vault` module (the program that runs them,
 # `crates/notes-script-runner`, is no dependency of anything: Monty is linked into it alone)
 notes-script = { path = "crates/notes-script" }
+# the agent of a vault: its sessions, its tools, and the endpoint it talks to (AIPLAN.md)
+notes-agent = { path = "crates/notes-agent" }
 # the terminal frontend: ratatui draws, crossterm talks to the terminal (the backend of this
 # ratatui release for crossterm 0.29, which edtui 0.11 uses as well)
 crossterm = "0.29.0"

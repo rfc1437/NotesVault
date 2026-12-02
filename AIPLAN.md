@@ -5,9 +5,9 @@ terminal app, talks to an OpenAI- or Anthropic-compatible endpoint the user conf
 works on the vault with a small set of tools. Its instructions (`AGENTS.md`) and skills
 (`Skills/`) are files of the vault, so they travel with it like notes, templates and scripts.
 
-Status: **phase 1 built** (`crates/notes-agent`, headless: no panel, no settings yet), against
-a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either kind was
-not tried (see phase 1). Decisions marked **Taken** follow from the request, from the user's
+Status: **phases 1 and 2 built** (`crates/notes-agent`, headless: no panel, no settings yet),
+against a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either
+kind was not tried (see phase 1). Decisions marked **Taken** follow from the request, from the user's
 answers, or from how the code is built. None is open at this point.
 
 ## 1. Shape
@@ -50,7 +50,7 @@ frontend (GUI / TUI)          notes-agent                       endpoint
 | T11 | The agent is off until an endpoint is configured, and nothing of the vault is sent anywhere before the user sends a message | Local-first app |
 | T12 | The built-in skill on the `vault` module is generated from `notes_script::proto::API` | One source for runner, docs and agent; a test already checks docs against it |
 | T13 | The API key is kept in the system's own password store: Keychain (macOS), Credential Manager (Windows), Secret Service (Linux: GNOME Keyring, KWallet). Never in the vault, never in a session file; in `settings.json` only in the case of T18 | Decided by the user. The `keyring` crate (4.2) covers the three |
-| T14 | What changes the vault asks first, with four answers: **Reject** (the model is told, and goes on without it), **Allow** (this once), **Allow for session** (until this session ends), **Always allow** (for this vault, kept in the app's data folder until taken back in the settings). The last two are given per *kind* of change, never per file or per piece of code: **editing notes** · **running Python that changes the vault** · **Python that renames, moves, trashes or merges** | Decided by the user: by kinds, and not per script, which gets annoying fast. The third kind is kept apart so that allowing Python to write does not allow it to trash (proposed here; say so if two kinds are enough) |
+| T14 | What changes the vault asks first, with four answers: **Reject** (the model is told, and goes on without it), **Allow** (this once), **Allow for session** (until this session ends), **Always allow** (for this vault, kept in the app's data folder until taken back in the settings). The last two are given per *kind* of change, never per file or per piece of code. The kinds: **editing notes and files** · **editing scripts** (the `edit` tool), and for Python what it does: **creates or changes notes** · **creates or changes other files** (bases, canvases, folders) · **creates or changes scripts** · **renames or moves files** · **trashes or merges files** | Decided by the user: by kinds, and not per script, which gets annoying fast; and by what is changed (T26), so that allowing Python to write notes does not allow it to trash them, or to write code that runs later |
 | T15 | `AGENTS.md` and the skills of a vault are trusted without asking; the panel shows which were loaded | Decided by the user |
 | T16 | Sessions are JSON files in the app's data folder, per vault; one goes into the vault only when the user saves it as a note (T9) | Decided by the user. A vault that is synced or shared carries no conversations unasked |
 | T17 | Transport: an adapter of our own over the `ureq` already in the build (`rig_http::HttpClientExt`), tried first; rig's stock transport (tokio + reqwest) only if streaming or stopping is not solid in the spike | Decided by the user, on the figures of section 6. The choice stays inside one file of `notes-agent` |
@@ -62,6 +62,7 @@ frontend (GUI / TUI)          notes-agent                       endpoint
 | T23 | **Reasoning effort** is a setting: **Default**, **Low**, **Medium**, **High**. **Default** sends nothing about it; the others are put into what the kind of endpoint has for it: `reasoning_effort` for OpenAI-compatible, `output_config.effort` for Anthropic-compatible, and for Anthropic's own address what rig maps for the model (adaptive thinking where the model has it) | Requested. Sending nothing by default keeps servers working that refuse a parameter they do not know. Fixed in the spike: rig refuses its portable reasoning option for an endpoint that is only compatible, so there the parameter is written as the wire format has it |
 | T24 | Beside the model field in the settings, a button **List models** asks the endpoint, now, for its models and shows them to pick from; the one picked is put into the model field. The field stays a text field: a name can always be typed | Requested. Not every compatible server lists its models, and none should be unusable for that |
 | T25 | An endpoint that cannot be reached never holds up the app. The agent says that it is not available and takes no message meanwhile; the session stays to be read. It looks again by itself every 15 seconds, and is usable as soon as the endpoint answers. Out of reach means that no answer came at all (no such host, a refused or lost connection, a server gone silent); an endpoint that answers with an error (a refused key, an unknown model) is there: the error is shown in the session, and the agent stays usable | Decided by the user. Everything that talks to the endpoint runs on a thread of its own (a turn, the list of models, the look whether it is there), so nothing waits for it on the thread of the app |
+| T26 | Before `run_python` runs code, the app asks the model in a request of its own (one shot, not streamed) what kinds of change the code makes; that request holds the code and nothing of the conversation or the vault. The user is asked, before the code runs, for the kinds that are not allowed yet, with the code shown, and their answer is for those kinds. Code found to only read runs without a question. The classification decides what is *asked*, not what is *safe*: the sandbox holds the code to the kinds it was found to make plus those allowed, and stops at any other change to ask for it, as it does where no classification could be had. Where every kind is allowed already, nothing is classified | Decided by the user, after the way Claude Code's auto mode judges a command apart from the conversation that led to it. One request more per run of code; a classifier that is wrong or misled costs a question in the middle of a run, never a change nobody allowed |
 
 ### Open
 
@@ -82,13 +83,17 @@ None. What comes up while building is added here.
 - Results are cut to a bound (lines, bytes) with a note saying so, so that one call cannot
   fill the context.
 - Paths are relative to the vault; dot folders (`.obsidian`, `.trash`) are refused, as for scripts.
-- **Asking (T14).** Three kinds of change, each asked for and allowed on its own:
-  - *Editing notes*: `edit` asks before it changes a note, showing the change.
-  - *Python that changes the vault*: `run_python` runs without asking as long as it only
-    reads; its first call that changes something (`vault.write`, `append`, `set_property`…)
-    asks, showing the code. The answer is for the kind, not for this code.
-  - *Python that renames, moves, trashes or merges*: asked in place of the script runner's own
-    question.
+- **Asking (T14, T26).** Changes are asked for and allowed by kind:
+  - *The `edit` tool*: asks before it changes a file, showing the lines that go and come.
+    Editing a script (`.py`) is a kind of its own.
+  - *`run_python`*: the code is classified first, by a request to the model that holds only
+    the code: does it make or change notes, other files, scripts; does it rename or move;
+    does it trash or merge. Code that only reads runs at once. For the kinds not allowed
+    yet the user is asked before the code runs, showing the code and naming the kinds
+    (**Run Python that will: create or change notes; trash or merge files**). Their answer
+    is for those kinds, not for this code.
+  - The sandbox holds running code to what it was found to change: a call of another kind
+    stops it and asks for that kind, in place of the script runner's own question.
 
   The answers are **Reject**, **Allow** (this once), **Allow for session** and **Always allow**
   (this vault, until taken back in the settings). **Reject** is an answer to the model, not an
@@ -201,16 +206,38 @@ Done when: a test asks a question of the sample vault through the stub, the mode
 and the list of models arrives from the stub in both forms. **Reached**, with the exception
 named in 4.
 
-### Phase 2 — changing the vault
+### Phase 2 — changing the vault — built
 
-1. `edit` on `Command::SetText`, with the question of T14 (Reject / Allow / Allow for session /
-   Always allow, per kind) as
-   an event of the session and a command to answer it.
-2. `run_python`: runs without a script file; output, error, `ask`/`pick` and the allow
-   question as events of the session.
-3. Built-in skills, `vault-python` generated from `proto::API`, with a test that fails when
-   the API grows and the skill does not.
-4. Bounds: size of a tool result, number of turns without the user, time of a turn.
+1. ✅ `edit`, with the question of T14 (Reject / Allow / Allow for session / Always allow, per
+   kind) as a state of the session (`Session::asking`: the kind, what is wanted in a line, and
+   the lines that go and come) and a call to answer it (`Agent::decide`; a `Command` for it
+   comes with the panel). The change is worked out before anything is asked
+   (`tools::plan_edit`) and made by the path a script's `vault.write` takes
+   (`notes_script::write_file`): a note takes it as typed and is saved at once, with its
+   snapshots; another file is written whole; a missing one is made. What is always allowed
+   is kept by vault in `agent-allowed.json` in the app's data folder (`allow.rs`).
+2. ✅ `run_python`: before it runs, the code is classified by the model in a request of its
+   own (T26, `provider::classify`); the user is asked for the kinds of change that are not
+   allowed yet (`Session::asking`, with the kinds, a line that names them, and the code), and
+   a rejected piece of code never runs. It then runs in the sandbox under a name no file of
+   a vault has (`.agent/python-N.py`), with a gate of its own in `notes-script`
+   (`Gate::Agent`, the kinds it may make; `notes_script::kind_of` tells the kind of each
+   call by its function and the file it names): any other change stops it and asks, and a
+   call rejected there raises `PermissionError` in the code, which goes on. Its output and
+   traceback are the tool's answer; `vault.ask`/`vault.pick` surface as `Session::input`
+   (`Agent::answer`). A turn that ends, ends its code.
+3. ✅ Built-in skills (`skills.rs`, `crates/notes-agent/skills/*.md`): `vault-python`,
+   `vault-markdown`, `bases`, `canvas`. Their names and descriptions are in the system
+   prompt; the model reads one with `read` under the path `skill:<name>`. The functions of
+   `vault-python` are written from `proto::API`, under the heading that says what each is
+   asked for; a test fails when a function is in `API` and in none of `READS`, `CHANGES`,
+   `TAKES`, and one checks that the skill lists every function.
+4. ✅ Bounds: a tool's answer is cut at 48 KiB; the model is asked at most 50 times in a turn
+   (`MAX_ROUNDS`); a turn is ended after 30 minutes, the time it waits for the user not
+   counted (`MAX_TURN`, looked at with every frame); the code keeps the limits of a script's
+   run (memory, computing time).
+
+The tests of `run_python` start the real runner (`crates/notes-script-runner/tests/agent.rs`).
 
 ### Phase 3 — the panel in the window
 
@@ -253,7 +280,7 @@ named in 4.
 | **Dependencies.** The app has no async runtime; rig's stock transport brings tokio, reqwest and hyper | Measured (section 6); the `ureq` adapter adds no runtime and no second HTTP stack (T17) |
 | **rig moves.** 0.47 differs much from older releases and from most examples | Exact pin; rig's types stay inside `notes-agent` (`provider.rs`, `turn.rs`), the frontends see the crate's own `Session` |
 | **The endpoint is down, slow or gone** | T25: nothing waits for it on the thread of the app; the agent goes read-only and looks again by itself |
-| **Prompt injection.** A note (or a web clip in the vault) can tell the model what to do | The sandbox has no network; rename/move/trash/merge ask; edits keep snapshots; the tools reach nothing outside the vault. What remains: a misled model can still edit notes and send their text to the endpoint the user chose |
+| **Prompt injection.** A note (or a web clip in the vault) can tell the model what to do | The sandbox has no network; changes ask by kind, and trashing, moving and writing scripts are kinds of their own (T14); code is classified by a request that sees only the code (T26), and the sandbox holds it to the result; edits keep snapshots; the tools reach nothing outside the vault. What remains: a misled model can still edit notes and send their text to the endpoint the user chose |
 | **Privacy.** Note text leaves the machine | Off by default (T11); the docs and the settings section say what is sent and to whom; a local endpoint (Ollama, llama.cpp behind an OpenAI-compatible address) works the same |
 | **No password store** on some Linux machines; a keychain that asks the user on first use | T18: the key falls back to `settings.json`, owner-readable only, and the settings say so. It is then as safe as the user's account on that machine, and travels with a backup of the data folder |
 | **Compatible endpoints that are not quite** (tool calls, streaming, thinking differ between servers) | The stub replays streams of more than one server; **Test connection** checks a tool call, not only a greeting, and sends the reasoning effort chosen (T23). A server without a list of models still works: the model's name is typed (T24) |

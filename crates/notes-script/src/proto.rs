@@ -103,9 +103,60 @@ pub const API: &[(&str, &str, &str)] = &[
     ("merge", "merge(path, into)", "Append a note to another one, point the links at that, and trash the note. Asks the user."),
 ];
 
+/// The functions of `API` that change the vault without taking a file away from where it
+/// is. What kind of change a call of one makes — to a note, a script, another file — is
+/// told by `crate::kind_of`: what code of the agent's must be allowed before it makes it.
+/// Those that take files away (`rename`, `move`, `trash`, `merge`) are kinds of their own.
+pub const CHANGES: &[&str] = &[
+    "create",
+    "write",
+    "append",
+    "insert",
+    "set_property",
+    "create_folder",
+    "daily",
+    "unique_note",
+    "insert_template",
+    "toggle_task",
+    "bookmark",
+    "export_pdf",
+    "create_base",
+    "add_view",
+    "set_view",
+    "remove_view",
+    "set_base_filter",
+    "set_formula",
+    "create_canvas",
+    "canvas_add",
+    "canvas_connect",
+];
+
+/// The functions of `API` that take a file away from where it is.
+pub const TAKES: &[&str] = &["rename", "move", "trash", "merge"];
+
+/// The functions of `API` that change nothing of the vault: every other one is in `CHANGES`
+/// or `TAKES`. Named, not left over, so that a function added to `API` is put in one of the
+/// three by whoever adds it (a test checks).
+pub const READS: &[&str] = &[
+    "notes", "files", "glob", "read", "search", "resolve", "link", "backlinks", "links", "tags", "properties", "active", "ask", "pick", "folders", "exists", "info", "headings", "templates", "bookmarks", "base", "query", "base_csv", "base_markdown", "base_views", "canvas", "open",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every function of the module is known to read, to change, or to take away: what the
+    /// agent's code is asked for depends on it.
+    #[test]
+    fn every_function_reads_changes_or_takes() {
+        for (name, _, _) in API {
+            let kinds = [READS, CHANGES, TAKES].iter().filter(|k| k.contains(name)).count();
+            assert_eq!(kinds, 1, "vault.{name} must be in exactly one of READS, CHANGES and TAKES");
+        }
+        for name in READS.iter().chain(CHANGES).chain(TAKES) {
+            assert!(API.iter().any(|(n, _, _)| n == name), "{name} is no function of the module");
+        }
+    }
 
     /// The documentation of the `vault` module lists every function a script can call.
     #[test]

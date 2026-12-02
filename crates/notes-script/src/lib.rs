@@ -22,7 +22,8 @@ pub mod highlight;
 pub mod proto;
 pub mod run;
 
-pub use run::{Question, Run, Runs, State};
+pub use api::{kind_of, write_file};
+pub use run::{Ask, Gate, Question, Run, Runs, State, Verdict};
 
 /// The scripts that were run in the open vault, and how they are run: what a core holds as
 /// its `notes_core::script::Host`.
