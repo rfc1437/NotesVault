@@ -57,6 +57,9 @@ frontend (GUI / TUI)          notes-agent                       endpoint
 | T19 | A message carries, unasked, the path of the note shown and the text selected in it, as a line of its own above the input field: visible, and removable before sending | Decided by the user: "summarise this" works, and nothing goes out unseen |
 | T20 | The model: a default in the settings, and a picker in the panel that changes it for a session, listing what the endpoint offers where it tells | Decided by the user |
 | T21 | No sub-agents and no MCP servers, now or planned: this is a tool for inside the vault, and other agents exist for the rest. Web access is left out of this plan and named as a later package (section 7) | Decided by the user |
+| T22 | **Context size** is a setting: the number of tokens the model's context holds. It is our own bound — for when to compact and for the usage line — and is not sent to the endpoint. Empty means a cautious default (32 000) | Requested. The wire formats do not tell it reliably, and a local server is often started with less than the model could hold |
+| T23 | **Reasoning effort** is a setting: **Default**, **Low**, **Medium**, **High**. **Default** sends nothing about it; the others are put into what the kind of endpoint has for it (OpenAI-compatible: `reasoning_effort`; Anthropic-compatible: its thinking parameters) | Requested. Sending nothing by default keeps servers working that refuse a parameter they do not know |
+| T24 | Beside the model field in the settings, a button **List models** asks the endpoint, now, for its models and shows them to pick from; the one picked is put into the model field. The field stays a text field: a name can always be typed | Requested. Not every compatible server lists its models, and none should be unusable for that |
 
 ### Open
 
@@ -127,8 +130,8 @@ None. What comes up while building is added here.
 | Copy | A message, or a code block of it |
 | Insert into note | An answer, or a block of it, at the cursor of the note shown |
 | Save as note | The session as Markdown: messages under headings, tool calls as folded callouts, mermaid and code as they are |
-| Compaction | When the context nears the model's limit, older turns are replaced by a summary; also on `/compact` |
-| Usage | Tokens of the session in the panel's foot, where the endpoint tells them |
+| Compaction | When the context nears the context size of the settings (T22), older turns are replaced by a summary; also on `/compact` |
+| Usage | Tokens of the session in the panel's foot, where the endpoint tells them, and how much of the context size (T22) is filled |
 | Errors | An endpoint's error is shown in the session with **Retry**; rate limits are retried with a wait |
 | Links | `[[Note]]`, `#tag` and web links in an answer are clicked as in a note |
 | Queued message | A message sent while a turn runs is sent when it ends |
@@ -136,18 +139,39 @@ None. What comes up while building is added here.
 ### Settings
 
 A section **AI agent** in the settings of both frontends: the kind of endpoint (OpenAI-compatible
-/ Anthropic-compatible), base URL, API key, model, a **Test connection** button, and what is always allowed in this
+/ Anthropic-compatible), base URL, API key, model with a **List models** button beside it,
+context size, reasoning effort, a **Test connection** button, and what is always allowed in this
 vault (T14), each with a way to take it back. The key is typed into the settings and handed to
 the system's password store (T13); the settings file holds only that there is one — or, on
 Linux without such a store, the key itself (T18), and the section says so. Empty
 base URL: the agent's panel says how to set it up, and nothing else of the agent is shown.
 
+- **List models (T24).** The button sends one request for the endpoint's list of models
+  (`GET <base URL>/models`, in the form of the kind chosen), with the base URL and the key as
+  they stand in the fields at that moment, saved or not. Nothing is cached: every press asks
+  again. The answer opens as a list under the field, with a filter to type into; choosing a
+  line puts its id into the model field and closes the list, `Esc` closes it and leaves the
+  field alone. While the request runs the button shows it and the settings stay usable; an
+  error (no such address, key refused, a server without a list) is shown in the list's place,
+  and the field can still be typed into. Disabled while the base URL is empty. The request is
+  the one the panel's picker uses (T20).
+- **Context size (T22).** A number of tokens. Compaction and the usage line go by it; it is
+  never sent. Where the list of models tells a context size for the model picked (some servers
+  do), it is put into the field along with the name, and can be changed after.
+- **Reasoning effort (T23).** A choice of **Default**, **Low**, **Medium**, **High**.
+  **Default** leaves the request as it is. The exact parameters per kind of endpoint are fixed
+  in the spike, against rig 0.47.1 and the stub; a server that refuses them answers with an
+  error the session shows, and **Test connection** sends the effort chosen, so that this is
+  seen in the settings and not in the first conversation.
+- Model, context size and effort belong to an endpoint and are kept with it; the panel's
+  picker (T20) changes the model for a session and leaves the other two as set.
+
 ## 4. Parts to do
 
 ### Phase 1 — spike: the loop, headless
 
-1. `crates/notes-agent` with rig (`=0.47.1`): endpoint config, worker thread, events over a
-   channel with `wake()`.
+1. `crates/notes-agent` with rig (`=0.47.1`): endpoint config (kind, base URL, model, context
+   size, reasoning effort), worker thread, events over a channel with `wake()`.
 2. The read-only tools (`glob`, `search`, `read`), answered on the calling thread through a
    `Host`-like trait in `notes_core` (as `notes_core::script::Host`).
 3. A stub endpoint for tests (a local listener that replays recorded streams of both wire
@@ -155,9 +179,14 @@ base URL: the agent's panel says how to set it up, and nothing else of the agent
 4. The `ureq` adapter (T17): streaming and stopping proven against the stub and one real
    endpoint of each kind, or the fallback taken and noted here. The key read from the system's password store, or from `settings.json` on Linux
    without one (T13, T18).
+5. Listing the endpoint's models (T24) as a request of the crate, off the UI thread, answered
+   as an event; the stub serves a list in both forms, one with context sizes and one without.
+6. Reasoning effort (T23) put into the request for both kinds; a test reads what the stub
+   received for each value, and that **Default** adds nothing.
 
 Done when: a test asks a question of the sample vault through the stub, the model calls
-`search` and `read`, and the streamed answer arrives as events — for both kinds of endpoint.
+`search` and `read`, and the streamed answer arrives as events — for both kinds of endpoint;
+and the list of models arrives from the stub in both forms.
 
 ### Phase 2 — changing the vault
 
@@ -174,7 +203,8 @@ Done when: a test asks a question of the sample vault through the stub, the mode
 
 1. `RightView::Agent`, the input field, the session drawn with `md::render` (mermaid, tables,
    links), tool calls folded, stop.
-2. Settings section and **Test connection**.
+2. Settings section: the fields, context size and reasoning effort, **List models** beside the
+   model field with its list to pick from (T24), and **Test connection**.
 3. `AGENTS.md` and `Skills/` of the vault, reloaded when they change; the panel shows what is
    loaded (T15).
 4. `@` mentions, slash commands, the context line (T19), the model picker (T20).
@@ -186,13 +216,15 @@ Done when: a test asks a question of the sample vault through the stub, the mode
 
 1. Persisting rig's `Conversation` per vault in the data folder (T16); list, resume, rename, delete.
 2. Edit-and-resend, retry.
-3. Compaction and the usage line.
+3. Compaction and the usage line, both by the context size of the settings (T22).
 4. A vault that is switched or closed ends its running turn and keeps its session.
 
 ### Phase 5 — terminal, docs
 
 1. The panel in the TUI: `RightView::Agent`, input with the editor widget, the session as a
-   page (`read::output_page`'s way), the same commands and keys in the key table.
+   page (`read::output_page`'s way), the same commands and keys in the key table. The
+   settings section with the same fields; **List models** as a key on the model field that
+   opens the list as a picker.
 2. `TUIGAP.md`: mermaid in a session is the line that names it, as in notes; whatever else
    differs.
 3. `docs/features/agent.md` (set-up, what leaves the machine, tools, `AGENTS.md`, skills,
@@ -208,7 +240,8 @@ Done when: a test asks a question of the sample vault through the stub, the mode
 | **Prompt injection.** A note (or a web clip in the vault) can tell the model what to do | The sandbox has no network; rename/move/trash/merge ask; edits keep snapshots; the tools reach nothing outside the vault. What remains: a misled model can still edit notes and send their text to the endpoint the user chose |
 | **Privacy.** Note text leaves the machine | Off by default (T11); the docs and the settings section say what is sent and to whom; a local endpoint (Ollama, llama.cpp behind an OpenAI-compatible address) works the same |
 | **No password store** on some Linux machines; a keychain that asks the user on first use | T18: the key falls back to `settings.json`, owner-readable only, and the settings say so. It is then as safe as the user's account on that machine, and travels with a backup of the data folder |
-| **Compatible endpoints that are not quite** (tool calls, streaming, thinking differ between servers) | The stub replays streams of more than one server; **Test connection** checks a tool call, not only a greeting |
+| **Compatible endpoints that are not quite** (tool calls, streaming, thinking differ between servers) | The stub replays streams of more than one server; **Test connection** checks a tool call, not only a greeting, and sends the reasoning effort chosen (T23). A server without a list of models still works: the model's name is typed (T24) |
+| **A context size set wrong.** Too high, and the endpoint refuses a request before we compact; too low, and turns are summarised early | The default is cautious; the size is taken from the list of models where it tells one; an endpoint's "context too long" error compacts and retries once |
 | **Scope of "a proper agent"** | The table of chat features above is the scope; T21 and section 7 name what is left out |
 | **Parity of the two frontends** | The session and its events are the crate's; a frontend only draws them. Gaps go into `TUIGAP.md` |
 
