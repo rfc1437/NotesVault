@@ -120,6 +120,20 @@ pub enum Command {
     AgentAnswer(String),
     /// Ask this model from the next message of the session on; empty: the one of the settings.
     AgentModel(String),
+    /// Go on with the session of the agent that is kept under this name, in place of the
+    /// one there is (which is kept).
+    AgentResume(String),
+    /// The session kept under the name `id` is called `title` from now on.
+    AgentRename { id: String, title: String },
+    /// The session kept under this name is kept no longer.
+    AgentDelete(String),
+    /// Ask again for the answer to the last message of the user.
+    AgentRetry,
+    /// The message of the user at place `item` of the session is `text` instead, and is
+    /// sent again: what came after it is gone.
+    AgentResend { item: usize, text: String },
+    /// Summarise the older turns of the session now, to make room in the model's context.
+    AgentCompact,
     /// Save the session of the agent as a note of the vault, and show it.
     AgentSaveNote,
     /// Insert what the agent answered last into the note shown, before line `at` (none: at
@@ -164,6 +178,8 @@ pub fn catalogue() -> Vec<Entry> {
         e("Scripts: Stop running script", String::new(), Command::StopScript(None)),
         e("Agent: New session", String::new(), Command::AgentNew),
         e("Agent: Stop", String::new(), Command::AgentStop),
+        e("Agent: Retry last message", String::new(), Command::AgentRetry),
+        e("Agent: Summarise older turns", String::new(), Command::AgentCompact),
         e("Agent: Save session as note", String::new(), Command::AgentSaveNote),
         e("Agent: Insert last answer into note", String::new(), Command::AgentInsert { at: None }),
     ]

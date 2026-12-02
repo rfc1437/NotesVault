@@ -40,6 +40,7 @@ pub mod key;
 pub mod message;
 mod provider;
 pub mod skills;
+pub mod store;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]
 pub mod stub;
@@ -61,9 +62,10 @@ pub const AGENTS_MD: &str = "AGENTS.md";
 pub const MAX_TURN: Duration = Duration::from_secs(30 * 60);
 
 /// How a session stands.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
     /// nothing runs: a message can be sent
+    #[default]
     Idle,
     /// the model is asked, answers, or waits for a tool
     Running,
@@ -74,7 +76,7 @@ pub enum State {
 }
 
 /// A tool the model called, as it is shown.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ToolUse {
     pub name: String,
     pub args: Map<String, Value>,
@@ -90,7 +92,7 @@ impl ToolUse {
 }
 
 /// One piece of a session, in the order they came.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Item {
     /// what the user sent
     User(String),
@@ -116,7 +118,13 @@ pub struct Asking {
 }
 
 /// A conversation with the model: what a frontend draws.
+#[derive(Default)]
 pub struct Session {
+    /// the name it is kept under (`store`); empty before its first message
+    pub id: String,
+    /// what it is called in the list of sessions: the start of its first message, or what
+    /// the user called it
+    pub title: String,
     pub items: Vec<Item>,
     pub state: State,
     /// counted with every change of what is shown of it
@@ -128,17 +136,20 @@ pub struct Session {
     /// the turn waits for the user's answer to what its Python asks (`vault.ask`,
     /// `vault.pick`; `Agent::answer`)
     pub input: Option<Question>,
+    /// the vault it is of: where it is kept by
+    vault: Option<PathBuf>,
     /// the conversation as the model is sent it
     history: Vec<Message>,
+    /// where each message of the user begins: its place in `items`, and how long `history`
+    /// was before it. What a message is sent again from (`Agent::resend`).
+    marks: Vec<(usize, usize)>,
+    /// what was said before the turns `history` holds, where older ones were summarised
+    /// (`Agent::compact`), and the place in `items` up to which that is
+    summary: Option<String>,
+    summarised: usize,
     /// what the model answered in the request that runs, which `history` holds only once
     /// that is answered whole
     partial: String,
-}
-
-impl Default for Session {
-    fn default() -> Session {
-        Session { items: vec![], state: State::Idle, rev: 0, usage: Usage::default(), asking: None, input: None, history: vec![], partial: String::new() }
-    }
 }
 
 impl Session {
@@ -289,6 +300,20 @@ pub enum KeyState {
     Unavailable(String),
 }
 
+/// The older turns of the session are being summarised (`Agent::compact`).
+struct Compacting {
+    asked: Asked<Result<String, provider::Failure>>,
+    /// the message that is sent once that is done: the one that found the context full
+    then: Option<String>,
+}
+
+/// How full the model's context may be, in hundredths, before the older turns of a session
+/// are summarised ahead of the next message.
+pub const COMPACT_AT: u64 = 80;
+
+/// How long the title a session is given from its first message is at most.
+const TITLE: usize = 60;
+
 /// What the tool that is being answered waits for.
 enum Pending {
     /// the user's word on this edit
@@ -334,6 +359,11 @@ pub struct Agent {
     /// a test of the connection, as last asked for
     pub tested: Tested,
     testing: Option<Asked<Result<String, provider::Failure>>>,
+    /// the session has changes its file does not hold yet (`persist`)
+    unsaved: bool,
+    /// the session a vault opens with is brought back with the next frame (`setup`, `clear`)
+    restore: bool,
+    compacting: Option<Compacting>,
     /// what it may change without asking
     pub allowed: allow::Allowed,
     pending: Option<Pending>,
@@ -394,9 +424,21 @@ impl Agent {
         }
     }
 
-    /// A turn runs.
+    /// A turn runs, or the session is being summarised for the turn to come.
     pub fn running(&self) -> bool {
-        self.turn.is_some()
+        self.turn.is_some() || self.compacting.is_some()
+    }
+
+    /// The conversation fills so much of the model's context that its older turns are
+    /// summarised before the next message (`COMPACT_AT`).
+    pub fn full(&self) -> bool {
+        self.session.usage.context.is_some_and(|used| used * 100 >= u64::from(self.endpoint.context()) * COMPACT_AT)
+    }
+
+    /// The message of the user at place `item` of the session can be sent again
+    /// (`resend`): it was sent in this session, after its older turns were last summarised.
+    pub fn can_resend(&self, item: usize) -> bool {
+        self.session.marks.iter().any(|(at, _)| *at == item)
     }
 
     /// The user sends `text`: the model is asked to go on from it. False where nothing was
@@ -416,21 +458,182 @@ impl Agent {
             return false;
         }
         let composed = message::compose(core, text, note, selection);
+        let full = self.full();
         let s = &mut self.session;
+        if s.id.is_empty() {
+            // (kept from its first message on, under the time it began and by how it began)
+            s.id = store::new_id();
+            let line = text.lines().next().unwrap_or_default();
+            s.title = if line.chars().count() > TITLE { line.chars().take(TITLE - 1).chain(['…']).collect() } else { line.to_string() };
+        }
+        s.vault = core.vault.folder().map(Path::to_path_buf);
         s.items.push(Item::User(text.to_string()));
-        s.history.push(Message::user(composed));
         s.state = State::Running;
         s.rev += 1;
+        // a context that is nearly full is made room in first
+        if full && self.summarise(Some(composed.clone()), core.wake) {
+            return true;
+        }
+        self.begin(composed, core);
+        true
+    }
+
+    /// Ask the model to go on from `composed`, the message of the user the session shows last.
+    fn begin(&mut self, composed: String, core: &Core) {
+        let s = &mut self.session;
+        let item = s.items.iter().rposition(|i| matches!(i, Item::User(_))).unwrap_or(0);
+        s.marks.push((item, s.history.len()));
+        s.history.push(Message::user(composed));
+        s.state = State::Running;
         let history = s.history.clone();
         self.turn = Some(turn::Turn::start(&self.asked_endpoint(), &self.key, history, turn::preamble(core), core.wake));
-        self.turn_until = None;
+        (self.turn_until, self.unsaved) = (None, true);
+    }
+
+    /// The message of the user at place `item` of the session is `text`, and is sent again:
+    /// what came after it is gone from the session. False where it cannot be (`can_resend`,
+    /// and all that keeps `send` from sending).
+    pub fn resend(&mut self, item: usize, text: &str, core: &Core) -> bool {
+        let Some((_, before)) = self.session.marks.iter().copied().find(|(at, _)| *at == item) else { return false };
+        if text.trim().is_empty() || self.running() || !self.available() {
+            return false;
+        }
+        let s = &mut self.session;
+        s.items.truncate(item);
+        s.history.truncate(before);
+        s.marks.retain(|(at, _)| *at < item);
+        s.usage = Usage::default();
+        self.send(text, core)
+    }
+
+    /// Ask again for the answer to the last message of the user.
+    pub fn retry(&mut self, core: &Core) -> bool {
+        let Some((item, _)) = self.session.marks.last().copied() else { return false };
+        let Some(Item::User(text)) = self.session.items.get(item).cloned() else { return false };
+        self.resend(item, &text, core)
+    }
+
+    /// Summarise the older turns of the session now, to make room in the model's context:
+    /// the model is sent the summary in their place from then on. The session shows all
+    /// that was said as before. False where there is nothing to summarise, or a turn runs.
+    pub fn compact(&mut self, core: &Core) -> bool {
+        !self.running() && self.available() && self.summarise(None, core.wake)
+    }
+
+    /// Start to summarise what the model holds of the session; `then` is the message sent
+    /// once that is done. False where there is nothing to summarise.
+    fn summarise(&mut self, then: Option<String>, wake: fn()) -> bool {
+        let s = &self.session;
+        // (all that was said since the last summary, but the message that waits to be sent)
+        let upto = if then.is_some() { s.items.len().saturating_sub(1) } else { s.items.len() };
+        let said = Self::markdown_of(s.items.get(s.summarised..upto).unwrap_or_default());
+        if said.trim().is_empty() || s.history.len() < 2 {
+            return false;
+        }
+        let transcript = match &s.summary {
+            Some(before) => format!("## {}\n\n{before}\n\n{said}", tr("Summary of what was said before")),
+            None => said,
+        };
+        let (endpoint, key) = (self.asked_endpoint(), self.key.clone());
+        let asked = Asked::ask(move |http| async move { provider::summarise(&endpoint, &key, http, &transcript).await }, wake);
+        self.compacting = Some(Compacting { asked, then });
+        self.session.state = State::Running;
+        self.session.rev += 1;
         true
+    }
+
+    /// The summary is there (or why there is none): it takes the place of what the model
+    /// held of the session, and the message that waited for it is sent.
+    fn summarised(&mut self, summary: Option<Result<String, provider::Failure>>, then: Option<String>, core: &Core) {
+        let s = &mut self.session;
+        // (the note of it stands before the message that waits, where one does)
+        let at = if then.is_some() { s.items.len().saturating_sub(1) } else { s.items.len() };
+        match summary {
+            Some(Ok(summary)) => {
+                s.history = vec![Message::user(format!("[What was said so far in this conversation, summarised to save room:]\n\n{summary}"))];
+                s.marks.clear();
+                (s.summary, s.summarised) = (Some(summary), at + 1);
+                s.usage = Usage::default();
+                s.items.insert(at, Item::Note(tr("The older turns were summarised to make room. The model goes on from the summary; what was said stays to be read here.").to_string()));
+            }
+            Some(Err(f)) => s.items.insert(at, Item::Note(format!("{} {}", tr("The older turns could not be summarised:"), f.why))),
+            None => {}
+        }
+        s.rev += 1;
+        self.unsaved = true;
+        match then {
+            Some(composed) => self.begin(composed, core),
+            None => self.session.state = State::Idle,
+        }
+    }
+
+    /// Keep the session in its file, where it has changes that is not in it yet.
+    fn persist(&mut self) -> std::io::Result<()> {
+        if !std::mem::take(&mut self.unsaved) {
+            return Ok(());
+        }
+        let s = &self.session;
+        let Some(vault) = s.vault.as_deref().filter(|_| !s.id.is_empty()) else { return Ok(()) };
+        store::save(vault, &store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items: s.items.clone(), history: s.history.clone(), marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone() })
+    }
+
+    /// Go on with the session kept under the name `id` for the vault `core` has open, in
+    /// place of the one there is (which is kept). Nothing that was allowed for a session is
+    /// allowed in it. False where no such session is kept.
+    pub fn resume(&mut self, id: &str, core: &Core) -> bool {
+        let Some(vault) = core.vault.folder().map(Path::to_path_buf) else { return false };
+        let Some(saved) = store::load(&vault, id) else { return false };
+        self.stop();
+        let _ = self.persist();
+        self.allowed.new_session();
+        let summarised = saved.items.iter().rposition(|i| matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
+        self.model = saved.model;
+        self.session = Session {
+            id: saved.id,
+            title: saved.title,
+            items: saved.items,
+            usage: saved.usage,
+            vault: Some(vault),
+            history: saved.history,
+            marks: saved.marks,
+            summarised: if saved.summary.is_some() { summarised } else { 0 },
+            summary: saved.summary,
+            rev: self.session.rev + 1,
+            ..Session::default()
+        };
+        true
+    }
+
+    /// The session kept under the name `id` is called `title` from now on.
+    pub fn rename(&mut self, id: &str, title: &str, core: &Core) -> std::io::Result<()> {
+        if id == self.session.id {
+            self.session.title = title.trim().to_string();
+            (self.session.rev, self.unsaved) = (self.session.rev + 1, true);
+            return self.persist();
+        }
+        core.vault.folder().map_or(Ok(()), |vault| store::rename(vault, id, title))
+    }
+
+    /// The session kept under the name `id` is kept no longer; where it is the one there
+    /// is, a new one takes its place.
+    pub fn delete(&mut self, id: &str, core: &Core) -> std::io::Result<()> {
+        if id == self.session.id {
+            self.stop();
+            self.unsaved = false;
+            self.session = Session { rev: self.session.rev + 1, ..Session::default() };
+        }
+        core.vault.folder().map_or(Ok(()), |vault| store::delete(vault, id))
+    }
+
+    /// The sessions kept for the vault `core` has open, the one added to last first.
+    pub fn sessions(&self, core: &Core) -> Vec<store::Listed> {
+        core.vault.folder().map(store::list).unwrap_or_default()
     }
 
     /// The turn that runs is over as `state` says: nothing of it goes on, and code it ran
     /// is ended with the next frame.
     fn end_turn(&mut self, state: State) {
-        self.turn = None;
+        (self.turn, self.compacting, self.unsaved) = (None, None, true);
         if let Some(Pending::Python { key, .. }) = self.pending.take() {
             self.orphans.push(key);
         }
@@ -444,10 +647,11 @@ impl Agent {
         }
     }
 
-    /// A new session: the turn that runs is ended, nothing is kept of the last one, and
-    /// nothing that was allowed for it is allowed any more.
+    /// A new session: the turn that runs is ended, the session there is stays kept
+    /// (`sessions`), and nothing that was allowed for it is allowed any more.
     pub fn new_session(&mut self) {
         self.stop();
+        let _ = self.persist();
         self.session = Session { rev: self.session.rev + 1, ..Session::default() };
         self.allowed.new_session();
         self.model = None;
@@ -456,9 +660,11 @@ impl Agent {
     /// The session as Markdown: what was said under headings, each tool the model called
     /// as a folded callout with what it gave. None while nothing was said.
     pub fn markdown(&self) -> Option<String> {
-        if self.session.items.is_empty() {
-            return None;
-        }
+        (!self.session.items.is_empty()).then(|| Self::markdown_of(&self.session.items))
+    }
+
+    /// `items` of a session as Markdown.
+    fn markdown_of(items: &[Item]) -> String {
         let mut text = String::new();
         let mut last = "";
         let mut head = |text: &mut String, who: &'static str| {
@@ -467,7 +673,7 @@ impl Agent {
                 last = who;
             }
         };
-        for item in &self.session.items {
+        for item in items {
             match item {
                 Item::User(said) => {
                     head(&mut text, "You");
@@ -497,7 +703,7 @@ impl Agent {
                 }
             }
         }
-        Some(text)
+        text
     }
 
     /// Ask `endpoint` with `key` to call a tool: the test of the connection the settings
@@ -810,6 +1016,20 @@ impl Agent {
                 _ => (self.reach, self.probe_at) = (Reach::Reachable, None),
             }
         }
+        if self.restore {
+            // the session a vault opens with: the one that was added to last
+            self.restore = false;
+            if self.session.items.is_empty()
+                && let Some(last) = self.sessions(core).first()
+            {
+                self.resume(&last.id.clone(), core);
+            }
+        }
+        if let Some(summary) = self.compacting.as_ref().and_then(|c| c.asked.taken())
+            && let Some(done) = self.compacting.take()
+        {
+            self.summarised(summary, done.then, core);
+        }
         self.watch(core);
         // (one tool at a time: the next thing the turn tells waits for the answer to this one)
         while self.pending.is_none()
@@ -824,6 +1044,9 @@ impl Agent {
             } else if now >= *self.turn_until.get_or_insert(now + MAX_TURN) {
                 self.end_turn(State::Failed(tr("Stopped: the turn took longer than {} minutes.").replace("{}", &(MAX_TURN.as_secs() / 60).to_string())));
             }
+        }
+        if let Err(e) = self.persist() {
+            out.push(Effect::Error { msg: tr("The session of the agent could not be kept ({}).").replace("{}", &e.to_string()), file: None });
         }
         if matches!(self.reach, Reach::Unreachable(_)) && self.probe.is_none() {
             if self.probe_at.is_none_or(|due| due <= now) {
@@ -849,7 +1072,7 @@ impl Agent {
                 s.partial.clear();
                 s.usage = usage;
                 s.rev += 1;
-                self.reach = Reach::Reachable;
+                (self.reach, self.unsaved) = (Reach::Reachable, true);
             }
             turn::Up::Done => self.end_turn(State::Idle),
             turn::Up::Failed(f) => {
@@ -869,8 +1092,34 @@ impl notes_core::agent::Host for Agent {
     }
 
     fn clear(&mut self) {
+        // (the session of the last vault stays kept, and the one of this vault is brought back)
         self.new_session();
         self.close_models();
+        self.restore = true;
+    }
+
+    fn resume(&mut self, core: &mut Core, id: &str) {
+        Agent::resume(self, id, core);
+    }
+
+    fn rename(&mut self, core: &mut Core, id: &str, title: &str) {
+        let _ = Agent::rename(self, id, title, core);
+    }
+
+    fn delete(&mut self, core: &mut Core, id: &str) {
+        let _ = Agent::delete(self, id, core);
+    }
+
+    fn retry(&mut self, core: &mut Core) {
+        Agent::retry(self, core);
+    }
+
+    fn resend(&mut self, core: &mut Core, item: usize, text: String) {
+        Agent::resend(self, item, &text, core);
+    }
+
+    fn compact(&mut self, core: &mut Core) {
+        Agent::compact(self, core);
     }
 
     fn send(&mut self, core: &mut Core, text: String, note: Option<PathBuf>, selection: String) {
@@ -921,6 +1170,7 @@ pub fn setup(core: &mut Core) {
     let wake = core.wake;
     let Some(agent) = agent_mut(core) else { return };
     agent.configure(endpoint, String::new());
+    agent.restore = true;
     let (tx, rx) = channel();
     let started = std::thread::Builder::new().name("notes-agent-key".into()).spawn(move || {
         let _ = tx.send(key::load(&key::System, Some(&in_settings), key::FALLBACK));

@@ -46,7 +46,7 @@ written, as Markdown: links, tags and web addresses in it can be clicked like in
 | In the field | Does |
 | --- | --- |
 | `@` and a few letters | Completes a note (`Tab` takes the first): `@[[Plan]]`. A mentioned note is sent with the message |
-| `/` | Lists commands: `/new`, `/save`, `/model name`, `/skills`, `/help`, and one for every skill |
+| `/` | Lists commands: `/new`, `/save`, `/model name`, `/compact`, `/retry`, `/skills`, `/help`, and one for every skill |
 | `↑` in an empty field | Brings back what you sent before |
 
 Above the field a line names the note you have open, and how much you selected in it (in
@@ -54,13 +54,33 @@ Source mode): that goes with your message, so "summarise this" works. The **×**
 for one message.
 
 Each tool the agent uses is one line (`read Projects/Plan.md`); click it to see what was asked
-and what came back. Under the last answer, **Copy** copies it and **Insert into note** adds
-it to the end of the note shown. The foot of the panel shows how much of the context the
-conversation fills.
+and what came back. Under the last answer, **Copy** copies it, **Insert into note** adds it
+to the end of the note shown, and **Retry** asks for it again. **Edit** under a message of
+your own puts it back into the field: change it and send it, and what came after it is
+replaced. The foot of the panel shows how much of the context the conversation fills.
 
-The head of the panel has the model (pick another one for this session), **New session**, and
-**Save session as note**, which writes the conversation into a note of the vault, tool calls
-as folded callouts.
+The head of the panel has the model (pick another one for this session), **New session**,
+**Sessions**, and **Save session as note**, which writes the conversation into a note of the
+vault, tool calls as folded callouts.
+
+### Sessions
+
+A session is kept from its first message on, and is there again when you open the vault. The
+**Sessions** list in the head of the panel holds the ones of this vault, the one you added to
+last first: select one to go on with it, type into the field at the top to name the one you
+are in, **×** deletes one. What you allowed "for the session" is asked again in a session you
+come back to.
+
+Sessions are kept in the app's data folder, not in the vault: a vault you sync or share
+carries no conversations unless you save one as a note.
+
+### Long conversations
+
+A model's context holds only so much (the **Context size** of the settings). When a
+conversation fills four fifths of it, the app asks the model for a summary of the older turns
+before your next message, and the model goes on from that summary. The panel says so, and
+still shows everything that was said. `/compact` (**Agent: Summarise older turns**) does it
+at once. A message from before a summary cannot be edited and sent again.
 
 ### When the endpoint cannot be reached
 
@@ -143,15 +163,18 @@ and trusted like it: open a vault from someone else as you would run their scrip
 | Agent: Open session in tab | The session in a tab |
 | Agent: New session | Starts over: nothing is kept of the conversation |
 | Agent: Stop | Ends the answer that is being written |
+| Agent: Retry last message | Asks again for the last answer |
+| Agent: Summarise older turns | Makes room in the model's context now |
 | Agent: Save session as note | Writes the session into a note of the vault |
 | Agent: Insert last answer into note | Adds the last answer to the note shown |
 | Agent: Settings | Opens the settings on the agent's page |
 
 ## Limits
 
-- A session is not kept when the app is closed, unless you save it as a note.
-- An earlier message cannot be edited and sent again, and an answer cannot be asked for again.
-- A long conversation is not summarised yet: when it outgrows the model's context, the
-  endpoint refuses, and a new session is the way on.
+- If the endpoint refuses a request because the conversation is too long for the model
+  after all (the context size in the settings is larger than what the model holds), the
+  error is shown: lower the context size, or summarise with `/compact`.
+- Editing a message replaces what came after it: the earlier course of the conversation is
+  not kept beside the new one.
 - There is no web access.
 - A mermaid diagram in an answer is drawn only if it is a flowchart, as in a note.

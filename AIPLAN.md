@@ -5,7 +5,8 @@ terminal app, talks to an OpenAI- or Anthropic-compatible endpoint the user conf
 works on the vault with a small set of tools. Its instructions (`AGENTS.md`) and skills
 (`Skills/`) are files of the vault, so they travel with it like notes, templates and scripts.
 
-Status: **phases 1 to 3 built**: the agent is in the window (panel, tab, settings page),
+Status: **phases 1 to 4 built**: the agent is in the window (panel, tab, settings page,
+kept sessions),
 tested against a stub endpoint of both wire formats. Not done of phase 1: a real endpoint of either
 kind was not tried (see phase 1). Decisions marked **Taken** follow from the request, from the user's
 answers, or from how the code is built. None is open at this point.
@@ -137,7 +138,7 @@ None. What comes up while building is added here.
 | Copy | A message, or a code block of it |
 | Insert into note | An answer, or a block of it, at the cursor of the note shown |
 | Save as note | The session as Markdown: messages under headings, tool calls as folded callouts, mermaid and code as they are |
-| Compaction | When the context nears the context size of the settings (T22), older turns are replaced by a summary; also on `/compact` |
+| Compaction | When the conversation fills four fifths of the context size of the settings (T22), older turns are replaced by a summary before the next message; also on `/compact` |
 | Usage | Tokens of the session in the panel's foot, where the endpoint tells them, and how much of the context size (T22) is filled |
 | Errors | An endpoint's error is shown in the session with **Retry**; rate limits are retried with a wait |
 | Endpoint out of reach | The panel says so in place of its input field and is read-only; it looks again by itself and comes back when the endpoint answers (T25). Nothing else of the app is affected |
@@ -277,12 +278,29 @@ Not done of phase 3, and why:
 - **The terminal** has no panel yet (phase 5; `TUIGAP.md` says so).
 - No screenshot of the panel in the README: there is none to take without an endpoint.
 
-### Phase 4 — sessions
+### Phase 4 — sessions — built
 
-1. Persisting rig's `Conversation` per vault in the data folder (T16); list, resume, rename, delete.
-2. Edit-and-resend, retry.
-3. Compaction and the usage line, both by the context size of the settings (T22).
-4. A vault that is switched or closed ends its running turn and keeps its session.
+1. ✅ A session is kept per vault in the data folder (T16; `store.rs`:
+   `agent-sessions/<vault>/<id>.json`, the vault's folder named by a hash of its path), from
+   its first message on, written when it changes and never on the thread's hot path of a
+   stream (once per answered request, and at the end of a turn). List, resume, rename,
+   delete (`Command::AgentResume`…, the **Sessions** list in the panel). What is kept is the
+   session as shown and the messages as the model is sent them (rig's `Message`, as JSON),
+   not rig's `Conversation` type: we hold the history ourselves since the loop is ours (T2).
+2. ✅ Edit-and-resend (`Agent::resend`) and retry (`Agent::retry`). The session is cut back to
+   the message and goes on from there; the course it had before is not kept beside it (no
+   fork: rig's lineage is its `Conversation`'s, which we do not use).
+3. ✅ Compaction (`Agent::compact`, `provider::summarise`): at four fifths of the context
+   size of the settings (T22) the older turns are summarised by a request of its own before
+   the next message goes out, and on `/compact`. The model is sent the summary in their
+   place; the session shows all that was said. A summary that fails is said in the session,
+   and the message is sent as it is. The usage line shows tokens of the context size.
+4. ✅ A vault that is switched ends its running turn and keeps its session; the session a
+   vault was last in is there again when it is opened, also at the start of the app.
+
+Not done of phase 4: the risk row's "an endpoint's *context too long* error compacts and
+retries once". Each server words that error its own way, and guessing at the wording would
+retry requests that failed for other reasons; the error is shown, and `/compact` is at hand.
 
 ### Phase 5 — terminal, docs
 

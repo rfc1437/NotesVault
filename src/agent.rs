@@ -41,6 +41,11 @@ pub(crate) struct AgentUi {
     no_context: bool,
     /// the tools of the session that are unfolded, by their place in it
     open: HashSet<usize>,
+    /// the field holds an earlier message of the user, at this place of the session: what
+    /// is sent takes its place, and what came after it goes
+    editing: Option<usize>,
+    /// the name typed for the session in the list of sessions, and for which one
+    title: Option<(String, String)>,
     /// the field takes the keys with the next frame
     focus: bool,
     /// the endpoint was asked whether it is there since the panel was first shown
@@ -155,6 +160,40 @@ impl App {
                 if icon_btn(ui, "bookmark", tr("Save session as note"), false, p) {
                     cmd(acts, Command::AgentSaveNote);
                 }
+                // the sessions kept for this vault: go on with one, name the one there is, or let one go
+                icon_menu(ui, "list", tr("Sessions"), p, |ui| {
+                    ui.set_min_width(260.0);
+                    let current = &agent.session.id;
+                    if !current.is_empty() {
+                        let mut title = st.title.take().filter(|(id, _)| id == current).map_or_else(|| agent.session.title.clone(), |(_, t)| t);
+                        let field = ui.add(egui::TextEdit::singleline(&mut title).hint_text(tr("Name of this session")).desired_width(f32::INFINITY));
+                        if field.lost_focus() && title.trim() != agent.session.title {
+                            cmd(acts, Command::AgentRename { id: current.clone(), title });
+                        } else {
+                            st.title = Some((current.clone(), title));
+                        }
+                        ui.separator();
+                    }
+                    let kept = agent.sessions(&self.core);
+                    if kept.is_empty() {
+                        ui.label(RichText::new(tr("No sessions are kept for this vault yet.")).color(p.muted));
+                    }
+                    egui::ScrollArea::vertical().id_salt(("agent sessions", wide)).max_height(320.0).show(ui, |ui| {
+                        for kept in kept {
+                            ui.horizontal(|ui| {
+                                let title = if kept.title.is_empty() { tr("(no name)").to_string() } else { kept.title.clone() };
+                                if ui.add(egui::Label::new(RichText::new("×").color(p.faint)).sense(Sense::click())).on_hover_text(tr("Delete this session")).clicked() {
+                                    cmd(acts, Command::AgentDelete(kept.id.clone()));
+                                }
+                                if ui.selectable_label(&kept.id == current, title).clicked() && &kept.id != current {
+                                    cmd(acts, Command::AgentResume(kept.id.clone()));
+                                    st.open.clear();
+                                    st.editing = None;
+                                }
+                            });
+                        }
+                    });
+                });
                 if icon_btn(ui, "plus", tr("New session"), false, p) {
                     cmd(acts, Command::AgentNew);
                     st.open.clear();
@@ -193,6 +232,14 @@ impl App {
                     ui.label(RichText::new(what).size(12.0).color(p.muted)).on_hover_text(tr("Sent with your message: the note shown, and what is selected in it."));
                     if ui.add(egui::Label::new(RichText::new("×").size(13.0).color(p.faint)).sense(Sense::click())).on_hover_text(tr("Do not send this with the message")).clicked() {
                         st.no_context = true;
+                    }
+                });
+            }
+            if st.editing.is_some() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Editing an earlier message: what came after it will be replaced.")).size(12.0).color(p.accent));
+                    if ui.small_button(tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        (st.editing, st.input) = (None, String::new());
                     }
                 });
             }
@@ -294,6 +341,10 @@ impl App {
                                     egui::Frame::new().fill(p.hover).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.label(RichText::new(said).size(size));
+                                        // (changed and sent again: what came after it goes)
+                                        if !running && agent.can_resend(i) && ui.add(egui::Label::new(RichText::new(tr("Edit")).size(11.5).color(p.faint)).sense(Sense::click())).on_hover_text(tr("Change this message and send it again: what came after it is replaced")).clicked() {
+                                            (st.editing, st.input, st.focus) = (Some(i), said.clone(), true);
+                                        }
                                     });
                                     ui.add_space(4.0);
                                 }
@@ -307,6 +358,9 @@ impl App {
                                             }
                                             if ui.small_button(tr("Insert into note")).on_hover_text(tr("At the end of the note shown")).clicked() {
                                                 cmd(acts, Command::AgentInsert { at: None });
+                                            }
+                                            if ui.small_button(tr("Retry")).on_hover_text(tr("Ask again for this answer")).clicked() {
+                                                cmd(acts, Command::AgentRetry);
                                             }
                                         });
                                     }
@@ -407,13 +461,16 @@ impl App {
                             });
                         }
                         match &session.state {
-                            State::Failed(why) => {
+            // (what did not come to an answer can be asked for again)
+                            State::Failed(_) | State::Stopped => {
                                 ui.add_space(6.0);
-                                ui.label(RichText::new(why).size(13.0).color(p.accent));
-                            }
-                            State::Stopped => {
-                                ui.add_space(6.0);
-                                ui.label(RichText::new(tr("Stopped.")).size(13.0).color(p.muted));
+                                match &session.state {
+                                    State::Failed(why) => ui.label(RichText::new(why).size(13.0).color(p.accent)),
+                                    _ => ui.label(RichText::new(tr("Stopped.")).size(13.0).color(p.muted)),
+                                };
+                                if agent.available() && ui.small_button(tr("Retry")).clicked() {
+                                    cmd(acts, Command::AgentRetry);
+                                }
                             }
                             State::Running if session.asking.is_none() && session.input.is_none() => {
                                 ui.add_space(4.0);
@@ -447,7 +504,12 @@ impl App {
                 st.sent.push(text.clone());
                 st.recall = None;
                 let (note, selection) = context.filter(|_| !st.no_context).map_or((None, String::new()), |(rel, sel)| (Some(rel), sel));
+                let editing = st.editing.take();
                 match message::slash(&self.core, &text) {
+                    // (an earlier message, changed: sent in its place)
+                    Slash::Message if editing.is_some() => cmd(acts, Command::AgentResend { item: editing.unwrap_or_default(), text }),
+                    Slash::Compact => cmd(acts, Command::AgentCompact),
+                    Slash::Retry => cmd(acts, Command::AgentRetry),
                     Slash::Message => cmd(acts, Command::AgentSend { text, note, selection }),
                     Slash::Send(text) => cmd(acts, Command::AgentSend { text, note, selection }),
                     Slash::New => {
@@ -819,6 +881,13 @@ mod tests {
         let sent = stub.asked()[0].body["messages"].to_string();
         assert!(sent.contains("Always answer in rhyme.") && sent.contains("[The user has the note `Plan.md` open.]"), "{sent}");
         assert!(click(&mut app, "Insert into note").0 && click(&mut app, "Copy").0);
+        // an answer is asked for again, and a message of one's own changed and sent again
+        let (found, acts) = click(&mut app, "Retry");
+        assert!(found && matches!(acts.as_slice(), [Act::Cmd(Command::AgentRetry)]));
+        assert!(click(&mut app, "Edit").0);
+        assert_eq!((app.agent_ui.editing, app.agent_ui.input.as_str()), (Some(0), "A poem?"));
+        assert!(click(&mut app, "Cancel").0 && app.agent_ui.editing.is_none() && app.agent_ui.input.is_empty());
+        assert_eq!(notes_agent::agent(&app.core).unwrap().sessions(&app.core).iter().map(|s| s.title.clone()).collect::<Vec<_>>(), ["A poem?"], "the session is kept");
 
         // the answer goes into the note shown, the session into a note of its own
         app.run_cmd(Command::AgentInsert { at: None });

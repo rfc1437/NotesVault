@@ -661,3 +661,146 @@ fn the_endpoint_is_kept_in_the_settings() {
     let text = app.core.stored.to_json();
     assert!(text.contains("\"agent\": {") && text.contains("\"base_url\": \"https://example.invalid\"") && text.contains("\"agent_key\": \"\""), "{text}");
 }
+
+/// A session is kept from its first message on, by vault, outside the vault: listed by how
+/// it began, gone on with, renamed and deleted; and the one added to last is there again
+/// when its vault is opened.
+#[test]
+fn sessions_are_kept_listed_resumed_renamed_and_deleted() {
+    use notes_core::agent::Host;
+    let stub = Stub::start((1..=4).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
+    let mut app = App::new("kept");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    assert!(app.agent().sessions(&app.core).is_empty() && app.agent().session.id.is_empty());
+    app.ask("What is in the fruit note? And a good deal more to make this first line longer than a title is.");
+    let first = app.agent().session.id.clone();
+    app.agent_mut().new_session();
+    assert!(app.agent().session.items.is_empty());
+    app.ask("Second question");
+    let second = app.agent().session.id.clone();
+
+    // listed, the one added to last first, each by how it began
+    let listed = app.agent().sessions(&app.core);
+    assert_eq!(listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [second.as_str(), first.as_str()]);
+    assert_eq!(listed[0].title, "Second question");
+    assert!(listed[1].title.ends_with('…') && listed[1].title.chars().count() == 60, "{}", listed[1].title);
+    assert!(!app.root.join("V").join(".obsidian").join("agent-sessions").exists() && app.root.join("data").join("agent-sessions").is_dir(), "kept in the data folder, not in the vault");
+
+    // gone on with: what was said is there, and the model is sent it again
+    assert!(with_agent(&mut app.core, |agent, core| agent.resume(&first, core)).unwrap());
+    assert_eq!(app.agent().session.items.len(), 2);
+    assert_eq!(app.agent().session.items[1], Item::Text("Answer 1.".into()));
+    app.ask("And the pears?");
+    let sent = stub.asked()[2].body["messages"].to_string();
+    assert!(sent.contains("What is in the fruit note?") && sent.contains("Answer 1.") && !sent.contains("Second question"), "{sent}");
+    assert_eq!(app.agent().sessions(&app.core)[0].id, first, "added to last: first again");
+
+    // renamed, where it is the one there is and where it is another
+    with_agent(&mut app.core, |agent, core| agent.rename(&first, " Fruit ", core).and_then(|()| agent.rename(&second, "Other", core))).unwrap().unwrap();
+    assert_eq!(app.agent().session.title, "Fruit");
+    assert_eq!(app.agent().sessions(&app.core).iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Fruit", "Other"]);
+
+    // the vault is opened anew (another one, and this one again): its last session is there
+    let other = app.root.join("W");
+    std::fs::create_dir_all(&other).unwrap();
+    app.core.open_vault(other, &mut ());
+    app.frame(Instant::now());
+    assert!(app.agent().session.items.is_empty() && app.agent().sessions(&app.core).is_empty(), "another vault has its own");
+    app.core.open_vault(app.root.join("V"), &mut ());
+    app.frame(Instant::now());
+    assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len(), &app.agent().session.state), (first.as_str(), 4, &State::Idle));
+
+    // deleted: the one there is makes room for a new one
+    with_agent(&mut app.core, |agent, core| agent.delete(&first, core)).unwrap().unwrap();
+    assert!(app.agent().session.items.is_empty());
+    assert_eq!(app.agent().sessions(&app.core).iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), [second.as_str()]);
+    app.agent_mut().clear();
+    app.frame(Instant::now());
+    assert_eq!(app.agent().session.id, second, "and the one that is left is the vault's last");
+    app.ask("Once more");
+    assert!(stub.asked()[3].body["messages"].to_string().contains("Second question"));
+}
+
+/// An earlier message is changed and sent again, and what came after it is gone; an answer
+/// is asked for again.
+#[test]
+fn a_message_is_sent_again_and_an_answer_asked_for_again() {
+    let stub = Stub::start((1..=4).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
+    let mut app = App::new("again");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    assert!(!with_agent(&mut app.core, |agent, core| agent.retry(core)).unwrap(), "nothing was asked yet");
+    app.ask("First");
+    app.ask("Second");
+    assert!(app.agent().can_resend(0) && app.agent().can_resend(2) && !app.agent().can_resend(1) && !app.agent().can_resend(9));
+
+    assert!(with_agent(&mut app.core, |agent, core| agent.resend(2, "Second, changed", core)).unwrap());
+    app.until(Instant::now(), |a| !a.running());
+    let said = |app: &App| app.agent().session.items.iter().map(|i| match i { Item::User(t) | Item::Text(t) => t.clone(), other => format!("{other:?}") }).collect::<Vec<_>>();
+    assert_eq!(said(&app), ["First", "Answer 1.", "Second, changed", "Answer 3."]);
+    let sent = stub.asked()[2].body["messages"].to_string();
+    assert!(sent.contains("Answer 1.") && sent.contains("Second, changed") && !sent.contains("Answer 2.") && !sent.contains("\"Second\""), "{sent}");
+
+    assert!(with_agent(&mut app.core, |agent, core| agent.retry(core)).unwrap());
+    app.until(Instant::now(), |a| !a.running());
+    assert_eq!(said(&app), ["First", "Answer 1.", "Second, changed", "Answer 4."]);
+    assert!(!stub.asked()[3].body["messages"].to_string().contains("Answer 3."));
+    // sent again from the first: all after it goes
+    assert!(!with_agent(&mut app.core, |agent, core| agent.resend(1, "No message of the user", core)).unwrap());
+    assert_eq!(app.agent().sessions(&app.core).len(), 1, "one session all the while");
+}
+
+/// A conversation that nearly fills the model's context is summarised before the next
+/// message: the model goes on from the summary, the session shows all that was said. The
+/// same on request; and where no summary is to be had, the message is sent all the same.
+#[test]
+fn a_full_context_is_summarised_before_the_next_message() {
+    let says = |text: &str, input: u64| Reply::stream(openai::open() + &openai::text(text) + &openai::close("stop", input, 10));
+    let stub = Stub::start(vec![
+        says("The fruit note is about apples.", 850),
+        Reply::Json(200, openai::whole("SUMMARY ONE")),
+        says("Pears too.", 60),
+        Reply::Json(200, openai::whole("SUMMARY TWO")),
+        says("Plums are not there.", 990),
+        Reply::Json(500, json!({"error": {"message": "the summariser is down"}})),
+        says("Still here.", 40),
+    ]);
+    let mut app = App::new("compact");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    let endpoint = Endpoint { context_size: Some(1000), ..app.agent().endpoint().clone() };
+    app.agent_mut().configure(endpoint, "sk-test".into());
+    assert!(!app.agent().full());
+    app.ask("What is the fruit note about?");
+    assert!(app.agent().full(), "860 of 1000 tokens");
+
+    // the next message waits for the summary, and is sent after it
+    app.ask("And pears?");
+    let items = &app.agent().session.items;
+    assert!(matches!(&items[2], Item::Note(said) if said.starts_with("The older turns were summarised")), "{items:?}");
+    assert_eq!((&items[3], &items[4]), (&Item::User("And pears?".into()), &Item::Text("Pears too.".into())));
+    let asked = stub.asked();
+    let summarise = asked[1].body["messages"].to_string();
+    assert!(summarise.contains("It has grown too long") && summarise.contains("What is the fruit note about?") && summarise.contains("The fruit note is about apples.") && !summarise.contains("And pears?"), "{summarise}");
+    let next = asked[2].body["messages"].to_string();
+    assert!(next.contains("SUMMARY ONE") && next.contains("And pears?") && !next.contains("The fruit note is about apples."), "{next}");
+    assert!(!app.agent().full() && !app.agent().can_resend(0) && app.agent().can_resend(3), "only what the model still holds is sent again");
+
+    // on request: what was said since the last summary, with that summary
+    assert!(with_agent(&mut app.core, |agent, core| agent.compact(core)).unwrap());
+    assert!(app.agent().running());
+    app.until(Instant::now(), |a| !a.running());
+    assert_eq!(app.agent().session.state, State::Idle);
+    let again = stub.asked()[3].body["messages"].to_string();
+    assert!(again.contains("SUMMARY ONE") && again.contains("Pears too.") && !again.contains("The fruit note is about apples."), "{again}");
+    app.ask("And plums?");
+    assert!(stub.asked()[4].body["messages"].to_string().contains("SUMMARY TWO"));
+
+    // no summary to be had: said in the session, and the message goes out as it is
+    assert!(app.agent().full());
+    app.ask("Anyone?");
+    let items = &app.agent().session.items;
+    assert!(items.iter().any(|i| matches!(i, Item::Note(said) if said.contains("could not be summarised") && said.contains("the summariser is down"))), "{items:?}");
+    assert_eq!(items.last(), Some(&Item::Text("Still here.".into())));
+    assert!(stub.asked()[6].body["messages"].to_string().contains("And plums?"), "nothing was dropped");
+    // (the note of a session saved shows what was said, not what the app said of it)
+    assert!(!app.agent().markdown().unwrap().contains("summarised"));
+}

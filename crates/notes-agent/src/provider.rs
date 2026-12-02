@@ -134,6 +134,18 @@ pub(crate) async fn classify(endpoint: &Endpoint, key: &str, http: Ureq, code: &
     kinds_in(&response.text()).ok_or_else(|| Failure::ours("the classification could not be read".into()))
 }
 
+/// What the model that summarises a conversation is told.
+const SUMMARISER: &str = "You are given a conversation between a user and an assistant that works on the user's vault of Markdown notes. It has grown too long to keep whole. Write a summary that lets the assistant go on with the work without the original: what the user wants and has decided, what was found in the vault (with the paths of the notes), what was changed (which files, how), what is still to do, and how the user wants to be answered. Keep names, paths and wiki links exactly. Leave out pleasantries and what turned out not to matter. Write the summary and nothing else, in the language of the conversation.";
+
+/// Ask the model of `endpoint` for a summary of `transcript`, a conversation as Markdown:
+/// what takes the place of its older turns (`crate::Agent::compact`).
+pub(crate) async fn summarise(endpoint: &Endpoint, key: &str, http: Ureq, transcript: &str) -> Result<String, Failure> {
+    let request = CompletionRequest::new(transcript.to_string()).preamble(SUMMARISER);
+    let response = model(endpoint, key, http).call(request).await.map_err(|e| failure(&e))?;
+    let summary = response.text().trim().to_string();
+    if summary.is_empty() { Err(Failure::ours(notes_core::i18n::tr("The model gave no summary.").to_string())) } else { Ok(summary) }
+}
+
 /// Ask the model of `endpoint` to call a tool, with the reasoning effort of the endpoint:
 /// what **Test connection** does. It tells that the address answers, that the key and the
 /// model are taken, that the effort is, and that the model calls tools — without which the

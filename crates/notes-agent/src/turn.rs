@@ -66,7 +66,7 @@ pub(crate) enum Up {
 }
 
 /// What a request took, as far as the endpoint tells.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     /// tokens sent, and tokens answered
     pub input: Option<u64>,

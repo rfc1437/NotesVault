@@ -44,6 +44,18 @@ pub trait Host: std::any::Any {
     fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>);
     /// The user's answer to what the agent's code asks them.
     fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>);
+    /// Go on with the session kept under the name `id`.
+    fn resume(&mut self, core: &mut Core, id: &str);
+    /// The session kept under the name `id` is called `title`.
+    fn rename(&mut self, core: &mut Core, id: &str, title: &str);
+    /// The session kept under the name `id` is kept no longer.
+    fn delete(&mut self, core: &mut Core, id: &str);
+    /// Ask again for the answer to the last message of the user.
+    fn retry(&mut self, core: &mut Core);
+    /// The message of the user at place `item` of the session is `text`, and is sent again.
+    fn resend(&mut self, core: &mut Core, item: usize, text: String);
+    /// Summarise the older turns of the session now.
+    fn compact(&mut self, core: &mut Core);
     /// The model asked from the next message of this session on; empty: the one of the settings.
     fn set_model(&mut self, model: String);
     /// The session as a note: the name it is given, and its text as Markdown. None where

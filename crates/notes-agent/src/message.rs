@@ -74,6 +74,10 @@ pub enum Slash {
     New,
     /// save the session as a note (`/save`)
     Save,
+    /// summarise the older turns now (`/compact`)
+    Compact,
+    /// ask again for the last answer (`/retry`)
+    Retry,
     /// ask this model from now on (`/model name`); empty: say which one is asked
     Model(String),
     /// say this in the session, and send nothing (`/skills`, `/help`, a command that is none)
@@ -83,10 +87,12 @@ pub enum Slash {
 }
 
 /// The commands there are besides the skills, each with what it does.
-pub const COMMANDS: [(&str, &str); 6] = [
+pub const COMMANDS: [(&str, &str); 8] = [
     ("new", "Start a new session"),
     ("clear", "Start a new session"),
     ("save", "Save the session as a note"),
+    ("compact", "Summarise the older turns, to make room"),
+    ("retry", "Ask again for the last answer"),
     ("model", "Ask another model in this session: /model name"),
     ("skills", "List the skills"),
     ("help", "List these commands"),
@@ -101,6 +107,8 @@ pub fn slash(core: &Core, input: &str) -> Slash {
     match name {
         "new" | "clear" => Slash::New,
         "save" => Slash::Save,
+        "compact" => Slash::Compact,
+        "retry" => Slash::Retry,
         "model" => Slash::Model(rest.to_string()),
         "skills" => {
             let list: Vec<String> = skills::all(core).iter().map(|s| format!("- `/{}`: {}{}", s.name, s.description, if s.note.is_some() { format!(" ({})", tr("of this vault")) } else { String::new() })).collect();
