@@ -15,6 +15,7 @@ else opens in the program your system uses for it.
 | Plain text | `txt`, `log` | its [lines](../features/text-and-data-files.md) |
 | JSON, XML, YAML | `json`, `xml`, `yaml`, `yml` | its [text, formatted and in colours](../features/text-and-data-files.md) |
 | CSV | `csv`, `tsv` | a [table](../features/text-and-data-files.md#csv) |
+| HTML | `html`, `htm` | the [page](../features/text-and-data-files.md#html), without its scripts |
 | Anything else | | the system's program for it |
 
 Upper and lower case in the extension make no difference.

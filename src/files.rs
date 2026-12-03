@@ -65,11 +65,11 @@ pub fn toggle_raw(path: &Path) {
     set_raw(path, !is_raw(path));
 }
 
-fn is_raw(path: &Path) -> bool {
+pub(crate) fn is_raw(path: &Path) -> bool {
     RAW.with(|r| r.borrow().contains(path))
 }
 
-fn set_raw(path: &Path, raw: bool) {
+pub(crate) fn set_raw(path: &Path, raw: bool) {
     RAW.with(|r| {
         let mut r = r.borrow_mut();
         if raw {
@@ -474,13 +474,13 @@ mod tests {
     fn text_files_and_svg_open_in_the_app() {
         use notes_core::workspace::Tab;
         let d = dir("open");
-        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
+        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
             std::fs::write(d.join(name), text).unwrap();
         }
         let mut app = crate::App::new();
         app.core.sessions.clear();
         assert!(app.switch_vault(d.clone()));
-        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "draw.svg"] {
+        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "draw.svg"] {
             app.open(name.into(), false);
             assert_eq!((app.tab(), app.error.is_none()), (Tab::File(name.into()), true), "{name}");
         }

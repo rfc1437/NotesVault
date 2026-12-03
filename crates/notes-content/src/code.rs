@@ -25,7 +25,8 @@ pub type Span = (usize, usize, Token);
 pub fn spans(lang: Lang, text: &str) -> Vec<Span> {
     match lang {
         Lang::Json => crate::json::spans(text),
-        Lang::Xml => crate::xml::spans(text),
+        // (a page's tags, attributes and comments are written as XML's are)
+        Lang::Xml | Lang::Html => crate::xml::spans(text),
         Lang::Yaml => crate::yaml::spans(text),
         Lang::Plain | Lang::Csv | Lang::Tsv => vec![],
     }

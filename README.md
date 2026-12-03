@@ -47,6 +47,8 @@ names the pages with the details.
 - Pictures (SVG among them) open in a viewer with zoom. Text and data files open in the app
   too: `txt` and `log` as their lines, JSON and XML formatted and in colours, YAML in
   colours, CSV as a table ([text and data files](docs/features/text-and-data-files.md)).
+- HTML files open as pages (Windows, macOS): without scripts, and with nothing loaded from
+  the web. Their source is a click away.
 - Notes save automatically as you type, with the line endings their file has (`\r\n` or `\n`;
   mixed ones become the kind most lines have, once the note is edited). File recovery keeps
   snapshots of edited notes (every few minutes, kept for a week by default) that you can look

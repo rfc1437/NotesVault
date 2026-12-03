@@ -593,6 +593,7 @@ impl App {
                 use notes_core::content::Kind;
                 match notes_core::content::kind(&rel_str(&rel)) {
                     Kind::Pdf | Kind::Audio => media::view(ui, &vault.join(&rel), p),
+                    Kind::Text(notes_core::content::Lang::Html) => self.html_view(ui, &rel, &vault, size, p),
                     Kind::Text(lang) => crate::files::text_view(ui, &vault.join(&rel), lang, size, p),
                     Kind::Image | Kind::Other => crate::files::image_view(ui, &vault.join(&rel), p),
                 }
@@ -697,6 +698,41 @@ impl App {
         }
     }
 
+    // ---------- HTML files ----------
+
+    /// An HTML file of the vault: its page in a native web view, placed as a web tab's is, or
+    /// its source (`files::text_view`); a line above offers both. Where no page can be shown
+    /// (no web view on this system, a window of its own) it is the source alone.
+    fn html_view(&mut self, ui: &mut egui::Ui, rel: &Path, vault: &Path, size: f32, p: &Pal) {
+        let path = vault.join(rel);
+        let lang = notes_core::content::Lang::Html;
+        // ponytail: the native view is a child of the main window, as a web tab's is
+        let key = self.core.ws.tabs.get(self.core.ws.active).map(|t| t.id).filter(|_| PAGES && self.pane_key != POPOUT_PANE);
+        let Some(key) = key else { return crate::files::text_view(ui, &path, lang, size, p) };
+        let raw = crate::files::is_raw(&path);
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            let tr = crate::i18n::tr;
+            if ui.add(egui::Button::selectable(!raw, RichText::new(tr("Page")).size(12.5))).clicked() {
+                crate::files::set_raw(&path, false);
+            }
+            if ui.add(egui::Button::selectable(raw, RichText::new(tr("As in file")).size(12.5))).clicked() {
+                crate::files::set_raw(&path, true);
+            }
+            if !raw {
+                ui.add_space(8.0);
+                ui.label(RichText::new(tr("Scripts do not run, and nothing is loaded from the web.")).size(12.5).color(p.muted));
+            }
+        });
+        if raw {
+            return crate::files::text_view(ui, &path, lang, size, p);
+        }
+        ui.add_space(4.0);
+        let rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(rect, Sense::hover());
+        self.web_want.push((key, page_address(vault, rel), rect));
+    }
+
     /// The address being typed in the web tab `id`, which shows `url`. Text typed over
     /// another address than `url` is not this page's: the tab went on (back, forward).
     fn web_buf(&mut self, id: u64, url: &str) -> &mut String {
@@ -719,7 +755,13 @@ impl App {
     /// The web tabs there are, and which of them can show a page (those of the main window).
     /// What is kept for a tab that is not among them is let go: typed text, the native view.
     fn web_tabs(&self) -> (HashSet<u64>, HashSet<u64>) {
-        let web = |tabs: &[TabS]| tabs.iter().filter(|t| matches!(t.tab, Tab::Web(_))).map(|t| t.id).collect::<Vec<_>>();
+        // (an HTML file is shown by a native view as well: `html_view`)
+        let page = |t: &Tab| match t {
+            Tab::Web(_) => true,
+            Tab::File(rel) => notes_core::content::text_lang(rel) == Some(notes_core::content::Lang::Html),
+            _ => false,
+        };
+        let web = |tabs: &[TabS]| tabs.iter().filter(|t| page(&t.tab)).map(|t| t.id).collect::<Vec<_>>();
         let main: HashSet<u64> = web(&self.core.ws.tabs).into_iter().chain(self.panes.iter().flat_map(|p| web(&p.tabs))).collect();
         let all = main.iter().copied().chain(self.popouts.iter().flat_map(|w| web(&w.pane.tabs))).collect();
         (all, main)
@@ -772,11 +814,33 @@ impl App {
                 }
             }
             self.webviews.retain(|_, (_, _, idle)| *idle < 600);
+            let vault = self.core.vault.folder().map(|v| v.to_path_buf());
             for (k, u, r) in want.into_iter().filter(|(k, _, _)| main.contains(k)) {
-                if !self.webviews.contains_key(&k)
-                    && let Ok(wv) = wry::WebViewBuilder::new().with_url(&u).with_visible(!covered).with_bounds(bounds(r)).build_as_child(frame) {
-                        self.webviews.insert(k, (wv, u, 0));
-                    }
+                if self.webviews.contains_key(&k) {
+                    continue;
+                }
+                let mut b = wry::WebViewBuilder::new().with_url(&u).with_visible(!covered).with_bounds(bounds(r));
+                if let (true, Some(vault)) = (u.starts_with(&page_base()), vault.clone()) {
+                    // a file of the vault: it gets the files of the vault and nothing else, it
+                    // runs no scripts, and it stays where it is (a link to the web opens in
+                    // the browser)
+                    let ctx = ctx.clone();
+                    b = b
+                        .with_javascript_disabled()
+                        .with_custom_protocol(PAGE_SCHEME.to_string(), move |_, req| page_response(&vault, req.uri().path()))
+                        .with_navigation_handler(move |to| {
+                            let here = to.starts_with(&page_base()) || to == "about:blank";
+                            if !here && (to.starts_with("http://") || to.starts_with("https://")) {
+                                ctx.open_url(egui::OpenUrl::new_tab(to));
+                                ctx.request_repaint();
+                            }
+                            here
+                        })
+                        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+                }
+                if let Ok(wv) = b.build_as_child(frame) {
+                    self.webviews.insert(k, (wv, u, 0));
+                }
             }
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -784,6 +848,55 @@ impl App {
             let _ = (want, main, frame, ctx);
         }
     }
+}
+
+/// Whether this system has a web view to show pages in.
+const PAGES: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// The scheme under which the web view of an HTML file asks for the files of the vault.
+const PAGE_SCHEME: &str = "nvfile";
+
+/// What a page of the vault may do, told with every file it gets: load pictures, styles,
+/// fonts and sound from the vault and from itself. No scripts, no frames, no forms, and
+/// nothing from the web: a saved page calls nobody.
+const PAGE_POLICY: &str = "default-src 'none'; img-src 'self' nvfile: data: blob:; media-src 'self' nvfile: data:; style-src 'self' nvfile: 'unsafe-inline'; font-src 'self' nvfile: data:; form-action 'none'";
+
+/// The address of the vault for a web view; the path of a file in the vault follows it.
+fn page_base() -> String {
+    // (WebView2 knows a scheme of the app's own as a host)
+    if cfg!(target_os = "windows") { format!("http://{PAGE_SCHEME}.localhost/") } else { format!("{PAGE_SCHEME}://localhost/") }
+}
+
+/// The address of the HTML file `rel` of `vault`. It names the state of the file as well: a
+/// file that changed on disk has another address, and is loaded anew.
+// ponytail: asked of the file system in every frame that shows the page; let the watcher say it if that shows
+fn page_address(vault: &Path, rel: &Path) -> String {
+    let state = fs::metadata(vault.join(rel)).map(|m| (m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis()))).unwrap_or_default();
+    format!("{}{}?v={}-{}", page_base(), notes_core::paths::pct_encode(&rel_str(rel)), state.0, state.1)
+}
+
+/// What a page gets for the path `path` of an address in the vault: the file there and its
+/// media type. None: no file inside the vault.
+fn page_file(vault: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
+    let path = path.split(['?', '#']).next().unwrap_or_default().trim_start_matches('/');
+    // (a `+` in an address path is a plus)
+    let rel = PathBuf::from(notes_core::paths::pct_decode(&path.replace('+', "%2B")));
+    if !notes_core::paths::inside(&rel) {
+        return None;
+    }
+    let bytes = fs::read(vault.join(&rel)).ok()?;
+    Some((notes_core::content::mime(&rel_str(&rel)), bytes))
+}
+
+/// The answer to a web view that asks for `path`: the file with what it may do, or nothing.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn page_response(vault: &Path, path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let b = wry::http::Response::builder().header("Content-Security-Policy", PAGE_POLICY).header("Cache-Control", "no-store");
+    match page_file(vault, path) {
+        Some((mime, bytes)) => b.status(200).header("Content-Type", mime).body(bytes.into()),
+        None => b.status(404).body(Vec::new().into()),
+    }
+    .unwrap_or_default()
 }
 
 /// What "Open in browser" opens: the address in the field as Enter would take it, or the
@@ -808,6 +921,42 @@ pub fn web_address(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page gets the files of the vault and no others, and its address follows the file.
+    #[test]
+    fn a_page_gets_the_files_of_its_vault_only() {
+        let dir = std::env::temp_dir().join(format!("nv-page-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("vault/Saved pages")).unwrap();
+        let vault = dir.join("vault");
+        fs::write(dir.join("secret.txt"), "no").unwrap();
+        fs::write(vault.join("Saved pages/a+b ü.html"), "<p>hi</p>").unwrap();
+        fs::write(vault.join("Saved pages/s.css"), "p{}").unwrap();
+        let rel = Path::new("Saved pages/a+b ü.html");
+        let at = page_address(&vault, rel);
+        let path = at.strip_prefix(&page_base()).unwrap();
+        assert!(path.starts_with("Saved%20pages/a%2Bb%20%C3%BC.html?v=9-"), "{path}");
+        assert_eq!(page_file(&vault, &format!("/{path}")), Some(("text/html", b"<p>hi</p>".to_vec())));
+        assert_eq!(page_file(&vault, "/Saved%20pages/s.css#top"), Some(("text/css", b"p{}".to_vec())));
+        assert_eq!(page_file(&vault, "/Saved pages/a+b ü.html").map(|f| f.0), Some("text/html"));
+        for out in ["/../secret.txt", "/Saved%20pages/../../secret.txt", "/%2e%2e/secret.txt", "/..%5Csecret.txt", "/", "", "/none.html", "/Saved%20pages"] {
+            assert_eq!(page_file(&vault, out), None, "{out}");
+        }
+        let abs = dir.join("secret.txt");
+        assert_eq!(page_file(&vault, &format!("/{}", notes_core::paths::pct_encode(&abs.to_string_lossy()))), None);
+        fs::write(vault.join(rel), "<p>changed</p>").unwrap();
+        assert_ne!(page_address(&vault, rel), at);
+        assert!(PAGE_POLICY.contains("default-src 'none'") && !PAGE_POLICY.contains("script-src") && !PAGE_POLICY.contains("http"));
+
+        // its tab is among those a native view is kept for
+        let mut app = App::new();
+        app.open_vault(vault.clone());
+        app.open(rel.into(), false);
+        assert_eq!(app.tab(), Tab::File(rel.into()));
+        let id = app.core.ws.tabs[app.core.ws.active].id;
+        assert!(app.web_tabs().1.contains(&id));
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn rename_follows_the_note_across_panes_popouts_and_history() {

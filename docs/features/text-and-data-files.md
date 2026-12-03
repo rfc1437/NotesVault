@@ -11,6 +11,7 @@ changes a file.
 | XML | `xml` | indented anew, in colours |
 | YAML | `yaml`, `yml` | its lines, in colours |
 | CSV | `csv`, `tsv` | a table |
+| HTML | `html`, `htm` | the [page](#html), or its source in colours |
 
 ## The view
 
@@ -47,6 +48,28 @@ under it.
   of its value.
 - Drag the edge of a column to change its width.
 - **As in file** shows the lines of the file instead.
+
+## HTML
+
+An `html` or `htm` file opens as a **Page**, the way a browser shows it. **As in file** above
+it shows its source, in colours; **Page** brings the page back. **Toggle formatted view**
+switches here too.
+
+A page in the vault is a document, not a program:
+
+- Scripts in it do not run.
+- Pictures, style sheets and fonts are loaded from the vault only, by their path next to the
+  page (`page_files/style.css`). Nothing is loaded from the web, so a saved page calls
+  nobody; what it would have loaded from there is missing.
+- Forms are not sent, and frames stay empty.
+- A link to another file of the vault opens it in the same view. A link to the web opens in
+  your browser.
+
+The page is loaded again when its file changes on disk.
+
+A page is shown on Windows and macOS, in the main window. On Linux, in a window of its own
+(**Open current tab in new window**), embedded in a note and in the terminal an HTML file
+is its source.
 
 ## Limits
 

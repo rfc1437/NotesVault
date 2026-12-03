@@ -35,6 +35,8 @@ pub enum Lang {
     Json,
     Xml,
     Yaml,
+    /// a web page (`html`, `htm`): its source here; a frontend with a web view shows the page
+    Html,
     /// values in rows, between commas (or semicolons, tabs: `csv::delimiter`)
     Csv,
     /// values in rows, between tabs
@@ -54,6 +56,7 @@ impl Lang {
             Lang::Json => "json",
             Lang::Xml => "xml",
             Lang::Yaml => "yaml",
+            Lang::Html => "html",
             Lang::Csv => "csv",
             Lang::Tsv => "tsv",
         }
@@ -91,10 +94,43 @@ pub fn kind(name: &str) -> Kind {
             "json" => Kind::Text(Lang::Json),
             "xml" => Kind::Text(Lang::Xml),
             "yaml" | "yml" => Kind::Text(Lang::Yaml),
+            "html" | "htm" => Kind::Text(Lang::Html),
             "csv" => Kind::Text(Lang::Csv),
             "tsv" => Kind::Text(Lang::Tsv),
             _ => Kind::Other,
         }
+    }
+}
+
+/// The media type of the file named `name`, as a web page that refers to it is told: of the
+/// files a saved page comes with (pictures, style sheets, fonts). Unknown: plain bytes.
+pub fn mime(name: &str) -> &'static str {
+    match extension(name).as_str() {
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "txt" | "log" | "csv" | "tsv" | "yaml" | "yml" | "md" => "text/plain",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "pdf" => "application/pdf",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" | "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        _ => "application/octet-stream",
     }
 }
 
@@ -123,7 +159,9 @@ mod tests {
         assert_eq!(kind("feed.xml"), Kind::Text(Lang::Xml));
         assert_eq!(kind("t.csv"), Kind::Text(Lang::Csv));
         assert_eq!(kind("t.tsv"), Kind::Text(Lang::Tsv));
-        for other in ["x.zip", "x.md", "x.canvas", "x.py", "x.html", "noext", ".json", "a.b/c", "x.tga"] {
+        assert_eq!((kind("page.html"), kind("OLD.HTM")), (Kind::Text(Lang::Html), Kind::Text(Lang::Html)));
+        assert_eq!((mime("a/Page.HTML"), mime("s.css"), mime("p.jpeg"), mime("x.bin"), mime("noext")), ("text/html", "text/css", "image/jpeg", "application/octet-stream", "application/octet-stream"));
+        for other in ["x.zip", "x.md", "x.canvas", "x.py", "x.xhtml", "noext", ".json", "a.b/c", "x.tga"] {
             assert_eq!(kind(other), Kind::Other, "{other}");
         }
         assert!(is_svg("A.SVG") && !is_svg("a.png"));

@@ -270,6 +270,10 @@ whether that is a limit of a terminal or something not built yet.
   least a few characters wide: it says `"Only the first {} columns are shown."`, and does not
   scroll sideways (the window shows up to 200 columns and scrolls). A line is cut after 2000
   characters.
+- **Partial — HTML files.** An `html` or `htm` file is its source in colours (tags,
+  attributes, comments), as the window shows it under "As in file" and on Linux. The page
+  itself needs a web view (the window's, on Windows and macOS): not shown here. `v` has
+  nothing to switch.
 - **Not supported — finding in a text file** (not built; the window has none either: `/` finds
   in notes only), **selecting and copying** from it (hold `Shift` for the terminal's own
   selection), and **the picture viewer's zoom** (no pictures are shown).
