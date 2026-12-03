@@ -759,7 +759,9 @@ impl Vault {
         }
         self.reload_note_into(&target, t, &mut fx);
         // the same for the links in the other notes
-        let edits: Vec<(PathBuf, String)> = self.relinked(&remap).into_iter().filter(|(rel, _)| *rel != cur).collect();
+        // (and in the text cards of the canvases, below: asked now, while the source is still listed)
+        let relink = self.retargeter(&remap);
+        let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| n.rel != cur).filter_map(|n| Some((n.rel.clone(), relink.text(&n.rel, &n.text)?))).collect();
         // the new links are edits like any other: a note waiting in a conflict is not written
         // over, and a write that fails is kept and tried again (the rescan saves them)
         let linked: Vec<PathBuf> = edits.iter().map(|(rel, _)| rel.clone()).collect();
@@ -769,7 +771,8 @@ impl Vault {
         fx.push(Effect::StopEditing);
         self.refresh_into(docs, &mut fx);
         // the cards of the source in the canvases show the target from now on, as after a rename
-        let (cards, mut unread) = self.recard(&remap, docs);
+        let (cards, mut unread) = self.recard(&relink, &Path::to_path_buf, docs);
+        drop(relink);
         unread.extend(self.unread_referrer(None, &*docs));
         self.flush_into(docs, &mut fx);
         // The merge is whole once the links and the cards are on disk. Until then what was
@@ -991,7 +994,8 @@ impl Vault {
                 self.notes.insert(i, Note::new(source.clone(), fs::read_to_string(&held).unwrap_or_default()));
                 self.changed_all();
                 let remap = |p: &Path| (p == source).then(|| target.clone());
-                let edits: Vec<(PathBuf, String)> = self.relinked(&remap).into_iter().filter(|(rel, _)| *rel != source).collect();
+                let relink = self.retargeter(&remap);
+                let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| n.rel != source).filter_map(|n| Some((n.rel.clone(), relink.text(&n.rel, &n.text)?))).collect();
                 self.notes.remove(i);
                 self.changed_all();
                 for (rel, text) in edits {
@@ -999,7 +1003,7 @@ impl Vault {
                     linked.push(rel);
                 }
                 // the cards of the canvases as well, in what those hold by now
-                let (cards, unread) = self.recard(&remap, docs);
+                let (cards, unread) = self.recard(&relink, &Path::to_path_buf, docs);
                 linked.extend(cards);
                 self.flush_into(docs, fx);
                 // A note or canvas that cannot be read now may hold such a link or card: the

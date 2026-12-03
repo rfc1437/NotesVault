@@ -828,6 +828,49 @@ fn quit_anyway_closes_at_once_while_another_program_holds_the_settings() {
     peer.release("");
 }
 
+/// While a close waits for another program, "Quit anyway" is the word for all that quitting
+/// then loses, so all of it is said: also what was said to the agent and could not be kept.
+#[cfg(unix)]
+#[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+fn a_close_that_waits_says_what_else_quitting_loses() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_vault, data, mut app) = with_a_change_to_save("quit-lock-session");
+    let _data = DataIn::new(&data);
+    let answer = |text: &str| Reply::stream(openai::open() + &openai::text(text) + &openai::close("stop", 40, 6));
+    let stub = Stub::start(vec![answer("One."), answer("Two.")]);
+    notes_agent::agent_mut(&mut app.core).unwrap().configure(notes_agent::Endpoint { base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..notes_agent::Endpoint::default() }, "sk-test".into());
+    let ask = |app: &mut App, text: &str| {
+        app.run_cmd(Command::AgentSend { text: text.into(), note: None, line: None, selection: String::new() });
+        let give_up = Instant::now() + std::time::Duration::from_secs(60);
+        while notes_agent::agent(&app.core).unwrap().running() {
+            app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
+            assert!(Instant::now() < give_up, "the turn did not end");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
+    };
+    ask(&mut app, "First");
+    // the session is kept; its next turn cannot be
+    let sessions = fs::read_dir(data.join("agent-sessions")).unwrap().flatten().next().expect("the session was kept").path();
+    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o555)).unwrap();
+    ask(&mut app, "Second");
+
+    let mut win = Win::new();
+    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
+    assert!(!win.close(&mut app));
+    assert!(app.quit_ask && app.quit_wait && app.quit_loss.sessions && app.quit_loss.settings, "{:?}", app.quit_loss);
+    win.run(&mut app, vec![], false);
+    assert!(win.says("Another program is writing the settings just now."), "{:?}", win.texts);
+    assert!(win.says("What was said to the agent since its session was last kept could not be saved. Quitting now loses it."), "the notice does not say what its button loses: {:?}", win.texts);
+    // said, and so agreed to: the window closes
+    let cmds = choose_while_waiting(&mut win, &mut app, true);
+    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
+    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o755)).unwrap();
+    peer.release("");
+}
+
 /// A lock that is not let go of: after the time a save waits for one, the close is asked
 /// about as any save that failed, with why; "Try again" waits anew, and closes once the
 /// lock is free.

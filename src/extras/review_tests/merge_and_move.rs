@@ -110,6 +110,51 @@ fn renaming_a_file_changes_only_matching_canvas_card_paths() {
     }
 }
 
+/// The links in the text cards of an open and a closed canvas follow a rename, a move and a
+/// merge as the links of a note do, to the note that was meant where two have its name; what
+/// stands in code is no link, and nothing else of the canvas is another than it was.
+#[test]
+fn text_card_links_follow_a_rename_a_move_and_a_merge() {
+    let links = |to: &str, path: &str| format!("[[{to}]], [[{to}|the plan]], [[{to}#Heading]], ![[{to}]], [rel]({path}), `[[Plan]]`");
+    let text_board = |file: &str, text: String| {
+        serde_json::json!({
+            "nodes": [
+                {"type": "file", "id": "1", "file": file, "x": 0, "y": 0, "width": 70, "height": 80, "plugin": {"pin": true}},
+                {"type": "text", "id": "2", "text": text, "x": 0, "y": 100, "width": 70, "height": 80, "styleAttributes": {"border": "[[Plan]]"}}
+            ],
+            "edges": [{"id": "e", "fromNode": "1", "toNode": "2", "label": "[[Plan]]", "toEnd": "arrow"}],
+            "extension": {"title": "[[Plan]]"}
+        })
+    };
+    let before = text_board("Plan.md", links("Plan", "Plan.md")).to_string();
+    let (vault, mut app) = Vault::open(
+        "canvas-text-links",
+        &[("Plan.md", b"plan"), ("Other.md", b"other"), ("Closed.canvas", before.as_bytes()), ("Open.canvas", before.as_bytes())],
+    );
+    for file in ["Archive/Plan.md", "Work/W.md"] {
+        fs::create_dir(vault.0.join(file).parent().unwrap()).unwrap();
+        fs::write(vault.0.join(file), "another").unwrap();
+    }
+    app.rescan();
+    app.open("Open.canvas".into(), false);
+    let check = |app: &App, file: &str, to: &str| {
+        for name in ["Closed.canvas", "Open.canvas"] {
+            let now = board(&fs::read(vault.0.join(name)).unwrap());
+            assert_canvas_eq(&now, &text_board(file, links(to, file)));
+            assert_eq!(app.core.vault.resolve(&md::wikilinks(now["nodes"][1]["text"].as_str().unwrap())[0].0), Some(file.into()), "{name}");
+        }
+    };
+    app.rename("Plan.md".into(), "Road".into());
+    check(&app, "Road.md", "Road");
+    app.rename("Road.md".into(), "Plan".into());
+    check(&app, "Plan.md", "Plan");
+    app.move_path("Plan.md".into(), "Work".into());
+    check(&app, "Work/Plan.md", "Work/Plan");
+    app.open("Work/Plan.md".into(), false);
+    app.merge_into("Other.md".into());
+    check(&app, "Other.md", "Other");
+}
+
 fn block_board_write(vault: &Vault, app: &mut App) {
     let path = vault.0.join("Closed.canvas");
     BEFORE_VAULT_WRITE.set(Some(|p| {

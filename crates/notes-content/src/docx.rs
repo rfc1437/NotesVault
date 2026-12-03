@@ -178,16 +178,25 @@ fn numbering(xml: &str) -> HashMap<(String, u8), bool> {
     lists
 }
 
-/// What the text of a document refers to by an id (`…/_rels/….rels`): the address of a
-/// link, the file of a picture.
-pub(crate) fn rels(xml: &str) -> HashMap<String, String> {
-    let mut found = HashMap::new();
+/// What a part of a package refers to (a `Relationship` of its `…/_rels/….rels`): by which
+/// id, as what (the address that names the type), where, and whether that is outside the
+/// package.
+pub(crate) struct Rel {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) target: String,
+    pub(crate) external: bool,
+}
+
+/// All that `xml` (`…/_rels/….rels`) says a part refers to, in the order written.
+pub(crate) fn relationships(xml: &str) -> Vec<Rel> {
+    let mut found = vec![];
     let mut r = Reader::from_str(xml);
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == "Relationship" => {
                 if let (Some(id), Some(target)) = (attr(&e, "Id"), attr(&e, "Target")) {
-                    found.insert(id, target);
+                    found.push(Rel { id, kind: attr(&e, "Type").unwrap_or_default(), target, external: attr(&e, "TargetMode").as_deref() == Some("External") });
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -195,6 +204,12 @@ pub(crate) fn rels(xml: &str) -> HashMap<String, String> {
         }
     }
     found
+}
+
+/// What the text of a document refers to by an id (`…/_rels/….rels`): the address of a
+/// link, the file of a picture.
+pub(crate) fn rels(xml: &str) -> HashMap<String, String> {
+    relationships(xml).into_iter().map(|r| (r.id, r.target)).collect()
 }
 
 /// How a piece of a paragraph is written.

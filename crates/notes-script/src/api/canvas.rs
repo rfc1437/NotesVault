@@ -13,15 +13,19 @@ use std::path::Path;
 /// The gap between a new card and the cards above it.
 const GAP: f32 = 40.0;
 
-/// The canvas at `rel`, as it is shown or as on disk.
-fn load(core: &Core, rel: &Path, docs: &dyn Docs) -> Result<Doc, Raise> {
+/// The canvas at `rel`, as it is shown or as on disk, and the text it was read from: what
+/// a change of it is written for (`save`).
+fn load(core: &Core, rel: &Path, docs: &dyn Docs) -> Result<(Doc, String), Raise> {
     of_kind(core, rel, "canvas")?;
-    canvas_doc(&doc_text(core, rel, docs)?).ok_or_else(|| ("ValueError", format!("'{}' could not be read as a canvas", rel_str(rel))))
+    let text = doc_text(core, rel, docs)?;
+    let doc = canvas_doc(&text).ok_or_else(|| ("ValueError", format!("'{}' could not be read as a canvas", rel_str(rel))))?;
+    Ok((doc, text))
 }
 
-fn save(core: &mut Core, rel: &Path, doc: &Doc, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
+/// Write `doc`, the canvas at `rel` as it was read from `base` and changed since.
+fn save(core: &mut Core, rel: &Path, doc: &Doc, base: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
     let text = serde_json::to_string_pretty(doc).map_err(|e| ("ValueError", e.to_string()))?;
-    rewrite(core, rel, &text, docs, out)
+    rewrite(core, rel, &text, base, docs, out)
 }
 
 /// Answer the call, where it is one of a canvas; none: it is not.
@@ -37,7 +41,7 @@ pub(super) fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut
 
 fn canvas(core: &Core, call: &Call, docs: &dyn Docs) -> Result<Value, Raise> {
     let rel = Args::new(call, &["path"])?.path("path")?;
-    serde_json::to_value(load(core, &rel, docs)?).map_err(|e| ("ValueError", e.to_string()))
+    serde_json::to_value(load(core, &rel, docs)?.0).map_err(|e| ("ValueError", e.to_string()))
 }
 
 fn create(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<Value, Raise> {
@@ -51,7 +55,7 @@ fn create(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effec
 fn add(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<Value, Raise> {
     let a = Args::new(call, &["path", "text", "file", "url", "label", "x", "y", "width", "height", "color"])?;
     let rel = a.path("path")?;
-    let mut doc = load(core, &rel, docs)?;
+    let (mut doc, base) = load(core, &rel, docs)?;
     let (text, url, label, color) = (a.opt_str("text")?, a.opt_str("url")?, a.opt_str("label")?, a.opt_str("color")?);
     let file = a.opt_str("file")?.map(super::rel_arg).transpose()?;
     if let Some(file) = &file {
@@ -79,14 +83,14 @@ fn add(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect>)
     };
     let id = node.id.clone();
     doc.nodes.push(node);
-    save(core, &rel, &doc, docs, out)?;
+    save(core, &rel, &doc, &base, docs, out)?;
     Ok(Value::String(id))
 }
 
 fn connect(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<Value, Raise> {
     let a = Args::new(call, &["path", "from_card", "to_card", "label", "color"])?;
     let rel = a.path("path")?;
-    let mut doc = load(core, &rel, docs)?;
+    let (mut doc, base) = load(core, &rel, docs)?;
     let (from, to) = (a.str("from_card")?, a.str("to_card")?);
     for id in [from, to] {
         if !doc.nodes.iter().any(|n| n.id == id) {
@@ -96,6 +100,6 @@ fn connect(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effe
     let edge = Edge { id: new_id(), from_node: from.to_string(), to_node: to.to_string(), from_side: None, to_side: None, color: a.opt_str("color")?.map(str::to_string), label: a.opt_str("label")?.map(str::to_string), extra: Map::new() };
     let id = edge.id.clone();
     doc.edges.push(edge);
-    save(core, &rel, &doc, docs, out)?;
+    save(core, &rel, &doc, &base, docs, out)?;
     Ok(Value::String(id))
 }

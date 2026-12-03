@@ -47,6 +47,12 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
+/// A file of the vault opened to be read piece by piece, where not all of it is wanted: of
+/// a regular file only, as `read_text`.
+pub fn open_read(path: &Path) -> std::io::Result<fs::File> {
+    open_regular(path, fs::OpenOptions::new().read(true), true)
+}
+
 /// The first `max` bytes of a file of the vault, and whether it has more: of a regular file
 /// only, as `read_text`. For what is shown of a file that is no note (`crate::content`).
 pub fn read_start(path: &Path, max: usize) -> std::io::Result<(Vec<u8>, bool)> {

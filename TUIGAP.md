@@ -375,8 +375,10 @@ whether that is a limit of a terminal or something not built yet.
   a draft next to its file, else with the snapshots: there only where the file recovery
   finds that very copy for the file at the next start and reads it (a folder that takes
   files and cannot be listed keeps nothing that is found again, and nothing is written
-  into it). The same holds for `Ctrl-z` and for closing the window. Where an edit can be kept nowhere, or
-  the settings and the tabs cannot be written, the program does not quit: it asks, over all
+  into it). The same holds for `Ctrl-z` and for closing the window. Where an edit can be kept nowhere,
+  the settings and the tabs cannot be written, or what was said to the agent cannot be kept
+  (its sessions are written at once on quitting, also that of a vault that was left), the
+  program does not quit: it asks, over all
   else (the editor, the question about a file changed on disk), with why, in a box titled
   `"Not quit: not all could be saved"`. `y` quits all the same (what could not be saved is lost),
   `q` or `Ctrl-c` tries again and quits if that works, `Esc` stays; any other key, a
@@ -385,7 +387,8 @@ whether that is a limit of a terminal or something not built yet.
   what could not be saved. Once what held the quit is over by itself (the edit or the
   settings were written meanwhile), the box goes, with the message of the failure.
   The box says what quitting loses: the files whose changes could be kept nowhere by their
-  names (several with how many they are), and the settings with the open tabs. That and
+  names (several with how many they are), the settings with the open tabs, and what was said to
+  the agent since its session was last kept. That and
   every key are on the screen down to 30×6, in either language: below 56×14 the question
   has the whole screen, and what the system said went wrong takes the rows that are left,
   cut where they end. `y` answers the question a frame has drawn, and only what that frame

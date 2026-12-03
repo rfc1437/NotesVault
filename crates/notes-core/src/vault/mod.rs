@@ -56,6 +56,11 @@ pub(crate) struct Relink<'a> {
 }
 
 impl Relink<'_> {
+    /// Where the file at `rel` is after the move, `None` for one that stays.
+    pub(crate) fn moved(&self, rel: &Path) -> Option<PathBuf> {
+        (self.remap)(rel)
+    }
+
     /// The text `text` of the note that is at `rel` before the move, with its links as they
     /// are written after it. `None` where none of them changes.
     pub(crate) fn text(&self, rel: &Path, text: &str) -> Option<String> {
@@ -205,6 +210,11 @@ pub struct Vault {
     known: HashMap<PathBuf, String>,
     /// notes with a pending edit: the text their file held before it (see `is_ours`)
     seen: HashMap<PathBuf, String>,
+    /// notes whose pending edit a command made and no one typed into since: saved only
+    /// over their file (`by_command`)
+    replacing: HashSet<PathBuf>,
+    /// the edits made now are a command's (`by_command`)
+    by_command: bool,
     /// files changed on disk and here at the same time, in the order they were noticed: the
     /// user is asked about one after the other, and none is written before its answer
     conflicts: Vec<PathBuf>,
@@ -276,6 +286,8 @@ impl Default for Vault {
             written: HashMap::new(),
             known: HashMap::new(),
             seen: HashMap::new(),
+            replacing: HashSet::new(),
+            by_command: false,
             conflicts: vec![],
             unreadable: vec![],
             blind: vec![],

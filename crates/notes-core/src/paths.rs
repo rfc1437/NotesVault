@@ -22,6 +22,11 @@ fn coded(p: &Path, plain: String) -> String {
     if !plain.contains(char::is_control) && Path::new(&plain) == p {
         return plain;
     }
+    spelled(p)
+}
+
+/// A path byte for byte behind `CODED`, whatever its text is (`coded`).
+fn spelled(p: &Path) -> String {
     let hex = |out: &mut String, bytes: &[u8]| bytes.iter().for_each(|b| out.push_str(&format!("%{b:02X}")));
     let mut out = CODED.to_string();
     for chunk in native_path_bytes(p).utf8_chunks() {
@@ -40,6 +45,27 @@ fn coded(p: &Path, plain: String) -> String {
 /// `coded` for a vault or another place on the disk.
 pub fn path_text(p: &Path) -> String {
     coded(p, p.to_string_lossy().into_owned())
+}
+
+/// The name a place on the disk is known by where things are kept for it outside it (what
+/// the agent holds of a vault). An earlier version kept every path under its lossy text, so
+/// a path that is text, whatever characters it has (a tab, a line break), is known by that
+/// text still: what was kept for it is found. Only where the lossy text is not of this path
+/// alone is the path written out byte for byte instead (`spelled`): where it has bytes that
+/// are no text, which read as U+FFFD, and where it has that very character in its name, so
+/// that no name given here is one a record of the other kind could be under
+/// (`ambiguous_key`).
+pub fn path_key(p: &Path) -> String {
+    match p.to_str() {
+        Some(text) if !text.contains(char::REPLACEMENT_CHARACTER) => text.to_string(),
+        _ => spelled(p),
+    }
+}
+
+/// `key` is the lossy text of a path as an earlier version kept things under, and may be of
+/// more than one place (`path_key`): what is kept under it is no one's.
+pub fn ambiguous_key(key: &str) -> bool {
+    key.contains(char::REPLACEMENT_CHARACTER) && !key.starts_with(CODED)
 }
 
 /// `coded` for a file of the vault: with `/` between the folders on every system.

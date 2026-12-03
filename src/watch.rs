@@ -100,10 +100,10 @@ impl Docs for OpenDocs<'_> {
         // what the open bases hold of the notes (undo, an open cell, the selection) goes along
         self.bases.values_mut().for_each(|(_, st)| st.moved(remap));
     }
-    fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
+    fn recard(&mut self, follow: &dyn Fn(&Path, &mut notes_core::canvas::Doc) -> bool) -> Vec<PathBuf> {
         let mut cards = vec![];
         for (rel, view) in self.canvases.iter_mut() {
-            if notes_core::canvas::recard(&mut view.doc, remap) {
+            if follow(rel, &mut view.doc) {
                 view.dirty = true;
                 cards.push(rel.clone());
             }
@@ -469,9 +469,10 @@ impl App {
         self.apply_effects(fx, None);
     }
 
-    /// Quitting was held back because changes could be saved nowhere, or because the settings
+    /// Quitting was held back because changes could be saved nowhere, because the settings
     /// and the tabs could not be written (`quit_settings`; the reason is shown here and by
-    /// `error_ui`): stay, try to save and quit again, or quit and lose them. Asked only while
+    /// `error_ui`), or because what was said to the agent could not be kept (the reason is
+    /// shown by `error_ui`): stay, try to save and quit again, or quit and lose them. Asked only while
     /// that still holds (`Core::quit_held`, from what the core holds: no disk is read at a
     /// frame): once a save went through meanwhile (the storage is back, the autosave or
     /// another try wrote what was left) or every pending edit has its copy, there is nothing
@@ -521,7 +522,14 @@ impl App {
         }
         let tr = crate::i18n::tr;
         let loss = self.quit_loss.clone();
-        let title = if loss.edits.is_empty() { tr("Settings not saved") } else { tr("Unsaved changes") };
+        let title = if !loss.edits.is_empty() {
+            tr("Unsaved changes")
+        } else if loss.settings {
+            tr("Settings not saved")
+        } else {
+            tr("Session of the agent not saved")
+        };
+        let said = loss.sessions.then(said_lost);
         let settings = self.quit_settings.as_ref().map(|e| format!("{} ({e})", tr("The settings and the open tabs could not be saved. Quitting now loses the changes to them.")));
         let armed = self.answers(ctx, &seen, &loss);
         egui::Modal::new(Id::new("quit")).show(ctx, |ui| {
@@ -540,7 +548,13 @@ impl App {
                     ui.add_space(8.0);
                 }
             }
-            if let Some(text) = settings {
+            if let Some(text) = &settings {
+                ui.label(text);
+            }
+            if let Some(text) = said {
+                if settings.is_some() || !loss.edits.is_empty() {
+                    ui.add_space(8.0);
+                }
                 ui.label(text);
             }
             ui.add_space(12.0);
@@ -577,7 +591,9 @@ impl App {
 
     /// The window is to close, and waits for another program to be done with the settings
     /// (`quit_ui`): stay (the save goes on by itself, and the window stays open), or quit
-    /// without them (`seen`: what the frame before showed, as for the question).
+    /// without them (`seen`: what the frame before showed, as for the question). What else
+    /// quitting now loses is said with it — what was said to the agent and could not be
+    /// kept, an edit that could be kept nowhere: "Quit anyway" is the word for all of it.
     fn quit_wait_ui(&mut self, ctx: &egui::Context, p: &Pal, seen: Option<notes_core::app::Loss>) {
         let tr = crate::i18n::tr;
         let loss = self.quit_loss.clone();
@@ -587,6 +603,18 @@ impl App {
             ui.label(bold(RichText::new(tr("Saving the settings")).size(17.0)));
             ui.add_space(8.0);
             ui.label(tr("Another program is writing the settings just now. Notes Vault quits as soon as they are saved."));
+            // (all that "Quit anyway" is the word for: also what failed beside the wait)
+            if !loss.edits.is_empty() {
+                ui.add_space(8.0);
+                ui.label(tr("Some changes could not be saved, neither in the vault nor as a draft. Quitting now loses them."));
+                for rel in &loss.edits {
+                    ui.label(bold(RichText::new(tr("“{}”").replacen("{}", &rel_str(rel), 1))));
+                }
+            }
+            if loss.sessions {
+                ui.add_space(8.0);
+                ui.label(said_lost());
+            }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(tr("Stay")).color(Color32::WHITE)).fill(p.accent)).clicked() {
@@ -599,6 +627,11 @@ impl App {
         });
         self.quit_shown = Some(loss);
     }
+}
+
+/// What the question before quitting says of a session of the agent that could not be kept.
+fn said_lost() -> &'static str {
+    crate::i18n::tr("What was said to the agent since its session was last kept could not be saved. Quitting now loses it.")
 }
 
 #[cfg(test)]

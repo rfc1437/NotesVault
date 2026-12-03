@@ -589,6 +589,71 @@ for bad in [lambda: vault.canvas_add("Out/Map.canvas"), lambda: vault.canvas_add
     assert!(app.disk("Board.canvas").contains("\"mine\": 1"), "{}", app.disk("Board.canvas"));
 }
 
+/// A script is told when what it changed is not on disk, and of which file: it does not go
+/// on as if it were. A note keeps the change as an edit that waits, as one typed does; a
+/// file that is no note is left as it is, also where another program wrote it meanwhile.
+#[test]
+fn a_script_is_told_what_was_not_saved() {
+    use notes_core::test_hooks::{AT_PUBLICATION, DENY_STAGE};
+    const CHANGES: &str = r#"import vault
+for change in [lambda: vault.write("Books/Dune.md", "new\n"), lambda: vault.append("Books/Emma.md", "more"), lambda: vault.set_property("Books/Ulysses.md", "status", "read"), lambda: vault.insert("Books/Emma.md", 0, "top"), lambda: vault.canvas_add("Board.canvas", text="second"), lambda: vault.add_view("Library.base", "Mine")]:
+    try:
+        change()
+        print("saved")
+    except (OSError, ValueError) as e:
+        print("no:", e)
+"#;
+    // nothing can be written
+    let mut app = App::new("unsaved", BOOKS);
+    let before: Vec<String> = ["Books/Dune.md", "Books/Emma.md", "Books/Ulysses.md", "Board.canvas", "Library.base"].map(|f| app.disk(f)).into();
+    DENY_STAGE.set(true);
+    let (out, state) = app.script("Scripts/changes.py", CHANGES);
+    assert_eq!(state, State::Done, "{out}");
+    let told: Vec<&str> = out.lines().collect();
+    for (line, file) in told.iter().zip(["Books/Dune.md", "Books/Emma.md", "Books/Ulysses.md", "Books/Emma.md", "Board.canvas", "Library.base"]) {
+        assert!(line.starts_with("no: ") && line.contains(file), "{file}: {out}");
+    }
+    assert_eq!(told.len(), 6, "{out}");
+    assert_eq!(Vec::from(["Books/Dune.md", "Books/Emma.md", "Books/Ulysses.md", "Board.canvas", "Library.base"].map(|f| app.disk(f))), before);
+    // what was changed in the notes waits, and is saved once it can be; the other files are as they were
+    DENY_STAGE.set(false);
+    let fx = app.core.flush(&mut app.docs);
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
+    assert!(app.disk("Books/Dune.md") == "new\n" && app.disk("Books/Emma.md").ends_with("more") && app.disk("Books/Ulysses.md").contains("status: read"));
+    assert_eq!((app.disk("Board.canvas"), app.disk("Library.base")), (before[3].clone(), before[4].clone()));
+
+    // another program writes the canvas at the moment the script's card is to be written
+    let at = app.root.join("V/Board.canvas");
+    AT_PUBLICATION.set(Some(Box::new(move || fs::write(&at, "{\"nodes\":[],\"edges\":[],\"theirs\":1}").unwrap())));
+    let (out, _) = app.script("Scripts/card.py", "import vault\ntry:\n    vault.canvas_add(\"Board.canvas\", text=\"second\")\nexcept OSError as e:\n    print(\"no:\", e)\n");
+    assert!(out.starts_with("no: ") && out.contains("Board.canvas"), "{out}");
+    assert!(app.disk("Board.canvas").contains("theirs") && !app.disk("Board.canvas").contains("second"));
+    assert!(app.core.vault.conflicts().is_empty(), "nothing is held of it to ask about");
+
+    // another program moves a note away right before the script's change of it is written:
+    // the note is not made anew where it was, by no call that changes notes, and no later
+    // save brings it back
+    drop(app); // (one app at a time: `SERIAL`)
+    let mut app = App::new("unsaved-moved", BOOKS);
+    let books = app.root.join("V/Books");
+    let before = ["Dune.md", "Emma.md", "Ulysses.md"].map(|f| fs::read_to_string(books.join(f)).unwrap());
+    notes_core::test_hooks::BEFORE_VAULT_WRITE.set(Some(|at| {
+        if at.is_file() && at.extension().is_some_and(|x| x == "md") {
+            fs::rename(at, at.with_file_name(format!("Moved {}", at.file_name().unwrap().to_string_lossy()))).unwrap();
+        }
+    }));
+    let (out, state) = app.script("Scripts/changes.py", &CHANGES.replace(", lambda: vault.insert(\"Books/Emma.md\", 0, \"top\"), lambda: vault.canvas_add(\"Board.canvas\", text=\"second\"), lambda: vault.add_view(\"Library.base\", \"Mine\")", ""));
+    notes_core::test_hooks::BEFORE_VAULT_WRITE.set(None);
+    assert_eq!(state, State::Done, "{out}");
+    assert_eq!(out.lines().filter(|l| l.starts_with("no: ") && l.contains("moved away or deleted")).count(), 3, "{out}");
+    app.core.flush(&mut app.docs);
+    for (file, was) in ["Dune.md", "Emma.md", "Ulysses.md"].iter().zip(before) {
+        assert!(!books.join(file).exists(), "{file} is made anew");
+        assert_eq!(fs::read_to_string(books.join(format!("Moved {file}"))).unwrap(), was, "{file}");
+    }
+    assert!(app.core.vault.dirty().is_empty());
+}
+
 /// A script is told the file the user was on when they ran it: the one shown where the
 /// script was run from the palette, else the one shown before the script and its output.
 #[test]

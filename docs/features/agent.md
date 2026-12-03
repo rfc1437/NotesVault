@@ -76,7 +76,24 @@ A session is kept from its first message on, and is there again when you open th
 **Sessions** list in the head of the panel holds the ones of this vault, the one you added to
 last first: select one to go on with it, type into the field at the top to name the one you
 are in, **×** deletes one. What you allowed "for the session" is asked again in a session you
-come back to.
+come back to, and in the one that takes the place of a session you delete.
+
+A session that cannot be kept (its file cannot be written) is not given up: you are told
+once, it is tried again every few seconds, and **New session** or another session does not
+take its place before it is kept: the turn that runs goes on, and a message that waits for
+its end is still sent. If you open another vault meanwhile, the session stays the one of the
+vault it was held in, and is kept there as soon as that works.
+
+Quitting keeps what is not kept yet at once, also the session of a vault you left and what
+is on screen of an answer that is still coming. If that cannot be done, the app does not
+quit: it says that what was said since the session was last kept would be lost, and you
+choose to stay, to try again, or to quit all the same. The same is said while the quit waits
+for another program that is writing the settings.
+
+If the app runs twice (the window and the terminal) and both hold the same session, neither
+writes over what the other kept: where the other one went on with the session, renamed it or
+deleted it meanwhile, what was said here is kept as a session of its own, "… (copy)", and
+you are told.
 
 Sessions are kept in the app's data folder, not in the vault: a vault you sync or share
 carries no conversations unless you save one as a note.
@@ -136,7 +153,26 @@ which holds only the code and nothing of the conversation, which of these kinds 
 makes. Code that only reads runs at once. For the kinds you have not allowed, you are asked
 before it runs. The sandbox then holds the code to that: if it tries a change of another
 kind, it stops there and you are asked for that kind. A wrong judgement costs you a question,
-never a change you did not allow.
+never a change you did not allow. Your yes covers the kinds the question names, and with
+them the code may do what is allowed at the moment it starts: a kind you took back while the
+question stood is asked for like any other.
+
+**An edit is made of the text you were shown.** If the file changes between the question and
+your answer (you typed into it, or another program such as Obsidian saved it), the edit is
+not made: the agent is told, reads the file again, and asks anew. A file it wanted to make is
+never written over one that appeared in the meantime, and a file or note that was moved
+away or deleted is not made anew under its old name — also not later, where the edit
+waited for a save that had failed. (If you typed into that note yourself meanwhile, your
+text is kept and saved as any unsaved edit is.) The agent says "Edited" only once the
+file is on disk; if the save fails or meets another program's version, it is told that, and
+the change waits in the app like any unsaved edit or [conflict](file-recovery.md).
+
+What is always allowed is kept by vault, outside the vault. If the app runs twice on the same
+vault (the window and the terminal), taking a kind back in one holds in the other as well:
+the other one sees it before its next change, and in its settings within a second. On a
+file system that gives no file locks (some network folders) "Always allow" cannot be kept
+safely beside a second running app, so it is not written: you are told, and it holds until
+the app is closed.
 
 Notes that are edited keep their [snapshots](file-recovery.md).
 

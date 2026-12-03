@@ -129,7 +129,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        agent_mut(&mut self.core).unwrap().new_session();
+        agent_mut(&mut self.core).unwrap().new_session().unwrap();
         scripts_mut(&mut self.core).unwrap().runs.clear();
         DATA_DIR.set(None);
         let _ = fs::remove_dir_all(&self.root);
@@ -205,6 +205,38 @@ fn python_is_asked_for_by_the_kinds_of_change_it_makes() {
     app.decide(Answer::Allow);
     assert_eq!(app.last(), Ok("['Ideas.md']\n".to_string()));
     assert!(app.disk("Plan.md").is_none() && app.nothing_runs());
+}
+
+/// Code runs with the kinds of change the user was asked about for it and said yes to, and
+/// with what is allowed at the moment it starts: a kind that was allowed when they were
+/// asked (so the question did not name it) and was taken back since, in another running
+/// app, is asked for at the call like any other.
+#[test]
+fn python_runs_with_what_was_said_yes_to_and_what_is_still_allowed() {
+    let code = "import vault\nvault.rename('Plan.md', 'Later')\nvault.append('Ideas.md', 'x\\n')\nprint('done')\n";
+    let mut app = App::new("still-allowed", &[(code, Class::Is(&["notes", "move"])), (code, Class::Is(&["notes", "move"]))]);
+    with_agent(&mut app.core, |agent, core| agent.set_always(core, Change::PythonNotes, true)).unwrap().unwrap();
+
+    // notes are always allowed: the question is about the move alone
+    app.go();
+    assert_eq!(app.asked_for(), [Change::PythonMove]);
+    // taken back elsewhere while the question stands (the other app writes the file)
+    fs::write(app.root.join("data/agent-allowed.json"), "{}\n").unwrap();
+    app.decide(Answer::Allow);
+    assert_eq!(app.asked_for(), [Change::PythonNotes], "the note is asked for on its own: {:?}", app.agent().session.items.last());
+    assert_eq!((app.disk("Later.md").is_some(), app.disk("Ideas.md").as_deref()), (true, Some("An idea.\n")), "the move was allowed, the note waits");
+    app.decide(Answer::Reject);
+    assert!(app.last().unwrap_err().contains("PermissionError"), "{:?}", app.last());
+    assert_eq!(app.disk("Ideas.md").as_deref(), Some("An idea.\n"));
+
+    // and where nothing was taken back, the yes to the move is all it needs
+    fs::rename(app.root.join("V/Later.md"), app.root.join("V/Plan.md")).unwrap();
+    app.core.rescan(&mut ());
+    with_agent(&mut app.core, |agent, core| agent.set_always(core, Change::PythonNotes, true)).unwrap().unwrap();
+    app.go();
+    assert_eq!(app.asked_for(), [Change::PythonMove]);
+    app.decide(Answer::Allow);
+    assert_eq!((app.last(), app.disk("Ideas.md").as_deref()), (Ok("done\n".to_string()), Some("An idea.\nx\n")));
 }
 
 /// The classification is a help to ask well, not what the vault's safety rests on: code

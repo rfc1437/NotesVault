@@ -455,17 +455,27 @@ fn kept_names(dir: &Path) -> impl Iterator<Item = PathBuf> {
 /// opened or locked: either way, what needs the lock is not done. On a file system that has
 /// no such locks at all (`lockless`) the file is handed back unlocked, and the save goes on.
 fn lock_within(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<std::fs::File>> {
+    Ok(lock_or_none(dir, wait)?.map(|(file, _)| file))
+}
+
+/// `lock_within`, and whether the lock is really held: not on a file system that has none
+/// to give, where the file comes back unlocked.
+fn lock_or_none(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<(std::fs::File, bool)>> {
     let file = open_lock(&dir.join(LOCK)).map_err(|e| std::io::Error::new(e.kind(), format!("the lock file of the settings could not be opened ({e})")))?;
     let start = std::time::Instant::now();
     loop {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if crate::test_hooks::NO_LOCKS.get() {
+            return Ok(Some((file, false)));
+        }
         match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
+            Ok(()) => return Ok(Some((file, true))),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
             // ponytail: saved without the lock there, as before there was one. The file is
             // still replaced whole; only two programs that save in the same moment may lose
             // one's change. A lock of another kind (a lock file with an owner) if that matters.
-            Err(std::fs::TryLockError::Error(e)) if lockless(&e) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::Error(e)) if lockless(&e) => return Ok(Some((file, false))),
             Err(std::fs::TryLockError::Error(e)) => return Err(std::io::Error::new(e.kind(), format!("the settings could not be locked ({e})"))),
         }
     }
@@ -485,9 +495,24 @@ fn lockless(e: &std::io::Error) -> bool {
 }
 
 /// `lock_within`, waiting as a save does that cannot look again (`Store::save`): an error
-/// where another program held the lock for all of `LOCK_WAIT`.
-pub(crate) fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
+/// where another program held the lock for all of `LOCK_WAIT`. Also taken by what else is
+/// kept in the data folder and changed by reading it first (the sessions of the agent):
+/// the running apps change such a file one after the other. As for the settings, a file
+/// system without locks gives the file unlocked.
+pub fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
     lock_within(dir, LOCK_WAIT)?.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
+}
+
+/// `lock`, for what must not be written at all unless no other running app writes it
+/// meanwhile (what the agent is always allowed: a change read and written back by two at
+/// once would bring back what one of them took away). An error on a file system that has
+/// no locks to give: there nothing is written.
+pub fn lock_held(dir: &Path) -> std::io::Result<std::fs::File> {
+    match lock_or_none(dir, LOCK_WAIT)? {
+        Some((file, true)) => Ok(file),
+        Some((_, false)) => Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "this file system gives no locks, so two running apps could not keep from writing over each other")),
+        None => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY)),
+    }
 }
 
 /// Open the lock file, never waiting for it: a new one is made as a regular file (and only

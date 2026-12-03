@@ -300,3 +300,136 @@ fn a_held_quit_keeps_the_card_of_a_closed_canvas_for_the_answer_to_its_conflict(
         assert_eq!(named(&d, ".canvas"), ["Closed (unsaved draft).canvas", "Closed.canvas"]);
     }
 }
+
+/// The Markdown of a text card that links to a note every way a note can (`to` in a wiki
+/// link, `path` in a Markdown one), and names `Plan` where no link is (a code span, a fence).
+fn links(to: &str, path: &str) -> String {
+    format!("See [[{to}]], [[{to}|the plan]], [[{to}#Heading]], [[{to}#^block]] and ![[{to}]]; [rel]({path}), not `[[Plan]]` or\n```\n[[Plan]]\n```\n")
+}
+
+/// A board with a file card of `Plan.md`, a text card of `links` to it, and what the app does not know of.
+fn links_board() -> String {
+    serde_json::json!({
+        "nodes": [
+            {"type": "file", "id": "1", "file": "Plan.md", "x": 0, "y": 0, "width": 70, "height": 80, "plugin": {"pin": true}},
+            {"type": "text", "id": "2", "text": links("Plan", "Plan.md"), "x": 0, "y": 100, "width": 70, "height": 80, "styleAttributes": {"border": "[[Plan]]"}},
+            {"type": "widget", "id": "3", "text": "[[Plan]]", "x": 0, "y": 200, "width": 70, "height": 80}
+        ],
+        "edges": [{"id": "e", "fromNode": "1", "toNode": "2", "label": "[[Plan]]", "toEnd": "arrow"}],
+        "extension": {"title": "[[Plan]]"}
+    })
+    .to_string()
+}
+
+/// The canvas `name` is `links_board` with its file card showing `file` and its text card
+/// saying `text`, and nothing else of it another than it was.
+fn assert_links(dir: &Dir, name: &str, file: &str, text: &str) {
+    let mut want: serde_json::Value = serde_json::from_str(&links_board()).unwrap();
+    want["nodes"][0]["file"] = file.into();
+    want["nodes"][1]["text"] = text.into();
+    assert_eq!(board(dir, name), want, "{name}");
+}
+
+/// Two notes are named `Plan`, and both boards link to the one at the top.
+fn links_files(boards: &[&'static str]) -> Vec<(&'static str, String)> {
+    let mut files: Vec<(&str, String)> = [("Welcome.md", "w"), ("Plan.md", "# Heading\nplan ^block"), ("Archive/Plan.md", "another plan"), ("Other.md", "other"), ("Work/W.md", "w")].map(|(f, t)| (f, t.to_string())).into();
+    files.extend(boards.iter().map(|b| (*b, links_board())));
+    files
+}
+
+fn links_app(name: &str, boards: &[&'static str]) -> (Dir, App) {
+    let files = links_files(boards);
+    let (d, mut app) = app(name, &files.iter().map(|(f, t)| (*f, t.as_str())).collect::<Vec<_>>(), 100, 30);
+    assert_eq!(app.core.vault.resolve("Plan"), Some("Plan.md".into()));
+    if boards.contains(&"Open.canvas") {
+        app.run(Command::Open { rel: "Open.canvas".into(), new_tab: false });
+    }
+    (d, app)
+}
+
+/// What the first link of the text card of the canvas `name` opens, by the vault's own reading.
+fn opens(dir: &Dir, app: &App, name: &str) -> Option<std::path::PathBuf> {
+    let text = board(dir, name)["nodes"][1]["text"].as_str().unwrap().to_string();
+    app.core.vault.resolve(&notes_core::md::wikilinks(&text)[0].0)
+}
+
+/// The links in a text card follow a rename as the links of a note do, in an open canvas and
+/// in a closed one: an alias, a heading, a block and an embed stay what they are, a Markdown
+/// link follows, and what stands in code is no link. Before, the card kept `[[Plan]]`, which
+/// then meant the other note of that name.
+#[test]
+fn a_rename_is_followed_by_the_links_of_text_cards() {
+    let (d, mut app) = links_app("cards-links-rename", &["Open.canvas", "Closed.canvas"]);
+    app.run(Command::Rename { rel: "Plan.md".into(), name: "Road".into() });
+    assert_eq!(app.core.vault.resolve("Plan"), Some("Archive/Plan.md".into()));
+    for name in ["Open.canvas", "Closed.canvas"] {
+        assert_links(&d, name, "Road.md", &links("Road", "Road.md"));
+        assert_eq!(opens(&d, &app, name), Some("Road.md".into()), "{name}");
+    }
+    assert!(held(&app, "Open.canvas") && !held(&app, "Closed.canvas"));
+    assert!(app.core.vault.dirty().is_empty() && app.msg.is_none(), "{:?}", app.msg.as_ref().map(|m| &m.text));
+}
+
+/// A note moved into a folder, with another note of its name elsewhere: the links of the text
+/// cards are written so that they still open it.
+#[test]
+fn a_move_is_followed_by_the_links_of_text_cards_to_the_note_that_was_meant() {
+    let (d, mut app) = links_app("cards-links-move", &["Open.canvas", "Closed.canvas"]);
+    app.run(Command::Move { from: "Plan.md".into(), to_folder: "Work".into() });
+    for name in ["Open.canvas", "Closed.canvas"] {
+        assert_links(&d, name, "Work/Plan.md", &links("Work/Plan", "Work/Plan.md"));
+        assert_eq!(opens(&d, &app, name), Some("Work/Plan.md".into()), "{name}");
+    }
+    assert!(app.core.vault.dirty().is_empty() && app.msg.is_none(), "{:?}", app.msg.as_ref().map(|m| &m.text));
+}
+
+/// A folder moved with its canvases in it: a Markdown link of a text card is read from where
+/// the canvas was and written from where it is now, as that of a note that moved along.
+#[test]
+fn a_folder_move_is_followed_by_the_relative_links_of_the_text_cards_in_it() {
+    let card = |text: &str, file: &str| serde_json::json!({"nodes": [{"type": "text", "id": "1", "text": text, "x": 0, "y": 0, "width": 70, "height": 80}, {"type": "file", "id": "2", "file": file, "x": 0, "y": 100, "width": 70, "height": 80}], "edges": []});
+    let text = "[up](../Plan.md), [near](Near.md), [[Near]], [[Boards/Near|n]] and `[up](../Plan.md)`";
+    let b = card(text, "Boards/Near.md").to_string();
+    let files = [("Welcome.md", "w"), ("Plan.md", "plan"), ("Boards/Near.md", "near"), ("Deep/D.md", "d"), ("Boards/Open.canvas", &b), ("Boards/Closed.canvas", &b)];
+    let (d, mut app) = app("cards-links-folder", &files, 100, 30);
+    app.run(Command::Open { rel: "Boards/Open.canvas".into(), new_tab: false });
+    app.run(Command::Move { from: "Boards".into(), to_folder: "Deep".into() });
+    let want = card("[up](../../Plan.md), [near](Near.md), [[Near]], [[Deep/Boards/Near|n]] and `[up](../Plan.md)`", "Deep/Boards/Near.md");
+    for name in ["Deep/Boards/Open.canvas", "Deep/Boards/Closed.canvas"] {
+        assert_eq!(board(&d, name), want, "{name}");
+    }
+    assert!(d.vault().join("Deep/Boards/../../Plan.md").is_file() && app.core.vault.resolve("Deep/Boards/Near") == Some("Deep/Boards/Near.md".into()));
+    assert!(app.core.vault.dirty().is_empty() && app.msg.is_none(), "{:?}", app.msg.as_ref().map(|m| &m.text));
+}
+
+/// The links of the text cards that opened the source of a merge open its target from then on.
+#[test]
+fn a_merge_is_followed_by_the_links_of_text_cards() {
+    let (d, mut app) = links_app("cards-links-merge", &["Open.canvas", "Closed.canvas"]);
+    app.run(Command::Open { rel: "Plan.md".into(), new_tab: true });
+    app.run(Command::MergeInto("Other.md".into()));
+    for name in ["Open.canvas", "Closed.canvas"] {
+        assert_links(&d, name, "Other.md", &links("Other", "Other.md"));
+        assert_eq!(opens(&d, &app, name), Some("Other.md".into()), "{name}");
+    }
+    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole");
+}
+
+/// A merge cut short before the canvas could be written: the next start makes the links of
+/// its text cards from the record of the merge, as the file card.
+#[test]
+fn a_merge_cut_short_at_a_text_card_is_finished_at_the_next_start() {
+    let (d, mut app) = links_app("cards-links-recover", &["Closed.canvas"]);
+    app.run(Command::Open { rel: "Plan.md".into(), new_tab: false });
+    block();
+    app.run(Command::MergeInto("Other.md".into()));
+    assert!(d.vault().join(".Other.md.saving/journal").is_file(), "the record stays while a card is not on disk");
+    unblock(&d, None);
+    drop(app);
+    assert_links(&d, "Closed.canvas", "Plan.md", &links("Plan", "Plan.md"));
+    let app = reopen(&d, 100, 30);
+    assert_links(&d, "Closed.canvas", "Other.md", &links("Other", "Other.md"));
+    assert_eq!(opens(&d, &app, "Closed.canvas"), Some("Other.md".into()));
+    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole: {:?}", app.msg.as_ref().map(|m| &m.text));
+    assert!(!held(&app, "Closed.canvas") && app.core.vault.dirty().is_empty());
+}

@@ -1698,6 +1698,9 @@ impl App {
                 Some(e) => left.push(format!("the settings and the open tabs could not be saved either ({e})")),
                 None => {}
             }
+            if let Some(e) = &ended.sessions {
+                left.push(format!("what was last said to the agent could not be kept ({e})"));
+            }
             self.left_unsaved = (!left.is_empty()).then(|| left.join("; "));
             self.take_in(fx);
         }

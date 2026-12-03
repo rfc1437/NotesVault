@@ -1,7 +1,7 @@
 //! The canvases the terminal holds (`notes_core::vault::Docs`), as the window holds its open
 //! ones. It shows a canvas as an outline and edits none, but the core does: the file cards of
-//! a canvas follow a file that is renamed, moved or merged into another note
-//! (`Vault::recard`). Such a change is made in the document held here and saved from it like
+//! a canvas and the links in its text cards follow a file that is renamed, moved or merged
+//! into another note (`Vault::recard`). Such a change is made in the document held here and saved from it like
 //! any edit: tried again when the write fails, asked about when another program changed the
 //! file meanwhile, kept as a draft when the app is left before it is on disk, and made again
 //! from the record of a merge that was cut short. A frontend that holds nothing (`()`) would
@@ -11,7 +11,7 @@
 //!
 //! The scripts open in tabs are held as well (`notes_core::script::Open`): their text as the
 //! editor shows it, which the vault saves like every edit.
-use notes_core::canvas::{Doc, canvas_doc, recard};
+use notes_core::canvas::{Doc, canvas_doc};
 use notes_core::paths::rekey;
 use notes_core::vault::Docs;
 use std::collections::HashMap;
@@ -83,10 +83,10 @@ impl Docs for OpenDocs {
         rekey(&mut self.canvases, remap);
         self.scripts.moved(remap);
     }
-    fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
+    fn recard(&mut self, follow: &dyn Fn(&Path, &mut Doc) -> bool) -> Vec<PathBuf> {
         let mut cards = vec![];
         for (rel, c) in self.canvases.iter_mut() {
-            if recard(&mut c.doc, remap) {
+            if follow(rel, &mut c.doc) {
                 c.dirty = true;
                 self.changes += 1;
                 cards.push(rel.clone());

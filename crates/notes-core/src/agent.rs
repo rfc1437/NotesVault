@@ -30,7 +30,7 @@ pub trait Host: std::any::Any {
     /// Once a frame: take in what the model sent, and answer what it asked of the vault.
     fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>);
     /// Another vault is opened: the turn that runs is ended, and nothing of the last vault
-    /// is sent on.
+    /// is sent on. Its session stays that vault's, also where it could not be kept yet.
     fn clear(&mut self);
     /// The user sends `text` to the model, with the note they are looking at, the line their
     /// cursor is in and what is selected, where that goes with it. While a turn runs the
@@ -39,18 +39,26 @@ pub trait Host: std::any::Any {
     fn send(&mut self, core: &mut Core, text: String, note: Option<std::path::PathBuf>, line: Option<usize>, selection: String);
     /// Stop the turn that runs.
     fn stop(&mut self);
-    /// Start a new session: nothing is kept of the one there is.
-    fn new_session(&mut self);
+    /// Keep now what was said and is not kept yet, with no later try to wait for (the app
+    /// is about to end): the session there is, and those of vaults that were left before
+    /// they could be kept. Why not, where one could not be.
+    fn keep(&mut self) -> Result<(), String>;
+    /// The last try to keep what was said failed, and none went through since.
+    fn unkept(&self) -> bool;
+    /// Start a new session. The one there is stays kept; where it cannot be kept, it stays
+    /// the one there is, and the user is told (`out`).
+    fn new_session(&mut self, out: &mut Vec<Effect>);
     /// The user's word on the change the agent asks for.
     fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>);
     /// The user's answer to what the agent's code asks them.
     fn answer(&mut self, core: &mut Core, answer: String, docs: &mut dyn Docs, out: &mut Vec<Effect>);
-    /// Go on with the session kept under the name `id`.
-    fn resume(&mut self, core: &mut Core, id: &str);
+    /// Go on with the session kept under the name `id`, as `new_session` starts one.
+    fn resume(&mut self, core: &mut Core, id: &str, out: &mut Vec<Effect>);
     /// The session kept under the name `id` is called `title`.
-    fn rename(&mut self, core: &mut Core, id: &str, title: &str);
-    /// The session kept under the name `id` is kept no longer.
-    fn delete(&mut self, core: &mut Core, id: &str);
+    fn rename(&mut self, core: &mut Core, id: &str, title: &str, out: &mut Vec<Effect>);
+    /// The session kept under the name `id` is kept no longer. Where it cannot be taken
+    /// away it stays as it is, and the user is told (`out`).
+    fn delete(&mut self, core: &mut Core, id: &str, out: &mut Vec<Effect>);
     /// Ask again for the answer to the last message of the user.
     fn retry(&mut self, core: &mut Core);
     /// The message of the user at place `item` of the session is `text`, and is sent again.

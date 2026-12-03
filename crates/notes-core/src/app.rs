@@ -101,6 +101,8 @@ pub enum Quit {
     /// meanwhile, taking input. Once that is over (`Core::settings_waiting`) the settings
     /// are written, or could not be (`Core::settings_error`).
     Waiting,
+    /// all else is safe, but what was said to the agent could not be kept (`agent::Host::keep`)
+    Sessions,
 }
 
 /// What ending the frontend now would lose (`Core::at_stake`): what the user is shown before
@@ -112,25 +114,30 @@ pub struct Loss {
     pub edits: Vec<PathBuf>,
     /// the settings and the open tabs are not written
     pub settings: bool,
+    /// what was said to the agent since its sessions were last kept is not written
+    pub sessions: bool,
 }
 
 impl Loss {
     pub fn is_empty(&self) -> bool {
-        self.edits.is_empty() && !self.settings
+        self.edits.is_empty() && !self.settings && !self.sessions
     }
 
     /// Nothing is lost by this that is not lost by `agreed` as well.
     pub fn within(&self, agreed: &Loss) -> bool {
-        (!self.settings || agreed.settings) && self.edits.iter().all(|rel| agreed.edits.contains(rel))
+        (!self.settings || agreed.settings) && (!self.sessions || agreed.sessions) && self.edits.iter().all(|rel| agreed.edits.contains(rel))
     }
 
     /// As what a quit is held back for it: for the edits where there are any (the settings
-    /// may be lost beside them), else for the settings.
+    /// and the sessions of the agent may be lost beside them), else for the settings, else
+    /// for the sessions.
     pub fn held_as(&self) -> Quit {
         if !self.edits.is_empty() {
             Quit::Edits
         } else if self.settings {
             Quit::Settings
+        } else if self.sessions {
+            Quit::Sessions
         } else {
             Quit::Saved
         }
@@ -146,6 +153,8 @@ pub struct Ended {
     pub lost: Vec<String>,
     /// why the settings and the tabs could not be written, where they could not
     pub settings: Option<String>,
+    /// why what was said to the agent could not be kept, where it could not
+    pub sessions: Option<String>,
 }
 
 impl Default for Core {
@@ -437,8 +446,14 @@ impl Core {
     /// conflict, its canvas and its text, also one whose copy was written, until the
     /// frontend ends for good. Quitting again tries all of it again; a copy made before
     /// stands for the same text then.
+    ///
+    /// What was said to the agent is kept with it, whatever comes of the rest (its sessions,
+    /// also those of vaults that were left: `agent::Host::keep`, which does not wait for its
+    /// next try): where it cannot be, and all else is safe, that is what the quit is held
+    /// back for (`Quit::Sessions`).
     pub fn shutdown(&mut self, docs: &mut dyn Docs) -> (Quit, Vec<Effect>) {
         let (kept, mut out) = self.keep_pending(docs);
+        let sessions = self.keep_sessions(&mut out);
         if !kept {
             return (Quit::Edits, out);
         }
@@ -447,6 +462,8 @@ impl Core {
             Quit::Waiting
         } else if self.settings_error.is_some() {
             Quit::Settings
+        } else if sessions.is_some() {
+            Quit::Sessions
         } else {
             Quit::Saved
         };
@@ -459,8 +476,8 @@ impl Core {
     /// pending edits are saved or kept in a copy (`keep_pending`: one try, and what is said
     /// of the edits is what came of that try); and the tabs and the settings are written
     /// (they alone, `settings_into`: the edits are not saved a second time), also where an
-    /// edit could be kept nowhere. What failed of either is said (`Ended`), both where both
-    /// did.
+    /// edit could be kept nowhere; and so is what was said to the agent (`keep_sessions`).
+    /// What failed of any is said (`Ended`), all where all did.
     ///
     /// `wait`: how long a lock another program holds on the settings is waited for here, at
     /// most. Nothing looks again after this (`settings_waiting` is over): where the lock is
@@ -470,18 +487,31 @@ impl Core {
     pub fn end(&mut self, wait: Duration, docs: &mut dyn Docs) -> (Ended, Vec<Effect>) {
         let (kept, mut out) = self.keep_pending(docs);
         let lost = if kept { vec![] } else { out.iter().filter_map(|e| if let Effect::Error { msg, .. } = e { Some(msg.clone()) } else { None }).collect() };
+        let sessions = self.keep_sessions(&mut out);
         self.settings_into(true, Some(wait), &mut out);
-        (Ended { kept, lost, settings: self.settings_error.clone() }, out)
+        (Ended { kept, lost, settings: self.settings_error.clone(), sessions }, out)
+    }
+
+    /// What was said to the agent is kept now (`agent::Host::keep`). Why not, where it
+    /// could not be: also told to the user.
+    fn keep_sessions(&mut self, out: &mut Vec<Effect>) -> Option<String> {
+        let why = self.agent.as_mut()?.keep().err()?;
+        out.push(Effect::Error { msg: crate::i18n::tr("The session of the agent could not be kept ({}). Quitting now loses what was said in it since it was last kept.").replace("{}", &why), file: None });
+        Some(why)
     }
 
     /// What ending the frontend now would lose, from what the core holds (the disk is not
     /// read, as for `quit_held`): the files whose pending edit has no copy that outlasts the
     /// program, as the last try to keep them left it (`shutdown`, `end`, `keep_pending`),
-    /// and whether the settings and the tabs are unwritten (their last save failed, or
-    /// still waits for another program). What a frontend shows with the question about a
-    /// quit held back.
+    /// whether the settings and the tabs are unwritten (their last save failed, or still
+    /// waits for another program), and whether what was said to the agent is not kept (its
+    /// last try failed). What a frontend shows with the question about a quit held back.
     pub fn at_stake(&self, docs: &dyn Docs) -> Loss {
-        Loss { edits: self.vault.uncopied_files(docs), settings: self.settings_error.is_some() || self.settings_wait.is_some() }
+        Loss { edits: self.vault.uncopied_files(docs), settings: self.settings_error.is_some() || self.settings_wait.is_some(), sessions: self.sessions_unkept() }
+    }
+
+    fn sessions_unkept(&self) -> bool {
+        self.agent.as_ref().is_some_and(|a| a.unkept())
     }
 
     /// The user said to quit all the same, and said so to `agreed`: what they were shown
@@ -515,7 +545,8 @@ impl Core {
     /// A quit that was held back is still held for its reason: a pending edit has no copy
     /// that outlasts the program (`Quit::Edits`: `Vault::uncopied`, from what is held here,
     /// without reading the disk), the settings are not written (`Quit::Settings`), or the
-    /// save of the settings still waits for another program (`Quit::Waiting`). False once
+    /// save of the settings still waits for another program (`Quit::Waiting`), or what was
+    /// said to the agent is not kept (`Quit::Sessions`). False once
     /// that is over (the save went through meanwhile, the edit was saved or answered):
     /// there is nothing left to ask about. (After `Quit::Waiting` the settings are written,
     /// or could not be: `settings_error`.)
@@ -525,6 +556,7 @@ impl Core {
             Quit::Edits => self.vault.uncopied(docs),
             Quit::Settings => self.settings_error.is_some(),
             Quit::Waiting => self.settings_wait.is_some(),
+            Quit::Sessions => self.sessions_unkept(),
         }
     }
 
@@ -882,13 +914,13 @@ impl Core {
             Command::StopScript(rel) => self.stop_script(rel),
             Command::AgentSend { text, note, line, selection } => self.with_agent(|host, c| host.send(c, text, note, line, selection)),
             Command::AgentStop => self.with_agent(|host, _| host.stop()),
-            Command::AgentNew => self.with_agent(|host, _| host.new_session()),
+            Command::AgentNew => self.with_agent(|host, _| host.new_session(out)),
             Command::AgentDecide(answer) => self.with_agent(|host, c| host.decide(c, answer, docs, out)),
             Command::AgentAnswer(answer) => self.with_agent(|host, c| host.answer(c, answer, docs, out)),
             Command::AgentModel(model) => self.with_agent(|host, _| host.set_model(model)),
-            Command::AgentResume(id) => self.with_agent(|host, c| host.resume(c, &id)),
-            Command::AgentRename { id, title } => self.with_agent(|host, c| host.rename(c, &id, &title)),
-            Command::AgentDelete(id) => self.with_agent(|host, c| host.delete(c, &id)),
+            Command::AgentResume(id) => self.with_agent(|host, c| host.resume(c, &id, out)),
+            Command::AgentRename { id, title } => self.with_agent(|host, c| host.rename(c, &id, &title, out)),
+            Command::AgentDelete(id) => self.with_agent(|host, c| host.delete(c, &id, out)),
             Command::AgentRetry => self.with_agent(|host, c| host.retry(c)),
             Command::AgentResend { item, text } => self.with_agent(|host, c| host.resend(c, item, text)),
             Command::AgentCompact => self.with_agent(|host, c| host.compact(c)),

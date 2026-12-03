@@ -160,6 +160,9 @@ pub struct Session {
     /// what the model answered in the request that runs, which `history` holds only once
     /// that is answered whole
     partial: String,
+    /// the version of its file this app last read or wrote: the one it is written over
+    /// (`store::save`); none before it is kept
+    seen: Option<store::Version>,
 }
 
 impl Session {
@@ -234,6 +237,33 @@ pub enum Reach {
 
 /// How long the agent waits before it looks again for an endpoint that did not answer.
 pub const RETRY: Duration = Duration::from_secs(15);
+
+/// How often what is always allowed is read again while the settings show it.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// A session that could not be kept when its vault was left: held here until it can be.
+struct Parked {
+    vault: PathBuf,
+    saved: store::Saved,
+    /// the version of its file it is to be written over (`store::save`)
+    seen: Option<store::Version>,
+}
+
+/// Keep `saved` in its file, which this app last saw as `seen`. Where the file is another
+/// one by now (another running app added to the session or renamed it, or deleted it), that
+/// is neither written over nor brought back: what is held here is kept apart, as a session
+/// of its own, and the user is told (`told`).
+fn keep_one(vault: &Path, saved: &mut store::Saved, seen: &mut Option<store::Version>, told: &mut Vec<String>) -> std::io::Result<()> {
+    if let Some(version) = store::save(vault, saved, *seen)? {
+        *seen = Some(version);
+        return Ok(());
+    }
+    let was = std::mem::take(&mut saved.title);
+    (saved.id, saved.title, *seen) = (store::new_id(), tr("{} (copy)").replace("{}", &was), None);
+    told.push(tr("Another running app changed or deleted the session “{}” of the agent meanwhile. What was said here is kept as a session of its own, “{}”.").replacen("{}", &was, 1).replacen("{}", &saved.title, 1));
+    *seen = Some(store::save(vault, saved, None)?.ok_or_else(|| std::io::Error::other("no free name to keep the session under"))?);
+    Ok(())
+}
 
 /// Something asked of the endpoint beside a turn: its answer, and the connections it is
 /// asked over, which are closed where nobody waits for it any more.
@@ -337,8 +367,9 @@ enum Pending {
     Edit(tools::Edit),
     /// the answer to what kinds of change this code makes (`provider::classify`)
     Classify { code: String, asked: Asked<Result<Vec<Ask>, provider::Failure>> },
-    /// the user's word on this code, which was found to make these kinds of change
-    Code { code: String, kinds: Vec<Ask> },
+    /// the user's word on this code, which they are asked about for these kinds of change:
+    /// those it was found to make that were not allowed then. Their word is for these alone.
+    Code { code: String, asked: Vec<Ask> },
     /// the end of this code, which runs under the name `key` (`notes_script::run_of`)
     Python { key: PathBuf, code: String },
 }
@@ -386,6 +417,15 @@ pub struct Agent {
     recovered: bool,
     /// the session has changes its file does not hold yet (`persist`)
     unsaved: bool,
+    /// the sessions of vaults that were left before they could be kept, each with its vault:
+    /// kept as soon as they can be (`keep`)
+    parked: Vec<Parked>,
+    /// what is to be told to the user with the next frame (`keep_one`)
+    told: Vec<String>,
+    /// something could not be kept, which the user was told: when it is tried again
+    keep_at: Option<Instant>,
+    /// what is always allowed is read again no sooner, while something shows it (`take_in`)
+    allowed_at: Option<Instant>,
     /// the session a vault opens with is brought back with the next frame (`setup`, `clear`)
     restore: bool,
     compacting: Option<Compacting>,
@@ -642,26 +682,125 @@ impl Agent {
         true
     }
 
-    /// Keep the session in its file, where it has changes that is not in it yet.
-    fn persist(&mut self) -> std::io::Result<()> {
-        if !std::mem::take(&mut self.unsaved) {
-            return Ok(());
-        }
+    /// The session as its file holds it, and the vault it is of; none before its first
+    /// message. While a turn runs, that is the session as it would be were the turn ended
+    /// now (`Session::end`): what was shown of an answer that is still coming is in the
+    /// conversation the model is sent as well, once, and a tool that is not answered yet
+    /// says so — a file is what the app is started from again, and no turn goes on then.
+    fn saved(&self) -> Option<(PathBuf, store::Saved)> {
         let s = &self.session;
-        let Some(vault) = s.vault.as_deref().filter(|_| !s.id.is_empty()) else { return Ok(()) };
-        store::save(vault, &store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items: s.items.clone(), history: s.history.clone(), marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone(), context: s.context })
+        let vault = s.vault.clone().filter(|_| !s.id.is_empty())?;
+        let (mut items, mut history) = (s.items.clone(), s.history.clone());
+        if !s.partial.trim().is_empty() {
+            history.push(Message::assistant(s.partial.clone()));
+        }
+        for item in &mut items {
+            if let Item::Tool(ToolUse { result: result @ None, .. }) = item {
+                *result = Some(Err(tr("Not done: the turn ended first.").to_string()));
+            }
+        }
+        Some((vault, store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items, history, marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone(), context: s.context, ..store::Saved::default() }))
+    }
+
+    /// Keep the session in its file, where it has changes that are not in it yet: they count
+    /// as kept only once they are. (Kept apart, under another name, where another running
+    /// app changed its file meanwhile: `keep_one`. It is that session from then on.)
+    fn persist(&mut self) -> std::io::Result<()> {
+        if self.unsaved
+            && let Some((vault, mut saved)) = self.saved()
+        {
+            let kept = keep_one(&vault, &mut saved, &mut self.session.seen, &mut self.told);
+            if saved.id != self.session.id {
+                (self.session.id, self.session.title, self.session.rev) = (saved.id, saved.title, self.session.rev + 1);
+            }
+            kept?;
+        }
+        self.unsaved = false;
+        Ok(())
+    }
+
+    /// Keep now all that is not kept yet: the session as it is (a turn that runs goes on),
+    /// and those of vaults that were left before they could be. Why not, where one could
+    /// not be: it stays held here.
+    fn keep_all(&mut self) -> std::io::Result<()> {
+        let mut done = self.persist();
+        for mut held in std::mem::take(&mut self.parked) {
+            if let Err(e) = keep_one(&held.vault, &mut held.saved, &mut held.seen, &mut self.told) {
+                done = Err(e);
+                self.parked.push(held);
+            }
+        }
+        done
+    }
+
+    /// The session there is is left for another (`new_session`, `resume`): its turn is
+    /// ended, what waited in it is not sent, and it is kept. One that cannot be kept is not
+    /// left, and nothing of it is ended for the try: it is written as it is first, with its
+    /// turn running on and its messages waiting, and only where that worked is it ended.
+    fn leave(&mut self) -> std::io::Result<()> {
+        self.unsaved |= self.running() || !self.queue.is_empty();
+        self.persist()?;
+        self.stop();
+        // (its end could not be written right after the session itself was: it is held as
+        // its vault's, and kept as soon as it can be, as one of a vault that was left)
+        if self.persist().is_err() {
+            self.park();
+        }
+        self.fresh();
+        Ok(())
+    }
+
+    /// The session there is could not be kept: it is held as its vault's until it can be.
+    fn park(&mut self) {
+        if let Some((vault, saved)) = self.saved() {
+            self.parked.push(Parked { vault, saved, seen: self.session.seen });
+        }
+    }
+
+    /// Once a frame: keep what is not kept yet — the session, and those of vaults that were
+    /// left before they could be. What cannot be kept is told once, and tried again every
+    /// `RETRY` until it is.
+    fn keep(&mut self, now: Instant, out: &mut Vec<Effect>) {
+        if (!self.unsaved && self.parked.is_empty()) || self.keep_at.is_some_and(|at| now < at) {
+            return;
+        }
+        let Err(e) = self.keep_all() else { return self.keep_at = None };
+        if self.keep_at.is_none() {
+            out.push(Effect::Error { msg: tr("The session of the agent could not be kept ({}). It is tried again every few seconds.").replace("{}", &e.to_string()), file: None });
+        }
+        self.keep_at = Some(now + RETRY);
+        out.push(Effect::WakeAfter(RETRY));
+    }
+
+    /// A session of its own takes the place of the one there is, of which nothing goes on:
+    /// no message that waited, nothing that was allowed for it, not the model picked for it.
+    /// What every way out of a session ends with (`new_session`, `resume`, `delete`, `clear`).
+    fn fresh(&mut self) {
+        self.session = Session { rev: self.session.rev + 1, ..Session::default() };
+        self.queue.clear();
+        self.allowed.new_session();
+        (self.model, self.unsaved) = (None, false);
     }
 
     /// Go on with the session kept under the name `id` for the vault `core` has open, in
     /// place of the one there is (which is kept). Nothing that was allowed for a session is
-    /// allowed in it. False where no such session is kept.
-    pub fn resume(&mut self, id: &str, core: &Core) -> bool {
-        let Some(vault) = core.vault.folder().map(Path::to_path_buf) else { return false };
-        let Some(saved) = store::load(&vault, id) else { return false };
-        self.stop();
-        let _ = self.persist();
-        self.allowed.new_session();
-        self.queue.clear();
+    /// allowed in it. False where no such session is kept. Why the one there is could not
+    /// be kept, where it could not: then it stays, with all that was said in it.
+    pub fn resume(&mut self, id: &str, core: &Core) -> std::io::Result<bool> {
+        let Some(vault) = core.vault.folder().map(Path::to_path_buf) else { return Ok(false) };
+        // (the one there is: what is not in its file yet is not given up for its file)
+        if !id.is_empty() && id == self.session.id {
+            return Ok(true);
+        }
+        // (one of this vault that could not be kept when the vault was left: as it was then)
+        let parked = self.parked.iter().find(|p| p.vault == vault && p.saved.id == id).map(|p| (p.saved.clone(), p.seen));
+        let held = parked.is_some();
+        // (as its file holds it: that version is the one it is written over from here on)
+        let Some((saved, seen)) = parked.or_else(|| store::load(&vault, id).map(|s| (Some(s.version()), s)).map(|(seen, s)| (s, seen))) else { return Ok(false) };
+        self.leave()?;
+        // (by its name, not its place: leaving may have held another one)
+        self.parked.retain(|p| !(p.vault == vault && p.saved.id == id));
+        self.unsaved = held;
         let summarised = saved.items.iter().rposition(|i| matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
         self.model = saved.model;
         self.session = Session {
@@ -676,9 +815,10 @@ impl Agent {
             summarised: if saved.summary.is_some() { summarised } else { 0 },
             summary: saved.summary,
             rev: self.session.rev + 1,
+            seen,
             ..Session::default()
         };
-        true
+        Ok(true)
     }
 
     /// The session kept under the name `id` is called `title` from now on.
@@ -688,18 +828,28 @@ impl Agent {
             (self.session.rev, self.unsaved) = (self.session.rev + 1, true);
             return self.persist();
         }
-        core.vault.folder().map_or(Ok(()), |vault| store::rename(vault, id, title))
+        let Some(vault) = core.vault.folder() else { return Ok(()) };
+        // (one that is held here until it can be kept is kept under its new name then)
+        for held in self.parked.iter_mut().filter(|p| p.vault == vault && p.saved.id == id) {
+            held.saved.title = title.trim().to_string();
+        }
+        store::rename(vault, id, title)
     }
 
     /// The session kept under the name `id` is kept no longer; where it is the one there
-    /// is, a new one takes its place.
+    /// is, its turn is ended and a new one takes its place, as with `new_session`: nothing
+    /// that was allowed for it is allowed any more, and nothing keeps it again. Why its file
+    /// could not be taken away, where it could not: then nothing is changed, and the session
+    /// there is stays with all that was said in it.
     pub fn delete(&mut self, id: &str, core: &Core) -> std::io::Result<()> {
-        if id == self.session.id {
+        let Some(vault) = core.vault.folder() else { return Ok(()) };
+        store::delete(vault, id)?;
+        self.parked.retain(|p| !(p.vault == vault && p.saved.id == id));
+        if !id.is_empty() && id == self.session.id {
             self.stop();
-            self.unsaved = false;
-            self.session = Session { rev: self.session.rev + 1, ..Session::default() };
+            self.fresh();
         }
-        core.vault.folder().map_or(Ok(()), |vault| store::delete(vault, id))
+        Ok(())
     }
 
     /// The sessions kept for the vault `core` has open, the one added to last first.
@@ -731,14 +881,11 @@ impl Agent {
     }
 
     /// A new session: the turn that runs is ended, the session there is stays kept
-    /// (`sessions`), and nothing that was allowed for it is allowed any more.
-    pub fn new_session(&mut self) {
-        self.stop();
-        let _ = self.persist();
-        self.session = Session { rev: self.session.rev + 1, ..Session::default() };
-        self.queue.clear();
-        self.allowed.new_session();
-        self.model = None;
+    /// (`sessions`), and nothing that was allowed for it is allowed any more. Why the one
+    /// there is could not be kept, where it could not: then it stays, with all that was
+    /// said in it.
+    pub fn new_session(&mut self) -> std::io::Result<()> {
+        self.leave()
     }
 
     /// The session as Markdown: what was said under headings, each tool the model called
@@ -856,6 +1003,8 @@ impl Agent {
     pub fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let Some(asking) = self.session.asking.take() else { return };
         self.session.rev += 1;
+        // (what was taken back elsewhere meanwhile is not allowed here either)
+        self.allowed.follow(core.vault.folder());
         for kind in asking.kinds {
             match answer {
                 Answer::AllowSession => self.allowed.allow_session(kind),
@@ -872,8 +1021,10 @@ impl Agent {
         match self.pending.take() {
             Some(Pending::Edit(_) | Pending::Code { .. }) if answer == Answer::Reject => self.answer_tool(rejected()),
             Some(Pending::Edit(edit)) => self.apply(core, &edit, docs, out),
-            // (the code may make the kinds of change the user just allowed, and those allowed before)
-            Some(Pending::Code { code, kinds }) => self.start(code, kinds, core),
+            // (the code may make the kinds of change the user just allowed, and those that
+            // are allowed now: what was allowed when they were asked and was taken back
+            // since, here or in another running app, it asks for like any other)
+            Some(Pending::Code { code, asked }) => self.start(code, asked, core),
             Some(waiting @ Pending::Classify { .. }) => self.pending = Some(waiting),
             Some(Pending::Python { key, code }) => {
                 let verdict = match answer {
@@ -905,6 +1056,11 @@ impl Agent {
         self.allowed.set_always(kind, on)
     }
 
+    /// The session there is could not be kept, and stays for it: said to the user.
+    fn not_left(e: &std::io::Error, out: &mut Vec<Effect>) {
+        out.push(Effect::Error { msg: tr("The session of the agent could not be kept ({}), so it stays open. Try again once its file can be written.").replace("{}", &e.to_string()), file: None });
+    }
+
     /// The tool the turn waits for gave `given`: the model goes on with that.
     fn answer_tool(&mut self, given: Result<String, String>) {
         let given = given.map(tools::bounded).map_err(tools::bounded);
@@ -915,9 +1071,11 @@ impl Agent {
         self.session.answered(given);
     }
 
-    /// Make the change `edit`, and tell the model that it is made.
+    /// Make the change `edit`, and tell the model that it is made — where the file is still
+    /// what the edit was worked out from, and its save went through. Else the model is told
+    /// that, and nothing of what the user was shown is made of another text: it asks anew.
     fn apply(&mut self, core: &mut Core, edit: &tools::Edit, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        let made = notes_script::write_file(core, &edit.rel, &edit.text, docs, out).map(|()| edit.done());
+        let made = notes_script::write_file(core, &edit.rel, &edit.text, edit.source.as_deref(), docs, out).map(|()| edit.done());
         self.answer_tool(made);
     }
 
@@ -929,11 +1087,11 @@ impl Agent {
         match name.as_str() {
             "edit" => match tools::plan_edit(core, docs, &args) {
                 Err(refused) => self.answer_tool(Err(refused)),
-                Ok(edit) if self.allowed.has(edit.kind()) => self.apply(core, &edit, docs, out),
-                Ok(edit) => {
+                Ok(edit) if !self.allowed_now(core, edit.kind()) => {
                     self.session.asking = Some(Asking { kinds: vec![edit.kind()], what: edit.what(), detail: edit.change() });
                     self.pending = Some(Pending::Edit(edit));
                 }
+                Ok(edit) => self.apply(core, &edit, docs, out),
             },
             "run_python" => match args.get("code").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) {
                 None => self.answer_tool(Err("The argument “code” is missing.".into())),
@@ -946,9 +1104,17 @@ impl Agent {
         }
     }
 
+    /// Changes of this kind are made without asking, as it stands at this moment: also
+    /// with what another running app allowed or took back since it was last looked at.
+    fn allowed_now(&mut self, core: &Core, kind: Change) -> bool {
+        self.allowed.follow(core.vault.folder());
+        self.allowed.has(kind)
+    }
+
     /// The model wants to run `code`. What kinds of change it makes is asked first, in a
     /// request of its own — unless every kind is allowed anyway.
     fn run_python(&mut self, code: String, core: &mut Core) {
+        self.allowed.follow(core.vault.folder());
         if Change::PYTHON.iter().all(|(_, change)| self.allowed.has(*change)) {
             return self.start(code, vec![], core);
         }
@@ -962,28 +1128,31 @@ impl Agent {
     /// for before the code runs; where nothing is, or nothing is known, it runs — held by
     /// the sandbox to what is allowed, which asks before any other change.
     fn classified(&mut self, code: String, kinds: Option<Vec<Ask>>, core: &mut Core) {
-        let kinds = kinds.unwrap_or_default();
-        let needed: Vec<Change> = kinds.iter().map(|k| Change::of(*k)).filter(|c| !self.allowed.has(*c)).collect();
-        if needed.is_empty() {
-            return self.start(code, kinds, core);
+        self.allowed.follow(core.vault.folder());
+        let asked: Vec<Ask> = kinds.unwrap_or_default().into_iter().filter(|k| !self.allowed.has(Change::of(*k))).collect();
+        if asked.is_empty() {
+            return self.start(code, vec![], core);
         }
+        let needed: Vec<Change> = asked.iter().map(|k| Change::of(*k)).collect();
         let what = tr("Run Python that will: {}").replace("{}", &needed.iter().map(Change::label).collect::<Vec<_>>().join("; "));
         self.session.asking = Some(Asking { kinds: needed, what, detail: code.clone() });
         self.session.rev += 1;
-        self.pending = Some(Pending::Code { code, kinds });
+        self.pending = Some(Pending::Code { code, asked });
     }
 
     /// Start `code` in the sandbox the scripts of the vault run in. It reads without
-    /// asking, and may make the changes of the kinds `kinds` and of those that are allowed;
-    /// before any other it asks.
-    fn start(&mut self, code: String, kinds: Vec<Ask>, core: &mut Core) {
+    /// asking, and may make the changes of the kinds `agreed` (what the user was asked about
+    /// for this code, and said yes to) and of those that are allowed at this moment; before
+    /// any other it asks.
+    fn start(&mut self, code: String, agreed: Vec<Ask>, core: &mut Core) {
         let Some(vault) = core.vault.folder().map(Path::to_path_buf) else {
             return self.answer_tool(Err("No vault is open.".into()));
         };
         self.codes += 1;
         // (a name no file of a vault has: folders that start with a dot are not listed)
         let key = PathBuf::from(".agent").join(format!("python-{}.py", self.codes));
-        let may = Change::PYTHON.iter().filter(|(kind, change)| kinds.contains(kind) || self.allowed.has(*change)).map(|(kind, _)| *kind).collect();
+        self.allowed.follow(core.vault.folder());
+        let may = Change::PYTHON.iter().filter(|(kind, change)| agreed.contains(kind) || self.allowed.has(*change)).map(|(kind, _)| *kind).collect();
         let wake = core.wake;
         let started = notes_script::scripts_mut(core).map(|scripts| scripts.run_code(key.clone(), code.clone(), &vault, None, Gate::Agent { may }, wake));
         match started {
@@ -1050,7 +1219,14 @@ impl Agent {
     /// Take in what was answered since the last look, answer the tools the model called,
     /// and look again for an endpoint that was out of reach, where that is due.
     fn take_in(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
-        self.allowed.follow(core.vault.folder());
+        // (no file is read for this while the vault stays the same: what another running
+        // app changed is read before anything is decided by it — `call`, `run_python`,
+        // `classified`, `start`, `decide` — and, every `LOOK`, while the settings show it)
+        self.allowed.at(core.vault.folder());
+        if self.allowed.shown() && self.allowed_at.is_none_or(|at| now >= at) {
+            self.allowed.follow(core.vault.folder());
+            self.allowed_at = Some(now + LOOK);
+        }
         if let Some(read) = self.key_load.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(read) => Some(read),
             Err(TryRecvError::Empty) => None,
@@ -1103,10 +1279,13 @@ impl Agent {
         if self.restore {
             // the session a vault opens with: the one that was added to last
             self.restore = false;
+            // (one that could not be kept when this vault was left is the newest there is of it)
+            let parked = self.parked.iter().rev().find(|p| Some(p.vault.as_path()) == core.vault.folder()).map(|p| p.saved.id.clone());
             if self.session.items.is_empty()
-                && let Some(last) = self.sessions(core).first()
+                && let Some(last) = parked.or_else(|| self.sessions(core).first().map(|l| l.id.clone()))
             {
-                self.resume(&last.id.clone(), core);
+                // (nothing is left for it: the session there is is empty)
+                let _ = self.resume(&last, core);
             }
         }
         if let Some(summary) = self.compacting.as_ref().and_then(|c| c.asked.taken())
@@ -1129,9 +1308,8 @@ impl Agent {
                 self.end_turn(State::Failed(tr("Stopped: the turn took longer than {} minutes.").replace("{}", &(MAX_TURN.as_secs() / 60).to_string())));
             }
         }
-        if let Err(e) = self.persist() {
-            out.push(Effect::Error { msg: tr("The session of the agent could not be kept ({}).").replace("{}", &e.to_string()), file: None });
-        }
+        self.keep(now, out);
+        out.extend(self.told.drain(..).map(|msg| Effect::Error { msg, file: None }));
         if matches!(self.reach, Reach::Unreachable(_)) && self.probe.is_none() {
             if self.probe_at.is_none_or(|due| due <= now) {
                 self.check(core.wake);
@@ -1205,22 +1383,34 @@ impl notes_core::agent::Host for Agent {
     }
 
     fn clear(&mut self) {
-        // (the session of the last vault stays kept, and the one of this vault is brought back)
-        self.new_session();
+        // (the session of the last vault stays kept, and the one of this vault is brought
+        // back. Where it cannot be kept now it is held as that vault's, and kept as soon as
+        // it can be: `keep`, which tells the user)
+        self.stop();
+        if self.persist().is_err() {
+            self.park();
+        }
+        self.fresh();
         self.close_models();
         self.restore = true;
     }
 
-    fn resume(&mut self, core: &mut Core, id: &str) {
-        Agent::resume(self, id, core);
+    fn resume(&mut self, core: &mut Core, id: &str, out: &mut Vec<Effect>) {
+        if let Err(e) = Agent::resume(self, id, core) {
+            Self::not_left(&e, out);
+        }
     }
 
-    fn rename(&mut self, core: &mut Core, id: &str, title: &str) {
-        let _ = Agent::rename(self, id, title, core);
+    fn rename(&mut self, core: &mut Core, id: &str, title: &str, out: &mut Vec<Effect>) {
+        if let Err(e) = Agent::rename(self, id, title, core) {
+            out.push(Effect::Error { msg: tr("The session of the agent could not be renamed ({}).").replace("{}", &e.to_string()), file: None });
+        }
     }
 
-    fn delete(&mut self, core: &mut Core, id: &str) {
-        let _ = Agent::delete(self, id, core);
+    fn delete(&mut self, core: &mut Core, id: &str, out: &mut Vec<Effect>) {
+        if let Err(e) = Agent::delete(self, id, core) {
+            out.push(Effect::Error { msg: tr("The session of the agent could not be deleted ({}). It stays as it is.").replace("{}", &e.to_string()), file: None });
+        }
     }
 
     fn retry(&mut self, core: &mut Core) {
@@ -1243,8 +1433,24 @@ impl notes_core::agent::Host for Agent {
         Agent::stop(self);
     }
 
-    fn new_session(&mut self) {
-        Agent::new_session(self);
+    fn keep(&mut self) -> Result<(), String> {
+        // (also what is shown of an answer that is still coming: no step of the turn has
+        // marked that as unkept, and none may come any more)
+        self.unsaved |= self.running();
+        let kept = self.keep_all();
+        // (what failed is told by who asked, and tried again as ever: `Agent::keep`)
+        self.keep_at = kept.as_ref().err().map(|_| self.keep_at.unwrap_or_else(Instant::now));
+        kept.map_err(|e| e.to_string())
+    }
+
+    fn unkept(&self) -> bool {
+        self.keep_at.is_some()
+    }
+
+    fn new_session(&mut self, out: &mut Vec<Effect>) {
+        if let Err(e) = Agent::new_session(self) {
+            Self::not_left(&e, out);
+        }
     }
 
     fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
@@ -1258,7 +1464,7 @@ impl notes_core::agent::Host for Agent {
     fn set_model(&mut self, model: String) {
         let model = model.trim();
         self.model = (!model.is_empty() && model != self.endpoint.model).then(|| model.to_string());
-        self.session.rev += 1;
+        (self.session.rev, self.unsaved) = (self.session.rev + 1, true);
     }
 
     fn transcript(&self) -> Option<(String, String)> {

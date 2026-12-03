@@ -60,7 +60,7 @@ link says: `[[Projects/New idea]]` makes `New idea.md` in `Projects`.
 ## Renaming and moving
 
 When a file is renamed or moved, all `[[links]]` and `![[embeds]]` to it are rewritten, in every
-note; file cards on canvases follow too. Headings, block names and the shown text of a link are
+note; on canvases the file cards follow too, and the links in the text of text cards. Headings, block names and the shown text of a link are
 kept. This cannot be switched off.
 
 ## Web links

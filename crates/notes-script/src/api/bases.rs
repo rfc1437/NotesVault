@@ -115,13 +115,16 @@ fn options<'a>(a: &Args<'a>, f: &str) -> Result<Option<&'a Map<String, Value>>, 
 /// Change the base at `rel` by `change`, and write it: unless the change is one the base
 /// cannot be read with any more (a filter or a formula that is none), which is told instead.
 fn edit(core: &mut Core, rel: &Path, docs: &mut dyn Docs, out: &mut Vec<Effect>, change: impl FnOnce(&mut Base) -> Result<(), Raise>) -> Result<(), Raise> {
-    let mut base = load(core, rel, docs)?;
+    of_kind(core, rel, "base")?;
+    // (the text it is read from: what the change is written for)
+    let read = doc_text(core, rel, docs)?;
+    let mut base = readable(Base::parse(&read))?;
     let before = base.errors();
     change(&mut base)?;
     if let Some(new) = base.errors().into_iter().find(|e| !before.contains(e)) {
         return Err(("ValueError", new));
     }
-    rewrite(core, rel, &base.to_text(), docs, out)
+    rewrite(core, rel, &base.to_text(), &read, docs, out)
 }
 
 /// The list of views in the YAML of a base, made where there is none.

@@ -705,7 +705,7 @@ fn what_a_start_does_not_show_is_no_change_to_save() {
             let (quit, fx) = core.shutdown(docs);
             assert_eq!((quit, told(&fx), core.settings_error()), (Quit::Saved, 0, None), "a start with nothing done had something to save ({i}, the lock {}): {fx:?}", if blocked { "cannot be had" } else { "is free" });
             let (ended, fx) = core.end(Duration::ZERO, docs);
-            assert_eq!((ended, told(&fx)), (Ended { kept: true, lost: vec![], settings: None }, 0), "{i}");
+            assert_eq!((ended, told(&fx)), (Ended { kept: true, lost: vec![], settings: None, sessions: None }, 0), "{i}");
             assert_eq!(fs::read(&file).unwrap(), before, "{i}");
             if blocked {
                 unblock(&data);
@@ -1013,7 +1013,7 @@ fn an_app_that_ends_tries_the_edits_and_the_settings_each_for_itself() {
     // and all of it
     unblock(&data);
     let (ended, _) = core.end(Duration::ZERO, docs);
-    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None });
+    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None, sessions: None });
     assert_eq!(session(&data), "2\nlive\tWelcome.md\nlive\tSub/N.md\nlive\tOther.md");
 
     // an edit whose save fails and whose copy is made: kept, nothing lost, and its failed
@@ -1022,7 +1022,7 @@ fn an_app_that_ends_tries_the_edits_and_the_settings_each_for_itself() {
     fs::remove_dir_all(v.join("Sub")).unwrap();
     fs::remove_file(data.join("recovery")).unwrap();
     let (ended, fx) = core.end(Duration::ZERO, docs);
-    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None }, "{fx:?}");
+    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None, sessions: None }, "{fx:?}");
     let said = fx.iter().filter(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("Sub/N.md"))).count();
     assert_eq!(said, 1, "{fx:?}");
 }
@@ -1053,7 +1053,7 @@ fn an_end_waits_for_the_lock_as_long_as_it_is_given() {
     let (ended, fx) = core.end(given, docs);
     let took = from.elapsed();
     assert!(took >= given && took < given + settings::LOCK_WAIT / 10, "{took:?}");
-    assert_eq!((ended, told(&fx)), (Ended { kept: true, lost: vec![], settings: Some(settings::BUSY.to_string()) }, 1), "{fx:?}");
+    assert_eq!((ended, told(&fx)), (Ended { kept: true, lost: vec![], settings: Some(settings::BUSY.to_string()), sessions: None }, 1), "{fx:?}");
     assert!(!core.settings_waiting() && core.settings_error() == Some(settings::BUSY) && !fx.iter().any(|e| matches!(e, Effect::WakeAfter(_))), "{fx:?}");
     assert_eq!(core.tick(Instant::now(), docs), []);
     assert_eq!(fs::read(&file).unwrap(), before, "written without the lock");
@@ -1069,7 +1069,7 @@ fn an_end_waits_for_the_lock_as_long_as_it_is_given() {
         core.end(settings::LOCK_WAIT, &mut ())
     });
     assert!(from.elapsed() >= held_for && from.elapsed() < settings::LOCK_WAIT / 2, "{:?}", from.elapsed());
-    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None }, "{fx:?}");
+    assert_eq!(ended, Ended { kept: true, lost: vec![], settings: None, sessions: None }, "{fx:?}");
     assert!(fx.contains(&Effect::SettingsWritten), "{fx:?}");
     let (s, _) = Store::at(&data).load();
     assert!(s.smart_quotes && s.smart_dashes && s.text_replace, "{s:?}");

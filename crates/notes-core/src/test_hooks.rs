@@ -38,6 +38,8 @@ thread_local! {
     pub static NODE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Called with the final name once a new file's bytes are written, before it gets that name.
     pub static BEFORE_NEW_FILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    // The file system gives no locks (`settings::lock_within` finds it so).
+    pub static NO_LOCKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Called with the file a save of the vault is about to write (`Vault::write_checked`).
     pub static BEFORE_VAULT_WRITE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // The folder "Open Sandbox Vault" uses in a test, in place of the developer's own sandbox.

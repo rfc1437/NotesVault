@@ -2,7 +2,7 @@
 //! say. Each slide is a heading with its number and title, then its text as a list with
 //! its levels, its tables and pictures, and its speaker notes as a quote; a line `---`
 //! stands between two slides. Where things stand on a slide, and how it looks, is not kept.
-use crate::docx::{Block, Converted, Fmt, Picture, attr, inline, join, rels, table};
+use crate::docx::{Block, Converted, Fmt, Picture, attr, inline, join, relationships, rels, table};
 use crate::pack::Pack;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
@@ -15,6 +15,9 @@ const MAX_SLIDES: usize = 2000;
 const MAX_PICTURE: usize = 16 << 20;
 const MAX_PICTURES: usize = 64 << 20;
 const MAX_COUNT: usize = 400;
+/// What a slide refers to its notes as: the type of that relationship, as it is written
+/// by default and in a strict file.
+const NOTES: [&str; 2] = ["http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide", "http://purl.oclc.org/ooxml/officeDocument/relationships/notesSlide"];
 
 /// The presentation whose file holds `bytes`. None: no presentation that can be read
 /// (damaged, protected by a password, something else).
@@ -38,11 +41,12 @@ pub fn open(bytes: Vec<u8>) -> Option<Converted> {
         let at = part("ppt", target);
         let Some(xml) = pack.text(&at, MAX_XML) else { continue };
         let (dir, file) = at.rsplit_once('/').unwrap_or(("", &at));
-        let slide_rels = pack.text(&format!("{dir}/_rels/{file}.rels"), MAX_XML).map(|x| rels(&x)).unwrap_or_default();
-        let mut walk = Walk { rels: slide_rels.clone(), ..Walk::default() };
+        let slide_rels = pack.text(&format!("{dir}/_rels/{file}.rels"), MAX_XML).map(|x| relationships(&x)).unwrap_or_default();
+        // (its notes are a slide of their own, which it refers to as such, whatever their file is called)
+        let notes_at = slide_rels.iter().find(|r| !r.external && NOTES.contains(&r.kind.as_str())).map(|r| part(dir, &r.target));
+        let mut walk = Walk { rels: slide_rels.into_iter().map(|r| (r.id, r.target)).collect(), ..Walk::default() };
         walk.run(&xml)?;
-        // (its notes are a slide of their own, which it refers to)
-        let notes = slide_rels.values().find(|t| t.contains("notesSlide")).and_then(|t| pack.text(&part(dir, t), MAX_XML)).and_then(|xml| {
+        let notes = notes_at.and_then(|at| pack.text(&at, MAX_XML)).and_then(|xml| {
             let mut w = Walk { notes: true, ..Walk::default() };
             w.run(&xml)?;
             Some(w.out.iter().map(|b| b.0.trim_start_matches(['-', ' ']).to_string()).collect::<Vec<_>>().join("\n")).filter(|t: &String| !t.trim().is_empty())
@@ -304,7 +308,9 @@ pub mod fixture {
     /// A `pptx` presentation of `slides`: for each, the XML of its shapes and the text of
     /// its notes (empty: none). Shown in the order given, whatever their files are called.
     /// On every slide `rId2` is the picture `image1.png`, `rId3` the link
-    /// `https://example.org`.
+    /// `https://example.org`. The notes are in a file whose name does not say so; a file
+    /// called `notesSlide…` is on every slide too, referred to as something else and as
+    /// notes outside the package, and says "Not the notes".
     pub fn pptx(slides: &[(&str, &str)]) -> Vec<u8> {
         let ns = format!("xmlns:p=\"{P}\" xmlns:a=\"{A}\" xmlns:r=\"{R}\" xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"");
         let n = slides.len();
@@ -317,10 +323,12 @@ pub mod fixture {
             deck_rels.push_str(&format!("<Relationship Id=\"rId{}\" Type=\"{R}/slide\" Target=\"slides/slide{file}.xml\"/>", i + 1));
             files.push((format!("ppt/slides/slide{file}.xml"), format!("{HEAD}<p:sld {ns}><p:cSld><p:spTree>{shapes}</p:spTree></p:cSld></p:sld>").into_bytes()));
             let mut rels = format!("<Relationship Id=\"rId2\" Type=\"{R}/image\" Target=\"../media/image1.png\"/><Relationship Id=\"rId3\" Type=\"{R}/hyperlink\" Target=\"https://example.org\" TargetMode=\"External\"/>");
+            let noted = |text: &str| format!("{HEAD}<p:notes {ns}><p:cSld><p:spTree>{}{}{}</p:spTree></p:cSld></p:notes>", shape("sldImg", ""), shape("body", &para(0, text)), shape("sldNum", &para(0, "7"))).into_bytes();
+            rels.push_str(&format!("<Relationship Id=\"rId7\" Type=\"{R}/notesSlide\" Target=\"../notesSlides/notesSlide{file}.xml\" TargetMode=\"External\"/><Relationship Id=\"rId8\" Type=\"{R}/comments\" Target=\"../notesSlides/notesSlide{file}.xml\"/>"));
+            files.push((format!("ppt/notesSlides/notesSlide{file}.xml"), noted("Not the notes")));
             if !notes.is_empty() {
-                rels.push_str(&format!("<Relationship Id=\"rId9\" Type=\"{R}/notesSlide\" Target=\"../notesSlides/notesSlide{file}.xml\"/>"));
-                let body = format!("{}{}{}", shape("sldImg", ""), shape("body", &para(0, notes)), shape("sldNum", &para(0, "7")));
-                files.push((format!("ppt/notesSlides/notesSlide{file}.xml"), format!("{HEAD}<p:notes {ns}><p:cSld><p:spTree>{body}</p:spTree></p:cSld></p:notes>").into_bytes()));
+                rels.push_str(&format!("<Relationship Id=\"rId9\" Type=\"{R}/notesSlide\" Target=\"../speaker/said{file}.xml\"/>"));
+                files.push((format!("ppt/speaker/said{file}.xml"), noted(notes)));
             }
             files.push((format!("ppt/slides/_rels/slide{file}.xml.rels"), format!("{HEAD}<Relationships xmlns=\"{PKG}/relationships\">{rels}</Relationships>").into_bytes()));
         }
@@ -357,6 +365,16 @@ mod tests {
         }
         assert_eq!(open(pptx(&[])).unwrap(), Converted::default());
         assert_eq!((part("ppt/slides", "../media/a.png"), part("ppt", "slides/slide1.xml"), part("ppt/slides", "/ppt/x.xml")), ("ppt/media/a.png".to_string(), "ppt/slides/slide1.xml".to_string(), "ppt/x.xml".to_string()));
+    }
+
+    /// The notes of a slide are what it refers to as its notes, not what is called so:
+    /// they are read from a file of another name, once and on their slide, and a file
+    /// of that name that is referred to as something else is not.
+    #[test]
+    fn notes_are_found_by_what_they_are_referred_to_as() {
+        let md = open(pptx(&[(&shape("title", &para(0, "One")), ""), (&shape("title", &para(0, "Two")), "Said aloud."), (&shape("title", &para(0, "Three")), "")])).unwrap().markdown;
+        assert_eq!(md, "## 1. One\n\n---\n\n## 2. Two\n\n> Said aloud.\n\n---\n\n## 3. Three\n");
+        assert_eq!((md.matches("Said aloud.").count(), md.contains("Not the notes")), (1, false));
     }
 
     /// Text boxes, marks, links and tables come over; what every slide repeats does not.

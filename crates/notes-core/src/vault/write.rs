@@ -147,10 +147,11 @@ pub trait Docs {
     /// Files moved (`remap`: old path -> new path): the open canvases and bases are known by
     /// their new paths, and what they hold of notes (a base's undo, its selection) follows.
     fn moved(&mut self, _remap: &dyn Fn(&Path) -> Option<PathBuf>) {}
-    /// The file cards of the open canvases follow files that moved (`remap`, see
-    /// `crate::canvas::recard`): the canvases that have changed for it, their changes not
-    /// handed over yet.
-    fn recard(&mut self, _remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<PathBuf> {
+    /// The cards of the open canvases follow files that moved: `follow` is asked for each one
+    /// with its path and its document, and true where it changed that (its file cards, the
+    /// links in its text cards: `Vault::recard`). The canvases that have changed for it,
+    /// their changes not handed over yet.
+    fn recard(&mut self, _follow: &dyn Fn(&Path, &mut crate::canvas::Doc) -> bool) -> Vec<PathBuf> {
         vec![]
     }
     /// Hold `doc`, the canvas at `rel` that has no tab, changed (its cards followed a move):
@@ -183,6 +184,24 @@ impl Docs for () {
     fn unsaved(&self, _: &Path) -> bool {
         false
     }
+}
+
+/// What a write may take the place of (`Vault::write`).
+#[derive(Clone, Copy, Default)]
+struct Over<'a> {
+    /// only a file that still holds what was last seen of it; a file changed by another
+    /// program is a conflict then, and not written. Without it the user has decided that
+    /// this text replaces what is there.
+    guard: bool,
+    /// with `guard`: the text the file must hold, where nothing is held of it here to
+    /// compare with — what a caller read of a file no tab shows (`Vault::replace`)
+    base: Option<&'a str>,
+    /// also a file that could not be read: for a version the user picked to put in its
+    /// place, the way out when a file went bad (`Vault::restore`)
+    unread: bool,
+    /// only a file that is there: one that is gone was moved away by another program, and
+    /// writing it would bring it back under its old name (`Stage::publish_with`)
+    must_exist: bool,
 }
 
 /// `msg` with “{}” for the file, and the system's reason.
@@ -247,6 +266,12 @@ impl Vault {
         }
         self.edited(rel);
         let first = !self.dirty.contains_key(rel);
+        // whose edit it is: a command's alone only while nothing the user typed waits with it
+        if !self.by_command {
+            self.replacing.remove(rel);
+        } else if first {
+            self.replacing.insert(rel.to_path_buf());
+        }
         if let Some(n) = self.note_mut(rel) {
             let old = first.then(|| n.file_text().into_owned());
             n.take_edit(text);
@@ -319,23 +344,48 @@ impl Vault {
             self.dirty.remove(rel); // nothing is held of it any more
             return true;
         };
-        if self.write(rel, &t, guard, false, fx) {
+        // (an edit a command made takes the place of its file only: `by_command`)
+        let only_over = guard && self.replacing.contains(rel);
+        if self.write(rel, &t, Over { guard, must_exist: only_over, ..Over::default() }, fx) {
             self.dirty.remove(rel);
+            self.replacing.remove(rel);
             if self.note(rel).is_some() {
                 fx.push(Effect::NoteSaved(rel.to_path_buf()));
                 self.snapshot(rel, &t); // right after the write, before the next one
             }
             true
+        } else if only_over && self.dir().is_some_and(|v| !v.join(rel).is_file()) {
+            // its file was moved away or deleted: the edit is taken back (the note holds
+            // what its file held, and goes with the next reading of the vault), not kept
+            // to make the file anew under its old name, now or at a later try
+            self.replacing.remove(rel);
+            match self.seen.remove(rel) {
+                Some(before) => self.reload_note_into(rel, before, fx),
+                None => drop(self.dirty.remove(rel)),
+            }
+            fx.push(Effect::Rescan);
+            false
         } else {
             self.dirty.insert(rel.to_path_buf(), Instant::now() + Duration::from_secs(5));
             false
         }
     }
 
+    /// The edits of notes made from now on are a command's (a script's, the agent's), not
+    /// typed by the user (`on`), or no longer. Such an edit of a note that had none pending
+    /// is saved only over the note's file, at once and at every later try: where another
+    /// program moved the file away or deleted it meanwhile, it is not made anew under its
+    /// old name — the edit is taken back, and whoever looks is told. What the user types
+    /// into the note makes the edit theirs again: that is kept, and saved, as ever.
+    pub fn by_command(&mut self, on: bool) {
+        self.by_command = on;
+    }
+
     /// What follows the saves of a flush (`pending_saves`, each `save`d).
     fn after_flush(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
         // the text a file held before an edit is kept only while that edit is pending
         self.seen.retain(|rel, _| self.dirty.contains_key(rel));
+        self.replacing.retain(|rel| self.dirty.contains_key(rel));
         self.release_held_into(docs, fx);
     }
 
@@ -393,13 +443,13 @@ impl Vault {
     /// decided that this text replaces what is there. See `Stage::publish` for how.
     pub fn write_checked(&mut self, rel: &Path, text: &str, guard: bool) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
-        let written = self.write(rel, text, guard, false, &mut fx);
+        let written = self.write(rel, text, Over { guard, ..Over::default() }, &mut fx);
         (written, fx)
     }
 
-    /// `write_checked`; with `unread` also over a file that could not be read. That is for a
-    /// version the user picked to put in its place: the way out when a file went bad.
-    fn write(&mut self, rel: &Path, text: &str, guard: bool, unread: bool, fx: &mut Vec<Effect>) -> bool {
+    /// `write_checked`, over what stands at the file as `over` says.
+    fn write(&mut self, rel: &Path, text: &str, over: Over<'_>, fx: &mut Vec<Effect>) -> bool {
+        let Over { guard, base, unread, must_exist } = over;
         let Some(v) = self.dir() else { return false };
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(hook) = crate::test_hooks::BEFORE_VAULT_WRITE.get() {
@@ -410,8 +460,8 @@ impl Vault {
         } else {
             match Stage::new(&v.join(rel), text) {
                 Ok(stage) => {
-                    let ours = |disk: &str| disk == text || self.is_ours(rel, disk);
-                    let (published, kept) = stage.publish(guard.then_some(&ours as &dyn Fn(&str) -> bool));
+                    let ours = |disk: &str| disk == text || base.map_or_else(|| self.is_ours(rel, disk), |base| disk == base);
+                    let (published, kept) = stage.publish_with(guard.then_some(&ours as &dyn Fn(&str) -> bool), must_exist);
                     (published, kept.map(|k| self.keep_version(rel, &k))) // before the stage folder goes
                 }
                 // No stage folder can be made (the directory does not let us): then nothing
@@ -422,14 +472,23 @@ impl Vault {
             }
         };
         let tr = crate::i18n::tr;
-        let changed = || tr("“{}” was changed by another program").replace("{}", &rel_str(rel));
+        let there = v.join(rel).is_file();
+        let changed = || tr(if there { "“{}” was changed by another program" } else { "“{}” was moved away or deleted by another program, so it was not written" }).replace("{}", &rel_str(rel));
         let kept = kept.map(|k| tr("a version is kept in “{}”").replace("{}", &rel_str(&k)));
         match published {
             Published::Done => {}
             Published::Changed => {
-                self.conflict(rel, fx); // both versions stay, and the user is asked
-                if let Some(kept) = kept {
-                    fx.push(Effect::Error { msg: format!("{}; {kept}", changed()), file: None });
+                // both versions stay, and the user is asked; where no version is held here
+                // (a file no tab shows), or none is on disk any more (the file was moved
+                // away: the vault is read again), there is nothing to ask about: the caller is told
+                let held = (self.note(rel).is_some() || self.known.contains_key(rel)) && there;
+                if held {
+                    self.conflict(rel, fx);
+                }
+                match kept {
+                    Some(kept) => fx.push(Effect::Error { msg: format!("{}; {kept}", changed()), file: None }),
+                    None if !held => fx.push(Effect::Error { msg: changed(), file: None }),
+                    None => {}
                 }
                 return false;
             }
@@ -466,9 +525,58 @@ impl Vault {
     /// told why), the edit made here, and its conflict, are as they were.
     pub fn restore(&mut self, rel: &Path, text: &str, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
-        if !self.write(rel, text, false, true, &mut fx) {
+        if !self.write(rel, text, Over { unread: true, ..Over::default() }, &mut fx) {
             return (false, fx);
         }
+        self.replaced(rel, text, docs, &mut fx);
+        (true, fx)
+    }
+
+    /// Put `text` in place of the file at `rel` that is no note, for a change a command made
+    /// to it (a script's, the agent's) and not the user in its tab: `text` is the whole file,
+    /// made from `base`, what the caller read of it. Unlike `restore` this is no answer to
+    /// anything: it is written only where the file still holds what `text` was made from —
+    /// for a canvas or base that is open the version it was read as (`known`), with what was
+    /// changed in its tab, else `base` itself. What another program wrote meanwhile is taken
+    /// in first, as when the watcher reports it: an open file with changes here is in
+    /// conflict then and waits for the user, one without shows the new version. Either way,
+    /// and for a file that waits for an answer already or could not be read, nothing is
+    /// written and nothing held here is changed: the caller is told why (an `Effect::Error`
+    /// without a file) and works the change out anew.
+    pub fn replace(&mut self, rel: &Path, text: &str, base: &str, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+        let mut fx = vec![];
+        let before = self.known.get(rel).cloned();
+        if self.changed_on_disk(rel, docs, &mut fx) {
+            fx.push(Effect::Rescan); // gone, or no file any more
+        }
+        let tr = crate::i18n::tr;
+        let name = rel_str(rel);
+        let stale = if self.conflicts.iter().any(|c| c == rel) {
+            Some(tr("“{}” was changed by another program and here at once: it waits for an answer, and is not written before."))
+        } else if self.known.get(rel) != before.as_ref() || fx.contains(&Effect::Rescan) {
+            Some(tr("“{}” was changed by another program meanwhile, so it was not written."))
+        } else {
+            None
+        };
+        if let Some(why) = stale {
+            fx.push(Effect::Error { msg: why.replace("{}", &name), file: None });
+            return (false, fx);
+        }
+        // (and it takes the place of a file only: one that is gone by the time it is written
+        // was moved away, and is not made anew where it was)
+        if !self.write(rel, text, Over { guard: true, base: before.is_none().then_some(base), must_exist: true, ..Over::default() }, &mut fx) {
+            if self.dir().is_some_and(|v| !v.join(rel).is_file()) {
+                fx.push(Effect::Rescan);
+            }
+            return (false, fx);
+        }
+        self.replaced(rel, text, docs, &mut fx);
+        (true, fx)
+    }
+
+    /// The file at `rel` holds `text` now, put there whole (`restore`, `replace`): nothing
+    /// that was held of it here waits any more.
+    fn replaced(&mut self, rel: &Path, text: &str, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
         // the version is the user's answer, also to a conflict that was still open
         self.dirty.remove(rel);
         self.conflicts.retain(|c| c != rel);
@@ -476,9 +584,8 @@ impl Vault {
         // write, and no save after the next edit, may take it for an outside change
         self.written.remove(rel);
         if self.known.contains_key(rel) {
-            self.reload_doc(rel, text.to_string(), docs, &mut fx); // an open canvas or base shows it
+            self.reload_doc(rel, text.to_string(), docs, fx); // an open canvas or base shows it
         }
-        (true, fx)
     }
 
     /// Give a version that must not be lost a place where it is seen: next to the file at

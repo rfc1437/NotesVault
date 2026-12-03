@@ -98,6 +98,20 @@ in `text.split("\n")`. Where something is wrong, an ordinary Python exception is
 (`FileNotFoundError`, `FileExistsError`, `ValueError`, `TypeError`, `OSError`) that the script
 can catch.
 
+A function that changes a file returns only when the file is on disk. If it is not, it raises
+`OSError` naming the file:
+
+- A note whose save failed, or that another program changed at the same moment, keeps the
+  change in the app as an unsaved edit (it is saved later, or you are asked which version to
+  keep). A note that already waits for such an answer is not changed at all.
+- A canvas, a base or another file that is no note is written only if it still holds what the
+  function read. If another program changed it meanwhile, or it is open with a conflict that
+  waits for your answer, nothing is written and nothing you see is replaced: read it again
+  and repeat the change.
+- A note or file that another program moved away or deleted meanwhile is not made anew
+  under its old name: the change is taken back (also at a later try of a save that had
+  failed), unless you typed into the note yourself since.
+
 ### Reading
 
 | Function | Result |

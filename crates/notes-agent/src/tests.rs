@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 #[cfg(feature = "live-tests")]
 mod live;
+mod guards;
 
 /// A bound for a test that would hang otherwise: no test depends on how long anything takes.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -409,7 +410,7 @@ fn a_workbook_is_read_and_never_written() {
     // a script reads the same, and cannot write it either
     let mut out = vec![];
     for rel in ["Projects/Stock.xlsx", "Other.ods"] {
-        let why = notes_script::write_file(&mut app.core, std::path::Path::new(rel), "| a |", &mut (), &mut out).unwrap_err();
+        let why = notes_script::write_file(&mut app.core, std::path::Path::new(rel), "| a |", None, &mut (), &mut out).unwrap_err();
         assert!(why.contains("no text file"), "{why}");
     }
     assert_eq!(std::fs::read(&at).unwrap(), book);
@@ -477,14 +478,14 @@ fn an_edit_is_asked_for_and_made_as_the_user_answers() {
         assert!(!app.agent().running() && results(app.agent())[4].as_ref().unwrap_err().contains("`old` is not in “Fruit.md”"));
 
         // a new session: asked again; always allowed: also in the session after it
-        app.agent_mut().new_session();
+        app.agent_mut().new_session().unwrap();
         go(&mut app, "A new note.");
         let asking = app.agent().session.asking.clone().expect("a new session asks again");
         assert_eq!((asking.what.as_str(), asking.detail.as_str()), ("Create “Notes/New.md”", "+ # New\n"));
         decide(&mut app, Answer::AllowAlways);
         assert_eq!((disk(&app, "Notes/New.md").as_str(), results(app.agent())[0].clone()), ("# New\n", Ok("Created “Notes/New.md”.\n".to_string())));
         assert_eq!(app.agent().allowed.always(), [Change::Edit]);
-        app.agent_mut().new_session();
+        app.agent_mut().new_session().unwrap();
         go(&mut app, "Quinces.");
         assert!(!app.agent().running() && disk(&app, "Fruit.md").contains("Quinces."));
 
@@ -503,7 +504,7 @@ fn an_edit_is_planned_before_it_is_made() {
     let app = App::new("plan");
     let plan = |args: Value| tools::plan_edit(&app.core, &(), args.as_object().unwrap());
     let made = plan(json!({"path": "Projects/Plan.md", "old": "- [ ] buy apples", "new": "- [x] buy apples"})).unwrap();
-    assert_eq!((made.text.as_str(), made.places, made.creates), ("# Plan\n\n- [x] buy apples\n", 1, false));
+    assert_eq!((made.text.as_str(), made.places, made.creates()), ("# Plan\n\n- [x] buy apples\n", 1, false));
     // (line ends as the model happens to write them are the same text)
     assert!(plan(json!({"path": "Projects/Plan.md", "old": "# Plan\r\n\r\n- [ ]", "new": "# Plan\n- [ ]"})).is_ok());
     // more than one place: all of them, or none
@@ -513,7 +514,7 @@ fn an_edit_is_planned_before_it_is_made() {
     assert!(all.change().ends_with("(2 places)\n"));
     // a new file, and what is none
     let new = plan(json!({"path": "New.md", "old": "", "new": "Hello\n"})).unwrap();
-    assert!(new.creates && new.text == "Hello\n" && new.what() == "Create “New.md”" && new.kind() == Change::Edit);
+    assert!(new.creates() && new.text == "Hello\n" && new.what() == "Create “New.md”" && new.kind() == Change::Edit);
     // (a script is a kind of its own: what is allowed for notes does not let code be written)
     assert_eq!(plan(json!({"path": "Scripts/tidy.py", "old": "", "new": "import vault\n"})).unwrap().kind(), Change::EditScript);
     for (refused, why) in [
@@ -655,7 +656,7 @@ fn a_session_asks_its_own_model_and_the_connection_is_tested() {
     app.agent_mut().set_model(" other-model ".into());
     assert_eq!(app.agent().model(), "other-model");
     app.ask("Hello?");
-    app.agent_mut().new_session();
+    app.agent_mut().new_session().unwrap();
     assert_eq!(app.agent().model(), "stub-model");
     app.ask("Hello?");
     assert_eq!((stub.asked()[0].body["model"].as_str(), stub.asked()[1].body["model"].as_str()), (Some("other-model"), Some("stub-model")));
@@ -708,7 +709,7 @@ fn sessions_are_kept_listed_resumed_renamed_and_deleted() {
     assert!(app.agent().sessions(&app.core).is_empty() && app.agent().session.id.is_empty());
     app.ask("What is in the fruit note? And a good deal more to make this first line longer than a title is.");
     let first = app.agent().session.id.clone();
-    app.agent_mut().new_session();
+    app.agent_mut().new_session().unwrap();
     assert!(app.agent().session.items.is_empty());
     app.ask("Second question");
     let second = app.agent().session.id.clone();
@@ -721,7 +722,7 @@ fn sessions_are_kept_listed_resumed_renamed_and_deleted() {
     assert!(!app.root.join("V").join(".obsidian").join("agent-sessions").exists() && app.root.join("data").join("agent-sessions").is_dir(), "kept in the data folder, not in the vault");
 
     // gone on with: what was said is there, and the model is sent it again
-    assert!(with_agent(&mut app.core, |agent, core| agent.resume(&first, core)).unwrap());
+    assert!(with_agent(&mut app.core, |agent, core| agent.resume(&first, core)).unwrap().unwrap());
     assert_eq!(app.agent().session.items.len(), 2);
     assert_eq!(app.agent().session.items[1], Item::Text("Answer 1.".into()));
     app.ask("And the pears?");

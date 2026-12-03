@@ -244,7 +244,7 @@ impl Scripts {
 /// Answer the call `call` of `run`.
 fn answer(core: &mut Core, run: &mut Run, call: Call, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
     // (what is the run's own to tell: the file it was run on)
-    let served = if call.name == "active" { Args::new(&call, &[]).map(|_| json!(run.active.as_deref().map(rel_str))) } else { serve(core, &call, docs, out) };
+    let served = if call.name == "active" { Args::new(&call, &[]).map(|_| json!(run.active.as_deref().map(rel_str))) } else { as_command(core, |core| serve(core, &call, docs, out)) };
     let reply = match served {
         Ok(value) => ToWorker::Return(value),
         Err((kind, msg)) => ToWorker::Raise { kind: kind.to_string(), msg },
@@ -318,22 +318,61 @@ fn asks(core: &Core, run: &Run, call: &Call) -> Option<(Ask, String)> {
 }
 
 /// The file at `rel` holds `text` from now on, for a caller that is no script (the agent's
-/// `edit`): a note takes it as typed and is saved at once, another file is written whole
-/// and shown by the tab that has it open, and a file that is not there is made. Why not,
-/// where it could not be.
-pub fn write_file(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), String> {
-    write(core, rel, text, docs, out).map_err(|(_, why)| why)
+/// `edit`), which worked `text` out from `was`, what the file held as the app held it then
+/// (what was typed and not saved included; none: no file was there). It is done only while
+/// that still is so: a file that holds something else by now — typed here, or written by
+/// another program, which is taken in first as when the watcher reports it — is left as it
+/// is, and one that was not there is made, never written over. A note takes the text as
+/// typed and is saved at once, another file is written whole and shown by the tab that has
+/// it open. Why not, where it was not done or is not on disk: said for the caller to go on
+/// from.
+pub fn write_file(core: &mut Core, rel: &Path, text: &str, was: Option<&str>, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), String> {
+    let name = rel_str(rel);
+    let stale = || format!("“{name}” was changed since this edit was proposed, so nothing was written: the edit was made for another text than the file holds now. Read it again, and propose the edit anew.");
+    text_file(rel).map_err(|(_, why)| why)?;
+    let (rescan, fx) = core.vault.outside_change(rel, docs);
+    out.extend(core.settle(fx, docs));
+    if rescan {
+        out.extend(core.rescan(docs));
+    }
+    let now = if core.vault.note(rel).is_some() { core.vault.note(rel).map(|n| n.text.clone()) } else { doc_text(core, rel, docs).ok() };
+    let done = match (was, now) {
+        (None, None) => make(core, rel, text, docs, out).map(drop),
+        (None, Some(_)) => return Err(format!("“{name}” was made by someone else since this was proposed, so nothing was written. Read it, and propose an edit of it instead.")),
+        // (`was` goes along to the write itself: what another program writes from here on
+        // is held against it too, not against a later reading of the file)
+        (Some(was), Some(now)) if was == now => as_command(core, |core| write(core, rel, text, Some(was), docs, out)),
+        (Some(_), _) => return Err(stale()),
+    };
+    done.map_err(|(_, why)| {
+        // not written, and the file holds another text than the edit was made for by now:
+        // that is what the caller goes on from
+        // (a file that is gone is said to be that)
+        let moved_on = was.is_some_and(|was| core.vault.note(rel).is_none() && doc_text(core, rel, docs).is_ok_and(|now| now != was));
+        if moved_on { stale() } else { why }
+    })
 }
 
-fn write(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
+/// `text` for the file at `rel`. `base`: what the caller made it from, where that is not
+/// what the file holds at this moment (a file that is no note is written over that alone).
+fn write(core: &mut Core, rel: &Path, text: &str, base: Option<&str>, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
     text_file(rel)?;
     if core.vault.note(rel).is_some() {
-        note_arg(core, rel)?;
+        editable(core, rel)?;
         core.vault.set_text(rel, text.to_string());
         out.push(Effect::StopEditing);
         out.extend(core.flush(docs));
+        saved(core, rel)?;
     } else if core.vault.files.iter().any(|f| f == rel) {
-        rewrite(core, rel, text, docs, out)?;
+        let read;
+        let base = match base {
+            Some(base) => base,
+            None => {
+                read = doc_text(core, rel, docs)?;
+                &read
+            }
+        };
+        rewrite(core, rel, text, base, docs, out)?;
     } else {
         make(core, rel, text, docs, out)?;
     }
@@ -369,6 +408,45 @@ pub(crate) fn note_arg(core: &Core, rel: &Path) -> Result<(), Raise> {
         return Err(("OSError", format!("'{}' could not be read, and stays untouched", rel_str(rel))));
     }
     Ok(())
+}
+
+/// A note the script changes: as `note_arg`, and not one that was changed by another
+/// program and here at once and waits for the user's answer (`Vault::conflicts`). What is
+/// held of it here is one of the two versions they choose between, and is not made another.
+pub(crate) fn editable(core: &Core, rel: &Path) -> Result<(), Raise> {
+    note_arg(core, rel)?;
+    if core.vault.conflicts().iter().any(|c| c == rel) {
+        return Err(("OSError", format!("'{}' was changed by another program and in the app at once: it waits for the user's answer, and stays untouched", rel_str(rel))));
+    }
+    Ok(())
+}
+
+/// The note at `rel` was changed for a script and saved with what else waited
+/// (`Vault::flush`): whether its own save went through — not whether every save did, and
+/// not just that the app holds the new text. A note that is not on disk keeps what was
+/// changed as an edit that waits (the save is tried again, or the user answers the
+/// conflict), which the script is told: it does not go on as if the file held it.
+pub(crate) fn saved(core: &Core, rel: &Path) -> Result<(), Raise> {
+    // (moved away or deleted by another program before it was written: the change was
+    // taken back, and the file is not made anew under this name, `Vault::by_command`)
+    if core.vault.folder().is_some_and(|v| !v.join(rel).is_file()) {
+        return Err(("OSError", format!("'{}' was moved away or deleted by another program meanwhile, so nothing was written", rel_str(rel))));
+    }
+    if !core.vault.dirty().contains_key(rel) {
+        return Ok(());
+    }
+    let why = if core.vault.conflicts().iter().any(|c| c == rel) { "another program changed the file meanwhile, and the user is asked which version to keep" } else { "the file could not be written, and saving is tried again" };
+    Err(("OSError", format!("'{}' is changed in the app but not saved: {why}", rel_str(rel))))
+}
+
+/// `f` changes the vault for a command (a script's call, the agent's edit), not for the user
+/// at the keys: what it changes of a note is saved only over the note's file, which is not
+/// made anew where another program moved it away meanwhile (`Vault::by_command`).
+fn as_command<R>(core: &mut Core, f: impl FnOnce(&mut Core) -> R) -> R {
+    core.vault.by_command(true);
+    let done = f(core);
+    core.vault.by_command(false);
+    done
 }
 
 /// Do what `call` asks, and give what it returns.
@@ -448,14 +526,14 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
         "write" => {
             let a = Args::new(call, &["path", "text"])?;
             let (rel, text) = (a.path("path")?, a.str("text")?);
-            write(core, &rel, text, docs, out)?;
+            write(core, &rel, text, None, docs, out)?;
             Ok(Value::String(rel_str(&rel)))
         }
         "append" | "insert" => {
             let insert = call.name == "insert";
             let a = Args::new(call, if insert { &["path", "line", "text"] } else { &["path", "text"] })?;
             let (rel, text) = (a.path("path")?, a.str("text")?);
-            note_arg(core, &rel)?;
+            editable(core, &rel)?;
             if insert {
                 let at = a.need("line")?.as_u64().ok_or(("TypeError", "insert(): 'line' must be an int, from 0".to_string()))? as usize;
                 let fx = core.vault.insert_text(&rel, Some(at), text, docs);
@@ -471,12 +549,13 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
                 out.push(Effect::StopEditing);
                 out.extend(core.flush(docs));
             }
+            saved(core, &rel)?;
             Ok(Value::Null)
         }
         "set_property" => {
             let a = Args::new(call, &["path", "key", "value"])?;
             let (rel, key, value) = (a.path("path")?, a.str("key")?.trim(), a.need("value")?);
-            note_arg(core, &rel)?;
+            editable(core, &rel)?;
             if key.is_empty() || matches!(value, Value::Object(_)) {
                 return Err(("ValueError", "set_property(): a key, and a str, number, bool, list or None as its value".to_string()));
             }
@@ -492,6 +571,7 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
                 return Err(("ValueError", format!("the properties of '{}' are kept as they are: they cannot be changed here", rel_str(&rel))));
             }
             out.push(Effect::StopEditing);
+            saved(core, &rel)?;
             Ok(Value::Null)
         }
         "open" => {
@@ -559,22 +639,24 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
         "insert_template" => {
             let a = Args::new(call, &["path", "template", "line"])?;
             let (rel, template, line) = (a.path("path")?, a.path("template")?, a.opt_line("line")?);
-            note_arg(core, &rel)?;
+            editable(core, &rel)?;
             note_arg(core, &template)?;
             let fx = core.vault.insert_template(&rel, &template, line, docs);
             settle_quiet(core, fx, docs, out)?;
+            saved(core, &rel)?;
             Ok(Value::Null)
         }
         "toggle_task" => {
             let a = Args::new(call, &["path", "line"])?;
             let rel = a.path("path")?;
             let line = a.opt_line("line")?.ok_or(("TypeError", "toggle_task() missing required argument 'line'".to_string()))?;
-            note_arg(core, &rel)?;
+            editable(core, &rel)?;
             let done = core.vault.note(&rel).and_then(|n| n.text.split('\n').nth(line)).and_then(notes_core::md::task).map(|t| t.done);
             let Some(done) = done else { return Err(("ValueError", format!("line {line} of '{}' is no task", rel_str(&rel)))) };
             let fx = core.vault.toggle_task(&rel, line, docs);
             settle_quiet(core, fx, docs, out)?;
             out.push(Effect::StopEditing);
+            saved(core, &rel)?;
             Ok(json!(!done))
         }
         "bookmarks" => {
@@ -712,9 +794,15 @@ fn text_file(rel: &Path) -> Result<(), Raise> {
 }
 
 /// The file at `rel` that is no note holds `text` from now on: written whole, and shown by
-/// the tab that has it open.
-pub(crate) fn rewrite(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
-    let (written, fx) = core.vault.restore(rel, text, docs);
+/// the tab that has it open. `text` was made from `base`, what the caller read of the file
+/// (`doc_text`): it is written only while the file still holds what that was read from
+/// (`Vault::replace`), so that nothing another program wrote meanwhile, and no conflict
+/// that waits for the user, is written over. The script is told which file was not written.
+pub(crate) fn rewrite(core: &mut Core, rel: &Path, text: &str, base: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
+    let (written, mut fx) = core.vault.replace(rel, text, base, docs);
+    // (that its own write failed is the script's to hear, not the user's to be told as of a
+    // save that is tried again: nothing tries this one again)
+    fx.retain(|e| written || !matches!(e, Effect::Error { file: Some(file), .. } if file == rel));
     settle_quiet(core, fx, docs, out)?;
     if written { Ok(()) } else { Err(("OSError", format!("'{}' could not be written", rel_str(rel)))) }
 }

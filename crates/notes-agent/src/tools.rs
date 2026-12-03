@@ -247,52 +247,175 @@ fn search(core: &Core, query: &str, within: Option<&str>, limit: Option<usize>) 
     Ok(text)
 }
 
+/// How much of what `read` may give is left for what it says after the lines.
+pub(crate) const READ_NOTES: usize = 200;
+
 fn read(core: &Core, docs: &dyn Docs, path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<String, Refused> {
+    let first = offset.unwrap_or(1).max(1);
+    let count = limit.unwrap_or(READ_LINES).clamp(1, max_read_lines());
     // (a skill, which is no file, or a file of the vault)
-    let (name, text) = match crate::skills::read(core, path) {
-        Some(skill) => (path.trim().to_string(), skill?),
+    let (name, source) = match crate::skills::read(core, path) {
+        Some(skill) => (path.trim().to_string(), Source::Held(skill?)),
         None => {
             let rel = rel_arg(path)?;
-            (rel_str(&rel), file_text(core, docs, &rel)?)
+            (rel_str(&rel), file_source(core, docs, &rel)?)
         }
     };
-    let lines: Vec<&str> = text.lines().collect();
-    if lines.is_empty() {
-        return Ok(format!("“{name}” is empty.\n"));
+    let no_text = || format!("“{name}” is no text file.");
+    match source {
+        // (all of it is here anyway: how many lines it has is told)
+        Source::Held(text) => numbered(&name, &mut text.as_bytes(), first, count, Some(text.lines().count())),
+        Source::Disk(at) => {
+            let file = notes_core::fs::open_read(&at).map_err(|_| no_text())?;
+            numbered(&name, &mut std::io::BufReader::new(file), first, count, None)
+        }
     }
-    let first = offset.unwrap_or(1).max(1);
-    if first > lines.len() {
-        return Err(format!("“{name}” has {} lines: there is no line {first}.", lines.len()));
-    }
-    let count = limit.unwrap_or(READ_LINES).clamp(1, max_read_lines());
-    let last = (first - 1 + count).min(lines.len());
-    let mut out = String::new();
-    for (i, line) in lines.iter().enumerate().take(last).skip(first - 1) {
-        out.push_str(&format!("{:>5}\t{line}\n", i + 1));
-    }
-    if last < lines.len() {
-        out.push_str(&format!("[Lines {first} to {last} of {}: read on with offset {}.]\n", lines.len(), last + 1));
-    }
-    Ok(out)
+    .unwrap_or_else(|_| Err(no_text()))
 }
 
-/// The text of the note or text file at `rel` as the app holds it: also what is typed and
-/// not saved yet.
-fn file_text(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<String, Refused> {
+/// Where the text `read` gives is.
+enum Source {
+    /// held by the app: a note or an open editor with what is typed and not saved yet, a
+    /// skill, Markdown made from a file that is no text
+    Held(String),
+    /// in this file, of which only what is asked for is taken in
+    Disk(PathBuf),
+}
+
+/// Pass over the next line of `from`, holding nothing of it. False at the end of `from`.
+fn skip_line(from: &mut dyn std::io::BufRead) -> std::io::Result<bool> {
+    let mut any = false;
+    loop {
+        let buf = from.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(any);
+        }
+        any = true;
+        let end = buf.iter().position(|b| *b == b'\n');
+        let used = end.map_or(buf.len(), |i| i + 1);
+        from.consume(used);
+        if end.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+/// The next line of `from` into `line`, without its end: of a line longer than `keep` bytes
+/// only that many are taken, and `from` is read no further — the rest of the line is not
+/// passed over, however long it is, so `from` stands inside the line then. Whether it was
+/// cut so; none at the end of `from`.
+fn take_line(from: &mut dyn std::io::BufRead, keep: usize, line: &mut Vec<u8>) -> std::io::Result<Option<bool>> {
+    line.clear();
+    let mut any = false;
+    loop {
+        let buf = from.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(any.then_some(false));
+        }
+        any = true;
+        let room = keep - line.len();
+        if room == 0 {
+            // (full: the line is whole where it ends right here, else it is cut)
+            let end = if buf.starts_with(b"\r\n") { 2 } else { usize::from(buf[0] == b'\n') };
+            from.consume(end);
+            return Ok(Some(end == 0));
+        }
+        let end = buf.iter().take(room).position(|b| *b == b'\n');
+        let part = &buf[..end.unwrap_or(buf.len().min(room))];
+        line.extend_from_slice(part);
+        let used = part.len() + usize::from(end.is_some());
+        from.consume(used);
+        if end.is_some() {
+            return Ok(Some(false));
+        }
+    }
+}
+
+/// The lines of `from` from line `first` on, `count` at most and no more than a tool may
+/// give (`max_bytes`), each with its number: what `read` answers for the text “`name`”.
+/// Nothing of `from` is held but the lines given, and it is read no further than the line
+/// after them, nor into a line further than what is given of it: a long file costs what is
+/// asked of it, and so does a long line. A line that does not fit after the lines before
+/// it begins the next part; one longer than a tool may give at all is given cut, and said
+/// to be (what comes after it is not known then, unless `total` says). `total`: how many lines there are, where that is known without
+/// reading on. An error of the system's where `from` cannot be read, or is no text.
+pub(crate) fn numbered(name: &str, from: &mut dyn std::io::BufRead, first: usize, count: usize, total: Option<usize>) -> std::io::Result<Result<String, Refused>> {
+    let room = max_bytes().saturating_sub(READ_NOTES);
+    let (mut out, mut line, mut at) = (String::new(), vec![], 0usize);
+    // (the lines before: passed over, none of them held)
+    while at + 1 < first && skip_line(from)? {
+        at += 1;
+    }
+    if from.fill_buf()?.is_empty() {
+        return Ok(if at == 0 { Ok(format!("“{name}” is empty.\n")) } else { Err(format!("“{name}” has {at} lines: there is no line {first}.")) });
+    }
+    let (mut more, mut within) = (false, false);
+    for given in 0..count {
+        // (what is left of the room, less a line number)
+        let left = room.saturating_sub(out.len() + 8);
+        if from.fill_buf()?.is_empty() {
+            break;
+        }
+        more = given > 0 && left == 0;
+        if more {
+            break;
+        }
+        let cut = take_line(from, left.max(1), &mut line)?.unwrap_or_default();
+        let text = match std::str::from_utf8(&line) {
+            Ok(text) => text,
+            // (cut inside a character: up to it)
+            Err(e) if cut && e.error_len().is_none() => std::str::from_utf8(&line[..e.valid_up_to()]).unwrap_or_default(),
+            Err(_) => return Err(std::io::ErrorKind::InvalidData.into()),
+        };
+        more = cut && given > 0;
+        if more {
+            break; // (the first line of the next part)
+        }
+        at += 1;
+        out.push_str(&format!("{at:>5}\t{}\n", text.strip_suffix('\r').unwrap_or(text)));
+        if cut {
+            // (`from` stands inside the line: whether lines follow is not looked for)
+            within = true;
+            let after = if total.is_some() { String::new() } else { format!(" Whether lines follow it was not looked for: read on with offset {}.", at + 1) };
+            out.push_str(&format!("[Line {at} is longer than a tool may give: this is its start.{after}]\n"));
+            break;
+        }
+    }
+    match total {
+        Some(total) if at < total => out.push_str(&format!("[Lines {first} to {at} of {total}: read on with offset {}.]\n", at + 1)),
+        None if within => {}
+        None if more || !from.fill_buf()?.is_empty() => out.push_str(&format!("[Lines {first} to {at}, and there are more: read on with offset {}.]\n", at + 1)),
+        _ => {}
+    }
+    Ok(Ok(out))
+}
+
+/// Where the text of the note or text file at `rel` is, as the app holds it: also what is
+/// typed and not saved yet.
+fn file_source(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<Source, Refused> {
     if let Some(n) = core.vault.note(rel) {
-        return Ok(n.text.clone());
+        return Ok(Source::Held(n.text.clone()));
     }
     if !core.vault.files.iter().any(|f| f == rel) {
         return Err(format!("There is no “{}” in the vault. Use glob to find it.", rel_str(rel)));
     }
     // (a file that is no text and can be read as one: Markdown made from it)
     if notes_core::content::is_converted(rel) {
-        return core.vault.folder().and_then(|v| notes_core::content::read_markdown(&v.join(rel))).ok_or_else(|| format!("“{}” could not be read: it is damaged, protected or too large.", rel_str(rel)));
+        return core.vault.folder().and_then(|v| notes_core::content::read_markdown(&v.join(rel))).map(Source::Held).ok_or_else(|| format!("“{}” could not be read: it is damaged, protected or too large.", rel_str(rel)));
     }
-    let read = docs.text(rel).map(Ok).or_else(|| core.vault.folder().map(|v| notes_core::fs::read_text(&v.join(rel))));
-    match read {
-        Some(Ok(text)) => Ok(text),
-        _ => Err(format!("“{}” is no text file.", rel_str(rel))),
+    match (docs.text(rel), core.vault.folder()) {
+        (Some(text), _) => Ok(Source::Held(text)),
+        (None, Some(v)) => Ok(Source::Disk(v.join(rel))),
+        (None, None) => Err(format!("“{}” is no text file.", rel_str(rel))),
+    }
+}
+
+/// The whole text of the note or text file at `rel` as the app holds it (`file_source`):
+/// what an edit is worked out from.
+fn file_text(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<String, Refused> {
+    match file_source(core, docs, rel)? {
+        Source::Held(text) => Ok(text),
+        Source::Disk(at) => notes_core::fs::read_text(&at).map_err(|_| format!("“{}” is no text file.", rel_str(rel))),
     }
 }
 
@@ -302,8 +425,10 @@ pub struct Edit {
     pub rel: PathBuf,
     /// what the file holds once it is made
     pub text: String,
-    /// the file is not there yet: it is made
-    pub creates: bool,
+    /// what the file held, as the app held it, when this was worked out and the user was
+    /// shown it: the edit is made of this text and of no other (`notes_script::write_file`).
+    /// None: the file was not there, and is made — never over one that came since.
+    pub source: Option<String>,
     /// how many places are replaced
     pub places: usize,
     /// what is replaced by what, as given
@@ -312,6 +437,11 @@ pub struct Edit {
 }
 
 impl Edit {
+    /// The file is not there yet: it is made.
+    pub fn creates(&self) -> bool {
+        self.source.is_none()
+    }
+
     /// The kind of change it is: an edit of a script is asked for on its own.
     pub fn kind(&self) -> crate::Change {
         if notes_core::script::is_script(&self.rel) { crate::Change::EditScript } else { crate::Change::Edit }
@@ -320,7 +450,7 @@ impl Edit {
     /// One line that says what it does, for the user who is asked.
     pub fn what(&self) -> String {
         let path = rel_str(&self.rel);
-        notes_core::i18n::tr(if self.creates { "Create “{}”" } else { "Edit “{}”" }).replace("{}", &path)
+        notes_core::i18n::tr(if self.creates() { "Create “{}”" } else { "Edit “{}”" }).replace("{}", &path)
     }
 
     /// The change, as the user is shown it: the lines that go, and the lines that come.
@@ -336,7 +466,7 @@ impl Edit {
     /// What the model is told once it is made.
     pub fn done(&self) -> String {
         let path = rel_str(&self.rel);
-        match (self.creates, self.places) {
+        match (self.creates(), self.places) {
             (true, _) => format!("Created “{path}”.\n"),
             (false, 1) => format!("Edited “{path}”.\n"),
             (false, n) => format!("Edited “{path}” in {n} places.\n"),
@@ -369,7 +499,7 @@ pub fn plan_edit(core: &Core, docs: &dyn Docs, args: &Map<String, Value>) -> Res
         if !old.is_empty() {
             return Err(format!("There is no “{path}” in the vault. Use glob to find it; to make it, give an empty `old`."));
         }
-        return Ok(Edit { rel, text: new.clone(), creates: true, places: 0, old, new });
+        return Ok(Edit { rel, text: new.clone(), source: None, places: 0, old, new });
     }
     if old.is_empty() {
         return Err(format!("“{path}” is there already, and `old` is empty: give the text to replace."));
@@ -377,12 +507,13 @@ pub fn plan_edit(core: &Core, docs: &dyn Docs, args: &Map<String, Value>) -> Res
     if old == new {
         return Err("`old` and `new` are the same: nothing would change.".into());
     }
-    let text = unix(&file_text(core, docs, &rel)?);
+    let source = file_text(core, docs, &rel)?;
+    let text = unix(&source);
     let places = text.matches(old.as_str()).count();
     match places {
         0 => Err(format!("`old` is not in “{path}” as given. It must match exactly, blanks and line breaks included, and without the line numbers `read` shows. Read the file again.")),
         n if n > 1 && !all => Err(format!("`old` is in “{path}” {n} times. Give more of the text around the place you mean, or set `all` to replace every one.")),
-        _ => Ok(Edit { text: text.replace(old.as_str(), &new), rel, creates: false, places, old, new }),
+        _ => Ok(Edit { text: text.replace(old.as_str(), &new), rel, source: Some(source), places, old, new }),
     }
 }
 

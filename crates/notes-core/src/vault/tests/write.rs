@@ -334,3 +334,91 @@ fn a_vault_that_cannot_be_watched_says_why_until_that_is_seen() {
     v.watch_folder(&dir.0, || {});
     assert!(v.is_watched() && v.watch_error().is_none());
 }
+
+/// A canvas or base another program moves away between a command's look at it and its
+/// write (Obsidian renames it) is not made anew where it was: the board stays whole under
+/// its new name, nothing stands at the old one, no question is asked about a file that is
+/// not there, and the caller is told — for one in no tab and for one that is open.
+#[test]
+fn a_command_does_not_bring_back_a_file_that_was_moved_away() {
+    use crate::test_hooks::BEFORE_VAULT_WRITE;
+    let dir = Dir::new("w-replace-moved", &[("C.canvas", ""), ("B.base", "views: []\n"), ("N.md", "n")]);
+    fs::write(dir.0.join("C.canvas"), card("board")).unwrap();
+    let mut v = dir.open();
+    let mut shown = Shown::default();
+    shown.open_in(&mut v, Path::new("C.canvas"));
+    let moved = |at: &Path| at.with_file_name(format!("Moved {}", at.file_name().unwrap().to_string_lossy()));
+    for (name, was, new) in [("B.base", "views: []\n".to_string(), "views: [mine]\n".to_string()), ("C.canvas", card("board"), card("board and a card"))] {
+        let rel = Path::new(name);
+        BEFORE_VAULT_WRITE.set(Some(|at| fs::rename(at, at.with_file_name(format!("Moved {}", at.file_name().unwrap().to_string_lossy()))).unwrap()));
+        let (written, fx) = v.replace(rel, &new, &was, &mut shown);
+        BEFORE_VAULT_WRITE.set(None);
+        assert!(!written && fx.iter().any(|e| matches!(e, Effect::Error { file: None, .. })) && fx.contains(&Effect::Rescan), "{name}: {fx:?}");
+        assert!(!fx.iter().any(|e| matches!(e, Effect::Conflict(_) | Effect::Written(_))) && v.conflicts().is_empty(), "{name}: {fx:?}");
+        assert!(!dir.0.join(rel).exists(), "{name}: nothing is made where it was");
+        assert_eq!(fs::read_to_string(moved(&dir.0.join(rel))).unwrap(), was, "{name}: as it was moved");
+    }
+    // and nothing of the write is left in the folder
+    let left: Vec<String> = fs::read_dir(&dir.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("Moved ") && n != "N.md").collect();
+    assert!(left.iter().all(|n| n.starts_with('.')), "{left:?}");
+}
+
+/// A change a command makes to a canvas or base (a script's, the agent's) is written only
+/// over what it was made from: an open one with changes here that another program changed
+/// too is in conflict and keeps both versions, one no tab shows that changed since it was
+/// read stays as it is, and either way the caller is told. A version the user picks is
+/// written all the same (`restore`).
+#[test]
+fn a_command_writes_a_canvas_or_base_only_over_what_it_read() {
+    let dir = Dir::new("w-replace", &[("C.canvas", ""), ("B.base", "views: []\n"), ("N.md", "n")]);
+    fs::write(dir.0.join("C.canvas"), card("first")).unwrap();
+    let mut v = dir.open();
+    let (c, b) = (Path::new("C.canvas"), Path::new("B.base"));
+    let told = |fx: &[Effect]| fx.iter().any(|e| matches!(e, Effect::Error { file: None, .. }));
+
+    // open, with changes here, and changed by another program: nothing is written, both stay
+    let mut shown = Shown::default();
+    shown.open_in(&mut v, c);
+    *shown.0.get_mut(c).unwrap() = (card("mine"), true);
+    dir.write("C.canvas", &card("theirs"));
+    let (written, fx) = v.replace(c, &card("mine and a card"), &card("mine"), &mut shown);
+    assert!(!written && fx.contains(&Effect::Conflict(c.into())) && told(&fx), "{fx:?}");
+    assert!(disk(&dir, c) == card("theirs") && shown.0[c] == (card("mine"), true) && v.conflicts() == [c.to_path_buf()] && v.dirty().contains_key(c));
+    // and not while the conflict waits for its answer either
+    let (written, fx) = v.replace(c, &card("again"), &card("mine"), &mut shown);
+    assert!(!written && told(&fx) && disk(&dir, c) == card("theirs") && v.conflicts() == [c.to_path_buf()], "{fx:?}");
+    // the user picks a version: written over all of it, and the question is answered
+    let (restored, _) = v.restore(c, &card("picked"), &mut shown);
+    assert!(restored && disk(&dir, c) == card("picked") && v.conflicts().is_empty() && v.dirty().is_empty());
+    shown.0.insert(c.into(), (card("picked"), false));
+
+    // open, with changes here only: written with them, and the view shows it
+    *shown.0.get_mut(c).unwrap() = (card("typed"), true);
+    v.edit_doc(c);
+    let (written, fx) = v.replace(c, &card("typed and a card"), &card("typed"), &mut shown);
+    assert!(written && fx == [Effect::Written(c.into()), Effect::DocReloaded(c.into())], "{fx:?}");
+    assert!(disk(&dir, c) == card("typed and a card") && v.known[c] == card("typed and a card") && v.dirty().is_empty());
+    shown.0.insert(c.into(), (card("typed and a card"), false));
+
+    // open and unchanged here, changed by another program: its version is shown, not written over
+    dir.write("C.canvas", &card("theirs again"));
+    let (written, fx) = v.replace(c, &card("stale"), &card("typed and a card"), &mut shown);
+    assert!(!written && fx.contains(&Effect::DocReloaded(c.into())) && told(&fx), "{fx:?}");
+    assert!(disk(&dir, c) == card("theirs again") && v.known[c] == card("theirs again") && v.conflicts().is_empty());
+
+    // in no tab, and changed between the read and the write: left as it is, with nothing to ask
+    let read = disk(&dir, b);
+    dir.write("B.base", "views: [theirs]\n");
+    let (written, fx) = v.replace(b, "views: [mine]\n", &read, &mut ());
+    assert!(!written && told(&fx) && disk(&dir, b) == "views: [theirs]\n" && v.conflicts().is_empty() && v.dirty().is_empty(), "{fx:?}");
+    // changed at the very moment of the write: the same
+    let read = disk(&dir, b);
+    let at = dir.0.join(b);
+    crate::test_hooks::AT_PUBLICATION.set(Some(Box::new(move || fs::write(&at, "views: [late]\n").unwrap())));
+    let (written, fx) = v.replace(b, "views: [mine]\n", &read, &mut ());
+    assert!(!written && told(&fx) && disk(&dir, b) == "views: [late]\n" && v.conflicts().is_empty() && v.dirty().is_empty(), "{fx:?}");
+    // as it was read: written
+    let read = disk(&dir, b);
+    let (written, fx) = v.replace(b, "views: [mine]\n", &read, &mut ());
+    assert!(written && fx.contains(&Effect::Written(b.into())) && disk(&dir, b) == "views: [mine]\n", "{fx:?}");
+}

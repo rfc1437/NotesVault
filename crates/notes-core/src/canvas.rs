@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// A canvas: its cards and the arrows between them, and whatever else the file holds.
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -136,14 +136,19 @@ pub fn canvas_doc(text: &str) -> Option<Doc> {
     if text.trim().is_empty() { Some(Default::default()) } else { Doc::parse(text) }
 }
 
-/// The file cards of `doc` follow files that moved, or a note that was merged into another
-/// one (`remap`: old path -> new path): exactly the cards of those files, and nothing else of
-/// the canvas. True when one changed.
-pub fn recard(doc: &mut Doc, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> bool {
+/// The cards of `doc`, the canvas that was at `was` before, follow files that moved, or a
+/// note that was merged into another one (`relink`): the file cards of those files, and the
+/// links in the Markdown of the text cards, written as the links of a note at `was` are
+/// (`Relink::text`). Nothing else of the canvas. True when one changed.
+pub(crate) fn recard(doc: &mut Doc, was: &Path, relink: &crate::vault::Relink<'_>) -> bool {
     let mut changed = false;
     for n in &mut doc.nodes {
-        if let Some(to) = n.file.as_deref().and_then(|f| remap(Path::new(f))) {
+        if let Some(to) = n.file.as_deref().and_then(|f| relink.moved(Path::new(f))) {
             n.file = Some(crate::paths::rel_str(&to));
+            changed = true;
+        }
+        if n.kind == "text" && let Some(text) = n.text.as_deref().and_then(|t| relink.text(was, t)) {
+            n.text = Some(text);
             changed = true;
         }
     }

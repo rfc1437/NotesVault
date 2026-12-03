@@ -426,8 +426,10 @@ impl Vault {
             }
         }
         self.refresh_into(docs, &mut fx);
+        // (a note or canvas that moved along is asked by the place it had: its Markdown links are read from there)
+        let was = |rel: &Path| crate::paths::moved(rel, dest, from).unwrap_or_else(|| rel.to_path_buf());
         // (what could be read a moment ago and cannot now: its links are not made, and that is said)
-        let (_, mut unread) = self.recard(&remap, docs);
+        let (_, mut unread) = self.recard(&target, &was, docs);
         unread.extend(self.unread_referrer(None, &*docs));
         if let Some(unread) = unread.first() {
             fx.push(Effect::Error { msg: links_unread(unread), file: None });
@@ -436,8 +438,6 @@ impl Vault {
         // meanwhile. They are edits like any other: a note waiting in a conflict is not
         // written over (its links follow with the answer), and a write that fails is kept and
         // tried again.
-        // (a note that moved along is asked by the place it had: its Markdown links are read from there)
-        let was = |rel: &Path| crate::paths::moved(rel, dest, from).unwrap_or_else(|| rel.to_path_buf());
         let edits: Vec<(PathBuf, String)> = self.notes.iter().filter_map(|n| Some((n.rel.clone(), target.text(&was(&n.rel), &n.text)?))).collect();
         drop(target);
         for (note, text) in edits {
@@ -447,18 +447,20 @@ impl Vault {
         fx
     }
 
-    /// The file cards of the canvases follow files that moved, or a note that was merged into
-    /// another one (`remap`: old path -> new path): exactly the cards of those files, and
+    /// The cards of the canvases follow files that moved, or a note that was merged into
+    /// another one (`relink`, asked before the move; `was`: where a canvas was then): the file
+    /// cards of those files and the links in the text cards (`crate::canvas::recard`), and
     /// nothing else of a canvas. An edit like any other. The canvases that have one now.
     /// And the canvases that could not be read for it at this moment: their cards are not made.
-    pub(super) fn recard(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>, docs: &mut dyn Docs) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    pub(super) fn recard(&mut self, relink: &Relink<'_>, was: &dyn Fn(&Path) -> PathBuf, docs: &mut dyn Docs) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let Some(v) = self.dir() else { return (vec![], vec![]) };
+        let follow = |rel: &Path, doc: &mut Doc| crate::canvas::recard(doc, &was(rel), relink);
         // A canvas without a tab is held like an open one for that. Its new cards are then
         // saved with the other edits, tried again when that fails, asked about when another
         // program changed the file meanwhile, and kept as a draft when the app or the vault
         // is left before they are on disk. Once they are, it is let go again (`flush`).
         let closed: Vec<PathBuf> = self.files.iter().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) && !docs.open(f)).cloned().collect();
-        let mut cards: Vec<PathBuf> = docs.recard(remap);
+        let mut cards: Vec<PathBuf> = docs.recard(&follow);
         let mut unread = vec![];
         for rel in closed {
             let text = match read_text(&v.join(&rel)) {
@@ -471,7 +473,7 @@ impl Vault {
                 }
             };
             let Some(mut doc) = Some(&text).filter(|t| !t.trim().is_empty()).and_then(|t| canvas_doc(t)) else { continue };
-            if crate::canvas::recard(&mut doc, remap) {
+            if follow(&rel, &mut doc) {
                 docs.hold(&rel, doc);
                 self.known.insert(rel.clone(), text);
                 self.held.insert(rel.clone());

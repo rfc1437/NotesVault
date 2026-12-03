@@ -960,12 +960,17 @@ const QUIT_BOX: (u16, u16) = (56, 14);
 
 /// What quitting now loses, in the words of the question: the files whose changes could be
 /// kept nowhere by their names (one alone; more with how many they are first, so that a row
-/// cut short still says it), and the settings with the open tabs. `short`: said in fewer
+/// cut short still says it), the settings with the open tabs, and what was said to the agent
+/// and could not be kept. `short`: said in fewer
 /// words, for a screen that has not the rows for the others; what is not a file comes first
 /// there, so that it is not what a cut takes away.
 fn quit_loss(loss: &notes_core::app::Loss, short: bool) -> String {
     let names = loss.edits.iter().map(|rel| tr("“{}”").replacen("{}", &rel_str(rel), 1)).collect::<Vec<_>>().join(", ");
     let files = if loss.edits.len() > 1 { tr("{} files ({})").replacen("{}", &loss.edits.len().to_string(), 1).replacen("{}", &names, 1) } else { names };
+    let said = if short { tr("Lost on quitting: what was last said to the agent.") } else { tr("Quitting now loses what was said to the agent since its session was last kept.") };
+    if loss.sessions && loss.edits.is_empty() && !loss.settings {
+        return said.to_string();
+    }
     let text = match (loss.edits.is_empty(), loss.settings, short) {
         (true, _, false) => tr("Quitting now loses the changes to the settings and the open tabs; the notes are saved."),
         (true, _, true) => tr("Lost on quitting: the settings and the open tabs."),
@@ -974,7 +979,35 @@ fn quit_loss(loss: &notes_core::app::Loss, short: bool) -> String {
         (false, true, false) => tr("Quitting now loses the changes to {}, and those to the settings and the open tabs."),
         (false, true, true) => tr("Lost on quitting: the settings, the open tabs, and {}."),
     };
-    text.replacen("{}", &files, 1)
+    let text = text.replacen("{}", &files, 1);
+    // (in fewer words it comes first, as what is no file does: a cut takes the files' names)
+    match (loss.sessions, short) {
+        (false, _) => text,
+        (true, false) => format!("{text} {said}"),
+        (true, true) => format!("{said} {text}"),
+    }
+}
+
+#[cfg(test)]
+mod quit_loss_tests {
+    use notes_core::app::Loss;
+
+    /// What was said to the agent and could not be kept is named as a loss of its own, and
+    /// beside the others where there are others.
+    #[test]
+    fn an_unkept_session_is_said_to_be_lost() {
+        let alone = Loss { sessions: true, ..Loss::default() };
+        assert_eq!(super::quit_loss(&alone, false), "Quitting now loses what was said to the agent since its session was last kept.");
+        assert_eq!(super::quit_loss(&alone, true), "Lost on quitting: what was last said to the agent.");
+        let all = Loss { edits: vec!["A.md".into()], settings: true, sessions: true };
+        assert_eq!(super::quit_loss(&all, false), "Quitting now loses the changes to “A.md”, and those to the settings and the open tabs. Quitting now loses what was said to the agent since its session was last kept.");
+        assert!(super::quit_loss(&all, true).starts_with("Lost on quitting: what was last said to the agent. Lost on quitting: the settings"));
+        // (as while the save of the settings waits for another program: both are said)
+        let waiting = Loss { settings: true, sessions: true, ..Loss::default() };
+        assert_eq!(super::quit_loss(&waiting, false), "Quitting now loses the changes to the settings and the open tabs; the notes are saved. Quitting now loses what was said to the agent since its session was last kept.");
+        let none = Loss { edits: vec!["A.md".into()], ..Loss::default() };
+        assert_eq!(super::quit_loss(&none, false), "Quitting now loses the changes to “A.md”.");
+    }
 }
 
 /// What the question about a quit held back says (`quit_ask`).
