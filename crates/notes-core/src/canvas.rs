@@ -2,6 +2,7 @@
 //! read and not changed is written back as it was read.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// A canvas: its cards and the arrows between them, and whatever else the file holds.
@@ -201,28 +202,46 @@ pub fn card_name(n: &Node) -> String {
     }
 }
 
+/// The group each card lies in: the smallest one that is around it whole (of two groups of
+/// the same place, the first is the outer one). And how many times a card was held against
+/// a group for it: none on a board without groups.
+// ponytail: every card against every group; a grid over the groups if boards of thousands of groups come
+fn parents(nodes: &[Node]) -> (Vec<Option<usize>>, usize) {
+    let inside = |a: &Node, g: &Node| a.x >= g.x && a.y >= g.y && a.x + a.width <= g.x + g.width && a.y + a.height <= g.y + g.height;
+    let groups: Vec<usize> = (0..nodes.len()).filter(|&j| nodes[j].kind == "group").collect();
+    let mut checks = 0;
+    let parent = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            checks += groups.len();
+            let around = groups.iter().copied().filter(|&j| j != i && inside(n, &nodes[j]) && !(inside(&nodes[j], n) && j > i));
+            around.min_by(|&a, &b| (nodes[a].width * nodes[a].height).total_cmp(&(nodes[b].width * nodes[b].height)))
+        })
+        .collect();
+    (parent, checks)
+}
+
 /// The canvas as an outline, for a frontend that cannot draw it (the terminal): its cards in
 /// reading order, top to bottom and then left to right, each group followed by the cards
 /// inside it (the smallest group a card lies in whole is its own), then its arrows as
 /// (from, to, label), the cards named as `card_name` names them.
 pub fn outline(doc: &Doc) -> (Vec<Entry>, Vec<Arrow>) {
-    let inside = |a: &Node, g: &Node| a.x >= g.x && a.y >= g.y && a.x + a.width <= g.x + g.width && a.y + a.height <= g.y + g.height;
-    // the group each card lies in: the smallest one around it
-    let parent: Vec<Option<usize>> = doc
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| doc.nodes.iter().enumerate().filter(|(j, g)| *j != i && g.kind == "group" && inside(n, g) && !(inside(g, n) && *j > i)).min_by(|a, b| (a.1.width * a.1.height).total_cmp(&(b.1.width * b.1.height))).map(|(j, _)| j))
-        .collect();
+    let (parent, _) = parents(&doc.nodes);
     let mut order: Vec<usize> = (0..doc.nodes.len()).collect();
     order.sort_by(|&a, &b| {
         let (a, b) = (&doc.nodes[a], &doc.nodes[b]);
         a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
     });
+    // the cards of each group (and of none), in reading order: each is walked once
+    let mut inner: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for &i in &order {
+        inner.entry(parent[i]).or_default().push(i);
+    }
     let mut out = vec![];
-    fn walk(doc: &Doc, order: &[usize], parent: &[Option<usize>], of: Option<usize>, depth: usize, seen: &mut Vec<bool>, out: &mut Vec<Entry>) {
-        for &i in order {
-            if parent[i] != of || seen[i] {
+    fn walk(doc: &Doc, inner: &HashMap<Option<usize>, Vec<usize>>, of: Option<usize>, depth: usize, seen: &mut Vec<bool>, out: &mut Vec<Entry>) {
+        for &i in inner.get(&of).map_or(&[][..], |v| v) {
+            if seen[i] {
                 continue;
             }
             seen[i] = true;
@@ -236,12 +255,12 @@ pub fn outline(doc: &Doc) -> (Vec<Entry>, Vec<Arrow>) {
             };
             out.push(Entry { depth, card });
             if n.kind == "group" {
-                walk(doc, order, parent, Some(i), depth + 1, seen, out);
+                walk(doc, inner, Some(i), depth + 1, seen, out);
             }
         }
     }
     let mut seen = vec![false; doc.nodes.len()];
-    walk(doc, &order, &parent, None, 0, &mut seen, &mut out);
+    walk(doc, &inner, None, 0, &mut seen, &mut out);
     let names = by_id(&doc.nodes);
     let name = |id: &str| names.get(id).map_or_else(|| id.to_string(), |n| card_name(n));
     let edges = doc.edges.iter().map(|e| (name(&e.from_node), name(&e.to_node), e.label.clone().filter(|l| !l.trim().is_empty()))).collect();
@@ -257,6 +276,29 @@ mod tests {
         let d: Doc = serde_json::from_str(src).unwrap();
         let back = serde_json::to_string(&d).unwrap();
         assert!(back.contains("\"x\":1") && back.contains("styleAttributes") && back.contains("toEnd") && back.contains("fromNode"));
+    }
+
+    /// A board without groups holds no card against a group, however many cards it has, and
+    /// reads them top to bottom and left to right; one group costs one look a card.
+    #[test]
+    fn a_flat_board_looks_for_no_groups() {
+        let card = |i: usize| {
+            // (each at a place of its own, the list of them not in reading order)
+            let at = (i * 7) % 2000;
+            let mut n = Node::new("text", [(at % 40) as f32 * 100.0, (at / 40) as f32 * 100.0], [80.0, 80.0]);
+            n.text = Some(i.to_string());
+            n
+        };
+        let mut doc = Doc { nodes: (0..2000).map(card).collect(), edges: vec![], extra: Map::new() };
+        assert_eq!(parents(&doc.nodes), (vec![None; 2000], 0));
+        let (cards, _) = outline(&doc);
+        let mut order: Vec<usize> = (0..2000).collect();
+        order.sort_by_key(|&i| (i * 7) % 2000);
+        assert_eq!(cards, order.iter().map(|i| Entry { depth: 0, card: Card::Text(i.to_string()) }).collect::<Vec<_>>());
+        doc.nodes.push(Node::new("group", [0.0, 0.0], [85.0, 85.0]));
+        let (parent, checks) = parents(&doc.nodes);
+        assert_eq!((checks, parent[0], parent[1], parent[2000]), (2001, Some(2000), None, None));
+        assert_eq!(outline(&doc).0[..3], [Entry { depth: 0, card: Card::Group("Group".into()) }, Entry { depth: 1, card: Card::Text("0".into()) }, Entry { depth: 0, card: Card::Text("1143".into()) }]);
     }
 
     /// The outline: groups over the cards inside them (the smallest group counts), the rest

@@ -134,12 +134,9 @@ impl Note {
         // tags from the properties first, then #tags in the body
         self.tags = props::tags_of(&properties);
         self.aliases = properties.iter().filter(|p| matches!(p.key.to_lowercase().as_str(), "aliases" | "alias")).flat_map(|p| props::items(&p.val)).filter(|a| !a.is_empty()).collect();
-        let mut fence = false;
+        let mut fence = md::Fence::default();
         for (ln, line) in self.text.split('\n').enumerate().skip(body_start) {
-            if line.trim_start().starts_with("```") {
-                fence = !fence;
-                continue;
-            } else if fence {
+            if fence.take(line) {
                 continue;
             }
             // a heading is a heading and has its tags: "# Plan #work" is tagged as a line of text is

@@ -68,15 +68,16 @@ pub fn highlight(text: &str, size: f32, p: &Pal) -> LayoutJob {
         line_height: Some(s * 1.5),
         ..Default::default()
     };
-    let mut fence = false;
+    let mut fence = notes_core::md::Fence::default();
     for line in text.split_inclusive('\n') {
         let t = line.trim_start();
-        if t.starts_with("```") {
-            fence = !fence;
+        let inside = fence.open();
+        if fence.take(line) && !(inside && fence.open()) {
+            // the line that opens a block, or closes it
             job.append(line, 0.0, base(p.muted, size, true));
             continue;
         }
-        if fence {
+        if inside {
             let mut f = base(p.text, size, true);
             f.background = p.code_bg;
             job.append(line, 0.0, f);
@@ -449,14 +450,12 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
         let folded = rx.folded.contains(&li);
         let skip_to = if folded && !rx.lines.is_empty() { Some(fold_end(rx.lines, li).saturating_sub(first).max(i + 1)) } else { None };
         let foldable = rx.depth == 0 && !rx.lines.is_empty() && fold_end(rx.lines, li) > li + 1;
-        if t.starts_with("```") {
-            let lang = t.trim_start_matches('`').trim().to_string();
-            let mut code = vec![];
-            i += 1;
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
-                code.push(lines[i]);
-                i += 1;
-            }
+        if let Some(end) = notes_core::md::Fence::end(lines, i) {
+            let lang = notes_core::md::Fence::lang(t).to_string();
+            // (the line that closes it is no code; one that is not closed runs to the end)
+            let closed = !notes_core::md::Fence::open_after(lines[i..end].iter().copied());
+            let code = lines[i + 1..end - closed as usize].to_vec();
+            i = end - 1;
             if lang == "base"
                 && let Some(b) = rx.base {
                     egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {

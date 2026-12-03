@@ -30,13 +30,14 @@ fn the_tree_opens_folders_and_notes() {
     assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len(), app.focus), (note("Sample.md"), 1, Focus::Main));
     typ(&mut app, "<Tab>kkkt");
     assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len()), (note("Other.md"), 2));
-    // a file only another program could open is not handed to one: the user is told
+    // a file only another program could open is not handed to one: its tab says what it is
     typ(&mut app, "<Tab>ggjjjj");
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("data.zip")));
     typ(&mut app, "<Enter>");
-    let m = app.msg.clone().expect("a message");
-    assert!(m.error && m.text.contains("data.zip"), "{m:?}");
-    assert_eq!((app.core.ws.tab(), app.focus), (note("Other.md"), Focus::Tree));
+    assert_eq!((app.core.ws.tab(), app.core.ws.tabs.len(), app.focus), (Tab::File("data.zip".into()), 2, Focus::Main));
+    assert!(app.msg.as_ref().is_none_or(|m| !m.error), "{:?}", app.msg);
+    let s = screen(&app);
+    assert!(s.contains("data.zip") && s.contains("The terminal cannot show this yet."), "{s}");
 }
 
 /// Tabs: next and previous (`]`, `[`, `gt`, `gT`), closed (`x`, `Ctrl-w c`), and back and

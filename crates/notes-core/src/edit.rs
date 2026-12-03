@@ -12,9 +12,9 @@ pub fn smart_fix(text: &mut String, ci: usize, (quotes, dashes, replace): (bool,
     let typed = before.chars().last()?;
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     let line = &before[line_start..];
-    let fences = before.lines().filter(|l| l.trim_start().starts_with("```")).count();
+    let fenced = crate::md::Fence::open_after(before.lines());
     let in_front = text.starts_with("---\n") && !before[4.min(before.len())..].contains("\n---");
-    if fences % 2 == 1 || line.matches('`').count() % 2 == 1 || in_front {
+    if fenced || line.matches('`').count() % 2 == 1 || in_front {
         return None;
     }
     let prev = line[..line.len() - typed.len_utf8()].chars().last();
@@ -337,17 +337,13 @@ fn keep_line(t: &str) -> bool {
     t.is_empty() || t.starts_with('|') || (t.len() >= 3 && ["-", "*", "_"].iter().any(|c| t.replace(' ', "").trim_matches(c.chars().next().unwrap()).is_empty()))
 }
 
-fn is_fence(t: &str) -> bool {
-    t.starts_with("```") || t.starts_with("~~~")
-}
-
 /// Rewrite the selected text (bytes ba..bb) line by line, so the structure survives:
 /// heading/list/quote markers stay in front, and a selection over several lines
 /// skips blank lines, table rows, rules and code blocks. Returns the new selection (chars).
 fn map_lines(text: &mut String, ba: usize, bb: usize, f: impl Fn(&str) -> String) -> (usize, usize) {
     let multi = text[ba..bb].contains('\n');
     let mut out = String::with_capacity(text.len() + 16);
-    let (mut fence, mut pos) = (false, 0);
+    let (mut fence, mut pos) = (crate::md::Fence::default(), 0);
     let (mut first, mut last) = (None, 0);
     for line in text.split('\n') {
         let (ls, le) = (pos, pos + line.len());
@@ -356,8 +352,7 @@ fn map_lines(text: &mut String, ba: usize, bb: usize, f: impl Fn(&str) -> String
             out.push('\n');
         }
         let t = line.trim_start();
-        let skip = multi && (fence || is_fence(t) || keep_line(t));
-        fence ^= is_fence(t);
+        let skip = fence.take(line) && multi || multi && keep_line(t);
         let (indent, marker, _) = split_marker(line);
         let (s, e) = (ba.max(ls + indent.len() + marker.len()), bb.min(le));
         let core = if skip || s >= e { "" } else { text[s..e].trim() };
@@ -407,12 +402,14 @@ pub fn apply(text: &mut String, a: usize, b: usize, op: &EditOp) -> (usize, usiz
             let mut lines: Vec<String> = Vec::new();
             // several lines: blank lines, tables, rules and code blocks keep out of it
             let multi = block.contains('\n');
-            let mut fence = text[..ls].split('\n').filter(|l| is_fence(l.trim_start())).count() % 2 == 1;
+            let mut fence = crate::md::Fence::default();
+            text[..ls].split('\n').for_each(|l| {
+                fence.take(l);
+            });
             let mut k = 0;
             for line in block.split('\n') {
                 let t = line.trim_start();
-                let skip = multi && (fence || is_fence(t) || keep_line(t));
-                fence ^= is_fence(t);
+                let skip = fence.take(line) && multi || multi && keep_line(t);
                 if skip {
                     lines.push(line.to_string());
                     continue;

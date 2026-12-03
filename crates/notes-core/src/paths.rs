@@ -184,6 +184,16 @@ pub fn pct_encode(s: &str) -> String {
 
 /// Undo `pct_encode`. An escape that is not `%` and two hex digits stays as it is written.
 pub fn pct_decode(s: &str) -> String {
+    pct_decoded(s, true)
+}
+
+/// The path a link names, of how it is written: each `%XX` the byte it stands for, and
+/// nothing else changed (a `+` is a `+` of the name).
+pub fn pct_decode_path(s: &str) -> String {
+    pct_decoded(s, false)
+}
+
+fn pct_decoded(s: &str, plus: bool) -> String {
     let b = s.as_bytes();
     // by bytes: an escape can stand right before a character of several bytes
     let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
@@ -196,7 +206,7 @@ pub fn pct_decode(s: &str) -> String {
                 i += 3;
                 continue;
             }
-        out.push(if b[i] == b'+' { b' ' } else { b[i] });
+        out.push(if plus && b[i] == b'+' { b' ' } else { b[i] });
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -220,6 +230,28 @@ pub fn inside(rel: &Path) -> bool {
 /// How a path is shown where the very name matters: as the system has it.
 pub fn shown(rel: &Path) -> String {
     if cfg!(unix) { rel.to_string_lossy().into_owned() } else { rel_str(rel) }
+}
+
+/// The path `written` names from the folder `dir` of the vault: `.` and `..` followed, as
+/// in the place of a Markdown link. `None` for one that leads out of the vault.
+pub fn joined(dir: &Path, written: &str) -> Option<PathBuf> {
+    let mut out: Vec<&std::ffi::OsStr> = dir.iter().collect();
+    for part in written.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(out.pop()?),
+            name => out.push(name.as_ref()),
+        }
+    }
+    Some(out.into_iter().collect())
+}
+
+/// How the file `to` of the vault is written from the folder `dir` of it: with `../` for
+/// each folder to leave, and `/` between the others.
+pub fn relative(dir: &Path, to: &Path) -> String {
+    let same = dir.iter().zip(to.iter()).take_while(|(a, b)| a == b).count();
+    let up = "../".repeat(dir.iter().count() - same);
+    up + &rel_str(&to.iter().skip(same).collect::<PathBuf>())
 }
 
 /// Where `p` is once the file or folder `from` is at `to`: `None` for a path outside it.

@@ -39,6 +39,22 @@ fn row_of(app: &App, text: &str, line: &str) -> usize {
     page.row_of(at).min(page.lines.len().saturating_sub(app.main_size().1))
 }
 
+/// A file card that names a path outside the vault opens nothing: the canvas stays, the
+/// user is told, and no tab is of that file. Whatever the other cards do.
+#[test]
+fn a_file_card_opens_nothing_outside_the_vault() {
+    let cards = r#"{"nodes":[{"id":"f","type":"file","x":0,"y":0,"width":200,"height":100,"file":"../Outside.md"}],"edges":[]}"#;
+    let (d, mut app) = app("card-outside", &[("Welcome.md", "w"), ("Board.canvas", cards)], 100, 30);
+    fs::write(d.0.join("Outside.md"), "outside").unwrap();
+    assert_eq!(move_to(&mut app, "Board.canvas", 0), Target::Open(PathBuf::from("../Outside.md")));
+    typ(&mut app, "<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Canvas("Board.canvas".into()));
+    let msg = app.msg.clone().expect("said");
+    assert!(msg.error && msg.text.contains("../Outside.md") && msg.text.contains("not a file in the vault"), "{}", msg.text);
+    assert!(app.core.ws.tabs.iter().all(|t| t.tab.file().is_none_or(|f| !f.ends_with("Outside.md"))));
+    assert!(!screen(&app).contains("outside"), "{}", screen(&app));
+}
+
 const CARDS: &str = r##"{"nodes":[
 {"id":"a","type":"file","x":0,"y":0,"width":200,"height":100,"file":"Road#map.md"},
 {"id":"b","type":"file","x":0,"y":200,"width":200,"height":100,"file":"Sub/Plan.md","subpath":"#Steps"},
@@ -51,8 +67,9 @@ const CARDS: &str = r##"{"nodes":[
 /// The file card of a canvas opens the file at the very path it names, as the window does
 /// (`Command::Open`): a `#` in the name is part of it (no note `Road` is made for
 /// `Road#map.md`), no alias and no other note of the name answers, its `#subpath` is shown
-/// where it has one. A picture is its tab, what only another program opens is said to be
-/// that, and nothing outside the vault is opened. In its tab and embedded in a note.
+/// where it has one. A picture is its tab, what only another program opens is a tab that
+/// says what it is, and nothing outside the vault is opened (also by itself:
+/// `a_file_card_opens_nothing_outside_the_vault`). In its tab and embedded in a note.
 #[test]
 fn a_file_card_opens_the_file_at_its_very_path() {
     let plan = format!("# Plan\n\n{}## Steps\n\nthe steps\n{}", "filler\n".repeat(40), "filler\n".repeat(40));
@@ -102,15 +119,17 @@ fn a_file_card_opens_the_file_at_its_very_path() {
     assert_ne!(app.core.ws.tab(), note("Keep.md"));
     assert!(!screen(&app).contains("kept"));
 
-    // a picture is shown as one; a file for another program is not handed anywhere here
+    // a picture is shown as one; a file for another program is not handed anywhere here:
+    // its tab says what it is
     move_to(&mut app, "Board.canvas", 3);
     typ(&mut app, "<Enter>");
     assert_eq!(app.core.ws.tab(), Tab::File("Pic.png".into()));
     move_to(&mut app, "Board.canvas", 4);
     typ(&mut app, "<Enter>");
-    assert_eq!(app.core.ws.tab(), Tab::Canvas("Board.canvas".into()));
-    let msg = app.msg.clone().expect("said");
-    assert!(msg.error && msg.text.contains("data.zip") && msg.text.contains("another program"), "{}", msg.text);
+    assert_eq!(app.core.ws.tab(), Tab::File("data.zip".into()));
+    assert!(app.msg.as_ref().is_none_or(|m| !m.error), "{:?}", app.msg);
+    let s = screen(&app);
+    assert!(s.contains("data.zip") && s.contains("The terminal cannot show this yet."), "{s}");
 
     // nothing outside the vault
     move_to(&mut app, "Board.canvas", 5);

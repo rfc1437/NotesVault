@@ -1285,8 +1285,9 @@ pub fn setup(core: &mut Core) {
     agent.configure(endpoint, String::new());
     agent.restore = true;
     let (tx, rx) = channel();
+    let store = key::store();
     let started = std::thread::Builder::new().name("notes-agent-key".into()).spawn(move || {
-        let _ = tx.send(key::load(&key::System, Some(&in_settings), key::FALLBACK));
+        let _ = tx.send(key::load(&*store, Some(&in_settings), key::FALLBACK));
         wake();
     });
     (agent.key_state, agent.key_load) = (Some(KeyState::Reading), started.is_ok().then_some(rx));
@@ -1301,7 +1302,7 @@ pub fn save_settings(core: &mut Core, endpoint: Endpoint, new_key: Option<String
     let mut kept = Ok(());
     let mut placed = None;
     if let Some(new) = &new_key {
-        match key::save(&key::System, new, key::FALLBACK) {
+        match key::save(&*key::store(), new, key::FALLBACK) {
             Ok(place) => {
                 core.stored.agent_key = if place == key::Place::Settings { new.clone() } else { String::new() };
                 placed = Some(place);

@@ -52,8 +52,14 @@ See [Basic](../editing/basic-formatting-syntax.md) and
 - Links the app writes are always wiki links, by the shortest name that is unambiguous.
 - Of several notes with the same name, a link without a path leads to the first by path in
   alphabetical order.
-- When files are renamed, wiki links and embeds are updated; Markdown links `[text](path)` are
-  not.
+- When files are renamed or moved, wiki links, embeds and Markdown links `[text](path)` are
+  updated. A Markdown link is read from the folder of its note first, then as a wiki link is
+  (by name, or by the path in the vault), and stays the kind of path it was; its label,
+  `#section`, title and `%20` are kept. Web addresses and code are left alone.
+- Markdown links are not counted as links of a note: they are not in the backlinks, the
+  graph or `file.links`, and a click on one does not open the note.
+- A fenced code block is fenced by backticks or tildes, and closed only by a line of at
+  least as many of the same sign, as in Obsidian: nothing in it is a heading, a tag or a link.
 
 **Features**
 

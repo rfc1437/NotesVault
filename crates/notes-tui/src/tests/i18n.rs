@@ -61,7 +61,14 @@ fn the_palette_and_the_settings_are_listed_and_found_in_german() {
     // found by the German name
     typ(&mut app, "einstellungen<Enter>");
     let s = screen(&app);
-    all_german(&s, pick::settings(&app).into_iter().map(|(name, ..)| name));
+    // each setting has its whole German name in the list, and that name is what is drawn:
+    // all of it, or cut with an ellipsis where the row is too narrow for it and its value
+    for (en, ..) in pick::settings(&app) {
+        let de = tr(en);
+        assert_ne!(de, en, "no German text for {en:?}");
+        let cut = |n: usize| format!("{}…", de.chars().take(n).collect::<String>());
+        assert!(s.contains(de) || (20..de.chars().count()).any(|n| s.contains(&cut(n))), "{de:?} ({en:?}) is not on the screen:\n{s}");
+    }
     assert!(s.contains("Sprache") && s.contains("Deutsch") && s.lines().any(|l| l.contains("Lesbare Zeilenlänge") && l.contains("an")), "{s}");
     typ(&mut app, "<C-u>sprache<Enter>");
     let s = screen(&app);

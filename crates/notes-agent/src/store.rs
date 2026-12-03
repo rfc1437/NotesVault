@@ -59,6 +59,20 @@ pub(crate) fn new_id() -> String {
     notes_core::clock::now().strftime("%Y%m%d-%H%M%S-%f").to_string()
 }
 
+/// What a list of the sessions reads of each file: the text of a session is not built for it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Head {
+    title: String,
+    updated: u64,
+}
+
+// How often the sessions of a vault were listed, on this thread: for tests.
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    pub static LISTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn load(vault: &Path, id: &str) -> Option<Saved> {
     serde_json::from_str(&std::fs::read_to_string(file(vault, id)?).ok()?).ok()
 }
@@ -89,12 +103,15 @@ pub fn rename(vault: &Path, id: &str, title: &str) -> std::io::Result<()> {
 
 /// The sessions kept for the vault at `vault`, the one added to last first.
 pub fn list(vault: &Path) -> Vec<Listed> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    LISTED.with(|n| n.set(n.get() + 1));
     let Some(entries) = dir(vault).and_then(|d| std::fs::read_dir(d).ok()) else { return vec![] };
+    // ponytail: each file is still read whole for its two fields; an index file if lists get slow
     let mut found: Vec<Listed> = entries
         .flatten()
         .filter_map(|e| {
             let id = e.path().file_stem()?.to_string_lossy().into_owned();
-            let s = load(vault, &id)?;
+            let s: Head = serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(file(vault, &id)?).ok()?)).ok()?;
             Some(Listed { id, title: s.title, updated: s.updated })
         })
         .collect();

@@ -50,6 +50,9 @@ pub(crate) struct AgentUi {
     editing: Option<usize>,
     /// the name typed for the session in the list of sessions, and for which one
     title: Option<(String, String)>,
+    /// the sessions the open list of sessions shows, and the session there was when they
+    /// were read (`AgentUi::kept`)
+    kept: Option<(KeptOf, Vec<notes_agent::store::Listed>)>,
     /// the field takes the keys with the next frame
     focus: bool,
     /// the endpoint was asked whether it is there since the panel was first shown
@@ -98,6 +101,25 @@ fn completing(input: &str) -> Option<(char, usize, &str)> {
     (starts_word && !typed.contains("]]") && !typed.contains('\n')).then(|| ('@', at, typed.trim_start_matches("[[")))
 }
 
+/// What the list of sessions was read for: the session there is, its name, and how much it holds.
+type KeptOf = (String, String, usize);
+
+impl AgentUi {
+    /// The sessions kept, for the list of them while it is open: read from their files when
+    /// it opens (the caller forgets them when it closes, and after a command that renames,
+    /// deletes or takes up one), and again when the session there is is another one, has
+    /// another name or was added to. Not with every frame, and not with a key typed into
+    /// the name: reading them is reading every file. What another program changes
+    /// meanwhile is seen when the list is opened again.
+    fn kept(&mut self, agent: &notes_agent::Agent, core: &notes_core::app::Core) -> Vec<notes_agent::store::Listed> {
+        let of = (agent.session.id.clone(), agent.session.title.clone(), agent.session.items.len());
+        if self.kept.as_ref().is_none_or(|(was, _)| *was != of) {
+            self.kept = Some((of, agent.sessions(core)));
+        }
+        self.kept.as_ref().map(|(_, list)| list.clone()).unwrap_or_default()
+    }
+}
+
 /// The buttons at the head of the agent's panel, laid out from the right: the session in a
 /// tab, saved as a note, the sessions kept, a new one.
 fn agent_head_buttons(ui: &mut egui::Ui, app: &App, agent: &notes_agent::Agent, st: &mut AgentUi, p: &Pal, acts: &mut Vec<Act>, wide: bool) {
@@ -110,7 +132,9 @@ fn agent_head_buttons(ui: &mut egui::Ui, app: &App, agent: &notes_agent::Agent, 
         cmd(acts, Command::AgentSaveNote);
     }
     // the sessions kept for this vault: go on with one, name the one there is, or let one go
+    let (mut shown, asked) = (false, acts.len());
     icon_menu(ui, "list", tr("Sessions"), p, |ui| {
+        shown = true;
         ui.set_min_width(260.0);
         let current = &agent.session.id;
         if !current.is_empty() {
@@ -123,7 +147,7 @@ fn agent_head_buttons(ui: &mut egui::Ui, app: &App, agent: &notes_agent::Agent, 
             }
             ui.separator();
         }
-        let kept = agent.sessions(&app.core);
+        let kept = st.kept(agent, &app.core);
         if kept.is_empty() {
             ui.label(RichText::new(tr("No sessions are kept for this vault yet.")).color(p.muted));
         }
@@ -143,6 +167,10 @@ fn agent_head_buttons(ui: &mut egui::Ui, app: &App, agent: &notes_agent::Agent, 
             }
         });
     });
+    // closed, or a session is renamed, deleted or taken up: the list is read anew for the next frame that shows it
+    if !shown || acts.len() != asked {
+        st.kept = None;
+    }
     if icon_btn(ui, "plus", tr("New session"), false, p) {
         cmd(acts, Command::AgentNew);
         st.open.clear();
@@ -982,6 +1010,30 @@ mod tests {
         assert!(rel_str(&saved).starts_with("Agent session "), "{saved:?}");
         let text = fs::read_to_string(dir.join(&saved)).unwrap().replace("\r\n", "\n");
         assert_eq!(text, "## You\n\nA poem?\n\n## Agent\n\nRoses are **red**.\n\n");
+        // The open list of sessions reads them once: not with every frame, and not with a
+        // key typed into the name. A name that is given and a session let go show at once.
+        let listed = || notes_agent::store::LISTED.with(|n| n.get());
+        let titles = |app: &mut App| {
+            let mut st = std::mem::take(&mut app.agent_ui);
+            let kept = st.kept(notes_agent::agent(&app.core).unwrap(), &app.core);
+            app.agent_ui = st;
+            kept.into_iter().map(|s| s.title).collect::<Vec<_>>()
+        };
+        let id = agent(&mut app).session.id.clone();
+        let before = listed();
+        for typed in ["P", "Po", "Poe"] {
+            assert_eq!(titles(&mut app), ["A poem?"]);
+            app.agent_ui.title = Some((id.clone(), typed.to_string()));
+        }
+        assert_eq!(listed(), before + 1, "frames and keys read nothing again");
+        app.run_cmd(Command::AgentRename { id: id.clone(), title: "Poem".into() });
+        assert_eq!((titles(&mut app), titles(&mut app), listed()), (vec!["Poem".to_string()], vec!["Poem".to_string()], before + 2));
+        // (closed and opened again: read again, for what another program changed)
+        app.agent_ui.kept = None;
+        assert_eq!((titles(&mut app), listed()), (vec!["Poem".to_string()], before + 3));
+        app.run_cmd(Command::AgentDelete(id));
+        assert_eq!((titles(&mut app), listed()), (vec![], before + 4));
+
         app.run_cmd(Command::AgentNew);
         assert!(agent(&mut app).session.items.is_empty());
         let _ = fs::remove_dir_all(dir);

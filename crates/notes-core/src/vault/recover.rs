@@ -645,6 +645,7 @@ impl Vault {
             t.push('\n');
         }
         t.push('\n');
+        let brought = t.len();
         t.push_str(body.trim_start_matches('\n'));
         // The links that open the source open the target from now on, and only those: also
         // the ones in the merged text itself, in what the target held and in what the source
@@ -652,13 +653,19 @@ impl Vault {
         // that the text recorded as the result is the text the target ends up with.
         let remap = |p: &Path| (p == cur).then(|| target.clone());
         let relink = self.retargeter(&remap);
-        if let Some(linked) = crate::md::retarget(&t, &*relink) {
+        // (the Markdown links the source brings are read from its folder, and written from the target's)
+        // ponytail: what the source brings is read by itself for that, not as what follows the target's text
+        if cur.parent() != target.parent()
+            && let Some(from_target) = relink.urls(&cur, &t[brought..]) {
+                t.replace_range(brought.., &from_target);
+            }
+        if let Some(linked) = relink.text(&target, &t) {
             t = linked;
         }
         // what the target's file is to hold: the merged text in the target's style, the
         // source's lines with it
         let t = crate::md::unify(&t, self.note(&target).map(|n| n.eol).unwrap_or_default()).into_owned();
-        let unread = self.unread_referrer(&*relink, &*docs);
+        let unread = self.unread_referrer(Some(&relink), &*docs);
         drop(relink);
         if let Some(unread) = unread {
             fx.push(fail(&links_unread(&unread)));
@@ -763,7 +770,7 @@ impl Vault {
         self.refresh_into(docs, &mut fx);
         // the cards of the source in the canvases show the target from now on, as after a rename
         let (cards, mut unread) = self.recard(&remap, docs);
-        unread.extend(self.unread_referrer(&|_| None, &*docs));
+        unread.extend(self.unread_referrer(None, &*docs));
         self.flush_into(docs, &mut fx);
         // The merge is whole once the links and the cards are on disk. Until then what was
         // written down stays (the stage folder with it), and they are made again from it:
@@ -997,7 +1004,7 @@ impl Vault {
                 self.flush_into(docs, fx);
                 // A note or canvas that cannot be read now may hold such a link or card: the
                 // folder waits for it, and all of this is done again the next time.
-                if !unread.is_empty() || self.unread_referrer(&|_| None, &*docs).is_some() {
+                if !unread.is_empty() || self.unread_referrer(None, &*docs).is_some() {
                     left.push(dir);
                     continue;
                 }

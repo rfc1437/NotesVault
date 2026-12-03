@@ -85,6 +85,13 @@ impl LinkIndex {
         }
         ix
     }
+    /// The note or file at the path `p` of the vault, upper and lower case the same: a note
+    /// also without its `.md`. What a Markdown link names by a path from its own folder.
+    pub fn at(&self, p: &Path) -> Option<PathBuf> {
+        let k = rel_str(p).to_lowercase();
+        let file = self.file.get(&k).filter(|f| rel_str(f).to_lowercase() == k);
+        file.or_else(|| self.path.get(k.strip_suffix(".md").unwrap_or(&k))).cloned()
+    }
     /// The note or file a link to `target` means, if any.
     pub fn resolve(&self, target: &str) -> Option<PathBuf> {
         if target.trim().starts_with('/') {

@@ -74,6 +74,41 @@ impl Store for System {
     }
 }
 
+/// The store the app keeps its key in: the password store of this system.
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub fn store() -> Box<dyn Store + Send> {
+    Box::new(System)
+}
+
+/// The store the app keeps its key in, in a test: one in memory, the test's own (each
+/// thread of tests has one, and it goes with the thread that reads the key for it). No
+/// test asks the password store of the system, which holds the user's real key and may
+/// ask them for their word: neither read nor written, whatever a test does with the agent.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn store() -> Box<dyn Store + Send> {
+    Box::new(Memory(MEMORY.with(std::sync::Arc::clone)))
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static MEMORY: std::sync::Arc<std::sync::Mutex<Option<String>>> = std::sync::Arc::default();
+}
+
+/// A store in memory, for tests (`store`).
+#[cfg(any(test, feature = "test-hooks"))]
+struct Memory(std::sync::Arc<std::sync::Mutex<Option<String>>>);
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl Store for Memory {
+    fn get(&self) -> Result<Option<String>, Unavailable> {
+        Ok(self.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+    fn set(&self, key: &str) -> Result<(), Unavailable> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.to_string()).filter(|k| !k.is_empty());
+        Ok(())
+    }
+}
+
 /// Whether a key may be kept with the settings where no store answers: on Linux alone.
 pub const FALLBACK: bool = cfg!(target_os = "linux");
 
@@ -134,6 +169,18 @@ mod tests {
             *kept.borrow_mut() = Some(key.to_string()).filter(|k| !k.is_empty());
             Ok(())
         }
+    }
+
+    /// The store of a test is one in memory, of its thread: what is kept there is read back
+    /// there, also from the thread that reads the key at the start, and by no other test.
+    #[test]
+    fn a_test_keeps_its_key_in_memory() {
+        let store = super::store();
+        assert_eq!(store.get(), Ok(None));
+        store.set("sk-test").unwrap();
+        assert_eq!(std::thread::spawn(move || store.get()).join().unwrap(), Ok(Some("sk-test".into())));
+        assert_eq!(super::store().get(), Ok(Some("sk-test".into())));
+        assert_eq!(std::thread::spawn(|| super::store().get()).join().unwrap(), Ok(None));
     }
 
     /// The key is the store's where one answers; a key the settings still hold is moved

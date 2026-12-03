@@ -43,6 +43,79 @@ pub type TrashNote<'a> = Option<&'a dyn Fn(&Path) -> std::io::Result<()>>;
 /// (`Vault::retargeter`).
 type Retarget<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
 
+/// How the links of the notes are written once files have moved (`Vault::retargeter`): the
+/// wiki links, and the Markdown links `[label](path)` that name a file of the vault.
+pub(crate) struct Relink<'a> {
+    /// how a wiki link is written then
+    target: Retarget<'a>,
+    /// old path -> new path, of what moves
+    remap: &'a dyn Fn(&Path) -> Option<PathBuf>,
+    /// what links mean before the move, and after it
+    now: Rc<crate::index::LinkIndex>,
+    then: Rc<crate::index::LinkIndex>,
+}
+
+impl Relink<'_> {
+    /// The text `text` of the note that is at `rel` before the move, with its links as they
+    /// are written after it. `None` where none of them changes.
+    pub(crate) fn text(&self, rel: &Path, text: &str) -> Option<String> {
+        let wiki = if text.contains("[[") { crate::md::retarget(text, &*self.target) } else { None };
+        let urls = self.urls(rel, wiki.as_deref().unwrap_or(text));
+        urls.or(wiki)
+    }
+
+    /// As `text`, the Markdown links alone.
+    pub(crate) fn urls(&self, rel: &Path, text: &str) -> Option<String> {
+        if !text.contains("](") {
+            return None;
+        }
+        crate::md::retarget_urls(text, &|written| self.url(rel, written))
+    }
+
+    /// How the path `written` in a Markdown link of the note at `from` is written after the
+    /// move, `None` for one that stays. It is read as Obsidian reads it: from the folder of
+    /// the note first (`./` and `../` only so), with a `/` in front from the top of the
+    /// vault, else by its name or its path in the vault as a wiki link is. It names the
+    /// same file afterwards, from where the note is then, and keeps its kind: a path from
+    /// the note's folder stays one, a bare name stays one where it still means the file.
+    fn url(&self, from: &Path, written: &str) -> Option<String> {
+        let to = (self.remap)(from).unwrap_or_else(|| from.to_path_buf());
+        let top = Path::new("");
+        let (dir, dir_then) = (from.parent().unwrap_or(top), to.parent().unwrap_or(top));
+        let root = written.starts_with('/');
+        let near = crate::paths::joined(if root { top } else { dir }, written).and_then(|p| self.now.at(&p));
+        let old = match &near {
+            Some(p) => p.clone(),
+            None if root || written.starts_with("./") || written.starts_with("../") => return None,
+            None => self.now.resolve(written)?,
+        };
+        let new = (self.remap)(&old).unwrap_or_else(|| old.clone());
+        if new == old && to == from {
+            return None;
+        }
+        // a note is named with its `.md` where it was
+        let ext = written.to_lowercase().ends_with(".md") || !old.extension().is_some_and(|x| x.eq_ignore_ascii_case("md"));
+        let spelled = if ext { new.clone() } else { new.with_extension("") };
+        let relative = || {
+            let r = crate::paths::relative(dir_then, &spelled);
+            if written.starts_with("./") && !r.starts_with("../") { format!("./{r}") } else { r }
+        };
+        let s = if root {
+            format!("/{}", rel_str(&spelled))
+        } else if near.is_some() {
+            relative()
+        } else {
+            let s = (self.target)(written).unwrap_or_else(|| written.to_string());
+            // (unless a file next to the note would answer to that first)
+            match crate::paths::joined(dir_then, &s).and_then(|p| self.then.at(&p)) {
+                Some(p) if p != new => relative(),
+                _ => s,
+            }
+        };
+        (s.to_lowercase() != written.to_lowercase()).then_some(s)
+    }
+}
+
 /// What the file tree was made from (`Vault::tree`).
 type TreeMade = (u64, usize, usize, usize);
 /// What each folder holds (`Vault::tree_cache`).

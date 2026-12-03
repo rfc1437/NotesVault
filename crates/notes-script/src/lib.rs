@@ -126,31 +126,25 @@ pub fn run_of<'a>(core: &'a Core, rel: &Path) -> Option<&'a Run> {
 /// held back for the empty one that may never follow. A line that is not ended is never shown.
 pub fn committed(raw: &str, flush: bool) -> usize {
     let (mut at, mut safe) = (0, 0);
-    // the mark that opened the block the lines are in (``` or ~~~, or $$)
-    let mut block: Option<&str> = None;
+    // the block the lines are in: a fenced one (`Fence`), or one between `$$` lines
+    let (mut fence, mut math) = (notes_core::md::Fence::default(), false);
     for line in raw.split_inclusive('\n') {
         if !line.ends_with('\n') {
             break;
         }
         at += line.len();
         let t = line.trim();
-        match block {
-            Some(mark) => {
-                // (a fence closes with its own mark alone on the line; `$$` at the end of one)
-                if (mark == "$$" && t.ends_with("$$")) || (mark != "$$" && t.starts_with(mark) && t.trim_start_matches(mark.chars().next().unwrap_or('`')).is_empty()) {
-                    block = None;
-                }
-                safe = at;
-            }
-            None => {
-                let opened = ["```", "~~~"].into_iter().find(|m| t.starts_with(m)).or_else(|| (t.starts_with("$$") && !(t.len() > 2 && t.ends_with("$$"))).then_some("$$"));
-                if opened.is_some() {
-                    block = opened;
-                    safe = at;
-                } else if t.is_empty() {
-                    safe = at;
-                }
-            }
+        if math {
+            // (`$$` at the end of a line closes it)
+            math = !t.ends_with("$$");
+            safe = at;
+        } else if fence.take(line) {
+            safe = at;
+        } else if t.starts_with("$$") && !(t.len() > 2 && t.ends_with("$$")) {
+            math = true;
+            safe = at;
+        } else if t.is_empty() {
+            safe = at;
         }
     }
     if flush { at } else { safe }

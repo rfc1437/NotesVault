@@ -279,3 +279,21 @@ fn rescan_checks_each_note_at_most_once_against_saved_baselines() {
     }
     assert!(visits.get() <= notes.len(), "examined {} notes for {} scanned notes", visits.get(), notes.len());
 }
+
+/// What stands in a fenced block is no heading and no tag, whatever sign fences it: tildes,
+/// and a longer fence with a shorter one inside. What follows the closing line is read again.
+#[test]
+fn fenced_code_gives_no_headings_and_no_tags() {
+    for text in ["~~~\n# Example #demo\n~~~\n# Real #tag", "````md\n```\n# Example #demo\n```\n# Still #demo\n````\n# Real #tag", "```\n# Example #demo\n~~~\n``` x\n```\n# Real #tag"] {
+        let n = Note::new(PathBuf::from("N.md"), text.to_string());
+        assert_eq!(n.headings.iter().map(|(_, h, _)| h.as_str()).collect::<Vec<_>>(), ["Real #tag"], "{text}");
+        assert_eq!(n.tags, ["#tag"], "{text}");
+        let lines: Vec<&str> = text.split('\n').collect();
+        let real = lines.len() - 1;
+        assert_eq!(crate::md::foldable(&lines), [0usize; 0], "{text}");
+        assert_eq!((crate::md::section(&lines, "Real #tag"), crate::md::section(&lines, "Example #demo")), (Some((real, real + 1)), None), "{text}");
+        assert_eq!(crate::md::blocks(&lines), [(0, real), (real, real + 1)], "{text}");
+        assert_eq!(crate::md::source_marks(text, 0..lines.len()).iter().filter(|m| m.3 != crate::md::Mark::Code).map(|m| m.0).collect::<Vec<_>>(), [real], "{text}");
+        assert_eq!(crate::md::slides_of(&text.replace("# Example", "---")).len(), 1, "{text}");
+    }
+}

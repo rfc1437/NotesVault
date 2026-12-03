@@ -109,5 +109,5 @@ See [Embed files](../linking/embed-files.md).
 
 - HTML is shown as text.
 - A backslash does not escape Markdown characters (only `\|` in [tables](advanced-formatting-syntax.md#tables)).
-- Code blocks fenced with `~~~` or made by indenting.
+- Code blocks made by indenting (a block is fenced with backticks or with `~~~`).
 - Quotes inside quotes, and numbered lists written `1)`.

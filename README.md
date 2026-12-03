@@ -69,7 +69,7 @@ names the pages with the details.
 
 **Organizing and finding** ([files](docs/files/manage-notes.md), [tabs](docs/user-interface/tabs.md), [search](docs/features/search.md), [backlinks](docs/linking/backlinks.md), [graph](docs/features/graph-view.md), [canvas](docs/features/canvas.md), [daily notes](docs/features/daily-notes.md), [templates](docs/features/templates.md))
 - A file list with folders; create, rename, delete (into the vault's `.trash` folder) and
-  bookmark files. Renaming a note updates the links that point to it.
+  bookmark files. Renaming or moving a note updates the links that point to it, wiki and Markdown links alike.
 - Tabs with back/forward history; drag a tab along the strip to reorder it. The open tabs of each vault come back on the next start.
 - Full-text search, a quick switcher (⌘O / Ctrl+O) and a command palette (⌘P / Ctrl+P).
 - Right sidebar with backlinks (linked and unlinked mentions), outgoing links, all tags and

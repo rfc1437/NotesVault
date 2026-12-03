@@ -128,6 +128,8 @@ fn a_script_without_its_runner_says_so() {
     open(&mut app, HELLO);
     typ(&mut app, "r");
     assert_eq!(app.core.ws.tab(), Tab::Output(HELLO.into()));
+    // (the runner is started on a thread of its own: the run says so once that has failed)
+    until(&mut app, |app| notes_script::run_of(&app.core, Path::new(HELLO)).is_some_and(|r| matches!(r.state, State::Failed(_))));
     let s = screen(&app);
     assert!(s.contains("▶ hello.py") && s.contains("could not be started"), "{s}");
     // on a note, the key says what it is for

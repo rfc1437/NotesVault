@@ -705,3 +705,53 @@ fn inserting_a_template_takes_its_properties() {
     assert_eq!(disk(&dir, "Note.md"), "---\nstatus: draft\ntags:\n  - meeting\n---\nBody\n\n## Note\n");
     assert_eq!(v.note(Path::new("Note.md")).map(|n| n.tags.clone()), Some(vec!["#meeting".to_string()]));
 }
+
+/// Markdown links follow a rename and a move as wiki links do, also in a note that has no
+/// wiki link: the path is read from the note's folder and written from where the note is
+/// afterwards. The label, the `#section`, a title, `%20` for a blank and `<>` stay as they
+/// are written; web addresses and what stands in code are not touched.
+#[test]
+fn markdown_links_follow_renames_and_moves() {
+    let keep = "[web](https://example.com/Plan.md) [mail](mailto:plan@example.com) [top](#Goals) `[code](Plan.md)`\n~~~\n[fenced](Plan.md)\n~~~\n";
+    let index = format!("[project plan](Plan.md#Goals) ![pic](../Pics/my%20pic.png \"title\") [angled](<My Notes.md>) [far](../Other/Far.md) [name](Lone)\n{keep}");
+    let dir = Dir::new(
+        "c-md-links",
+        &[("Projects/Plan.md", "# Goals"), ("Projects/My Notes.md", "n"), ("Projects/Index.md", &index), ("Pics/my pic.png", "png"), ("Other/Far.md", "[back](../Projects/Plan.md)"), ("Deep/Lone.md", "l")],
+    );
+    let mut v = opened(&dir);
+    assert!(v.note(Path::new("Projects/Index.md")).unwrap().links.is_empty(), "a referrer with Markdown links only");
+    // a rename: the path changes, everything around it stays
+    assert_eq!(errors(&v.rename(Path::new("Projects/Plan.md"), "Road map", &mut ())), [""; 0]);
+    assert_eq!(disk(&dir, "Projects/Index.md"), index.replacen("Plan.md#Goals", "Road%20map.md#Goals", 1));
+    assert_eq!(disk(&dir, "Other/Far.md"), "[back](../Projects/Road%20map.md)");
+    v.rename(Path::new("Projects/My Notes.md"), "Mine", &mut ());
+    v.rename(Path::new("Pics/my pic.png"), "a (1)", &mut ());
+    v.rename(Path::new("Deep/Lone.md"), "Solo", &mut ());
+    let renamed = format!("[project plan](Road%20map.md#Goals) ![pic](../Pics/a%20%281%29.png \"title\") [angled](<Mine.md>) [far](../Other/Far.md) [name](Solo)\n{keep}");
+    assert_eq!(disk(&dir, "Projects/Index.md"), renamed);
+    // the referrer moves to another folder: its paths are written from there, a bare name stays
+    v.move_path(Path::new("Projects/Index.md"), Path::new("Other"), &mut ());
+    let moved = format!("[project plan](../Projects/Road%20map.md#Goals) ![pic](../Pics/a%20%281%29.png \"title\") [angled](<../Projects/Mine.md>) [far](Far.md) [name](Solo)\n{keep}");
+    assert_eq!(disk(&dir, "Other/Index.md"), moved);
+    // a folder moves with the referrer and a target in it: the path between them stays
+    v.rename(Path::new("Other"), "Else", &mut ());
+    assert_eq!(disk(&dir, "Else/Index.md"), moved);
+    assert_eq!(disk(&dir, "Else/Far.md"), "[back](../Projects/Road%20map.md)");
+    // the target moves across folders
+    v.move_path(Path::new("Projects/Road map.md"), Path::new("Else"), &mut ());
+    assert_eq!(disk(&dir, "Else/Far.md"), "[back](Road%20map.md)");
+    assert!(disk(&dir, "Else/Index.md").starts_with("[project plan](Road%20map.md#Goals) "));
+    forget_snapshots(&v);
+}
+
+/// A merge into a note of another folder: the Markdown links the source brings are written
+/// from the target's folder, and the ones that named the source name the target.
+#[test]
+fn a_merge_takes_markdown_links_along() {
+    let dir = Dir::new("c-md-merge", &[("A/Src.md", "[near](Near.md)"), ("A/Near.md", "n"), ("B/Dst.md", "d"), ("L.md", "[src](A/Src.md)")]);
+    let mut v = opened(&dir);
+    assert_eq!(errors(&v.merge_into(Path::new("A/Src.md"), Path::new("B/Dst.md"), &mut ())), [""; 0]);
+    assert_eq!(disk(&dir, "B/Dst.md"), "d\n\n[near](../A/Near.md)");
+    assert_eq!(disk(&dir, "L.md"), "[src](B/Dst.md)");
+    forget_snapshots(&v);
+}

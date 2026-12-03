@@ -61,7 +61,71 @@ pub fn heading(line: &str) -> Option<(usize, &str)> {
     if (1..=6).contains(&lvl) && line[lvl..].starts_with(' ') { Some((lvl, line[lvl..].trim())) } else { None }
 }
 
-/// A `[[..]]` link of a text, as `links` finds it.
+/// Where the fenced code of a text is, asked line by line from its first line on. The one
+/// place that says what a fence is, for the index, the views, the editor and the links
+/// alike: a line that begins with three or more backticks or tildes opens one (what follows
+/// backticks, the language, has no backtick), and only a line of at least as many of the
+/// same sign, alone on the line, closes it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Fence(Option<(u8, usize)>);
+
+impl Fence {
+    /// Take the next line: whether it is of a fenced block, its two edges included.
+    pub fn take(&mut self, line: &str) -> bool {
+        let t = line.trim();
+        let run = t.bytes().take_while(|c| Some(c) == t.as_bytes().first()).count();
+        match self.0 {
+            Some((c, n)) => {
+                if run >= n && run == t.len() && t.as_bytes()[0] == c {
+                    self.0 = None;
+                }
+                true
+            }
+            None => {
+                let opens = run >= 3 && (t.starts_with('~') || t.starts_with('`') && !t[run..].contains('`'));
+                if opens {
+                    self.0 = Some((t.as_bytes()[0], run));
+                }
+                opens
+            }
+        }
+    }
+    /// Whether the lines taken so far end inside a block that is not closed.
+    pub fn open(&self) -> bool {
+        self.0.is_some()
+    }
+    /// Whether `line` opens a fenced block where none is open.
+    pub fn opens(line: &str) -> bool {
+        Fence::default().take(line)
+    }
+    /// The language of the line that opens a block: what stands behind its signs.
+    pub fn lang(line: &str) -> &str {
+        line.trim().trim_start_matches(['`', '~']).trim()
+    }
+    /// Whether the lines `before` end inside a fenced block.
+    pub fn open_after<'a>(before: impl Iterator<Item = &'a str>) -> bool {
+        let mut f = Fence::default();
+        before.for_each(|l| {
+            f.take(l);
+        });
+        f.open()
+    }
+    /// The line after the fenced block that `lines[i]` opens (the end of the lines for one
+    /// that is not closed); `None` where that line opens none.
+    pub fn end(lines: &[&str], i: usize) -> Option<usize> {
+        let mut f = Fence::default();
+        if !f.take(lines.get(i)?) {
+            return None;
+        }
+        Some(lines[i + 1..].iter().position(|l| {
+            f.take(l);
+            !f.open()
+        }).map_or(lines.len(), |n| i + n + 2))
+    }
+}
+
+/// A `[[..]]` link of a text, or the place a Markdown link `[label](place)` names, as
+/// `links` finds it.
 struct Link<'a> {
     /// where what stands between its brackets begins, in bytes of the text
     at: usize,
@@ -70,6 +134,9 @@ struct Link<'a> {
     inner: Cow<'a, str>,
     /// whether a `!` stands before it that no backslash takes away: an embed
     embed: bool,
+    /// whether it is the place of a Markdown link: `inner` is what stands between its
+    /// parentheses up to the first blank (a title may follow), without `<` and `>`
+    url: bool,
 }
 
 /// The `[[..]]` links of `text`. The one place that says what a link is, for counting and for
@@ -79,19 +146,19 @@ struct Link<'a> {
 /// of the paragraph). A row of a table (a line that begins with `|`, outside a fence) is read
 /// cell by cell, the cells being the ones the reading views show (`row_cells`): a link and a
 /// code span each stand in one cell, and the paragraph after the table begins anew.
-// ponytail: more is taken for code here than the views draw as code (they know ``` only): a
-// literal that is rewritten is lost, a link in an odd place only stays behind. Indented
-// code blocks are not looked for.
+// ponytail: more is taken for code here than the views draw as code (a code span over a
+// line break): a literal that is rewritten is lost, a link in an odd place only stays
+// behind. Indented code blocks are not looked for.
 fn links(text: &str) -> Vec<Link<'_>> {
     let mut out = vec![];
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence = Fence::default();
     let mut lines = text.lines();
     let mut front = lines.next() == Some("---") && lines.any(|line| line == "---");
     let mut math = false;
     let mut para: Option<std::ops::Range<usize>> = None; // lines a code span may run across
     fn paragraph<'a>(text: &'a str, p: std::ops::Range<usize>, out: &mut Vec<Link<'a>>) {
         let s = &text[p.clone()];
-        out.extend(inline_links(s).into_iter().map(|r| Link { at: p.start + r.start, embed: is_embed(s, r.start), inner: Cow::Borrowed(&s[r]) }));
+        out.extend(inline_links(s).into_iter().map(|(r, url)| Link { at: p.start + r.start, embed: !url && is_embed(s, r.start), inner: Cow::Borrowed(&s[r]), url }));
     }
     let mut end = 0;
     for line in text.split_inclusive('\n') {
@@ -102,15 +169,11 @@ fn links(text: &str) -> Vec<Link<'_>> {
         if start != 0 && line.trim_end_matches(['\r', '\n']) == "---" {
             front = false;
         }
-        let run = t.bytes().take_while(|c| Some(c) == t.as_bytes().first()).count();
-        if let Some((c, n)) = fence {
-            if run >= n && run == t.len() && t.as_bytes()[0] == c {
-                fence = None;
-            }
+        let inside = fence.open();
+        let opens = fence.take(line);
+        if inside {
             continue;
         }
-        // a fence opens with three or more; what follows backticks (the language) has none
-        let opens = run >= 3 && (t.starts_with('~') || t.starts_with('`') && !t[run..].contains('`'));
         let row = t.starts_with('|');
         // A pipe in a YAML block scalar or a display-math block is ordinary source text.
         // Keep its existing link and rewrite behavior instead of interpreting it as a cell.
@@ -129,12 +192,14 @@ fn links(text: &str) -> Vec<Link<'_>> {
                 paragraph(text, p, &mut out);
             }
         if opens {
-            fence = Some((t.as_bytes()[0], run));
-        } else if table {
+            continue;
+        }
+        if table {
             // each cell is read by itself, as it is shown; no paragraph goes on from a row
             for cell in row_cells(line) {
-                let links = inline_links(&cell.text).into_iter();
-                out.extend(links.map(|r| Link { at: start + cell.written(r.start), embed: is_embed(&cell.text, r.start), inner: Cow::Owned(cell.text[r].to_string()) }));
+                // (a place with a `\|` in it is not written as it is read: it stays as it is)
+                let links = inline_links(&cell.text).into_iter().filter(|(r, url)| !url || cell.written(r.end) - cell.written(r.start) == r.len());
+                out.extend(links.map(|(r, url)| Link { at: start + cell.written(r.start), embed: !url && is_embed(&cell.text, r.start), inner: Cow::Owned(cell.text[r].to_string()), url }));
             }
         } else if !t.is_empty() {
             para = Some(para.map_or(start, |p| p.start)..end);
@@ -153,13 +218,26 @@ fn is_embed(s: &str, at: usize) -> bool {
 }
 
 /// The links of `s` (one paragraph, or one cell of a table), for `links`: the bytes between
-/// the brackets of each one; none in its code spans.
-fn inline_links(s: &str) -> Vec<std::ops::Range<usize>> {
+/// the brackets of each wiki link, and (marked `true`) the place each Markdown link
+/// `[label](place "title")` names; none in its code spans.
+fn inline_links(s: &str) -> Vec<(std::ops::Range<usize>, bool)> {
     let mut out = vec![];
     let b = s.as_bytes();
     let mut i = 0;
-    while let Some(d) = s[i..].find(['`', '[']) {
+    while let Some(d) = s[i..].find(['`', '[', ']']) {
         i += d;
+        if b[i] == b']' {
+            // `](`: the place of a Markdown link, where a `[` opened its label on this line
+            let line = s[..i].rfind('\n').map_or(0, |n| n + 1);
+            if b.get(i + 1) == Some(&b'(') && s[line..i].contains('[')
+                && let Some(r) = url_place(s, i + 2) {
+                    i = r.end;
+                    out.push((r, true));
+                    continue;
+                }
+            i += 1;
+            continue;
+        }
         if b[i] == b'`' {
             let run = |at: usize| b[at..].iter().take_while(|c| **c == b'`').count();
             if b[..i].iter().rev().take_while(|c| **c == b'\\').count() % 2 == 1 {
@@ -183,7 +261,7 @@ fn inline_links(s: &str) -> Vec<std::ops::Range<usize>> {
             // a link stands on one line
             match after[..after.find('\n').unwrap_or(after.len())].find("]]") {
                 Some(e) if !after[..e].contains("[[") => {
-                    out.push(i + 2..i + 2 + e);
+                    out.push((i + 2..i + 2 + e, false));
                     i += e + 4;
                 }
                 _ => i += 2, // not a link: look again behind these brackets
@@ -193,6 +271,29 @@ fn inline_links(s: &str) -> Vec<std::ops::Range<usize>> {
         }
     }
     out
+}
+
+/// The place a Markdown link names, of what stands behind its `(` at byte `from` of `s`:
+/// what is written up to the first blank or the `)` that closes the link (parentheses in it
+/// come in pairs), or between `<` and `>`. `None` where the link is not closed on its line.
+fn url_place(s: &str, from: usize) -> Option<std::ops::Range<usize>> {
+    let rest = &s[from..];
+    let rest = &rest[..rest.find('\n').unwrap_or(rest.len())];
+    if let Some(angled) = rest.strip_prefix('<') {
+        let e = angled.find('>')?;
+        return angled[e..].contains(')').then_some(from + 1..from + 1 + e);
+    }
+    let (mut depth, mut end) = (0usize, None);
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(from..from + end.unwrap_or(i)),
+            ')' => depth -= 1,
+            c if c.is_whitespace() && end.is_none() => end = Some(i),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What stands between the brackets of a link, split at the `|` before its label: the target
@@ -301,7 +402,7 @@ pub fn table_rows(lines: &[&str]) -> (Vec<Vec<String>>, usize) {
 
 /// `[[Target|Label]]` -> (target without #section, label). Embeds `![[..]]` count too.
 pub fn wikilinks(text: &str) -> Vec<(String, String)> {
-    let found = links(text).into_iter().filter_map(|l| {
+    let found = links(text).into_iter().filter(|l| !l.url).filter_map(|l| {
         let t = link_target(&l.inner).trim();
         (!t.is_empty()).then(|| (t.to_string(), link_split(&l.inner).1.unwrap_or(&l.inner).to_string()))
     });
@@ -311,13 +412,13 @@ pub fn wikilinks(text: &str) -> Vec<(String, String)> {
 /// The targets of the embeds `![[Target]]` of `text`: the links (`links`: none in code)
 /// with a `!` before them that no backslash takes away.
 pub fn embeds(text: &str) -> Vec<String> {
-    links(text).iter().filter(|l| l.embed).map(|l| link_target(&l.inner).trim().to_string()).filter(|t| !t.is_empty()).collect()
+    links(text).iter().filter(|l| l.embed && !l.url).map(|l| link_target(&l.inner).trim().to_string()).filter(|t| !t.is_empty()).collect()
 }
 
 /// The lines of `text` with a link whose target `hit` takes.
 pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
     let mut out: Vec<&str> = vec![];
-    for l in links(text) {
+    for l in links(text).into_iter().filter(|l| !l.url) {
         if hit(link_target(&l.inner).trim()) {
             let from = text[..l.at].rfind('\n').map_or(0, |i| i + 1);
             let line = &text[from..l.at + text[l.at..].find('\n').unwrap_or(text.len() - l.at)];
@@ -335,13 +436,61 @@ pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str) -> bool) -> Vec<&'a str>
 /// the `|` of its label, so no `\|` is in it), and the new one takes its place.
 pub fn retarget(text: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let (mut out, mut done) = (String::new(), 0);
-    for l in links(text) {
+    for l in links(text).into_iter().filter(|l| !l.url) {
         let t = link_target(&l.inner);
         if let Some(new) = f(t) {
             out.push_str(&text[done..l.at]);
             out.push_str(&new);
             done = l.at + t.len();
         }
+    }
+    out.push_str(&text[done..]);
+    (done > 0).then_some(out)
+}
+
+/// The path a Markdown link names in the vault, of the place it is written with (`place`:
+/// see `Link::url`): without its `#section`, each `%XX` the byte it stands for. `None` for
+/// what names no file of the vault: a web address or another scheme (`https:`, `mailto:`),
+/// `//host`, a section of the note itself.
+fn url_path(place: &str) -> Option<String> {
+    let path = &place[..place.find('#').unwrap_or(place.len())];
+    let scheme = path.find(':').is_some_and(|c| c > 1 && path[..c].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')));
+    (!path.is_empty() && !scheme && !path.starts_with("//")).then(|| crate::paths::pct_decode_path(path))
+}
+
+/// The paths the Markdown links `[label](path#section)` and `![alt](path)` of `text` name
+/// in the vault, as they are read (`url_path`); none in code.
+pub fn url_paths(text: &str) -> Vec<String> {
+    links(text).iter().filter(|l| l.url).filter_map(|l| url_path(&l.inner)).collect()
+}
+
+/// Rewrite the paths of the Markdown links of `text` (`url_paths`): `f` gives the new path,
+/// or `None` to keep one. `None` when nothing changed. Every other byte stays as it is
+/// written: the label, the `#section`, a title, the `<>` around a path; a web address and
+/// what stands in code are never touched. The new path is written as a link reads it back:
+/// `%20` for a blank (and `%XX` for the other signs that would end it) outside `<>`.
+pub fn retarget_urls(text: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let (mut out, mut done) = (String::new(), 0);
+    for l in links(text).into_iter().filter(|l| l.url) {
+        let Some(new) = url_path(&l.inner).and_then(|p| f(&p)) else { continue };
+        let angled = text[..l.at].ends_with('<');
+        // (`<>` hold a path as it is, but for the signs that would end them)
+        if angled && new.contains(['<', '>', '\n']) {
+            continue;
+        }
+        out.push_str(&text[done..l.at]);
+        if angled {
+            out.push_str(&new);
+        } else {
+            for c in new.chars() {
+                if c.is_whitespace() || c.is_control() || matches!(c, '%' | '(' | ')' | '<' | '>' | '#') {
+                    c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| out.push_str(&format!("%{b:02X}")));
+                } else {
+                    out.push(c);
+                }
+            }
+        }
+        done = l.at + l.inner.find('#').unwrap_or(l.inner.len());
     }
     out.push_str(&text[done..]);
     (done > 0).then_some(out)
@@ -458,12 +607,8 @@ pub fn blocks(lines: &[&str]) -> Vec<(usize, usize)> {
             continue;
         }
         let s = i;
-        if t.starts_with("```") {
-            i += 1;
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
-                i += 1;
-            }
-            i = (i + 1).min(lines.len());
+        if let Some(end) = Fence::end(lines, i) {
+            i = end;
         } else if t.starts_with("$$") && !(t.len() > 4 && t.trim_end().ends_with("$$")) {
             // a display-math block stays together
             i += 1;
@@ -548,12 +693,9 @@ fn indent_of(l: &str) -> usize {
 pub fn fold_end(lines: &[&str], i: usize) -> usize {
     let Some(l) = lines.get(i) else { return i + 1 };
     if let Some((lvl, _)) = heading(l) {
-        let mut fence = false;
+        let mut fence = Fence::default();
         for (j, x) in lines.iter().enumerate().skip(i + 1) {
-            if x.trim_start().starts_with("```") {
-                fence = !fence;
-            }
-            if !fence && heading(x).is_some_and(|(n, _)| n <= lvl) {
+            if !fence.take(x) && heading(x).is_some_and(|(n, _)| n <= lvl) {
                 return j;
             }
         }
@@ -575,7 +717,15 @@ pub fn fold_end(lines: &[&str], i: usize) -> usize {
 /// The lines of a note that fold something (`fold_end`): its headings and the list items
 /// with more deeply indented lines under them, as "fold all" folds them.
 pub fn foldable(lines: &[&str]) -> Vec<usize> {
-    (0..lines.len()).filter(|&i| fold_end(lines, i) > i + 1).collect()
+    let code = fenced(lines);
+    (0..lines.len()).filter(|&i| !code[i] && fold_end(lines, i) > i + 1).collect()
+}
+
+/// Which of `lines` are of a fenced code block (`Fence`): nothing in them is a heading, a
+/// tag or a list.
+pub fn fenced(lines: &[&str]) -> Vec<bool> {
+    let mut fence = Fence::default();
+    lines.iter().map(|l| fence.take(l)).collect()
 }
 
 /// The folds `folds` of a note one step further (`more`): the deepest level that is still
@@ -615,7 +765,8 @@ pub fn section(lines: &[&str], frag: &str) -> Option<(usize, usize)> {
         return Some((i, i + 1));
     }
     let want = frag.trim().to_lowercase();
-    let i = lines.iter().position(|l| heading(l).is_some_and(|(_, h)| h.to_lowercase() == want))?;
+    let code = fenced(lines);
+    let i = lines.iter().enumerate().position(|(i, l)| !code[i] && heading(l).is_some_and(|(_, h)| h.to_lowercase() == want))?;
     Some((i, fold_end(lines, i)))
 }
 
@@ -796,12 +947,9 @@ pub fn list_level(line: &str) -> usize {
 pub fn slides_of(text: &str) -> Vec<String> {
     let body = crate::props::parse(text).map_or(0, |(_, s)| s);
     let mut out = vec![String::new()];
-    let mut fence = false;
+    let mut fence = Fence::default();
     for l in text.split('\n').skip(body) {
-        if l.trim_start().starts_with("```") {
-            fence = !fence;
-        }
-        if !fence && l.trim() == "---" {
+        if !fence.take(l) && l.trim() == "---" {
             out.push(String::new());
         } else {
             let s = out.last_mut().unwrap();
@@ -833,16 +981,13 @@ pub enum Mark {
 /// inside them; the lines above `rows` are only looked at for where these begin and end.
 pub fn source_marks(text: &str, rows: std::ops::Range<usize>) -> Vec<(usize, usize, usize, Mark)> {
     let mut out = vec![];
-    let (mut fence, mut front) = (false, text.starts_with("---\n") || text == "---");
+    let (mut fence, mut front) = (Fence::default(), text.starts_with("---\n") || text == "---");
     for (i, line) in text.split('\n').enumerate().take(rows.end) {
-        let t = line.trim_start();
         let n = line.chars().count();
-        let edge = t.starts_with("```") || t.starts_with("~~~");
-        let code = fence || edge || front;
+        let code = front || fence.take(line);
         if i > 0 && front && line.trim_end() == "---" {
             front = false;
         }
-        fence ^= edge && !front;
         if i < rows.start || n == 0 {
             continue;
         }

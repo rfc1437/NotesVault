@@ -78,6 +78,18 @@ pub fn reopen(dir: &Dir, w: u16, h: u16) -> App {
     app
 }
 
+/// Turns of the loop go by until `done` says so of the app: what a thread of its own does
+/// (a model that answers, a script that starts) is waited for by what it changes, for a
+/// minute at most, never by a guess at how long it takes.
+pub fn until(app: &mut App, done: impl Fn(&App) -> bool) {
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done(app) {
+        app.tick(std::time::Instant::now());
+        assert!(std::time::Instant::now() < give_up, "it did not come to that:\n{}", screen(app));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// The screen as drawn now: its rows, blanks at their ends left out.
 pub fn screen(app: &App) -> String {
     let mut t = Terminal::new(TestBackend::new(app.size.0, app.size.1)).unwrap();

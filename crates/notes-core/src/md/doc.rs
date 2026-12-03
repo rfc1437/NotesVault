@@ -84,14 +84,12 @@ pub fn parse<'a>(lines: &[&'a str], first: usize) -> Vec<Block<'a>> {
         let line = lines[i];
         let t = line.trim_start();
         let start = i;
-        let kind = if t.starts_with("```") {
-            let lang = t.trim_start_matches('`').trim();
-            let mut code = vec![];
-            i += 1;
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
-                code.push(lines[i]);
-                i += 1;
-            }
+        let kind = if let Some(end) = super::Fence::end(lines, i) {
+            let lang = super::Fence::lang(t);
+            // (the line that closes it is no code; one that is not closed runs to the end)
+            let closed = !super::Fence::open_after(lines[i..end].iter().copied());
+            let code = lines[i + 1..end - closed as usize].to_vec();
+            i = end - 1;
             match lang {
                 "base" => Kind::Base(code.join("\n")),
                 "mermaid" if crate::mermaid::parse(&code.join("\n")).is_some() => Kind::Mermaid(code.join("\n")),

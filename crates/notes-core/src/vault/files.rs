@@ -392,7 +392,7 @@ impl Vault {
         // Every note and canvas whose links or cards are to follow must be there to be read
         // now. One that is not would keep pointing at the old place, and nothing would say so
         // once this move is done: so it is not begun, and can be asked for again.
-        if let Some(unread) = self.unread_referrer(&*target, &*docs) {
+        if let Some(unread) = self.unread_referrer(Some(&target), &*docs) {
             fx.push(failed("“{}” could not be moved.", from, links_unread(&unread)));
             return fx;
         }
@@ -428,7 +428,7 @@ impl Vault {
         self.refresh_into(docs, &mut fx);
         // (what could be read a moment ago and cannot now: its links are not made, and that is said)
         let (_, mut unread) = self.recard(&remap, docs);
-        unread.extend(self.unread_referrer(&|_| None, &*docs));
+        unread.extend(self.unread_referrer(None, &*docs));
         if let Some(unread) = unread.first() {
             fx.push(Effect::Error { msg: links_unread(unread), file: None });
         }
@@ -436,7 +436,10 @@ impl Vault {
         // meanwhile. They are edits like any other: a note waiting in a conflict is not
         // written over (its links follow with the answer), and a write that fails is kept and
         // tried again.
-        let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| !n.links.is_empty()).filter_map(|n| Some((n.rel.clone(), md::retarget(&n.text, &*target)?))).collect();
+        // (a note that moved along is asked by the place it had: its Markdown links are read from there)
+        let was = |rel: &Path| crate::paths::moved(rel, dest, from).unwrap_or_else(|| rel.to_path_buf());
+        let edits: Vec<(PathBuf, String)> = self.notes.iter().filter_map(|n| Some((n.rel.clone(), target.text(&was(&n.rel), &n.text)?))).collect();
+        drop(target);
         for (note, text) in edits {
             self.set_text(&note, text);
         }
@@ -480,17 +483,17 @@ impl Vault {
 
     /// A note or canvas that cannot be read at this moment (no permission, a disk that does
     /// not answer) although its links or cards may have to follow files that move: a note
-    /// whose links `links` would write anew, a note that was never read (what it links to is
+    /// whose links `relink` would write anew, a note that was never read (what it links to is
     /// not known), and a canvas that has no tab. None of them may be passed over silently.
     /// A file whose bytes can be read but are no text is not among them: it holds no links
     /// the app could follow.
-    pub(super) fn unread_referrer(&self, links: &dyn Fn(&str) -> Option<String>, docs: &dyn Docs) -> Option<PathBuf> {
+    pub(super) fn unread_referrer(&self, relink: Option<&Relink<'_>>, docs: &dyn Docs) -> Option<PathBuf> {
         let v = self.folder()?;
         if let Some(folder) = self.blind.first() {
             return Some(if folder.as_os_str().is_empty() { v.to_path_buf() } else { folder.clone() });
         }
         let unread = |rel: &Path| matches!(read_text(&v.join(rel)), Err(e) if e.kind() != std::io::ErrorKind::InvalidData);
-        let notes = self.notes.iter().filter(|n| self.unreadable.contains(&n.rel) || (!n.links.is_empty() && md::retarget(&n.text, links).is_some())).map(|n| &n.rel);
+        let notes = self.notes.iter().filter(|n| self.unreadable.contains(&n.rel) || relink.is_some_and(|r| r.text(&n.rel, &n.text).is_some())).map(|n| &n.rel);
         let canvases = self.files.iter().filter(|f| f.extension().is_some_and(|x| x.eq_ignore_ascii_case("canvas")) && !docs.open(f));
         notes.chain(canvases).find(|rel| unread(rel)).cloned()
     }
@@ -507,14 +510,16 @@ impl Vault {
     /// each with its text after the move.
     pub fn relinked(&self, remap: &dyn Fn(&Path) -> Option<PathBuf>) -> Vec<(PathBuf, String)> {
         let target = self.retargeter(remap);
-        self.notes.iter().filter(|n| !n.links.is_empty()).filter_map(|n| Some((n.rel.clone(), md::retarget(&n.text, &*target)?))).collect()
+        self.notes.iter().filter_map(|n| Some((n.rel.clone(), target.text(&n.rel, &n.text)?))).collect()
     }
 
-    /// How a link is written once files have moved (`remap`: old path -> new path); `None`
-    /// for one that stays as it is. Links are resolved as they stand, so ask before moving;
-    /// the answer holds for whatever text the notes have afterwards.
-    pub(super) fn retargeter<'a>(&self, remap: &'a dyn Fn(&Path) -> Option<PathBuf>) -> Retarget<'a> {
+    /// How the links are written once files have moved (`remap`: old path -> new path): a
+    /// wiki link by the rules below, `None` for one that stays as it is, and a Markdown link
+    /// by `Relink::url`. Links are resolved as they stand, so ask before moving; the answer
+    /// holds for whatever text the notes have afterwards.
+    pub(super) fn retargeter<'a>(&self, remap: &'a dyn Fn(&Path) -> Option<PathBuf>) -> Relink<'a> {
         let ix = self.link_index();
+        let now = ix.clone();
         let low = |p: &Path| rel_str(p).to_lowercase();
         let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         // names the moved notes will have: a bare link to another note of that name could change its meaning
@@ -530,7 +535,8 @@ impl Vault {
             None => Some((n.rel.clone(), &n.aliases)),
         }).collect();
         notes_after.sort_by_cached_key(|(r, _)| rel_str(r).to_lowercase());
-        let then = LinkIndex::build(notes_after.iter().map(|(r, a)| (r, *a)), &after);
+        let then = Rc::new(LinkIndex::build(notes_after.iter().map(|(r, a)| (r, *a)), &after));
+        let then_too = then.clone();
         let names = ix.clone();
         let spelled = move |t: &str, old: &Path, new: &Path| -> Option<String> {
             let stays = remap(old).is_none();
@@ -558,7 +564,7 @@ impl Vault {
             };
             Some(s)
         };
-        Box::new(move |t: &str| -> Option<String> {
+        let target: Retarget<'a> = Box::new(move |t: &str| -> Option<String> {
             let old = ix.resolve(t)?;
             let new = remap(&old).unwrap_or_else(|| old.clone());
             if t.trim().starts_with('/') {
@@ -577,7 +583,8 @@ impl Vault {
                 _ => rel_str(&new),
             };
             (s.to_lowercase() != key).then_some(s)
-        })
+        });
+        Relink { target, remap, now, then: then_too }
     }
 
     /// Move a file or folder into the vault's own `.trash` folder (recoverable), under a name

@@ -13,7 +13,6 @@ use notes_agent::{Effort, Endpoint, Kind, agent, agent_mut};
 use notes_core::command::Command;
 use notes_core::workspace::Tab;
 use serde_json::json;
-use std::time::{Duration, Instant};
 
 const FILES: &[(&str, &str)] = &[("Welcome.md", "# Welcome\n\nHello there.\n")];
 
@@ -26,16 +25,6 @@ fn show(app: &mut App) {
 /// The agent talks to `stub`.
 fn talk_to(app: &mut App, stub: &Stub) {
     agent_mut(&mut app.core).unwrap().configure(Endpoint { base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Endpoint::default() }, "sk-test".into());
-}
-
-/// Turns of the loop go by until `done` says so of the app.
-fn until(app: &mut App, done: impl Fn(&App) -> bool) {
-    let give_up = Instant::now() + Duration::from_secs(60);
-    while !done(app) {
-        app.tick(Instant::now());
-        assert!(Instant::now() < give_up, "it did not come to that:\n{}", screen(app));
-        std::thread::sleep(Duration::from_millis(1));
-    }
 }
 
 fn says(text: &str) -> Reply {

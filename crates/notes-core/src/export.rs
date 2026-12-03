@@ -69,7 +69,7 @@ fn closes(t: &str, n: usize) -> Option<usize> {
 
 /// A line that goes on with the paragraph before it: text that begins nothing of its own.
 fn goes_on(t: &str) -> bool {
-    !(t.is_empty() || t.starts_with(['|', '>']) || t.starts_with("```") || t == "---" || t == "***")
+    !(t.is_empty() || t.starts_with(['|', '>']) || crate::md::Fence::opens(t) || t == "---" || t == "***")
         && !t.split_once(['.', ')']).is_some_and(|(n, rest)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' '))
         && crate::md::heading(t).is_none()
         && crate::md::task(t).is_none()
@@ -206,7 +206,7 @@ enum Font {
 fn layout(title: &str, md: &str) -> Vec<(Font, f32, f32, String, f32)> {
     let mut out = vec![(Font::Bold, 22.0, 0.0, title.to_string(), 0.0)];
     let body = crate::props::parse(md).map_or(0, |(_, s)| s);
-    let mut code = false;
+    let mut code = crate::md::Fence::default();
     let lines: Vec<&str> = md.split('\n').skip(body).map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
     let mut open = 0; // backticks of inline code that goes on in the next line
     let mut end = 0; // where the paragraph of the line at hand ends
@@ -222,13 +222,15 @@ fn layout(title: &str, md: &str) -> Vec<(Font, f32, f32, String, f32)> {
         let after = &lines[i + 1..end];
         let mut plain = |s: &str| plain(s, after, &mut open);
         let indent = (line.len() - t.len()) as f32 * 4.0;
-        if t.starts_with("```") {
-            code = !code;
+        let inside = code.open();
+        if code.take(line) {
+            // (the lines that open and close a block are not printed)
+            if inside && code.open() {
+                out.push((Font::Mono, 9.5, 12.0, untab(line), 0.0));
+            }
             continue;
         }
-        if code {
-            out.push((Font::Mono, 9.5, 12.0, untab(line), 0.0));
-        } else if let Some((lvl, h)) = crate::md::heading(t) {
+        if let Some((lvl, h)) = crate::md::heading(t) {
             out.push((Font::Bold, [0.0, 18.0, 15.5, 13.5, 12.0, 11.0, 11.0][lvl], 0.0, self::plain(h, &[], &mut 0), 10.0));
         } else if let Some(k) = crate::md::task(t) {
             out.push((Font::Regular, 11.0, indent + 8.0, format!("{} {}", if k.done { "[x]" } else { "[  ]" }, plain(k.body.trim_start())), 2.0));
