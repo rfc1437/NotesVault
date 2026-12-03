@@ -1,7 +1,7 @@
 # Accepted file formats
 
 Notes Vault lists every file of the vault. What it can show itself opens in a tab; everything
-else opens in the program your system uses for it.
+else opens in a tab that says what the file is and offers the program your system uses for it.
 
 | Kind | Extensions | Opens as |
 | --- | --- | --- |
@@ -19,7 +19,7 @@ else opens in the program your system uses for it.
 | Workbook | `xlsx`, `xlsm`, `xlsb`, `xls`, `ods` | the [tables](../features/text-and-data-files.md#workbooks) of its sheets |
 | Document | `docx`, `docm` | its [text](../features/text-and-data-files.md#documents), with its pictures |
 | Presentation | `pptx`, `pptm`, `ppsx` | an [outline](../features/text-and-data-files.md#presentations) of its slides |
-| Anything else | | the system's program for it |
+| Anything else | for example `doc`, `ppt`, `zip` | a tab with its name, type, size and date, and **Open in default app** |
 
 Upper and lower case in the extension make no difference.
 

@@ -161,6 +161,8 @@ pub struct Settings {
     /// the agent's API key, on a system without a password store alone (Linux without a
     /// Secret Service): everywhere else it is empty, and the key is in that store
     pub agent_key: String,
+    /// how much of a file that is no note is shown, and read by the agent and the scripts
+    pub limits: crate::content::Limits,
     unknown: Map<String, Value>,
 }
 
@@ -195,6 +197,7 @@ impl Default for Settings {
             hotkeys: String::new(),
             agent: Value::Null,
             agent_key: String::new(),
+            limits: crate::content::Limits::DEFAULT,
             unknown: Map::new(),
         }
     }
@@ -223,6 +226,8 @@ pub enum Pref {
     SnapshotMinutes(u32),
     /// days a snapshot is kept (1 to 365)
     SnapshotDays(u32),
+    /// how much of a file is shown or read (0: all of it)
+    Limit(crate::content::Limit, u32),
 }
 
 /// Where the settings a `Store` loaded came from.
@@ -673,6 +678,7 @@ impl Settings {
             hotkeys: get("hotkeys").unwrap_or_default(),
             agent: Value::Null,
             agent_key: String::new(),
+            limits: crate::content::Limits::DEFAULT,
             unknown: Map::new(),
         }
     }
@@ -715,6 +721,7 @@ impl Settings {
         put("hotkeys", self.hotkeys.as_str().into());
         put("agent", self.agent.clone());
         put("agent_key", self.agent_key.as_str().into());
+        put("limits", Value::Object(crate::content::Limit::ALL.iter().map(|l| (l.key().to_string(), Value::from(self.limits.get(*l)))).collect()));
         let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
         text.push('\n');
         text
@@ -749,6 +756,19 @@ impl Settings {
                 "hotkeys" => set(&mut s.hotkeys, v.as_str().map(str::to_string)),
                 "agent" => set(&mut s.agent, (v.is_null() || v.is_object()).then(|| v.clone())),
                 "agent_key" => set(&mut s.agent_key, v.as_str().map(str::to_string)),
+                // (each that is there and a number; the others keep their defaults)
+                "limits" => v.as_object().is_some_and(|o| {
+                    let mut all = true;
+                    for l in crate::content::Limit::ALL {
+                        if let Some(n) = o.get(l.key()) {
+                            match n.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                                Some(n) => s.limits.set(l, n),
+                                None => all = false,
+                            }
+                        }
+                    }
+                    all
+                }),
                 "dark" => set(&mut s.dark, v.as_bool()),
                 "readable" => set(&mut s.readable, v.as_bool()),
                 "source_mode" => set(&mut s.source_mode, v.as_bool()),

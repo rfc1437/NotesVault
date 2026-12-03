@@ -251,6 +251,13 @@ impl App {
                         ui.close();
                     }
                 }
+                // (a script is run by the app alone, never by the system's Python)
+                if let Tab::Note(f) | Tab::Canvas(f) | Tab::Base(f) | Tab::File(f) = &t.tab
+                    && ui.button(crate::i18n::tr("Open in default app")).clicked()
+                {
+                    acts.push(Act::OpenDefault(f.clone()));
+                    ui.close();
+                }
             });
         }
         // dragging a tab: an insertion cue at the slot under the pointer, dropping reorders
@@ -597,7 +604,12 @@ impl App {
                     Kind::Text(lang) => crate::files::text_view(ui, &vault.join(&rel), lang, size, p),
                     Kind::Sheets => crate::files::book_view(ui, &vault.join(&rel), size, p),
                     Kind::Document | Kind::Slides => self.document_view(ui, &rel, &vault, p, acts),
-                    Kind::Image | Kind::Other => crate::files::image_view(ui, &vault.join(&rel), p),
+                    Kind::Image => crate::files::image_view(ui, &vault.join(&rel), p),
+                    Kind::Other => {
+                        if crate::files::other_view(ui, &vault.join(&rel), p) {
+                            acts.push(Act::OpenDefault(rel.clone()));
+                        }
+                    }
                 }
             }
             Tab::Base(rel) => {

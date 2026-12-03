@@ -214,6 +214,8 @@ pub enum PrefText {
     UniqueFolder,
     SnapshotMinutes,
     SnapshotDays,
+    /// how much of a file is shown or read
+    Limit(notes_core::content::Limit),
 }
 
 impl PrefText {
@@ -225,6 +227,7 @@ impl PrefText {
             PrefText::UniqueFolder => "Folder for unique notes",
             PrefText::SnapshotMinutes => "Snapshot interval (minutes)",
             PrefText::SnapshotDays => "Keep for (days)",
+            PrefText::Limit(l) => l.name(),
         }
     }
 
@@ -237,6 +240,7 @@ impl PrefText {
             PrefText::UniqueFolder => c.unique_folder.clone(),
             PrefText::SnapshotMinutes => c.snap_minutes.to_string(),
             PrefText::SnapshotDays => c.snap_days.to_string(),
+            PrefText::Limit(l) => app.core.stored.limits.get(l).to_string(),
         }
     }
 
@@ -249,6 +253,7 @@ impl PrefText {
             PrefText::UniqueFolder => Pref::UniqueFolder(text.to_string()),
             PrefText::SnapshotMinutes => Pref::SnapshotMinutes(num(1, 120)?),
             PrefText::SnapshotDays => Pref::SnapshotDays(num(1, 365)?),
+            PrefText::Limit(l) => Pref::Limit(l, num(0, u32::MAX)?),
         })
     }
 
@@ -260,6 +265,7 @@ impl PrefText {
             PrefText::UniqueFolder => "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.",
             PrefText::SnapshotMinutes => "A snapshot of a note is kept at most this often while it is edited (1 to 120).",
             PrefText::SnapshotDays => "Snapshots are kept this long (1 to 365).",
+            PrefText::Limit(_) => notes_core::content::LIMIT_HINT,
         }
     }
 }
@@ -403,6 +409,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Fold all headings and lists", Act::FoldAll(Some(true))),
         ("Unfold all headings and lists", Act::FoldAll(Some(false))),
         ("Toggle formatted view", Act::ToggleFormatted),
+        ("Load the whole file", Act::LoadWhole),
         ("File recovery: Open saved snapshots", Act::Recovery),
         ("Manage vaults", Act::Palette(PKind::ManageVaults)),
         ("Open settings", Act::Palette(PKind::Settings)),
@@ -571,7 +578,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         ("Text Replacement", on(s.text_replace), set(Pref::TextReplace(!s.text_replace))),
         ("Language", notes_core::i18n::LANGUAGES[notes_core::i18n::lang()].to_string(), Act::Palette(PKind::Language)),
     ];
-    for p in [PrefText::TemplateFolder, PrefText::AttachmentFolder, PrefText::UniqueFolder, PrefText::SnapshotMinutes, PrefText::SnapshotDays] {
+    for p in [PrefText::TemplateFolder, PrefText::AttachmentFolder, PrefText::UniqueFolder, PrefText::SnapshotMinutes, PrefText::SnapshotDays].into_iter().chain(notes_core::content::Limit::ALL.map(PrefText::Limit)) {
         v.push((p.name(), p.value(app), Act::AskPref(p)));
     }
     v.extend(crate::agent::settings(app));

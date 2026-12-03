@@ -6,15 +6,9 @@
 use crate::csv::Table;
 use calamine::{Data, Reader};
 
-/// How many bytes of a workbook are read at most: a larger file is not opened.
-// ponytail: a workbook is unpacked whole by its reader, whatever is shown of it; this keeps
-// what that can cost within bounds
-pub const MAX_BYTES: usize = 32 << 20;
-/// How many rows and columns of a sheet are kept.
-pub const MAX_ROWS: usize = 50_000;
+/// How many columns of a sheet are kept. (How many rows, and how large a file is read at
+/// all, is said by who reads it: the settings of the app.)
 pub const MAX_COLS: usize = 500;
-/// How many rows of a sheet `markdown` writes.
-pub const MARKDOWN_ROWS: usize = 2000;
 
 /// A sheet of a workbook.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,9 +28,11 @@ pub struct Book {
     pub sheets: Vec<Sheet>,
 }
 
-/// The workbook whose file holds `bytes`. Which kind it is, the bytes say. None: no
-/// workbook that can be read (damaged, protected by a password, something else).
-pub fn open(bytes: Vec<u8>) -> Option<Book> {
+/// The workbook whose file holds `bytes`, with `max_rows` rows of each sheet at most (0:
+/// all of them). Which kind it is, the bytes say. None: no workbook that can be read
+/// (damaged, protected by a password, something else).
+pub fn open(bytes: Vec<u8>, max_rows: usize) -> Option<Book> {
+    let max_rows = if max_rows == 0 { usize::MAX } else { max_rows };
     let mut book = calamine::open_workbook_auto_from_rs(std::io::Cursor::new(bytes)).ok()?;
     let mut sheets = vec![];
     for name in book.sheet_names() {
@@ -45,7 +41,7 @@ pub fn open(bytes: Vec<u8>) -> Option<Book> {
         let (height, width) = range.get_size();
         let rows: Vec<Vec<String>> = range
             .rows()
-            .take(MAX_ROWS)
+            .take(max_rows)
             .map(|row| {
                 let mut cells: Vec<String> = row.iter().take(MAX_COLS).map(cell).collect();
                 // (what trails empty is not there)
@@ -54,7 +50,7 @@ pub fn open(bytes: Vec<u8>) -> Option<Book> {
             })
             .collect();
         let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-        sheets.push(Sheet { name, table: Table { rows, cols, delimiter: ',' }, more_rows: height.saturating_sub(MAX_ROWS), more_cols: width.saturating_sub(MAX_COLS) });
+        sheets.push(Sheet { name, table: Table { rows, cols, delimiter: ',' }, more_rows: height.saturating_sub(max_rows), more_cols: width.saturating_sub(MAX_COLS) });
     }
     Some(Book { sheets })
 }
@@ -97,7 +93,9 @@ fn number(f: f64) -> String {
 impl Book {
     /// The workbook as Markdown: each sheet under a heading with its name, as a table whose
     /// head is the first row. A long sheet is cut, and says so.
-    pub fn markdown(&self) -> String {
+    pub fn markdown(&self, max_rows: usize) -> String {
+        // (the head is a row more)
+        let most = if max_rows == 0 { usize::MAX } else { max_rows.saturating_add(1) };
         let mut out = String::new();
         for s in &self.sheets {
             if !out.is_empty() {
@@ -115,13 +113,13 @@ impl Book {
                 let cells: Vec<String> = (0..t.cols).map(|i| row.get(i).map(|v| value(v)).unwrap_or_default()).collect();
                 format!("| {} |\n", cells.join(" | "))
             };
-            for (i, row) in t.rows.iter().take(MARKDOWN_ROWS + 1).enumerate() {
+            for (i, row) in t.rows.iter().take(most).enumerate() {
                 out.push_str(&line(row));
                 if i == 0 {
                     out.push_str(&format!("|{}\n", " --- |".repeat(t.cols)));
                 }
             }
-            let more = t.rows.len().saturating_sub(MARKDOWN_ROWS + 1) + s.more_rows;
+            let more = t.rows.len().saturating_sub(most) + s.more_rows;
             if more > 0 {
                 out.push_str(&format!("\n[{more} more rows are not given.]\n"));
             }
@@ -241,7 +239,7 @@ mod tests {
             ("Empty", &[]),
             ("A & B", &[&["only"]]),
         ]);
-        let book = open(bytes).unwrap();
+        let book = open(bytes.clone(), 0).unwrap();
         assert_eq!(book.sheets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Stock", "Empty", "A & B"]);
         let stock = &book.sheets[0].table;
         assert_eq!((stock.cols, stock.rows.len()), (3, 5));
@@ -249,13 +247,18 @@ mod tests {
         assert_eq!(stock.rows[2], ["Pear", "0.5"]);
         assert!(stock.rows[3].is_empty());
         assert_eq!((book.sheets[1].table.cols, book.sheets[0].more_rows, book.sheets[0].more_cols), (0, 0, 0));
-        let md = book.markdown();
+        let md = book.markdown(0);
         assert!(md.starts_with("## Stock\n\n| Fruit | Count | Note |\n| --- | --- | --- |\n| Apple | 3 | red \\| green |\n| Pear | 0.5 |  |\n|  |  |  |\n| Sum |"), "{md}");
         assert!(md.contains("| two lines |\n\n## Empty\n\n(empty)\n\n## A & B\n\n| only |\n| --- |\n"), "{md}");
         // what is no workbook is none, and no panic
         for not in [&b""[..], b"a,b\n1,2\n", b"PK\x03\x04 broken", &fixture::zip(&[("a.txt", b"x")])] {
-            assert_eq!(open(not.to_vec()), None);
+            assert_eq!(open(not.to_vec(), 0), None);
         }
+        // no more rows than asked for are kept, and how many more there are is said
+        let cut = open(bytes, 2).unwrap();
+        assert_eq!((cut.sheets[0].table.rows.len(), cut.sheets[0].more_rows), (2, 3));
+        assert!(cut.markdown(0).contains("[3 more rows are not given.]"));
+        assert!(book.markdown(1).contains("| Apple | 3 | red \\| green |\n\n[3 more rows are not given.]"), "{}", book.markdown(1));
     }
 
     /// Numbers and dates are written as a spreadsheet shows them.

@@ -609,15 +609,20 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
                 Tab::Graph => tab_title(other),
                 t => t.file().map(|p| rel_str(p)).unwrap_or_default(),
             };
-            let text = vec![
-                Line::styled(format!("▢ {}", tr(kind_of(other))), th.placeholder().patch(th.bold())),
-                Line::raw(name),
-                Line::raw(""),
-                Line::raw(tr("The terminal cannot show this yet.")),
-                Line::styled(tr("Open it in the window: notes-vault without --tui."), th.dim()),
-            ];
+            // (of a file: how large it is and when it was last changed)
+            let facts = match (other, app.core.vault.folder()) {
+                (Tab::File(rel), Some(v)) => notes_core::content::facts(&v.join(rel)),
+                _ => None,
+            };
+            let mut text = vec![Line::styled(format!("▢ {}", tr(kind_of(other))), th.placeholder().patch(th.bold())), Line::raw(name)];
+            if let Some(f) = &facts {
+                let size = notes_core::content::size_text(f.size);
+                text.push(Line::styled(f.modified.as_ref().map_or(size.clone(), |m| format!("{size} · {m}")), th.dim()));
+            }
+            text.extend([Line::raw(""), Line::raw(tr("The terminal cannot show this yet.")), Line::styled(tr("Open it in the window: notes-vault without --tui."), th.dim())]);
+            let h = 9 + facts.is_some() as u16;
             let w = r.width.saturating_sub(4).min(64);
-            let b = Rect { x: r.x + (r.width - w) / 2, y: r.y + r.height.saturating_sub(9) / 3, width: w, height: 9.min(r.height) };
+            let b = Rect { x: r.x + (r.width - w) / 2, y: r.y + r.height.saturating_sub(h) / 3, width: w, height: h.min(r.height) };
             f.render_widget(Paragraph::new(text).block(Block::bordered().border_style(th.dim())).wrap(ratatui::widgets::Wrap { trim: false }), b);
         }
     }

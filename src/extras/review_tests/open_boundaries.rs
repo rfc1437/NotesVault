@@ -153,7 +153,7 @@ fn an_embed_names_the_attachment_that_was_saved() {
         app.core.ws.tabs[app.core.ws.active].mode = Mode::Reading;
         asked.0.lock().unwrap().clear();
         frame(app, &ctx, Default::default());
-        let uri = format!("file://{}", v.0.join(&rel).display());
+        let uri = crate::md::file_uri(&v.0.join(&rel));
         let drawn = asked.0.lock().unwrap().clone();
         assert!(drawn.contains(&uri), "{what}: {line:?} draws {drawn:?}, not {uri}");
         app.core.ws.tabs[app.core.ws.active].mode = Mode::Live;

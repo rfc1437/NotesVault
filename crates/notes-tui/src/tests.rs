@@ -69,8 +69,7 @@ pub fn app(name: &str, files: &[(&str, &str)], w: u16, h: u16) -> (Dir, App) {
 
 /// The app started on the vault of `dir` as it is now (again, after one that was dropped).
 pub fn reopen(dir: &Dir, w: u16, h: u16) -> App {
-    let mut core = Core::default();
-    core.hand_off = false;
+    let core = Core::default();
     let mut app = App::new(core, Theme { color: false });
     app.size = (w, h);
     let (_, fx) = app.core.open_vault(dir.vault(), &mut app.docs);

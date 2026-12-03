@@ -283,6 +283,10 @@ enum Act {
     Reveal(PathBuf),
     ToggleStacked,
     OpenWeb(String),
+    /// hand a file of the vault to the program the system uses for it
+    OpenDefault(PathBuf),
+    /// show all of the file shown, whatever the limits of the settings say
+    LoadWhole,
     /// show the agent in the right sidebar, or close it where it is shown
     ToggleAgent,
     /// open the settings on the page of the agent
@@ -330,6 +334,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Fold all headings and lists", String::new(), Act::FoldAll(true)),
         ("Unfold all headings and lists", String::new(), Act::FoldAll(false)),
         ("Toggle formatted view", String::new(), Act::ToggleFormatted),
+        ("Load the whole file", String::new(), Act::LoadWhole),
         ("Slides: Start presentation", String::new(), Act::Slides),
         c("Open random note"),
         c("Create new unique note"),
@@ -343,6 +348,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Toggle stacked tabs", String::new(), Act::ToggleStacked),
         ("Open current tab in new window", String::new(), Act::PopOut),
         ("Open web viewer", String::new(), Act::OpenWeb(String::new())),
+        ("Open in default app", String::new(), Act::Menu("open_default")),
         ("File recovery: Open saved snapshots", String::new(), Act::Recovery),
         ("Open another vault", String::new(), Act::OpenVault),
         ("Manage vaults", String::new(), Act::ManageVaults(true)),
@@ -899,11 +905,8 @@ impl App {
                     self.flush();
                     if id == "reveal_os" {
                         sys::reveal(&v.join(c));
-                    } else if notes_core::script::is_script(&c) {
-                        // (the system would run it with its own Python, outside the app's sandbox)
-                        self.error = Some((crate::i18n::tr("A script is not handed to another program: the app runs it itself.").to_string(), None));
                     } else {
-                        sys::open_external(&v.join(c));
+                        acts.push(Act::OpenDefault(c));
                     }
                 }
             }
@@ -1407,6 +1410,22 @@ impl App {
                     self.apply(a, ctx);
                 }
             }
+            Act::LoadWhole => {
+                if let (Tab::File(rel), Some(v)) = (self.tab(), self.core.vault.folder()) {
+                    files::load_whole(&v.join(rel));
+                }
+            }
+            Act::OpenDefault(rel) => {
+                if let Some(v) = self.core.vault.folder().map(Path::to_path_buf) {
+                    self.flush();
+                    if notes_core::script::is_script(&rel) {
+                        // (the system would run it with its own Python, outside the app's sandbox)
+                        self.error = Some((crate::i18n::tr("A script is not handed to another program: the app runs it itself.").to_string(), None));
+                    } else if notes_core::paths::inside(&rel) {
+                        sys::open_external(&v.join(rel));
+                    }
+                }
+            }
             Act::DocBacklinks => self.doc_backlinks = !self.doc_backlinks,
             Act::RightView(v) => {
                 self.right = true;
@@ -1734,6 +1753,11 @@ impl App {
             r.context_menu(|ui| {
                 if ui.button(crate::i18n::tr("Open in new tab")).clicked() {
                     acts.push(Act::Open(rel.clone(), true));
+                    ui.close();
+                }
+                // (a script is run by the app alone, never by the system's Python)
+                if !notes_core::script::is_script(rel) && ui.button(crate::i18n::tr("Open in default app")).clicked() {
+                    acts.push(Act::OpenDefault(rel.clone()));
                     ui.close();
                 }
                 if ui.button(crate::i18n::tr("Rename…")).clicked() {
@@ -2206,6 +2230,20 @@ impl App {
                             row(ui, crate::i18n::tr("Folder for unique notes"), "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.", &mut |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.core.vault.config.unique_folder).desired_width(160.0));
                             });
+                            // how much of a file that is no note is shown, and read by the agent
+                            let mut limits = self.core.stored.limits;
+                            for l in notes_core::content::Limit::ALL {
+                                let mut n = limits.get(l);
+                                row(ui, crate::i18n::tr(l.name()), crate::i18n::tr(notes_core::content::LIMIT_HINT), &mut |ui| {
+                                    ui.add(egui::DragValue::new(&mut n));
+                                });
+                                limits.set(l, n);
+                            }
+                            if limits != self.core.stored.limits {
+                                self.core.stored.limits = limits;
+                                notes_core::content::set_limits(limits);
+                                files::forget_all();
+                            }
                         }
                         3 => {
                             row(ui, crate::i18n::tr("Template folder location"), "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.", &mut |ui| {

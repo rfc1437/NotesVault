@@ -49,7 +49,11 @@ names the pages with the details.
   colours, CSV as a table ([text and data files](docs/features/text-and-data-files.md)).
 - Workbooks (`xlsx`, `xls`, `ods`) open as the tables of their sheets, documents (`docx`)
   as their text with their pictures, presentations (`pptx`) as an outline of their slides.
-  The agent and scripts read all three as Markdown.
+  The agent and scripts read all three as Markdown. How much of a long file is shown, and
+  how much the agent reads, are settings (0 = no limit); a file that is cut offers **Load
+  the whole file**.
+- A file of any other kind (`doc`, `zip`…) opens as a tab with its name, type, size and
+  date and the button **Open in default app**: no other program starts on a click.
 - HTML files open as pages (Windows, macOS): without scripts, and with nothing loaded from
   the web. Their source is a click away.
 - Notes save automatically as you type, with the line endings their file has (`\r\n` or `\n`;

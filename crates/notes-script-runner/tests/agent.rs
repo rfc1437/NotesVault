@@ -53,7 +53,6 @@ impl App {
         }
         DATA_DIR.set(Some(root.join("data")));
         let mut core = Core::default();
-        core.hand_off = false;
         notes_script::install(&mut core);
         scripts_mut(&mut core).unwrap().worker = Some(PathBuf::from(env!("CARGO_BIN_EXE_notes-vault-script")));
         notes_agent::install(&mut core);

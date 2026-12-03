@@ -266,6 +266,8 @@ pub const FILE_ROWS: usize = 1000;
 /// How many lines, and rows, of a text file embedded in a note are shown.
 const EMBED_LINES: usize = 30;
 const EMBED_ROWS: usize = 15;
+/// How all of a file is shown that the limits of the settings cut.
+pub const LOAD_HINT: &str = "The command “Load the whole file” shows all of it.";
 /// How many characters of a line of a text file are shown.
 const LINE_CHARS: usize = 2000;
 
@@ -302,7 +304,7 @@ pub fn file_page(vault: &Vault, rel: &Path, doc: &Result<notes_core::content::te
     }
     b.emit(&[piece(&head, theme.dim(), None)], vec![], vec![]);
     if doc.truncated {
-        let p = [piece(&tr("Only the first {} MB of this file are shown.").replace("{}", &(notes_core::content::text::MAX_BYTES >> 20).to_string()), theme.dim(), None)];
+        let p = [piece(&format!("{} {}", tr("Only the first {} MB of this file are shown.").replace("{}", &notes_core::content::limits().view_text_mb.to_string()), tr(LOAD_HINT)), theme.dim(), None)];
         b.emit(&p, vec![], vec![]);
     }
     b.blank_line();
@@ -344,7 +346,7 @@ pub fn book_page(vault: &Vault, rel: &Path, book: &Result<notes_core::content::s
         }
         b.file_table(&s.table, FILE_ROWS);
         if s.more_rows > 0 && s.table.rows.len() <= FILE_ROWS + 1 {
-            let more = tr("{} more rows are not shown here.").replace("{}", &s.more_rows.to_string());
+            let more = format!("{} {}", tr("{} more rows are not shown here.").replace("{}", &s.more_rows.to_string()), tr(LOAD_HINT));
             b.emit(&[piece(&more, theme.dim(), None)], vec![], vec![]);
         }
     }

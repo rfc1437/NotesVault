@@ -151,6 +151,8 @@ pub enum Act {
     FoldAll(Option<bool>),
     /// the text file shown: formatted (as a table), or as it is in the file
     ToggleFormatted,
+    /// show all of the file shown, whatever the limits of the settings say
+    LoadWhole,
     /// in the note: delete the property selected, else the file shown (asked first)
     DeleteHere,
     /// ask for the name of a property to add to the note shown; pick another type for the

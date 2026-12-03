@@ -182,4 +182,7 @@ and trusted like it: open a vault from someone else as you would run their scrip
 - Editing a message replaces what came after it: the earlier course of the conversation is
   not kept beside the new one.
 - There is no web access.
+- What a tool gives at once is cut (48 KB, 2000 lines of a file, 2000 rows of a sheet): the
+  agent is told, and reads on from there. **Settings → Files & links** sets these
+  [limits](text-and-data-files.md#limits); 0 turns one off.
 - A mermaid diagram in an answer is drawn only if it is a flowchart, as in a note.

@@ -245,7 +245,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                         if !within {
                             cui.label(RichText::new(crate::i18n::tr("File not found")).color(p.muted).size(14.0 * z));
                         } else if md::is_image(&f) {
-                            let uri = format!("file://{}", rx.vault.join(&f).display());
+                            let uri = crate::md::file_uri(&rx.vault.join(&f));
                             cui.add(egui::Image::new(uri).fit_to_exact_size(inner.size()).corner_radius(4.0));
                         } else {
                             let name = std::path::Path::new(&f).file_stem().unwrap_or_default().to_string_lossy().into_owned();

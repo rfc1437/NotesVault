@@ -53,7 +53,7 @@ pub fn read_start(path: &Path, max: usize) -> std::io::Result<(Vec<u8>, bool)> {
     use std::io::Read as _;
     let mut bytes = vec![];
     // (one byte more than is kept tells whether there is more)
-    open_regular(path, fs::OpenOptions::new().read(true), true)?.take(max as u64 + 1).read_to_end(&mut bytes)?;
+    open_regular(path, fs::OpenOptions::new().read(true), true)?.take((max as u64).saturating_add(1)).read_to_end(&mut bytes)?;
     let more = bytes.len() > max;
     bytes.truncate(max);
     Ok((bytes, more))

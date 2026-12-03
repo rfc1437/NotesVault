@@ -47,6 +47,13 @@ With **Deutsch** the whole interface is in German, the command palette included:
 | Automatically update internal links | always on | Renaming or moving a file updates the links to it. |
 | Open web links in the app | off | Web links open in a [web viewer](../features/web-viewer.md) tab instead of the browser. |
 | Folder for unique notes | empty | Where [unique notes](../features/daily-notes.md#unique-notes) are made. |
+| Text files: megabytes shown | 4 | How much of a text file is shown. 0 = no limit, as for all that follow. See [Limits](../features/text-and-data-files.md#limits). |
+| Workbooks, documents, presentations: megabytes shown | 32 | A larger file is not opened until you ask for it. |
+| Sheets: rows shown | 50,000 | The rows shown of each sheet of a workbook. |
+| Agent and scripts: megabytes of a workbook, document or presentation read | 32 | A larger file is not given to the [agent](../features/agent.md) or a [script](../features/scripts.md). |
+| Agent and scripts: rows of a sheet read | 2000 | The rows of each sheet they get. |
+| Agent: kilobytes a tool gives at once | 48 | The longest answer of one tool call of the agent. |
+| Agent: lines of a file read at once | 2000 | The most lines one read of the agent gives. |
 
 ## Templates
 

@@ -212,7 +212,7 @@ impl App {
                         let abs = v.join(&rel);
                         media::forget(&abs);
                         crate::files::forget(&abs);
-                        ctx.forget_image(&format!("file://{}", abs.display()));
+                        ctx.forget_image(&crate::md::file_uri(&abs));
                         ctx.request_repaint();
                     }
                 }
@@ -226,7 +226,7 @@ impl App {
                         for abs in self.core.vault.files.iter().map(|f| v.join(f)) {
                             media::forget(&abs);
                             crate::files::forget(&abs);
-                            ctx.forget_image(&format!("file://{}", abs.display()));
+                            ctx.forget_image(&crate::md::file_uri(&abs));
                         }
                         ctx.request_repaint();
                     }

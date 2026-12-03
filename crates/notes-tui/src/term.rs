@@ -335,7 +335,7 @@ pub(crate) fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() 
     // a file the terminal cannot show is not handed to an app here: that may be on another
     // machine than the user, and would write over the screen
     let mut core = Core::default();
-    (core.wake, core.hand_off) = (wake, false);
+    core.wake = wake;
     let mut app = App::new(core, Theme::from_env());
     app.size = size;
     let (warning, fx) = app.core.start_on(vault.clone(), &mut app.docs);

@@ -98,11 +98,18 @@ pub const MAX_PATHS: usize = 500;
 /// How many lines `search` gives where none is asked, and at most.
 pub const SEARCH_LINES: usize = 50;
 pub const MAX_SEARCH_LINES: usize = 500;
-/// How many lines `read` gives where none is asked, and at most.
+/// How many lines `read` gives where none is asked.
 pub const READ_LINES: usize = 400;
-pub const MAX_READ_LINES: usize = 2000;
-/// How many bytes any tool gives at most.
-pub const MAX_BYTES: usize = 48 << 10;
+
+/// How many lines `read` gives at most: as the settings say (`Limits::agent_lines`).
+pub fn max_read_lines() -> usize {
+    notes_core::content::within(notes_core::content::limits().agent_lines, 0)
+}
+
+/// How many bytes any tool gives at most: as the settings say (`Limits::agent_kb`).
+pub fn max_bytes() -> usize {
+    notes_core::content::within(notes_core::content::limits().agent_kb, 10)
+}
 
 /// What the model asked for, and could not have: told to it, not to the user.
 pub type Refused = String;
@@ -171,10 +178,11 @@ fn rel_arg(text: &str) -> Result<PathBuf, Refused> {
 
 /// `text`, cut to what a tool may give, at the end of a line where there is one.
 pub fn bounded(mut text: String) -> String {
-    if text.len() <= MAX_BYTES {
+    let max = max_bytes();
+    if text.len() <= max {
         return text;
     }
-    let mut at = MAX_BYTES;
+    let mut at = max;
     while !text.is_char_boundary(at) {
         at -= 1;
     }
@@ -256,7 +264,7 @@ fn read(core: &Core, docs: &dyn Docs, path: &str, offset: Option<usize>, limit: 
     if first > lines.len() {
         return Err(format!("“{name}” has {} lines: there is no line {first}.", lines.len()));
     }
-    let count = limit.unwrap_or(READ_LINES).clamp(1, MAX_READ_LINES);
+    let count = limit.unwrap_or(READ_LINES).clamp(1, max_read_lines());
     let last = (first - 1 + count).min(lines.len());
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate().take(last).skip(first - 1) {
@@ -410,9 +418,16 @@ mod tests {
     fn a_long_answer_is_cut_at_a_line() {
         let short = "one\ntwo\n".to_string();
         assert_eq!(bounded(short.clone()), short);
-        let long = "ä line of text\n".repeat(MAX_BYTES / 8);
-        let cut = bounded(long);
-        assert!(cut.len() <= MAX_BYTES + 100 && cut.ends_with("Ask for less at once.]\n"));
+        let long = "ä line of text\n".repeat(max_bytes() / 8);
+        let cut = bounded(long.clone());
+        assert!(cut.len() <= max_bytes() + 100 && cut.ends_with("Ask for less at once.]\n"));
+        // the settings say how much: less, or all of it
+        use notes_core::content::{Limits, set_limits};
+        set_limits(Limits { agent_kb: 1, ..Limits::DEFAULT });
+        assert!(bounded(long.clone()).len() <= 1024 + 100);
+        set_limits(Limits { agent_kb: 0, ..Limits::DEFAULT });
+        assert_eq!(bounded(long.clone()), long);
+        set_limits(Limits::DEFAULT);
         assert!(cut.lines().rev().skip(1).all(|l| l == "ä line of text"));
     }
 }

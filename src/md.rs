@@ -161,6 +161,19 @@ pub enum Click {
 /// Draws a base (YAML text, view name) inside a note (`Rx::base`).
 pub type DrawBase<'a> = &'a dyn Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>);
 
+/// The address the image loader reads the file at `path` from. A path that starts with a
+/// drive (`C:\…`) needs a third slash before it: without one the loader takes what follows
+/// `file://` for the name of a machine, and looks for the file on the network.
+pub fn file_uri(path: &Path) -> String {
+    let p = path.display().to_string();
+    match p.strip_prefix(r"\\") {
+        // (a share `\\server\folder`, not a long path `\\?\C:\…`: the machine is named)
+        Some(share) if !share.starts_with(['?', '.']) => format!("file://{share}"),
+        _ if p.starts_with('/') => format!("file://{p}"),
+        _ => format!("file:///{p}"),
+    }
+}
+
 /// Where a picture that is no file of the vault is loaded from, by the name an embed gives
 /// it (`Rx::pictures`).
 pub type Pictures<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -253,7 +266,7 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
         return;
     };
     if is_image(&rel.to_string_lossy()) {
-        ui.add(egui::Image::new(format!("file://{}", rx.vault.join(&rel).display())).max_width(380.0));
+        ui.add(egui::Image::new(file_uri(&rx.vault.join(&rel))).max_width(380.0));
         return;
     }
     let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
@@ -544,7 +557,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             match (rx.resolve)(&file_part) {
                 Some(rel) if is_image(&rel.to_string_lossy()) => {
                     let w = w.unwrap_or(f32::INFINITY).min(ui.available_width());
-                    let uri = format!("file://{}", rx.vault.join(&rel).display());
+                    let uri = file_uri(&rx.vault.join(&rel));
                     ui.add(egui::Image::new(uri).max_width(w).corner_radius(4.0));
                 }
                 Some(rel) if is_media(&rel.to_string_lossy()) => {

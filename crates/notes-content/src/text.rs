@@ -3,10 +3,6 @@
 use crate::Lang;
 use crate::csv::Table;
 
-/// How many bytes of a text file are read and shown. A longer one is shown up to here, and
-/// said to be cut (`Doc::truncated`).
-pub const MAX_BYTES: usize = 4 << 20;
-
 /// How the bytes of a text file were read as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
@@ -83,7 +79,7 @@ pub struct Doc {
     /// its rows, where it is a table
     pub table: Option<Table>,
     pub encoding: Encoding,
-    /// the file is longer than what was read of it (`MAX_BYTES`)
+    /// the file is longer than what was read of it
     pub truncated: bool,
 }
 

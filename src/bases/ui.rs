@@ -1324,7 +1324,7 @@ fn card_image(ui: &mut egui::Ui, v: &Value, ix: &Index, size: Vec2, p: &Pal, vau
         _ => None,
     };
     let uri = match target.filter(|i| crate::md::is_image(&ix.rows[*i].path)) {
-        Some(i) => Some(format!("file://{}", vault.join(&ix.rows[i].rel).display())),
+        Some(i) => Some(crate::md::file_uri(&vault.join(&ix.rows[i].rel))),
         None => Some(text.clone()).filter(|t| t.starts_with("http://") || t.starts_with("https://")),
     };
     match uri {

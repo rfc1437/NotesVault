@@ -3,7 +3,7 @@
 //! a line that starts with `/` is a command, not a message (`slash`). Both are the same for
 //! every frontend: a frontend has the field, and asks here what its text means.
 use crate::skills;
-use crate::tools::MAX_BYTES;
+use crate::tools::max_bytes;
 use notes_core::app::Core;
 use notes_core::paths::rel_str;
 use std::path::{Path, PathBuf};
@@ -58,8 +58,8 @@ pub fn compose(core: &Core, text: &str, note: Option<&Path>, line: Option<usize>
         match held {
             Some(held) => {
                 let mut held = held;
-                if held.len() > MAX_BYTES {
-                    let mut cut = MAX_BYTES;
+                if held.len() > max_bytes() {
+                    let mut cut = max_bytes();
                     while !held.is_char_boundary(cut) {
                         cut -= 1;
                     }

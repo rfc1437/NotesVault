@@ -130,9 +130,9 @@ pub fn converted(kind: Kind) -> bool {
 
 /// The file named `name`, which holds `bytes`, as Markdown, where its kind is one that is
 /// `converted`. None: another kind, or nothing that can be read.
-pub fn markdown(name: &str, bytes: Vec<u8>) -> Option<String> {
+pub fn markdown(name: &str, bytes: Vec<u8>, max_rows: usize) -> Option<String> {
     match kind(name) {
-        Kind::Sheets => sheets::open(bytes).map(|b| b.markdown()),
+        Kind::Sheets => sheets::open(bytes, max_rows).map(|b| b.markdown(max_rows)),
         Kind::Document => docx::open(bytes).map(|d| d.markdown),
         Kind::Slides => pptx::open(bytes).map(|d| d.markdown),
         _ => None,
@@ -207,17 +207,17 @@ mod tests {
         assert_eq!(kind("t.csv"), Kind::Text(Lang::Csv));
         assert_eq!(kind("t.tsv"), Kind::Text(Lang::Tsv));
         assert_eq!((kind("B.XLSX"), kind("old.xls"), kind("o.ods"), converted(Kind::Sheets), converted(Kind::Text(Lang::Csv))), (Kind::Sheets, Kind::Sheets, Kind::Sheets, true, false));
-        assert_eq!(markdown("a.xlsx", sheets::fixture::xlsx(&[("S", &[&["a"]])])).as_deref(), Some("## S
+        assert_eq!(markdown("a.xlsx", sheets::fixture::xlsx(&[("S", &[&["a"]])]), 0).as_deref(), Some("## S
 
 | a |
 | --- |
 "));
         assert_eq!((kind("Letter.DOCX"), kind("m.docm"), kind("old.doc"), converted(Kind::Document)), (Kind::Document, Kind::Document, Kind::Other, true));
-        assert!(markdown("a.docx", docx::fixture::sample()).unwrap().starts_with("# Report\n\nFruit is **good**."));
+        assert!(markdown("a.docx", docx::fixture::sample(), 0).unwrap().starts_with("# Report\n\nFruit is **good**."));
         assert_eq!((kind("Talk.PPTX"), kind("show.ppsx"), kind("old.ppt"), converted(Kind::Slides)), (Kind::Slides, Kind::Slides, Kind::Other, true));
-        assert!(markdown("a.pptx", pptx::fixture::sample()).unwrap().starts_with("## 1. Fruit report\n"));
+        assert!(markdown("a.pptx", pptx::fixture::sample(), 0).unwrap().starts_with("## 1. Fruit report\n"));
         assert_eq!((document("a.pptx", pptx::fixture::sample()).map(|d| d.pictures.len()), document("a.docx", pptx::fixture::sample()), document("a.txt", vec![])), (Some(1), None, None));
-        assert_eq!((markdown("a.xlsx", b"no".to_vec()), markdown("a.csv", b"a".to_vec())), (None, None));
+        assert_eq!((markdown("a.xlsx", b"no".to_vec(), 0), markdown("a.csv", b"a".to_vec(), 0)), (None, None));
         assert_eq!((kind("page.html"), kind("OLD.HTM")), (Kind::Text(Lang::Html), Kind::Text(Lang::Html)));
         assert_eq!((mime("a/Page.HTML"), mime("s.css"), mime("p.jpeg"), mime("x.bin"), mime("noext")), ("text/html", "text/css", "image/jpeg", "application/octet-stream", "application/octet-stream"));
         for other in ["x.zip", "x.md", "x.canvas", "x.py", "x.xhtml", "noext", ".json", "a.b/c", "x.tga"] {

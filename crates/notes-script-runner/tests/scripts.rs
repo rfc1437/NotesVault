@@ -74,7 +74,6 @@ impl App {
         fs::create_dir_all(root.join("V")).unwrap();
         DATA_DIR.set(Some(root.join("data")));
         let mut core = Core::default();
-        core.hand_off = false;
         notes_script::install(&mut core);
         scripts_mut(&mut core).unwrap().worker = Some(PathBuf::from(env!("CARGO_BIN_EXE_notes-vault-script")));
         let mut docs = Held::default();

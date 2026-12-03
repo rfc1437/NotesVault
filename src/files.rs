@@ -70,6 +70,68 @@ thread_local! {
     static RAW: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// the pictures shown at a size chosen (1.0: a pixel a point); the others fit their pane
     static ZOOM: RefCell<HashMap<PathBuf, f32>> = RefCell::new(HashMap::new());
+    /// the files shown whole, whatever the limits of the settings say (until the app ends)
+    static FULL: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
+}
+
+/// Show all of the file from now on, whatever the limits of the settings say.
+pub fn load_whole(path: &Path) {
+    FULL.with(|f| f.borrow_mut().insert(path.to_path_buf()));
+    forget(path);
+}
+
+/// The limits changed: every file is read anew the next time it is shown.
+pub fn forget_all() {
+    TEXTS.with(|m| m.borrow_mut().clear());
+    BOOKS.with(|m| m.borrow_mut().clear());
+    for (_, v) in DOCUMENTS.with(|m| std::mem::take(&mut *m.borrow_mut())) {
+        stale(&v.doc);
+    }
+}
+
+/// What `f` reads of the file at `path`: within the limits, or all of it where that was
+/// asked for (`load_whole`).
+fn bounded<T>(path: &Path, f: impl FnOnce() -> T) -> T {
+    if FULL.with(|s| s.borrow().contains(path)) { content::whole(f) } else { f() }
+}
+
+/// `add`, and under it, where `cut` says what of the file is not shown, a line that says so
+/// and offers all of it. True: that was asked for. `max_h`: as `text_ui` has it.
+fn with_notice(ui: &mut egui::Ui, p: &Pal, cut: Option<String>, max_h: Option<f32>, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let Some(cut) = cut else {
+        add(ui);
+        return false;
+    };
+    if max_h.is_some() {
+        add(ui);
+    } else {
+        // (a tab: what is shown fills it down to the line)
+        let h = (ui.available_height() - 40.0).max(40.0);
+        ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_height(h);
+            add(ui);
+        });
+    }
+    ui.add_space(4.0);
+    let mut load = false;
+    egui::Frame::new().fill(p.hover).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(cut).size(13.0).color(p.text));
+            load = ui.button(RichText::new(crate::i18n::tr("Load the whole file")).size(13.0)).clicked();
+        });
+    });
+    load
+}
+
+/// Why the file at `path` is not shown (`e`), and where it is only too large for the limit
+/// of the settings, a button that shows it all the same. True: that was asked for.
+fn unread(ui: &mut egui::Ui, p: &Pal, path: &Path, e: &str) -> bool {
+    ui.label(RichText::new(e).color(p.muted));
+    if !content::too_large(path) || FULL.with(|s| s.borrow().contains(path)) {
+        return false;
+    }
+    ui.add_space(6.0);
+    ui.button(crate::i18n::tr("Load the whole file")).clicked()
 }
 
 /// Let go of the text of the files that are no longer shown. Call after drawing a frame.
@@ -291,17 +353,17 @@ fn table_ui(ui: &mut egui::Ui, id: &Path, t: &Table, size: f32, p: &Pal, max_h: 
 /// table. `max_h`: no higher than this (embedded in a note).
 fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h: Option<f32>) {
     let tr = crate::i18n::tr;
-    TEXTS.with(|m| {
+    let load = TEXTS.with(|m| {
         let mut m = m.borrow_mut();
-        // ponytail: read, formatted and coloured here, in the frame that first shows it (at
-        // most `text::MAX_BYTES`); move it to a thread like the PDF's if large files stall
-        let v = m.entry(path.to_path_buf()).or_insert_with(|| TextView { doc: content::read_text(path, lang), shown: None, seen: Instant::now() });
+        // ponytail: read, formatted and coloured here, in the frame that first shows it (as
+        // much as the settings say); move it to a thread like the PDF's if large files stall
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| TextView { doc: bounded(path, || content::read_text(path, lang)), shown: None, seen: Instant::now() });
         v.seen = Instant::now();
         let doc = match &v.doc {
             Ok(doc) => doc,
             Err(e) => {
                 ui.label(RichText::new(e).color(p.muted));
-                return;
+                return false;
             }
         };
         let raw = is_raw(path);
@@ -323,16 +385,14 @@ fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h
                     set_raw(path, true);
                 }
             }
-            if doc.truncated {
-                ui.add_space(8.0);
-                ui.label(small(tr("Only the first {} MB of this file are shown.").replace("{}", &(content::text::MAX_BYTES >> 20).to_string())));
-            }
         });
         if doc.raw.is_empty() {
             ui.label(RichText::new(tr("This file is empty.")).color(p.muted));
-            return;
+            return false;
         }
-        match table {
+        let cut = doc.truncated.then(|| tr("Only the first {} MB of this file are shown.").replace("{}", &content::limits().view_text_mb.to_string()));
+        let shown = &mut v.shown;
+        with_notice(ui, p, cut, max_h, |ui| match table {
             Some(t) => {
                 if t.cols > MAX_TABLE_COLS {
                     ui.label(RichText::new(tr("Only the first {} columns are shown.").replace("{}", &MAX_TABLE_COLS.to_string())).size(12.5).color(p.muted));
@@ -340,15 +400,18 @@ fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h
                 table_ui(ui, path, t, size, p, max_h);
             }
             None => {
-                if v.shown.as_ref().is_none_or(|s| s.formatted == raw) {
-                    v.shown = Some(Shown::of(doc, !raw));
+                if shown.as_ref().is_none_or(|s| s.formatted == raw) {
+                    *shown = Some(Shown::of(doc, !raw));
                 }
-                if let Some(shown) = &v.shown {
+                if let Some(shown) = shown {
                     code_ui(ui, path, doc, shown, size, p, max_h);
                 }
             }
-        }
+        })
     });
+    if load {
+        load_whole(path);
+    }
 }
 
 /// A text file as a whole tab.
@@ -370,25 +433,22 @@ pub fn text_embed(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal
 /// sheet chosen. `max_h`: no higher than this (embedded in a note).
 fn book_ui(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal, max_h: Option<f32>) {
     let tr = crate::i18n::tr;
-    BOOKS.with(|m| {
+    let load = BOOKS.with(|m| {
         let mut m = m.borrow_mut();
-        // ponytail: read and unpacked here, in the frame that first shows it (at most
-        // `sheets::MAX_BYTES`); move it to a thread like the PDF's if large workbooks stall
-        let v = m.entry(path.to_path_buf()).or_insert_with(|| BookView { book: content::read_book(path), sheet: 0, seen: Instant::now() });
+        // ponytail: read and unpacked here, in the frame that first shows it (as large as
+        // the settings say); move it to a thread like the PDF's if large workbooks stall
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| BookView { book: bounded(path, || content::read_book(path)), sheet: 0, seen: Instant::now() });
         v.seen = Instant::now();
         let BookView { book, sheet, .. } = v;
         let book = match book {
             Ok(book) => book,
-            Err(e) => {
-                ui.label(RichText::new(e.as_str()).color(p.muted));
-                return;
-            }
+            Err(e) => return unread(ui, p, path, e),
         };
         let small = |s: String| RichText::new(s).size(12.5).color(p.muted);
         let kind = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
         let Some(shown) = book.sheets.get((*sheet).min(book.sheets.len().saturating_sub(1))) else {
             ui.label(small(format!("{kind} · {}", tr("This workbook has no sheets."))));
-            return;
+            return false;
         };
         ui.horizontal_wrapped(|ui| {
             ui.label(small(format!("{kind} · {}", tr("{} rows").replace("{}", &shown.table.rows.len().saturating_sub(1).to_string()))));
@@ -402,17 +462,20 @@ fn book_ui(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal, max_h: Option<f32
         let t = &shown.table;
         if t.cols == 0 {
             ui.label(RichText::new(tr("This sheet is empty.")).color(p.muted));
-            return;
-        }
-        if shown.more_rows > 0 {
-            ui.label(small(tr("Only the first {} rows are shown.").replace("{}", &t.rows.len().to_string())));
+            return false;
         }
         if t.cols > MAX_TABLE_COLS || shown.more_cols > 0 {
             ui.label(small(tr("Only the first {} columns are shown.").replace("{}", &t.cols.min(MAX_TABLE_COLS).to_string())));
         }
+        let cut = (shown.more_rows > 0).then(|| tr("Only the first {} rows are shown.").replace("{}", &t.rows.len().to_string()));
         // (each sheet with its own widths and scroll place)
-        ui.push_id(("sheet", &shown.name), |ui| table_ui(ui, path, t, size, p, max_h));
+        with_notice(ui, p, cut, max_h, |ui| {
+            ui.push_id(("sheet", &shown.name), |ui| table_ui(ui, path, t, size, p, max_h));
+        })
     });
+    if load {
+        load_whole(path);
+    }
 }
 
 /// A workbook as a whole tab.
@@ -434,14 +497,14 @@ pub fn book_embed(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
 pub fn document(ctx: &egui::Context, path: &Path) -> std::rc::Rc<Result<Document, String>> {
     DOCUMENTS.with(|m| {
         let mut m = m.borrow_mut();
-        // ponytail: read and converted here, in the frame that first shows it (at most
-        // `sheets::MAX_BYTES`); move it to a thread like the PDF's if large documents stall
+        // ponytail: read and converted here, in the frame that first shows it (as large as
+        // the settings say); move it to a thread like the PDF's if large documents stall
         let v = m.entry(path.to_path_buf()).or_insert_with(|| {
             let read = READS.with(|r| {
                 r.set(r.get() + 1);
                 r.get()
             });
-            let doc = content::read_document(path).map(|d| {
+            let doc = bounded(path, || content::read_document(path)).map(|d| {
                 let mut pictures = HashMap::new();
                 for pic in d.pictures {
                     let uri = format!("bytes://document/{read}/{}", pic.name);
@@ -479,7 +542,9 @@ pub fn document_view(ui: &mut egui::Ui, path: &Path, rx: &crate::md::Rx, width: 
     let doc = match &*doc {
         Ok(doc) => doc,
         Err(e) => {
-            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 0 }).show(ui, |ui| ui.label(RichText::new(e.as_str()).color(rx.p.muted)));
+            if egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 0 }).show(ui, |ui| unread(ui, rx.p, path, e)).inner {
+                load_whole(path);
+            }
             return;
         }
     };
@@ -508,7 +573,9 @@ pub fn document_embed(ui: &mut egui::Ui, path: &Path, rx: &crate::md::Rx, out: &
         ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).size(12.5).color(p.muted));
         match &*doc {
             Err(e) => {
-                ui.label(RichText::new(e.as_str()).color(p.muted));
+                if unread(ui, p, path, e) {
+                    load_whole(path);
+                }
             }
             Ok(doc) => {
                 let sub = crate::md::Rx { depth: rx.depth + 1, size: rx.size * 0.95, ..*rx };
@@ -530,7 +597,7 @@ fn zoom_step(now: f32, up: bool, most: f32) -> f32 {
 /// the zoom chosen, with bars to move it where it is larger than the pane.
 pub fn image_view(ui: &mut egui::Ui, path: &Path, p: &Pal) {
     let tr = crate::i18n::tr;
-    let uri = format!("file://{}", path.display());
+    let uri = crate::md::file_uri(path);
     // its size, once it is read (an SVG: the size it gives itself)
     let natural = ui.ctx().try_load_texture(&uri, egui::TextureOptions::default(), egui::load::SizeHint::default()).ok().and_then(|t| t.size()).filter(|n| n.x >= 1.0 && n.y >= 1.0);
     let zoom = ZOOM.with(|z| z.borrow().get(path).copied());
@@ -579,6 +646,43 @@ pub fn image_view(ui: &mut egui::Ui, path: &Path, p: &Pal) {
             ui.add_space(12.0);
         });
     });
+}
+
+/// A file the app shows nothing of: its name, what is known of it, and a button that hands
+/// it to the program the system uses for it. True: the button was clicked.
+pub fn other_view(ui: &mut egui::Ui, path: &Path, p: &Pal) -> bool {
+    let tr = crate::i18n::tr;
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let facts = content::facts(path);
+    let mut open = false;
+    ui.add_space(48.0);
+    ui.vertical_centered(|ui| {
+        ui.label(RichText::new(name).size(20.0).strong().color(p.text));
+        ui.add_space(6.0);
+        ui.label(RichText::new(tr("Notes Vault does not show files of this kind.")).color(p.muted));
+        ui.add_space(16.0);
+        let mut row = |label: &str, value: String| {
+            ui.label(RichText::new(format!("{}: {value}", tr(label))).size(13.0).color(p.muted));
+        };
+        if let Some(ext) = path.extension() {
+            row("Type", ext.to_string_lossy().to_uppercase());
+        }
+        match &facts {
+            Some(f) => {
+                row("Size", content::size_text(f.size));
+                if let Some(m) = &f.modified {
+                    row("Modified", m.clone());
+                }
+            }
+            None => row("Size", tr("The file could not be read.").to_string()),
+        }
+        if let Some(folder) = path.parent() {
+            row("Folder", folder.display().to_string().trim_start_matches(r"\\?\").to_string());
+        }
+        ui.add_space(18.0);
+        open = ui.add_enabled(facts.is_some(), egui::Button::new(tr("Open in default app"))).on_hover_text(tr("Opens the file in the program your system uses for it.")).clicked();
+    });
+    open
 }
 
 #[cfg(test)]
@@ -763,15 +867,94 @@ mod tests {
     fn text_files_and_svg_open_in_the_app() {
         use notes_core::workspace::Tab;
         let d = dir("open");
-        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("book.xlsx", "PK"), ("Letter.docx", "PK"), ("Talk.pptx", "PK"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
+        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("book.xlsx", "PK"), ("Letter.docx", "PK"), ("Talk.pptx", "PK"), ("old.doc", "x"), ("pack.zip", "x"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
             std::fs::write(d.join(name), text).unwrap();
         }
         let mut app = crate::App::new();
         app.core.sessions.clear();
         assert!(app.switch_vault(d.clone()));
-        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "book.xlsx", "Letter.docx", "Talk.pptx", "draw.svg"] {
+        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "book.xlsx", "Letter.docx", "Talk.pptx", "draw.svg", "old.doc", "pack.zip"] {
             app.open(name.into(), false);
             assert_eq!((app.tab(), app.error.is_none()), (Tab::File(name.into()), true), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A file longer than the settings allow says so under what is shown of it, and is
+    /// shown whole once that is asked for; a file too large to be opened offers the same.
+    #[test]
+    fn a_file_that_is_cut_says_so_and_is_loaded_whole() {
+        use content::{Limits, set_limits};
+        let d = dir("cut");
+        let p = crate::md::pal(false);
+        let long = d.join("long.txt");
+        std::fs::write(&long, format!("{}end of it\n", "line\n".repeat(300_000))).unwrap();
+        set_limits(Limits { view_text_mb: 1, view_rows: 1, ..Limits::DEFAULT });
+        let seen = texts(|ui| text_view(ui, &long, Lang::Plain, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "Only the first 1 MB of this file are shown.") && seen.iter().any(|t| t == "Load the whole file"), "{:?}", &seen[..seen.len().min(4)]);
+        load_whole(&long);
+        let seen = texts(|ui| text_view(ui, &long, Lang::Plain, 14.0, &p));
+        assert!(seen.iter().any(|t| t.contains("300001")) && !seen.iter().any(|t| t == "Load the whole file"), "{:?}", &seen[..seen.len().min(4)]);
+        // a sheet: its rows
+        let book = d.join("b.xlsx");
+        std::fs::write(&book, content::sheets::fixture::xlsx(&[("One", &[&["a"], &["1"], &["2"]])])).unwrap();
+        let seen = texts(|ui| book_view(ui, &book, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "Only the first 1 rows are shown.") && seen.iter().any(|t| t == "Load the whole file"), "{seen:?}");
+        load_whole(&book);
+        let seen = texts(|ui| book_view(ui, &book, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "2") && !seen.iter().any(|t| t == "Load the whole file"), "{seen:?}");
+        set_limits(Limits::DEFAULT);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A file the app shows nothing of says what it is, and offers the program of the system.
+    #[test]
+    fn a_file_of_another_kind_says_what_it_is() {
+        let d = dir("other");
+        let path = d.join("old.doc");
+        std::fs::write(&path, vec![b'x'; 1536]).unwrap();
+        let p = crate::md::pal(false);
+        let seen = texts(|ui| {
+            other_view(ui, &path, &p);
+        });
+        for want in ["old.doc", "Type: DOC", "Size: 1.5 KB", "Open in default app"] {
+            assert!(seen.iter().any(|t| t == want), "{want}: {seen:?}");
+        }
+        assert!(seen.iter().any(|t| t.starts_with("Modified: 20")), "{seen:?}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A picture is loaded from its file, whatever its path looks like: one that starts with
+    /// a drive is not taken for the name of a machine.
+    #[test]
+    fn a_picture_is_loaded_from_its_file() {
+        use crate::md::file_uri;
+        assert_eq!(file_uri(Path::new("/home/a/p.png")), "file:///home/a/p.png");
+        assert_eq!(file_uri(Path::new(r"C:\Users\a\p.png")), r"file:///C:\Users\a\p.png");
+        assert_eq!(file_uri(Path::new(r"\\?\C:\Users\a\p.png")), r"file:///\\?\C:\Users\a\p.png");
+        assert_eq!(file_uri(Path::new(r"\\server\share\p.png")), r"file://server\share\p.png");
+        // the loader reads the very file: as a tab shows it
+        let d = dir("uri");
+        let pic = d.join("dot one.png");
+        std::fs::write(&pic, content::docx::fixture::png()).unwrap();
+        // (also the path as the app holds it, which is not the long form `canonicalize` gives)
+        let plain = PathBuf::from(pic.display().to_string().trim_start_matches(r"\\?\"));
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        for path in [&pic, &plain] {
+            let uri = file_uri(path);
+            let mut loaded = None;
+            for _ in 0..400 {
+                match ctx.try_load_bytes(&uri) {
+                    Ok(egui::load::BytesPoll::Ready { bytes, .. }) => {
+                        loaded = Some(bytes.len());
+                        break;
+                    }
+                    Ok(egui::load::BytesPoll::Pending { .. }) => std::thread::sleep(Duration::from_millis(5)),
+                    Err(e) => panic!("{uri}: {e}"),
+                }
+            }
+            assert_eq!(loaded, Some(content::docx::fixture::png().len()), "{uri}");
         }
         let _ = std::fs::remove_dir_all(d);
     }

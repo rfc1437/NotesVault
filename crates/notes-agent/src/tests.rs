@@ -33,7 +33,6 @@ impl App {
         }
         DATA_DIR.set(Some(root.join("data")));
         let mut core = Core::default();
-        core.hand_off = false;
         install(&mut core);
         core.open_vault(root.join("V"), &mut ());
         *core.vault.watch_mut() = None; // (only the test changes the vault)

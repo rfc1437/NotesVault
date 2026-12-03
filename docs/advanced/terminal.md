@@ -69,7 +69,10 @@ The terminal shows text. Compared with the window:
   lines in colours, a CSV file as a table, an HTML file as its source, a workbook (`xlsx`,
   `ods`) as the tables of its sheets, a document (`docx`) as its text, a
   presentation (`pptx`) as an outline of its slides. `v` switches between the formatted view and the
-  file as it is written. See [Text and data files](../features/text-and-data-files.md).
+  file as it is written. A file cut by a limit of the settings is shown whole by the command
+  **Load the whole file**. See [Text and data files](../features/text-and-data-files.md).
+- **A file of any other kind** opens as a box with its name, size and date. It is not handed
+  to another program: that might run on another machine than you.
 - **Split panes, extra windows, the web viewer, slides and export to PDF** are not there.
 - **Web links** are not opened, because the browser may be on another machine; the status bar
   shows the address instead. The same goes for **Open online documentation**.

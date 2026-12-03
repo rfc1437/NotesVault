@@ -38,10 +38,6 @@ pub struct Core {
     pub store: Option<Store>,
     /// called on the watcher thread when the vault changed on disk: wakes the frontend
     pub wake: fn(),
-    /// a file the app does not show itself is handed to the system's app for it. Not from a
-    /// terminal, which can be on another machine than its user (over SSH) and whose screen
-    /// the other app's output would write over: the user is told instead.
-    pub hand_off: bool,
     /// another vault was opened in this call: the frontend shows nothing more of the last one
     /// (`Effect::Opened`), so what it shows elsewhere keeps nothing open
     fresh: bool,
@@ -154,7 +150,7 @@ pub struct Ended {
 
 impl Default for Core {
     fn default() -> Self {
-        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, hand_off: true, fresh: false, settings_error: None, settings_wait: None, scripts: None, agent: None, shown: None }
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, fresh: false, settings_error: None, settings_wait: None, scripts: None, agent: None, shown: None }
     }
 }
 
@@ -231,6 +227,7 @@ impl Core {
         self.ws.default_mode = if s.source_mode { Mode::Source } else { Mode::Live };
         self.ws.default_reading = s.reading;
         self.vault.config.take(&s);
+        crate::content::set_limits(s.limits);
         self.workspaces = s.workspaces.clone();
         self.ws.bookmarks = s.bookmarks.clone();
         self.vaults = s.vaults.iter().filter(|v| v.is_dir()).cloned().collect();
@@ -929,6 +926,10 @@ impl Core {
             Pref::UniqueFolder(f) => c.unique_folder = f.trim().to_string(),
             Pref::SnapshotMinutes(n) => c.snap_minutes = n.clamp(1, 120),
             Pref::SnapshotDays(n) => c.snap_days = n.clamp(1, 365),
+            Pref::Limit(l, n) => {
+                self.stored.limits.set(l, n);
+                crate::content::set_limits(self.stored.limits);
+            }
         }
         self.store_into(true, None, Instant::now(), out);
     }
@@ -1143,19 +1144,9 @@ impl Core {
             out.push(Effect::Error { msg: tr("“{}” is not a file in the vault. It was not opened.").replace("{}", &rel.display().to_string()), file: None });
             return;
         }
-        let tab = Tab::of_file(rel.clone());
-        if let Tab::File(_) = tab {
-            let name = crate::paths::rel_str(&rel);
-            if crate::content::kind(&name) == crate::content::Kind::Other {
-                if !self.hand_off {
-                    out.push(Effect::Error { msg: tr("“{}” can only be opened by another program, which is not possible here.").replace("{}", &name), file: None });
-                } else if let Some(v) = self.vault.folder() {
-                    crate::sys::open_external(&v.join(&rel));
-                }
-                return;
-            }
-        }
-        self.show_into(tab, new_tab, true, docs, out);
+        // (a file the app shows nothing of gets a tab as well, which says what it is: no other
+        // program is started because a file was clicked)
+        self.show_into(Tab::of_file(rel), new_tab, true, docs, out);
     }
 
     pub(crate) fn show_into(&mut self, tab: Tab, new_tab: bool, record: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {

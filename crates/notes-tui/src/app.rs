@@ -296,6 +296,8 @@ pub struct App {
     pub folds: HashMap<PathBuf, Vec<usize>>,
     /// the text files shown as they are written, not formatted or as a table (for this run)
     pub raw_files: HashSet<PathBuf>,
+    /// the files shown whole, whatever the limits of the settings say (for this run)
+    pub full_files: HashSet<PathBuf>,
     /// the find in the note shown (`Ctrl-f`)
     pub find: Option<crate::views::Find>,
     /// the file recovery, shown in place of the note while it is open
@@ -365,6 +367,7 @@ impl App {
             bases: HashMap::new(),
             folds: HashMap::new(),
             raw_files: HashSet::new(),
+            full_files: HashSet::new(),
             find: None,
             recovery: None,
             docs_seen: 0,
@@ -492,6 +495,19 @@ impl App {
         }
     }
 
+    /// What `read` gives of the file `rel` of the vault: within the limits of the settings,
+    /// or all of it where that was asked for (`full_files`). Where it is only too large for
+    /// the limit, the error says how all of it is shown.
+    fn read_file<T>(&self, rel: &Path, read: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+        let tr = notes_core::i18n::tr;
+        let Some(v) = self.core.vault.folder() else { return Err(tr("The file could not be read.").to_string()) };
+        let at = v.join(rel);
+        if self.full_files.contains(rel) {
+            return notes_core::content::whole(|| read(&at));
+        }
+        read(&at).map_err(|e| if notes_core::content::too_large(&at) { format!("{e} {}", tr(crate::read::LOAD_HINT)) } else { e })
+    }
+
     /// The reading view of the note the active tab shows, as wide as it is shown; made again
     /// only when the note or the width changed, or a base embedded in it read a clock that
     /// shows another day or second now (`Seen::due`). A move from link to link, a scroll, a
@@ -517,6 +533,8 @@ impl App {
             Tab::File(_) => 4,
             _ => 0,
         };
+        // (a file shown whole is another page than the one that is cut)
+        let kind = kind + 10 * self.full_files.contains(&rel) as u8;
         let key = (rel.clone(), width, self.shown_from(), self.theme, folds, notes_core::i18n::lang(), kind);
         if let Some((k, seen, p)) = &*self.page.borrow()
             && *k == key
@@ -533,23 +551,17 @@ impl App {
             Tab::Agent => read::agent_page(&self.core.vault, &crate::agent::page_text(self), crate::agent::page_head(self), width, self.theme, &docs),
             // (read when its page is made: again after a change of the file, `take_in`)
             Tab::File(_) if notes_core::content::is_document(&rel) => {
-                let text = match self.core.vault.folder() {
-                    Some(v) => notes_core::content::read_document(&v.join(&rel)).map(|d| d.without_pictures()),
-                    None => Err(notes_core::i18n::tr("The file could not be read.").to_string()),
-                };
+                let text = self.read_file(&rel, |at| notes_core::content::read_document(at).map(|d| d.without_pictures()));
                 read::document_page(&self.core.vault, &rel, &text, width, self.theme, &docs)
             }
             Tab::File(_) if notes_core::content::is_converted(&rel) => {
-                let book = match self.core.vault.folder() {
-                    Some(v) => notes_core::content::read_book(&v.join(&rel)),
-                    None => Err(notes_core::i18n::tr("The file could not be read.").to_string()),
-                };
+                let book = self.read_file(&rel, notes_core::content::read_book);
                 read::book_page(&self.core.vault, &rel, &book, width, self.theme, &docs)
             }
             Tab::File(_) => {
-                let doc = match (self.core.vault.folder(), notes_core::content::text_lang(&rel)) {
-                    (Some(v), Some(lang)) => notes_core::content::read_text(&v.join(&rel), lang),
-                    _ => Err(notes_core::i18n::tr("The file could not be read.").to_string()),
+                let doc = match notes_core::content::text_lang(&rel) {
+                    Some(lang) => self.read_file(&rel, |at| notes_core::content::read_text(at, lang)),
+                    None => Err(notes_core::i18n::tr("The file could not be read.").to_string()),
                 };
                 read::file_page(&self.core.vault, &rel, &doc, self.raw_files.contains(&rel), width, self.theme, &docs)
             }
@@ -1377,6 +1389,12 @@ impl App {
                     self.view_mut().scroll = 0;
                 }
                 _ => self.note(tr("No text file is shown.").to_string()),
+            },
+            Act::LoadWhole => match self.core.ws.tab() {
+                Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() || notes_core::content::is_converted(&rel) => {
+                    self.full_files.insert(rel);
+                }
+                _ => self.note(tr("No file that could be cut is shown.").to_string()),
             },
             Act::DeleteHere => match (self.selected_prop(), self.core.ws.current()) {
                 (Some((rel, key)), _) => self.overlay = Some(Overlay::Ask(Question::RemoveProp(rel, key))),

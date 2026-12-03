@@ -292,10 +292,15 @@ whether that is a limit of a terminal or something not built yet.
 - **Not supported — showing them** (terminal limit; no image protocol such as Sixel or the
   kitty protocol is used, as it would not work in every terminal or over every SSH setup). A
   picture, PDF, audio file or other file opened in a tab shows the same box as the graph, with
-  its kind (`Image`, `PDF`, `Audio`, `Attachment`) and its path. Embedded in a note, it is a line
+  its kind (`Image`, `PDF`, `Audio`, `Attachment`), its path, its size and when it was last
+  changed. Embedded in a note, it is a line
   such as `▢ image: Pic.png` or `▢ PDF: Report.pdf`; embedded in the middle of a line it is a
   link that opens that tab. Files are never handed to another program (it might be on another
-  machine than you).
+  machine than you): the window's "Open in default app" (file list, tab menu, ⋯ menu, command
+  palette, and the button in the tab of a file it does not show) is not there.
+- **Supported — the limits of what is read.** A text file, sheet, workbook, document or
+  presentation longer than the settings allow says so with the command that shows all of it:
+  "Load the whole file" in the command palette (the window also has a button under the file).
 
 ## Vaults and settings
 
@@ -308,7 +313,8 @@ whether that is a limit of a terminal or something not built yet.
   view for new tabs, default editing mode (the window's), readable line length (80 columns
   here), smart quotes, smart dashes, text replacement, language (English, Deutsch), template
   folder, folder for new attachments, folder for unique notes, snapshot interval and how long
-  snapshots are kept. A switch turns over on `Enter`; a text or number is asked for.
+  snapshots are kept, and the seven limits of what is shown of a file and read by the agent
+  (0 = no limit). A switch turns over on `Enter`; a text or number is asked for.
 - **Not supported** (terminal limits): colour scheme, theme presets, accent colour, font size,
   zoom, the ribbon. The terminal uses its own 16 colours (`NO_COLOR` turns them off).
   **Custom hotkeys** (not built: the terminal's keys are its own table, below; the window's

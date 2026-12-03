@@ -90,7 +90,8 @@ Embedded in a note, `![[Budget.xlsx]]` shows the workbook in a frame you can scr
 its sheets to choose from.
 
 The [agent](agent.md) and [scripts](scripts.md) read a workbook as Markdown: each sheet a
-table under a heading with its name (the first 2000 rows of each). They cannot change one.
+table under a heading with its name (the first 2000 rows of each, unless the
+[settings](#limits) say otherwise). They cannot change one.
 
 ## Documents
 
@@ -137,12 +138,29 @@ The older `ppt` format is not read: it opens in the program of your system.
 
 ## Limits
 
-- Only the first 4 MB of a file are read. A longer file is shown up to there, and the line
-  above it says so.
-- A line longer than 4000 characters is cut, and a table shows at most 200 columns.
-- A workbook, document or presentation larger than 32 MB is not opened, nor one that is
-  protected by a password. Of a sheet, the first 50,000 rows are read; of a document, the
-  first 200 pictures; of a presentation, the first 2000 slides and 400 pictures.
+How much of a file is read is set in **Settings → Files & links**. A limit of 0 turns that
+limit off.
+
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| Text files: megabytes shown | 4 | how much of a text file a tab or an embed shows |
+| Workbooks, documents, presentations: megabytes shown | 32 | how large such a file may be to be opened |
+| Sheets: rows shown | 50,000 | the rows of each sheet |
+| Agent and scripts: megabytes of a workbook, document or presentation read | 32 | how large such a file may be for the agent and `vault.read` |
+| Agent and scripts: rows of a sheet read | 2000 | the rows of each sheet in the Markdown they get |
+| Agent: kilobytes a tool gives at once | 48 | the answer of one tool call of the agent |
+| Agent: lines of a file read at once | 2000 | the lines one `read` of the agent gives |
+
+- A file that is cut says so in a line under what is shown of it, with the button **Load the
+  whole file**: the file is then read, converted and shown whole, until the app is closed. A
+  file too large to be opened shows the same button in place of its content. The command
+  **Load the whole file** does the same for the file shown.
+- Without a limit, a very large file can take long to open and much memory.
+- A line longer than 4000 characters is cut, and a table shows at most 200 columns (of a
+  sheet, 500 are read). These are not settings.
+- A workbook, document or presentation protected by a password is not opened. Of a document,
+  the first 200 pictures are shown; of a presentation, the first 2000 slides and 400
+  pictures. Its text may unpack to 64 MB (a presentation: 16 MB a slide) at most.
 - A file that is not UTF-8 is read as UTF-16 where it is that, else byte by byte as
   Windows-1252. A file that is no text at all shows *This file is no text: it is not shown.*
 - There is no search inside these files and no editing. **More options (⋯) → Open in default

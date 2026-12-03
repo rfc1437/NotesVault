@@ -277,10 +277,10 @@ fn a_note_opens_at_a_line() {
     assert!(!fx.iter().any(|e| matches!(e, Effect::ShowLine { .. })), "{fx:?}");
 }
 
-/// A frontend that cannot hand a file to the system's app for it (the terminal) is told so,
-/// and nothing is opened; pictures and media are shown in a tab all the same.
+/// A file the app shows nothing of is opened in a tab as any other file: opening it starts
+/// no other program, and is no error.
 #[test]
-fn a_file_is_not_handed_off_where_the_frontend_says_so() {
+fn a_file_of_another_kind_opens_in_a_tab() {
     let dir = Dir::new("handoff");
     let v = dir.0.join("V");
     fs::create_dir_all(&v).unwrap();
@@ -288,13 +288,13 @@ fn a_file_is_not_handed_off_where_the_frontend_says_so() {
         fs::write(v.join(f), "x").unwrap();
     }
     let docs = &mut ();
-    let mut core = Core { hand_off: false, ..Core::default() };
+    let mut core = Core::default();
     core.open_vault(v, docs);
     *core.vault.watch_mut() = None;
     core.run(Command::Open { rel: "A.md".into(), new_tab: false }, docs);
     let fx = core.run(Command::Open { rel: "data.zip".into(), new_tab: false }, docs);
-    assert!(matches!(&fx[..], [Effect::Error { msg, file: None }] if msg.contains("data.zip")), "{fx:?}");
-    assert_eq!(core.ws.tab(), note("A.md"));
+    assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
+    assert_eq!(core.ws.tab(), Tab::File("data.zip".into()));
     core.run(Command::Open { rel: "Pic.png".into(), new_tab: false }, docs);
     assert_eq!(core.ws.tab(), Tab::File("Pic.png".into()));
 }

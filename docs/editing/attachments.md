@@ -34,6 +34,10 @@ The embed names the file as briefly as it can and still means exactly that file:
 ## Open an attachment
 
 Click it in the file list. Pictures, PDFs, audio and text and data files open in a tab
-([Accepted file formats](../files/accepted-file-formats.md)); any other file opens in the
-program your system uses for it. **More options (⋯) → Open in default app** does that for every
-file.
+([Accepted file formats](../files/accepted-file-formats.md)). Any other file opens in a tab
+too, which shows its name, type, size, date and folder and has the button **Open in default
+app**: no other program starts just because a file was clicked.
+
+**Open in default app** hands a file to the program your system uses for it. It is in the
+menu of a file in the file list (right-click), in the menu of a tab, in **More options (⋯)**
+and in the command palette, for every file but a script.
