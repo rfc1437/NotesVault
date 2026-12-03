@@ -438,8 +438,7 @@ pub(crate) fn wiki_parts(inner: &str) -> (String, String) {
 
 /// Whether `name` is an image the views show.
 pub fn is_image(name: &str) -> bool {
-    let l = name.to_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| l.ends_with(e))
+    notes_content::kind(name) == notes_content::Kind::Image
 }
 
 /// Split lines into blocks (start, end-exclusive): fenced code and front matter stay whole,
@@ -512,12 +511,12 @@ pub fn find_ranges(t: &str, q: &str) -> Vec<(usize, usize)> {
 
 /// Whether `name` is a PDF or a sound file, shown in a media view.
 pub fn is_media(name: &str) -> bool {
-    name.to_lowercase().ends_with(".pdf") || is_audio(std::path::Path::new(name))
+    matches!(notes_content::kind(name), notes_content::Kind::Pdf | notes_content::Kind::Audio)
 }
 
 /// Whether `p` is a sound file the media view plays.
 pub fn is_audio(p: &std::path::Path) -> bool {
-    p.extension().is_some_and(|e| ["mp3", "wav", "m4a", "ogg", "flac", "webm", "3gp", "aac"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    notes_content::kind(&p.to_string_lossy()) == notes_content::Kind::Audio
 }
 
 /// `text ^block-id` -> `text`

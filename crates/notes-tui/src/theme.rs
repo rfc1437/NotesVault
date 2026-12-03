@@ -68,6 +68,20 @@ impl Theme {
             Kind::Def => self.fg(Color::Cyan).add_modifier(Modifier::BOLD),
         }
     }
+    /// A part of a text file (`notes_core::content::code`): the colours of a script, by what
+    /// the part is there.
+    pub fn token(&self, token: notes_core::content::code::Token) -> Style {
+        use notes_core::content::code::Token;
+        use notes_script::highlight::Kind;
+        self.syntax(match token {
+            Token::Keyword => Kind::Keyword,
+            Token::String => Kind::String,
+            Token::Number => Kind::Number,
+            Token::Comment => Kind::Comment,
+            Token::Name => Kind::Def,
+            Token::Meta => Kind::Decorator,
+        })
+    }
     pub fn mark(&self) -> Style {
         if self.color { Style::new().fg(Color::Black).bg(Color::Yellow) } else { Style::new().add_modifier(Modifier::REVERSED) }
     }

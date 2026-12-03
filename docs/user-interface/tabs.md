@@ -2,7 +2,7 @@
 
 ## Tabs
 
-Every file opens in a tab. A tab can show a note, a canvas, a base, a picture, a PDF, an audio
+Every file opens in a tab. A tab can show a note, a canvas, a base, a picture, a text or data file, a PDF, an audio
 file, the graph or a web page.
 
 | To | Do this |

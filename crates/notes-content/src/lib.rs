@@ -1,0 +1,132 @@
+//! The files of a vault that are no notes: what kind each is (`Kind`), and its content in the
+//! form whoever asks can take. A frontend shows it (`text::Doc`: the text of a file as it is
+//! and formatted, its colours, its table), the agent and the scripts read it.
+//!
+//! Nothing here touches a file or a screen: a name and bytes go in, plain data comes out. The
+//! core reads the files (`notes_core::fs`), the frontends draw.
+pub mod code;
+pub mod csv;
+pub mod json;
+#[cfg(feature = "render")]
+pub mod pdf;
+pub mod text;
+pub mod xml;
+pub mod yaml;
+
+/// What a file that is no note, canvas, base or script is, by the extension of its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// a picture, an SVG among them
+    Image,
+    Pdf,
+    /// a sound file
+    Audio,
+    /// text, read and shown as what it is written in
+    Text(Lang),
+    /// nothing the app shows itself: the system's program for it does
+    Other,
+}
+
+/// What a text file is written in: how it is formatted and coloured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lang {
+    /// `txt`, `log`: shown as it is
+    Plain,
+    Json,
+    Xml,
+    Yaml,
+    /// values in rows, between commas (or semicolons, tabs: `csv::delimiter`)
+    Csv,
+    /// values in rows, between tabs
+    Tsv,
+}
+
+impl Lang {
+    /// Whether its files are shown as a table.
+    pub fn is_table(self) -> bool {
+        matches!(self, Lang::Csv | Lang::Tsv)
+    }
+
+    /// Its name, as a frame around its text is headed.
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::Plain => "text",
+            Lang::Json => "json",
+            Lang::Xml => "xml",
+            Lang::Yaml => "yaml",
+            Lang::Csv => "csv",
+            Lang::Tsv => "tsv",
+        }
+    }
+}
+
+/// The extensions of the pictures the views show (lower case).
+pub const IMAGES: [&str; 15] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "tif", "tiff", "ico", "qoi", "pnm", "pbm", "pgm", "ppm"];
+/// The extensions of the sound files the player plays (lower case).
+pub const AUDIO: [&str; 8] = ["mp3", "wav", "m4a", "ogg", "flac", "webm", "3gp", "aac"];
+
+/// The extension of the file name `name` (a path will do), in lower case; empty: none.
+pub fn extension(name: &str) -> String {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    match file.rsplit_once('.') {
+        // (`.gitignore` has a name and no extension)
+        Some((stem, ext)) if !stem.is_empty() => ext.to_lowercase(),
+        _ => String::new(),
+    }
+}
+
+/// The kind of the file named `name` (a path will do; upper and lower case are the same).
+pub fn kind(name: &str) -> Kind {
+    let ext = extension(name);
+    let ext = ext.as_str();
+    if IMAGES.contains(&ext) {
+        Kind::Image
+    } else if ext == "pdf" {
+        Kind::Pdf
+    } else if AUDIO.contains(&ext) {
+        Kind::Audio
+    } else {
+        match ext {
+            "txt" | "log" => Kind::Text(Lang::Plain),
+            "json" => Kind::Text(Lang::Json),
+            "xml" => Kind::Text(Lang::Xml),
+            "yaml" | "yml" => Kind::Text(Lang::Yaml),
+            "csv" => Kind::Text(Lang::Csv),
+            "tsv" => Kind::Text(Lang::Tsv),
+            _ => Kind::Other,
+        }
+    }
+}
+
+/// Whether `name` is an SVG picture: drawn from its shapes at the size it is shown in.
+pub fn is_svg(name: &str) -> bool {
+    extension(name) == "svg"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file is known by its extension alone, in either case, with or without folders.
+    #[test]
+    fn a_file_is_known_by_its_extension() {
+        assert_eq!(kind("a/Pic.PNG"), Kind::Image);
+        assert_eq!(kind("draw.svg"), Kind::Image);
+        assert_eq!(kind("scan.TIFF"), Kind::Image);
+        assert_eq!(kind("R.pdf"), Kind::Pdf);
+        assert_eq!(kind("a.AAC"), Kind::Audio);
+        assert_eq!(kind("notes.txt"), Kind::Text(Lang::Plain));
+        assert_eq!(kind("run.LOG"), Kind::Text(Lang::Plain));
+        assert_eq!(kind("a\\b.json"), Kind::Text(Lang::Json));
+        assert_eq!(kind("c.yml"), Kind::Text(Lang::Yaml));
+        assert_eq!(kind("c.yaml"), Kind::Text(Lang::Yaml));
+        assert_eq!(kind("feed.xml"), Kind::Text(Lang::Xml));
+        assert_eq!(kind("t.csv"), Kind::Text(Lang::Csv));
+        assert_eq!(kind("t.tsv"), Kind::Text(Lang::Tsv));
+        for other in ["x.zip", "x.md", "x.canvas", "x.py", "x.html", "noext", ".json", "a.b/c", "x.tga"] {
+            assert_eq!(kind(other), Kind::Other, "{other}");
+        }
+        assert!(is_svg("A.SVG") && !is_svg("a.png"));
+        assert_eq!((extension("a.tar.GZ"), extension("dir.x/file"), extension(".hidden")), ("gz".to_string(), String::new(), String::new()));
+    }
+}

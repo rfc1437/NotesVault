@@ -47,6 +47,18 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
     Ok(text)
 }
 
+/// The first `max` bytes of a file of the vault, and whether it has more: of a regular file
+/// only, as `read_text`. For what is shown of a file that is no note (`crate::content`).
+pub fn read_start(path: &Path, max: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::Read as _;
+    let mut bytes = vec![];
+    // (one byte more than is kept tells whether there is more)
+    open_regular(path, fs::OpenOptions::new().read(true), true)?.take(max as u64 + 1).read_to_end(&mut bytes)?;
+    let more = bytes.len() > max;
+    bytes.truncate(max);
+    Ok((bytes, more))
+}
+
 /// Move a file or folder to a place that must be free: what stands there by now is never
 /// replaced, and nothing half-written ever stands there. An error of the kind
 /// `AlreadyExists` where the place is taken.

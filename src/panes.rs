@@ -589,14 +589,13 @@ impl App {
             }
             Tab::Graph => self.graph(ui, acts, p),
             Tab::Web(url) => self.web_view(ui, &url, p),
-            Tab::File(rel) if md::is_media(&rel_str(&rel)) => media::view(ui, &vault.join(&rel), p),
             Tab::File(rel) => {
-                egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(20.0);
-                        ui.add(egui::Image::new(format!("file://{}", vault.join(&rel).display())).max_width(ui.available_width() - 40.0));
-                    });
-                });
+                use notes_core::content::Kind;
+                match notes_core::content::kind(&rel_str(&rel)) {
+                    Kind::Pdf | Kind::Audio => media::view(ui, &vault.join(&rel), p),
+                    Kind::Text(lang) => crate::files::text_view(ui, &vault.join(&rel), lang, size, p),
+                    Kind::Image | Kind::Other => crate::files::image_view(ui, &vault.join(&rel), p),
+                }
             }
             Tab::Base(rel) => {
                 let ix = self.core.vault.base_index();

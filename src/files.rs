@@ -1,0 +1,497 @@
+//! Files that are no notes, shown in the window: a picture with its zoom, and a text file
+//! (`notes_core::content`) as its lines in their colours or as a table. As tabs and as embeds
+//! in notes. Nothing here changes a file: these are views.
+use crate::md::Pal;
+use eframe::egui::{self, Color32, FontId, RichText, Stroke, Vec2, text::LayoutJob, text::TextFormat};
+use notes_core::content::{self, Lang, code::Span, code::Token, csv::Table, text::Doc};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How many characters of a line are shown: a longer one (a file written as one line) is cut.
+const MAX_COLS: usize = 4000;
+/// How many columns of a table are shown.
+const MAX_TABLE_COLS: usize = 200;
+/// How many characters of a value are shown in its cell.
+const MAX_CELL: usize = 200;
+/// A view that was not drawn for this long lets go of its file's text.
+const KEEP: Duration = Duration::from_secs(10);
+
+/// The text of a file as one of its two views shows it, by lines.
+struct Shown {
+    formatted: bool,
+    /// the lines: first byte, byte after the last, of the text shown
+    lines: Vec<(usize, usize)>,
+    /// the coloured parts of each line
+    marks: Vec<Vec<Span>>,
+    /// the characters of the longest line (as far as lines are shown)
+    widest: usize,
+}
+
+struct TextView {
+    doc: Result<Doc, String>,
+    shown: Option<Shown>,
+    /// when it was last drawn
+    seen: Instant,
+}
+
+thread_local! {
+    static TEXTS: RefCell<HashMap<PathBuf, TextView>> = RefCell::new(HashMap::new());
+    /// the files shown as they are written, not formatted or as a table (until the app ends)
+    static RAW: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
+    /// the pictures shown at a size chosen (1.0: a pixel a point); the others fit their pane
+    static ZOOM: RefCell<HashMap<PathBuf, f32>> = RefCell::new(HashMap::new());
+}
+
+/// Let go of the text of the files that are no longer shown. Call after drawing a frame.
+pub fn gc(ctx: &egui::Context) {
+    TEXTS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|_, v| v.seen.elapsed() < KEEP);
+        if !m.is_empty() {
+            ctx.request_repaint_after(KEEP);
+        }
+    });
+}
+
+/// The file changed on disk: read it anew the next time it is shown.
+pub fn forget(path: &Path) {
+    TEXTS.with(|m| m.borrow_mut().remove(path));
+}
+
+/// Show the file as it is written, or formatted (as a table) again: the other of its views.
+pub fn toggle_raw(path: &Path) {
+    set_raw(path, !is_raw(path));
+}
+
+fn is_raw(path: &Path) -> bool {
+    RAW.with(|r| r.borrow().contains(path))
+}
+
+fn set_raw(path: &Path, raw: bool) {
+    RAW.with(|r| {
+        let mut r = r.borrow_mut();
+        if raw {
+            r.insert(path.to_path_buf());
+        } else {
+            r.remove(path);
+        }
+    });
+}
+
+/// The colour of a part of a text file in the palette `p`: those of a script, by what the
+/// part is there.
+fn token_color(t: Token, p: &Pal) -> Color32 {
+    use notes_script::highlight::Kind;
+    crate::scripts::syntax_color(
+        match t {
+            Token::Keyword => Kind::Keyword,
+            Token::String => Kind::String,
+            Token::Number => Kind::Number,
+            Token::Comment => Kind::Comment,
+            Token::Name => Kind::Def,
+            Token::Meta => Kind::Decorator,
+        },
+        p,
+    )
+}
+
+/// A line of a text file in the fixed-width font, its parts (`marks`: bytes of the line) in
+/// their colours. A line longer than `MAX_COLS` characters is cut, with `…` for the rest.
+fn line_job(line: &str, marks: &[Span], size: f32, p: &Pal) -> LayoutJob {
+    let format = |color: Color32| TextFormat { font_id: FontId::monospace(size), color, ..Default::default() };
+    // (only a long line is counted through)
+    let cut = if line.len() > MAX_COLS { line.char_indices().nth(MAX_COLS).map(|(i, _)| i) } else { None };
+    let end = cut.unwrap_or(line.len());
+    let mut job = LayoutJob::default();
+    let mut at = 0;
+    for &(a, b, token) in marks {
+        let (a, b) = (a.min(end), b.min(end));
+        // (never back, and never inside a character: a part is appended once)
+        if a < at || b <= a || !line.is_char_boundary(a) || !line.is_char_boundary(b) {
+            continue;
+        }
+        job.append(&line[at..a], 0.0, format(p.text));
+        job.append(&line[a..b], 0.0, format(token_color(token, p)));
+        at = b;
+    }
+    job.append(&line[at..end], 0.0, format(p.text));
+    if cut.is_some() {
+        job.append(" …", 0.0, format(p.faint));
+    }
+    job.wrap.max_width = f32::INFINITY;
+    job
+}
+
+impl Shown {
+    fn of(doc: &Doc, formatted: bool) -> Shown {
+        let text = doc.text(formatted);
+        // (the line break at the end of the file makes no empty line)
+        let body = text.strip_suffix('\n').unwrap_or(text);
+        let mut lines = Vec::new();
+        let mut at = 0;
+        for l in body.split('\n') {
+            lines.push((at, at + l.len()));
+            at += l.len() + 1;
+        }
+        let widest = lines.iter().map(|(a, b)| (b - a).min(MAX_COLS + 2)).max().unwrap_or(0);
+        let marks = content::code::by_line(text, &content::code::spans(doc.lang, text));
+        Shown { formatted, lines, marks, widest }
+    }
+}
+
+/// The lines of `doc` in the view `shown`, numbered, only those in sight laid out.
+fn code_ui(ui: &mut egui::Ui, id: &Path, doc: &Doc, shown: &Shown, size: f32, p: &Pal, max_h: Option<f32>) {
+    let text = doc.text(shown.formatted);
+    let font = FontId::monospace(size);
+    let (row_h, char_w) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
+    let digits = shown.lines.len().to_string().len();
+    let gutter = (digits as f32 + 2.0) * char_w;
+    let mut area = egui::ScrollArea::both().id_salt(("text", id)).auto_shrink([false, max_h.is_some()]);
+    if let Some(h) = max_h {
+        area = area.max_height(h);
+    }
+    area.show_rows(ui, row_h, shown.lines.len(), |ui, rows| {
+        // as wide as the longest line, so that the bar below scrolls over all of them
+        ui.set_min_width(gutter + (shown.widest as f32 + 2.0) * char_w);
+        for i in rows {
+            let (a, b) = shown.lines[i];
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.set_height(row_h);
+                let number = RichText::new(format!("{:>digits$}  ", i + 1)).font(font.clone()).color(p.faint);
+                // (the numbers are no text of the file: a selection leaves them out)
+                ui.add(egui::Label::new(number).selectable(false));
+                let marks = shown.marks.get(i).map_or(&[][..], Vec::as_slice);
+                ui.add(egui::Label::new(line_job(&text[a..b], marks, size, p)).wrap_mode(egui::TextWrapMode::Extend));
+            });
+        }
+    });
+}
+
+/// What a cell shows of a value: its first line, cut where it is long.
+fn cell_text(value: &str) -> String {
+    let first = value.lines().next().unwrap_or("");
+    let cut = first.char_indices().nth(MAX_CELL).map(|(i, _)| i);
+    match cut {
+        Some(i) => format!("{}…", &first[..i]),
+        None if first.len() < value.trim_end().len() => format!("{first} …"),
+        None => first.to_string(),
+    }
+}
+
+/// The table of a CSV file: its first row as the head, the others numbered under it, only
+/// those in sight laid out.
+fn table_ui(ui: &mut egui::Ui, id: &Path, t: &Table, size: f32, p: &Pal, max_h: Option<f32>) {
+    use egui_extras::{Column, TableBuilder};
+    let cols = t.cols.min(MAX_TABLE_COLS);
+    let row_h = ui.fonts_mut(|f| f.row_height(&FontId::proportional(size))) + 6.0;
+    let cell = |row: &[String], c: usize| row.get(c).map(|v| cell_text(v)).unwrap_or_default();
+    egui::ScrollArea::horizontal().id_salt(("table", id)).auto_shrink([false, max_h.is_some()]).show(ui, |ui| {
+        let mut tb = TableBuilder::new(ui)
+            .id_salt(("table rows", id))
+            .striped(true)
+            .resizable(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::auto().at_least(28.0))
+            .columns(Column::auto().at_least(40.0).at_most(420.0).clip(true), cols);
+        tb = match max_h {
+            Some(h) => tb.max_scroll_height(h).auto_shrink([false, true]),
+            None => tb.auto_shrink([false, false]),
+        };
+        let head = t.rows.first().map(Vec::as_slice).unwrap_or_default();
+        tb.header(row_h + 2.0, |mut h| {
+            h.col(|_| {});
+            for c in 0..cols {
+                h.col(|ui| {
+                    ui.add(egui::Label::new(crate::md::bold(RichText::new(cell(head, c)).size(size))).truncate());
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(row_h, t.rows.len().saturating_sub(1), |mut row| {
+                let i = row.index() + 1;
+                row.col(|ui| {
+                    ui.add(egui::Label::new(RichText::new(i.to_string()).size(size * 0.85).color(p.faint)).selectable(false));
+                });
+                for c in 0..cols {
+                    row.col(|ui| {
+                        ui.add(egui::Label::new(RichText::new(cell(&t.rows[i], c)).size(size)).truncate());
+                    });
+                }
+            });
+        });
+    });
+}
+
+/// A text file: a line that says what it is and offers its two views, then its lines or its
+/// table. `max_h`: no higher than this (embedded in a note).
+fn text_ui(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal, max_h: Option<f32>) {
+    let tr = crate::i18n::tr;
+    TEXTS.with(|m| {
+        let mut m = m.borrow_mut();
+        // ponytail: read, formatted and coloured here, in the frame that first shows it (at
+        // most `text::MAX_BYTES`); move it to a thread like the PDF's if large files stall
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| TextView { doc: content::read_text(path, lang), shown: None, seen: Instant::now() });
+        v.seen = Instant::now();
+        let doc = match &v.doc {
+            Ok(doc) => doc,
+            Err(e) => {
+                ui.label(RichText::new(e).color(p.muted));
+                return;
+            }
+        };
+        let raw = is_raw(path);
+        let table = doc.table.as_ref().filter(|_| !raw);
+        ui.horizontal(|ui| {
+            let small = |s: String| RichText::new(s).size(12.5).color(p.muted);
+            let what = match table {
+                Some(t) => tr("{} rows").replace("{}", &t.rows.len().saturating_sub(1).to_string()),
+                None => tr("{} lines").replace("{}", &content::text::lines(doc.text(!raw)).len().to_string()),
+            };
+            ui.label(small(format!("{} · {what} · {}", doc.lang.name().to_uppercase(), doc.encoding.name())));
+            if doc.has_views() {
+                ui.add_space(8.0);
+                let formatted = if doc.table.is_some() { "Table" } else { "Formatted" };
+                if ui.add(egui::Button::selectable(!raw, RichText::new(tr(formatted)).size(12.5))).clicked() {
+                    set_raw(path, false);
+                }
+                if ui.add(egui::Button::selectable(raw, RichText::new(tr("As in file")).size(12.5))).clicked() {
+                    set_raw(path, true);
+                }
+            }
+            if doc.truncated {
+                ui.add_space(8.0);
+                ui.label(small(tr("Only the first {} MB of this file are shown.").replace("{}", &(content::text::MAX_BYTES >> 20).to_string())));
+            }
+        });
+        if doc.raw.is_empty() {
+            ui.label(RichText::new(tr("This file is empty.")).color(p.muted));
+            return;
+        }
+        match table {
+            Some(t) => {
+                if t.cols > MAX_TABLE_COLS {
+                    ui.label(RichText::new(tr("Only the first {} columns are shown.").replace("{}", &MAX_TABLE_COLS.to_string())).size(12.5).color(p.muted));
+                }
+                table_ui(ui, path, t, size, p, max_h);
+            }
+            None => {
+                if v.shown.as_ref().is_none_or(|s| s.formatted == raw) {
+                    v.shown = Some(Shown::of(doc, !raw));
+                }
+                if let Some(shown) = &v.shown {
+                    code_ui(ui, path, doc, shown, size, p, max_h);
+                }
+            }
+        }
+    });
+}
+
+/// A text file as a whole tab.
+pub fn text_view(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal) {
+    egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 0 }).show(ui, |ui| text_ui(ui, path, lang, size, p, None));
+}
+
+/// `![[data.json]]` / `![[table.csv]]` inside a note: the file in a frame that scrolls.
+pub fn text_embed(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal) {
+    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).size(12.5).color(p.muted));
+        // (each embed of a file in its own scroll place, wherever it stands)
+        ui.push_id(ui.next_auto_id(), |ui| text_ui(ui, path, lang, size * 0.95, p, Some(360.0)));
+    });
+}
+
+/// The zoom a click on − or + gives from `now`: a step, within what can be shown (`most`).
+fn zoom_step(now: f32, up: bool, most: f32) -> f32 {
+    (if up { now * 1.25 } else { now / 1.25 }).clamp(0.05, most.max(0.05))
+}
+
+/// A picture as a whole tab: at the size that fits the pane (never larger than it is), or at
+/// the zoom chosen, with bars to move it where it is larger than the pane.
+pub fn image_view(ui: &mut egui::Ui, path: &Path, p: &Pal) {
+    let tr = crate::i18n::tr;
+    let uri = format!("file://{}", path.display());
+    // its size, once it is read (an SVG: the size it gives itself)
+    let natural = ui.ctx().try_load_texture(&uri, egui::TextureOptions::default(), egui::load::SizeHint::default()).ok().and_then(|t| t.size()).filter(|n| n.x >= 1.0 && n.y >= 1.0);
+    let zoom = ZOOM.with(|z| z.borrow().get(path).copied());
+    let room = (ui.available_size() - Vec2::new(40.0, 70.0)).max(Vec2::splat(40.0));
+    let fit = natural.map_or(1.0, |n| (room.x / n.x).min(room.y / n.y).min(1.0));
+    // an SVG is drawn anew at the size shown: no larger than a texture can be
+    let most = match natural {
+        Some(n) if content::is_svg(&path.to_string_lossy()) => (ui.ctx().input(|i| i.max_texture_side) as f32 / ui.ctx().pixels_per_point() / n.x.max(n.y)).min(16.0),
+        _ => 16.0,
+    };
+    let mut set = None;
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        if let Some(n) = natural {
+            ui.label(RichText::new(format!("{:.0} × {:.0}", n.x, n.y)).size(12.5).color(p.muted));
+            let now = zoom.unwrap_or(fit);
+            if ui.small_button("−").on_hover_text(tr("Zoom out")).clicked() {
+                set = Some(Some(zoom_step(now, false, most)));
+            }
+            ui.label(RichText::new(format!("{:.0}%", now * 100.0)).size(12.5));
+            if ui.small_button("+").on_hover_text(tr("Zoom in")).clicked() {
+                set = Some(Some(zoom_step(now, true, most)));
+            }
+            if ui.add(egui::Button::selectable(zoom.is_none(), RichText::new(tr("Fit")).size(12.5))).clicked() {
+                set = Some(None);
+            }
+            if ui.add(egui::Button::selectable(zoom == Some(1.0), RichText::new("100%").size(12.5))).clicked() {
+                set = Some(Some(1.0f32.min(most)));
+            }
+        }
+    });
+    if let Some(z) = set {
+        ZOOM.with(|m| match z {
+            Some(z) => m.borrow_mut().insert(path.to_path_buf(), z),
+            None => m.borrow_mut().remove(path),
+        });
+    }
+    egui::ScrollArea::both().id_salt(("image", path)).auto_shrink(false).show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space(12.0);
+            let image = egui::Image::new(uri);
+            match (zoom, natural) {
+                (Some(z), Some(n)) => ui.add(image.fit_to_exact_size(n * z)),
+                _ => ui.add(image.max_size(room)),
+            };
+            ui.add_space(12.0);
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nv-gui-files-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d.canonicalize().unwrap()
+    }
+
+    /// All that is shown in a frame of `add`, as the labels have it.
+    fn texts(add: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut add = add;
+        let mut seen = vec![];
+        // (twice: a table sizes its columns in the first frame)
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 600.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| add(ui));
+            out.textures_delta.clear();
+            seen.clear();
+            out.shapes.iter().for_each(|s| collect(&s.shape, &mut seen));
+        }
+        seen
+    }
+
+    /// The texts of a shape, also of those it holds.
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+
+    /// A line is shown whole, its parts in their colours and the rest as text; a line too
+    /// long is cut at a character.
+    #[test]
+    fn a_line_is_coloured_and_cut() {
+        let p = crate::md::pal(true);
+        let line = "\"ü\": 12";
+        let job = line_job(line, &[(0, 4, Token::Name), (6, 8, Token::Number)], 14.0, &p);
+        assert_eq!(job.text, line);
+        let color = |at: usize| job.sections.iter().find(|s| s.byte_range.start.0 <= at && at < s.byte_range.end.0).unwrap().format.color;
+        assert_eq!((color(4), color(0) != p.text, color(6) != p.text, color(0) != color(6)), (p.text, true, true, true));
+        // marks that are out of order, inside a character or past the end colour nothing wrongly
+        assert_eq!(line_job(line, &[(6, 8, Token::Number), (0, 2, Token::Name), (2, 99, Token::String)], 14.0, &p).text, line);
+        let long = "é".repeat(MAX_COLS + 50);
+        let cut = line_job(&long, &[(0, long.len(), Token::String)], 14.0, &p).text;
+        assert_eq!((cut.chars().count(), cut.ends_with(" …")), (MAX_COLS + 2, true));
+    }
+
+    /// A JSON file is shown formatted, line by line, and as it is in the file once that is
+    /// asked for; a change of the file is read when it is forgotten.
+    #[test]
+    fn a_text_file_is_shown_in_both_views() {
+        let d = dir("json");
+        let path = d.join("data.json");
+        std::fs::write(&path, "{\"name\":\"Ada\",\"n\":[1,2]}").unwrap();
+        let p = crate::md::pal(false);
+        let seen = texts(|ui| text_view(ui, &path, Lang::Json, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "  \"name\": \"Ada\","), "{seen:?}");
+        assert!(seen.iter().any(|t| t.contains("JSON") && t.contains("7 lines") && t.contains("UTF-8")), "{seen:?}");
+        assert!(seen.iter().any(|t| t == "Formatted") && seen.iter().any(|t| t == "As in file"), "{seen:?}");
+        toggle_raw(&path);
+        let seen = texts(|ui| text_view(ui, &path, Lang::Json, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "{\"name\":\"Ada\",\"n\":[1,2]}") && seen.iter().any(|t| t.contains("1 lines")), "{seen:?}");
+        toggle_raw(&path);
+        std::fs::write(&path, "[]").unwrap();
+        forget(&path);
+        let seen = texts(|ui| text_view(ui, &path, Lang::Json, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "[]") && !seen.iter().any(|t| t == "Formatted"), "{seen:?}");
+        forget(&path);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A CSV file is a table under its first row; as it is in the file, it is its lines. A
+    /// file that is no text, or is empty, says so.
+    #[test]
+    fn a_csv_file_is_a_table() {
+        let d = dir("csv");
+        let (csv, bin, empty) = (d.join("t.csv"), d.join("b.txt"), d.join("e.txt"));
+        std::fs::write(&csv, "name;city\nAda;\"London\nUK\"\nBob;Paris\n").unwrap();
+        std::fs::write(&bin, [0u8, 0, 0, 0, 1]).unwrap();
+        std::fs::write(&empty, "").unwrap();
+        let p = crate::md::pal(false);
+        let seen = texts(|ui| text_view(ui, &csv, Lang::Csv, 14.0, &p));
+        for want in ["name", "city", "Ada", "London …", "Bob", "Paris", "Table"] {
+            assert!(seen.iter().any(|t| t == want), "{want}: {seen:?}");
+        }
+        assert!(seen.iter().any(|t| t.contains("2 rows")), "{seen:?}");
+        toggle_raw(&csv);
+        let seen = texts(|ui| text_view(ui, &csv, Lang::Csv, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "name;city") && seen.iter().any(|t| t.contains("4 lines")), "{seen:?}");
+        toggle_raw(&csv);
+        let seen = texts(|ui| text_view(ui, &bin, Lang::Plain, 14.0, &p));
+        assert_eq!(seen, ["This file is no text: it is not shown."]);
+        let seen = texts(|ui| text_view(ui, &empty, Lang::Plain, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "This file is empty."), "{seen:?}");
+        [&csv, &bin, &empty].into_iter().for_each(|f| forget(f));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A text file and an SVG picture of the vault open in a tab of the app: neither is
+    /// handed to another program.
+    #[test]
+    fn text_files_and_svg_open_in_the_app() {
+        use notes_core::workspace::Tab;
+        let d = dir("open");
+        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
+            std::fs::write(d.join(name), text).unwrap();
+        }
+        let mut app = crate::App::new();
+        app.core.sessions.clear();
+        assert!(app.switch_vault(d.clone()));
+        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "draw.svg"] {
+            app.open(name.into(), false);
+            assert_eq!((app.tab(), app.error.is_none()), (Tab::File(name.into()), true), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// What a cell shows of a long or many-lined value, and the steps of the zoom.
+    #[test]
+    fn cells_and_zoom_steps_stay_within_bounds() {
+        assert_eq!((cell_text("a"), cell_text("a\nb"), cell_text("a\n"), cell_text("")), ("a".to_string(), "a …".to_string(), "a".to_string(), String::new()));
+        assert_eq!(cell_text(&"ü".repeat(MAX_CELL + 5)).chars().count(), MAX_CELL + 1);
+        assert_eq!((zoom_step(1.0, true, 16.0), zoom_step(1.0, false, 16.0), zoom_step(15.0, true, 16.0), zoom_step(0.05, false, 16.0), zoom_step(1.0, true, 1.1)), (1.25, 0.8, 16.0, 0.05, 1.1));
+    }
+}

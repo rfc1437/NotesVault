@@ -1,6 +1,6 @@
 [package]
 name = "notes-vault"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "A fast, local-first Markdown notes app with wiki links, graph view and canvas"
 license = "MIT"
@@ -17,15 +17,18 @@ timing-tests = []
 
 [dependencies]
 notes-core.workspace = true
+# the files that are no notes: their kinds, their text, and the pages of a PDF as pixels
+notes-content = { workspace = true, features = ["render"] }
 # the terminal frontend (`--tui`); no window is made for it
 notes-tui.workspace = true
 notes-script.workspace = true
 # the agent of the vault, shown in the right sidebar
 notes-agent.workspace = true
 eframe = { version = "0.37.0", features = ["persistence"] }
-egui_extras = { version = "0.37.0", features = ["datepicker", "file", "http", "image", "serde"] }
-hayro.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# (`svg_text`: SVG pictures, their text in the fonts of the system)
+egui_extras = { version = "0.37.0", features = ["datepicker", "file", "http", "image", "serde", "svg_text"] }
+# the formats of the pictures shown (`notes_content::IMAGES`)
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico", "qoi", "pnm"] }
 jiff.workspace = true
 notify.workspace = true
 png = "0.18"
@@ -66,14 +69,14 @@ opt-level = 3
 winresource = "0.1.34"
 
 [workspace]
-members = ["crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent"]
+members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent"]
 # the patched editor (`[patch.crates-io]` below) is third-party code kept in the repo, not ours
 exclude = ["vendor/edtui"]
 # `cargo build` makes all three programs (the window's, `notes-vault-tui`, and
 # `notes-vault-script`, which runs the scripts of a vault for both), `cargo test` tests all
-# six crates; `cargo run` starts the window (`default-run`), which finds the script runner
+# seven crates; `cargo run` starts the window (`default-run`), which finds the script runner
 # next to itself once `cargo build` made it
-default-members = [".", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent"]
+default-members = [".", "crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent"]
 
 # Clippy's findings are errors, not warnings, in all of them (`[lints] workspace = true`);
 # the commit gate (AGENTS.md) runs clippy with `-D warnings` on top, for the compiler's own
@@ -82,6 +85,8 @@ all = { level = "deny", priority = -1 }
 
 [workspace.dependencies]
 notes-core = { path = "crates/notes-core" }
+# the files of a vault that are no notes: kinds, text formats, the pages of a PDF
+notes-content = { path = "crates/notes-content" }
 notes-tui = { path = "crates/notes-tui" }
 # the scripts of a vault: their runs and the `vault` module (the program that runs them,
 # `crates/notes-script-runner`, is no dependency of anything: Monty is linked into it alone)

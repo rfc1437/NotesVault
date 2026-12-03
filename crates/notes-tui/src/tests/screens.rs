@@ -528,3 +528,59 @@ fn no_color_means_no_colour() {
     let c = cells(&app);
     assert!(c.iter().any(|c| c.fg == Color::Cyan) && c.iter().all(|c| !matches!(c.fg, Color::Rgb(..)) && !matches!(c.bg, Color::Rgb(..))));
 }
+
+/// A text file that is no note is read in the terminal: JSON formatted, and as it is in the
+/// file after `v`; CSV as a table; either embedded in a note under its name. A change of the
+/// file on disk is read again.
+#[test]
+fn text_files_are_read_in_the_terminal() {
+    let long = "line\n".repeat(crate::read::FILE_LINES + 3);
+    let files = [
+        ("Note.md", "see\n\n![[data.json]]\n\n![[t.csv]]\n"),
+        ("data.json", "{\"name\":\"Ada\",\"n\":[1,2]}"),
+        ("t.csv", "name;city\nAda;London\nBob;Paris\n"),
+        ("c.yml", "key: 1 # why\n"),
+        ("bin.txt", "\0\0\0\u{1}\u{2}"),
+        ("long.txt", long.as_str()),
+    ];
+    let (d, mut app) = app("textfiles", &files, 80, 24);
+    app.left = false;
+    app.run(Command::Open { rel: "data.json".into(), new_tab: false });
+    assert_eq!(app.core.ws.tab(), Tab::File("data.json".into()));
+    let s = screen(&app);
+    assert!(s.contains("data.json") && s.contains("JSON · 7 lines · UTF-8") && s.contains("\"name\": \"Ada\",") && s.contains("v shows it as in the file"), "{s}");
+    assert!(!s.contains("cannot show") && app.msg.is_none(), "{s}");
+    typ(&mut app, "v");
+    let s = screen(&app);
+    assert!(s.contains("{\"name\":\"Ada\",\"n\":[1,2]}") && s.contains("JSON · 1 lines") && s.contains("v shows it formatted"), "{s}");
+    typ(&mut app, "v");
+    assert!(screen(&app).contains("JSON · 7 lines"));
+    // a table, and its lines
+    app.run(Command::Open { rel: "t.csv".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("CSV · 2 rows") && s.contains("v shows it as in the file"), "{s}");
+    assert!(s.lines().any(|l| l.contains("name") && l.contains('│') && l.contains("city")) && s.lines().any(|l| l.contains("Ada") && l.contains('│') && l.contains("London")), "{s}");
+    typ(&mut app, "v");
+    let s = screen(&app);
+    assert!(s.contains("name;city") && s.contains("CSV · 3 lines") && s.contains("v shows it as a table"), "{s}");
+    // YAML has one view: nothing to switch to
+    app.run(Command::Open { rel: "c.yml".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("YAML · 1 lines · UTF-8") && s.contains("key: 1 # why") && !s.contains("v shows"), "{s}");
+    // embedded in a note, under their names
+    app.run(Command::Open { rel: "Note.md".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("▤ data.json") && s.contains("\"name\": \"Ada\",") && s.contains("▤ t.csv") && s.lines().any(|l| l.contains("Bob") && l.contains("Paris")), "{s}");
+    // the file changed on disk: its page is read again
+    std::fs::write(d.vault().join("data.json"), "[true]").unwrap();
+    app.take_in(vec![Effect::FileChanged("data.json".into())]);
+    app.run(Command::Open { rel: "data.json".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("true") && !s.contains("Ada"), "{s}");
+    // a file that is no text says so, and one too long to list says what it leaves out
+    app.run(Command::Open { rel: "bin.txt".into(), new_tab: false });
+    assert!(screen(&app).contains("This file is no text: it is not shown."), "{}", screen(&app));
+    app.run(Command::Open { rel: "long.txt".into(), new_tab: false });
+    typ(&mut app, "G");
+    assert!(screen(&app).contains("3 more lines are not shown here."), "{}", screen(&app));
+}

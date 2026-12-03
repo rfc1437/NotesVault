@@ -8,7 +8,7 @@ use notes_script::State;
 use notes_script::highlight::Kind;
 
 /// The colour of a part of a script (`notes_script::highlight`) in the palette `p`.
-fn syntax_color(kind: Kind, p: &Pal) -> Color32 {
+pub(crate) fn syntax_color(kind: Kind, p: &Pal) -> Color32 {
     // ponytail: strings, numbers and names are one green, orange and blue for all light and
     // one for all dark themes; give `Pal` colours of its own for them if a theme asks for it
     let dark = [p.bg.r(), p.bg.g(), p.bg.b()].into_iter().map(u32::from).sum::<u32>() < 384;

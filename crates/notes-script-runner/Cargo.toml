@@ -1,6 +1,6 @@
 [package]
 name = "notes-script-runner"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "The program that runs the Python scripts of a Notes Vault vault, in a sandbox"
 license = "MIT"

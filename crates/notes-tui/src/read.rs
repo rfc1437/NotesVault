@@ -259,6 +259,64 @@ pub fn script_page(vault: &Vault, rel: &Path, text: &str, running: bool, width: 
     b.page
 }
 
+/// How many lines of a text file a page lists, and how many rows of its table: the page is
+/// laid out whole. The window shows all of them.
+pub const FILE_LINES: usize = 5000;
+pub const FILE_ROWS: usize = 1000;
+/// How many lines, and rows, of a text file embedded in a note are shown.
+const EMBED_LINES: usize = 30;
+const EMBED_ROWS: usize = 15;
+/// How many characters of a line of a text file are shown.
+const LINE_CHARS: usize = 2000;
+
+/// The text file `rel` (`doc`: what was read of it, or why nothing was) as it is read: its
+/// name, what it is and the key for its other view, then its lines as code or its table.
+/// `raw`: as it is in the file, not formatted or as a table.
+pub fn file_page(vault: &Vault, rel: &Path, doc: &Result<notes_core::content::text::Doc, String>, raw: bool, width: usize, theme: Theme, docs: DocText) -> Page {
+    let tr = notes_core::i18n::tr;
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
+    let title = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
+    let doc = match doc {
+        Ok(doc) => doc,
+        Err(e) => {
+            b.emit(&[piece(e, theme.error(), None)], vec![], vec![]);
+            return b.page;
+        }
+    };
+    let table = doc.table.as_ref().filter(|_| !raw);
+    let what = match table {
+        Some(t) => tr("{} rows").replace("{}", &t.rows.len().saturating_sub(1).to_string()),
+        None => tr("{} lines").replace("{}", &notes_core::content::text::lines(doc.text(!raw)).len().to_string()),
+    };
+    let mut head = format!("{} · {what} · {}", doc.lang.name().to_uppercase(), doc.encoding.name());
+    if doc.has_views() {
+        let other = if raw && doc.table.is_some() {
+            tr("v shows it as a table")
+        } else if raw {
+            tr("v shows it formatted")
+        } else {
+            tr("v shows it as in the file")
+        };
+        head.push_str(&format!(" — {other}"));
+    }
+    b.emit(&[piece(&head, theme.dim(), None)], vec![], vec![]);
+    if doc.truncated {
+        let p = [piece(&tr("Only the first {} MB of this file are shown.").replace("{}", &(notes_core::content::text::MAX_BYTES >> 20).to_string()), theme.dim(), None)];
+        b.emit(&p, vec![], vec![]);
+    }
+    b.blank_line();
+    if doc.raw.is_empty() {
+        b.emit(&[piece(tr("This file is empty."), theme.dim(), None)], vec![], vec![]);
+        return b.page;
+    }
+    match table {
+        Some(t) => b.file_table(t, FILE_ROWS),
+        None => b.file_lines(doc.lang, doc.text(!raw), FILE_LINES),
+    }
+    b.page
+}
+
 /// What the last run of the script `rel` printed (`run`; none: it was not run yet), as
 /// Markdown, under how the run stands and the keys for it. Links in it are followed as in a
 /// note; a task box or a property in it belongs to no note, and is only shown.
@@ -1047,6 +1105,66 @@ impl Builder<'_> {
         self.raw(vec![Span::styled(format!("╰{}", "─".repeat(inner + 1)), th.dim())]);
     }
 
+    /// The first `limit` lines of the text file `text` in a frame headed with its language,
+    /// as `code` shows a block, each part in the colour of what it is in `lang`; a line under
+    /// the frame says how many lines it leaves out.
+    fn file_lines(&mut self, lang: notes_core::content::Lang, text: &str, limit: usize) {
+        use notes_core::content::{code, text::lines};
+        let th = self.theme;
+        let all = lines(text);
+        let marks = code::by_line(text, &code::spans(lang, text));
+        let inner = self.width.saturating_sub(width(&self.pre) + 2).max(1);
+        let head = format!("╭─ {} ", lang.name());
+        self.raw(vec![Span::styled(format!("{head}{}", "─".repeat((inner + 2).saturating_sub(cols(&head)))), th.dim())]);
+        for (i, l) in all.iter().enumerate().take(limit) {
+            // (a line too long for a terminal is cut at a character, and says so)
+            let cut = if l.len() > LINE_CHARS { l.char_indices().nth(LINE_CHARS).map(|(at, _)| at) } else { None };
+            let shown = &l[..cut.unwrap_or(l.len())];
+            let chars = |byte: usize| shown[..byte.min(shown.len())].chars().count();
+            let whole = |m: &&(usize, usize, code::Token)| m.0 < shown.len() && shown.is_char_boundary(m.0) && shown.is_char_boundary(m.1.min(shown.len()));
+            let mine: Vec<(usize, usize, Style)> = marks.get(i).map_or(vec![], |m| m.iter().filter(whole).map(|m| (chars(m.0), chars(m.1), th.token(m.2))).collect());
+            match cut {
+                Some(_) => self.code_line(&format!("{shown} …"), inner, &mine),
+                None => self.code_line(shown, inner, &mine),
+            }
+        }
+        self.raw(vec![Span::styled(format!("╰{}", "─".repeat(inner + 1)), th.dim())]);
+        if all.len() > limit {
+            let more = notes_core::i18n::tr("{} more lines are not shown here.").replace("{}", &(all.len() - limit).to_string());
+            self.emit(&[piece(&more, th.dim(), None)], vec![], vec![]);
+        }
+    }
+
+    /// The table of a CSV file: its first row as the head, then its first `limit` rows, in as
+    /// many columns as the width has room for; lines under it say what it leaves out. A value
+    /// is shown as it is written (no Markdown is read in it), its first line only.
+    fn file_table(&mut self, t: &notes_core::content::csv::Table, limit: usize) {
+        let th = self.theme;
+        let tr = notes_core::i18n::tr;
+        // (a column needs some room, and the bar before it)
+        let cols = t.cols.min((self.width.saturating_sub(width(&self.pre)) / 9).max(1));
+        let cell = |v: &str| {
+            let first = v.lines().next().unwrap_or("");
+            let cut = first.char_indices().nth(200).map(|(at, _)| at);
+            match cut {
+                Some(at) => format!("{}…", &first[..at]),
+                None if first.len() < v.trim_end().len() => format!("{first} …"),
+                None => first.to_string(),
+            }
+        };
+        let style = |r: usize| if r == 0 { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() };
+        let cells: Vec<Vec<Vec<Piece>>> = t.rows.iter().take(limit + 1).enumerate().map(|(r, row)| (0..cols).map(|c| vec![piece(&cell(row.get(c).map_or("", String::as_str)), style(r), None)]).collect()).collect();
+        self.table_of(cells, cols, t.rows.len() > 1);
+        if t.rows.len() > limit + 1 {
+            let more = tr("{} more rows are not shown here.").replace("{}", &(t.rows.len() - limit - 1).to_string());
+            self.emit(&[piece(&more, th.dim(), None)], vec![], vec![]);
+        }
+        if t.cols > cols {
+            let more = tr("Only the first {} columns are shown.").replace("{}", &cols.to_string());
+            self.emit(&[piece(&more, th.dim(), None)], vec![], vec![]);
+        }
+    }
+
     /// `![[target]]`: a note in place (with a bar, under its name), or a line naming what is
     /// embedded where the terminal cannot show it.
     fn embed(&mut self, target: &str, file: &str, frag: Option<&str>, depth: u8) {
@@ -1073,6 +1191,21 @@ impl Builder<'_> {
             Embedded::Image => self.placeholder("image", &name),
             Embedded::Pdf => self.placeholder("PDF", &name),
             Embedded::Audio => self.placeholder("audio", &name),
+            // a text file: its first lines, or the first rows of its table, under its name
+            Embedded::Text => {
+                let read = rel.as_deref().and_then(|r| Some((self.vault.folder()?.join(r), notes_core::content::text_lang(r)?))).map(|(at, lang)| notes_core::content::read_text(&at, lang));
+                match read {
+                    Some(Ok(doc)) if !doc.raw.is_empty() => {
+                        let i = self.link(Target::Wiki(target.to_string()));
+                        self.emit(&[piece(&format!("▤ {name}"), th.accent().add_modifier(Modifier::BOLD), Some(i))], vec![], vec![]);
+                        match &doc.table {
+                            Some(t) => self.file_table(t, EMBED_ROWS),
+                            None => self.file_lines(doc.lang, doc.text(true), EMBED_LINES),
+                        }
+                    }
+                    _ => self.placeholder("file", &name),
+                }
+            }
             Embedded::Canvas if depth >= EMBED_DEPTH => self.placeholder("canvas", &name),
             Embedded::Canvas => match rel.as_deref().and_then(|r| (self.docs)(r)).and_then(|t| notes_core::canvas::canvas_doc(&t)) {
                 Some(doc) => {
@@ -1125,13 +1258,22 @@ impl Builder<'_> {
     /// A table in columns: each as wide as its widest cell where the width allows, else the
     /// widest ones narrower (their cells wrapped); the header bold, a rule under it.
     fn table(&mut self, rows: &[Vec<String>], all: &[&str]) {
-        let th = self.theme;
         let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
         if cols == 0 {
             return;
         }
         let cells: Vec<Vec<Vec<Piece>>> =
             rows.iter().enumerate().map(|(r, row)| (0..cols).map(|c| self.inline(row.get(c).map_or("", String::as_str), if r == 0 { Style::new().add_modifier(Modifier::BOLD) } else { Style::new() }, all)).collect()).collect();
+        self.table_of(cells, cols, rows.len() > 1);
+    }
+
+    /// The rows of a table whose cells are `cells` (`cols` in each row), laid out in columns;
+    /// `ruled`: a rule stands under the first row.
+    fn table_of(&mut self, cells: Vec<Vec<Vec<Piece>>>, cols: usize, ruled: bool) {
+        let th = self.theme;
+        if cols == 0 {
+            return;
+        }
         let natural = |c: usize| cells.iter().map(|row| pieces_width(&row[c])).max().unwrap_or(0).max(1);
         let mut colw: Vec<usize> = (0..cols).map(natural).collect();
         let avail = self.width.saturating_sub(width(&self.pre) + 3 * (cols - 1)).max(cols * 3);
@@ -1188,7 +1330,7 @@ impl Builder<'_> {
                 self.row(line);
             }
             self.page.texts.extend(texts.into_iter().filter(|t| !t.segs.is_empty()));
-            if r == 0 && rows.len() > 1 {
+            if r == 0 && ruled {
                 let rule: Vec<String> = colw.iter().map(|w| "─".repeat(*w)).collect();
                 self.raw(vec![Span::styled(rule.join("─┼─"), th.dim())]);
             }

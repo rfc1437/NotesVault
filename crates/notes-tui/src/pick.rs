@@ -402,6 +402,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Search current file", Act::Find),
         ("Fold all headings and lists", Act::FoldAll(Some(true))),
         ("Unfold all headings and lists", Act::FoldAll(Some(false))),
+        ("Toggle formatted view", Act::ToggleFormatted),
         ("File recovery: Open saved snapshots", Act::Recovery),
         ("Manage vaults", Act::Palette(PKind::ManageVaults)),
         ("Open settings", Act::Palette(PKind::Settings)),

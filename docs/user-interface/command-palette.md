@@ -33,6 +33,7 @@ Commands that have a key show it at the right. You can give any command a key of
 | Bases: Create new base, Bases: Insert new base | [Create a base](../bases/create-a-base.md) |
 | Scripts: Create new script, Scripts: Run current script, Scripts: Stop running script, Scripts: Run “…” (one for each script of the vault) | [Scripts](../features/scripts.md) |
 | Fold all headings and lists, Unfold all headings and lists | [Folding](../editing/folding.md) |
+| Toggle formatted view | [Text and data files](../features/text-and-data-files.md) |
 | Slides: Start presentation | [Slides](../features/slides.md) |
 | Note composer: Merge current file with another file…, Note composer: Extract current selection | [Note composer](../features/note-composer.md) |
 | Workspaces: Save layout…, Workspaces: Load layout… | [Workspaces](workspaces.md) |

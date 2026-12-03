@@ -65,6 +65,9 @@ The terminal shows text. Compared with the window:
 - **Editing** is the vim-style editor on the Markdown text; there is no Live Preview.
 - **Bases** are shown as tables and are not edited. **Canvases** are shown as an outline.
 - **The graph view, pictures, PDFs and audio** are not shown.
+- **Text and data files** (`txt`, `json`, `xml`, `yaml`, `csv` and the like) are shown: their
+  lines in colours, a CSV file as a table. `v` switches between the formatted view and the
+  file as it is written. See [Text and data files](../features/text-and-data-files.md).
 - **Split panes, extra windows, the web viewer, slides and export to PDF** are not there.
 - **Web links** are not opened, because the browser may be on another machine; the status bar
   shows the address instead. The same goes for **Open online documentation**.

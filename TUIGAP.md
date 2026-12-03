@@ -37,7 +37,7 @@ whether that is a limit of a terminal or something not built yet.
 | Bases | Every view computed by the core: filters, formulas, sorting, grouping, limits, summaries; new base, insert base | Read-only text tables: cards, list and kanban views are shown as tables, a map view as the table of its rows; embedded bases show one view, narrowed to the width | Editing cells, filters, views or properties of a base; selecting and copying cells; the map itself |
 | Canvas | New canvas; file and link cards followed | A canvas is shown as a read-only outline of its cards and arrows | Its layout, and any editing of cards or arrows |
 | Graph | | | The graph view: a placeholder box |
-| Media / PDF | | Embedded pictures, PDFs, audio and other files are a line that names them | Showing pictures and PDFs, playing audio: a placeholder box |
+| Media / PDF | Text and data files (`txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv`, `tsv`): lines in colours, JSON and XML formatted, CSV as a table; the other view with `v` | Embedded pictures, PDFs, audio and other files are a line that names them; an embedded text file shows its first lines or rows; long files are listed up to a limit | Showing pictures (SVG too) and PDFs, playing audio: a placeholder box |
 | Vaults & settings | Switching, opening, creating vaults and taking them off the list; saved layouts; the language | The settings a terminal can use (12 of them), as a picker | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
 | Scripts | Running a script in the sandbox, stopping it, the output tab as Markdown with links, the question before renaming, moving and trashing | Editing is the vim-style editor on the plain text (indentation kept, no syntax colours) | |
 | Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
@@ -256,6 +256,23 @@ whether that is a limit of a terminal or something not built yet.
 
 ## Media and PDF
 
+- **Supported — text and data files.** A `txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv` or
+  `tsv` file opens as a page: its name, a line that says what it is (`JSON · 7 lines · UTF-8`),
+  then its lines in a frame, each part in the colour of what it is (the 16 colours of a
+  script), or the table of a CSV file under its first row. JSON and XML are shown formatted,
+  as in the window (`notes-content` formats for both); `v`, or "Toggle formatted view" in the
+  palette, shows the file as it is written, and back. The file is read again when it changes
+  on disk. Embedded in a note (`![[data.json]]`), it is its name (a link that opens its tab)
+  over its first 30 lines or 15 rows.
+- **Partial — long files and wide tables.** A page is laid out whole, so it lists the first
+  5000 lines of a file or the first 1000 rows of a table, and says how many it leaves out (the
+  window shows all lines of the 4 MB it reads). A table has as many columns as fit, each at
+  least a few characters wide: it says `"Only the first {} columns are shown."`, and does not
+  scroll sideways (the window shows up to 200 columns and scrolls). A line is cut after 2000
+  characters.
+- **Not supported — finding in a text file** (not built; the window has none either: `/` finds
+  in notes only), **selecting and copying** from it (hold `Shift` for the terminal's own
+  selection), and **the picture viewer's zoom** (no pictures are shown).
 - **Not supported — showing them** (terminal limit; no image protocol such as Sixel or the
   kitty protocol is used, as it would not work in every terminal or over every SSH setup). A
   picture, PDF, audio file or other file opened in a tab shows the same box as the graph, with
@@ -606,9 +623,10 @@ All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, 
 | `/` | Search current file |
 | `r` | Scripts: Run current script |
 | `s` | Scripts: Stop running script |
-| `y` | Allow what the script asks for |
+| `y` | Allow or answer what the script asks |
 | `z` | Folds and scrolling: then a, M, R, z, t, b |
 | `Z` | Fold all / unfold all headings and lists |
+| `v` | Text file: formatted (table) / as in the file |
 | `P` | Add file property |
 | `T` | Change the type of the property selected |
 | `d`, `Delete` | Delete property selected, else the file |

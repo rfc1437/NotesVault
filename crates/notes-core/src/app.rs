@@ -1146,7 +1146,7 @@ impl Core {
         let tab = Tab::of_file(rel.clone());
         if let Tab::File(_) = tab {
             let name = crate::paths::rel_str(&rel);
-            if !md::is_image(&name) && !md::is_media(&name) {
+            if crate::content::kind(&name) == crate::content::Kind::Other {
                 if !self.hand_off {
                     out.push(Effect::Error { msg: tr("“{}” can only be opened by another program, which is not possible here.").replace("{}", &name), file: None });
                 } else if let Some(v) = self.vault.folder() {

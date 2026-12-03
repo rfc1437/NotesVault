@@ -9,6 +9,7 @@ pub mod bookmarks;
 pub mod canvas;
 pub mod clock;
 pub mod command;
+pub mod content;
 pub mod demo;
 pub mod edit;
 pub mod export;

@@ -19,12 +19,15 @@ An embed in the middle of a sentence, or in a table cell, is shown as a link ins
 | Part of a note | `![[Note#Heading]]`, `![[Note#^block]]` | that section or block |
 | PDF | `![[Paper.pdf]]` | the pages, in a frame you can scroll |
 | Audio | `![[Recording.mp3]]` | a player |
+| Text or data file | `![[data.json]]`, `![[notes.txt]]` | its lines, in a frame you can scroll |
+| CSV | `![[table.csv]]` | its table, in a frame you can scroll |
 | Base | `![[Library.base]]`, `![[Library.base#Gallery]]` | the base, or the named view of it |
 
 `![Alt text](Photos/Photo.png)` also shows a picture of the vault.
 
-For the kinds of pictures and audio see
-[Accepted file formats](../files/accepted-file-formats.md).
+For the kinds of pictures, audio and text files see
+[Accepted file formats](../files/accepted-file-formats.md); for how text and data files are
+shown, [Text and data files](../features/text-and-data-files.md).
 
 ## Embedded notes
 

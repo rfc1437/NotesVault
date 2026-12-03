@@ -537,7 +537,8 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
     match &tab {
         Tab::Note(_) | Tab::Script(_) if app.editor().is_some() => editor(f, app, r),
         Tab::Base(_) => base_tab(f, app, r),
-        Tab::Note(_) | Tab::Canvas(_) | Tab::Script(_) | Tab::Output(_) | Tab::Agent => {
+        // what is read as a page: a note, and all that is shown as one (a text file among them)
+        t if matches!(t, Tab::Note(_) | Tab::Canvas(_) | Tab::Script(_) | Tab::Output(_) | Tab::Agent) || matches!(t, Tab::File(p) if notes_core::content::text_lang(p).is_some()) => {
             let mut r = r;
             if let Tab::Note(rel) | Tab::Script(rel) = &tab
                 && app.unreadable()

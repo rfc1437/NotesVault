@@ -149,6 +149,8 @@ pub enum Act {
     /// unfold all (none: unfold all where something is folded, else fold all)
     Fold,
     FoldAll(Option<bool>),
+    /// the text file shown: formatted (as a table), or as it is in the file
+    ToggleFormatted,
     /// in the note: delete the property selected, else the file shown (asked first)
     DeleteHere,
     /// ask for the name of a property to add to the note shown; pick another type for the
@@ -454,6 +456,7 @@ pub static KEYS: &[Bind] = &[
     ch(M, 'y', Act::AllowScript, "Allow or answer what the script asks"),
     ch(M, 'z', Act::Prefix(Pre::Z), "Folds and scrolling: then a, M, R, z, t, b"),
     ch(M, 'Z', Act::FoldAll(None), "Fold all / unfold all headings and lists"),
+    ch(M, 'v', Act::ToggleFormatted, "Text file: formatted (table) / as in the file"),
     ch(M, 'P', Act::AddProperty, "Add file property"),
     ch(M, 'T', Act::PropType, "Change the type of the property selected"),
     ch(M, 'd', Act::DeleteHere, "Delete property selected, else the file"),

@@ -9,6 +9,7 @@ mod bases;
 mod canvas;
 mod complete;
 mod extras;
+mod files;
 mod icons;
 mod md;
 mod media;
@@ -257,6 +258,8 @@ enum Act {
     CreateVault,
     Fold(usize),
     FoldAll(bool),
+    /// the text file shown: formatted (as a table), or as it is in the file
+    ToggleFormatted,
     Find(bool),
     Slides,
     RandomNote,
@@ -326,6 +329,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Search and replace in current file", if cfg!(target_os = "macos") { "⌥⌘F".into() } else { "Ctrl+H".into() }, Act::Find(true)),
         ("Fold all headings and lists", String::new(), Act::FoldAll(true)),
         ("Unfold all headings and lists", String::new(), Act::FoldAll(false)),
+        ("Toggle formatted view", String::new(), Act::ToggleFormatted),
         ("Slides: Start presentation", String::new(), Act::Slides),
         c("Open random note"),
         c("Create new unique note"),
@@ -1352,6 +1356,14 @@ impl App {
                         }
                         None => f.push(line),
                     }
+                }
+            }
+            Act::ToggleFormatted => {
+                // (of a text file that is no note: `files`)
+                if let (Tab::File(rel), Some(v)) = (self.tab(), self.core.vault.folder())
+                    && notes_core::content::text_lang(&rel).is_some()
+                {
+                    files::toggle_raw(&v.join(rel));
                 }
             }
             Act::FoldAll(on) => {

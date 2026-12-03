@@ -33,7 +33,7 @@ The embed names the file as briefly as it can and still means exactly that file:
 
 ## Open an attachment
 
-Click it in the file list. Pictures, PDFs and audio open in a tab
+Click it in the file list. Pictures, PDFs, audio and text and data files open in a tab
 ([Accepted file formats](../files/accepted-file-formats.md)); any other file opens in the
 program your system uses for it. **More options (⋯) → Open in default app** does that for every
 file.

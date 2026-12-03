@@ -294,6 +294,8 @@ pub struct App {
     pub bases: HashMap<u64, crate::views::BaseView>,
     /// the lines folded in each note (as the window keeps them: for this run)
     pub folds: HashMap<PathBuf, Vec<usize>>,
+    /// the text files shown as they are written, not formatted or as a table (for this run)
+    pub raw_files: HashSet<PathBuf>,
     /// the find in the note shown (`Ctrl-f`)
     pub find: Option<crate::views::Find>,
     /// the file recovery, shown in place of the note while it is open
@@ -362,6 +364,7 @@ impl App {
             suspend: false,
             bases: HashMap::new(),
             folds: HashMap::new(),
+            raw_files: HashSet::new(),
             find: None,
             recovery: None,
             docs_seen: 0,
@@ -497,6 +500,8 @@ impl App {
         let tab = self.core.ws.tab();
         let rel = match tab.clone() {
             Tab::Note(rel) | Tab::Canvas(rel) | Tab::Script(rel) | Tab::Output(rel) => rel,
+            // a text file that is no note: its lines, or its table
+            Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() => rel,
             // (no file: its page is made anew whenever what the session shows changed)
             Tab::Agent => PathBuf::from(format!("\u{1}agent/{}", crate::agent::page_key(self))),
             _ => return None,
@@ -508,6 +513,8 @@ impl App {
             Tab::Script(_) => 1,
             Tab::Output(_) => 2,
             Tab::Agent => 3,
+            Tab::File(_) if self.raw_files.contains(&rel) => 5,
+            Tab::File(_) => 4,
             _ => 0,
         };
         let key = (rel.clone(), width, self.shown_from(), self.theme, folds, notes_core::i18n::lang(), kind);
@@ -524,6 +531,14 @@ impl App {
             Tab::Script(_) => read::script_page(&self.core.vault, &rel, self.docs.scripts.text(&rel).unwrap_or_default(), notes_script::run_of(&self.core, &rel).is_some_and(|r| r.active()), width, self.theme, &docs),
             Tab::Output(_) => read::output_page(&self.core.vault, &rel, notes_script::run_of(&self.core, &rel), width, self.theme, &docs),
             Tab::Agent => read::agent_page(&self.core.vault, &crate::agent::page_text(self), crate::agent::page_head(self), width, self.theme, &docs),
+            // (read when its page is made: again after a change of the file, `take_in`)
+            Tab::File(_) => {
+                let doc = match (self.core.vault.folder(), notes_core::content::text_lang(&rel)) {
+                    (Some(v), Some(lang)) => notes_core::content::read_text(&v.join(&rel), lang),
+                    _ => Err(notes_core::i18n::tr("The file could not be read.").to_string()),
+                };
+                read::file_page(&self.core.vault, &rel, &doc, self.raw_files.contains(&rel), width, self.theme, &docs)
+            }
             _ => read::page_with(&self.core.vault, &rel, width, self.theme, &key.4, &docs),
         });
         let p = Rc::new(p);
@@ -1340,6 +1355,15 @@ impl App {
             Act::FindNext | Act::FindPrev => self.find_act(a),
             Act::Fold => self.fold_here(),
             Act::FoldAll(on) => self.fold_all(on),
+            Act::ToggleFormatted => match self.core.ws.tab() {
+                Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() => {
+                    if !self.raw_files.remove(&rel) {
+                        self.raw_files.insert(rel);
+                    }
+                    self.view_mut().scroll = 0;
+                }
+                _ => self.note(tr("No text file is shown.").to_string()),
+            },
             Act::DeleteHere => match (self.selected_prop(), self.core.ws.current()) {
                 (Some((rel, key)), _) => self.overlay = Some(Overlay::Ask(Question::RemoveProp(rel, key))),
                 (None, Some(p)) => self.overlay = Some(Overlay::Confirm(p)),
@@ -2326,7 +2350,9 @@ impl App {
                 Effect::Conflict(_) => {}
                 // the page is made anew from the note as it is now (`page`: the vault's state),
                 // the editor takes the text (`pull`, below)
-                Effect::NoteReloaded(_) | Effect::FileChanged(_) => {}
+                Effect::NoteReloaded(_) => {}
+                // a text file shown, or embedded in the note shown, is read again
+                Effect::FileChanged(_) => *self.page.borrow_mut() = None,
                 Effect::Reread => *self.page.borrow_mut() = None,
                 // the canvas held took the text (`crate::docs`); a base is read again from what
                 // the vault knows of its file

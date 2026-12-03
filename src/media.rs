@@ -1,4 +1,5 @@
-//! PDF viewer and audio player, as tabs and as embeds in notes.
+//! PDF viewer and audio player, as tabs and as embeds in notes. The pages of a PDF are
+//! rendered by `notes_content::pdf`; what is drawn of them, and when, is decided here.
 use crate::md::Pal;
 use eframe::egui::{self, Color32, ColorImage, RichText, Sense, Stroke, TextureHandle, Vec2};
 use notes_core::md::is_audio;
@@ -43,21 +44,17 @@ impl PdfView {
                 ctx.request_repaint();
             };
             let Ok(data) = std::fs::read(&path) else { return fail("The file could not be read.".into()) };
-            let Ok(pdf) = hayro::hayro_syntax::Pdf::new(data) else { return fail("This PDF could not be opened.".into()) };
-            let pages = pdf.pages();
-            sh.lock().unwrap().sizes = pages.iter().map(|p| p.render_dimensions()).collect();
+            // (the pages are rendered by `notes_content::pdf`; this thread asks for them)
+            let Some(pdf) = notes_content::pdf::Pdf::open(data) else { return fail("This PDF could not be opened.".into()) };
+            sh.lock().unwrap().sizes = pdf.sizes();
             ctx.request_repaint();
-            let cache = hayro::RenderCache::new();
-            let isettings = hayro::hayro_interpret::InterpreterSettings::default();
-            let rsettings = hayro::RenderSettings::default();
-            let px = hayro::PixmapSettings { x_scale: SCALE, y_scale: SCALE, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
+            let renderer = pdf.renderer();
             while let Ok(i) = rx.recv() {
                 if Arc::strong_count(&sh) == 1 {
                     break; // the viewer was closed: what it still asked for is not rendered
                 }
-                let Some(page) = pages.get(i) else { continue };
-                let pm = hayro::render(page, &cache, &isettings, &rsettings, &px);
-                let img = ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data_as_u8_slice());
+                let Some(page) = renderer.page(i, SCALE) else { continue };
+                let img = ColorImage::from_rgba_premultiplied([page.width, page.height], &page.rgba);
                 sh.lock().unwrap().done.insert(i, img);
                 ctx.request_repaint();
             }

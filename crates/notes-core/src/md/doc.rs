@@ -3,7 +3,7 @@
 //! made once and kept as data. Each block says which line of the note it starts on, so a link
 //! to a heading or block, the outline and a search can find it. Inline Markdown stays text:
 //! `md::spans` reads it, as the window does.
-use super::{Task, embed, heading, is_image, is_media, list_level, task};
+use super::{Task, embed, heading, list_level, task};
 use std::path::Path;
 
 /// One block of a note, and the line it starts on (of the whole note).
@@ -176,6 +176,8 @@ pub enum Embedded {
     Pdf,
     /// a sound file
     Audio,
+    /// a text file that is no note (`crate::content::Lang`): its text, or its table
+    Text,
     /// a note: its text, or the section the `#` names, shown in place
     Note,
     Canvas,
@@ -192,10 +194,14 @@ pub fn embedded(file: &str, resolved: Option<&Path>) -> Embedded {
     let name = rel.to_string_lossy();
     if file.to_lowercase().ends_with(".base") {
         Embedded::Base
-    } else if is_image(&name) {
-        Embedded::Image
-    } else if is_media(&name) {
-        if name.to_lowercase().ends_with(".pdf") { Embedded::Pdf } else { Embedded::Audio }
+    } else if let Some(shown) = match notes_content::kind(&name) {
+        notes_content::Kind::Image => Some(Embedded::Image),
+        notes_content::Kind::Pdf => Some(Embedded::Pdf),
+        notes_content::Kind::Audio => Some(Embedded::Audio),
+        notes_content::Kind::Text(_) => Some(Embedded::Text),
+        notes_content::Kind::Other => None,
+    } {
+        shown
     } else if rel.extension().is_some_and(|e| e == "md") {
         Embedded::Note
     } else if rel.extension().is_some_and(|e| e.eq_ignore_ascii_case("canvas")) {
@@ -294,6 +300,9 @@ mod tests {
         assert_eq!(embedded("Pic", r("a/Pic.PNG").as_deref()), Embedded::Image);
         assert_eq!(embedded("R", r("R.pdf").as_deref()), Embedded::Pdf);
         assert_eq!(embedded("S", r("S.m4a").as_deref()), Embedded::Audio);
+        assert_eq!(embedded("D", r("D.svg").as_deref()), Embedded::Image);
+        assert_eq!(embedded("data.json", r("data.json").as_deref()), Embedded::Text);
+        assert_eq!(embedded("t.csv", r("a/t.CSV").as_deref()), Embedded::Text);
         assert_eq!(embedded("Note", r("Note.md").as_deref()), Embedded::Note);
         assert_eq!(embedded("Board", r("Board.canvas").as_deref()), Embedded::Canvas);
         assert_eq!(embedded("x.zip", r("x.zip").as_deref()), Embedded::Other);

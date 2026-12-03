@@ -211,6 +211,7 @@ impl App {
                     if let (Some(ctx), Some(v)) = (ctx, self.core.vault.folder()) {
                         let abs = v.join(&rel);
                         media::forget(&abs);
+                        crate::files::forget(&abs);
                         ctx.forget_image(&format!("file://{}", abs.display()));
                         ctx.request_repaint();
                     }
@@ -224,6 +225,7 @@ impl App {
                     if let (Some(ctx), Some(v)) = (ctx, v) {
                         for abs in self.core.vault.files.iter().map(|f| v.join(f)) {
                             media::forget(&abs);
+                            crate::files::forget(&abs);
                             ctx.forget_image(&format!("file://{}", abs.display()));
                         }
                         ctx.request_repaint();

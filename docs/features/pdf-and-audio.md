@@ -1,7 +1,8 @@
-# PDF and audio
+# PDF, audio and pictures
 
-PDFs and audio files of the vault open inside the app, in a tab or
-[embedded](../linking/embed-files.md) in a note.
+PDFs, audio files and pictures of the vault open inside the app, in a tab or
+[embedded](../linking/embed-files.md) in a note. For text files that are no notes (JSON, CSV
+and others) see [Text and data files](text-and-data-files.md).
 
 ## PDF
 
@@ -29,5 +30,17 @@ One file plays at a time. The formats are listed in
 
 ## Pictures
 
-A picture opens in a tab at the width of the pane. In a note, `![[Photo.png|300]]` limits its
-width.
+Click a picture in the file list. It opens at the size that fits the pane, never larger than
+it is. Above it:
+
+- its width and height in pixels,
+- **−** and **+** to change the size, with the size in percent between them,
+- **Fit** to fit it to the pane again, **100%** to show it pixel for pixel.
+
+A picture larger than the pane is moved with the scroll bars.
+
+An SVG picture is drawn anew at each size, so it stays sharp. Text in it uses the fonts of
+your system; scripts and animations in it are not run.
+
+In a note, `![[Photo.png|300]]` limits the width of a picture. The formats are listed in
+[Accepted file formats](../files/accepted-file-formats.md).

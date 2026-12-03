@@ -606,6 +606,7 @@ impl eframe::App for App {
         self.release_closed(); // a closed canvas or base whose last edit got to disk meanwhile
         self.sync_webviews(frame, &ctx);
         media::gc(&ctx);
+        files::gc(&ctx);
     }
 
     /// eframe's save, every so often and once more when the window closes: a failure to
