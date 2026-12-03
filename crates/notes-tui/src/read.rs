@@ -351,7 +351,7 @@ pub fn book_page(vault: &Vault, rel: &Path, book: &Result<notes_core::content::s
     b.page
 }
 
-/// The document `rel` of a word processor (`text`: the Markdown made from it, or why there
+/// The document `rel` of a word processor, or the presentation (`text`: the Markdown made from it, or why there
 /// is none) as it is read: its name, then its text as a note's. A picture in it is named.
 pub fn document_page(vault: &Vault, rel: &Path, text: &Result<String, String>, width: usize, theme: Theme, docs: DocText) -> Page {
     let tr = notes_core::i18n::tr;

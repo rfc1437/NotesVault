@@ -553,7 +553,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 Some(rel) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Sheets => {
                     crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
                 }
-                Some(rel) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Document => {
+                Some(rel) if notes_core::content::is_document(&rel) => {
                     crate::files::document_embed(ui, &rx.vault.join(&rel), rx, out);
                 }
                 Some(rel) if notes_core::content::text_lang(&rel).is_some() => {

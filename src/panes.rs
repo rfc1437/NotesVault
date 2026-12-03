@@ -596,7 +596,7 @@ impl App {
                     Kind::Text(notes_core::content::Lang::Html) => self.html_view(ui, &rel, &vault, size, p),
                     Kind::Text(lang) => crate::files::text_view(ui, &vault.join(&rel), lang, size, p),
                     Kind::Sheets => crate::files::book_view(ui, &vault.join(&rel), size, p),
-                    Kind::Document => self.document_view(ui, &rel, &vault, p, acts),
+                    Kind::Document | Kind::Slides => self.document_view(ui, &rel, &vault, p, acts),
                     Kind::Image | Kind::Other => crate::files::image_view(ui, &vault.join(&rel), p),
                 }
             }
@@ -702,7 +702,8 @@ impl App {
 
     // ---------- documents ----------
 
-    /// A document of a word processor: the Markdown made from it, at the width of a note.
+    /// A document of a word processor or a presentation: the Markdown made from it, at the
+    /// width of a note.
     /// Its links are followed as a note's are.
     fn document_view(&mut self, ui: &mut egui::Ui, rel: &Path, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
         let avail = ui.available_width();

@@ -551,6 +551,14 @@ fn documents_are_read_in_the_terminal() {
     assert!(s.contains("▤ Letter.docx") && s.contains("Report") && s.contains("Apple"), "{s}");
     app.run(Command::Open { rel: "bad.docx".into(), new_tab: false });
     assert!(screen(&app).contains("This document could not be read."));
+    // a presentation is read the same way: its slides as an outline
+    std::fs::write(dir.vault().join("Talk.pptx"), notes_core::content::pptx::fixture::sample()).unwrap();
+    let mut app = reopen(&dir, 80, 30);
+    app.left = false;
+    app.run(Command::Open { rel: "Talk.pptx".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("PPTX · shown as text") && s.contains("1. Fruit report") && s.contains("Autumn") && s.contains("2. Stock") && s.contains("three left"), "{s}");
+    assert!(s.contains("(picture: A red dot)") && s.contains("Mention the pears.") && app.msg.is_none(), "{s}");
 }
 
 /// A workbook is read in the terminal: each of its sheets as a table under its name;

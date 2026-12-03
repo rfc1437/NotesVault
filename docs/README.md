@@ -76,7 +76,7 @@ in one place.
 | [Slides](features/slides.md) | Present a note |
 | [Page preview](features/page-preview.md) | See a linked note on hover |
 | [PDF, audio and pictures](features/pdf-and-audio.md) | View PDFs and pictures, play audio |
-| [Text and data files](features/text-and-data-files.md) | Read text, JSON, XML, YAML, CSV and HTML files, workbooks (xlsx, ods) and documents (docx) |
+| [Text and data files](features/text-and-data-files.md) | Read text, JSON, XML, YAML, CSV and HTML files, workbooks (xlsx, ods), documents (docx) and presentations (pptx) |
 | [Web viewer](features/web-viewer.md) | Web pages in a tab |
 | [Export to PDF](features/export-to-pdf.md) | A note as a PDF file |
 | [Scripts](features/scripts.md) | Python scripts that read and change the vault, run in a sandbox |

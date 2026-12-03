@@ -394,6 +394,7 @@ fn a_workbook_is_read_and_never_written() {
     std::fs::write(&at, &book).unwrap();
     std::fs::write(app.root.join("V/bad.xlsx"), "no workbook").unwrap();
     std::fs::write(app.root.join("V/Letter.docx"), notes_core::content::docx::fixture::sample()).unwrap();
+    std::fs::write(app.root.join("V/Talk.pptx"), notes_core::content::pptx::fixture::sample()).unwrap();
     app.core.open_vault(app.root.join("V"), &mut ());
     *app.core.vault.watch_mut() = None;
     let run = |name: &str, args: Value| tools::run(&app.core, &(), name, args.as_object().unwrap());
@@ -401,6 +402,8 @@ fn a_workbook_is_read_and_never_written() {
     assert!(run("read", json!({"path": "bad.xlsx"})).unwrap_err().contains("could not be read"));
     assert!(run("read", json!({"path": "Letter.docx"})).unwrap().starts_with("    1\t# Report\n    2\t\n    3\tFruit is **good**.\n"));
     assert!(tools::plan_edit(&app.core, &(), json!({"path": "Letter.docx", "old": "good", "new": "bad"}).as_object().unwrap()).unwrap_err().contains("no text file"));
+    assert!(run("read", json!({"path": "Talk.pptx"})).unwrap().starts_with("    1\t## 1. Fruit report\n    2\t\n    3\tAutumn\n    4\t\n    5\t---\n"));
+    assert!(tools::plan_edit(&app.core, &(), json!({"path": "Talk.pptx", "old": "Stock", "new": "x"}).as_object().unwrap()).unwrap_err().contains("no text file"));
     for args in [json!({"path": "Projects/Stock.xlsx", "old": "Apple", "new": "Pear"}), json!({"path": "New.xlsx", "old": "", "new": "| a |"})] {
         assert!(tools::plan_edit(&app.core, &(), args.as_object().unwrap()).unwrap_err().contains("no text file"), "{args}");
     }

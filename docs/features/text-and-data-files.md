@@ -14,6 +14,7 @@ changes a file.
 | HTML | `html`, `htm` | the [page](#html), or its source in colours |
 | Workbook | `xlsx`, `xlsm`, `xlsb`, `xls`, `ods` | the [tables](#workbooks) of its sheets |
 | Document | `docx`, `docm` | its [text](#documents), with its pictures |
+| Presentation | `pptx`, `pptm`, `ppsx` | an [outline](#presentations) of its slides |
 
 ## The view
 
@@ -115,18 +116,37 @@ picture is a line `![what it shows](image1.png)` to them. They cannot change one
 
 The older `doc` format is not read: it opens in the program of your system.
 
+## Presentations
+
+A presentation (PowerPoint, LibreOffice Impress saved as `pptx`) opens as an outline of
+its slides, drawn as a note is. Each slide is
+
+- a heading with its number and its title,
+- its text as a list, with its levels,
+- its tables and its pictures,
+- its speaker notes, as a quote.
+
+A line separates two slides. Where things stand on a slide and how it looks is not shown:
+no layout, backgrounds, charts, diagrams, animations or videos. What every slide repeats
+(its number, the date, the footer) is left out.
+
+A presentation is not edited here, and never written by the app. The
+[agent](agent.md) and [scripts](scripts.md) read it as the same Markdown.
+
+The older `ppt` format is not read: it opens in the program of your system.
+
 ## Limits
 
 - Only the first 4 MB of a file are read. A longer file is shown up to there, and the line
   above it says so.
 - A line longer than 4000 characters is cut, and a table shows at most 200 columns.
-- A workbook or document larger than 32 MB is not opened, nor one that is protected by a
-  password. Of a sheet, the first 50,000 rows are read; of a document, the first 200
-  pictures.
+- A workbook, document or presentation larger than 32 MB is not opened, nor one that is
+  protected by a password. Of a sheet, the first 50,000 rows are read; of a document, the
+  first 200 pictures; of a presentation, the first 2000 slides and 400 pictures.
 - A file that is not UTF-8 is read as UTF-16 where it is that, else byte by byte as
   Windows-1252. A file that is no text at all shows *This file is no text: it is not shown.*
 - There is no search inside these files and no editing. **More options (⋯) → Open in default
   app** opens the file in the program of your system.
 - [In the terminal](../advanced/terminal.md) a page lists the first 5000 lines, or the first
   1000 rows in as many columns as fit; `v` switches the view. A workbook is all its sheets
-  on one page, one under the other. A document is its text; a picture in it is named.
+  on one page, one under the other. A document or presentation is its text; a picture in it is named.

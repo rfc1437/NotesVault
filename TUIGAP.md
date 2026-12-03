@@ -37,7 +37,7 @@ whether that is a limit of a terminal or something not built yet.
 | Bases | Every view computed by the core: filters, formulas, sorting, grouping, limits, summaries; new base, insert base | Read-only text tables: cards, list and kanban views are shown as tables, a map view as the table of its rows; embedded bases show one view, narrowed to the width | Editing cells, filters, views or properties of a base; selecting and copying cells; the map itself |
 | Canvas | New canvas; file and link cards followed | A canvas is shown as a read-only outline of its cards and arrows | Its layout, and any editing of cards or arrows |
 | Graph | | | The graph view: a placeholder box |
-| Media / PDF | Text and data files (`txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv`, `tsv`): lines in colours, JSON and XML formatted, CSV as a table; the other view with `v`. Workbooks (`xlsx`, `xls`, `ods`): every sheet as a table. Documents (`docx`): their text | Embedded pictures, PDFs, audio and other files are a line that names them; an embedded text file shows its first lines or rows; long files are listed up to a limit | Showing pictures (SVG too) and PDFs, playing audio: a placeholder box |
+| Media / PDF | Text and data files (`txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv`, `tsv`): lines in colours, JSON and XML formatted, CSV as a table; the other view with `v`. Workbooks (`xlsx`, `xls`, `ods`): every sheet as a table. Documents (`docx`) and presentations (`pptx`): their text | Embedded pictures, PDFs, audio and other files are a line that names them; an embedded text file shows its first lines or rows; long files are listed up to a limit | Showing pictures (SVG too) and PDFs, playing audio: a placeholder box |
 | Vaults & settings | Switching, opening, creating vaults and taking them off the list; saved layouts; the language | The settings a terminal can use (12 of them), as a picker | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
 | Scripts | Running a script in the sandbox, stopping it, the output tab as Markdown with links, the question before renaming, moving and trashing | Editing is the vim-style editor on the plain text (indentation kept, no syntax colours) | |
 | Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
@@ -276,8 +276,9 @@ whether that is a limit of a terminal or something not built yet.
   shows one sheet at a time and offers the others; here they stand one under the other, so
   there is nothing to choose. Embedded in a note, it is its name over the first 15 rows of
   its first sheet (the window's embed offers all sheets).
-- **Partial — documents.** A `docx` or `docm` file opens as a page: its name, then the
-  Markdown made from it, read as a note is (headings, lists, tables, links to follow). The
+- **Partial — documents and presentations.** A `docx` or `docm` file, or a `pptx`, `pptm`
+  or `ppsx` one (an outline: each slide a heading with its number and title, then its
+  text, tables and notes), opens as a page: its name, then the Markdown made from it, read as a note is (headings, lists, tables, links to follow). The
   window draws the same Markdown and shows the pictures of the document in it; here a
   picture is a line that names it, `(picture: …)`, as pictures are not shown at all.
   Embedded in a note, it is its name over its first 30 lines.

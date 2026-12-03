@@ -52,7 +52,7 @@ pub const API: &[(&str, &str, &str)] = &[
     ("notes", "notes()", "The paths of all notes."),
     ("files", "files()", "The paths of all other files (attachments, canvases, bases, scripts)."),
     ("glob", "glob(pattern)", "The paths of the notes and files that match the pattern (`*`, `?`, `**`)."),
-    ("read", "read(path)", "The text of a note or text file, as the app holds it. A workbook (xlsx, xls, ods) as Markdown."),
+    ("read", "read(path)", "The text of a note or text file, as the app holds it. A workbook (xlsx, xls, ods), a document (docx) or a presentation (pptx) as Markdown."),
     ("search", "search(query)", "The lines that contain the query: a list of {path, line, text}."),
     ("resolve", "resolve(link)", "The path a wiki link target leads to, or None."),
     ("link", "link(path)", "A wiki link to the file, as the app would write it."),

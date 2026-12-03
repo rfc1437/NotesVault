@@ -105,7 +105,7 @@ can catch.
 | `vault.notes()` | The paths of all notes. |
 | `vault.files()` | The paths of all other files (attachments, canvases, bases, scripts). |
 | `vault.glob(pattern)` | The paths of the notes and files that match the pattern: `*` any characters in a name, `?` one character, `**` any folders. `"**/*.md"` is every note, `"Daily/*"` everything directly in `Daily`. Case is ignored. |
-| `vault.read(path)` | The text of a note or text file, as the app holds it (including what is typed and not saved yet). A workbook (`xlsx`, `xls`, `ods`) is given as Markdown, a table per sheet, and a document (`docx`) as Markdown too. |
+| `vault.read(path)` | The text of a note or text file, as the app holds it (including what is typed and not saved yet). A workbook (`xlsx`, `xls`, `ods`) is given as Markdown, a table per sheet, and a document (`docx`) or presentation (`pptx`) as Markdown too. |
 | `vault.search(query)` | The lines that contain the query, case ignored: a list of `{"path", "line", "text"}`. |
 | `vault.resolve(link)` | The path a link target leads to (`"Plan"`, `"[[Plan]]"`, an alias), or `None`. |
 | `vault.link(path)` | A wiki link to the file as the app would write it, for example `[[Plan]]`. |
@@ -126,7 +126,7 @@ can catch.
 | Function | What it does |
 | --- | --- |
 | `vault.create(path, text="")` | Makes a new file and returns its path. Fails with `FileExistsError` if one is there. |
-| `vault.write(path, text)` | Replaces the text of a note, or makes the file if there is none. Replacing a file that is no note asks first. A workbook or a document (`docx`) is not written: `ValueError`. |
+| `vault.write(path, text)` | Replaces the text of a note, or makes the file if there is none. Replacing a file that is no note asks first. A workbook, a document (`docx`) or a presentation (`pptx`) is not written: `ValueError`. |
 | `vault.append(path, text)` | Adds text at the end of a note, on a new line. |
 | `vault.insert(path, line, text)` | Inserts text into a note before the given line. |
 | `vault.set_property(path, key, value)` | Sets a property of a note to a text, number, `True`/`False` or list; `None` removes it. |

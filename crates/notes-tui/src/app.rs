@@ -532,7 +532,7 @@ impl App {
             Tab::Output(_) => read::output_page(&self.core.vault, &rel, notes_script::run_of(&self.core, &rel), width, self.theme, &docs),
             Tab::Agent => read::agent_page(&self.core.vault, &crate::agent::page_text(self), crate::agent::page_head(self), width, self.theme, &docs),
             // (read when its page is made: again after a change of the file, `take_in`)
-            Tab::File(_) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Document => {
+            Tab::File(_) if notes_core::content::is_document(&rel) => {
                 let text = match self.core.vault.folder() {
                     Some(v) => notes_core::content::read_document(&v.join(&rel)).map(|d| d.without_pictures()),
                     None => Err(notes_core::i18n::tr("The file could not be read.").to_string()),

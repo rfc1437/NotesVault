@@ -199,12 +199,12 @@ pub(crate) fn rels(xml: &str) -> HashMap<String, String> {
 
 /// How a piece of a paragraph is written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Fmt {
-    bold: bool,
-    italic: bool,
-    strike: bool,
+pub(crate) struct Fmt {
+    pub(crate) bold: bool,
+    pub(crate) italic: bool,
+    pub(crate) strike: bool,
     /// the address it links to
-    link: Option<String>,
+    pub(crate) link: Option<String>,
 }
 
 /// A paragraph that is being read.
@@ -229,7 +229,7 @@ struct Grid {
 
 /// A block of the Markdown: its text, and whether it is an item of a list (no empty line
 /// between two of those).
-type Block = (String, bool);
+pub(crate) type Block = (String, bool);
 
 /// The text of a document, read from its XML.
 #[derive(Default)]
@@ -429,24 +429,29 @@ impl Walk {
 
     /// All that was read, as Markdown.
     fn markdown(&self) -> String {
-        let mut text = String::new();
-        let mut was_item = false;
-        for (block, item) in &self.out {
-            if !text.is_empty() {
-                text.push_str(if *item && was_item { "\n" } else { "\n\n" });
-            }
-            text.push_str(block);
-            was_item = *item;
-        }
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text
+        join(&self.out)
     }
 }
 
+/// `blocks` as Markdown: an empty line between two, none between the items of a list.
+pub(crate) fn join(blocks: &[Block]) -> String {
+    let mut text = String::new();
+    let mut was_item = false;
+    for (block, item) in blocks {
+        if !text.is_empty() {
+            text.push_str(if *item && was_item { "\n" } else { "\n\n" });
+        }
+        text.push_str(block);
+        was_item = *item;
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
+}
+
 /// The pieces of a paragraph as a line of Markdown. `plain`: without bold (a heading).
-fn inline(pieces: &[(String, Fmt)], plain: bool) -> String {
+pub(crate) fn inline(pieces: &[(String, Fmt)], plain: bool) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < pieces.len() {
@@ -486,7 +491,7 @@ fn inline(pieces: &[(String, Fmt)], plain: bool) -> String {
 }
 
 /// `rows` as a table of Markdown, its first row the head. None: nothing in it.
-fn table(rows: &[Vec<String>]) -> Option<String> {
+pub(crate) fn table(rows: &[Vec<String>]) -> Option<String> {
     let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     if cols == 0 || rows.iter().all(|r| r.iter().all(|c| c.trim().is_empty())) {
         return None;

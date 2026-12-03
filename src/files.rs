@@ -739,6 +739,16 @@ mod tests {
             document_embed(ui, &bad, &rx, &mut vec![]);
         });
         assert!(seen.iter().any(|t| t == "Letter.docx") && seen.iter().any(|t| t == "Report") && seen.iter().any(|t| t == "This document could not be read."), "{seen:?}");
+        // a presentation is drawn the same way: its slides as an outline
+        let deck = d.join("Talk.pptx");
+        std::fs::write(&deck, content::pptx::fixture::sample()).unwrap();
+        let seen = texts(|ui| {
+            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve);
+            document_view(ui, &deck, &rx, 600.0, 16.0, &mut vec![]);
+        });
+        assert!(seen.iter().any(|t| t == "1. Fruit report") && seen.iter().any(|t| t == "2. Stock") && seen.iter().any(|t| t == "three left") && seen.iter().any(|t| t.starts_with("PPTX · ")), "{seen:?}");
+        forget(&deck);
+        gc(&egui::Context::default());
         // forgotten: its pictures are let go of with the next frame
         [&doc, &bad].into_iter().for_each(|f| forget(f));
         assert!(DOCUMENTS.with(|m| m.borrow().is_empty()) && STALE.with(|s| s.borrow().len()) == 1);
@@ -753,13 +763,13 @@ mod tests {
     fn text_files_and_svg_open_in_the_app() {
         use notes_core::workspace::Tab;
         let d = dir("open");
-        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("book.xlsx", "PK"), ("Letter.docx", "PK"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
+        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("book.xlsx", "PK"), ("Letter.docx", "PK"), ("Talk.pptx", "PK"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
             std::fs::write(d.join(name), text).unwrap();
         }
         let mut app = crate::App::new();
         app.core.sessions.clear();
         assert!(app.switch_vault(d.clone()));
-        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "book.xlsx", "Letter.docx", "draw.svg"] {
+        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "book.xlsx", "Letter.docx", "Talk.pptx", "draw.svg"] {
             app.open(name.into(), false);
             assert_eq!((app.tab(), app.error.is_none()), (Tab::File(name.into()), true), "{name}");
         }

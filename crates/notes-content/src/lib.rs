@@ -11,6 +11,7 @@ pub mod json;
 mod pack;
 #[cfg(feature = "render")]
 pub mod pdf;
+pub mod pptx;
 pub mod sheets;
 pub mod text;
 pub mod xml;
@@ -30,6 +31,8 @@ pub enum Kind {
     Sheets,
     /// a document of a word processor: read as Markdown, with its pictures (`docx`)
     Document,
+    /// a presentation: read as Markdown, an outline of its slides with their pictures (`pptx`)
+    Slides,
     /// nothing the app shows itself: the system's program for it does
     Other,
 }
@@ -102,6 +105,8 @@ pub fn kind(name: &str) -> Kind {
         Kind::Sheets
     } else if ext == "docx" || ext == "docm" {
         Kind::Document
+    } else if matches!(ext, "pptx" | "pptm" | "ppsx") {
+        Kind::Slides
     } else {
         match ext {
             "txt" | "log" => Kind::Text(Lang::Plain),
@@ -120,7 +125,7 @@ pub fn kind(name: &str) -> Kind {
 /// text, and what the agent and the scripts get of it is Markdown made from them. Such a file
 /// is read and never written as text.
 pub fn converted(kind: Kind) -> bool {
-    matches!(kind, Kind::Sheets | Kind::Document)
+    matches!(kind, Kind::Sheets | Kind::Document | Kind::Slides)
 }
 
 /// The file named `name`, which holds `bytes`, as Markdown, where its kind is one that is
@@ -129,6 +134,17 @@ pub fn markdown(name: &str, bytes: Vec<u8>) -> Option<String> {
     match kind(name) {
         Kind::Sheets => sheets::open(bytes).map(|b| b.markdown()),
         Kind::Document => docx::open(bytes).map(|d| d.markdown),
+        Kind::Slides => pptx::open(bytes).map(|d| d.markdown),
+        _ => None,
+    }
+}
+
+/// The file named `name`, which holds `bytes`, as Markdown with its pictures, where it is a
+/// document or a presentation. None: another kind, or nothing that can be read.
+pub fn document(name: &str, bytes: Vec<u8>) -> Option<docx::Converted> {
+    match kind(name) {
+        Kind::Document => docx::open(bytes),
+        Kind::Slides => pptx::open(bytes),
         _ => None,
     }
 }
@@ -198,6 +214,9 @@ mod tests {
 "));
         assert_eq!((kind("Letter.DOCX"), kind("m.docm"), kind("old.doc"), converted(Kind::Document)), (Kind::Document, Kind::Document, Kind::Other, true));
         assert!(markdown("a.docx", docx::fixture::sample()).unwrap().starts_with("# Report\n\nFruit is **good**."));
+        assert_eq!((kind("Talk.PPTX"), kind("show.ppsx"), kind("old.ppt"), converted(Kind::Slides)), (Kind::Slides, Kind::Slides, Kind::Other, true));
+        assert!(markdown("a.pptx", pptx::fixture::sample()).unwrap().starts_with("## 1. Fruit report\n"));
+        assert_eq!((document("a.pptx", pptx::fixture::sample()).map(|d| d.pictures.len()), document("a.docx", pptx::fixture::sample()), document("a.txt", vec![])), (Some(1), None, None));
         assert_eq!((markdown("a.xlsx", b"no".to_vec()), markdown("a.csv", b"a".to_vec())), (None, None));
         assert_eq!((kind("page.html"), kind("OLD.HTM")), (Kind::Text(Lang::Html), Kind::Text(Lang::Html)));
         assert_eq!((mime("a/Page.HTML"), mime("s.css"), mime("p.jpeg"), mime("x.bin"), mime("noext")), ("text/html", "text/css", "image/jpeg", "application/octet-stream", "application/octet-stream"));
