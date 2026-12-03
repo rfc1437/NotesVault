@@ -23,7 +23,24 @@ pub fn read_book(path: &Path) -> Result<sheets::Book, String> {
     sheets::open(bytes).ok_or_else(|| tr("This workbook could not be read.").to_string())
 }
 
-/// Whether the file `rel` is read as Markdown made from it (`converted`): a workbook. Such
+/// The document of a word processor at `path`, ready to be shown: as Markdown, with its
+/// pictures. An error says, in the language of the app, why there is nothing to show.
+pub fn read_document(path: &Path) -> Result<docx::Converted, String> {
+    let tr = crate::i18n::tr;
+    let (bytes, more) = crate::fs::read_start(path, sheets::MAX_BYTES).map_err(|_| tr("The file could not be read.").to_string())?;
+    if more {
+        return Err(tr("This file is too large to be shown here ({} MB at most).").replace("{}", &(sheets::MAX_BYTES >> 20).to_string()));
+    }
+    docx::open(bytes).ok_or_else(|| tr("This document could not be read.").to_string())
+}
+
+/// The kind of the file `rel`.
+pub fn kind_of(rel: &Path) -> Kind {
+    kind(&rel.to_string_lossy())
+}
+
+/// Whether the file `rel` is read as Markdown made from it (`converted`): a workbook, a
+/// document. Such
 /// a file is no text file: nothing writes text to it.
 pub fn is_converted(rel: &Path) -> bool {
     converted(kind(&rel.to_string_lossy()))
@@ -79,6 +96,13 @@ mod tests {
         assert_eq!(read_markdown(&dir.join("b.xlsx")).as_deref(), Some("## One\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"));
         assert_eq!((read_markdown(&dir.join("bad.xlsx")), read_markdown(&dir.join("a.json"))), (None, None));
         assert!(is_converted(Path::new("x/B.XLS")) && !is_converted(Path::new("t.csv")));
+        std::fs::write(dir.join("d.docx"), docx::fixture::sample()).unwrap();
+        std::fs::write(dir.join("bad.docx"), "no document").unwrap();
+        let doc = read_document(&dir.join("d.docx")).unwrap();
+        assert!(doc.markdown.starts_with("# Report\n") && doc.pictures.len() == 1);
+        assert_eq!(read_markdown(&dir.join("d.docx")), Some(doc.markdown));
+        assert!(read_document(&dir.join("bad.docx")).is_err() && read_markdown(&dir.join("bad.docx")).is_none());
+        assert_eq!((kind_of(Path::new("a/D.DOCX")), is_converted(Path::new("d.docm"))), (Kind::Document, true));
         assert_eq!((text_lang(Path::new("a/b.YML")), text_lang(Path::new("a.png")), text_lang(Path::new("a.md"))), (Some(Lang::Yaml), None, None));
         let _ = std::fs::remove_dir_all(dir);
     }

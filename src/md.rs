@@ -161,6 +161,10 @@ pub enum Click {
 /// Draws a base (YAML text, view name) inside a note (`Rx::base`).
 pub type DrawBase<'a> = &'a dyn Fn(&mut egui::Ui, &str, Option<&str>, &mut Vec<Click>);
 
+/// Where a picture that is no file of the vault is loaded from, by the name an embed gives
+/// it (`Rx::pictures`).
+pub type Pictures<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 /// What the renderer needs to know about the vault.
 #[derive(Clone, Copy)]
 pub struct Rx<'a> {
@@ -178,11 +182,14 @@ pub struct Rx<'a> {
     pub folded: &'a [usize],
     /// scroll this line into view
     pub scroll_line: Option<usize>,
+    /// the pictures of what is drawn that are no files of the vault (those a document
+    /// holds): the name an embed gives -> where the picture is loaded from
+    pub pictures: Option<Pictures<'a>>,
 }
 
 impl<'a> Rx<'a> {
     pub fn new(p: &'a Pal, size: f32, vault: &'a Path, resolve: &'a dyn Fn(&str) -> Option<PathBuf>) -> Self {
-        Rx { p, size, vault, resolve, depth: 0, base: None, lines: &[], folded: &[], scroll_line: None }
+        Rx { p, size, vault, resolve, depth: 0, base: None, lines: &[], folded: &[], scroll_line: None, pictures: None }
     }
 }
 
@@ -528,6 +535,12 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 i += 1;
                 continue;
             }
+            if let Some(uri) = rx.pictures.and_then(|f| f(&file_part)) {
+                let w = w.unwrap_or(f32::INFINITY).min(ui.available_width());
+                ui.add(egui::Image::new(uri).max_width(w).corner_radius(4.0));
+                i += 1;
+                continue;
+            }
             match (rx.resolve)(&file_part) {
                 Some(rel) if is_image(&rel.to_string_lossy()) => {
                     let w = w.unwrap_or(f32::INFINITY).min(ui.available_width());
@@ -537,8 +550,11 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 Some(rel) if is_media(&rel.to_string_lossy()) => {
                     crate::media::embed(ui, &rx.vault.join(&rel), p);
                 }
-                Some(rel) if notes_core::content::is_converted(&rel) => {
+                Some(rel) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Sheets => {
                     crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
+                }
+                Some(rel) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Document => {
+                    crate::files::document_embed(ui, &rx.vault.join(&rel), rx, out);
                 }
                 Some(rel) if notes_core::content::text_lang(&rel).is_some() => {
                     if let Some(lang) = notes_core::content::text_lang(&rel) {

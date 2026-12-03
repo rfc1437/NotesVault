@@ -51,7 +51,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "read",
-        description: "Read a note or a text file of the vault, with line numbers. Long files are given in parts: ask for the next with `offset`. A workbook (xlsx, xls, ods) is given as Markdown, a table per sheet: it can be read and not edited. A skill is read the same way, under the path `skill:<name>`.",
+        description: "Read a note or a text file of the vault, with line numbers. Long files are given in parts: ask for the next with `offset`. A workbook (xlsx, xls, ods) is given as Markdown, a table per sheet, and a document (docx) as Markdown too: they can be read and not edited. A skill is read the same way, under the path `skill:<name>`.",
         parameters: || {
             json!({
                 "type": "object",

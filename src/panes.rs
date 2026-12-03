@@ -596,6 +596,7 @@ impl App {
                     Kind::Text(notes_core::content::Lang::Html) => self.html_view(ui, &rel, &vault, size, p),
                     Kind::Text(lang) => crate::files::text_view(ui, &vault.join(&rel), lang, size, p),
                     Kind::Sheets => crate::files::book_view(ui, &vault.join(&rel), size, p),
+                    Kind::Document => self.document_view(ui, &rel, &vault, p, acts),
                     Kind::Image | Kind::Other => crate::files::image_view(ui, &vault.join(&rel), p),
                 }
             }
@@ -696,6 +697,32 @@ impl App {
             say("Web pages are shown in the main window.");
         } else {
             self.web_want.push((key, url, rect));
+        }
+    }
+
+    // ---------- documents ----------
+
+    /// A document of a word processor: the Markdown made from it, at the width of a note.
+    /// Its links are followed as a note's are.
+    fn document_view(&mut self, ui: &mut egui::Ui, rel: &Path, vault: &Path, p: &Pal, acts: &mut Vec<Act>) {
+        let avail = ui.available_width();
+        let width = if self.readable { 700.0f32.min(avail - 48.0) } else { avail - 80.0 };
+        let side = ((avail - width) / 2.0).max(16.0);
+        let mut clicks = vec![];
+        {
+            let resolve = |t: &str| self.core.vault.resolve(t);
+            let rx = Rx::new(p, self.font_size, vault, &resolve);
+            crate::files::document_view(ui, &vault.join(rel), &rx, width, side, &mut clicks);
+        }
+        for c in clicks {
+            match c {
+                Click::Link(t) => acts.push(Act::OpenLink(t)),
+                Click::Open(f) => acts.push(Act::Open(f, false)),
+                Click::Tag(t) => acts.push(Act::Search(t)),
+                Click::Url(u) => acts.push(Act::OpenWeb(u)),
+                // (a task box or a heading of a document belongs to no note: nothing to check or fold)
+                Click::Task(_) | Click::Fold(_) | Click::ExportCsv(_) => {}
+            }
         }
     }
 

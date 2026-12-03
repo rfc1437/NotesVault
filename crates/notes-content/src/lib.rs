@@ -6,7 +6,9 @@
 //! core reads the files (`notes_core::fs`), the frontends draw.
 pub mod code;
 pub mod csv;
+pub mod docx;
 pub mod json;
+mod pack;
 #[cfg(feature = "render")]
 pub mod pdf;
 pub mod sheets;
@@ -26,6 +28,8 @@ pub enum Kind {
     Text(Lang),
     /// a workbook of a spreadsheet program: its sheets as tables (`sheets`)
     Sheets,
+    /// a document of a word processor: read as Markdown, with its pictures (`docx`)
+    Document,
     /// nothing the app shows itself: the system's program for it does
     Other,
 }
@@ -96,6 +100,8 @@ pub fn kind(name: &str) -> Kind {
         Kind::Audio
     } else if SHEETS.contains(&ext) {
         Kind::Sheets
+    } else if ext == "docx" || ext == "docm" {
+        Kind::Document
     } else {
         match ext {
             "txt" | "log" => Kind::Text(Lang::Plain),
@@ -114,7 +120,7 @@ pub fn kind(name: &str) -> Kind {
 /// text, and what the agent and the scripts get of it is Markdown made from them. Such a file
 /// is read and never written as text.
 pub fn converted(kind: Kind) -> bool {
-    kind == Kind::Sheets
+    matches!(kind, Kind::Sheets | Kind::Document)
 }
 
 /// The file named `name`, which holds `bytes`, as Markdown, where its kind is one that is
@@ -122,6 +128,7 @@ pub fn converted(kind: Kind) -> bool {
 pub fn markdown(name: &str, bytes: Vec<u8>) -> Option<String> {
     match kind(name) {
         Kind::Sheets => sheets::open(bytes).map(|b| b.markdown()),
+        Kind::Document => docx::open(bytes).map(|d| d.markdown),
         _ => None,
     }
 }
@@ -189,6 +196,8 @@ mod tests {
 | a |
 | --- |
 "));
+        assert_eq!((kind("Letter.DOCX"), kind("m.docm"), kind("old.doc"), converted(Kind::Document)), (Kind::Document, Kind::Document, Kind::Other, true));
+        assert!(markdown("a.docx", docx::fixture::sample()).unwrap().starts_with("# Report\n\nFruit is **good**."));
         assert_eq!((markdown("a.xlsx", b"no".to_vec()), markdown("a.csv", b"a".to_vec())), (None, None));
         assert_eq!((kind("page.html"), kind("OLD.HTM")), (Kind::Text(Lang::Html), Kind::Text(Lang::Html)));
         assert_eq!((mime("a/Page.HTML"), mime("s.css"), mime("p.jpeg"), mime("x.bin"), mime("noext")), ("text/html", "text/css", "image/jpeg", "application/octet-stream", "application/octet-stream"));

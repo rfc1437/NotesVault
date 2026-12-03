@@ -13,6 +13,7 @@ changes a file.
 | CSV | `csv`, `tsv` | a table |
 | HTML | `html`, `htm` | the [page](#html), or its source in colours |
 | Workbook | `xlsx`, `xlsm`, `xlsb`, `xls`, `ods` | the [tables](#workbooks) of its sheets |
+| Document | `docx`, `docm` | its [text](#documents), with its pictures |
 
 ## The view
 
@@ -90,17 +91,42 @@ its sheets to choose from.
 The [agent](agent.md) and [scripts](scripts.md) read a workbook as Markdown: each sheet a
 table under a heading with its name (the first 2000 rows of each). They cannot change one.
 
+## Documents
+
+A document of a word processor (Word, LibreOffice Writer saved as `docx`) opens as its
+text, drawn as a note is. What the document says is kept:
+
+- headings, paragraphs and quotes,
+- bold, italic and struck-through text,
+- links, which you can click,
+- lists, with their levels,
+- tables,
+- pictures, each where it stands in the text.
+
+How the document looks is not shown: fonts, colours, columns, page breaks, headers, footers,
+footnotes and comments. Text that was deleted with changes tracked is left out. A drawing
+in a format the app shows no pictures of (`emf`, `wmf`) is named in its place.
+
+A document is not edited here, and never written by the app. Embedded in a note,
+`![[Letter.docx]]` shows it in a frame you can scroll.
+
+The [agent](agent.md) and [scripts](scripts.md) read a document as the same Markdown; a
+picture is a line `![what it shows](image1.png)` to them. They cannot change one.
+
+The older `doc` format is not read: it opens in the program of your system.
+
 ## Limits
 
 - Only the first 4 MB of a file are read. A longer file is shown up to there, and the line
   above it says so.
 - A line longer than 4000 characters is cut, and a table shows at most 200 columns.
-- A workbook larger than 32 MB is not opened, nor one that is protected by a password. Of a
-  sheet, the first 50,000 rows are read.
+- A workbook or document larger than 32 MB is not opened, nor one that is protected by a
+  password. Of a sheet, the first 50,000 rows are read; of a document, the first 200
+  pictures.
 - A file that is not UTF-8 is read as UTF-16 where it is that, else byte by byte as
   Windows-1252. A file that is no text at all shows *This file is no text: it is not shown.*
 - There is no search inside these files and no editing. **More options (⋯) → Open in default
   app** opens the file in the program of your system.
 - [In the terminal](../advanced/terminal.md) a page lists the first 5000 lines, or the first
   1000 rows in as many columns as fit; `v` switches the view. A workbook is all its sheets
-  on one page, one under the other.
+  on one page, one under the other. A document is its text; a picture in it is named.

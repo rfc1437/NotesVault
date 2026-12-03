@@ -529,6 +529,30 @@ fn no_color_means_no_colour() {
     assert!(c.iter().any(|c| c.fg == Color::Cyan) && c.iter().all(|c| !matches!(c.fg, Color::Rgb(..)) && !matches!(c.bg, Color::Rgb(..))));
 }
 
+/// A document of a word processor is read in the terminal as the Markdown made from it:
+/// headings, lists and tables as a note has them, a picture named. Embedded in a note, its
+/// first lines.
+#[test]
+fn documents_are_read_in_the_terminal() {
+    let dir = Dir::new("documents");
+    std::fs::write(dir.vault().join("Letter.docx"), notes_core::content::docx::fixture::sample()).unwrap();
+    std::fs::write(dir.vault().join("bad.docx"), "no document").unwrap();
+    std::fs::write(dir.vault().join("Note.md"), "see\n\n![[Letter.docx]]\n").unwrap();
+    let mut app = reopen(&dir, 80, 30);
+    app.left = false;
+    app.run(Command::Open { rel: "Letter.docx".into(), new_tab: false });
+    assert_eq!(app.core.ws.tab(), Tab::File("Letter.docx".into()));
+    let s = screen(&app);
+    assert!(s.contains("Letter.docx") && s.contains("DOCX · shown as text") && s.contains("Report") && s.contains("Fruit is good.") && s.contains("Pear"), "{s}");
+    assert!(s.lines().any(|l| l.contains("Fruit") && l.contains('│') && l.contains("Count")) && s.contains("(picture: A red dot)"), "{s}");
+    assert!(!s.contains("cannot show") && !s.contains("could not be found") && !s.contains("**") && app.msg.is_none(), "{s}");
+    app.run(Command::Open { rel: "Note.md".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("▤ Letter.docx") && s.contains("Report") && s.contains("Apple"), "{s}");
+    app.run(Command::Open { rel: "bad.docx".into(), new_tab: false });
+    assert!(screen(&app).contains("This document could not be read."));
+}
+
 /// A workbook is read in the terminal: each of its sheets as a table under its name;
 /// embedded in a note, its first sheet. A change of the file on disk is read again.
 #[test]

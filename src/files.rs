@@ -1,6 +1,6 @@
 //! Files that are no notes, shown in the window: a picture with its zoom, a text file
 //! (`notes_core::content`) as its lines in their colours or as a table, and a workbook as the
-//! tables of its sheets. As tabs and as embeds
+//! tables of its sheets, a document of a word processor as the Markdown made from it. As tabs and as embeds
 //! in notes. Nothing here changes a file: these are views.
 use crate::md::Pal;
 use eframe::egui::{self, Color32, FontId, RichText, Stroke, Vec2, text::LayoutJob, text::TextFormat};
@@ -45,7 +45,25 @@ struct BookView {
     seen: Instant,
 }
 
+/// A document that is shown: its Markdown, and where each of its pictures is loaded from
+/// (its name in the Markdown -> the address its bytes are held under).
+pub struct Document {
+    pub markdown: String,
+    pub pictures: HashMap<String, String>,
+}
+
+struct DocumentView {
+    doc: std::rc::Rc<Result<Document, String>>,
+    /// when it was last drawn
+    seen: Instant,
+}
+
 thread_local! {
+    static DOCUMENTS: RefCell<HashMap<PathBuf, DocumentView>> = RefCell::new(HashMap::new());
+    /// the addresses of pictures of documents no longer shown: let go of in `gc`
+    static STALE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// counts the documents read: a document read again holds its pictures under new addresses
+    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TEXTS: RefCell<HashMap<PathBuf, TextView>> = RefCell::new(HashMap::new());
     static BOOKS: RefCell<HashMap<PathBuf, BookView>> = RefCell::new(HashMap::new());
     /// the files shown as they are written, not formatted or as a table (until the app ends)
@@ -70,12 +88,38 @@ pub fn gc(ctx: &egui::Context) {
             ctx.request_repaint_after(KEEP);
         }
     });
+    DOCUMENTS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|_, v| {
+            let keep = v.seen.elapsed() < KEEP;
+            if !keep {
+                stale(&v.doc);
+            }
+            keep
+        });
+        if !m.is_empty() {
+            ctx.request_repaint_after(KEEP);
+        }
+    });
+    for uri in STALE.with(|s| std::mem::take(&mut *s.borrow_mut())) {
+        ctx.forget_image(&uri);
+    }
+}
+
+/// The pictures of `doc` are shown no longer.
+fn stale(doc: &Result<Document, String>) {
+    if let Ok(d) = doc {
+        STALE.with(|s| s.borrow_mut().extend(d.pictures.values().cloned()));
+    }
 }
 
 /// The file changed on disk: read it anew the next time it is shown.
 pub fn forget(path: &Path) {
     TEXTS.with(|m| m.borrow_mut().remove(path));
     BOOKS.with(|m| m.borrow_mut().remove(path));
+    if let Some(v) = DOCUMENTS.with(|m| m.borrow_mut().remove(path)) {
+        stale(&v.doc);
+    }
 }
 
 /// Show the file as it is written, or formatted (as a table) again: the other of its views.
@@ -385,6 +429,98 @@ pub fn book_embed(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
     });
 }
 
+/// The document at `path`, read when it is first shown: its Markdown, its pictures handed
+/// to the loader of `ctx` under addresses of their own.
+pub fn document(ctx: &egui::Context, path: &Path) -> std::rc::Rc<Result<Document, String>> {
+    DOCUMENTS.with(|m| {
+        let mut m = m.borrow_mut();
+        // ponytail: read and converted here, in the frame that first shows it (at most
+        // `sheets::MAX_BYTES`); move it to a thread like the PDF's if large documents stall
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| {
+            let read = READS.with(|r| {
+                r.set(r.get() + 1);
+                r.get()
+            });
+            let doc = content::read_document(path).map(|d| {
+                let mut pictures = HashMap::new();
+                for pic in d.pictures {
+                    let uri = format!("bytes://document/{read}/{}", pic.name);
+                    ctx.include_bytes(uri.clone(), pic.bytes);
+                    pictures.insert(pic.name, uri);
+                }
+                Document { markdown: d.markdown, pictures }
+            });
+            DocumentView { doc: std::rc::Rc::new(doc), seen: Instant::now() }
+        });
+        v.seen = Instant::now();
+        v.doc.clone()
+    })
+}
+
+/// The Markdown of a document, drawn as a note is. A link in it is clicked like a note's
+/// (`out`).
+fn document_ui(ui: &mut egui::Ui, doc: &Document, rx: &crate::md::Rx, out: &mut Vec<crate::md::Click>) {
+    if doc.markdown.trim().is_empty() {
+        ui.label(RichText::new(crate::i18n::tr("This document is empty.")).color(rx.p.muted));
+        return;
+    }
+    let lines: Vec<&str> = doc.markdown.split('\n').collect();
+    let pictures = |name: &str| doc.pictures.get(name).cloned();
+    // (after an empty line: what a document starts with is no front matter of a note)
+    let rx = crate::md::Rx { lines: &lines, folded: &[], scroll_line: None, pictures: Some(&pictures), ..*rx };
+    ui.spacing_mut().item_spacing.y = 2.0;
+    crate::md::render(ui, &lines, 1, &rx, out);
+}
+
+/// A document as a whole tab: a line that says what it is, then its text at the width of
+/// a note (`width`, with `side` beside it).
+pub fn document_view(ui: &mut egui::Ui, path: &Path, rx: &crate::md::Rx, width: f32, side: f32, out: &mut Vec<crate::md::Click>) {
+    let doc = document(ui.ctx(), path);
+    let doc = match &*doc {
+        Ok(doc) => doc,
+        Err(e) => {
+            egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 0 }).show(ui, |ui| ui.label(RichText::new(e.as_str()).color(rx.p.muted)));
+            return;
+        }
+    };
+    egui::ScrollArea::vertical().id_salt(("document", path)).auto_shrink(false).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.add_space(side);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.add_space(6.0);
+                let kind = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+                ui.label(RichText::new(format!("{kind} · {}", crate::i18n::tr("shown as text; it is not changed here"))).size(12.5).color(rx.p.muted));
+                ui.add_space(8.0);
+                document_ui(ui, doc, rx, out);
+                ui.add_space(60.0);
+            });
+        });
+    });
+}
+
+/// `![[Letter.docx]]` inside a note: the document in a frame that scrolls.
+pub fn document_embed(ui: &mut egui::Ui, path: &Path, rx: &crate::md::Rx, out: &mut Vec<crate::md::Click>) {
+    let p = rx.p;
+    let doc = document(ui.ctx(), path);
+    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).size(12.5).color(p.muted));
+        match &*doc {
+            Err(e) => {
+                ui.label(RichText::new(e.as_str()).color(p.muted));
+            }
+            Ok(doc) => {
+                let sub = crate::md::Rx { depth: rx.depth + 1, size: rx.size * 0.95, ..*rx };
+                egui::ScrollArea::vertical().id_salt(("document embed", path, ui.next_auto_id())).max_height(360.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    document_ui(ui, doc, &sub, out);
+                });
+            }
+        }
+    });
+}
+
 /// The zoom a click on − or + gives from `now`: a step, within what can be shown (`most`).
 fn zoom_step(now: f32, up: bool, most: f32) -> f32 {
     (if up { now * 1.25 } else { now / 1.25 }).clamp(0.05, most.max(0.05))
@@ -577,19 +713,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// A document is drawn as the Markdown made from it, with its pictures; embedded in a
+    /// note it is the same in a frame. What is no document says so.
+    #[test]
+    fn a_document_is_drawn_as_markdown() {
+        let d = dir("docx");
+        let (doc, bad) = (d.join("Letter.docx"), d.join("bad.docx"));
+        std::fs::write(&doc, content::docx::fixture::sample()).unwrap();
+        std::fs::write(&bad, "no document").unwrap();
+        let p = crate::md::pal(false);
+        let resolve = |_: &str| None;
+        let seen = texts(|ui| {
+            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve);
+            document_view(ui, &doc, &rx, 600.0, 16.0, &mut vec![]);
+        });
+        assert!(seen.iter().any(|t| t == "Report") && seen.iter().any(|t| t.contains("Fruit is")) && seen.iter().any(|t| t == "Pear") && seen.iter().any(|t| t == "Count"), "{seen:?}");
+        assert!(seen.iter().any(|t| t.starts_with("DOCX · ")) && !seen.iter().any(|t| t.contains("could not be found") || t.contains("image1")), "{seen:?}");
+        let held = document(&egui::Context::default(), &doc);
+        let held = held.as_ref().as_ref().unwrap();
+        assert_eq!(held.pictures.keys().collect::<Vec<_>>(), ["image1.png"]);
+        assert!(held.pictures["image1.png"].starts_with("bytes://document/") && held.pictures["image1.png"].ends_with("/image1.png"));
+        let seen = texts(|ui| {
+            let rx = crate::md::Rx::new(&p, 14.0, &d, &resolve);
+            document_embed(ui, &doc, &rx, &mut vec![]);
+            document_embed(ui, &bad, &rx, &mut vec![]);
+        });
+        assert!(seen.iter().any(|t| t == "Letter.docx") && seen.iter().any(|t| t == "Report") && seen.iter().any(|t| t == "This document could not be read."), "{seen:?}");
+        // forgotten: its pictures are let go of with the next frame
+        [&doc, &bad].into_iter().for_each(|f| forget(f));
+        assert!(DOCUMENTS.with(|m| m.borrow().is_empty()) && STALE.with(|s| s.borrow().len()) == 1);
+        gc(&egui::Context::default());
+        assert!(STALE.with(|s| s.borrow().is_empty()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// A text file and an SVG picture of the vault open in a tab of the app: neither is
     /// handed to another program.
     #[test]
     fn text_files_and_svg_open_in_the_app() {
         use notes_core::workspace::Tab;
         let d = dir("open");
-        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("book.xlsx", "PK"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
+        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("book.xlsx", "PK"), ("Letter.docx", "PK"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
             std::fs::write(d.join(name), text).unwrap();
         }
         let mut app = crate::App::new();
         app.core.sessions.clear();
         assert!(app.switch_vault(d.clone()));
-        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "book.xlsx", "draw.svg"] {
+        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "book.xlsx", "Letter.docx", "draw.svg"] {
             app.open(name.into(), false);
             assert_eq!((app.tab(), app.error.is_none()), (Tab::File(name.into()), true), "{name}");
         }

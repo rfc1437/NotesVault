@@ -4254,6 +4254,8 @@ version = "0.3.0"
 dependencies = [
  "calamine",
  "hayro",
+ "quick-xml 0.42.0",
+ "zip",
 ]
 
 [[package]]

@@ -351,6 +351,37 @@ pub fn book_page(vault: &Vault, rel: &Path, book: &Result<notes_core::content::s
     b.page
 }
 
+/// The document `rel` of a word processor (`text`: the Markdown made from it, or why there
+/// is none) as it is read: its name, then its text as a note's. A picture in it is named.
+pub fn document_page(vault: &Vault, rel: &Path, text: &Result<String, String>, width: usize, theme: Theme, docs: DocText) -> Page {
+    let tr = notes_core::i18n::tr;
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
+    let title = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
+    let text = match text {
+        Ok(text) => text,
+        Err(e) => {
+            b.emit(&[piece(e, theme.error(), None)], vec![], vec![]);
+            return b.page;
+        }
+    };
+    let kind = rel.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+    b.emit(&[piece(&format!("{kind} · {}", tr("shown as text; it is not changed here")), theme.dim(), None)], vec![], vec![]);
+    b.blank_line();
+    if text.trim().is_empty() {
+        b.emit(&[piece(tr("This document is empty."), theme.dim(), None)], vec![], vec![]);
+        return b.page;
+    }
+    // (after an empty line: what a document starts with is no front matter of a note)
+    let text = format!("\n{text}");
+    let lines: Vec<&str> = text.split('\n').collect();
+    b.blocks(&text, &lines, 0, &lines, 0);
+    while b.page.lines.len() > 1 && b.page.lines.last().is_some_and(|l| l.width() == 0) {
+        b.page.lines.pop();
+    }
+    b.page
+}
+
 /// What the last run of the script `rel` printed (`run`; none: it was not run yet), as
 /// Markdown, under how the run stands and the keys for it. Links in it are followed as in a
 /// note; a task box or a property in it belongs to no note, and is only shown.
@@ -1249,6 +1280,28 @@ impl Builder<'_> {
                         self.file_table(&s.table, EMBED_ROWS);
                     }
                     _ => self.placeholder("file", &name),
+                }
+            }
+            Embedded::Document => {
+                let doc = rel.as_deref().and_then(|r| Some(self.vault.folder()?.join(r))).and_then(|at| notes_core::content::read_document(&at).ok());
+                match doc.map(|d| d.without_pictures()).filter(|t| !t.trim().is_empty()) {
+                    Some(text) => {
+                        let i = self.link(Target::Wiki(target.to_string()));
+                        self.pre.push(Span::styled("┃ ", th.accent()));
+                        self.emit(&[piece(&format!("▤ {name}"), th.accent().add_modifier(Modifier::BOLD), Some(i))], vec![], vec![]);
+                        // (its first lines: the document itself is a key away)
+                        let all: Vec<&str> = text.split('\n').collect();
+                        let shown = format!("\n{}", all[..all.len().min(EMBED_LINES)].join("\n"));
+                        let lines: Vec<&str> = shown.split('\n').collect();
+                        self.blocks(&shown, &lines, 0, &lines, 0);
+                        if all.len() > EMBED_LINES {
+                            let more = notes_core::i18n::tr("{} more lines are not shown here.").replace("{}", &(all.len() - EMBED_LINES).to_string());
+                            self.emit(&[piece(&more, th.dim(), None)], vec![], vec![]);
+                        }
+                        self.pre.pop();
+                        self.blank = false;
+                    }
+                    None => self.placeholder("file", &name),
                 }
             }
             Embedded::Canvas if depth >= EMBED_DEPTH => self.placeholder("canvas", &name),

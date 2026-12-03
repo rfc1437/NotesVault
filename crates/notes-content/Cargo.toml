@@ -23,4 +23,8 @@ workspace = true
 [dependencies]
 # reads workbooks (`sheets`): xlsx, xlsm, xlsb, xls, ods
 calamine = "0.39.0"
+# the documents of a word processor (`docx`) are packages of XML files; both crates are in
+# the build already, for the workbooks
+zip = { version = "9.1", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
 hayro = { workspace = true, optional = true }
