@@ -317,6 +317,40 @@ pub fn file_page(vault: &Vault, rel: &Path, doc: &Result<notes_core::content::te
     b.page
 }
 
+/// The workbook `rel` (`book`: what was read of it, or why nothing was) as it is read: its
+/// name, then each of its sheets under its own name, as a table.
+pub fn book_page(vault: &Vault, rel: &Path, book: &Result<notes_core::content::sheets::Book, String>, width: usize, theme: Theme, docs: DocText) -> Page {
+    let tr = notes_core::i18n::tr;
+    let mut b = Builder { vault, theme, width: width.max(1), pre: vec![], page: Page::default(), blank: true, folds: &[], ix: None, this: rel, src: None, docs };
+    let title = rel.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    b.emit(&[piece(&title, theme.title(), None)], vec![], vec![]);
+    let book = match book {
+        Ok(book) => book,
+        Err(e) => {
+            b.emit(&[piece(e, theme.error(), None)], vec![], vec![]);
+            return b.page;
+        }
+    };
+    let kind = rel.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+    let head = if book.sheets.is_empty() { tr("This workbook has no sheets.").to_string() } else { tr("{} sheets").replace("{}", &book.sheets.len().to_string()) };
+    b.emit(&[piece(&format!("{kind} · {head}"), theme.dim(), None)], vec![], vec![]);
+    for s in &book.sheets {
+        b.blank_line();
+        let rows = tr("{} rows").replace("{}", &(s.table.rows.len().saturating_sub(1) + s.more_rows).to_string());
+        b.emit(&[piece(&format!("▤ {}", s.name), theme.accent().add_modifier(Modifier::BOLD), None), piece(&format!("  {rows}"), theme.dim(), None)], vec![], vec![]);
+        if s.table.cols == 0 {
+            b.emit(&[piece(tr("This sheet is empty."), theme.dim(), None)], vec![], vec![]);
+            continue;
+        }
+        b.file_table(&s.table, FILE_ROWS);
+        if s.more_rows > 0 && s.table.rows.len() <= FILE_ROWS + 1 {
+            let more = tr("{} more rows are not shown here.").replace("{}", &s.more_rows.to_string());
+            b.emit(&[piece(&more, theme.dim(), None)], vec![], vec![]);
+        }
+    }
+    b.page
+}
+
 /// What the last run of the script `rel` printed (`run`; none: it was not run yet), as
 /// Markdown, under how the run stands and the keys for it. Links in it are followed as in a
 /// note; a task box or a property in it belongs to no note, and is only shown.
@@ -1202,6 +1236,17 @@ impl Builder<'_> {
                             Some(t) => self.file_table(t, EMBED_ROWS),
                             None => self.file_lines(doc.lang, doc.text(true), EMBED_LINES),
                         }
+                    }
+                    _ => self.placeholder("file", &name),
+                }
+            }
+            Embedded::Sheets => {
+                let book = rel.as_deref().and_then(|r| Some(self.vault.folder()?.join(r))).map(|at| notes_core::content::read_book(&at));
+                match book.as_ref().map(|b| b.as_ref().map(|b| b.sheets.first())) {
+                    Some(Ok(Some(s))) if s.table.cols > 0 => {
+                        let i = self.link(Target::Wiki(target.to_string()));
+                        self.emit(&[piece(&format!("▤ {name}"), th.accent().add_modifier(Modifier::BOLD), Some(i)), piece(&format!("  {}", s.name), th.dim(), None)], vec![], vec![]);
+                        self.file_table(&s.table, EMBED_ROWS);
                     }
                     _ => self.placeholder("file", &name),
                 }

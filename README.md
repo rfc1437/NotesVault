@@ -47,6 +47,8 @@ names the pages with the details.
 - Pictures (SVG among them) open in a viewer with zoom. Text and data files open in the app
   too: `txt` and `log` as their lines, JSON and XML formatted and in colours, YAML in
   colours, CSV as a table ([text and data files](docs/features/text-and-data-files.md)).
+- Workbooks (`xlsx`, `xls`, `ods`) open as the tables of their sheets, and the agent and
+  scripts read them as Markdown.
 - HTML files open as pages (Windows, macOS): without scripts, and with nothing loaded from
   the web. Their source is a click away.
 - Notes save automatically as you type, with the line endings their file has (`\r\n` or `\n`;
@@ -344,8 +346,8 @@ makes from it:
 | `src/extras.rs` | find & replace, slides, file recovery, hotkeys, note composer, workspaces, links |
 | `src/panes.rs` | split panes, stacked tabs, pop-out windows, web viewer |
 | `src/media.rs` | PDF viewer and audio player |
-| `src/files.rs` | picture viewer, and text and data files as code or as a table |
-| `crates/notes-content/` | the files that are no notes: their kinds, text formats (formatters, colours, CSV), the pages of a PDF as pixels |
+| `src/files.rs` | picture viewer, text and data files as code or as a table, workbooks |
+| `crates/notes-content/` | the files that are no notes: their kinds, text formats (formatters, colours, CSV), workbooks as tables and as Markdown, the pages of a PDF as pixels |
 | `src/bases/` | Bases: file format, formulas, views, filter editor, map |
 | `src/props.rs` | properties (front matter) parsing, writing and editor |
 | `src/canvas.rs` | JSON Canvas board |

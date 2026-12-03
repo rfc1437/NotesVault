@@ -529,6 +529,37 @@ fn no_color_means_no_colour() {
     assert!(c.iter().any(|c| c.fg == Color::Cyan) && c.iter().all(|c| !matches!(c.fg, Color::Rgb(..)) && !matches!(c.bg, Color::Rgb(..))));
 }
 
+/// A workbook is read in the terminal: each of its sheets as a table under its name;
+/// embedded in a note, its first sheet. A change of the file on disk is read again.
+#[test]
+fn workbooks_are_read_in_the_terminal() {
+    let dir = Dir::new("workbooks");
+    let book = notes_core::content::sheets::fixture::xlsx(&[("Stock", &[&["Fruit", "Count"], &["Apple", "3"], &["Pear", "0.5"]]), ("Notes", &[]), ("Third", &[&["only"]])]);
+    std::fs::write(dir.vault().join("b.xlsx"), book).unwrap();
+    std::fs::write(dir.vault().join("bad.xlsx"), "no workbook").unwrap();
+    std::fs::write(dir.vault().join("Note.md"), "see\n\n![[b.xlsx]]\n").unwrap();
+    let mut app = reopen(&dir, 80, 30);
+    app.left = false;
+    app.run(Command::Open { rel: "b.xlsx".into(), new_tab: false });
+    assert_eq!(app.core.ws.tab(), Tab::File("b.xlsx".into()));
+    let s = screen(&app);
+    assert!(s.contains("XLSX · 3 sheets") && s.contains("▤ Stock  2 rows") && s.contains("▤ Notes") && s.contains("This sheet is empty.") && s.contains("▤ Third"), "{s}");
+    assert!(s.lines().any(|l| l.contains("Fruit") && l.contains('│') && l.contains("Count")) && s.lines().any(|l| l.contains("Pear") && l.contains("0.5")) && s.contains("only"), "{s}");
+    assert!(!s.contains("cannot show") && app.msg.is_none(), "{s}");
+    // embedded: its first sheet, under its name
+    app.run(Command::Open { rel: "Note.md".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("▤ b.xlsx  Stock") && s.lines().any(|l| l.contains("Apple") && l.contains('│')) && !s.contains("only"), "{s}");
+    // the file changed on disk: its page is read again
+    std::fs::write(dir.vault().join("b.xlsx"), notes_core::content::sheets::fixture::xlsx(&[("New", &[&["fresh"]])])).unwrap();
+    app.take_in(vec![Effect::FileChanged("b.xlsx".into())]);
+    app.run(Command::Open { rel: "b.xlsx".into(), new_tab: false });
+    let s = screen(&app);
+    assert!(s.contains("XLSX · 1 sheets") && s.contains("fresh") && !s.contains("Apple"), "{s}");
+    app.run(Command::Open { rel: "bad.xlsx".into(), new_tab: false });
+    assert!(screen(&app).contains("This workbook could not be read."));
+}
+
 /// A text file that is no note is read in the terminal: JSON formatted, and as it is in the
 /// file after `v`; CSV as a table; either embedded in a note under its name. A change of the
 /// file on disk is read again.

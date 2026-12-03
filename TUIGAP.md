@@ -37,7 +37,7 @@ whether that is a limit of a terminal or something not built yet.
 | Bases | Every view computed by the core: filters, formulas, sorting, grouping, limits, summaries; new base, insert base | Read-only text tables: cards, list and kanban views are shown as tables, a map view as the table of its rows; embedded bases show one view, narrowed to the width | Editing cells, filters, views or properties of a base; selecting and copying cells; the map itself |
 | Canvas | New canvas; file and link cards followed | A canvas is shown as a read-only outline of its cards and arrows | Its layout, and any editing of cards or arrows |
 | Graph | | | The graph view: a placeholder box |
-| Media / PDF | Text and data files (`txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv`, `tsv`): lines in colours, JSON and XML formatted, CSV as a table; the other view with `v` | Embedded pictures, PDFs, audio and other files are a line that names them; an embedded text file shows its first lines or rows; long files are listed up to a limit | Showing pictures (SVG too) and PDFs, playing audio: a placeholder box |
+| Media / PDF | Text and data files (`txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv`, `tsv`): lines in colours, JSON and XML formatted, CSV as a table; the other view with `v`. Workbooks (`xlsx`, `xls`, `ods`): every sheet as a table | Embedded pictures, PDFs, audio and other files are a line that names them; an embedded text file shows its first lines or rows; long files are listed up to a limit | Showing pictures (SVG too) and PDFs, playing audio: a placeholder box |
 | Vaults & settings | Switching, opening, creating vaults and taking them off the list; saved layouts; the language | The settings a terminal can use (12 of them), as a picker | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
 | Scripts | Running a script in the sandbox, stopping it, the output tab as Markdown with links, the question before renaming, moving and trashing | Editing is the vim-style editor on the plain text (indentation kept, no syntax colours) | |
 | Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
@@ -270,6 +270,12 @@ whether that is a limit of a terminal or something not built yet.
   least a few characters wide: it says `"Only the first {} columns are shown."`, and does not
   scroll sideways (the window shows up to 200 columns and scrolls). A line is cut after 2000
   characters.
+- **Supported — workbooks.** An `xlsx`, `xlsm`, `xlsb`, `xls` or `ods` file opens as a page:
+  its name, how many sheets it has, then every sheet under its name as a table (the same
+  table a CSV file is, with the same limits: 1000 rows, as many columns as fit). The window
+  shows one sheet at a time and offers the others; here they stand one under the other, so
+  there is nothing to choose. Embedded in a note, it is its name over the first 15 rows of
+  its first sheet (the window's embed offers all sheets).
 - **Partial — HTML files.** An `html` or `htm` file is its source in colours (tags,
   attributes, comments), as the window shows it under "As in file" and on Linux. The page
   itself needs a web view (the window's, on Windows and macOS): not shown here. `v` has

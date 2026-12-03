@@ -12,6 +12,37 @@ pub fn read_text(path: &Path, lang: Lang) -> Result<text::Doc, String> {
     text::Doc::open(lang, &bytes, more).ok_or_else(|| tr("This file is no text: it is not shown.").to_string())
 }
 
+/// The workbook at `path`, ready to be shown: its sheets as tables. An error says, in the
+/// language of the app, why there is nothing to show.
+pub fn read_book(path: &Path) -> Result<sheets::Book, String> {
+    let tr = crate::i18n::tr;
+    let (bytes, more) = crate::fs::read_start(path, sheets::MAX_BYTES).map_err(|_| tr("The file could not be read.").to_string())?;
+    if more {
+        return Err(tr("This file is too large to be shown here ({} MB at most).").replace("{}", &(sheets::MAX_BYTES >> 20).to_string()));
+    }
+    sheets::open(bytes).ok_or_else(|| tr("This workbook could not be read.").to_string())
+}
+
+/// Whether the file `rel` is read as Markdown made from it (`converted`): a workbook. Such
+/// a file is no text file: nothing writes text to it.
+pub fn is_converted(rel: &Path) -> bool {
+    converted(kind(&rel.to_string_lossy()))
+}
+
+/// The file at `path` as Markdown, for who reads text (the agent, a script), where it
+/// `is_converted`. None: it is not, or it could not be read.
+pub fn read_markdown(path: &Path) -> Option<String> {
+    if !is_converted(path) {
+        return None;
+    }
+    // (the largest any converted kind is read at)
+    let (bytes, more) = crate::fs::read_start(path, sheets::MAX_BYTES).ok()?;
+    if more {
+        return None;
+    }
+    markdown(&path.to_string_lossy(), bytes)
+}
+
 /// The language of the file `rel`, where it is a text file the app shows (`Kind::Text`).
 pub fn text_lang(rel: &Path) -> Option<Lang> {
     match kind(&rel.to_string_lossy()) {
@@ -41,6 +72,13 @@ mod tests {
         assert!(read_text(&dir.join("bin.txt"), Lang::Plain).is_err());
         assert!(read_text(&dir.join("none.txt"), Lang::Plain).is_err());
         assert!(read_text(&dir, Lang::Plain).is_err(), "a folder is no file");
+        std::fs::write(dir.join("b.xlsx"), sheets::fixture::xlsx(&[("One", &[&["a", "b"], &["1", "2"]])])).unwrap();
+        std::fs::write(dir.join("bad.xlsx"), "no workbook").unwrap();
+        assert_eq!(read_book(&dir.join("b.xlsx")).unwrap().sheets[0].table.rows, [["a", "b"], ["1", "2"]]);
+        assert!(read_book(&dir.join("bad.xlsx")).is_err() && read_book(&dir.join("none.xlsx")).is_err());
+        assert_eq!(read_markdown(&dir.join("b.xlsx")).as_deref(), Some("## One\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"));
+        assert_eq!((read_markdown(&dir.join("bad.xlsx")), read_markdown(&dir.join("a.json"))), (None, None));
+        assert!(is_converted(Path::new("x/B.XLS")) && !is_converted(Path::new("t.csv")));
         assert_eq!((text_lang(Path::new("a/b.YML")), text_lang(Path::new("a.png")), text_lang(Path::new("a.md"))), (Some(Lang::Yaml), None, None));
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -16,6 +16,7 @@ else opens in the program your system uses for it.
 | JSON, XML, YAML | `json`, `xml`, `yaml`, `yml` | its [text, formatted and in colours](../features/text-and-data-files.md) |
 | CSV | `csv`, `tsv` | a [table](../features/text-and-data-files.md#csv) |
 | HTML | `html`, `htm` | the [page](../features/text-and-data-files.md#html), without its scripts |
+| Workbook | `xlsx`, `xlsm`, `xlsb`, `xls`, `ods` | the [tables](../features/text-and-data-files.md#workbooks) of its sheets |
 | Anything else | | the system's program for it |
 
 Upper and lower case in the extension make no difference.

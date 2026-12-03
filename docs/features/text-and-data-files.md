@@ -12,6 +12,7 @@ changes a file.
 | YAML | `yaml`, `yml` | its lines, in colours |
 | CSV | `csv`, `tsv` | a table |
 | HTML | `html`, `htm` | the [page](#html), or its source in colours |
+| Workbook | `xlsx`, `xlsm`, `xlsb`, `xls`, `ods` | the [tables](#workbooks) of its sheets |
 
 ## The view
 
@@ -71,14 +72,35 @@ A page is shown on Windows and macOS, in the main window. On Linux, in a window 
 (**Open current tab in new window**), embedded in a note and in the terminal an HTML file
 is its source.
 
+## Workbooks
+
+A workbook of a spreadsheet program (Excel, LibreOffice Calc) opens as the table of its
+first sheet. The names of its sheets stand above the table: click one to see that sheet.
+
+- The first row of a sheet is the head of the table, as with CSV.
+- A cell shows the value it held when the workbook was saved: a formula is its result, a
+  date is written as `2026-12-03`, a time as `14:30:00`.
+- How cells are formatted is not shown: no colours, widths, merged cells, charts or
+  pictures, and a number is written in full, not rounded as its cell rounds it.
+- A workbook is not edited here, and never written by the app.
+
+Embedded in a note, `![[Budget.xlsx]]` shows the workbook in a frame you can scroll, with
+its sheets to choose from.
+
+The [agent](agent.md) and [scripts](scripts.md) read a workbook as Markdown: each sheet a
+table under a heading with its name (the first 2000 rows of each). They cannot change one.
+
 ## Limits
 
 - Only the first 4 MB of a file are read. A longer file is shown up to there, and the line
   above it says so.
 - A line longer than 4000 characters is cut, and a table shows at most 200 columns.
+- A workbook larger than 32 MB is not opened, nor one that is protected by a password. Of a
+  sheet, the first 50,000 rows are read.
 - A file that is not UTF-8 is read as UTF-16 where it is that, else byte by byte as
   Windows-1252. A file that is no text at all shows *This file is no text: it is not shown.*
 - There is no search inside these files and no editing. **More options (⋯) → Open in default
   app** opens the file in the program of your system.
 - [In the terminal](../advanced/terminal.md) a page lists the first 5000 lines, or the first
-  1000 rows in as many columns as fit; `v` switches the view.
+  1000 rows in as many columns as fit; `v` switches the view. A workbook is all its sheets
+  on one page, one under the other.

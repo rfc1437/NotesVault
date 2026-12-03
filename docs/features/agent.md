@@ -104,8 +104,8 @@ edited and sent again.
 
 | Tool | Does |
 | --- | --- |
-| `glob`, `search`, `read` | Lists files, finds lines in notes, reads a note or text file. Never asked for |
-| `edit` | Replaces a text in a note or file, or makes a new file |
+| `glob`, `search`, `read` | Lists files, finds lines in notes, reads a note or text file. A workbook (`xlsx`, `xls`, `ods`) is read as Markdown, a table per sheet. Never asked for |
+| `edit` | Replaces a text in a note or text file, or makes a new file. Not in a workbook: that is read only |
 | `run_python` | Runs Python it writes in the [sandbox of the scripts](scripts.md), with the same `vault` module: properties, tags, tasks, bases, canvases, renaming, moving, trashing |
 
 It reaches nothing outside the vault, and the sandbox has no network. Folders whose name

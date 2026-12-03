@@ -54,7 +54,7 @@ pub fn compose(core: &Core, text: &str, note: Option<&Path>, line: Option<usize>
         }
     }
     for rel in mentions(core, text) {
-        let held = core.vault.note(&rel).map(|n| n.text.clone()).or_else(|| core.vault.folder().and_then(|v| notes_core::fs::read_text(&v.join(&rel)).ok()));
+        let held = core.vault.note(&rel).map(|n| n.text.clone()).or_else(|| core.vault.folder().and_then(|v| if notes_core::content::is_converted(&rel) { notes_core::content::read_markdown(&v.join(&rel)) } else { notes_core::fs::read_text(&v.join(&rel)).ok() }));
         match held {
             Some(held) => {
                 let mut held = held;

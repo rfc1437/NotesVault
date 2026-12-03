@@ -16,7 +16,7 @@ name = "notes_core"
 timing-tests = []
 # Hooks for tests of the frontends: injected failures and counters in the file operations
 # and parsers. Never enabled in a release build.
-test-hooks = []
+test-hooks = ["notes-content/test-hooks"]
 
 [lints]
 workspace = true
@@ -37,4 +37,6 @@ yaml-rust2.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [dev-dependencies]
+# files made for tests (`sheets::fixture`)
+notes-content = { workspace = true, features = ["test-hooks"] }
 hayro.workspace = true

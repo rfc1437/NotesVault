@@ -537,6 +537,9 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 Some(rel) if is_media(&rel.to_string_lossy()) => {
                     crate::media::embed(ui, &rx.vault.join(&rel), p);
                 }
+                Some(rel) if notes_core::content::is_converted(&rel) => {
+                    crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
+                }
                 Some(rel) if notes_core::content::text_lang(&rel).is_some() => {
                     if let Some(lang) = notes_core::content::text_lang(&rel) {
                         crate::files::text_embed(ui, &rx.vault.join(&rel), lang, size, p);

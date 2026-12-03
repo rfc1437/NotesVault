@@ -13,9 +13,14 @@ name = "notes_content"
 # Pictures of content for a frontend that draws them: the pages of a PDF as pixels (`pdf`).
 # The window enables it; the terminal and the core build without the rasterizer.
 render = ["dep:hayro"]
+# For the tests of the other crates: files made without the programs that write them
+# (`sheets::fixture`). Never enabled in a release build.
+test-hooks = []
 
 [lints]
 workspace = true
 
 [dependencies]
+# reads workbooks (`sheets`): xlsx, xlsm, xlsb, xls, ods
+calamine = "0.39.0"
 hayro = { workspace = true, optional = true }

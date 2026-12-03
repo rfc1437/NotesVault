@@ -178,6 +178,8 @@ pub enum Embedded {
     Audio,
     /// a text file that is no note (`crate::content::Lang`): its text, or its table
     Text,
+    /// a workbook: the table of its first sheet
+    Sheets,
     /// a note: its text, or the section the `#` names, shown in place
     Note,
     Canvas,
@@ -199,6 +201,7 @@ pub fn embedded(file: &str, resolved: Option<&Path>) -> Embedded {
         notes_content::Kind::Pdf => Some(Embedded::Pdf),
         notes_content::Kind::Audio => Some(Embedded::Audio),
         notes_content::Kind::Text(_) => Some(Embedded::Text),
+        notes_content::Kind::Sheets => Some(Embedded::Sheets),
         notes_content::Kind::Other => None,
     } {
         shown
@@ -303,6 +306,7 @@ mod tests {
         assert_eq!(embedded("D", r("D.svg").as_deref()), Embedded::Image);
         assert_eq!(embedded("data.json", r("data.json").as_deref()), Embedded::Text);
         assert_eq!(embedded("t.csv", r("a/t.CSV").as_deref()), Embedded::Text);
+        assert_eq!(embedded("b.xlsx", r("a/b.XLSX").as_deref()), Embedded::Sheets);
         assert_eq!(embedded("Note", r("Note.md").as_deref()), Embedded::Note);
         assert_eq!(embedded("Board", r("Board.canvas").as_deref()), Embedded::Canvas);
         assert_eq!(embedded("x.zip", r("x.zip").as_deref()), Embedded::Other);

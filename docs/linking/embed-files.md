@@ -21,6 +21,7 @@ An embed in the middle of a sentence, or in a table cell, is shown as a link ins
 | Audio | `![[Recording.mp3]]` | a player |
 | Text or data file | `![[data.json]]`, `![[notes.txt]]` | its lines, in a frame you can scroll |
 | CSV | `![[table.csv]]` | its table, in a frame you can scroll |
+| Workbook | `![[Budget.xlsx]]` | the table of a sheet, with its sheets to choose from |
 | HTML | `![[page.html]]` | its source, in a frame you can scroll (the page itself is shown in a tab) |
 | Base | `![[Library.base]]`, `![[Library.base#Gallery]]` | the base, or the named view of it |
 

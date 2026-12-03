@@ -9,6 +9,7 @@ pub mod csv;
 pub mod json;
 #[cfg(feature = "render")]
 pub mod pdf;
+pub mod sheets;
 pub mod text;
 pub mod xml;
 pub mod yaml;
@@ -23,6 +24,8 @@ pub enum Kind {
     Audio,
     /// text, read and shown as what it is written in
     Text(Lang),
+    /// a workbook of a spreadsheet program: its sheets as tables (`sheets`)
+    Sheets,
     /// nothing the app shows itself: the system's program for it does
     Other,
 }
@@ -68,6 +71,9 @@ pub const IMAGES: [&str; 15] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg
 /// The extensions of the sound files the player plays (lower case).
 pub const AUDIO: [&str; 8] = ["mp3", "wav", "m4a", "ogg", "flac", "webm", "3gp", "aac"];
 
+/// The extensions of the workbooks read (lower case).
+pub const SHEETS: [&str; 5] = ["xlsx", "xlsm", "xlsb", "xls", "ods"];
+
 /// The extension of the file name `name` (a path will do), in lower case; empty: none.
 pub fn extension(name: &str) -> String {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -88,6 +94,8 @@ pub fn kind(name: &str) -> Kind {
         Kind::Pdf
     } else if AUDIO.contains(&ext) {
         Kind::Audio
+    } else if SHEETS.contains(&ext) {
+        Kind::Sheets
     } else {
         match ext {
             "txt" | "log" => Kind::Text(Lang::Plain),
@@ -99,6 +107,22 @@ pub fn kind(name: &str) -> Kind {
             "tsv" => Kind::Text(Lang::Tsv),
             _ => Kind::Other,
         }
+    }
+}
+
+/// Whether a file of this kind is read as something else than it holds: its bytes are no
+/// text, and what the agent and the scripts get of it is Markdown made from them. Such a file
+/// is read and never written as text.
+pub fn converted(kind: Kind) -> bool {
+    kind == Kind::Sheets
+}
+
+/// The file named `name`, which holds `bytes`, as Markdown, where its kind is one that is
+/// `converted`. None: another kind, or nothing that can be read.
+pub fn markdown(name: &str, bytes: Vec<u8>) -> Option<String> {
+    match kind(name) {
+        Kind::Sheets => sheets::open(bytes).map(|b| b.markdown()),
+        _ => None,
     }
 }
 
@@ -159,6 +183,13 @@ mod tests {
         assert_eq!(kind("feed.xml"), Kind::Text(Lang::Xml));
         assert_eq!(kind("t.csv"), Kind::Text(Lang::Csv));
         assert_eq!(kind("t.tsv"), Kind::Text(Lang::Tsv));
+        assert_eq!((kind("B.XLSX"), kind("old.xls"), kind("o.ods"), converted(Kind::Sheets), converted(Kind::Text(Lang::Csv))), (Kind::Sheets, Kind::Sheets, Kind::Sheets, true, false));
+        assert_eq!(markdown("a.xlsx", sheets::fixture::xlsx(&[("S", &[&["a"]])])).as_deref(), Some("## S
+
+| a |
+| --- |
+"));
+        assert_eq!((markdown("a.xlsx", b"no".to_vec()), markdown("a.csv", b"a".to_vec())), (None, None));
         assert_eq!((kind("page.html"), kind("OLD.HTM")), (Kind::Text(Lang::Html), Kind::Text(Lang::Html)));
         assert_eq!((mime("a/Page.HTML"), mime("s.css"), mime("p.jpeg"), mime("x.bin"), mime("noext")), ("text/html", "text/css", "image/jpeg", "application/octet-stream", "application/octet-stream"));
         for other in ["x.zip", "x.md", "x.canvas", "x.py", "x.xhtml", "noext", ".json", "a.b/c", "x.tga"] {

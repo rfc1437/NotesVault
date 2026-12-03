@@ -326,6 +326,7 @@ pub fn write_file(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, 
 }
 
 fn write(core: &mut Core, rel: &Path, text: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> Result<(), Raise> {
+    text_file(rel)?;
     if core.vault.note(rel).is_some() {
         note_arg(core, rel)?;
         core.vault.set_text(rel, text.to_string());
@@ -441,6 +442,7 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
             let a = Args::new(call, &["path", "text"])?;
             let rel = a.path("path")?;
             let text = a.get("text").map_or(Ok(""), |t| t.as_str().ok_or(("TypeError", "create(): 'text' must be a str".to_string())))?;
+            text_file(&rel)?;
             make(core, &rel, text, docs, out)
         }
         "write" => {
@@ -689,11 +691,24 @@ pub(crate) fn doc_text(core: &Core, rel: &Path, docs: &dyn Docs) -> Result<Strin
     if !core.vault.files.iter().any(|f| f == rel) {
         return Err(missing(rel));
     }
+    // (a file that is no text and can be read as one: Markdown made from it)
+    if notes_core::content::is_converted(rel) {
+        return core.vault.folder().and_then(|v| notes_core::content::read_markdown(&v.join(rel))).ok_or(("ValueError", format!("'{}' could not be read", rel_str(rel))));
+    }
     let text = docs.text(rel).map(Ok).or_else(|| core.vault.folder().map(|v| notes_core::fs::read_text(&v.join(rel))));
     match text {
         Some(Ok(t)) => Ok(t),
         _ => Err(("ValueError", format!("'{}' is no text file", rel_str(rel)))),
     }
+}
+
+/// `rel` names a file that text can be written to: not one that is read as Markdown made
+/// from it (a workbook), which would be no such file any more.
+fn text_file(rel: &Path) -> Result<(), Raise> {
+    if notes_core::content::is_converted(rel) {
+        return Err(("ValueError", format!("'{}' is no text file: read() gives it as Markdown, and it cannot be written", rel_str(rel))));
+    }
+    Ok(())
 }
 
 /// The file at `rel` that is no note holds `text` from now on: written whole, and shown by

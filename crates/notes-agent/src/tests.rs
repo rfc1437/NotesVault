@@ -384,6 +384,33 @@ fn the_tools_read_the_vault() {
     assert!(run("read", json!({"path": "skill:nope"})).is_err());
 }
 
+/// A workbook is read as Markdown made from it, and is no file text is written to: not by
+/// `edit`, not by a script.
+#[test]
+fn a_workbook_is_read_and_never_written() {
+    let mut app = App::new("workbook");
+    let at = app.root.join("V/Projects/Stock.xlsx");
+    let book = notes_core::content::sheets::fixture::xlsx(&[("Stock", &[&["Fruit", "Count"], &["Apple", "3"]]), ("Empty", &[])]);
+    std::fs::write(&at, &book).unwrap();
+    std::fs::write(app.root.join("V/bad.xlsx"), "no workbook").unwrap();
+    app.core.open_vault(app.root.join("V"), &mut ());
+    *app.core.vault.watch_mut() = None;
+    let run = |name: &str, args: Value| tools::run(&app.core, &(), name, args.as_object().unwrap());
+    assert_eq!(run("read", json!({"path": "Projects/Stock.xlsx"})).unwrap(), "    1\t## Stock\n    2\t\n    3\t| Fruit | Count |\n    4\t| --- | --- |\n    5\t| Apple | 3 |\n    6\t\n    7\t## Empty\n    8\t\n    9\t(empty)\n");
+    assert!(run("read", json!({"path": "bad.xlsx"})).unwrap_err().contains("could not be read"));
+    for args in [json!({"path": "Projects/Stock.xlsx", "old": "Apple", "new": "Pear"}), json!({"path": "New.xlsx", "old": "", "new": "| a |"})] {
+        assert!(tools::plan_edit(&app.core, &(), args.as_object().unwrap()).unwrap_err().contains("no text file"), "{args}");
+    }
+    // a script reads the same, and cannot write it either
+    let mut out = vec![];
+    for rel in ["Projects/Stock.xlsx", "Other.ods"] {
+        let why = notes_script::write_file(&mut app.core, std::path::Path::new(rel), "| a |", &mut (), &mut out).unwrap_err();
+        assert!(why.contains("no text file"), "{why}");
+    }
+    assert_eq!(std::fs::read(&at).unwrap(), book);
+    assert!(!app.root.join("V/Other.ods").exists());
+}
+
 /// An edit is asked for before it is made, with the change shown, and made as the user
 /// answers: not at all (which the model is told, and goes on from), this once, for the
 /// session, or always in this vault. An edit that cannot be made is refused without asking.

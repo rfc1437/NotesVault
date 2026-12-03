@@ -595,6 +595,7 @@ impl App {
                     Kind::Pdf | Kind::Audio => media::view(ui, &vault.join(&rel), p),
                     Kind::Text(notes_core::content::Lang::Html) => self.html_view(ui, &rel, &vault, size, p),
                     Kind::Text(lang) => crate::files::text_view(ui, &vault.join(&rel), lang, size, p),
+                    Kind::Sheets => crate::files::book_view(ui, &vault.join(&rel), size, p),
                     Kind::Image | Kind::Other => crate::files::image_view(ui, &vault.join(&rel), p),
                 }
             }

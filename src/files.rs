@@ -1,9 +1,10 @@
-//! Files that are no notes, shown in the window: a picture with its zoom, and a text file
-//! (`notes_core::content`) as its lines in their colours or as a table. As tabs and as embeds
+//! Files that are no notes, shown in the window: a picture with its zoom, a text file
+//! (`notes_core::content`) as its lines in their colours or as a table, and a workbook as the
+//! tables of its sheets. As tabs and as embeds
 //! in notes. Nothing here changes a file: these are views.
 use crate::md::Pal;
 use eframe::egui::{self, Color32, FontId, RichText, Stroke, Vec2, text::LayoutJob, text::TextFormat};
-use notes_core::content::{self, Lang, code::Span, code::Token, csv::Table, text::Doc};
+use notes_core::content::{self, Lang, code::Span, code::Token, csv::Table, sheets::Book, text::Doc};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -36,8 +37,17 @@ struct TextView {
     seen: Instant,
 }
 
+/// A workbook that is shown, and which of its sheets.
+struct BookView {
+    book: Result<Book, String>,
+    sheet: usize,
+    /// when it was last drawn
+    seen: Instant,
+}
+
 thread_local! {
     static TEXTS: RefCell<HashMap<PathBuf, TextView>> = RefCell::new(HashMap::new());
+    static BOOKS: RefCell<HashMap<PathBuf, BookView>> = RefCell::new(HashMap::new());
     /// the files shown as they are written, not formatted or as a table (until the app ends)
     static RAW: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// the pictures shown at a size chosen (1.0: a pixel a point); the others fit their pane
@@ -53,11 +63,19 @@ pub fn gc(ctx: &egui::Context) {
             ctx.request_repaint_after(KEEP);
         }
     });
+    BOOKS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|_, v| v.seen.elapsed() < KEEP);
+        if !m.is_empty() {
+            ctx.request_repaint_after(KEEP);
+        }
+    });
 }
 
 /// The file changed on disk: read it anew the next time it is shown.
 pub fn forget(path: &Path) {
     TEXTS.with(|m| m.borrow_mut().remove(path));
+    BOOKS.with(|m| m.borrow_mut().remove(path));
 }
 
 /// Show the file as it is written, or formatted (as a table) again: the other of its views.
@@ -304,6 +322,69 @@ pub fn text_embed(ui: &mut egui::Ui, path: &Path, lang: Lang, size: f32, p: &Pal
     });
 }
 
+/// A workbook: a line that says what it is and offers its sheets, then the table of the
+/// sheet chosen. `max_h`: no higher than this (embedded in a note).
+fn book_ui(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal, max_h: Option<f32>) {
+    let tr = crate::i18n::tr;
+    BOOKS.with(|m| {
+        let mut m = m.borrow_mut();
+        // ponytail: read and unpacked here, in the frame that first shows it (at most
+        // `sheets::MAX_BYTES`); move it to a thread like the PDF's if large workbooks stall
+        let v = m.entry(path.to_path_buf()).or_insert_with(|| BookView { book: content::read_book(path), sheet: 0, seen: Instant::now() });
+        v.seen = Instant::now();
+        let BookView { book, sheet, .. } = v;
+        let book = match book {
+            Ok(book) => book,
+            Err(e) => {
+                ui.label(RichText::new(e.as_str()).color(p.muted));
+                return;
+            }
+        };
+        let small = |s: String| RichText::new(s).size(12.5).color(p.muted);
+        let kind = path.extension().map(|e| e.to_string_lossy().to_uppercase()).unwrap_or_default();
+        let Some(shown) = book.sheets.get((*sheet).min(book.sheets.len().saturating_sub(1))) else {
+            ui.label(small(format!("{kind} · {}", tr("This workbook has no sheets."))));
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(small(format!("{kind} · {}", tr("{} rows").replace("{}", &shown.table.rows.len().saturating_sub(1).to_string()))));
+            ui.add_space(8.0);
+            for (i, s) in book.sheets.iter().enumerate() {
+                if ui.add(egui::Button::selectable(std::ptr::eq(s, shown), RichText::new(&s.name).size(12.5))).clicked() {
+                    *sheet = i;
+                }
+            }
+        });
+        let t = &shown.table;
+        if t.cols == 0 {
+            ui.label(RichText::new(tr("This sheet is empty.")).color(p.muted));
+            return;
+        }
+        if shown.more_rows > 0 {
+            ui.label(small(tr("Only the first {} rows are shown.").replace("{}", &t.rows.len().to_string())));
+        }
+        if t.cols > MAX_TABLE_COLS || shown.more_cols > 0 {
+            ui.label(small(tr("Only the first {} columns are shown.").replace("{}", &t.cols.min(MAX_TABLE_COLS).to_string())));
+        }
+        // (each sheet with its own widths and scroll place)
+        ui.push_id(("sheet", &shown.name), |ui| table_ui(ui, path, t, size, p, max_h));
+    });
+}
+
+/// A workbook as a whole tab.
+pub fn book_view(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
+    egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 8, top: 6, bottom: 0 }).show(ui, |ui| book_ui(ui, path, size, p, None));
+}
+
+/// `![[book.xlsx]]` inside a note: the workbook in a frame that scrolls.
+pub fn book_embed(ui: &mut egui::Ui, path: &Path, size: f32, p: &Pal) {
+    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).size(12.5).color(p.muted));
+        ui.push_id(ui.next_auto_id(), |ui| book_ui(ui, path, size * 0.95, p, Some(360.0)));
+    });
+}
+
 /// The zoom a click on − or + gives from `now`: a step, within what can be shown (`most`).
 fn zoom_step(now: f32, up: bool, most: f32) -> f32 {
     (if up { now * 1.25 } else { now / 1.25 }).clamp(0.05, most.max(0.05))
@@ -468,19 +549,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// A workbook is the table of one of its sheets, the others a click away; what is no
+    /// workbook says so.
+    #[test]
+    fn a_workbook_is_its_sheets() {
+        let d = dir("book");
+        let (book, bad) = (d.join("b.xlsx"), d.join("bad.xlsx"));
+        std::fs::write(&book, content::sheets::fixture::xlsx(&[("Stock", &[&["Fruit", "Count"], &["Apple", "3"], &["Pear", "0.5"]]), ("Notes", &[]), ("Third", &[&["only"]])])).unwrap();
+        std::fs::write(&bad, "no workbook").unwrap();
+        let p = crate::md::pal(false);
+        let seen = texts(|ui| book_view(ui, &book, 14.0, &p));
+        for want in ["Stock", "Notes", "Third", "Fruit", "Count", "Apple", "3", "Pear", "0.5", "XLSX · 2 rows"] {
+            assert!(seen.iter().any(|t| t == want), "{want}: {seen:?}");
+        }
+        assert!(!seen.iter().any(|t| t == "only"), "{seen:?}");
+        BOOKS.with(|m| m.borrow_mut().get_mut(&book).unwrap().sheet = 1);
+        let seen = texts(|ui| book_view(ui, &book, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "This sheet is empty.") && !seen.iter().any(|t| t == "Apple"), "{seen:?}");
+        // (a sheet that is not there any more: the last one)
+        BOOKS.with(|m| m.borrow_mut().get_mut(&book).unwrap().sheet = 9);
+        let seen = texts(|ui| book_embed(ui, &book, 14.0, &p));
+        assert!(seen.iter().any(|t| t == "only") && seen.iter().any(|t| t == "b.xlsx"), "{seen:?}");
+        let seen = texts(|ui| book_view(ui, &bad, 14.0, &p));
+        assert_eq!(seen, ["This workbook could not be read."]);
+        [&book, &bad].into_iter().for_each(|f| forget(f));
+        assert!(BOOKS.with(|m| m.borrow().is_empty()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// A text file and an SVG picture of the vault open in a tab of the app: neither is
     /// handed to another program.
     #[test]
     fn text_files_and_svg_open_in_the_app() {
         use notes_core::workspace::Tab;
         let d = dir("open");
-        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
+        for (name, text) in [("Note.md", "n"), ("data.json", "{}"), ("t.csv", "a,b\n"), ("log.txt", "x"), ("c.yaml", "a: 1"), ("f.xml", "<a/>"), ("page.html", "<p>x</p>"), ("book.xlsx", "PK"), ("draw.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")] {
             std::fs::write(d.join(name), text).unwrap();
         }
         let mut app = crate::App::new();
         app.core.sessions.clear();
         assert!(app.switch_vault(d.clone()));
-        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "draw.svg"] {
+        for name in ["data.json", "t.csv", "log.txt", "c.yaml", "f.xml", "page.html", "book.xlsx", "draw.svg"] {
             app.open(name.into(), false);
             assert_eq!((app.tab(), app.error.is_none()), (Tab::File(name.into()), true), "{name}");
         }

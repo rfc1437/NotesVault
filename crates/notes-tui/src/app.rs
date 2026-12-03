@@ -501,7 +501,7 @@ impl App {
         let rel = match tab.clone() {
             Tab::Note(rel) | Tab::Canvas(rel) | Tab::Script(rel) | Tab::Output(rel) => rel,
             // a text file that is no note: its lines, or its table
-            Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() => rel,
+            Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() || notes_core::content::is_converted(&rel) => rel,
             // (no file: its page is made anew whenever what the session shows changed)
             Tab::Agent => PathBuf::from(format!("\u{1}agent/{}", crate::agent::page_key(self))),
             _ => return None,
@@ -532,6 +532,13 @@ impl App {
             Tab::Output(_) => read::output_page(&self.core.vault, &rel, notes_script::run_of(&self.core, &rel), width, self.theme, &docs),
             Tab::Agent => read::agent_page(&self.core.vault, &crate::agent::page_text(self), crate::agent::page_head(self), width, self.theme, &docs),
             // (read when its page is made: again after a change of the file, `take_in`)
+            Tab::File(_) if notes_core::content::is_converted(&rel) => {
+                let book = match self.core.vault.folder() {
+                    Some(v) => notes_core::content::read_book(&v.join(&rel)),
+                    None => Err(notes_core::i18n::tr("The file could not be read.").to_string()),
+                };
+                read::book_page(&self.core.vault, &rel, &book, width, self.theme, &docs)
+            }
             Tab::File(_) => {
                 let doc = match (self.core.vault.folder(), notes_core::content::text_lang(&rel)) {
                     (Some(v), Some(lang)) => notes_core::content::read_text(&v.join(&rel), lang),

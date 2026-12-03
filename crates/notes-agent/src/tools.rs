@@ -51,7 +51,7 @@ pub const TOOLS: [Tool; 5] = [
     },
     Tool {
         name: "read",
-        description: "Read a note or a text file of the vault, with line numbers. Long files are given in parts: ask for the next with `offset`. A skill is read the same way, under the path `skill:<name>`.",
+        description: "Read a note or a text file of the vault, with line numbers. Long files are given in parts: ask for the next with `offset`. A workbook (xlsx, xls, ods) is given as Markdown, a table per sheet: it can be read and not edited. A skill is read the same way, under the path `skill:<name>`.",
         parameters: || {
             json!({
                 "type": "object",
@@ -277,6 +277,10 @@ fn file_text(core: &Core, docs: &dyn Docs, rel: &Path) -> Result<String, Refused
     if !core.vault.files.iter().any(|f| f == rel) {
         return Err(format!("There is no “{}” in the vault. Use glob to find it.", rel_str(rel)));
     }
+    // (a file that is no text and can be read as one: Markdown made from it)
+    if notes_core::content::is_converted(rel) {
+        return core.vault.folder().and_then(|v| notes_core::content::read_markdown(&v.join(rel))).ok_or_else(|| format!("“{}” could not be read: it is damaged, protected or too large.", rel_str(rel)));
+    }
     let read = docs.text(rel).map(Ok).or_else(|| core.vault.folder().map(|v| notes_core::fs::read_text(&v.join(rel))));
     match read {
         Some(Ok(text)) => Ok(text),
@@ -337,6 +341,10 @@ impl Edit {
 pub fn plan_edit(core: &Core, docs: &dyn Docs, args: &Map<String, Value>) -> Result<Edit, Refused> {
     let path = text_arg(args, "path")?;
     let rel = rel_arg(path)?;
+    // (what `read` gives of such a file is made from it, and is not what it holds)
+    if notes_core::content::is_converted(&rel) {
+        return Err(format!("“{path}” is no text file: `read` gives it as Markdown, and it cannot be edited or made here. Write what you change to a note or a csv file instead."));
+    }
     // (line ends are the file's own business: a text is compared and held with `\n`)
     let unix = |t: &str| t.replace("\r\n", "\n");
     let (old, new) = (unix(opt_text(args, "old")?.unwrap_or_default()), unix(text_arg(args, "new")?));
