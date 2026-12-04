@@ -192,6 +192,9 @@ fn an_embedded_canvas_or_base_changed_outside_is_drawn_without_a_key() {
     let files = [("Welcome.md", "![[Board.canvas]]\n\n![[L.base]]\n"), ("Board.canvas", &canvas("before")), ("L.base", &base("First"))];
     let (d, mut app) = app("watchembed", &files.map(|(f, t)| (f, t as &str)), 100, 30);
     app.left = false;
+    // (without git, which reads the folder again a while after a change and asks for a turn
+    // to do so, `notes_core::git::SETTLE`: no turn of this test is one of those)
+    app.core.git = None;
     // (a watch of a folder nothing happens in: the test reports what the system would)
     fs::create_dir_all(d.0.join("idle")).unwrap();
     *app.core.vault.watch_mut() = Some(notes_core::watch::Watch::new(&d.0.join("idle"), || {}).unwrap());

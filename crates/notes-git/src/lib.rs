@@ -11,9 +11,10 @@ mod tests;
 mod work;
 
 use notes_core::app::Core;
-use notes_core::git::{Host, Problem, State};
+use notes_core::git::{Host, Problem, SETTLE, SETTLE_AT_MOST, State};
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
+use notes_core::watch::Watch;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use work::{Done, Job, Worker};
@@ -30,12 +31,32 @@ pub struct Git {
     /// (a folder alone does not say so: the vault may have been left and opened again).
     visit: u64,
     state: State,
+    /// what the vault told of changes below its folder when it was asked last (`Vault::stirred`)
+    stirred: u64,
+    /// something changed below the folder since the repository was read: it is read again
+    /// at this time, unless more changes by then (`SETTLE`)
+    due: Option<Instant>,
+    /// when the first of those changes was seen: however many follow, the repository is
+    /// read once that is `SETTLE_AT_MOST` ago
+    first: Option<Instant>,
+    /// the folders of the repository that are not below the vault's (`repo::state`): what
+    /// changes there is a change like one below the vault's
+    outside: Vec<Outside>,
+}
+
+/// A folder the repository keeps what it knows in, outside the vault's folder.
+struct Outside {
+    dir: PathBuf,
+    /// none: the system refuses to watch it (what changes there is seen with the next
+    /// change in the vault)
+    watch: Option<Watch>,
 }
 
 impl Git {
     /// The vault in `folder` is the one that is open from now on (none: no vault is).
     fn turn_to(&mut self, folder: Option<PathBuf>) {
-        (self.folder, self.state) = (folder, State::Unknown);
+        (self.folder, self.state, self.due, self.first) = (folder, State::Unknown, None, None);
+        self.outside.clear();
         self.visit += 1;
     }
 
@@ -53,25 +74,64 @@ impl Git {
         }
     }
 
-    fn take(&mut self, done: Done) {
+    fn take(&mut self, done: Done, wake: fn()) {
         match done {
             // (not what was read for a vault that was left meanwhile)
-            Done::Status { visit, state } if visit == self.visit => self.state = state,
+            Done::Status { visit, state, watch } if visit == self.visit => {
+                self.state = state;
+                if !self.outside.iter().map(|o| &o.dir).eq(&watch) {
+                    self.outside = watch.into_iter().map(|dir| Outside { watch: Watch::new(&dir, wake).ok(), dir }).collect();
+                    // What changed in those folders between that reading and the watch
+                    // on them no report tells (another branch with the same files
+                    // changes nothing else): read once more, with the watch in place.
+                    if !self.outside.is_empty() {
+                        self.ask(wake);
+                    }
+                }
+            }
             Done::Status { .. } => {}
         }
+    }
+
+    /// Whether anything was reported in the folders of the repository outside the vault's
+    /// since this was asked last.
+    fn stirred_outside(&mut self) -> bool {
+        let mut stirred = false;
+        for Outside { dir, watch } in &mut self.outside {
+            if let Some(watch) = watch {
+                // (which files: not asked, the repository is read as a whole)
+                watch.take(dir, dir);
+                stirred |= watch.take_stirred();
+            }
+        }
+        stirred
     }
 }
 
 impl Host for Git {
-    fn pump(&mut self, core: &mut Core, _now: Instant, _docs: &mut dyn Docs, _out: &mut Vec<Effect>) {
+    fn pump(&mut self, core: &mut Core, now: Instant, _docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let folder = core.vault.folder().map(Path::to_path_buf);
+        let stirred = std::mem::replace(&mut self.stirred, core.vault.stirred()) != core.vault.stirred();
+        let stirred = self.stirred_outside() || stirred;
         if folder != self.folder {
+            // (read now: what changed before is in what is read)
             self.turn_to(folder);
             self.ask(core.wake);
+        } else if stirred && self.folder.is_some() {
+            let first = *self.first.get_or_insert(now);
+            self.due = Some((now + SETTLE).min(first + SETTLE_AT_MOST));
+        }
+        match self.due {
+            Some(due) if now >= due => {
+                (self.due, self.first) = (None, None);
+                self.ask(core.wake);
+            }
+            Some(due) => out.push(Effect::WakeAfter(due - now)),
+            None => {}
         }
         while let Some(worker) = &self.worker {
             match worker.next() {
-                Ok(Some(done)) => self.take(done),
+                Ok(Some(done)) => self.take(done, core.wake),
                 Ok(None) => break,
                 // (the next job starts another)
                 Err(work::Gone) => {
@@ -88,6 +148,8 @@ impl Host for Git {
     }
 
     fn refresh(&mut self, core: &Core) {
+        // (and not once more for what changed before)
+        (self.due, self.first) = (None, None);
         self.ask(core.wake);
     }
 

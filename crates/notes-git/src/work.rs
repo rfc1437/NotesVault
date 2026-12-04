@@ -27,7 +27,10 @@ impl Job {
 
     fn run(self) -> Done {
         match self {
-            Job::Status { folder, visit } => Done::Status { visit, state: crate::repo::state(&folder) },
+            Job::Status { folder, visit } => {
+                let (state, watch) = crate::repo::state(&folder);
+                Done::Status { visit, state, watch }
+            }
             #[cfg(test)]
             Job::Panic => panic!("a job of a test's that ends the worker"),
         }
@@ -36,8 +39,9 @@ impl Job {
 
 /// What came of a job.
 pub(crate) enum Done {
-    /// how the repository of the vault stands that was open at the visit `visit`
-    Status { visit: u64, state: State },
+    /// how the repository of the vault stands that was open at the visit `visit`, and the
+    /// folders it keeps what it knows in that are not below the vault's (`crate::repo::state`)
+    Status { visit: u64, state: State, watch: Vec<PathBuf> },
 }
 
 /// `job` waits with `waiting` from now on, in place of those it makes needless.

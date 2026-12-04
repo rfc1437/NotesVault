@@ -204,6 +204,8 @@ pub struct Vault {
     watch: Option<Watch>,
     /// why the open vault is not watched, until the user has seen it (`watch_vault`)
     watch_error: Option<String>,
+    /// how often something below the vault folder was reported as changed (`stirred`)
+    stirred: u64,
     /// the text last written per file, and when: our own changes are not outside changes
     written: HashMap<PathBuf, (String, Instant)>,
     /// open canvases and bases as last read from or written to disk
@@ -283,6 +285,7 @@ impl Default for Vault {
             dirty: HashMap::new(),
             watch: None,
             watch_error: None,
+            stirred: 0,
             written: HashMap::new(),
             known: HashMap::new(),
             seen: HashMap::new(),
@@ -377,6 +380,21 @@ impl Vault {
             Some((of, folder, _)) if of == root => folder,
             _ => root,
         })
+    }
+
+    /// Another number whenever something below the vault folder was reported as changed by
+    /// the system (taken in once a frame, `take_changes`): a file of the vault, a hidden one,
+    /// or what is below `.git`. For what follows the folder as a whole and not its single
+    /// files (`crate::git::Host`): it reads again when this is another number than before.
+    pub fn stirred(&self) -> u64 {
+        self.stirred
+    }
+
+    /// As if the system had reported a change below the vault folder (`stirred`).
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn stir(&mut self) {
+        self.stirred += 1;
     }
 
     /// `folder`, to keep.

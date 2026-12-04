@@ -659,7 +659,9 @@ impl Vault {
         // shown as is of the vault as well)
         let (folder, named) = (self.dir(), self.root.clone());
         let (Some(w), Some(v), Some(named)) = (&mut self.watch, folder, named) else { return fx };
-        let Changes::Settled { due, waiting } = w.take(&v, &named) else {
+        let changes = w.take(&v, &named);
+        self.stirred += u64::from(w.take_stirred());
+        let Changes::Settled { due, waiting } = changes else {
             // Every file is looked at again, as when the vault is opened: the single paths
             // that still wait are among them. And every note is read, whatever time and
             // length its file has: what was missed may be a file put in its place with both.

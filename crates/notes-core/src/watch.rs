@@ -23,6 +23,9 @@ pub struct Watch {
     /// The notifications no longer tell what the vault holds: some were dropped, the system
     /// asked for a new look (with or without a path), or the watcher reported an error.
     rescan: Arc<std::sync::atomic::AtomicBool>,
+    /// Something below the vault folder was reported since this was asked last
+    /// (`take_stirred`), hidden or not.
+    stirred: bool,
 }
 
 /// What the watcher thread does with one report of the system: the paths are queued; a
@@ -59,7 +62,7 @@ impl Watch {
         let (q, r) = (queue.clone(), rescan.clone());
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| report(res, &q, &r, &wake))?;
         watcher.watch(root, notify::RecursiveMode::Recursive)?;
-        Ok(Watch { _watcher: watcher, queue, pending: HashMap::new(), rescan })
+        Ok(Watch { _watcher: watcher, queue, pending: HashMap::new(), rescan, stirred: false })
     }
 
     /// Take what was reported since the last look, for the vault in the folder `vault`
@@ -71,8 +74,13 @@ impl Watch {
     pub fn take(&mut self, vault: &Path, named: &Path) -> Changes {
         let now = Instant::now();
         let mut all = self.rescan.swap(false, std::sync::atomic::Ordering::SeqCst);
+        self.stirred |= all;
         for p in std::mem::take(&mut *self.queue.lock().unwrap()) {
-            match p.strip_prefix(vault).or_else(|_| p.strip_prefix(named)) {
+            let rel = p.strip_prefix(vault).or_else(|_| p.strip_prefix(named));
+            // (also a hidden one, which is no change of the vault's files: below `.git` it is
+            // one of the repository)
+            self.stirred |= rel.is_ok();
+            match rel {
                 // the vault folder itself: which of its files is meant is not told
                 Ok(rel) if rel.as_os_str().is_empty() => all = true,
                 Ok(rel) if !hidden(rel) => drop(self.pending.insert(rel.to_path_buf(), now)),
@@ -89,6 +97,16 @@ impl Watch {
             self.pending.remove(p);
         }
         Changes::Settled { due, waiting: !self.pending.is_empty() }
+    }
+}
+
+impl Watch {
+    /// Whether anything below the vault folder was reported since this was asked last, the
+    /// hidden files and folders included (`take` leaves those out): what git tells of the
+    /// vault may be another thing now (`Vault::stirred`), also where no file of the vault
+    /// changed — a commit made by another program changes what is below `.git` alone.
+    pub fn take_stirred(&mut self) -> bool {
+        std::mem::take(&mut self.stirred)
     }
 }
 
@@ -113,6 +131,12 @@ impl Watch {
     /// Set when the reports no longer tell what the vault holds.
     pub fn rescan(&self) -> &std::sync::atomic::AtomicBool {
         &self.rescan
+    }
+
+    /// A watch that watches nothing: only what a test queues (`queue`) is reported.
+    pub fn idle() -> Watch {
+        let watcher = notify::recommended_watcher(|_: notify::Result<notify::Event>| {}).expect("a watcher that watches nothing");
+        Watch { _watcher: watcher, queue: Arc::default(), pending: HashMap::new(), rescan: Arc::default(), stirred: false }
     }
 
     /// One report of the system, as the watcher thread takes it (without waking anyone).
@@ -151,6 +175,22 @@ mod tests {
         };
         let _ = fs::remove_dir_all(&dir);
         assert!(seen, "the system did not report the write");
+    }
+
+    /// A report below `.git` is no change of the vault's files, and is told all the same
+    /// (`take_stirred`), once; one outside the vault is not.
+    #[test]
+    fn a_change_below_git_stirs_without_being_a_change_of_the_vault() {
+        let mut w = Watch::idle();
+        let dir = PathBuf::from("/vault");
+        let mut told = |path: PathBuf| {
+            w.queue.lock().unwrap().push(path);
+            let Changes::Settled { .. } = w.take(&dir, &dir) else { panic!("no report asked for the whole vault") };
+            (w.take_stirred(), w.take_stirred(), w.pending.keys().any(|p| p.starts_with(".git")))
+        };
+        assert_eq!(told(PathBuf::from("/other/A.md")), (false, false, false));
+        assert_eq!(told(dir.join(".git").join("index")), (true, false, false), "told, once, and no file of the vault");
+        assert_eq!(told(dir.join("A.md")), (true, false, false));
     }
 
     #[test]
