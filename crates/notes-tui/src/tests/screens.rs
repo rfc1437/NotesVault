@@ -105,7 +105,7 @@ fn a_wide_terminal_shows_every_part() {
         "
  Welcome │ Plan
  ‹ ›  Projects / Plan
- ▤ Files  / ★           │ Plan                                             │ ← Backlinks  → # ≡ ±
+ ▤ Files  / ★           │ Plan                                             │ ← Backlinks  → # ≡ ± ↺
  ▾ Projects             │                                                  │ Linked mentions  1
      Plan               │ Plan                                             │ Welcome
    Board CANVAS         │                                                  │   Hello [[Plan]].
@@ -140,7 +140,7 @@ fn a_narrow_terminal_shows_one_sidebar() {
         "
  Welcome
  ‹ ›  Welcome
- Welcome                                        │ ← Backlinks  → # ≡ ±
+ Welcome                                        │ ← Backli…  → # ≡ ± ↺
                                                 │ Linked mentions  1
  Hello Plan.                                    │ Plan
                                                 │   See [[Welcome]] …

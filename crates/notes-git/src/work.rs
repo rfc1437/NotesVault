@@ -2,7 +2,7 @@
 //! after the other, and tells what came of each (`Done`, with `wake`). The thread the core
 //! lives on takes that in between two frames (`crate::Git::pump`). That is the pattern the
 //! agent's turns use (`notes_agent::turn`).
-use notes_core::git::State;
+use crate::repo::{Page, Read, Step};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -13,6 +13,14 @@ pub(crate) enum Job {
     /// read what the repository of the vault in `folder` is and how it stands, for the
     /// visit `visit` of it (`crate::Git::visit`)
     Status { folder: PathBuf, visit: u64 },
+    /// read the history of the file at `rel` of the vault in `folder`, its first page, as
+    /// the history number `serial` (`crate::Git::serial`); a history that is being read is
+    /// given up for it
+    Log { folder: PathBuf, rel: PathBuf, serial: u64 },
+    /// read the next page of the history number `serial`, which waits at the end of a page
+    LogMore { serial: u64 },
+    /// no history is wanted any more: the one that is being read is given up
+    LogEnd,
     /// a job that goes wrong as none should: the worker's thread ends with it
     #[cfg(test)]
     Panic,
@@ -20,17 +28,20 @@ pub(crate) enum Job {
 
 impl Job {
     /// Whether `older`, which waits, need not be done once this is asked: what it would read
-    /// is read by this one, later.
+    /// is read by this one, later, or is wanted no more.
     fn replaces(&self, older: &Job) -> bool {
-        matches!((self, older), (Job::Status { .. }, Job::Status { .. }))
+        matches!(
+            (self, older),
+            (Job::Status { .. }, Job::Status { .. }) | (Job::LogMore { .. }, Job::LogMore { .. }) | (Job::Log { .. } | Job::LogEnd, Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd)
+        )
     }
 
-    fn run(self) -> Done {
+    /// Do it, where it is done in one go; none for what is about a history: that is done by
+    /// the walk through one (`Inbox::walk`).
+    fn run(self) -> Option<Done> {
         match self {
-            Job::Status { folder, visit } => {
-                let (state, watch) = crate::repo::state(&folder);
-                Done::Status { visit, state, watch }
-            }
+            Job::Status { folder, visit } => Some(Done::Status { visit, read: crate::repo::state(&folder) }),
+            Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd => None,
             #[cfg(test)]
             Job::Panic => panic!("a job of a test's that ends the worker"),
         }
@@ -39,9 +50,10 @@ impl Job {
 
 /// What came of a job.
 pub(crate) enum Done {
-    /// how the repository of the vault stands that was open at the visit `visit`, and the
-    /// folders it keeps what it knows in that are not below the vault's (`crate::repo::state`)
-    Status { visit: u64, state: State, watch: Vec<PathBuf> },
+    /// how the repository of the vault stands that was open at the visit `visit`
+    Status { visit: u64, read: Read },
+    /// a page of the history number `serial`; `first`: its first, the others follow it
+    Log { serial: u64, first: bool, page: Page },
 }
 
 /// `job` waits with `waiting` from now on, in place of those it makes needless.
@@ -112,21 +124,119 @@ impl Drop for Teller {
     }
 }
 
+/// What the worker's thread is asked, as it takes it in.
+struct Inbox<'a> {
+    asked: &'a Receiver<Job>,
+    /// what was asked and is not done yet, in its order
+    waiting: VecDeque<Job>,
+    teller: Teller,
+    /// nobody is left to ask or to tell: the worker was let go
+    gone: bool,
+}
+
+impl Inbox<'_> {
+    /// All that was asked meanwhile waits with the rest, so that a job never runs for what
+    /// a later one covers.
+    fn take_in(&mut self) {
+        loop {
+            match self.asked.try_recv() {
+                Ok(job) => queue(&mut self.waiting, job),
+                Err(TryRecvError::Empty) => return,
+                // (nobody is left to ask: the worker was let go, and so is what it is at)
+                Err(TryRecvError::Disconnected) => return self.gone = true,
+            }
+        }
+    }
+
+    /// The next job, waited for where none is there; none: the worker was let go.
+    fn next(&mut self) -> Option<Job> {
+        if self.waiting.is_empty() {
+            self.waiting.push_back(self.asked.recv().ok()?);
+        }
+        self.take_in();
+        self.waiting.pop_front()
+    }
+
+    fn tell(&mut self, done: Done) -> bool {
+        self.gone |= !self.teller.tell(done);
+        !self.gone
+    }
+
+    /// Read the history number `serial`, page by page. The thread stays in here for as
+    /// long as the history is wanted: at the end of a page it waits for the next to be
+    /// asked for, with its place in the history kept. What else is asked meanwhile is done
+    /// in between (`between`), every few commits and while it waits: a long history keeps
+    /// no reading of the status waiting.
+    fn walk(&mut self, folder: &std::path::Path, rel: &std::path::Path, serial: u64) {
+        let mut first = true;
+        crate::repo::log(folder, rel, &mut |step| match step {
+            Step::Pause => self.between(serial, false),
+            Step::Page(page) => {
+                let more = page.more;
+                self.tell(Done::Log { serial, first: std::mem::take(&mut first), page }) && more && self.between(serial, true)
+            }
+        });
+    }
+
+    /// Between two stretches of the walk through the history number `serial`: what else
+    /// was asked is done now. Whether the walk goes on: not where another history is asked
+    /// for or none is wanted any more (that job stays, and is the next), nor where the
+    /// worker was let go. `page`: the walk is at the end of a page, and waits here until
+    /// the next is asked for.
+    fn between(&mut self, serial: u64, page: bool) -> bool {
+        let mut on = !page;
+        loop {
+            self.take_in();
+            if self.gone {
+                return false;
+            }
+            let mut at = 0;
+            while let Some(job) = self.waiting.get(at) {
+                match job {
+                    Job::Log { .. } | Job::LogEnd => return false,
+                    Job::LogMore { serial: of } => {
+                        on |= *of == serial;
+                        self.waiting.remove(at);
+                    }
+                    _ => {
+                        let done = self.waiting.remove(at).and_then(Job::run);
+                        if done.is_some_and(|done| !self.tell(done)) {
+                            return false;
+                        }
+                    }
+                }
+                at = 0;
+            }
+            if on {
+                return true;
+            }
+            match self.asked.recv() {
+                Ok(job) => queue(&mut self.waiting, job),
+                Err(_) => {
+                    self.gone = true;
+                    return false;
+                }
+            }
+        }
+    }
+}
+
 fn run(asked: &Receiver<Job>, tx: Sender<Done>, wake: fn()) {
-    let teller = Teller { tx: Some(tx), wake };
-    let mut waiting = VecDeque::new();
-    loop {
-        if waiting.is_empty() {
-            // (nobody is left to ask: the worker was let go)
-            let Ok(job) = asked.recv() else { return };
-            waiting.push_back(job);
+    let mut inbox = Inbox { asked, waiting: VecDeque::new(), teller: Teller { tx: Some(tx), wake }, gone: false };
+    while let Some(job) = inbox.next() {
+        if inbox.gone {
+            return;
         }
-        // all that was asked meanwhile, so that a job never runs for what a later one covers
-        for job in asked.try_iter() {
-            queue(&mut waiting, job);
+        match job {
+            Job::Log { folder, rel, serial } => inbox.walk(&folder, &rel, serial),
+            job => {
+                // (a page asked for, or the end, of a history that is read no more: nothing)
+                if let Some(done) = job.run() {
+                    inbox.tell(done);
+                }
+            }
         }
-        let Some(job) = waiting.pop_front() else { continue };
-        if !teller.tell(job.run()) {
+        if inbox.gone {
             return;
         }
     }
@@ -144,5 +254,94 @@ mod tests {
         queue(&mut waiting, status("a"));
         queue(&mut waiting, status("b"));
         assert_eq!(waiting, [status("b")]);
+    }
+
+    /// A history that is asked for takes the place of one that waits and of a page asked of
+    /// it, and leaves a reading of the status where it is.
+    #[test]
+    fn a_newer_history_replaces_one_that_waits() {
+        let log = |rel: &str, serial| Job::Log { folder: "v".into(), rel: rel.into(), serial };
+        let status = || Job::Status { folder: "v".into(), visit: 1 };
+        let mut waiting = VecDeque::new();
+        for job in [log("a.md", 1), status(), Job::LogMore { serial: 1 }, Job::LogMore { serial: 1 }, log("b.md", 2)] {
+            queue(&mut waiting, job);
+        }
+        assert_eq!(waiting, [status(), log("b.md", 2)]);
+        queue(&mut waiting, Job::LogEnd);
+        assert_eq!(waiting, [status(), Job::LogEnd]);
+    }
+
+    /// A repository in which `Note.md` is of the first commit alone, with `after` commits
+    /// of another file after it.
+    fn sparse(name: &str, after: usize) -> PathBuf {
+        let dir = notes_core::test_hooks::temp_dir().join(format!("nv-git-work-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = crate::test_hooks::init_in(&dir);
+        std::fs::write(dir.join("Note.md"), "# Note\n").unwrap();
+        for i in 0..=after {
+            std::fs::write(dir.join("Other.md"), format!("{i}\n")).unwrap();
+            crate::test_hooks::commit_with(&repo, &format!("commit {i}"), i as i64);
+        }
+        dir
+    }
+
+    /// What is asked while a history is read is done in between, long before the history
+    /// is read: a reading of the status does not wait for the walk through the commits.
+    #[test]
+    fn a_status_is_read_while_a_history_is_walked() {
+        let dir = sparse("between", 1000);
+        let (jobs, asked) = channel();
+        let (tx, done) = channel();
+        // (both asked before the worker begins: it finds the status waiting at its first look)
+        jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
+        jobs.send(Job::Status { folder: dir.clone(), visit: 1 }).unwrap();
+        let worker = std::thread::spawn(move || run(&asked, tx, || {}));
+        assert!(matches!(done.recv().unwrap(), Done::Status { .. }), "the status first");
+        let Done::Log { page, .. } = done.recv().unwrap() else { panic!("then the history") };
+        assert_eq!((page.commits.len(), page.more, page.looked), (1, false, 1001));
+        drop(jobs);
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A page is told when it is full, with no commit looked at beyond it.
+    #[test]
+    fn a_page_is_read_without_the_history_behind_it() {
+        use notes_core::git::LOG_PAGE;
+        let dir = notes_core::test_hooks::temp_dir().join(format!("nv-git-work-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = crate::test_hooks::init_in(&dir);
+        for i in 0..LOG_PAGE * 4 {
+            std::fs::write(dir.join("Note.md"), format!("{i}\n")).unwrap();
+            crate::test_hooks::commit_with(&repo, &format!("commit {i}"), i as i64);
+        }
+        let (jobs, asked) = channel();
+        let (tx, done) = channel();
+        jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
+        let worker = std::thread::spawn(move || run(&asked, tx, || {}));
+        let Done::Log { page, first: true, .. } = done.recv().unwrap() else { panic!("the first page") };
+        assert_eq!((page.commits.len(), page.more, page.looked), (LOG_PAGE, true, LOG_PAGE));
+        jobs.send(Job::LogMore { serial: 1 }).unwrap();
+        let Done::Log { page, first: false, .. } = done.recv().unwrap() else { panic!("the second page") };
+        assert_eq!((page.commits.len(), page.looked, page.commits[0].summary.as_str()), (LOG_PAGE, 2 * LOG_PAGE, format!("commit {}", LOG_PAGE * 3 - 1).as_str()));
+        drop(jobs);
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A worker that was let go gives up the history it reads at its next look, and tells
+    /// nothing of it.
+    #[test]
+    fn a_worker_that_was_let_go_reads_no_history_on() {
+        let dir = sparse("let-go", 1000);
+        let (jobs, asked) = channel();
+        let (tx, done) = channel();
+        jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
+        drop(jobs);
+        run(&asked, tx, || {});
+        assert_eq!(done.try_iter().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -127,6 +127,11 @@ pub enum Command {
     AgentRename { id: String, title: String },
     /// The session kept under this name is kept no longer.
     AgentDelete(String),
+    /// Read the history of this file of the vault for the panel that shows it
+    /// (`crate::git::Host::follow`), in place of the one read before.
+    GitLog(PathBuf),
+    /// Read the next page of that history.
+    GitLogMore,
     /// Ask again for the answer to the last message of the user.
     AgentRetry,
     /// The message of the user at place `item` of the session is `text` instead, and is
@@ -190,6 +195,15 @@ pub fn catalogue() -> Vec<Entry> {
 pub fn scripts(vault: &Vault) -> Vec<(String, Command)> {
     let name = |rel: &PathBuf| crate::i18n::tr("Scripts: Run “{}”").replace("{}", &rel_str(&rel.with_extension("")));
     vault.files.iter().filter(|f| crate::script::is_script(f)).map(|f| (name(f), Command::RunScript(Some(f.clone())))).collect()
+}
+
+/// What the palette lists of git beside the commands that are always there, each with its
+/// name as shown: to read on in the history of a file, while the one that is shown has more
+/// (`Command::GitLogMore`; the panel has a row for it).
+pub fn git(core: &crate::app::Core) -> Vec<(String, Command)> {
+    // (of the file shown: the history held may be of the one shown before, where its panel is not in sight)
+    let more = core.git_log().is_some_and(|log| log.more && !log.reading && core.ws.current().as_ref() == Some(&log.rel));
+    more.then(|| (crate::i18n::tr("Git: Show more of the file history").to_string(), Command::GitLogMore)).into_iter().collect()
 }
 
 /// The palette's list for the search `q`: the entries (name, keys, what it runs) whose name,

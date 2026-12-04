@@ -1,23 +1,32 @@
 //! What is read of a repository with libgit2. All of it runs on the worker's thread
 //! (`crate::work`), and gives plain data of the core (`notes_core::git`).
 use git2::{Delta, DiffFindOptions, DiffOptions, ErrorCode, Repository, RepositoryState, Status, StatusEntry, StatusOptions};
-use notes_core::git::{Changes, FileChange, Kind, Problem, Repo, State, Upstream};
+use notes_core::git::{Changes, Commit, FileChange, Kind, LOG_PAGE, Problem, Repo, State, Upstream};
+use std::collections::HashMap;
 use notes_core::vaults::real;
 use std::path::{Component, Path, PathBuf};
 
-/// How the repository of the vault in `folder` stands, and the folders it keeps what it
-/// knows in (its `.git`; for a linked worktree also the `.git` it shares) where those are
-/// not below `folder`: what changes there changes what is told here, and no watch of the
-/// vault sees it.
-pub(crate) fn state(folder: &Path) -> (State, Vec<PathBuf>) {
+/// What was read of the repository of a vault.
+pub(crate) struct Read {
+    pub(crate) state: State,
+    /// the folders it keeps what it knows in (its `.git`; for a linked worktree also the
+    /// `.git` it shares) where those are not below the vault's: what changes there changes
+    /// what is told here, and no watch of the vault sees it
+    pub(crate) watch: Vec<PathBuf>,
+    /// the commit that is checked out, by its name; none: there is none yet
+    pub(crate) head: Option<String>,
+}
+
+/// How the repository of the vault in `folder` stands.
+pub(crate) fn state(folder: &Path) -> Read {
     // (the vault may be a folder of a larger repository: looked for upwards)
     let repo = match Repository::discover(folder) {
         Ok(repo) => repo,
-        Err(e) if e.code() == ErrorCode::NotFound => return (State::NoRepo, vec![]),
-        Err(e) => return (failed(&e), vec![]),
+        Err(e) if e.code() == ErrorCode::NotFound => return Read { state: State::NoRepo, watch: vec![], head: None },
+        Err(e) => return Read { state: failed(&e), watch: vec![], head: None },
     };
     let state = read(&repo, folder).unwrap_or_else(|e| failed(&e));
-    (state, outside(&repo, folder))
+    Read { state, watch: outside(&repo, folder), head: repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string()) }
 }
 
 fn failed(e: &git2::Error) -> State {
@@ -203,4 +212,190 @@ fn listed(dir: &Path, file: &Path) -> Option<std::ffi::OsString> {
 #[cfg(not(unix))]
 fn listed(_dir: &Path, _file: &Path) -> Option<std::ffi::OsString> {
     None
+}
+
+/// A page of the history of a file (`log`).
+pub(crate) struct Page {
+    /// the commits that changed the file, the newest first, after those of the page before
+    pub(crate) commits: Vec<Commit>,
+    /// older commits were not looked at yet
+    pub(crate) more: bool,
+    /// the commit the history was read from (`Read::head`); none where that is not known
+    /// (there is none, or the reading failed before it was)
+    pub(crate) head: Option<String>,
+    pub(crate) problem: Option<Problem>,
+    /// how many commits were looked at for this history so far (what a test counts)
+    #[cfg(test)]
+    pub(crate) looked: usize,
+}
+
+/// What the reading of a history hands its caller, which says whether it goes on.
+pub(crate) enum Step {
+    /// a page is read. Where it has more behind it, the reading goes on when the caller
+    /// says so: it may take its time, the place in the history is kept.
+    Page(Page),
+    /// some commits were looked at: the moment for what else waits to be done
+    Pause,
+}
+
+/// How many commits are looked at between two `Step::Pause`: little enough that what waits
+/// meanwhile does not wait long (a commit takes some thousandths of a millisecond).
+const LOOK_UP: usize = 200;
+
+/// The history of the file at `rel` of the vault in `folder`: the commits, from the one
+/// checked out back, in which the file is not what it is in the commit before — in a merge,
+/// in none of the commits it joins (as `git log` shows a file's merges). Handed to `step`
+/// page by page (`LOG_PAGE`), which also says whether to go on.
+///
+/// Git has no list of the commits of a file: every commit is looked at, and what it holds
+/// at the path compared with what its parents hold there (two names of objects, no file is
+/// read). The file is followed by its path: before it was renamed, it is another file.
+///
+/// The commits are gone through here, the newest first of those reached so far, and each
+/// is read when its turn comes: nothing is read ahead of the page that is asked for.
+/// (libgit2's own walk, asked for an order by time, reads all of the history before it
+/// hands out the first commit.) Commits whose clocks were wrong may so come a little out of
+/// the order of their times, as they do in `git log`.
+/// ponytail: a side of a merge whose change to the file was not taken is listed all the
+/// same (`git log` leaves such commits out); simplify the history as git does if that
+/// matters.
+pub(crate) fn log(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) {
+    if let Err(e) = walk(folder, rel, step) {
+        step(Step::Page(Page { commits: vec![], more: false, head: None, problem: Some(Problem::Other(e.message().to_string())),
+            #[cfg(test)]
+            looked: 0,
+        }));
+    }
+}
+
+fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result<(), git2::Error> {
+    let nothing = |head| {
+        Step::Page(Page {
+            commits: vec![],
+            more: false,
+            head,
+            problem: None,
+            #[cfg(test)]
+            looked: 0,
+        })
+    };
+    let repo = match Repository::discover(folder) {
+        Ok(repo) => repo,
+        Err(e) if e.code() == ErrorCode::NotFound => {
+            step(nothing(None));
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
+    // (no commit yet: no file has a history)
+    let (Some((prefix, root)), Some(first)) = (place, repo.head().ok().and_then(|head| head.peel_to_commit().ok())) else {
+        step(nothing(None));
+        return Ok(());
+    };
+    let head = Some(first.id().to_string());
+    let path = as_git_has_it(&repo, &first.tree()?, &root, &prefix.join(rel));
+    // what a commit holds at the path: the name of the object and its mode (git tells a file
+    // that was only made executable as changed), none where it has no such file
+    let at = |commit: &git2::Commit<'_>| match commit.tree()?.get_path(&path) {
+        Ok(entry) => Ok(Some((entry.id(), entry.filemode()))),
+        Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    // the commits reached and not looked at yet, the newest on top; and all that were reached
+    let mut reached = std::collections::BinaryHeap::from([(first.time().seconds(), first.id())]);
+    let mut seen = std::collections::HashSet::from([first.id()]);
+    // (of the parents looked at, each of which is a commit of its own a little later)
+    let mut held: HashMap<git2::Oid, Option<(git2::Oid, i32)>> = HashMap::new();
+    let (mut page, mut looked) = (vec![], 0);
+    while let Some((_, id)) = reached.pop() {
+        if looked % LOOK_UP == LOOK_UP - 1 && !step(Step::Pause) {
+            return Ok(());
+        }
+        looked += 1;
+        let commit = repo.find_commit(id)?;
+        let here = match held.remove(&id) {
+            Some(here) => here,
+            None => at(&commit)?,
+        };
+        // the first commit of all changed the file where it has it
+        let mut changed = commit.parent_count() > 0 || here.is_some();
+        for parent in commit.parent_ids() {
+            let there = match held.get(&parent) {
+                Some(there) => *there,
+                None => {
+                    let parent = repo.find_commit(parent)?;
+                    if seen.insert(parent.id()) {
+                        reached.push((parent.time().seconds(), parent.id()));
+                    }
+                    *held.entry(parent.id()).or_insert(at(&parent)?)
+                }
+            };
+            changed &= there != here;
+        }
+        if changed {
+            let author = commit.author();
+            page.push(Commit {
+                id: commit.id().to_string(),
+                short: commit.as_object().short_id().ok().and_then(|short| short.as_str().ok().map(str::to_string)).unwrap_or_default(),
+                author: String::from_utf8_lossy(author.name_bytes()).into_owned(),
+                time: author.when().seconds(),
+                summary: commit.summary_bytes().map(|line| String::from_utf8_lossy(line).into_owned()).unwrap_or_default(),
+            });
+            // (a page that ends with the history itself has nothing behind it; whether
+            // one that ends before it has, only the commits that follow can tell)
+            if page.len() == LOG_PAGE && !reached.is_empty() {
+                let full = Page {
+                    commits: std::mem::take(&mut page),
+                    more: true,
+                    head: head.clone(),
+                    problem: None,
+                    #[cfg(test)]
+                    looked,
+                };
+                if !step(Step::Page(full)) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    step(Step::Page(Page {
+        commits: page,
+        more: false,
+        head,
+        problem: None,
+        #[cfg(test)]
+        looked,
+    }));
+    Ok(())
+}
+
+/// The path `file` of the worktree in `root`, as the folders hold it, as git has it in
+/// `tree` (`held` the other way round): git may spell a name with composed letters where
+/// the folder holds the letter and its accent apart, or with other large and small letters.
+/// Part by part: the name the tree has where it has that very name, else the one of its
+/// names that is the same file to the file system; a part the tree has not at all (a file
+/// git was never told of) stays as it is.
+fn as_git_has_it(repo: &Repository, tree: &git2::Tree<'_>, root: &Path, file: &Path) -> PathBuf {
+    let (mut git, mut dir, mut tree) = (PathBuf::new(), root.to_path_buf(), Some(tree.clone()));
+    for part in file.components().filter_map(|c| if let Component::Normal(part) = c { Some(part) } else { None }) {
+        let named = tree.as_ref().and_then(|tree| {
+            if let Some(name) = part.to_str().filter(|name| tree.get_name(name).is_some()) {
+                return Some(name.to_string());
+            }
+            let same = real(&dir.join(part))?;
+            tree.iter().filter_map(|entry| entry.name().ok().map(str::to_string)).find(|name| real(&dir.join(name)).as_ref() == Some(&same))
+        });
+        // (on into a folder: an entry that is a file is not read for it, whatever its size)
+        tree = named.as_deref().zip(tree).and_then(|(name, tree)| {
+            let entry = tree.get_name(name)?;
+            (entry.kind() == Some(git2::ObjectType::Tree)).then(|| repo.find_tree(entry.id()).ok()).flatten()
+        });
+        match named {
+            Some(name) => git.push(name),
+            None => git.push(part),
+        }
+        dir.push(part);
+    }
+    git
 }

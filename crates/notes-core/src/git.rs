@@ -260,6 +260,53 @@ impl Changes {
     }
 }
 
+/// A commit, as a list of them shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    /// its name in full, and as short as git abbreviates it
+    pub id: String,
+    pub short: String,
+    /// who wrote it
+    pub author: String,
+    /// when, in seconds since 1970 (`Commit::date` shows it)
+    pub time: i64,
+    /// the first line of its message
+    pub summary: String,
+}
+
+impl Commit {
+    /// Its date and time where the user is, as the app shows every date.
+    pub fn date(&self) -> String {
+        crate::snapshots::fmt_ts(self.time)
+    }
+}
+
+/// How many commits of a file's history are read at a time (`Log`).
+pub const LOG_PAGE: usize = 50;
+
+/// The history of one file of the vault, as far as it was read: the commits that changed
+/// it, the newest first. Read a page at a time (`LOG_PAGE`, `Host::more`): every commit of
+/// the repository is looked at for it, which takes a long history a while.
+///
+/// A commit is one of them where the file is not what it is in the commit before it; a
+/// merge where it is in none of the commits it joins (one that took a side's file as it was
+/// is none). The file is followed by its path: under another name it is another file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Log {
+    /// the file, relative to the vault's folder
+    pub rel: PathBuf,
+    pub commits: Vec<Commit>,
+    /// older commits were not looked at yet: `Host::more` reads on
+    pub more: bool,
+    /// a page is being read
+    pub reading: bool,
+    /// the repository has another commit checked out than when this was read: what is
+    /// shown is the history as it was, until it is asked for again (`Host::follow`)
+    pub stale: bool,
+    /// why it could not be read
+    pub problem: Option<Problem>,
+}
+
 /// Why git could not do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -284,9 +331,17 @@ pub trait Host: std::any::Any {
     fn refresh(&mut self, core: &Core);
     /// What is known of the repository the vault is in.
     fn state(&self) -> &State;
-    /// Another number whenever `state` is another: what is drawn from it is drawn again
-    /// when this changed, without the two being compared.
+    /// Another number whenever `state` or `log` is another: what is drawn from them is
+    /// drawn again when this changed, without anything being compared.
     fn rev(&self) -> u64;
+    /// Read the history of the file at `rel` of the vault, its first page, in place of the
+    /// one that is held (`log`): of another file, or of this one as it was before the
+    /// repository changed. Nothing where the vault is in no repository that was read.
+    fn follow(&mut self, core: &Core, rel: PathBuf);
+    /// Read the next page of the history that is held, where there is more of it.
+    fn more(&mut self, core: &Core);
+    /// The history that was asked for last, as far as it is read.
+    fn log(&self) -> Option<&Log>;
 }
 
 impl Core {
@@ -294,6 +349,20 @@ impl Core {
     /// list of files colours its rows by (`Changes::kind`, `Changes::within`).
     pub fn git_changes(&self) -> Option<&Changes> {
         Some(&self.git.as_ref()?.state().repo()?.changes)
+    }
+
+    /// The history of a file that git holds for a panel (`Host::log`).
+    pub fn git_log(&self) -> Option<&Log> {
+        self.git.as_ref()?.log()
+    }
+
+    /// Whether a panel that shows the history of the file at `rel` is to ask for it
+    /// (`Command::GitLog`): the vault is in a repository, and the history held is of
+    /// another file, or of this one before the repository changed. Asked with every frame
+    /// the panel is shown in; nothing is made for the answer.
+    pub fn git_log_due(&self, rel: &Path) -> bool {
+        let Some(git) = &self.git else { return false };
+        git.state().repo().is_some() && git.log().is_none_or(|log| log.rel != rel || (log.stale && !log.reading))
     }
 
     /// Ask what does git (`Core::git`), which is handed the core meanwhile.

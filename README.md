@@ -111,6 +111,8 @@ names the pages with the details.
   changes inside. Git is built in; no `git` program is needed.
 - The Git panel of the right sidebar (**Git: Show changes** in the palette) lists them in
   groups, deleted files included, under the branch and how far it is from its remote.
+- The History panel (**Git: Show file history**) lists the commits that changed the file
+  shown, with date and author.
 
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax

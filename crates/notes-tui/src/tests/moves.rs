@@ -204,11 +204,13 @@ fn the_right_sidebar_views_move_alike() {
         assert_eq!(app.right_sel, 0, "{view:?}");
         typ(&mut app, "l");
     }
-    // (the last view is git's, which lists nothing of a vault in no repository)
+    // (the last views are git's, which list nothing of a vault in no repository)
     assert_eq!(app.right_view, RightView::Git);
     typ(&mut app, "l");
+    assert_eq!(app.right_view, RightView::History);
+    typ(&mut app, "l");
     assert_eq!(app.right_view, RightView::Backlinks, "round to the first");
-    typ(&mut app, "hh");
+    typ(&mut app, "hhh");
     assert_eq!(app.right_view, RightView::Outline);
     typ(&mut app, "<C-w>h");
     assert_eq!(app.focus, Focus::Main);

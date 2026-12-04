@@ -59,10 +59,32 @@ Click a file to open it (`Ctrl`-click, `⌘`-click on a Mac: in a new tab). A de
 
 When nothing changed since the last commit, the panel says so.
 
+## The history of a file
+
+The History panel is a view of the right sidebar: select the clock icon at its top, or run
+**Git: Show file history** from the command palette. It shows the commits that changed the
+file in the active tab, the newest first: the first line of each commit's message, and under
+it the date, the author and the commit's short name. It works for every file of the vault, not
+only notes, and follows the tab you switch to.
+
+- **Uncommitted changes** stands above the commits while the file differs from the last
+  commit.
+- A long history is read fifty commits at a time: **Show more** at its end reads on (also
+  **Git: Show more of the file history** in the command palette, while there is more).
+- A file that git was never told of says that it is not committed yet.
+- A merge is listed where it changed the file itself; a merge that took the file from one of
+  its sides as it was is not.
+- Renames are not followed: the history is that of the file under its present name and
+  folder. Before it was renamed or moved, it was another file to the panel.
+- After a commit made with another program, the panel reads the history again.
+
+A click on a commit does nothing yet.
+
 ## In the terminal
 
-The terminal app shows the same, in the terminal's own colours. The Git panel is the last
+The terminal app shows the same, in the terminal's own colours. The Git panel is a
 view of the right sidebar (`B`, then `l` to go through the views), or **Git: Show changes**
-in the palette; `j`/`k` move over the files and `Enter` opens one. Where colours are switched off
+in the palette; `j`/`k` move over the files and `Enter` opens one. The History panel is the view
+after it, or **Git: Show file history**; `Enter` on **Show more** reads on. Where colours are switched off
 (`NO_COLOR`), the letter of the table stands after the name in the file list and the
 bookmarks instead: `Plan M`. In the Git panel the letter always stands before the name.

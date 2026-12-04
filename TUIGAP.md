@@ -144,7 +144,8 @@ whether that is a limit of a terminal or something not built yet.
   are in and unlinked mentions, outgoing links (missing ones marked), all tags with their
   counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch
   and the changed files of a vault in a repository; **Git: Show changes** in the palette
-  shows it, `Enter` opens a file). `h`/`l` switch views;
+  shows it, `Enter` opens a file), the history of the file shown (its commits with date and
+  author; **Git: Show file history**, `Enter` on **Show more** reads on). `h`/`l` switch views;
   `l` in the note goes there (`Ctrl-w l`), `Ctrl-w h` or `Esc` back.
 - **Supported — bookmarks** in the left sidebar (`M`): open, rename, move, remove. `F`, `S`
   and `M` show the left sidebar on its views and hide it again (`Ctrl-b` is vim's page up
@@ -714,7 +715,7 @@ j k gg G choose a file or a snapshot; Ctrl-d Ctrl-u Ctrl-f Ctrl-b scroll the sna
 
 ### Right sidebar
 
-Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline, Git (the changed files).
+Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline, Git (the changed files), History (the commits of the file shown).
 
 | Keys | What they do |
 | --- | --- |

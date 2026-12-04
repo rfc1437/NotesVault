@@ -3,7 +3,7 @@
 //! machine, and none depends on how long anything took: a test takes a frame when the worker
 //! woke it (`App::settle`), as the app does, and never by itself.
 use crate::work::{Done, Job};
-use crate::test_hooks::{Woken, commit_in, init_in, own_settings, waker, who};
+use crate::test_hooks::{Woken, at, commit_in, commit_with, init_in, own_settings, waker, who};
 use crate::{Git, install};
 use git2::Repository;
 use notes_core::app::Core;
@@ -96,6 +96,38 @@ impl App {
         // (a repository with folders outside the vault's is read once more, when the
         // watch on those is in place)
         if self.git().outside.is_empty() { read } else { self.settle() }
+    }
+
+    /// The history of the file at `rel` is asked for.
+    fn follow(&mut self, rel: &str) {
+        let mut host = self.core.git.take().expect("the git that was installed");
+        host.follow(&self.core, rel.into());
+        self.core.git = Some(host);
+    }
+
+    /// The next page of the history is asked for.
+    fn more(&mut self) {
+        let mut host = self.core.git.take().expect("the git that was installed");
+        host.more(&self.core);
+        self.core.git = Some(host);
+    }
+
+    fn log(&self) -> &notes_core::git::Log {
+        self.core.git_log().expect("a history that was asked for")
+    }
+
+    /// The first lines of the commits of the history, as far as it is read.
+    fn told(&self) -> Vec<&str> {
+        self.log().commits.iter().map(|c| c.summary.as_str()).collect()
+    }
+
+    /// The history of the file at `rel`, its first page, when it is read.
+    fn history(&mut self, rel: &str) -> Vec<String> {
+        self.follow(rel);
+        assert!(self.log().reading && self.log().rel == Path::new(rel));
+        self.settle();
+        assert!(!self.log().reading && self.log().problem.is_none(), "{:?}", self.log());
+        self.told().into_iter().map(str::to_string).collect()
     }
 
     fn refresh(&mut self) {
@@ -211,7 +243,7 @@ fn a_reading_of_an_earlier_visit_is_not_told() {
     let earlier = app.git().visit;
     assert_eq!(app.read(&plain), State::NoRepo);
     // (as if the worker had told it only now: before the app looked at the vault again, and after)
-    let late = || Done::Status { visit: earlier, state: State::NoRepo, watch: vec![] };
+    let late = || Done::Status { visit: earlier, read: crate::repo::Read { state: State::NoRepo, watch: vec![], head: None } };
     app.open(&versioned);
     app.git().take(late(), || {});
     assert_eq!(*app.state(), State::Unknown, "that was read before the vault was left");
@@ -675,3 +707,280 @@ fn a_note_that_became_a_link_is_told_as_changed() {
     std::os::unix::fs::symlink("Other.md", dir.join("Note.md")).unwrap();
     assert_eq!(changes(&app.read(&dir)), [("Note.md".to_string(), Kind::Modified), ("Other.md".to_string(), Kind::Added)]);
 }
+
+/// The history of a file has the commits that changed it, the newest first, each with who
+/// made it and when, and none of the commits that changed other files; a file git was never
+/// told of has none.
+#[test]
+fn the_history_of_a_file_has_the_commits_that_changed_it() {
+    let mut app = App::new("log");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    write(&dir, "Other.md", "# Other\n");
+    commit_with(&repo, "both are new", 100);
+    write(&dir, "Other.md", "# Other, changed\n");
+    commit_with(&repo, "the other one", 200);
+    write(&dir, "Note.md", "# Note, changed\n");
+    commit_with(&repo, "the note", 300);
+    std::fs::remove_file(dir.join("Note.md")).unwrap();
+    commit_with(&repo, "the note is gone", 400);
+    write(&dir, "Note.md", "# Note, again\n");
+    let last = commit_with(&repo, "the note is back", 500);
+    write(&dir, "New.md", "# New\n");
+    app.read(&dir);
+    assert_eq!(app.core.git_log(), None, "none was asked for");
+
+    assert_eq!(app.history("Note.md"), ["the note is back", "the note is gone", "the note", "both are new"]);
+    let newest = &app.log().commits[0];
+    assert_eq!((newest.id.as_str(), newest.author.as_str(), newest.time), (last.to_string().as_str(), "Test", 500));
+    assert!(newest.id.starts_with(&newest.short) && (4..40).contains(&newest.short.len()), "{newest:?}");
+    assert!(!app.log().more && !app.log().stale);
+    assert_eq!(app.history("Other.md"), ["the other one", "both are new"]);
+    assert_eq!(app.history("New.md"), [""; 0], "git was never told of it");
+    assert_eq!(app.history("Not there.md"), [""; 0]);
+}
+
+/// A long history is read a page at a time, the next when it is asked for; while the worker
+/// waits at the end of a page, and while it reads, the status is read as ever.
+#[test]
+fn a_long_history_is_read_in_pages() {
+    use notes_core::git::LOG_PAGE;
+    let mut app = App::new("pages");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    // (more commits than are looked at in one go, every other one of the note)
+    let all = LOG_PAGE * 5;
+    for i in 0..all {
+        write(&dir, if i % 2 == 0 { "Note.md" } else { "Other.md" }, &format!("{i}\n"));
+        commit_with(&repo, &format!("commit {i}"), i as i64);
+    }
+    app.read(&dir);
+    let page = |from: usize, to: usize| (from..to).map(|k| format!("commit {}", all - 2 - 2 * k)).collect::<Vec<_>>();
+    assert_eq!(app.history("Note.md"), page(0, LOG_PAGE));
+    assert!(app.log().more);
+
+    // the worker waits for the next page to be asked for, and reads the status meanwhile
+    write(&dir, "New.md", "# New\n");
+    app.refresh();
+    assert_eq!(changes(&app.settle()), [("New.md".to_string(), Kind::Added)]);
+    assert_eq!(app.told(), page(0, LOG_PAGE), "the history is as it was");
+
+    app.more();
+    assert!(app.log().reading);
+    app.more(); // (asked twice: read once)
+    app.settle();
+    assert_eq!(app.told(), page(0, 2 * LOG_PAGE));
+    assert!(app.log().more && !app.log().reading);
+    app.more();
+    app.settle();
+    assert_eq!(app.told(), page(0, all / 2));
+    assert!(!app.log().more && !app.log().reading);
+    let read = app.core.git.as_ref().unwrap().rev();
+    app.more();
+    assert!(!app.log().reading && app.core.git.as_ref().unwrap().rev() == read, "there is no more to ask for");
+}
+
+/// A merge is in the history of a file where the file is in none of the commits it joins;
+/// one that took a side's file as it was is not.
+#[test]
+fn a_merge_is_in_the_history_of_a_file_it_changed() {
+    let mut app = App::new("log-merge");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    write(&dir, "Side.md", "# Side\n");
+    let base = repo.find_commit(commit_with(&repo, "base", 100)).unwrap();
+    // a tree as `of`, with the file `name` holding `text`
+    let with = |of: &git2::Commit, name: &str, text: &str| {
+        let mut tree = repo.treebuilder(Some(&of.tree().unwrap())).unwrap();
+        tree.insert(name, repo.blob(text.as_bytes()).unwrap(), 0o100_644).unwrap();
+        repo.find_tree(tree.write().unwrap()).unwrap()
+    };
+    let commit = |branch: &str, time: i64, message: &str, tree: &git2::Tree, parents: &[&git2::Commit]| repo.find_commit(repo.commit(Some(branch), &at(time), &at(time), message, tree, parents).unwrap()).unwrap();
+    let (trunk, other) = ("refs/heads/trunk", "refs/heads/other");
+    // each side changes a file of its own, and the merge takes both as they are
+    let theirs = commit(other, 200, "theirs: the side", &with(&base, "Side.md", "# Side, theirs\n"), &[&base]);
+    let ours = commit(trunk, 300, "ours: the note", &with(&base, "Note.md", "# Note, ours\n"), &[&base]);
+    let joined = commit(trunk, 400, "merge", &with(&ours, "Side.md", "# Side, theirs\n"), &[&ours, &theirs]);
+    // both sides change the note, and the merge makes a third text of it
+    let theirs = commit(other, 500, "theirs: the note", &with(&joined, "Note.md", "# Note, theirs\n"), &[&theirs]);
+    let ours = commit(trunk, 600, "ours: the note again", &with(&joined, "Note.md", "# Note, ours again\n"), &[&joined]);
+    commit(trunk, 700, "merge of both", &with(&ours, "Note.md", "# Note, of both\n"), &[&ours, &theirs]);
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+
+    app.read(&dir);
+    assert_eq!(app.history("Note.md"), ["merge of both", "ours: the note again", "theirs: the note", "ours: the note", "base"]);
+    assert_eq!(app.history("Side.md"), ["theirs: the side", "base"]);
+}
+
+/// The history of a file of a vault below a larger repository is that of the file in the
+/// vault, not of one of its name elsewhere; and a file is found in the history under the
+/// name git has for it, where the folder spells it another way (a Mac's: the letter and its
+/// accent apart).
+#[test]
+fn the_history_is_of_the_file_as_the_repository_has_it() {
+    let mut app = App::new("log-place");
+    let (cafe, uber) = ("Cafe\u{301}", "U\u{308}ber");
+    let dir = app.vault(&format!("Work/{cafe}"));
+    let repo = app.init("Work");
+    repo.config().unwrap().set_bool("core.precomposeunicode", true).unwrap();
+    let work = app.root.join("Work");
+    write(&work, "Note.md", "# Outside\n");
+    write(&dir, &format!("{uber}/{uber}.md"), "# Über\n");
+    commit_with(&repo, "all new", 100);
+    write(&work, "Note.md", "# Outside, changed\n");
+    commit_with(&repo, "the note outside", 200);
+    write(&dir, "Note.md", "# Inside, changed\n");
+    commit_with(&repo, "the note inside", 300);
+    write(&dir, &format!("{uber}/{uber}.md"), "# Über, changed\n");
+    commit_with(&repo, "the one with the accents", 400);
+    app.read(&dir);
+    assert_eq!(app.history("Note.md"), ["the note inside", "all new"]);
+    assert_eq!(app.history(&format!("{uber}/{uber}.md")), ["the one with the accents", "all new"]);
+}
+
+/// Another file that is asked for takes the place of the one whose history is read or
+/// waits at a page: nothing more of that one is told. Nor is anything of it after another
+/// vault was opened.
+#[test]
+fn another_file_takes_the_place_of_the_history_that_is_read() {
+    use notes_core::git::LOG_PAGE;
+    let mut app = App::new("log-other");
+    let (dir, plain) = (app.vault("V"), app.vault("Plain"));
+    let repo = app.init("V");
+    write(&dir, "Other.md", "# Other\n");
+    for i in 0..LOG_PAGE + 5 {
+        write(&dir, "Note.md", &format!("{i}\n"));
+        commit_with(&repo, &format!("commit {i}"), i as i64);
+    }
+    app.read(&dir);
+    assert_eq!(app.history("Note.md").len(), LOG_PAGE);
+    let earlier = app.git().serial;
+    assert_eq!(app.history("Other.md"), ["commit 0"]);
+    // (as if the worker had told a page of the first one only now)
+    let late = crate::repo::Page { commits: app.log().commits.clone(), more: true, head: None, problem: None, looked: 0 };
+    app.git().take(Done::Log { serial: earlier, first: false, page: late }, || {});
+    assert_eq!(app.told(), ["commit 0"]);
+    // and the worker reads on for the one that is wanted now
+    assert_eq!(app.history("Note.md").len(), LOG_PAGE);
+    app.more();
+    app.settle();
+    assert_eq!(app.told().len(), LOG_PAGE + 5);
+
+    assert_eq!(app.read(&plain), State::NoRepo);
+    assert_eq!(app.core.git_log(), None, "of the last vault");
+    app.follow("Note.md");
+    assert_eq!(app.core.git_log(), None, "no repository, no history");
+}
+
+/// A history is as the repository was when it was read: once another commit is checked
+/// out, it says so (and a panel that shows it asks again), and read again it has the commit.
+#[test]
+fn a_history_is_read_again_when_the_repository_has_a_new_commit() {
+    let mut app = App::new("log-new");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    commit_with(&repo, "first", 100);
+    app.read(&dir);
+    let note = Path::new("Note.md");
+    assert!(app.core.git_log_due(note), "none is held");
+    assert_eq!(app.history("Note.md"), ["first"]);
+    assert!(!app.core.git_log_due(note) && app.core.git_log_due(Path::new("Other.md")));
+
+    // the status is read again, and nothing moved: the history stands
+    write(&dir, "Note.md", "# Note, changed\n");
+    app.refresh();
+    app.settle();
+    assert!(!app.log().stale && !app.core.git_log_due(note));
+    // a commit made by another program
+    commit_with(&repo, "second", 200);
+    app.refresh();
+    app.settle();
+    assert!(app.log().stale && app.core.git_log_due(note));
+    assert_eq!(app.told(), ["first"], "as it was read, meanwhile");
+    app.follow("Note.md");
+    assert_eq!(app.told(), ["first"], "and while it is read again");
+    assert!(!app.core.git_log_due(note), "it is being read");
+    app.settle();
+    assert_eq!(app.told(), ["second", "first"]);
+    assert!(!app.log().stale && !app.core.git_log_due(note));
+}
+
+/// A history that cannot be read says why, and is not asked for again and again: the panel
+/// that shows it asks anew only once another commit is checked out, or for another file.
+#[test]
+fn a_history_that_cannot_be_read_is_not_asked_for_again() {
+    let mut app = App::new("log-broken");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    let first = commit_with(&repo, "first", 100).to_string();
+    write(&dir, "Note.md", "# Note, changed\n");
+    commit_with(&repo, "second", 200);
+    // (the first commit is gone from the repository: its history ends in nothing)
+    std::fs::remove_file(dir.join(".git/objects").join(&first[..2]).join(&first[2..])).unwrap();
+    app.read(&dir);
+    let note = Path::new("Note.md");
+    app.follow("Note.md");
+    app.settle();
+    assert!(matches!(app.log().problem, Some(Problem::Other(_))) && !app.log().reading, "{:?}", app.log());
+    let asked = app.git().serial;
+    for _ in 0..3 {
+        app.frame();
+        assert!(!app.log().stale && !app.core.git_log_due(note), "{:?}", app.log());
+    }
+    app.refresh();
+    app.settle();
+    assert!(!app.core.git_log_due(note) && app.git().serial == asked && app.log().problem.is_some(), "the status was read again, and no commit moved");
+    assert!(app.core.git_log_due(Path::new("Other.md")));
+    // another commit is checked out: asked for again
+    write(&dir, "Note.md", "# Note, changed again\n");
+    commit_with(&repo, "third", 300);
+    app.refresh();
+    app.settle();
+    assert!(app.log().stale && app.core.git_log_due(note));
+}
+
+/// A worker that ends while a page of a history is awaited takes the history with it: it
+/// is not shown as being read for ever, nor can more of it be asked of the next worker. The
+/// panel that shows it asks for it anew once the repository is read again.
+#[test]
+fn a_history_does_not_outlive_the_worker_that_reads_it() {
+    use notes_core::git::LOG_PAGE;
+    let mut app = App::new("log-gone");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    for i in 0..LOG_PAGE + 5 {
+        write(&dir, "Note.md", &format!("{i}\n"));
+        commit_with(&repo, &format!("commit {i}"), i as i64);
+    }
+    app.read(&dir);
+    let note = Path::new("Note.md");
+    assert_eq!(app.history("Note.md").len(), LOG_PAGE);
+    app.more();
+    assert!(app.log().reading);
+    app.git().worker.as_ref().expect("the worker that reads it").ask(Job::Panic);
+    assert!(matches!(app.settle(), State::Failed(_)));
+    assert_eq!(app.core.git_log(), None);
+    app.more();
+    assert!(app.core.git_log().is_none() && !app.core.git_log_due(note), "nothing to ask more of, and no repository that is read");
+    app.refresh();
+    assert!(app.settle().repo().is_some());
+    assert!(app.core.git_log_due(note));
+    assert_eq!(app.history("Note.md").len(), LOG_PAGE);
+}
+
+/// A commit that changed nothing of a file but that it may be run is in its history, as
+/// git lists it.
+#[cfg(unix)]
+#[test]
+fn a_commit_that_made_a_file_executable_is_in_its_history() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = App::new("log-mode");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    commit_with(&repo, "the note", 100);
+    std::fs::set_permissions(dir.join("Note.md"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    commit_with(&repo, "the note may be run", 200);
+    app.read(&dir);
+    assert_eq!(app.history("Note.md"), ["the note may be run", "the note"]);
+}
+

@@ -3,7 +3,7 @@
 //! file recovery, the find, the folds, the vaults and the settings, a canvas as an outline,
 //! the tree's collapse and reveal, the mouse in the lists, a note with CRLF line ends.
 use super::*;
-use crate::app::{Focus, LeftView, Overlay, Question};
+use crate::app::{Focus, Go, LeftView, Overlay, Question};
 use crate::keys::Ctx;
 use crate::pick::{Ask, PKind};
 use notes_core::command::Command;
@@ -709,9 +709,9 @@ fn the_git_panel_lists_the_changes() {
     app.right_view = RightView::Outline;
     typ(&mut app, "l");
     assert_eq!(app.right_view, RightView::Git);
-    typ(&mut app, "l");
+    typ(&mut app, "ll");
     assert_eq!(app.right_view, RightView::Backlinks);
-    typ(&mut app, "h");
+    typ(&mut app, "hh");
     assert_eq!(app.right_view, RightView::Git);
 
     // all committed: nothing is listed, and the panel says so
@@ -766,4 +766,99 @@ fn changed_files_of_one_name_are_told_apart() {
     for folder in ["Alpha", "Beta"] {
         assert!(s.lines().any(|l| l.contains("A Meeting") && l.trim_end().ends_with(folder)), "{folder}:\n{s}");
     }
+}
+
+/// The history panel of the right sidebar lists the commits that changed the file shown,
+/// the newest first, each with when it was made, by whom and its short name, and none of
+/// the commits that changed other files; the file's changes that are not committed stand
+/// above them. A long history is read on from its last row. Another file that is shown is
+/// read for; a file git was never told of says so. Enter on a commit does nothing yet.
+#[test]
+fn the_history_panel_lists_the_commits_of_the_file_shown() {
+    use crate::app::RightView;
+    use notes_core::git::LOG_PAGE;
+    use notes_git::test_hooks::commit_as;
+    let (d, _) = app("githistory", &[("Welcome.md", "w\n"), ("Other.md", "o\n")], 140, 30);
+    let vault = d.vault();
+    notes_git::test_hooks::init(&vault);
+    commit_as(&vault, "both are new", 1_000_000);
+    for i in 0..LOG_PAGE + 3 {
+        fs::write(vault.join("Welcome.md"), format!("{i}\n")).unwrap();
+        commit_as(&vault, &format!("welcome {i}"), 2_000_000 + i as i64 * 60);
+    }
+    fs::write(vault.join("Other.md"), "changed\n").unwrap();
+    commit_as(&vault, "the other one", 3_000_000);
+    fs::write(vault.join("Welcome.md"), "not committed\n").unwrap();
+    fs::write(vault.join("Fresh.md"), "new\n").unwrap();
+    let (mut app, woken) = with_git(&d, 140, 30);
+    // a frame when the worker has read what was asked of it
+    let read = |app: &mut App| {
+        woken.wait();
+        app.tick(Instant::now());
+    };
+
+    typ(&mut app, ":git: show file history<Enter>");
+    assert!(app.right && app.right_view == RightView::History && app.focus == Focus::Right);
+    assert!(screen(&app).contains("Reading the history…"), "{}", screen(&app));
+    // (the turn of the loop in which the panel is in sight asks for the history)
+    app.tick(Instant::now());
+    read(&mut app);
+    let s = screen(&app);
+    let newest = LOG_PAGE + 2;
+    let when = notes_core::snapshots::fmt_ts(2_000_000 + newest as i64 * 60);
+    let at = |text: &str| s.find(text).unwrap_or_else(|| panic!("{text} is not on the screen:\n{s}"));
+    let order = ["Welcome.md", "Uncommitted changes", &format!("welcome {newest}"), &format!("{when}  Test"), &format!("welcome {}", newest - 1)].map(at);
+    assert!(order.is_sorted() && !s.contains("the other one"), "{s}");
+    // the entries: the changes that are not committed, a page of commits, and "Show more"
+    assert_eq!(app.git_entries(), LOG_PAGE + 2);
+    assert_eq!((app.git_go(0), app.git_go(LOG_PAGE + 1)), (Some(Go::Uncommitted("Welcome.md".into())), Some(Go::MoreHistory)));
+    assert!(matches!(app.git_go(1), Some(Go::Commit(rel, id)) if rel == Path::new("Welcome.md") && id == app.core.git_log().unwrap().commits[0].id));
+    // (what both palettes list beside their own commands: `pick::items`)
+    let in_palette = |app: &App| notes_core::command::git(&app.core).iter().any(|(name, c)| name == "Git: Show more of the file history" && *c == Command::GitLogMore);
+    assert!(in_palette(&app), "while the history has more");
+    // (of the file shown alone: not of the one shown before, whose history is still held)
+    app.run(Command::Open { rel: "Other.md".into(), new_tab: false });
+    assert!(!in_palette(&app), "the history held is of another file");
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    assert!(in_palette(&app));
+
+    // Enter on the changes that are not committed and on a commit: nothing to open yet
+    typ(&mut app, "<Enter>j<Enter>");
+    assert!(app.core.ws.current() == Some("Welcome.md".into()) && app.msg.is_none());
+    // the list follows the selection, and its last row reads on
+    typ(&mut app, "G");
+    let s = screen(&app);
+    assert!(s.contains("Show more") && s.contains(&format!("welcome {}", newest + 1 - LOG_PAGE)) && !s.contains(&format!("welcome {newest}")), "{s}");
+    typ(&mut app, "<Enter>");
+    assert!(screen(&app).contains("Reading the history…"));
+    read(&mut app);
+    assert_eq!(app.git_entries(), LOG_PAGE + 5, "all of them, and nothing to read on");
+    assert!(!in_palette(&app));
+    typ(&mut app, "G");
+    let s = screen(&app);
+    assert!(s.contains("both are new") && !s.contains("Show more"), "{s}");
+    // a click on a commit selects it
+    let b = buffer(&app);
+    let (x, y) = find(&b, "welcome 0").unwrap();
+    app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: x, row: y, modifiers: crossterm::event::KeyModifiers::NONE });
+    assert_eq!(app.right_sel, LOG_PAGE + 3, "after the changes and the commits before it");
+
+    // another file is shown: its history
+    app.run(Command::Open { rel: "Other.md".into(), new_tab: false });
+    app.tick(Instant::now());
+    read(&mut app);
+    let s = screen(&app);
+    assert!(s.contains("the other one") && s.contains("both are new") && !s.contains("welcome") && app.git_entries() == 2, "{s}");
+    // a file git was never told of
+    app.run(Command::Open { rel: "Fresh.md".into(), new_tab: false });
+    app.tick(Instant::now());
+    read(&mut app);
+    let s = screen(&app);
+    assert!(s.contains("A Uncommitted changes") && s.contains("This file is not committed") && app.git_entries() == 1, "{s}");
+
+    // a vault in no repository
+    let (plain, _) = super::app("githistory-plain", &[("Welcome.md", "w\n")], 140, 30);
+    let (mut app, _woken) = with_git(&plain, 140, 30);
+    typ(&mut app, ":git: show file history<Enter>");
+    assert!(screen(&app).contains("This vault is not a git"), "{}", screen(&app));
 }

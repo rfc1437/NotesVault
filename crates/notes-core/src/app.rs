@@ -934,6 +934,8 @@ impl Core {
             Command::AgentRetry => self.with_agent(|host, c| host.retry(c)),
             Command::AgentResend { item, text } => self.with_agent(|host, c| host.resend(c, item, text)),
             Command::AgentCompact => self.with_agent(|host, c| host.compact(c)),
+            Command::GitLog(rel) => self.with_git(|host, c| host.follow(c, rel)),
+            Command::GitLogMore => self.with_git(|host, c| host.more(c)),
             Command::AgentSaveNote => self.save_agent_session(docs, out),
             Command::AgentInsert { at } => self.insert_agent_answer(at, docs, out),
             Command::AllowScript { rel, allow } => self.with_scripts(|host, c| host.allow(c, &rel, allow, docs, out)),

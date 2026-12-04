@@ -365,7 +365,7 @@ impl eframe::App for App {
         if self.right {
             egui::Panel::right("right").default_size(280.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side).inner_margin(10.0)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline"), (RightView::Agent, "agent", "Agent"), (RightView::Git, "git", "Git")] {
+                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline"), (RightView::Agent, "agent", "Agent"), (RightView::Git, "git", "Git"), (RightView::History, "history", "History")] {
                         if icon_btn(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p) {
                             self.right_view = v;
                         }
@@ -381,13 +381,16 @@ impl eframe::App for App {
                 if self.right_view == RightView::Git {
                     return self.git_view(ui, &p, &mut acts);
                 }
+                if self.right_view == RightView::History {
+                    return self.history_view(ui, &p, &mut acts);
+                }
                 // (after the views that are about no note: the note is copied, and theirs are drawn every frame)
                 let cur = match self.tab() {
                     Tab::Note(c) => self.core.vault.note(&c).cloned(),
                     _ => None,
                 };
                 egui::ScrollArea::vertical().id_salt("right").auto_shrink(false).show(ui, |ui| match self.right_view {
-                    RightView::Agent | RightView::Git => {}
+                    RightView::Agent | RightView::Git | RightView::History => {}
                     RightView::Backlinks => {
                         let Some(cur) = cur else { return };
                         let back = self.core.vault.backlinks(&cur.rel);
@@ -923,7 +926,7 @@ impl App {
                 notes_core::command::move_targets(&self.core.vault, &cur, &q).into_iter().map(|(shown, f)| (shown, String::new(), Act::Move(cur.clone(), f))).collect()
             }
             // (each script of the vault is a command of its own)
-            PKind::Commands => notes_core::command::rank(commands(), notes_core::command::scripts(&self.core.vault).into_iter().map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), &q),
+            PKind::Commands => notes_core::command::rank(commands(), notes_core::command::scripts(&self.core.vault).into_iter().chain(notes_core::command::git(&self.core)).map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), &q),
             _ => {
                 use notes_core::command::Pool;
                 let pool = match kind {

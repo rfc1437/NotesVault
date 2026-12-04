@@ -60,9 +60,11 @@ pub enum RightView {
     Outline,
     /// where the repository of the vault stands, and its changed files (`crate::git`)
     Git,
+    /// the commits that changed the file shown (`App::history_rows`)
+    History,
 }
 
-pub const RIGHT_VIEWS: [RightView; 5] = [RightView::Backlinks, RightView::Outgoing, RightView::Tags, RightView::Outline, RightView::Git];
+pub const RIGHT_VIEWS: [RightView; 6] = [RightView::Backlinks, RightView::Outgoing, RightView::Tags, RightView::Outline, RightView::Git, RightView::History];
 
 /// What is shown over everything else.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +101,12 @@ pub enum Go {
     Link(String),
     /// a tag, searched for
     Tag(String),
+    /// a commit of the history of this file, by its name (`crate::git`)
+    Commit(PathBuf, String),
+    /// the changes of this file that are not committed
+    Uncommitted(PathBuf),
+    /// the next page of the history that is shown
+    MoreHistory,
 }
 
 /// How a row of a sidebar list is shown.
@@ -643,8 +651,8 @@ impl App {
         };
         let mut out = vec![];
         match (self.right_view, cur) {
-            // (its list is not made as rows: `crate::git`)
-            (RightView::Git, _) => {}
+            // (their lists are not made as rows: `crate::git`)
+            (RightView::Git | RightView::History, _) => {}
             (RightView::Tags, _) => {
                 let tags = v.tags();
                 if tags.is_empty() {
@@ -741,8 +749,8 @@ impl App {
     }
 
     fn right_len(&self) -> usize {
-        if self.right_view == RightView::Git {
-            return self.git_files();
+        if crate::git::lists(self.right_view) {
+            return self.git_entries();
         }
         self.right_rows().iter().filter(|r| r.go.is_some()).count()
     }
@@ -1287,8 +1295,8 @@ impl App {
             Act::Cmd(c) => self.command(c),
             Act::Palette(k) => self.open_picker(k),
             Act::ShowLeft(v) => self.show_left(v),
-            Act::ShowGit => {
-                (self.right, self.right_view, self.right_sel) = (true, RightView::Git, 0);
+            Act::ShowRight(view) => {
+                (self.right, self.right_view, self.right_sel) = (true, view, 0);
                 // (where the layout gives the sidebar room: `right_shown`)
                 self.focus = Focus::Right;
             }
@@ -1880,7 +1888,7 @@ impl App {
                 self.right_sel = 0;
             }
             Act::Enter | Act::EnterNewTab => {
-                let go = if self.right_view == RightView::Git { self.git_go(self.right_sel) } else { App::go_of(self.right_rows(), self.right_sel) };
+                let go = if crate::git::lists(self.right_view) { self.git_go(self.right_sel) } else { App::go_of(self.right_rows(), self.right_sel) };
                 if let Some(go) = go {
                     self.side_go(go, a == Act::EnterNewTab);
                 }
@@ -1936,6 +1944,9 @@ impl App {
             Go::At(rel, line) => self.run(Command::OpenAt { rel, line, new_tab }),
             Go::Line(line) => self.show_line(line),
             Go::Link(t) => self.run(Command::OpenLink(t)),
+            Go::Commit(rel, id) => self.open_commit(&rel, &id),
+            Go::Uncommitted(rel) => self.open_uncommitted(&rel),
+            Go::MoreHistory => self.run(Command::GitLogMore),
             Go::Tag(t) => {
                 // as the window's: the search, for the tag
                 self.search = Field::new(&t);
@@ -2225,7 +2236,7 @@ impl App {
         } else if let Some(right) = a.right.filter(|r| r.contains(at)) {
             self.focus = Focus::Right;
             let list = draw::list_area(right, false);
-            let picked = if self.right_view == RightView::Git { self.git_pick(list, y) } else { draw::side_pick(self.right_rows(), list, self.right_sel, y) };
+            let picked = if crate::git::lists(self.right_view) { self.git_pick(list, y) } else { draw::side_pick(self.right_rows(), list, self.right_sel, y) };
             if let Some(i) = picked {
                 self.right_sel = i;
                 self.right_act(Act::Enter);
@@ -2344,6 +2355,14 @@ impl App {
         }
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
+        // the history panel is in sight: the history of the file shown is read for it, and
+        // again once the repository has a new commit
+        if self.right_view == RightView::History
+            && self.right_shown()
+            && let Some(rel) = self.core.ws.current().filter(|rel| self.core.git_log_due(rel))
+        {
+            self.run(Command::GitLog(rel));
+        }
         self.core.release(&mut self.docs);
         // a quit that waited for another program to be done with the settings: they are
         // written now, and the app leaves as it was asked to (all is saved once more, which

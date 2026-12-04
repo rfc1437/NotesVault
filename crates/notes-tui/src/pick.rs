@@ -428,7 +428,8 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Files in the left sidebar", Act::ShowLeft(LeftView::Files)),
         ("Bookmarks in the left sidebar", Act::ShowLeft(LeftView::Bookmarks)),
         ("Outline in the right sidebar", Act::ToggleOutline),
-        ("Git: Show changes", Act::ShowGit),
+        ("Git: Show changes", Act::ShowRight(crate::app::RightView::Git)),
+        ("Git: Show file history", Act::ShowRight(crate::app::RightView::History)),
         ("Read the vault again", Act::Cmd(Command::Reload)),
         ("Save now", Act::Save),
         ("Show the keys", Act::Help),
@@ -457,7 +458,7 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
         // (the agent's: listed above)
         PKind::AgentAnswer | PKind::AgentPick | PKind::AgentSessions | PKind::AgentModels | PKind::AgentImport => vec![],
         // (each script of the vault is a command of its own)
-        PKind::Commands => command::rank(commands().into_iter().map(|(n, a)| (n, keys::key_of(&a), a)).collect(), command::scripts(v).into_iter().map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), q).into_iter().map(|(n, k, a)| it(n, k, a)).collect(),
+        PKind::Commands => command::rank(commands().into_iter().map(|(n, a)| (n, keys::key_of(&a), a)).collect(), command::scripts(v).into_iter().chain(command::git(&app.core)).map(|(n, c)| (n, String::new(), Act::Cmd(c))).collect(), q).into_iter().map(|(n, k, a)| it(n, k, a)).collect(),
         PKind::ScriptPick(rel) => {
             let options = match notes_script::run_of(&app.core, rel).map(|r| &r.state) {
                 Some(notes_script::State::Input(question)) => question.options.clone(),

@@ -247,10 +247,13 @@ pub(crate) fn row(f: &mut Frame, area: Rect, k: usize, line: Line<'static>) {
 }
 
 /// The titles of the views of a sidebar, the one shown selected: all by their names where
-/// they fit, else the others by their signs.
+/// they fit, else the others by their signs, and the name of the one shown cut where even
+/// that is too wide (every view keeps its sign in sight).
 fn views_line(app: &App, views: &[(&str, &str, bool)], focused: bool, width: u16) -> Line<'static> {
     let th = app.theme;
     let full = views.iter().map(|(n, _, _)| tr(n).width() + 3).sum::<usize>() <= width as usize;
+    // (beside the signs of the others, and the sign and the blanks of its own)
+    let room = (width as usize).saturating_sub(views.len().saturating_sub(1) * 2 + 4);
     let mut spans = vec![];
     for (i, (name, sign, on)) in views.iter().enumerate() {
         if full && i > 0 {
@@ -259,7 +262,7 @@ fn views_line(app: &App, views: &[(&str, &str, bool)], focused: bool, width: u16
         spans.push(match (full, *on) {
             (true, true) => panel_title(app, tr(name), focused),
             (true, false) => Span::styled(format!(" {} ", tr(name)), th.dim()),
-            (false, true) => panel_title(app, &format!("{sign} {}", tr(name)), focused),
+            (false, true) => panel_title(app, &format!("{sign} {}", cut(tr(name), room)), focused),
             (false, false) => Span::styled(format!(" {sign}"), th.dim()),
         });
     }
@@ -749,13 +752,14 @@ fn right(f: &mut Frame, app: &App, r: Rect) {
                 RightView::Tags => ("Tags", "#"),
                 RightView::Outline => ("Outline", "≡"),
                 RightView::Git => ("Git", "±"),
+                RightView::History => ("History", "↺"),
             };
             (name, sign, *v == app.right_view)
         })
         .collect();
     f.render_widget(views_line(app, &views, focused, w), Rect { x: r.x + 1, height: 1, width: w, ..r });
-    // (the list of changed files is drawn line by line, not made as rows: `crate::git`)
-    if app.right_view == RightView::Git {
+    // (git's lists are drawn line by line, not made as rows: `crate::git`)
+    if crate::git::lists(app.right_view) {
         return crate::git::draw(f, app, list_area(r, false), focused);
     }
     let rows = app.right_rows();

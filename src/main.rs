@@ -193,6 +193,8 @@ enum RightView {
     Agent,
     /// where the repository of the vault stands, and its changed files (`git::git_view`)
     Git,
+    /// the commits that changed the file shown (`git::history_view`)
+    History,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum PKind {
@@ -360,6 +362,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Agent: Open session in tab", String::new(), Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: true })),
         ("Agent: Settings", String::new(), Act::AgentSettings),
         ("Git: Show changes", String::new(), Act::RightView(RightView::Git)),
+        ("Git: Show file history", String::new(), Act::RightView(RightView::History)),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
         ("Open online documentation", String::new(), Act::Menu("docs")),
     ];

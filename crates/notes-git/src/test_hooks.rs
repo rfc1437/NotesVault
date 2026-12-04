@@ -15,13 +15,17 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// How often each test's app was woken and has not taken a frame for it yet. `Core::wake`
 /// is a plain function, called on the worker's thread: each test has one of its own
 /// (`WAKES`), so that no test is woken by the worker of another.
-static WOKEN: [(Mutex<usize>, Condvar); 32] = [const { (Mutex::new(0), Condvar::new()) }; 32];
+static WOKEN: [(Mutex<usize>, Condvar); 64] = [const { (Mutex::new(0), Condvar::new()) }; 64];
 #[rustfmt::skip]
-const WAKES: [fn(); 32] = [
+const WAKES: [fn(); 64] = [
     wake::<0>, wake::<1>, wake::<2>, wake::<3>, wake::<4>, wake::<5>, wake::<6>, wake::<7>,
     wake::<8>, wake::<9>, wake::<10>, wake::<11>, wake::<12>, wake::<13>, wake::<14>, wake::<15>,
     wake::<16>, wake::<17>, wake::<18>, wake::<19>, wake::<20>, wake::<21>, wake::<22>, wake::<23>,
     wake::<24>, wake::<25>, wake::<26>, wake::<27>, wake::<28>, wake::<29>, wake::<30>, wake::<31>,
+    wake::<32>, wake::<33>, wake::<34>, wake::<35>, wake::<36>, wake::<37>, wake::<38>, wake::<39>,
+    wake::<40>, wake::<41>, wake::<42>, wake::<43>, wake::<44>, wake::<45>, wake::<46>, wake::<47>,
+    wake::<48>, wake::<49>, wake::<50>, wake::<51>, wake::<52>, wake::<53>, wake::<54>, wake::<55>,
+    wake::<56>, wake::<57>, wake::<58>, wake::<59>, wake::<60>, wake::<61>, wake::<62>, wake::<63>,
 ];
 /// The next of `WAKES` that no test has yet.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -90,18 +94,34 @@ pub fn commit(dir: &Path) {
     commit_in(&Repository::open(dir).unwrap());
 }
 
+/// As `commit`, with the first line of its message, and made at the second `time`.
+pub fn commit_as(dir: &Path, message: &str, time: i64) {
+    own_settings();
+    commit_with(&Repository::open(dir).unwrap(), message, time);
+}
+
+#[cfg(test)]
 pub(crate) fn who() -> Signature<'static> {
-    Signature::new("Test", "test@example.invalid", &Time::new(0, 0)).unwrap()
+    at(0)
+}
+
+/// Who makes the commits of a test, at the second `time`.
+pub(crate) fn at(time: i64) -> Signature<'static> {
+    Signature::new("Test", "test@example.invalid", &Time::new(time, 0)).unwrap()
 }
 
 /// A commit of the files in the worktree of `repo` as they are (new ones, changed ones, and
 /// without those that are gone), on the branch checked out.
 pub(crate) fn commit_in(repo: &Repository) -> git2::Oid {
+    commit_with(repo, "a commit", 0)
+}
+
+pub(crate) fn commit_with(repo: &Repository, message: &str, time: i64) -> git2::Oid {
     let mut index = repo.index().unwrap();
     index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
     index.update_all(["*"], None).unwrap();
     index.write().unwrap();
     let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
     let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    repo.commit(Some("HEAD"), &who(), &who(), "a commit", &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
+    repo.commit(Some("HEAD"), &at(time), &at(time), message, &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
 }

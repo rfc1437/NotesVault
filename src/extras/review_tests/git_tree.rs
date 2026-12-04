@@ -165,3 +165,90 @@ fn the_git_panel_lists_the_changes() {
     drop(app);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The history panel lists the commits that changed the file shown, the newest first, each
+/// with when it was made, by whom and its short name, and none of the commits that changed
+/// other files; the file's changes that are not committed stand above them. A long history
+/// is read on from the button under it. Another file that is shown is read for; a file git
+/// was never told of says so. A click on a commit does nothing yet. The palette shows the
+/// panel.
+#[test]
+fn the_history_panel_lists_the_commits_of_the_file_shown() {
+    use notes_core::git::LOG_PAGE;
+    use notes_git::test_hooks::commit_as;
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-history-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    fs::write(vault.0.join("Other.md"), "o\n").unwrap();
+    init(&vault.0);
+    commit_as(&vault.0, "both are new", 1_000_000);
+    for i in 0..LOG_PAGE + 3 {
+        fs::write(vault.0.join("Welcome.md"), format!("{i}\n")).unwrap();
+        commit_as(&vault.0, &format!("welcome {i}"), 2_000_000 + i as i64 * 60);
+    }
+    fs::write(vault.0.join("Other.md"), "changed\n").unwrap();
+    commit_as(&vault.0, "the other one", 3_000_000);
+    fs::write(vault.0.join("Welcome.md"), "not committed\n").unwrap();
+    fs::write(vault.0.join("Fresh.md"), "new\n").unwrap();
+
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    // the panel as it is drawn, and what it asks for done; `wait`: the worker reads for it
+    let draw = |app: &mut App, wait: bool| {
+        let mut acts = vec![];
+        let texts = painted(|ui| app.history_view(ui, &p, &mut acts));
+        let asked = !acts.is_empty();
+        for act in acts {
+            app.apply(act, &ctx);
+        }
+        assert_eq!(asked, wait, "{texts:?}");
+        if wait {
+            woken.wait();
+            frame(app);
+        }
+        texts
+    };
+    app.apply(Act::Open("Welcome.md".into(), false), &ctx);
+    let texts = draw(&mut app, true);
+    assert!(texts.iter().any(|(t, _)| t == "Reading the history…"), "{texts:?}");
+    let texts = draw(&mut app, false);
+    let newest = LOG_PAGE + 2;
+    let at = |text: &str| texts.iter().position(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} is not drawn: {texts:?}"));
+    let when = notes_core::snapshots::fmt_ts(2_000_000 + newest as i64 * 60);
+    let order = ["Welcome.md", "M  Uncommitted changes", &format!("welcome {newest}"), when.as_str(), "Test", &format!("welcome {}", newest - 1)].map(at);
+    assert!(order.is_sorted() && !texts.iter().any(|(t, _)| t == "the other one"), "{texts:?}");
+    assert_eq!(texts[at("M  Uncommitted changes")].1, p.modified);
+    let log = app.core.git_log().unwrap();
+    assert!(log.commits.len() == LOG_PAGE && log.more && texts.iter().any(|(t, _)| *t == log.commits[0].short));
+
+    // a click on a commit: nothing to open yet
+    let mut acts = vec![];
+    assert!(click_label(&ctx, &format!("welcome {newest}"), |ui| app.history_view(ui, &p, &mut acts)));
+    assert!(acts.is_empty() && app.tab() == Tab::Note("Welcome.md".into()));
+    // the rest of the history is read when it is asked for
+    app.apply(Act::Cmd(Command::GitLogMore), &ctx);
+    woken.wait();
+    frame(&mut app);
+    let log = app.core.git_log().unwrap();
+    assert!(log.commits.len() == LOG_PAGE + 4 && !log.more && log.commits.last().unwrap().summary == "both are new");
+
+    // another file is shown: its history
+    app.apply(Act::Open("Other.md".into(), false), &ctx);
+    draw(&mut app, true);
+    let texts: Vec<String> = draw(&mut app, false).into_iter().map(|(t, _)| t).collect();
+    assert!(texts.starts_with(&["Other.md".to_string(), "the other one".to_string()]) && texts.contains(&"both are new".to_string()) && !texts.iter().any(|t| t.starts_with("welcome")), "{texts:?}");
+    // a file git was never told of
+    app.apply(Act::Open("Fresh.md".into(), false), &ctx);
+    draw(&mut app, true);
+    let texts: Vec<String> = draw(&mut app, false).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(texts, ["Fresh.md", "A  Uncommitted changes", "This file is not committed yet."]);
+
+    // the palette shows the panel in the right sidebar
+    assert!(commands().iter().any(|(name, _, act)| *name == "Git: Show file history" && matches!(act, Act::RightView(RightView::History))));
+    app.apply(Act::RightView(RightView::History), &ctx);
+    assert!(app.right && app.right_view == RightView::History);
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}

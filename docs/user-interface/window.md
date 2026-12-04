@@ -71,6 +71,7 @@ Its views, chosen with the icons at its top:
 | [Outline](../features/outline.md) | The headings of the current note |
 | [Agent](../features/agent.md) | The AI assistant of the vault |
 | [Git](../features/git.md) | The branch and the changed files of a vault in a git repository |
+| [History](../features/git.md#the-history-of-a-file) | The commits that changed the current file |
 
 ## Status bar
 

@@ -172,6 +172,11 @@ pub fn draw(painter: &Painter, r: Rect, name: &str, c: Color32) {
             line(&[(0.0, -6.0), (0.0, 6.0)]);
             line(&[(-6.0, 0.0), (6.0, 0.0)]);
         }
+        "history" => {
+            // a clock
+            painter.circle_stroke(o, 7.0, s);
+            line(&[(0.0, -4.0), (0.0, 0.0), (3.0, 2.0)]);
+        }
         "git" => {
             // a branch: a line of commits, and one that leaves it
             line(&[(-4.0, -3.3), (-4.0, 3.3)]);

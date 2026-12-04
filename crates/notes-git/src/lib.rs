@@ -13,7 +13,7 @@ mod tests;
 mod work;
 
 use notes_core::app::Core;
-use notes_core::git::{Host, Problem, SETTLE, SETTLE_AT_MOST, State};
+use notes_core::git::{Host, Log, Problem, SETTLE, SETTLE_AT_MOST, State};
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
 use notes_core::watch::Watch;
@@ -46,6 +46,15 @@ pub struct Git {
     /// the folders of the repository that are not below the vault's (`repo::state`): what
     /// changes there is a change like one below the vault's
     outside: Vec<Outside>,
+    /// the commit that is checked out, as the repository was read last (`repo::Read::head`)
+    head: Option<String>,
+    /// the history of a file that a panel asked for (`Host::follow`), as far as it is read
+    log: Option<Log>,
+    /// the commit `log` was read from: where `head` is another, the history is stale
+    log_head: Option<String>,
+    /// which history `log` is: another number with every one that is asked for. Pages of
+    /// one asked for before are not taken.
+    serial: u64,
 }
 
 /// A folder the repository keeps what it knows in, outside the vault's folder.
@@ -63,6 +72,35 @@ impl Git {
         self.know(State::Unknown);
         self.outside.clear();
         self.visit += 1;
+        // the history that was read is of a file of the last vault
+        if self.log.take().is_some() {
+            self.serial += 1;
+            self.rev += 1;
+            if let Some(worker) = &self.worker {
+                worker.ask(Job::LogEnd);
+            }
+        }
+    }
+
+    /// The worker, started where there is none yet. None where it cannot be started, which
+    /// is told as the state of the repository.
+    fn worker(&mut self, wake: fn()) -> Option<&Worker> {
+        if self.worker.is_none() {
+            match Worker::start(wake) {
+                Ok(worker) => self.worker = Some(worker),
+                Err(e) => self.know(State::Failed(Problem::Other(e.to_string()))),
+            }
+        }
+        self.worker.as_ref()
+    }
+
+    /// Whether the history held is of the repository as it was: `Log::stale`.
+    fn date_log(&mut self) {
+        let stale = self.head != self.log_head;
+        if let Some(log) = self.log.as_mut().filter(|log| log.stale != stale) {
+            log.stale = stale;
+            self.rev += 1;
+        }
     }
 
     /// What is known of the repository is `state` from now on.
@@ -75,23 +113,19 @@ impl Git {
 
     /// Ask the worker to read the repository of the vault again.
     fn ask(&mut self, wake: fn()) {
-        let Some(folder) = self.folder.clone() else { return };
-        if self.worker.is_none() {
-            match Worker::start(wake) {
-                Ok(worker) => self.worker = Some(worker),
-                Err(e) => return self.know(State::Failed(Problem::Other(e.to_string()))),
-            }
-        }
-        if let Some(worker) = &self.worker {
-            worker.ask(Job::Status { folder, visit: self.visit });
+        let (Some(folder), visit) = (self.folder.clone(), self.visit) else { return };
+        if let Some(worker) = self.worker(wake) {
+            worker.ask(Job::Status { folder, visit });
         }
     }
 
     fn take(&mut self, done: Done, wake: fn()) {
         match done {
             // (not what was read for a vault that was left meanwhile)
-            Done::Status { visit, state, watch } if visit == self.visit => {
+            Done::Status { visit, read: repo::Read { state, watch, head } } if visit == self.visit => {
                 self.know(state);
+                self.head = head;
+                self.date_log();
                 if !self.outside.iter().map(|o| &o.dir).eq(&watch) {
                     self.outside = watch.into_iter().map(|dir| Outside { watch: Watch::new(&dir, wake).ok(), dir }).collect();
                     // What changed in those folders between that reading and the watch
@@ -103,6 +137,23 @@ impl Git {
                 }
             }
             Done::Status { .. } => {}
+            // (not a page of a history that was asked for before the one that is wanted)
+            Done::Log { serial, first, page } if serial == self.serial => {
+                let Some(log) = &mut self.log else { return };
+                if first {
+                    log.commits.clear();
+                }
+                log.commits.extend(page.commits);
+                (log.more, log.reading, log.problem) = (page.more, false, page.problem);
+                // (where the reading failed, the history is still the one asked for at that
+                // commit: it is not asked for again until another is checked out)
+                if let Some(head) = page.head {
+                    self.log_head = Some(head);
+                }
+                self.rev += 1;
+                self.date_log();
+            }
+            Done::Log { .. } => {}
         }
     }
 
@@ -149,6 +200,12 @@ impl Host for Git {
                 // (the next job starts another)
                 Err(work::Gone) => {
                     self.worker = None;
+                    // (and with it what read the history: no page of it follows, and none
+                    // can be asked of the next worker)
+                    if self.log.take().is_some() {
+                        self.serial += 1;
+                        self.rev += 1;
+                    }
                     self.know(State::Failed(Problem::Other(tr("Git stopped working unexpectedly.").to_string())));
                 }
             }
@@ -172,6 +229,33 @@ impl Host for Git {
 
     fn rev(&self) -> u64 {
         self.rev
+    }
+
+    fn follow(&mut self, core: &Core, rel: PathBuf) {
+        let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else { return };
+        self.serial += 1;
+        self.rev += 1;
+        // (the history of the same file as it was read before stays in sight meanwhile)
+        let commits = self.log.take().filter(|log| log.rel == rel).map(|log| log.commits).unwrap_or_default();
+        self.log = Some(Log { rel: rel.clone(), commits, more: false, reading: true, stale: false, problem: None });
+        self.log_head = self.head.clone();
+        let serial = self.serial;
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Log { folder, rel, serial });
+        }
+    }
+
+    fn more(&mut self, _core: &Core) {
+        let (Some(log), Some(worker)) = (&mut self.log, &self.worker) else { return };
+        if log.more && !log.reading {
+            log.reading = true;
+            self.rev += 1;
+            worker.ask(Job::LogMore { serial: self.serial });
+        }
+    }
+
+    fn log(&self) -> Option<&Log> {
+        self.log.as_ref()
     }
 }
 
