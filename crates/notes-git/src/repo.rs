@@ -248,11 +248,13 @@ pub(crate) enum Step {
     Page(Page),
     /// some commits were looked at: the moment for what else waits to be done
     Pause,
+    /// the reading was told to stop at a pause: the commits found since the last page
+    Left(Vec<Commit>),
 }
 
 /// How many commits are looked at between two `Step::Pause`: little enough that what waits
 /// meanwhile does not wait long (a commit takes some thousandths of a millisecond).
-const LOOK_UP: usize = 200;
+pub(crate) const LOOK_UP: usize = 200;
 
 /// The history of the file at `rel` of the vault in `folder`: the commits, from the one
 /// checked out back, in which the file is not what it is in the commit before — in a merge,
@@ -310,6 +312,8 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
     // what a commit holds at the path: the name of the object and its mode (git tells a file
     // that was only made executable as changed), none where it has no such file
     let at = |commit: &git2::Commit<'_>| match commit.tree()?.get_path(&path) {
+        // (the vault that is all of its repository: every commit's tree is what it holds)
+        _ if path.as_os_str().is_empty() => Ok(Some((commit.tree_id(), 0o040000))),
         Ok(entry) => Ok(Some((entry.id(), entry.filemode()))),
         Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -322,6 +326,7 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
     let (mut page, mut looked) = (vec![], 0);
     while let Some((_, id)) = reached.pop() {
         if looked % LOOK_UP == LOOK_UP - 1 && !step(Step::Pause) {
+            step(Step::Left(page));
             return Ok(());
         }
         looked += 1;
@@ -388,7 +393,7 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
 /// Part by part: the name the tree has where it has that very name, else the one of its
 /// names that is the same entry of the folder to the file system (`same_entry`); a part the
 /// tree has not at all (a file git was never told of) stays as it is.
-fn as_git_has_it(repo: &Repository, tree: &git2::Tree<'_>, root: &Path, file: &Path) -> PathBuf {
+pub(crate) fn as_git_has_it(repo: &Repository, tree: &git2::Tree<'_>, root: &Path, file: &Path) -> PathBuf {
     let (mut git, mut dir, mut tree) = (PathBuf::new(), root.to_path_buf(), Some(tree.clone()));
     for part in file.components().filter_map(|c| if let Component::Normal(part) = c { Some(part) } else { None }) {
         let named = tree.as_ref().and_then(|tree| {
@@ -648,27 +653,48 @@ pub(crate) fn who(folder: &Path) -> (String, String) {
 #[cfg(any(test, feature = "test-hooks"))]
 type Between = Box<dyn FnMut(&str) + Send>;
 
+/// What tests do between the steps of what git does in a folder, by folder. Each is held
+/// by itself: the list is not, while one of them waits for its test — another folder's
+/// steps, and another test's, go on.
+#[cfg(any(test, feature = "test-hooks"))]
+type Hooks = std::sync::Mutex<Vec<(PathBuf, std::sync::Arc<std::sync::Mutex<Between>>)>>;
+
 #[cfg(any(test, feature = "test-hooks"))]
 /// What a test does between two steps of a commit in a folder: another program's doing,
 /// at the moment the test names (`between`).
-pub(crate) static BETWEEN: std::sync::Mutex<Vec<(PathBuf, Between)>> = std::sync::Mutex::new(vec![]);
+pub(crate) static BETWEEN: Hooks = std::sync::Mutex::new(vec![]);
 
 /// The same for the step `status`, the reading of a repository: on its own, since a
 /// repository is read while another step waits for its test.
 #[cfg(any(test, feature = "test-hooks"))]
-pub(crate) static READING: std::sync::Mutex<Vec<(PathBuf, Between)>> = std::sync::Mutex::new(vec![]);
+pub(crate) static READING: Hooks = std::sync::Mutex::new(vec![]);
 
 /// Where a test's doing at `step` is kept.
 #[cfg(any(test, feature = "test-hooks"))]
-pub(crate) fn hooks(step: &str) -> &'static std::sync::Mutex<Vec<(PathBuf, Between)>> {
+pub(crate) fn hooks(step: &str) -> &'static Hooks {
     if step == "status" { &READING } else { &BETWEEN }
+}
+
+/// A test does `then` at the steps of what git does in `folder` from now on (`between`
+/// calls it with each step's name).
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn hooked(step: &str, folder: PathBuf, then: Between) {
+    hooks(step).lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((folder, std::sync::Arc::new(std::sync::Mutex::new(then))));
 }
 
 /// The commit in `folder` is between two of its steps: `step` is done.
 pub(crate) fn between(_folder: &Path, _step: &str) {
     #[cfg(any(test, feature = "test-hooks"))]
-    for (_, then) in hooks(_step).lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter_mut().filter(|(of, _)| of == _folder) {
-        then(_step);
+    {
+        // (the hooks of this folder, taken with the list held for that moment alone: one
+        // that waits for its test keeps nobody else's step waiting)
+        let mine: Vec<_> = hooks(_step).lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(of, _)| of == _folder).map(|(_, then)| then.clone()).collect();
+        for then in mine {
+            // (one that is at another step of this folder right now, waiting: not asked twice at once)
+            if let Ok(mut then) = then.try_lock() {
+                then(_step);
+            }
+        }
     }
 }
 
@@ -681,7 +707,7 @@ fn git_bytes(path: &Path) -> Vec<u8> {
 }
 
 /// The path git means by these bytes.
-fn git_path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn git_path(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     return PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes));
     #[cfg(not(unix))]
@@ -785,6 +811,30 @@ pub(crate) struct Made {
     pub(crate) note: Option<String>,
 }
 
+/// The message a commit of `repo` has that is asked for with `message`, and whether it
+/// concludes a merge: what `commit` commits with, and what whoever is asked for a commit
+/// is shown before (`crate::query`).
+pub(crate) fn message_of(repo: &Repository, message: &str) -> Result<(String, bool), Problem> {
+    // (every state but the plain one: a merge, a cherry-pick, a revert, a rebase, a bisect,
+    // a mailbox being applied)
+    let merging = match repo.state() {
+        RepositoryState::Clean => false,
+        // (the commit that concludes it: see `commit`)
+        RepositoryState::Merge => true,
+        _ => return Err(refused(OTHER_OPERATION)),
+    };
+    // (as git tidies a message: no blanks at the ends of its lines, one line end at its end.
+    // Nothing is taken for a comment: a line of Markdown may begin with `#`)
+    let message = git2::message_prettify(message, None).map_err(told)?;
+    // (a merge has a message of its own where none is typed: the one git wrote down for it,
+    // without the lines that are for its reader alone)
+    let message = if merging && message.trim().is_empty() { git2::message_prettify(repo.message().unwrap_or_else(|_| "Merge".to_string()), Some(b'#')).map_err(told)? } else { message };
+    if message.trim().is_empty() {
+        return Err(refused("A commit needs a message that says what changed."));
+    }
+    Ok((message, merging))
+}
+
 /// Commit all of the vault in `folder` as it is on disk, with `message`, as made at the
 /// second `now`.
 ///
@@ -825,23 +875,7 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     if !root.join(&prefix).is_dir() {
         return Err(refused("The vault's folder is no folder any more: there is nothing of it to commit."));
     }
-    // (every state but the plain one: a merge, a cherry-pick, a revert, a rebase, a bisect,
-    // a mailbox being applied)
-    let merging = match repo.state() {
-        RepositoryState::Clean => false,
-        // (the commit that concludes it: see above)
-        RepositoryState::Merge => true,
-        _ => return Err(refused(OTHER_OPERATION)),
-    };
-    // (as git tidies a message: no blanks at the ends of its lines, one line end at its end.
-    // Nothing is taken for a comment: a line of Markdown may begin with `#`)
-    let message = git2::message_prettify(message, None).map_err(told)?;
-    // (a merge has a message of its own where none is typed: the one git wrote down for it,
-    // without the lines that are for its reader alone)
-    let message = if merging && message.trim().is_empty() { git2::message_prettify(repo.message().unwrap_or_else(|_| "Merge".to_string()), Some(b'#')).map_err(told)? } else { message };
-    if message.trim().is_empty() {
-        return Err(refused("A commit needs a message that says what changed."));
-    }
+    let (message, merging) = message_of(&repo, message)?;
     // A commit made with no branch checked out belongs to none, and is hard to find again
     // once another is checked out: not made here, where no branch can be made for it.
     let detached = || refused("No branch is checked out (a detached HEAD): a commit made now would belong to no branch. Check out a branch with your git tool first.");
@@ -1340,12 +1374,15 @@ pub(crate) fn address(url: &str) -> Option<(Option<&str>, &str, &str)> {
     })
 }
 
-/// The address `url` of a remote as it is shown: without who signs in there, made anew of
-/// its other parts (no stretch of what was written is shown as it stands, whatever letters
-/// and blanks are in it). An address without `://` is a folder, and has nobody to sign in.
+/// The address `url` of a remote as it is shown, and as it is told to anybody (the panel,
+/// the agent's endpoint): how it is spoken to, its host and its path, made anew of those
+/// parts (no stretch of what was written is shown as it stands, whatever letters and
+/// blanks are in it). Not who signs in there, and nothing after the path: what follows a
+/// `?` or a `#` may be a token as well, and says nothing the user needs. An address
+/// without `://` is a folder, and has nobody to sign in.
 pub(crate) fn shown(url: &str) -> String {
     match (url.split_once("://"), address(url)) {
-        (Some((how, _)), Some((_, host, after))) => format!("{how}://{host}{after}"),
+        (Some((how, _)), Some((_, host, after))) => format!("{how}://{host}{}", &after[..after.find(['?', '#']).unwrap_or(after.len())]),
         _ => url.to_string(),
     }
 }
@@ -1389,22 +1426,119 @@ pub(crate) fn host(url: &str) -> &str {
     if host.starts_with('[') { host.split(']').next().unwrap_or_default().trim_start_matches('[') } else { host.split(':').next().unwrap_or_default() }
 }
 
-/// `text` without what signs in at an address that is in it (`https://user:token@host/…`
-/// is `https://host/…`): what git or a remote says may name the remote's address, and a
-/// token in it is for nobody to read. An address in a text ends where the text has a
-/// blank; else it is taken apart as every address is (`address`).
+/// Whether an address in a running text ends before `c`: at a blank, at what closes a
+/// bracket or a quotation around it, at what separates it from the next thing, and at
+/// any character that controls. (A short list, and all of it: what is not on it is taken
+/// for part of the address — and of what is dropped from it.)
+fn ends_an_address(c: char) -> bool {
+    c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | '\'' | '`' | ',' | ';' | ')' | ']' | '}')
+}
+
+/// `text` without what an address in it may hold that is for nobody to read: who signs in
+/// there (`https://user:token@host/…` is `https://host/…`), and what follows its path
+/// (after a `?` or a `#`: `https://host/repo?access_token=…` is `https://host/repo`) — as
+/// an address is shown anywhere (`shown`). What git or a remote says may name any address.
+///
+/// Every `<scheme>://` in the text begins an address of its own, wherever it stands and
+/// however it is written (`HTTPS://`), also right after another one. It runs to the first
+/// character that ends an address in a text (`ends_an_address`). Who signs in is all up to
+/// the last `@` before its path — looked for up to the first `/`, `?` or `#`, or blank:
+/// a password may hold a quote or a bracket, and is dropped with them.
+///
+/// And what is written with no `://` at all (`unnamed`): `//name:secret@host/…`,
+/// `name:secret@host:path` — in all the text that is no address of the first kind.
 pub(crate) fn unsigned(text: &str) -> String {
+    // An address that names no way to speak (`//host/path?…`, as a remote may write where
+    // it sends on) is one all the same — who signs in, with whatever letters, and what
+    // follows `?` and `#` go as for the others. It is read as one of a way of its own,
+    // which is taken off again: at the start of a word alone (not `a//b`, not `://`), and
+    // not where a blank follows (`// a remark`).
+    const WAY: &str = "\u{1}w";
+    let text = text.replace('\u{1}', "");
+    let mut marked = String::with_capacity(text.len());
+    let mut before = None;
+    let mut letters = text.char_indices().peekable();
+    while let Some((at, c)) = letters.next() {
+        let starts = c == '/' && text[at + 1..].starts_with('/') && before.is_none_or(|b: char| b.is_whitespace() || ends_an_address(b) || matches!(b, '(' | '[' | '{' | '=')) && text[at + 2..].chars().next().is_some_and(|next| !next.is_whitespace() && next != '/');
+        if starts {
+            marked.push_str(WAY);
+            marked.push_str("://");
+            letters.next();
+            before = Some('/');
+            continue;
+        }
+        marked.push(c);
+        before = Some(c);
+    }
+    with_a_way(&marked).replace(&format!("{WAY}://"), "//")
+}
+
+/// `unsigned`, of the addresses that name how they are spoken to, and of what stands
+/// between them.
+fn with_a_way(text: &str) -> String {
     let (mut clean, mut rest) = (String::with_capacity(text.len()), text);
     while let Some(at) = rest.find("://") {
-        let end = at + 3 + rest[at + 3..].find(char::is_whitespace).unwrap_or(rest.len() - at - 3);
-        let (url, after) = rest.split_at(end);
-        let (_, host, path) = address(url).unwrap_or((None, "", ""));
-        clean.push_str(&url[..at + 3]);
-        clean.push_str(host);
-        clean.push_str(path);
+        let (before, after) = (&rest[..at], &rest[at + 3..]);
+        // (what names how it is spoken to: letters, digits, `+`, `.`, `-`, a letter first)
+        let named = before.len() - before.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')).len();
+        let scheme = before[before.len() - named..].trim_start_matches(|c: char| !c.is_ascii_alphabetic());
+        clean.push_str(&unnamed(&before[..before.len() - scheme.len()], !scheme.is_empty()));
+        clean.push_str(scheme);
+        clean.push_str("://");
         rest = after;
+        if scheme.is_empty() {
+            continue;
+        }
+        // (an address that begins inside this one is one of its own: this one ends
+        // before it, and that one is taken apart in its turn)
+        let scheme_part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-');
+        let own = match after.find("://") {
+            Some(next) => after[..next].trim_end_matches(scheme_part),
+            None => after,
+        };
+        // who signs in, and the host
+        let authority = &own[..own.find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace() || c.is_control()).unwrap_or(own.len())];
+        let (host, from) = match authority.rfind('@') {
+            Some(signs) => (&authority[signs + 1..], signs + 1),
+            None => (authority, 0),
+        };
+        // (a host that is an address in numbers stands in brackets, which are its own)
+        let numbers = host.strip_prefix('[').and_then(|within| within.find(']'));
+        let host = match numbers {
+            Some(end) => &host[..end + 2 + host[end + 2..].find(ends_an_address).unwrap_or(host.len() - end - 2)],
+            None => &host[..host.find(ends_an_address).unwrap_or(host.len())],
+        };
+        clean.push_str(host);
+        // its path, up to where the address ends or something follows the path
+        let beyond = &own[from + host.len()..];
+        let whole = &beyond[..beyond.find(ends_an_address).unwrap_or(beyond.len())];
+        clean.push_str(&whole[..whole.find(['?', '#']).unwrap_or(whole.len())]);
+        rest = &after[from + host.len() + whole.len()..];
     }
-    clean + rest
+    clean + &unnamed(rest, false)
+}
+
+/// `text` — in which no address with `://` stands — without who signs in where it is
+/// written as `name:secret@host`, with nothing before it that says how the host is
+/// spoken to: after `//`, or bare, as an address for SSH is (`name:secret@host:path`). In
+/// every run of characters that is not cut by one that ends an address
+/// (`ends_an_address`), all up to the last `@` goes that has a `:` somewhere before it and
+/// a host behind it. A name alone before the `@` is no secret, and stays: an e-mail
+/// address, `git@host:org/repo`. `followed`: an address with `://` follows right after
+/// the text (a run that ends in `@` there has its host in that one).
+fn unnamed(text: &str, followed: bool) -> String {
+    let (mut clean, mut rest) = (String::with_capacity(text.len()), text);
+    loop {
+        let (run, after) = rest.split_at(rest.find(ends_an_address).unwrap_or(rest.len()));
+        let mut signs = run.char_indices().filter(|(at, c)| *c == '@' && run[..*at].contains(':')).filter(|(at, _)| match run[at + 1..].chars().next() {
+            Some(host) => host.is_alphanumeric() || host == '[',
+            None => followed && after.is_empty(),
+        });
+        clean.push_str(signs.next_back().map_or(run, |(at, _)| &run[at + 1..]));
+        let Some(ends) = after.chars().next() else { return clean };
+        clean.push(ends);
+        rest = &after[ends.len_utf8()..];
+    }
 }
 
 /// What a pull looked at before it fetched, and what its merge is held to: where the

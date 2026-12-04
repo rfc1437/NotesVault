@@ -77,6 +77,11 @@ pub enum Effect {
     Reread,
     /// Look again after this long: changes are still settling.
     WakeAfter(Duration),
+    /// Git could not do what it was asked (`crate::git::problem_effect`): `title` says what
+    /// was being done, `detail` why it was not, both in the language of the interface. A
+    /// frontend shows it in a dialog that offers to ask the agent about it
+    /// (`Command::GitChat`).
+    GitProblem { title: String, detail: String },
     /// The vault was read again (`Vault::refresh`): what is shown of notes and files that
     /// are gone goes (their tabs, unless an edit of them waits; what is folded in them, their
     /// editors, what a base holds of them), and a block being edited follows its note. Told

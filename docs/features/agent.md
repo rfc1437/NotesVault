@@ -132,6 +132,67 @@ edited and sent again.
 It reaches nothing outside the vault, and the sandbox has no network. Folders whose name
 starts with a dot (`.obsidian`, `.trash`) are not read.
 
+### Git
+
+In a vault that is in a [git repository](git.md) the agent has ten more tools. They are
+only offered there; in a vault without a repository the model is not told of them.
+
+| Tool | Does |
+| --- | --- |
+| `git_status` | The branch, the branch of the remote it follows and how far apart they are, whether a merge is in progress, the changed files with the kind of each change, the files in conflict. Never asked for |
+| `git_diff` | What changed in a file, as a unified diff: in the vault against the last commit, or in one commit against the one before it. Never asked for |
+| `git_log` | The commits that changed the vault, or one file, newest first, 20 at a time. Never asked for |
+| `git_show` | A file as a commit has it. For a file in conflict: the three versions the merge has of it (common ancestor, yours, theirs). Never asked for |
+| `git_commit` | Commits all changes of the vault with a message; concludes a merge once no file is in conflict |
+| `git_resolve` | Marks a file in conflict as resolved, as it is in the vault. The conflict markers are edited away first, with `edit` |
+| `git_abort_merge` | Gives up the merge in progress |
+| `git_fetch`, `git_pull`, `git_push` | What the buttons of the Git panel do |
+
+What they read is held to the repository of the vault. `git_diff` shows a file as it is in
+the vault only if git knows it: a file git ignores is not read, whatever it is called. A
+commit is named as `git_log` names it, or as `HEAD`, a branch or a tag, with `~N` or `^N`
+after it (at most 1000 steps back in all); during a merge `MERGE_HEAD` names the commit
+that is merged in. Git's search forms (`:/text`, `@{…}`, ranges) are refused. `git_status`
+says what the last git operation came to before it lists the changed files, and when the
+list is long it says how many files are not named. In a vault that is a
+folder of a larger repository, the model is told how many files outside the vault are in
+conflict, not their names.
+
+The tools that change something do exactly what your own commands do, with the same
+safeguards: what you typed is saved first, one operation runs at a time, a pull needs a
+vault without uncommitted changes, and a push is never forced. Each tells the model what
+came of it, also when it failed; a failure of something the agent started is shown in the
+session, not in a dialog.
+
+**What you are asked.** The question for a commit shows the message as it will be
+committed (tidied as git tidies it; for a merge concluded without a message, the one git
+wrote for it) and how many changed files there are as of now. For that the app saves what
+you typed and reads the repository first. The commit is then made with exactly the message
+you were shown; a file that changes after the question is committed with it, as with every
+commit of the whole vault. The question for a
+fetch, pull or push shows where it goes: the branch, the address of the remote (the push
+address, where the repository has a separate one) and the branch there; for a push also
+about how many commits are sent, counted against the last fetch. Your yes is for exactly
+that: if the repository is set up to go somewhere else by the time you answer, or — for a
+push — the branch has other commits than when you were asked, nothing is fetched or sent
+and the model is told why. That also holds when the remote first asks you to sign in:
+after the sign-in the push goes out only as the one you allowed. In every question the agent
+asks, characters that would not show as what they are (control characters, direction
+overrides) are written out, as `\u{202e}`; line breaks and tabs in a message, code or the
+lines of an edit stay.
+
+**What they can never do.** No tool signs in, reads a stored sign-in, sets the remote's
+address or changes git's settings. When a commit needs your name and e-mail address, or
+the remote asks you to sign in, the app asks *you* in its own dialog, and the model is told
+to wait. The tools take paths of files in the vault only: nothing outside it, no `..`,
+nothing inside `.git`. The address of the remote is shown to the model as the app shows
+it to you: scheme, host and path, without a user name or token in it and without anything
+after a `?` or `#`. Error messages from a remote are cleaned the same way before the model
+sees them, together with every secret the app knows for that remote; a secret of some
+other kind that a server puts into its message cannot be recognised
+([details](git.md#the-remote)). An "always allowed" entry for fetch, pull and push in a hand-edited
+allow file is ignored: those are asked for in every session.
+
 ## Before it changes anything
 
 The agent asks first, in the panel, showing what it wants to do: the lines an edit takes out
@@ -149,8 +210,17 @@ and puts in, or the Python it wants to run.
 - editing notes and files · editing scripts (the `edit` tool)
 - Python that creates or changes notes · other files (bases, canvases, folders) · scripts
 - Python that renames or moves files · Python that trashes or merges files
+- git: committing and marking conflicts as resolved (`git_commit`, `git_resolve`)
+- git: fetch, pull and push (`git_fetch`, `git_pull`, `git_push`)
 
 So allowing Python to write notes does not allow it to trash them, or to write scripts.
+
+Two things are held tighter. **Fetch, pull and push** can be allowed for a session at most,
+never always: a push shows your commits to others and cannot be taken back, so every new
+session asks again. **Aborting a merge** is asked for every single time, whatever you
+allowed, and the question says what is lost: the files the merge changed go back to the last
+commit, with what was edited in them since. For these the answers that do not apply are
+not offered.
 
 **How Python is judged.** Before code runs, the app asks the model in a separate request,
 which holds only the code and nothing of the conversation, which of these kinds the code

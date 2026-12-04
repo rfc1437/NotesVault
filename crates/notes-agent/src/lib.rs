@@ -118,6 +118,30 @@ pub struct Asking {
     pub what: String,
     /// the change itself: the lines that go and come, or the code that would run
     pub detail: String,
+    /// the most lasting answer there is to it (`offers`): `Answer::AllowAlways` for most;
+    /// for a session at most what talks to a git remote; this once alone the giving up
+    /// of a merge
+    pub most: Answer,
+}
+
+impl Asking {
+    /// A question for the changes `kinds`: what is wanted (`what`, a line) and the change
+    /// itself (`detail`), each as the user can see it for what it is — what the model or
+    /// the repository chose of it (a path, a message, code, the lines of a file) with
+    /// every character written out that would not be seen (`visible_text`: line breaks
+    /// and tabs stay).
+    fn of(kinds: Vec<Change>, what: String, detail: String, most: Answer) -> Asking {
+        Asking { kinds, what: notes_core::i18n::visible(&what), detail: notes_core::i18n::visible_text(&detail), most }
+    }
+
+    /// The answers there are, from the least to the most lasting.
+    pub const ANSWERS: [Answer; 4] = [Answer::Reject, Answer::Allow, Answer::AllowSession, Answer::AllowAlways];
+
+    /// Whether `answer` is one the user is offered for this.
+    pub fn offers(&self, answer: Answer) -> bool {
+        let rank = |of: Answer| Self::ANSWERS.iter().position(|a| *a == of);
+        rank(answer) <= rank(self.most)
+    }
 }
 
 /// A conversation with the model: what a frontend draws.
@@ -262,7 +286,8 @@ fn keep_one(vault: &Path, saved: &mut store::Saved, seen: &mut Option<store::Ver
     }
     let was = std::mem::take(&mut saved.title);
     (saved.id, saved.title, *seen) = (store::new_id(), tr("{} (copy)").replace("{}", &was), None);
-    told.push(tr("Another running app changed or deleted the session “{}” of the agent meanwhile. What was said here is kept as a session of its own, “{}”.").replacen("{}", &was, 1).replacen("{}", &saved.title, 1));
+    // (each name put in once: a title may hold `{}` itself)
+    told.push(notes_core::i18n::fill(tr("Another running app changed or deleted the session “{}” of the agent meanwhile. What was said here is kept as a session of its own, “{}”."), &[&was, &saved.title]));
     *seen = Some(store::save(vault, saved, None)?.ok_or_else(|| std::io::Error::other("no free name to keep the session under"))?);
     Ok(())
 }
@@ -374,6 +399,19 @@ enum Pending {
     Code { code: String, asked: Vec<Ask> },
     /// the end of this code, which runs under the name `key` (`notes_script::run_of`)
     Python { key: PathBuf, code: String },
+    /// what git's worker reads of the repository, under this ticket
+    /// (`notes_core::git::Host::read`)
+    GitRead { ticket: u64 },
+    /// what this would be, as the user is asked for it, told by git's worker under this
+    /// ticket: where a fetch, a pull or a push would go (`notes_core::git::Host::plan`),
+    /// what a commit would be (`notes_core::git::Query::Commit`)
+    GitPlan { change: tools::GitChange, ticket: u64 },
+    /// the user's word on this change of the repository; `plan`: where it goes, as they
+    /// are shown it — it is done as that, or not at all
+    GitAsk { change: tools::GitChange, plan: Option<u64> },
+    /// what becomes of the thing git was asked to do, by its number
+    /// (`notes_core::git::Host::op`): its end is waited for, and nobody else's
+    Git { op: u64 },
 }
 
 /// The agent of the open vault: what a core holds as its `notes_core::agent::Host`.
@@ -441,6 +479,8 @@ pub struct Agent {
     pending: Option<Pending>,
     /// code of a turn that is over, which may still run: ended with the next frame
     orphans: Vec<PathBuf>,
+    /// what a turn that is over asked git to read: wanted no more, said with the next frame
+    unread: Vec<u64>,
     /// how many pieces of code it ran: each under a name of its own
     codes: u64,
 }
@@ -586,7 +626,7 @@ impl Agent {
         self.last_sent = composed;
         s.state = State::Running;
         let history = s.history.clone();
-        self.turn = Some(turn::Turn::start(&self.asked_endpoint(), &self.key, history, turn::preamble(core), core.wake));
+        self.turn = Some(turn::Turn::start(&self.asked_endpoint(), &self.key, history, turn::preamble(core), turn::in_repository(core), core.wake));
         (self.turn_until, self.unsaved) = (None, true);
     }
 
@@ -868,8 +908,11 @@ impl Agent {
     /// is ended with the next frame.
     fn end_turn(&mut self, state: State) {
         (self.turn, self.compacting, self.unsaved) = (None, None, true);
-        if let Some(Pending::Python { key, .. }) = self.pending.take() {
-            self.orphans.push(key);
+        match self.pending.take() {
+            Some(Pending::Python { key, .. }) => self.orphans.push(key),
+            Some(Pending::GitRead { ticket, .. } | Pending::GitPlan { ticket, .. } | Pending::GitAsk { plan: Some(ticket), .. }) => self.unread.push(ticket),
+            // (what git was asked to do is done, or not: its outcome is the panel's to tell)
+            _ => {}
         }
         self.session.end(state);
     }
@@ -1010,11 +1053,16 @@ impl Agent {
     pub fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let Some(asking) = self.session.asking.take() else { return };
         self.session.rev += 1;
+        // (an answer that is not offered for this is the most lasting one that is)
+        let answer = if asking.offers(answer) { answer } else { asking.most };
         // (what was taken back elsewhere meanwhile is not allowed here either)
         self.allowed.follow(core.vault.folder());
         for kind in asking.kinds {
             match answer {
                 Answer::AllowSession => self.allowed.allow_session(kind),
+                // (what is never allowed for good — the tools that talk to the remote —
+                // is allowed for this session by it)
+                Answer::AllowAlways if !kind.lasting() => self.allowed.allow_session(kind),
                 Answer::AllowAlways => {
                     // (where it could not be kept, it holds until the app ends, and the user is told)
                     if let Err(e) = self.allowed.set_always(kind, true) {
@@ -1026,8 +1074,14 @@ impl Agent {
         }
         let rejected = || Err("The user did not allow this change. Do not try it again in another way: go on without it, or ask the user what they want instead.".to_string());
         match self.pending.take() {
+            Some(Pending::GitAsk { plan, .. }) if answer == Answer::Reject => {
+                self.unread.extend(plan);
+                self.answer_tool(rejected());
+            }
             Some(Pending::Edit(_) | Pending::Code { .. }) if answer == Answer::Reject => self.answer_tool(rejected()),
             Some(Pending::Edit(edit)) => self.apply(core, &edit, docs, out),
+            Some(Pending::GitAsk { change, plan }) => self.run_git(&change, plan, core, docs, out),
+            Some(waiting @ (Pending::GitRead { .. } | Pending::GitPlan { .. } | Pending::Git { .. })) => self.pending = Some(waiting),
             // (the code may make the kinds of change the user just allowed, and those that
             // are allowed now: what was allowed when they were asked and was taken back
             // since, here or in another running app, it asks for like any other)
@@ -1095,7 +1149,7 @@ impl Agent {
             "edit" => match tools::plan_edit(core, docs, &args) {
                 Err(refused) => self.answer_tool(Err(refused)),
                 Ok(edit) if !self.allowed_now(core, edit.kind()) => {
-                    self.session.asking = Some(Asking { kinds: vec![edit.kind()], what: edit.what(), detail: edit.change() });
+                    self.session.asking = Some(Asking::of(vec![edit.kind()], edit.what(), edit.change(), Answer::AllowAlways));
                     self.pending = Some(Pending::Edit(edit));
                 }
                 Ok(edit) => self.apply(core, &edit, docs, out),
@@ -1104,11 +1158,165 @@ impl Agent {
                 None => self.answer_tool(Err("The argument “code” is missing.".into())),
                 Some(code) => self.run_python(code.to_string(), core),
             },
+            name if tools::is_git(name) => self.git(name, &args, core, docs, out),
             _ => {
                 let given = tools::run(core, docs, &name, &args);
                 self.answer_tool(given);
             }
         }
+    }
+
+    /// The model calls the tool `name` of git's. What only reads is asked of git's worker,
+    /// and answered in a later frame (`watch`): nothing is read of the repository on this
+    /// thread. What changes it is asked of the user first, unless its kind is allowed — and
+    /// giving up a merge always, whatever is allowed.
+    fn git(&mut self, name: &str, args: &Map<String, Value>, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        use notes_core::git::State as Git;
+        match core.git.as_ref().map(|git| git.state()) {
+            Some(Git::Repo(_)) => {}
+            Some(Git::Unknown) => return self.answer_tool(Err("The repository is still being read. Ask again in a moment.".into())),
+            Some(Git::Failed(problem)) => return self.answer_tool(Err(format!("The repository could not be read: {}", problem.text()))),
+            Some(Git::NoRepo) | None => return self.answer_tool(Err("This vault is not a git repository.".into())),
+        }
+        match tools::plan_git(name, args) {
+            None => self.answer_tool(Err(format!("There is no tool “{name}”."))),
+            Some(Err(refused)) => self.answer_tool(Err(refused)),
+            Some(Ok(tools::GitCall::Read(query))) => {
+                // (with where the repository stands: what git did last, as the user was
+                // told it — what a model asked about a problem looks for first)
+                let query = match query {
+                    notes_core::git::Query::Status { .. } => notes_core::git::Query::Status { last: core.git_outcome().map(|(_, outcome)| tools::git_outcome(outcome).unwrap_or_else(|why| why)) },
+                    query => query,
+                };
+                match core.git_read(query) {
+                    Some(ticket) => self.pending = Some(Pending::GitRead { ticket }),
+                    None => self.answer_tool(Err("This vault is not a git repository.".into())),
+                }
+            }
+            Some(Ok(tools::GitCall::Change(change))) => {
+                // (nothing to ask the user for where there is no merge to settle or give up)
+                let merging = core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging);
+                if !merging && matches!(change, tools::GitChange::AbortMerge | tools::GitChange::Resolve { .. }) {
+                    return self.answer_tool(Err("No merge is in progress.".into()));
+                }
+                // What talks to the remote: where it would go is told apart first, on
+                // git's worker — the user is asked for that, and it is done as that.
+                if let Some(doing) = change.remote() {
+                    return match core.git_plan(doing) {
+                        Some(ticket) => self.pending = Some(Pending::GitPlan { change, ticket }),
+                        None => self.answer_tool(Err("This vault is not a git repository.".into())),
+                    };
+                }
+                let kinds = change.kinds();
+                if !kinds.is_empty() && kinds.iter().all(|kind| self.allowed_now(core, *kind)) {
+                    return self.run_git(&change, None, core, docs, out);
+                }
+                // A commit: the user is asked for what it will really be — its message as
+                // git will have it (tidied; a merge's own where none is given), and how
+                // many files it takes in, counted once what is typed is saved (which a
+                // commit does first in any case) and the repository read for it.
+                if let tools::GitChange::Commit { message } = &change {
+                    let mut said = vec![];
+                    if !core.git_save_first(docs, &mut said) {
+                        let why: Vec<String> = said.into_iter().filter_map(|effect| if let Effect::Error { msg, .. } = effect { Some(msg) } else { None }).collect();
+                        return self.answer_tool(Err(why.join("\n")));
+                    }
+                    out.extend(said);
+                    return match core.git_read(notes_core::git::Query::Commit { message: message.clone() }) {
+                        Some(ticket) => self.pending = Some(Pending::GitPlan { change, ticket }),
+                        None => self.answer_tool(Err("This vault is not a git repository.".into())),
+                    };
+                }
+                self.session.asking = Some(Asking::of(kinds, change.what(), change.detail(), change.most()));
+                self.pending = Some(Pending::GitAsk { change, plan: None });
+            }
+        }
+    }
+
+    /// Do what a tool of git's asks, which the user allowed: by the command a user gives
+    /// for it, with all that guards that one (what is typed is saved first, one thing at a
+    /// time, a pull only from a vault without changes). The tool is answered when what was
+    /// asked of git is over (`watch`); at once where nothing was begun, with why.
+    ///
+    /// `plan`: where it goes, as the user was shown it (a fetch, a pull, a push): done as
+    /// that, and not at all where the repository is set up to go elsewhere by now.
+    fn run_git(&mut self, change: &tools::GitChange, plan: Option<u64>, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if core.git_doing().is_some() {
+            self.unread.extend(plan);
+            return self.answer_tool(Err("Something else is being done with the repository. Try again when it is finished.".into()));
+        }
+        let begun = |core: &Core| core.git.as_ref().map(|git| git.op());
+        let before = begun(core);
+        let fx = match (plan, change.remote()) {
+            (Some(plan), Some(doing)) => core.git_remote_planned(doing, plan, docs),
+            _ => core.run(change.command(), docs),
+        };
+        self.unread.extend(plan);
+        if let Some(op) = begun(core).filter(|op| Some(*op) != before) {
+            // (how it ends is told to the model: the user is shown no dialog for it)
+            core.git_quietly(op);
+            out.extend(fx);
+            return self.pending = Some(Pending::Git { op });
+        }
+        // Nothing was begun. Why, as the user would be told it: the model is, in their place.
+        let (mut why, mut other) = (vec![], vec![]);
+        for effect in fx {
+            match effect {
+                Effect::Error { msg, file: None } => why.push(msg),
+                Effect::GitProblem { title, detail } => why.push(format!("{title} {detail}")),
+                effect => other.push(effect),
+            }
+        }
+        out.extend(other);
+        self.answer_tool(Err(if why.is_empty() { "Nothing was done: there is nothing to do it to.".to_string() } else { why.join("\n") }));
+    }
+
+    /// Where what a tool asks of the remote would go is told apart (`Pending::GitPlan`): it
+    /// is done as that where its kind is allowed; else the user is asked, and shown it.
+    fn planned(&mut self, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let Some(Pending::GitPlan { ticket, .. }) = &self.pending else { return };
+        let ticket = *ticket;
+        let Some(read) = core.git_take_read(ticket) else { return };
+        let Some(Pending::GitPlan { change, .. }) = self.pending.take() else { return };
+        let goes = match read {
+            Ok(goes) => goes,
+            // (it cannot be done at all, as things are: said, and the user is not asked)
+            Err(why) => return self.answer_tool(Err(why)),
+        };
+        let kinds = change.kinds();
+        // (what talks to the remote is done as it was planned; a commit has no plan to keep)
+        let plan = change.remote().map(|_| ticket);
+        if kinds.iter().all(|kind| self.allowed_now(core, *kind)) {
+            return self.run_git(&change, plan, core, docs, out);
+        }
+        let (change, detail) = match change {
+            // What the worker said the commit would be: how many files it takes in, and
+            // its message as it would be. That message is the one the user is asked
+            // for, and the one the commit is made with — whatever git would write down
+            // for a merge by then.
+            tools::GitChange::Commit { .. } => {
+                let (counted, message) = goes.split_once('\n').unwrap_or(("", &goes));
+                let (files, merging) = counted.split_once(' ').unwrap_or((counted, "0"));
+                let takes = if merging == "1" { tr("It concludes the merge, with {} changed files as of now.") } else { tr("{} changed files as of now are committed.") };
+                let detail = format!("{}\n\n{}", message.trim_end(), takes.replace("{}", files));
+                (tools::GitChange::Commit { message: message.to_string() }, detail)
+            }
+            change => {
+                // (a push: about how many commits it sends, as far as that is known —
+                // counted against what was last fetched of the remote's branch. Which
+                // commit it sends is held to: `Host::plan`.)
+                let ahead = core.git.as_ref().and_then(|git| git.state().repo()).and_then(|repo| repo.upstream.as_ref()).map(|upstream| upstream.ahead);
+                let sends = match (&change, ahead) {
+                    (tools::GitChange::Push, Some(ahead)) => format!("\n{}", tr("About {} commits are sent, as of the last fetch.").replace("{}", &ahead.to_string())),
+                    _ => String::new(),
+                };
+                let detail = format!("{goes}{sends}\n\n{}", change.detail());
+                (change, detail)
+            }
+        };
+        self.session.asking = Some(Asking::of(kinds, change.what(), detail, change.most()));
+        self.session.rev += 1;
+        self.pending = Some(Pending::GitAsk { change, plan });
     }
 
     /// Changes of this kind are made without asking, as it stands at this moment: also
@@ -1142,7 +1350,7 @@ impl Agent {
         }
         let needed: Vec<Change> = asked.iter().map(|k| Change::of(*k)).collect();
         let what = tr("Run Python that will: {}").replace("{}", &needed.iter().map(Change::label).collect::<Vec<_>>().join("; "));
-        self.session.asking = Some(Asking { kinds: needed, what, detail: code.clone() });
+        self.session.asking = Some(Asking::of(needed, what, code.clone(), Answer::AllowAlways));
         self.session.rev += 1;
         self.pending = Some(Pending::Code { code, asked });
     }
@@ -1178,6 +1386,31 @@ impl Agent {
             // (an answer that is none, or cannot be read: nothing is known of the code)
             return self.classified(code, answer.and_then(Result::ok), core);
         }
+        match &self.pending {
+            Some(Pending::GitRead { ticket }) => {
+                if let Some(read) = core.git_take_read(*ticket) {
+                    self.answer_tool(read);
+                }
+                return;
+            }
+            Some(Pending::GitPlan { .. } | Pending::GitAsk { .. }) => return,
+            // (over once git has told what came of this very thing: a pull is two steps of
+            // one, and a commit may wait for who makes it — which is an outcome too)
+            Some(Pending::Git { op }) => {
+                let git = core.git.as_ref();
+                let (ended, begun, doing) = (git.and_then(|git| git.outcome_op()), git.map(|git| git.op()), core.git_doing());
+                if ended == Some(*op) && (doing.is_none() || begun != Some(*op)) {
+                    let said = core.git_outcome().map_or_else(|| Err("Nothing is known of how it ended.".into()), |(_, outcome)| tools::git_outcome(outcome));
+                    self.answer_tool(said);
+                } else if begun != Some(*op) || doing.is_none() {
+                    // (the vault was left, or git stopped: what is done there now, or
+                    // next, is somebody else's — nothing of it is taken for this)
+                    self.answer_tool(Err("Nothing is known of how it ended: the repository is no longer the one it was asked of, or git stopped working.".into()));
+                }
+                return;
+            }
+            _ => {}
+        }
         let Some(Pending::Python { key, code }) = &self.pending else { return };
         let Some(run) = notes_script::run_of(core, key) else {
             return self.answer_tool(Err("The code was stopped.".into()));
@@ -1194,7 +1427,7 @@ impl Agent {
                 if s.asking.is_none() {
                     // (a change the code was not found to make, or one the user allowed once already)
                     let kinds = run.asking.map(Change::of).into_iter().collect();
-                    s.asking = Some(Asking { kinds, what: what.clone(), detail: code.clone() });
+                    s.asking = Some(Asking::of(kinds, what.clone(), code.clone(), Answer::AllowAlways));
                     s.rev += 1;
                 }
             }
@@ -1260,6 +1493,9 @@ impl Agent {
                 None => Tested::Failed(tr("The request could not be started.").to_string()),
             };
         }
+        for ticket in std::mem::take(&mut self.unread) {
+            core.git_drop_read(ticket);
+        }
         for key in std::mem::take(&mut self.orphans) {
             if let Some(scripts) = notes_script::scripts_mut(core) {
                 scripts.runs.take(&key);
@@ -1300,6 +1536,7 @@ impl Agent {
         {
             self.summarised(summary, done.then, done.at, core);
         }
+        self.planned(core, docs, out);
         self.watch(core);
         // (one tool at a time: the next thing the turn tells waits for the answer to this one)
         while self.pending.is_none()
@@ -1436,6 +1673,10 @@ impl notes_core::agent::Host for Agent {
         Agent::send_with(self, &text, note.as_deref(), line, &selection, core);
     }
 
+    fn ready(&self) -> bool {
+        self.available()
+    }
+
     fn stop(&mut self) {
         Agent::stop(self);
     }
@@ -1454,10 +1695,12 @@ impl notes_core::agent::Host for Agent {
         self.keep_at.is_some()
     }
 
-    fn new_session(&mut self, out: &mut Vec<Effect>) {
-        if let Err(e) = Agent::new_session(self) {
-            Self::not_left(&e, out);
+    fn new_session(&mut self, out: &mut Vec<Effect>) -> bool {
+        let made = Agent::new_session(self);
+        if let Err(e) = &made {
+            Self::not_left(e, out);
         }
+        made.is_ok()
     }
 
     fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>) {

@@ -115,6 +115,10 @@ names the pages with the details.
   the remote does not take offers the pull that comes first.
 - Let the agent suggest the commit message from the changes (on request, or by itself
   where you turn that on); it stays yours to edit.
+- When git cannot do something, a dialog says what and why, and **Start chat** asks the
+  agent about it in a new session. The agent has git tools of its own: it reads status,
+  diffs, history and the sides of a conflict without asking, and asks before it commits,
+  resolves, aborts a merge, fetches, pulls or pushes. It never signs in for you.
 - Sign in at a remote with a user name and password or a token (a personal access token
   for GitHub): asked for when the remote wants it, kept in the system's password store, and
   what failed is done again. (Git's credential helpers are not used: enter the token once.)

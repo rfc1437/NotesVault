@@ -29,11 +29,25 @@ pub enum Change {
     PythonMove,
     /// Python that trashes files, or merges notes
     PythonDelete,
+    /// the tools of git that change the repository in the computer: a commit, a file marked
+    /// as resolved (GITPLAN.md, G15). Not the giving up of a merge: that is asked for every
+    /// time, and is of no kind.
+    Git,
+    /// the tools of git that talk to the remote: fetch, pull, push
+    GitRemote,
 }
 
 impl Change {
     /// All of them, in the order the settings list them.
-    pub const ALL: [Change; 7] = [Change::Edit, Change::EditScript, Change::PythonNotes, Change::PythonFiles, Change::PythonScripts, Change::PythonMove, Change::PythonDelete];
+    pub const ALL: [Change; 9] = [Change::Edit, Change::EditScript, Change::PythonNotes, Change::PythonFiles, Change::PythonScripts, Change::PythonMove, Change::PythonDelete, Change::Git, Change::GitRemote];
+
+    /// Whether it can be allowed for good in a vault (`Answer::AllowAlways`). Not what
+    /// talks to the remote: a push shows the user's commits to others and cannot be taken
+    /// back, so it is allowed for a session at most — where "always" is answered, that is
+    /// what it comes to.
+    pub fn lasting(&self) -> bool {
+        *self != Change::GitRemote
+    }
 
     /// The kinds of what Python does, as the sandbox names them (`notes_script::Ask`).
     pub(crate) const PYTHON: [(notes_script::Ask, Change); 5] = [
@@ -58,6 +72,8 @@ impl Change {
             Change::PythonScripts => "create or change scripts",
             Change::PythonMove => "rename or move files",
             Change::PythonDelete => "trash or merge files",
+            Change::Git => "commit, and mark conflicts as resolved",
+            Change::GitRemote => "fetch, pull and push",
         })
     }
 }
@@ -146,6 +162,9 @@ impl Allowed {
             return;
         }
         self.always = vault.zip(now.as_deref()).and_then(|(v, bytes)| parsed(bytes).ok()?.remove(&key(v))).unwrap_or_default();
+        // (a kind that is never allowed for good allows nothing, whatever the file says:
+        // it is not written by the app, and one written by hand is not gone by)
+        self.always.retain(Change::lasting);
         (self.seen, self.always_read) = (now, true);
     }
 
@@ -170,6 +189,11 @@ impl Allowed {
     /// written again): it holds here all the same, until the app ends or the file is
     /// written again.
     pub(crate) fn set_always(&mut self, kind: Change, on: bool) -> std::io::Result<()> {
+        // (what is never allowed for good: for this session, and nothing is written)
+        if on && !kind.lasting() {
+            self.allow_session(kind);
+            return Ok(());
+        }
         let Some(vault) = &self.vault else { return Ok(()) };
         match update(&key(vault), kind, on) {
             Ok((now, written)) => {
@@ -234,7 +258,7 @@ fn update(key: &str, kind: Change, on: bool) -> std::io::Result<(Vec<Change>, Ve
     // of them (`notes_core::paths::path_key`): each is asked anew, and the record goes
     all.retain(|k, _| !notes_core::paths::ambiguous_key(k));
     let mut now = all.remove(key).unwrap_or_default();
-    now.retain(|k| *k != kind);
+    now.retain(|k| *k != kind && k.lasting());
     if on {
         now.push(kind);
         now.sort();
@@ -279,6 +303,29 @@ mod tests {
         assert_eq!(later.always(), [Change::PythonNotes]);
         assert!(!later.has(Change::PythonDelete));
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap().matches("python_notes").count(), 1);
+
+        // what talks to the remote is never allowed for good: for the session, and
+        // nothing of it is written
+        let file = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        later.set_always(Change::GitRemote, true).unwrap();
+        later.set_always(Change::Git, true).unwrap();
+        assert!(later.has(Change::GitRemote) && later.always() == [Change::PythonNotes, Change::Git]);
+        assert!(!std::fs::read_to_string(dir.join(FILE)).unwrap().contains("git_remote") && file != std::fs::read_to_string(dir.join(FILE)).unwrap());
+        later.new_session();
+        assert!(!later.has(Change::GitRemote) && later.has(Change::Git));
+        later.set_always(Change::Git, false).unwrap();
+
+        // (nor is it gone by where a file says so that was written by hand: it allows
+        // nothing, and goes with the next thing that is written)
+        let by_hand = serde_json::json!({key(&a): ["python_notes", "git_remote"]}).to_string();
+        std::fs::write(dir.join(FILE), &by_hand).unwrap();
+        let mut read = Allowed::default();
+        read.follow(Some(&a));
+        assert!(read.always() == [Change::PythonNotes] && !read.has(Change::GitRemote));
+        read.set_always(Change::Edit, true).unwrap();
+        assert!(!std::fs::read_to_string(dir.join(FILE)).unwrap().contains("git_remote"));
+        read.set_always(Change::Edit, false).unwrap();
+        later.follow(Some(&a));
 
         // taken back
         later.set_always(Change::PythonNotes, false).unwrap();

@@ -1478,19 +1478,33 @@ fn wrap_rows(text: &str, w: usize) -> Vec<String> {
     rows
 }
 
+/// How many characters of what git said a question shows at most.
+const GIT_PROBLEM_SHOWN: usize = 600;
+
 /// A question to answer yes or no (`Question`), in the window's words.
 fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
     let th = app.theme;
-    let (title, text, yes) = match q {
-        Question::RemoveProp(rel, key) => ("Remove property", tr("Remove the property “{}” of “{}”?").replacen("{}", key, 1).replacen("{}", &rel_str(rel), 1), "Remove"),
-        Question::Restore { rel, ts, .. } => ("File recovery", tr("Put the snapshot of {} in place of “{}”? What the note holds now is replaced.").replacen("{}", &notes_core::snapshots::fmt_ts(*ts), 1).replacen("{}", &rel_str(rel), 1), "Restore"),
-        Question::AbortMerge => ("Abort the merge?", tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost.").to_string(), "Abort merge"),
+    let (title, text, yes, no) = match q {
+        Question::RemoveProp(rel, key) => ("Remove property", tr("Remove the property “{}” of “{}”?").replacen("{}", key, 1).replacen("{}", &rel_str(rel), 1), "Remove", "Cancel"),
+        Question::Restore { rel, ts, .. } => ("File recovery", tr("Put the snapshot of {} in place of “{}”? What the note holds now is replaced.").replacen("{}", &notes_core::snapshots::fmt_ts(*ts), 1).replacen("{}", &rel_str(rel), 1), "Restore", "Cancel"),
+        Question::AbortMerge => ("Abort the merge?", tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost.").to_string(), "Abort merge", "Cancel"),
+        // (what git said may be long: its start is shown, all of it goes to the agent)
+        Question::GitProblem { title, detail } => {
+            let shown = match detail.char_indices().nth(GIT_PROBLEM_SHOWN) {
+                Some((at, _)) => format!("{}…", &detail[..at]),
+                None => detail.clone(),
+            };
+            let ready = app.core.agent.as_ref().is_some_and(|agent| agent.ready());
+            let hint = if ready { String::new() } else { format!("\n\n{}", tr("The agent is not set up: its endpoint is set in the settings (AI agent).")) };
+            (title.as_str(), format!("{shown}{hint}"), if ready { "Start chat" } else { "" }, "Close")
+        }
     };
-    let text = vec![
-        Line::raw(text),
-        Line::raw(""),
-        Line::from(vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(yes))), Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr("Cancel")))]),
-    ];
+    // (a text of several paragraphs: a line each)
+    let mut text: Vec<Line> = text.split('\n').map(|part| Line::raw(part.to_string())).collect();
+    // (a question with no yes to it: only the way out is named)
+    let mut keys = if yes.is_empty() { vec![] } else { vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(yes)))] };
+    keys.extend([Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr(no)))]);
+    text.extend([Line::raw(""), Line::from(keys)]);
     let inner_w = area.width.saturating_sub(4).min(64).saturating_sub(4).max(1) as usize;
     let rows: usize = text.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum();
     let inner = dialog(f, app, area, (64, rows as u16 + 2 + (rows > 3) as u16), title, "", th.error());

@@ -176,6 +176,8 @@ impl App {
         for e in fx {
             match e {
                 Effect::Error { msg, file } => self.error = Some((msg, file)),
+                // (shown once no other dialog is: `problem_ui`. The last one there was.)
+                Effect::GitProblem { title, detail } => self.git_ui.problem_due = Some((title, detail)),
                 Effect::SettingsError(msg) => {
                     self.settings_told = Some(msg.clone());
                     self.error = Some((msg, None));

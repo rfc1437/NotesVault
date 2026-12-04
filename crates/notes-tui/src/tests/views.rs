@@ -1166,7 +1166,7 @@ fn a_commit_is_made_from_the_git_panel() {
     assert_eq!(asked(&app), Some((Ask::GitCommit, String::new())), "from the palette");
     typ(&mut app, "Kept<Enter>");
     done(&mut app);
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("index is locked")), "{:?}", app.msg);
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(crate::app::Question::GitProblem { title, detail })) if title == "The commit was not made." && detail.contains("index is locked")), "{:?}", app.overlay);
     fs::remove_file(d.vault().join(".git/index.lock")).unwrap();
     typ(&mut app, "<Esc>:git: commit<Enter>");
     assert_eq!(asked(&app), Some((Ask::GitCommit, "Kept".into())));
@@ -1258,7 +1258,8 @@ fn a_merge_is_settled_from_the_git_panel() {
     typ(&mut app, ":git: show<Enter>r");
     woken.wait();
     app.tick(Instant::now());
-    assert!(said(&app, "conflict markers", true), "{:?}", app.msg);
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitProblem { detail, .. })) if detail.contains("conflict markers")), "{:?}", app.overlay);
+    typ(&mut app, "n");
     fs::write(&at, "ours and theirs\n").unwrap();
     typ(&mut app, "r");
     done(&mut app);
@@ -1355,8 +1356,11 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     until(&mut app, &|app| apart(app) == Some((1, 1)));
     typ(&mut app, "P");
     until(&mut app, &|app| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| *outcome == Outcome::PushRejected));
+    // (said in a question, which offers to ask the agent about it, and in the panel)
     let s = screen(&app);
-    assert!(s.contains("Not pushed: the remote has"), "{s}");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(crate::app::Question::GitProblem { title, detail })) if title == "Nothing was pushed." && detail.contains("Pull them first")) && s.contains("Not pushed: the remote has"), "{s}");
+    typ(&mut app, "n");
+    assert!(app.overlay.is_none() && screen(&app).contains("Not pushed: the remote has"));
     typ(&mut app, "p");
     assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Pull));
     until(&mut app, &|app| apart(app) == Some((2, 0)));
@@ -1385,7 +1389,7 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     // repository and of what went wrong has nothing of the token
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     for (n, who) in ["ann", "o'brien", "ann:x@y", "a b"].into_iter().enumerate() {
-        notes_git::test_hooks::remote_url(&d.vault(), &format!("https://{who}:s3ntinel-t0ken@127.0.0.1:{port}/notes{n}.git"));
+        notes_git::test_hooks::remote_url(&d.vault(), &format!("https://{who}:s3ntinel-t0ken@127.0.0.1:{port}/notes{n}.git?token=s3ntinel-query#s3ntinel-fragment"));
         let mut git = app.core.git.take().unwrap();
         git.refresh(&app.core);
         app.core.git = Some(git);
@@ -1393,7 +1397,7 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
         typ(&mut app, "<Esc>:git: show<Enter>f");
         until(&mut app, &|app| app.core.git_doing().is_none());
         let shown = format!("{} {:?} {:?}", screen(&app), app.msg, app.core.git.as_ref().map(|git| git.state().clone()));
-        assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("Nothing was fetched")) && !shown.contains("s3ntinel"), "{who}: {shown}");
+        assert!(matches!(&app.overlay, Some(Overlay::Ask(crate::app::Question::GitProblem { title, .. })) if title == "Nothing was fetched.") && !shown.contains("s3ntinel"), "{who}: {shown}");
     }
     let _ = fs::remove_dir_all(&bare);
 }
@@ -1617,4 +1621,117 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     let (_, fx) = app.core.switch_vault(other.vault(), &mut app.docs);
     app.take_in(fx);
     assert!(app.git_message.is_empty() && app.git_suggested.is_none() && asked(&app).is_none(), "{:?}", app.overlay);
+}
+
+/// Git could not do something: said in a question, which waits for whatever else is open
+/// and offers to ask the agent about it. `n` closes it. `y` starts a new session — the one
+/// there was stays kept — whose first message says what was being done and what git said,
+/// shown in the agent's tab; there the model looks with its tools, and what it changes is
+/// asked for first. What the app refuses before it asks git is a line of the status.
+#[test]
+fn a_problem_of_git_is_told_in_a_question_that_starts_a_chat() {
+    use crate::app::Question;
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_agent::{Answer, Item, State};
+    use notes_core::git::Outcome;
+    use notes_git::test_hooks::{commit, init, known, remote_at};
+    use serde_json::json;
+    let (d, _) = app("gitproblem", &[("Welcome.md", "w\n")], 140, 30);
+    let bare = d.vault().parent().unwrap().join("gitproblem-Remote.git");
+    let _ = fs::remove_dir_all(&bare);
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    remote_at(&d.vault(), &bare);
+    let (mut app, woken) = with_git(&d, 140, 30);
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    let came = |app: &App, of: &dyn Fn(&Outcome) -> bool| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| of(outcome));
+    let session = |app: &App| notes_agent::agent(&app.core).map(|agent| (agent.session.id.clone(), agent.session.state.clone(), agent.session.items.clone())).unwrap();
+    let asked = |app: &App| matches!(&app.overlay, Some(Overlay::Ask(Question::GitProblem { title, detail })) if title == "The commit was not made." && detail.contains("index is locked"));
+    let talk_to = |app: &mut App, stub: &Stub| {
+        let endpoint = notes_agent::Endpoint { kind: notes_agent::Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Default::default() };
+        notes_agent::agent_mut(&mut app.core).unwrap().configure(endpoint, "sk-test".into());
+    };
+    // (pushed, so that the branch follows one of the remote: a pull has something to ask)
+    typ(&mut app, ":git: push<Enter>");
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Pushed { .. })));
+
+    // refused before git is asked: a line of the status, no question
+    app.run(Command::GitCommit { message: String::new() });
+    assert!(app.overlay.is_none() && app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("needs a message")), "{:?}", app.msg);
+
+    // a commit git cannot make: asked, with what git said; no agent is set up, which is said
+    fs::write(d.vault().join("Welcome.md"), "changed\n").unwrap();
+    fs::write(d.vault().join(".git/index.lock"), "").unwrap();
+    app.run(Command::GitCommit { message: "Kept".into() });
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(..))));
+    assert!(asked(&app), "{:?}", app.overlay);
+    let s = screen(&app);
+    for part in ["The commit was not made.", "Another git program is working on this repository", "n Close", "The agent is not set up"] {
+        assert!(s.contains(part), "{part}: {s}");
+    }
+    // (nobody to start a chat with: it is not offered, and `y` does nothing)
+    assert!(!s.contains("Start chat"), "{s}");
+    typ(&mut app, "y<Enter>");
+    assert!(asked(&app) && session(&app).2.is_empty() && app.msg.as_ref().is_none_or(|m| !m.text.contains("agent")), "{:?}", app.msg);
+    typ(&mut app, "n");
+    assert!(app.overlay.is_none() && session(&app).2.is_empty());
+
+    // a session there is, with something said in it
+    let hello = Stub::start(vec![Reply::stream(openai::open() + &openai::text("Hello.") + &openai::close("stop", 50, 5))]);
+    talk_to(&mut app, &hello);
+    app.run(Command::AgentSend { text: "Hello?".into(), note: None, line: None, selection: String::new() });
+    until(&mut app, &|app| session(app).1 == State::Idle && session(app).2.len() == 2);
+    let earlier = session(&app).0;
+
+    // it comes while the palette is open: asked once that is closed
+    app.run(Command::GitCommit { message: "Kept".into() });
+    typ(&mut app, ":");
+    until(&mut app, &|app| app.core.git_doing().is_none() && app.git_problem_due.is_some());
+    assert!(matches!(&app.overlay, Some(Overlay::Picker(_))), "{:?}", app.overlay);
+    typ(&mut app, "<Esc>");
+    app.tick(Instant::now());
+    assert!(asked(&app) && app.git_problem_due.is_none() && !screen(&app).contains("The agent is not set up"), "{}", screen(&app));
+    fs::remove_file(d.vault().join(".git/index.lock")).unwrap();
+
+    // `y`: a new session in the agent's tab; the model looks, commits and pulls, each
+    // change asked for first
+    let calls = [("git_status", json!({})), ("git_commit", json!({"message": "Kept"})), ("git_pull", json!({}))];
+    let mut replies: Vec<Reply> = calls.iter().enumerate().map(|(n, (name, args))| Reply::stream(openai::open() + &openai::call(0, &format!("call_{n}"), name, args) + &openai::close("tool_calls", 50, 5))).collect();
+    replies.push(Reply::stream(openai::open() + &openai::text("It is committed, and up to date.") + &openai::close("stop", 50, 5)));
+    let model = Stub::start(replies);
+    talk_to(&mut app, &model);
+    typ(&mut app, "y");
+    assert!(app.overlay.is_none() && app.core.ws.tab() == Tab::Agent && session(&app).0 != earlier);
+    let mut asked_for = vec![];
+    while session(&app).1 == State::Running {
+        match notes_agent::agent(&app.core).and_then(|agent| agent.session.asking.clone()) {
+            Some(asking) => {
+                asked_for.push(asking.what.clone());
+                app.run(Command::AgentDecide(Answer::Allow));
+            }
+            None => woken.wait(),
+        }
+        app.tick(Instant::now());
+    }
+    assert_eq!(asked_for, ["Commit all changes of the vault", "Pull: fetch from the remote, and merge"]);
+    let (_, state, items) = session(&app);
+    let Some(Item::User(first)) = items.first() else { panic!("{items:?}") };
+    assert!(state == State::Idle && first.contains("The commit was not made.") && first.contains("index is locked") && first.contains("M Welcome.md"), "{first}");
+    let gave: Vec<Result<String, String>> = items.iter().filter_map(|item| if let Item::Tool(tool) = item { tool.result.clone() } else { None }).collect();
+    assert!(gave[0].as_ref().is_ok_and(|status| status.contains("Branch: trunk")) && gave[1].as_ref().is_ok_and(|said| said.starts_with("Committed: ")) && gave[2].as_ref().is_ok_and(|said| said.contains("Up to date")), "{gave:?}");
+    assert!(app.overlay.is_none() && app.git_problem_due.is_none(), "what the agent's tools did asks nothing more: {:?}", app.overlay);
+    assert!(matches!(items.last(), Some(Item::Text(text)) if text == "It is committed, and up to date.") && screen(&app).contains("What was being done: The commit was not made."), "{}", screen(&app));
+    let kept: Vec<String> = notes_agent::agent(&app.core).unwrap().sessions(&app.core).into_iter().map(|kept| kept.id).collect();
+    assert!(kept.contains(&earlier) && kept.len() == 2, "{kept:?}");
+
+    // from the palette: about the last problem, while there is one — which there is not
+    typ(&mut app, ":git: ask the agent<Enter>");
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("no git problem")), "{:?}", app.msg);
+    let _ = fs::remove_dir_all(&bare);
 }

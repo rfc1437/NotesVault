@@ -15,26 +15,23 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// How often each test's app was woken and has not taken a frame for it yet. `Core::wake`
 /// is a plain function, called on the worker's thread: each test has one of its own
 /// (`WAKES`), so that no test is woken by the worker of another.
-static WOKEN: [(Mutex<usize>, Condvar); 128] = [const { (Mutex::new(0), Condvar::new()) }; 128];
-#[rustfmt::skip]
-const WAKES: [fn(); 128] = [
-    wake::<0>, wake::<1>, wake::<2>, wake::<3>, wake::<4>, wake::<5>, wake::<6>, wake::<7>,
-    wake::<8>, wake::<9>, wake::<10>, wake::<11>, wake::<12>, wake::<13>, wake::<14>, wake::<15>,
-    wake::<16>, wake::<17>, wake::<18>, wake::<19>, wake::<20>, wake::<21>, wake::<22>, wake::<23>,
-    wake::<24>, wake::<25>, wake::<26>, wake::<27>, wake::<28>, wake::<29>, wake::<30>, wake::<31>,
-    wake::<32>, wake::<33>, wake::<34>, wake::<35>, wake::<36>, wake::<37>, wake::<38>, wake::<39>,
-    wake::<40>, wake::<41>, wake::<42>, wake::<43>, wake::<44>, wake::<45>, wake::<46>, wake::<47>,
-    wake::<48>, wake::<49>, wake::<50>, wake::<51>, wake::<52>, wake::<53>, wake::<54>, wake::<55>,
-    wake::<56>, wake::<57>, wake::<58>, wake::<59>, wake::<60>, wake::<61>, wake::<62>, wake::<63>,
-    wake::<64>, wake::<65>, wake::<66>, wake::<67>, wake::<68>, wake::<69>, wake::<70>, wake::<71>,
-    wake::<72>, wake::<73>, wake::<74>, wake::<75>, wake::<76>, wake::<77>, wake::<78>, wake::<79>,
-    wake::<80>, wake::<81>, wake::<82>, wake::<83>, wake::<84>, wake::<85>, wake::<86>, wake::<87>,
-    wake::<88>, wake::<89>, wake::<90>, wake::<91>, wake::<92>, wake::<93>, wake::<94>, wake::<95>,
-    wake::<96>, wake::<97>, wake::<98>, wake::<99>, wake::<100>, wake::<101>, wake::<102>, wake::<103>,
-    wake::<104>, wake::<105>, wake::<106>, wake::<107>, wake::<108>, wake::<109>, wake::<110>, wake::<111>,
-    wake::<112>, wake::<113>, wake::<114>, wake::<115>, wake::<116>, wake::<117>, wake::<118>, wake::<119>,
-    wake::<120>, wake::<121>, wake::<122>, wake::<123>, wake::<124>, wake::<125>, wake::<126>, wake::<127>,
-];
+static WOKEN: [(Mutex<usize>, Condvar); SLOTS] = [const { (Mutex::new(0), Condvar::new()) }; SLOTS];
+
+/// How many apps of tests there can be in one run: each takes one of `WAKES` for good
+/// (`waker`). Far more than there are (about 140 at the time of writing: every test of
+/// this crate, and those of the frontends that have a repository): a table of this size
+/// costs nothing, and the next test does not trip over its end.
+const SLOTS: usize = ROW * ROW;
+const ROW: usize = 32;
+
+/// A row of `WAKES`: the wakes of the slots `$row * ROW` to `$row * ROW + ROW - 1`.
+macro_rules! wakes {
+    ($row:literal: $($at:literal)*) => { [$(wake::<{ $row * ROW + $at }>),*] };
+    ($($row:literal)*) => { [$(wakes!($row: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31)),*] };
+}
+
+/// A plain function for every slot, which wakes that slot's app and no other.
+const WAKES: [[fn(); ROW]; ROW] = wakes!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31);
 /// The next of `WAKES` that no test has yet.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
@@ -51,7 +48,8 @@ pub struct Woken(usize);
 /// with for the worker to have told the end of a job.
 pub fn waker() -> (fn(), Woken) {
     let slot = NEXT.fetch_add(1, Ordering::Relaxed);
-    (*WAKES.get(slot).expect("one of `WAKES` for every test: add to them"), Woken(slot))
+    assert!(slot < SLOTS, "more apps of tests than `SLOTS`: raise `ROW`, and give `wakes!` as many numbers");
+    (WAKES[slot / ROW][slot % ROW], Woken(slot))
 }
 
 impl Woken {
@@ -196,7 +194,8 @@ pub fn held_at(folder: &Path, step: &'static str) -> (std::sync::mpsc::Receiver<
     let (go, on) = std::sync::mpsc::channel::<()>();
     let mut waits = true;
     // (the folder as the app has it: by its real path)
-    crate::repo::hooks(step).lock().unwrap().push((
+    crate::repo::hooked(
+        step,
         notes_core::vaults::real(folder).unwrap(),
         Box::new(move |at| {
             if at == step && std::mem::take(&mut waits) {
@@ -204,7 +203,7 @@ pub fn held_at(folder: &Path, step: &'static str) -> (std::sync::mpsc::Receiver<
                 let _ = on.recv();
             }
         }),
-    ));
+    );
     (at, go)
 }
 
@@ -233,6 +232,8 @@ pub struct Server {
     pub port: u16,
     /// every request it got: (what was asked for, what it was signed with — as sent)
     pub seen: std::sync::Arc<Mutex<Seen>>,
+    /// what it turns every push down with, where it does (none: it takes them)
+    pub refuses: std::sync::Arc<Mutex<Option<String>>>,
 }
 
 /// The requests a `Server` got.
@@ -288,6 +289,8 @@ pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_
     let listener = std::net::TcpListener::bind(format!("{at}:0")).ok()?;
     let port = listener.local_addr().unwrap().port();
     let seen = std::sync::Arc::new(Mutex::new(vec![]));
+    let refuses = std::sync::Arc::new(Mutex::new(None::<String>));
+    let turned_down = refuses.clone();
     let (told, wanted, tip) = (seen.clone(), signs.map(|(user, secret)| basic(user, secret)), tip.map(str::to_string));
     let packet = |line: &str| format!("{:04x}{line}", line.len() + 4);
     std::thread::spawn(move || {
@@ -336,7 +339,8 @@ pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_
                 // (taken, whatever it is: each branch that was sent is told as that)
                 let sent = String::from_utf8_lossy(&body).into_owned();
                 let named: Vec<String> = sent.split("refs/heads/").skip(1).map(|rest| rest.split(['\0', '\n', ' ']).next().unwrap_or_default().to_string()).collect();
-                let taken: String = named.iter().take(1).map(|name| packet(&format!("ok refs/heads/{name}\n"))).collect();
+                let refused = turned_down.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let taken: String = named.iter().take(1).map(|name| packet(&refused.as_ref().map_or_else(|| format!("ok refs/heads/{name}\n"), |why| format!("ng refs/heads/{name} {why}\n")))).collect();
                 answer("200 OK", "Content-Type: application/x-git-receive-pack-result\r\n", format!("{}{taken}0000", packet("unpack ok\n")).as_bytes())
             } else {
                 // (nothing new is asked of it in these tests: nothing is sent)
@@ -345,5 +349,5 @@ pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_
             let _ = stream.write_all(&reply);
         }
     });
-    Some(Server { at: at.to_string(), port, seen })
+    Some(Server { at: at.to_string(), port, seen, refuses })
 }

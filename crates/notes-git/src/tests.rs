@@ -167,7 +167,14 @@ impl App {
     fn said(&mut self) -> Vec<String> {
         self.woken();
         let fx = self.core.tick(Instant::now(), &mut ());
-        fx.into_iter().filter_map(|e| if let notes_core::vault::Effect::Error { msg, .. } = e { Some(msg) } else { None }).collect()
+        fx.into_iter()
+            .filter_map(|e| match e {
+                notes_core::vault::Effect::Error { msg, .. } => Some(msg),
+                // (what a dialog says: what was being done, and why not)
+                notes_core::vault::Effect::GitProblem { title, detail } => Some(format!("{title} {detail}")),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What became of the last thing that changes the repository.
@@ -1732,14 +1739,15 @@ fn a_repository_is_made_and_given_a_remote() {
 fn meanwhile(folder: &Path, at: &'static str, then: impl FnOnce() + Send + 'static) {
     let mut then = Some(then);
     // (the folder as the app has it: by its real path)
-    crate::repo::BETWEEN.lock().unwrap().push((
+    crate::repo::hooked(
+        at,
         notes_core::vaults::real(folder).unwrap(),
         Box::new(move |step| {
             if step == at && let Some(then) = then.take() {
                 then();
             }
         }),
-    ));
+    );
 }
 
 /// A commit takes the files of its vault alone, also where the name of the vault's folder
@@ -4399,6 +4407,8 @@ fn a_host_in_brackets_is_signed_in_at() {
     assert!(server.asked().1.contains(&Some(crate::test_hooks::basic("ann", "s3cret-t0ken"))));
 }
 
+mod agent;
+
 /// The repository is read, the changes were said unasked for things as they are, and
 /// nothing is on its way.
 fn said_for_all(app: &mut App) -> bool {
@@ -4900,10 +4910,31 @@ fn what_the_user_asked_for_is_begun_again_for_what_is_there() {
     app.git().answers_wait = true;
     app.run(Command::GitSuggest);
     asked(&mut app, 3);
-    let (reached, go) = held_at(&dir, "status");
+    // (both readings wait for the test, one after the other)
+    let (at, reached) = std::sync::mpsc::channel();
+    let (go, on) = std::sync::mpsc::channel::<()>();
+    let mut held = 0;
+    crate::repo::hooked(
+        "status",
+        notes_core::vaults::real(&dir).unwrap(),
+        Box::new(move |_| {
+            held += 1;
+            if held <= 2 {
+                at.send(()).unwrap();
+                let _ = on.recv();
+            }
+        }),
+    );
     app.refresh();
     reached.recv().unwrap();
     app.refresh();
+    go.send(()).unwrap();
+    // the first reading has come, the second has not: what the user asked for waits
+    reached.recv().unwrap();
+    app.frame();
+    let suggest = &app.git().suggest;
+    assert!(suggest.explicit == Some(true) && suggest.reading.is_some() && suggest.describing.is_none() && suggest.ticket.is_none());
+    assert_eq!(stub.asked().len(), 3);
     go.send(()).unwrap();
     asked(&mut app, 4);
     app.git().answers_wait = false;

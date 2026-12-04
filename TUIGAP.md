@@ -220,6 +220,14 @@ whether that is a limit of a terminal or something not built yet.
   to take back. **Agent: Suggest commit messages** in the same list turns the suggested
   commit message on: the Git panel then names it (`Suggested: …`), and `c` offers it in the
   prompt to change and to commit with (**Git: Suggest commit message** asks for one now).
+- **Supported — git tools and problems.** The agent's git tools ask in the same picker as
+  its other changes (`y` on the tab): **Allow for session** and **Always allow** are listed
+  only where they apply (fetch, pull and push: for the session at most; aborting a merge:
+  this once). When git cannot do something, a question says what was being done and why:
+  `y` (**Start chat**) asks the agent about it in a new session on the agent's tab, `n`
+  (**Close**) closes it; it waits while another question, a prompt or the palette is open.
+  **Git: Ask the agent about the last problem** is in the palette. The question shows the
+  first 600 characters of a long report; all of it (up to 2 000) goes to the agent.
 - **Supported — a message while it answers.** `i` on the tab writes a message also while a
   turn runs: it waits, shown under the session, and is sent when the answer before it is
   there.

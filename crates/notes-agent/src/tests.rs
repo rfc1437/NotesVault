@@ -161,7 +161,8 @@ fn a_question_is_answered_with_the_tools_of_the_vault() {
             }
             assert_eq!(a.body["model"], "stub-model");
             assert_eq!(a.body["stream"], true);
-            assert_eq!(a.body["tools"].as_array().map(Vec::len), Some(tools::TOOLS.len()), "{kind:?}: {}", a.body);
+            // (the tools of git are offered in a repository only, which this vault is in none)
+            assert_eq!(a.body["tools"].as_array().map(Vec::len), Some(tools::TOOLS.iter().filter(|tool| !tools::is_git(tool.name)).count()), "{kind:?}: {}", a.body);
             // (nothing is said about reasoning while the setting says nothing)
             for key in ["reasoning_effort", "reasoning", "thinking", "output_config"] {
                 assert!(a.body.get(key).is_none(), "{kind:?}: {key} in {}", a.body);

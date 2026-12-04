@@ -40,15 +40,27 @@ Paths are relative to the vault. The app asks the user before the vault is chang
 
 Answer in Markdown, in the language the user writes in. Refer to a note as a wiki link, `[[Note name]]`, so that the user can open it.";
 
+/// What it is told of git, where the vault is in a repository — and only there: it is sent
+/// with every request.
+const GIT: &str = "The vault is in a git repository. `git_status`, `git_diff`, `git_log` and `git_show` read it; `git_commit`, `git_resolve`, `git_abort_merge`, `git_fetch`, `git_pull` and `git_push` change it, and the app asks the user before each. Use them when the user asks about versions, changes, commits or the remote, not otherwise. If one is refused or fails, say so: do not try to reach the same end another way, and never try to sign in or change how git is set up — the app asks the user for that itself. To resolve a merge conflict: read the three sides of the file with `git_show`, `edit` the file until it holds what it should and no conflict markers, `git_resolve` it, and once no file is in conflict conclude the merge with `git_commit`.";
+
 /// All the model is told at the start: who it is, what the vault's own `AGENTS.md` (the note
 /// of that name at its top) says, and the skills it can read. Read anew for every turn, from
 /// the vault as the app holds it: what is typed there counts at once.
 pub(crate) fn preamble(core: &notes_core::app::Core) -> String {
     let mut told = PREAMBLE.to_string();
+    if in_repository(core) {
+        told.push_str(&format!("\n\n{GIT}"));
+    }
     if let Some(note) = core.vault.note(std::path::Path::new(crate::AGENTS_MD)).filter(|n| !n.text.trim().is_empty()) {
         told.push_str(&format!("\n\nThe user's own instructions for this vault (its note `{}`):\n\n{}", crate::AGENTS_MD, note.text.trim()));
     }
     format!("{told}\n\n{}", crate::skills::index(core))
+}
+
+/// Whether the vault is in a git repository that was read: where git's tools are offered.
+pub(crate) fn in_repository(core: &notes_core::app::Core) -> bool {
+    core.git.as_ref().is_some_and(|git| git.state().repo().is_some())
 }
 
 /// What a turn tells of what happens in it.
@@ -94,13 +106,14 @@ pub(crate) struct Turn {
 impl Turn {
     /// Ask the model of `endpoint` to go on from `history`. `wake` is called on the worker
     /// thread with everything it tells.
-    pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, preamble: String, wake: fn()) -> Turn {
+    /// `git`: the tools of git are offered too (the vault is in a repository).
+    pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, preamble: String, git: bool, wake: fn()) -> Turn {
         let limit = u64::from(endpoint.context());
         let (tx, rx) = channel();
         let (answers, asked) = channel();
         let http = Ureq::new();
         let model = provider::model(endpoint, key, http.clone());
-        let worker = Worker { model, endpoint: endpoint.clone(), limit, history, preamble, tx: tx.clone(), asked, wake };
+        let worker = Worker { model, endpoint: endpoint.clone(), limit, history, preamble, git, tx: tx.clone(), asked, wake };
         let started = std::thread::Builder::new().name("notes-agent-turn".into()).spawn(move || worker.run());
         if let Err(e) = started {
             let _ = tx.send(Up::Failed(Failure::ours(e.to_string())));
@@ -139,6 +152,7 @@ struct Worker {
     limit: u64,
     history: Vec<Message>,
     preamble: String,
+    git: bool,
     tx: Sender<Up>,
     asked: Receiver<Result<String, String>>,
     wake: fn(),
@@ -204,7 +218,7 @@ impl Worker {
     /// Ask, answer the calls, ask again. The inner error is one of the endpoint's, told to
     /// the user; the outer one ends the worker without a word.
     async fn rounds(&mut self) -> Result<Result<End, Failure>, Dropped> {
-        let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
+        let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter(|t| self.git || !crate::tools::is_git(t.name)).filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
         for _ in 0..MAX_ROUNDS {
             let request = provider::with_effort(CompletionRequest::from(self.history.clone()).preamble(self.preamble.clone()).tools(tools.iter().cloned()), &self.endpoint);
             // (an endpoint that is too busy is asked again after a wait, as long as nothing

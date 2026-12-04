@@ -104,7 +104,7 @@ const CUT: &str = "… (cut)\n";
 /// with `+`, `-` or a blank before them — `most` characters of it at most, the mark that it
 /// was cut among them (`cut`); no row is looked at beyond that. For a file whose lines are
 /// not compared: why not.
-fn lines_of(diff: &FileDiff, most: usize) -> String {
+pub(crate) fn lines_of(diff: &FileDiff, most: usize) -> String {
     if diff.binary {
         return "(not text)\n".to_string();
     }

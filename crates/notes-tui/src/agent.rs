@@ -135,6 +135,7 @@ pub fn items(app: &App, kind: &PKind, q: &str) -> Option<Vec<Item>> {
             let kinds = agent.session.asking.as_ref().map(|a| a.kinds.iter().map(Change::label).collect::<Vec<_>>().join("; ")).unwrap_or_default();
             [(Answer::Reject, "Reject", ""), (Answer::Allow, "Allow", ""), (Answer::AllowSession, "Allow for session", kinds.as_str()), (Answer::AllowAlways, "Always allow", kinds.as_str())]
                 .into_iter()
+                .filter(|(answer, ..)| agent.session.asking.as_ref().is_none_or(|asking| asking.offers(*answer)))
                 .map(|(answer, name, hint)| it(tr(name).to_string(), hint.to_string(), Act::Cmd(Command::AgentDecide(answer))))
                 .collect()
         }

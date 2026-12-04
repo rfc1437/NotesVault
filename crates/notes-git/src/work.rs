@@ -8,6 +8,25 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
+/// What says that something the worker is asked is wanted no more: set by whoever asked,
+/// looked at by the worker where it can stop.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Cancel(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Cancel {
+    pub(crate) fn set(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// (Two jobs are the same job whatever stops them.)
+impl PartialEq for Cancel {
+    fn eq(&self, _: &Cancel) -> bool {
+        true
+    }
+}
+impl Eq for Cancel {}
+
 /// What the worker is asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Job {
@@ -33,6 +52,13 @@ pub(crate) enum Job {
     /// nothing is read)
     /// — `head`: the commit they are changes against
     Describe { folder: PathBuf, visit: u64, serial: u64, prefix: PathBuf, files: Vec<notes_core::git::FileChange>, head: Option<String>, asked: Option<u64> },
+    /// read `query` of the repository of the vault in `folder` for a tool of the agent
+    /// (`crate::query::answer`), under the ticket `ticket`; no more than about `most` bytes
+    /// — `cancel`: it is wanted no more (looked at where a long search pauses)
+    Query { folder: PathBuf, ticket: u64, query: notes_core::git::Query, most: usize, cancel: Cancel },
+    /// tell apart where `doing` (a fetch, a pull, a push) would go from the vault in
+    /// `folder` (`crate::net::plan`), under the ticket `ticket`: nothing is asked of the remote
+    Plan { folder: PathBuf, ticket: u64, doing: Doing },
     /// commit all of the vault in `folder` with `message`, as made at the second `now`
     /// (`crate::repo::commit`)
     Commit { folder: PathBuf, visit: u64, message: String, now: i64 },
@@ -75,6 +101,8 @@ impl Job {
             Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd => None,
             Job::Diff { folder, serial, rel, rev } => Some(Done::Diff { serial, read: crate::repo::diff(&folder, &rel, rev.as_deref()) }),
             Job::Describe { folder, visit, serial, prefix, files, head, asked } => Some(Done::Described { visit, serial, read: crate::suggest::describe(&folder, &prefix, &files, head.as_deref(), asked) }),
+            Job::Query { folder, ticket, query, most, cancel } => Some(Done::Queried { ticket, text: crate::query::answer(&folder, &query, most, &cancel.0) }),
+            Job::Plan { folder, ticket, doing } => Some(Done::Planned { ticket, doing, plan: crate::net::plan(&folder, doing) }),
             Job::Commit { folder, visit, message, now } => {
                 let made = crate::repo::commit(&folder, &message, now).map(|crate::repo::Made { id, short, note }| Outcome::Committed { id, short, note });
                 // (who git knows of, where it does not know enough: asked for with that filled in)
@@ -118,6 +146,10 @@ pub(crate) enum Done {
     /// the changes of the vault as the agent is told them, for the request number `serial`
     /// (`Job::Describe`)
     Described { visit: u64, serial: u64, read: Result<crate::suggest::Described, Problem> },
+    /// what was read for a tool of the agent, under the ticket `ticket` (`Job::Query`)
+    Queried { ticket: u64, text: Result<String, String> },
+    /// where `doing` would go, and what the user is told of it (`Job::Plan`)
+    Planned { ticket: u64, doing: Doing, plan: Result<(crate::net::Expect, String), Problem> },
     /// how far what is fetched or sent is, for the visit `visit` (`Worker::remote`)
     Progress { visit: u64, progress: notes_core::git::Progress },
     /// what changed in a file, read for the request number `serial` (`Job::Diff`)
@@ -322,6 +354,8 @@ impl Inbox<'_> {
         let mut first = true;
         crate::repo::log(folder, rel, &mut |step| match step {
             Step::Pause => self.between(serial, false),
+            // (given up: what it had found is of no page any more)
+            Step::Left(_) => false,
             Step::Page(page) => {
                 let more = page.more;
                 self.tell(Done::Log { serial, first: std::mem::take(&mut first), page }) && more && self.between(serial, true)

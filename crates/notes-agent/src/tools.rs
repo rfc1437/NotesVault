@@ -7,6 +7,12 @@
 //! be done, `crate::Agent` does it once it may), and `run_python` runs code in the sandbox
 //! the scripts of a vault run in. What a tool gives back is text, cut to a bound with a
 //! line that says so: one call cannot fill the context.
+//!
+//! Where the vault is in a git repository there are the tools of git too (GITPLAN.md, G15):
+//! four that read (`git_status`, `git_diff`, `git_log`, `git_show`: answered by git's
+//! worker, in a later frame) and six that do what the user's own commands do, each asked
+//! for first (`GitChange`). None of them takes a path that is not a file of the vault, signs
+//! in, reads what signs in, or changes how git is set up.
 use notes_core::app::Core;
 use notes_core::paths::{inside, rel_str};
 use notes_core::vault::Docs;
@@ -22,7 +28,7 @@ pub struct Tool {
 }
 
 /// The tools there are.
-pub const TOOLS: [Tool; 5] = [
+pub const TOOLS: [Tool; 15] = [
     Tool {
         name: "glob",
         description: "List the notes and files of the vault whose path matches a pattern. `*` is any run of characters in a name, `?` one character, `**` any run of folders: `**/*.md` is every note, `Projects/**` everything under Projects. Paths are relative to the vault.",
@@ -91,7 +97,276 @@ pub const TOOLS: [Tool; 5] = [
             })
         },
     },
+    Tool {
+        name: "git_status",
+        description: "Where the git repository of the vault stands: the branch, the branch of the remote it follows and how far the two are apart, whether a merge is in progress, the changed files with the kind of each change (! marks a file in conflict), and what came of the last git operation.",
+        parameters: || json!({"type": "object", "properties": {}}),
+    },
+    Tool {
+        name: "git_diff",
+        description: "What changed in a file of the vault, as a unified diff: in the vault against the last commit, or, with `revision`, in that commit against the one before it.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The path in the vault"},
+                    "revision": {"type": "string", "description": "A commit: as git_log names it, HEAD, or a branch or tag, with ~N or ^N after it where wanted"},
+                },
+                "required": ["path"],
+            })
+        },
+    },
+    Tool {
+        name: "git_log",
+        description: "The commits that changed the vault, or one file of it, the newest first: commit, date, author, first line of the message.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Only the commits that changed this file"},
+                    "limit": {"type": "integer", "description": "How many commits at most (20 where not given)"},
+                    "skip": {"type": "integer", "description": "Leave out this many of the newest: to read on"},
+                },
+            })
+        },
+    },
+    Tool {
+        name: "git_show",
+        description: "The text of a file of the vault as a commit has it (the last commit where no `revision` is given). For a file that is in conflict, without `revision`: the three texts the merge has of it — the common ancestor (base), this branch (ours), the branch merged in (theirs). While a merge is in progress, the revision MERGE_HEAD is the commit that is merged in.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The path in the vault"},
+                    "revision": {"type": "string", "description": "A commit, as git_log names it"},
+                },
+                "required": ["path"],
+            })
+        },
+    },
+    Tool {
+        name: "git_commit",
+        description: "Commit all changes of the vault with a message. While a merge is in progress this concludes it, once no file is in conflict any more. The user is asked first.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {"message": {"type": "string", "description": "The commit message: a first line that says what changed, at most 72 characters"}},
+                "required": ["message"],
+            })
+        },
+    },
+    Tool {
+        name: "git_resolve",
+        description: "Mark a file that a merge left in conflict as resolved, as it is in the vault now. Edit the conflict markers away first (with `edit`). The user is asked first.",
+        parameters: || {
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "The path in the vault"},
+                    "keep_markers": {"type": "boolean", "description": "Resolve it although it still has conflict markers: only where they are meant to stay in the text"},
+                },
+                "required": ["path"],
+            })
+        },
+    },
+    Tool {
+        name: "git_abort_merge",
+        description: "Give up the merge that is in progress: the files it changed go back to the last commit, and what was edited in them since is lost. The user is asked every time.",
+        parameters: || json!({"type": "object", "properties": {}}),
+    },
+    Tool {
+        name: "git_fetch",
+        description: "Fetch what the remote has, without changing the branch or the files. The user is asked first.",
+        parameters: || json!({"type": "object", "properties": {}}),
+    },
+    Tool {
+        name: "git_pull",
+        description: "Fetch, and merge the branch of the remote into the branch checked out. Only from a vault without uncommitted changes. Where both sides changed a file the merge stops with conflicts to resolve. The user is asked first.",
+        parameters: || json!({"type": "object", "properties": {}}),
+    },
+    Tool {
+        name: "git_push",
+        description: "Send the commits of the branch checked out to the remote. Never by force: where the remote has commits the branch has not, nothing is sent, and they are to be pulled first. The user is asked first.",
+        parameters: || json!({"type": "object", "properties": {}}),
+    },
 ];
+
+/// Whether the tool `name` is one of git's: offered only where the vault is in a repository.
+pub fn is_git(name: &str) -> bool {
+    name.starts_with("git_")
+}
+
+/// How many commits `git_log` gives where none is asked, and at most.
+pub const LOG_COMMITS: usize = 20;
+pub const MAX_LOG_COMMITS: usize = 200;
+/// How many of the newest commits `git_log` leaves out at most.
+pub const MAX_LOG_SKIP: usize = 100_000;
+/// How many characters of a commit message the user is shown when asked for the commit.
+const SHOWN_MESSAGE: usize = 4000;
+
+/// What a tool of git's asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitCall {
+    /// something is read of the repository
+    Read(notes_core::git::Query),
+    /// something is done to it, which the user is asked for
+    Change(GitChange),
+}
+
+/// What a tool of git's does to the repository: what a command of the user's does, and
+/// nothing else (`GitChange::command`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitChange {
+    Commit { message: String },
+    Resolve { rel: PathBuf, keep_markers: bool },
+    AbortMerge,
+    Fetch,
+    Pull,
+    Push,
+}
+
+impl GitChange {
+    /// The kinds of change it is asked for under, and allowed by: what stays in the
+    /// computer, and what talks to the remote. None for giving up a merge: that takes
+    /// work away, and is asked for every time, whatever is allowed.
+    pub fn kinds(&self) -> Vec<crate::Change> {
+        match self {
+            GitChange::Commit { .. } | GitChange::Resolve { .. } => vec![crate::Change::Git],
+            GitChange::AbortMerge => vec![],
+            GitChange::Fetch | GitChange::Pull | GitChange::Push => vec![crate::Change::GitRemote],
+        }
+    }
+
+    /// The most lasting answer the user is offered for it: this once for giving up a
+    /// merge, for the session for what talks to the remote, always for the rest.
+    pub fn most(&self) -> crate::Answer {
+        match self {
+            GitChange::AbortMerge => crate::Answer::Allow,
+            GitChange::Fetch | GitChange::Pull | GitChange::Push => crate::Answer::AllowSession,
+            GitChange::Commit { .. } | GitChange::Resolve { .. } => crate::Answer::AllowAlways,
+        }
+    }
+
+    /// What it asks of the remote, where it asks something of it.
+    pub fn remote(&self) -> Option<notes_core::git::Doing> {
+        use notes_core::git::Doing;
+        match self {
+            GitChange::Fetch => Some(Doing::Fetch),
+            GitChange::Pull => Some(Doing::Pull),
+            GitChange::Push => Some(Doing::Push),
+            _ => None,
+        }
+    }
+
+    /// The command of the user's that does it.
+    pub fn command(&self) -> notes_core::command::Command {
+        use notes_core::command::Command;
+        match self {
+            GitChange::Commit { message } => Command::GitCommit { message: message.clone() },
+            GitChange::Resolve { rel, keep_markers } => Command::GitResolve { rel: Some(rel.clone()), anyway: *keep_markers },
+            GitChange::AbortMerge => Command::GitAbortMerge,
+            GitChange::Fetch => Command::GitFetch,
+            GitChange::Pull => Command::GitPull,
+            GitChange::Push => Command::GitPush,
+        }
+    }
+
+    /// One line that says what it does, for the user who is asked.
+    pub fn what(&self) -> String {
+        let tr = notes_core::i18n::tr;
+        match self {
+            GitChange::Commit { .. } => tr("Commit all changes of the vault").to_string(),
+            // (a name is the repository's to choose: what would not be seen in it is written out)
+            GitChange::Resolve { rel, keep_markers: false } => tr("Mark “{}” as resolved").replace("{}", &notes_core::i18n::visible(&rel_str(rel))),
+            GitChange::Resolve { rel, keep_markers: true } => tr("Mark “{}” as resolved, with its conflict markers").replace("{}", &notes_core::i18n::visible(&rel_str(rel))),
+            GitChange::AbortMerge => tr("Abort the merge").to_string(),
+            GitChange::Fetch => tr("Fetch from the remote").to_string(),
+            GitChange::Pull => tr("Pull: fetch from the remote, and merge").to_string(),
+            GitChange::Push => tr("Push the branch to the remote").to_string(),
+        }
+    }
+
+    /// What the user is shown under that line: the message of a commit; what is lost with
+    /// a merge that is given up, in the words the app's own question for it has.
+    pub fn detail(&self) -> String {
+        let tr = notes_core::i18n::tr;
+        match self {
+            GitChange::Commit { message } => match message.char_indices().nth(SHOWN_MESSAGE) {
+                Some((at, _)) => format!("{}…", &message[..at]),
+                None => message.clone(),
+            },
+            GitChange::AbortMerge => tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost.").to_string(),
+            GitChange::Resolve { .. } => tr("The file is taken as it is in the vault now.").to_string(),
+            GitChange::Fetch => tr("Nothing in the vault is changed.").to_string(),
+            GitChange::Pull => tr("Files of the vault are changed to what the merge makes of them.").to_string(),
+            GitChange::Push => tr("Your commits are sent to the remote, where others can see them.").to_string(),
+        }
+    }
+}
+
+/// A file of the vault, as a tool of git's is given it: relative to the vault, as every
+/// path of a tool (`rel_arg`: no `..`, nothing in a folder or of a name that starts with a
+/// dot — so nothing of `.git`), and written as that — a path from the root of the file
+/// system or of a drive is refused, not read as one of the vault.
+fn git_rel_arg(text: &str) -> Result<PathBuf, Refused> {
+    let given = text.trim();
+    // (nor one with a character no name of a file has: a line break, a NUL — git's own
+    // code takes a name as text that ends at one)
+    if given.starts_with(['/', '\\']) || given.chars().nth(1) == Some(':') || Path::new(given).is_absolute() || given.chars().any(char::is_control) {
+        return Err(format!("“{text}” is no path of the vault: give the path relative to the vault, as `glob` lists it."));
+    }
+    rel_arg(given)
+}
+
+/// What the tool `name` of git's is asked with `args`; none: it is no tool of git's.
+pub fn plan_git(name: &str, args: &Map<String, Value>) -> Option<Result<GitCall, Refused>> {
+    use notes_core::git::Query;
+    let revision = || opt_text(args, "revision").map(|rev| rev.map(str::trim).filter(|rev| !rev.is_empty()).map(str::to_string));
+    let planned = || -> Result<GitCall, Refused> {
+        Ok(match name {
+            "git_status" => GitCall::Read(Query::Status { last: None }),
+            "git_diff" => GitCall::Read(Query::Diff { rel: git_rel_arg(text_arg(args, "path")?)?, rev: revision()? }),
+            "git_show" => GitCall::Read(Query::Show { rel: git_rel_arg(text_arg(args, "path")?)?, rev: revision()? }),
+            "git_log" => {
+                let rel = opt_text(args, "path")?.filter(|path| !path.trim().is_empty()).map(git_rel_arg).transpose()?;
+                GitCall::Read(Query::Log { rel, skip: opt_count(args, "skip")?.unwrap_or(0).min(MAX_LOG_SKIP), count: opt_count(args, "limit")?.unwrap_or(LOG_COMMITS).clamp(1, MAX_LOG_COMMITS) })
+            }
+            "git_commit" => GitCall::Change(GitChange::Commit { message: text_arg(args, "message")?.trim().to_string() }),
+            "git_resolve" => {
+                let keep_markers = match args.get("keep_markers") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(keep)) => *keep,
+                    Some(_) => return Err("The argument “keep_markers” must be true or false.".into()),
+                };
+                GitCall::Change(GitChange::Resolve { rel: git_rel_arg(text_arg(args, "path")?)?, keep_markers })
+            }
+            "git_abort_merge" => GitCall::Change(GitChange::AbortMerge),
+            "git_fetch" => GitCall::Change(GitChange::Fetch),
+            "git_pull" => GitCall::Change(GitChange::Pull),
+            "git_push" => GitCall::Change(GitChange::Push),
+            _ => return Err(format!("There is no tool “{name}”.")),
+        })
+    };
+    is_git(name).then(planned)
+}
+
+/// What became of something a tool of git's did, as the model is told it: what was done,
+/// or (an error) why it was not — also where the app now asks the user for something
+/// (who makes the commits, a sign-in), which the model waits for and does not work around.
+pub fn git_outcome(outcome: &notes_core::git::Outcome) -> Result<String, Refused> {
+    use notes_core::git::{Outcome, Problem};
+    let line = |text: String| format!("{text}\n");
+    match outcome {
+        Outcome::Committed { short, note: None, .. } => Ok(line(format!("Committed: {short}."))),
+        Outcome::Committed { short, note: Some(note), .. } => Ok(line(format!("Committed: {short}. {note}"))),
+        Outcome::NeedsIdentity { .. } => Err(line("Not committed yet: git does not know the user's name and e-mail address. The app is asking the user for them now, and makes the commit once they are given. Do not try again: tell the user, and wait for them.".into())),
+        Outcome::Failed(_, Problem::NeedsAuth { host, .. }) => Err(line(format!("Not done: the remote “{host}” asks to sign in. The app is asking the user to sign in now, and does this again once they have. You cannot sign in for them: tell the user, and wait for them."))),
+        Outcome::Failed(doing, problem) => Err(line(format!("{} {}", notes_core::i18n::tr(notes_core::git::failure_title(*doing)), problem.text()))),
+        Outcome::PushRejected | Outcome::Cancelled => Err(line(outcome.told().unwrap_or_default())),
+        Outcome::Conflicts { files } => Ok(line(format!("The merge stopped: {files} files are in conflict (git_status lists them). For each: read its three sides with git_show, edit the file so that it holds what it should and no conflict markers, then git_resolve it. When none is left in conflict, git_commit concludes the merge."))),
+        other => Ok(line(other.told().unwrap_or_else(|| "Done.".to_string()))),
+    }
+}
 
 /// How many paths `glob` gives at most.
 pub const MAX_PATHS: usize = 500;
@@ -132,6 +407,7 @@ pub fn summary(name: &str, args: &Map<String, Value>) -> String {
     let main = match name {
         "glob" => "pattern",
         "search" => "query",
+        "git_commit" => "message",
         // (its first line says what it is about, as far as one line can)
         "run_python" => return format!("{name} {}", args.get("code").and_then(Value::as_str).and_then(|c| c.lines().find(|l| !l.trim().is_empty() && l.trim() != "import vault")).unwrap_or_default().trim()).trim_end().to_string(),
         _ => "path",
@@ -449,7 +725,9 @@ impl Edit {
 
     /// One line that says what it does, for the user who is asked.
     pub fn what(&self) -> String {
-        let path = rel_str(&self.rel);
+        // (a name is the vault's — or the model's — to choose: what would not be seen in
+        // it is written out)
+        let path = notes_core::i18n::visible(&rel_str(&self.rel));
         notes_core::i18n::tr(if self.creates() { "Create “{}”" } else { "Edit “{}”" }).replace("{}", &path)
     }
 
@@ -543,6 +821,63 @@ mod tests {
         assert_eq!(summary("glob", &Map::new()), "glob");
         assert_eq!(summary("run_python", json!({"code": "import vault\n\nprint(vault.tags())\n"}).as_object().unwrap()), "run_python print(vault.tags())");
         assert_eq!(summary("run_python", &Map::new()), "run_python");
+    }
+
+    /// A tool of git's takes a file of the vault and nothing else: no path above the
+    /// vault, none from the root of the file system or of a drive, nothing of `.git` or of
+    /// another folder that starts with a dot. What it is asked is read as what it is.
+    #[test]
+    fn a_tool_of_git_takes_a_file_of_the_vault_alone() {
+        use notes_core::git::Query;
+        let plan = |name: &str, args: Value| plan_git(name, args.as_object().unwrap()).expect("a tool of git's");
+        for path in ["../x.md", "a/../../x.md", "/etc/passwd", "\\\\server\\share\\x.md", "C:\\Users\\x.md", "c:/x.md", ".git/config", "a/.git/config", ".gitignore", ".obsidian/app.json", "a\u{0}b.md", "a\nb.md", "a\u{7}.md", ""] {
+            for name in ["git_diff", "git_show", "git_resolve", "git_log"] {
+                // (`git_log` takes no path at all as the history of the vault)
+                if !(name == "git_log" && path.is_empty()) {
+                    assert!(plan(name, json!({"path": path})).is_err(), "{name} {path}");
+                }
+            }
+        }
+        assert_eq!(plan("git_diff", json!({"path": " Projects\\Plan.md ", "revision": " abc123 "})), Ok(GitCall::Read(Query::Diff { rel: PathBuf::from("Projects").join("Plan.md"), rev: Some("abc123".into()) })));
+        assert_eq!(plan("git_show", json!({"path": "a.md", "revision": ""})), Ok(GitCall::Read(Query::Show { rel: "a.md".into(), rev: None })));
+        assert_eq!(plan("git_log", json!({})), Ok(GitCall::Read(Query::Log { rel: None, skip: 0, count: LOG_COMMITS })));
+        assert_eq!(plan("git_log", json!({"path": "a.md", "skip": 5, "limit": 100_000})), Ok(GitCall::Read(Query::Log { rel: Some("a.md".into()), skip: 5, count: MAX_LOG_COMMITS })));
+        assert_eq!(plan("git_log", json!({"skip": u64::MAX, "limit": u64::MAX})), Ok(GitCall::Read(Query::Log { rel: None, skip: MAX_LOG_SKIP, count: MAX_LOG_COMMITS })));
+        assert_eq!(plan("git_status", json!({})), Ok(GitCall::Read(Query::Status { last: None })));
+        assert_eq!(plan("git_resolve", json!({"path": "a.md", "keep_markers": true})), Ok(GitCall::Change(GitChange::Resolve { rel: "a.md".into(), keep_markers: true })));
+        assert!(plan("git_resolve", json!({"path": "a.md", "keep_markers": "yes"})).is_err() && plan("git_commit", json!({})).is_err() && plan("git_config", json!({})).is_err());
+        assert!(plan_git("read", &Map::new()).is_none());
+        // every tool of git's that is offered is one that is planned, and none signs in
+        // or sets git up
+        for tool in TOOLS.iter().filter(|tool| is_git(tool.name)) {
+            assert!(!plan(tool.name, json!({"path": "a.md", "message": "m"})).is_err_and(|why| why.contains("There is no tool")), "{}", tool.name);
+            assert!(!["sign", "config", "remote_set", "credential", "init"].iter().any(|part| tool.name.contains(part)), "{}", tool.name);
+        }
+        assert_eq!(summary("git_commit", json!({"message": "Add pears"}).as_object().unwrap()), "git_commit Add pears");
+    }
+
+    /// What a tool of git's did is asked for under the kind it is of, and done by the
+    /// user's own command; what became of it is told as done, or as not done — also where
+    /// the app now asks the user for something the model cannot give.
+    #[test]
+    fn what_git_did_is_told_as_done_or_as_not_done() {
+        use crate::Change;
+        use notes_core::command::Command;
+        use notes_core::git::{Doing, Outcome, Problem};
+        let all = [GitChange::Commit { message: "m".into() }, GitChange::Resolve { rel: "a.md".into(), keep_markers: false }, GitChange::AbortMerge, GitChange::Fetch, GitChange::Pull, GitChange::Push];
+        assert_eq!(all.iter().map(GitChange::kinds).collect::<Vec<_>>(), [vec![Change::Git], vec![Change::Git], vec![], vec![Change::GitRemote], vec![Change::GitRemote], vec![Change::GitRemote]]);
+        assert!(Change::Git.lasting() && !Change::GitRemote.lasting() && Change::ALL.contains(&Change::Git) && Change::ALL.contains(&Change::GitRemote));
+        assert!(matches!(all[0].command(), Command::GitCommit { message } if message == "m") && matches!(all[2].command(), Command::GitAbortMerge) && matches!(all[5].command(), Command::GitPush));
+        assert!(all.iter().all(|change| !change.what().is_empty() && !change.detail().is_empty()) && all[2].detail().contains("is lost"));
+
+        let done = |outcome: Outcome| git_outcome(&outcome);
+        assert_eq!(done(Outcome::Committed { id: "0123".into(), short: "0123".into(), note: None }), Ok("Committed: 0123.\n".into()));
+        assert_eq!(done(Outcome::Fetched), Ok("Fetched.\n".into()));
+        assert!(done(Outcome::Conflicts { files: 2 }).is_ok_and(|said| said.contains("2 files are in conflict") && said.contains("git_resolve")));
+        assert!(done(Outcome::PushRejected).is_err_and(|why| why.contains("Pull them first")));
+        assert!(done(Outcome::Cancelled).is_err() && done(Outcome::NeedsIdentity { name: String::new(), email: String::new() }).is_err_and(|why| why.contains("Do not try again")));
+        assert!(done(Outcome::Failed(Doing::Push, Problem::NeedsAuth { host: "example.invalid".into(), rejected: false })).is_err_and(|why| why.contains("“example.invalid” asks to sign in") && why.contains("You cannot sign in")));
+        assert_eq!(done(Outcome::Failed(Doing::Push, Problem::Other("no route".into()))), Err("Nothing was pushed. no route\n".into()));
     }
 
     #[test]

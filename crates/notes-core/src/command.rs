@@ -172,6 +172,10 @@ pub enum Command {
     /// These are all the diff tabs the frontend has open, in every pane and window: what
     /// was read for a tab that is closed is let go.
     GitDiffKeep(Vec<Tab>),
+    /// Ask the agent about a problem git had, in a new session shown in a tab
+    /// (`Core::git_chat`): `about` (what was being done, why it was not — as
+    /// `Effect::GitProblem` told them), or the last problem there was.
+    GitChat { about: Option<(String, String)> },
     /// Show the changes of this file that are not committed, in a tab; none: of the file
     /// the active tab shows. An error where it has none.
     GitChanges(Option<PathBuf>),
@@ -237,6 +241,7 @@ pub fn catalogue() -> Vec<Entry> {
         e("Git: Push", String::new(), Command::GitPush),
         e("Git: Cancel", String::new(), Command::GitCancel),
         e("Git: Suggest commit message", String::new(), Command::GitSuggest),
+        e("Git: Ask the agent about the last problem", String::new(), Command::GitChat { about: None }),
         e("Git: Sign out", String::new(), Command::GitSignOut { host: None }),
         e("Git: Merge upstream", String::new(), Command::GitMerge),
         e("Git: Mark file resolved", String::new(), Command::GitResolve { rel: None, anyway: false }),

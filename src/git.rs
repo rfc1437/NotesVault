@@ -34,6 +34,11 @@ pub(crate) struct GitUi {
     /// the palette): they are asked to sign in once that is over — (the host, whether a
     /// kept sign-in was refused)
     pub(crate) sign_in_due: Option<(String, bool)>,
+    /// git could not do something, which a dialog says (`App::problem_ui`): what was being
+    /// done, and why not
+    pub(crate) problem: Option<(String, String)>,
+    /// the same, come while another dialog was open: shown once that is over
+    pub(crate) problem_due: Option<(String, String)>,
     /// the message the agent suggested and that was put into the field (`message` is that
     /// still, where the user changed nothing of it)
     pub(crate) suggested: Option<String>,
@@ -77,6 +82,7 @@ impl GitUi {
         (self.message, self.submitted, self.suggested, self.touched, self.note) = (String::new(), None, None, false, None);
         (self.asked_at, self.field) = (self.edits, self.field + 1);
         (self.sign_in, self.sign_in_due, self.abort, self.who, self.remote) = (None, None, false, None, None);
+        (self.problem, self.problem_due) = (None, None);
     }
 
     /// The sign-in dialog is opened for `host`, with fields nobody typed into.
@@ -247,6 +253,40 @@ impl App {
             if go {
                 acts.push(Act::Cmd(Command::GitSignIn { host: Some(form.host), user: form.user, secret: notes_core::secrets::Secret::new(form.secret) }));
             }
+        }
+    }
+
+    /// Git could not do something (`Effect::GitProblem`): said in a dialog, which offers to
+    /// ask the agent about it — in a new session, shown in a tab (`Command::GitChat`).
+    /// A problem that comes while another dialog is open waits for that one to be over.
+    pub(crate) fn problem_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        if self.git_ui.problem.is_none() && !self.modal_open() {
+            self.git_ui.problem = self.git_ui.problem_due.take();
+        }
+        let Some((title, detail)) = self.git_ui.problem.clone() else { return };
+        let ready = self.core.agent.as_ref().is_some_and(|agent| agent.ready());
+        let mut over = false;
+        let modal = egui::Modal::new(Id::new("git problem")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(bold(RichText::new(&title).size(17.0)));
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                ui.label(&detail);
+            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let chat = ui.add_enabled(ready, egui::Button::new(tr("Start chat")));
+                let chat = if ready { chat.on_hover_text(tr("Ask the agent about this, in a new session.")) } else { chat.on_disabled_hover_text(tr("The agent is not set up: its endpoint is set in the settings (AI agent).")) };
+                if chat.clicked() {
+                    acts.push(Act::Cmd(Command::GitChat { about: Some((title.clone(), detail.clone())) }));
+                    over = true;
+                }
+                over |= ui.button(tr("Close")).clicked();
+            });
+        });
+        if over || modal.should_close() {
+            self.git_ui.problem = None;
         }
     }
 

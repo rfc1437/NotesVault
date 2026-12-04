@@ -6,6 +6,7 @@
 //! own (`work`), and what came of it is taken in once a frame (`Git::pump`). The tasks named
 //! in comments (`G1`…) are those of GITPLAN.md.
 mod net;
+mod query;
 mod repo;
 mod suggest;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -84,6 +85,18 @@ pub struct Git {
     readings: u64,
     /// how often it was asked to be read: the number of the last reading asked for
     asked_readings: u64,
+    /// what the tools of the agent asked to be read (`Host::read`): the tickets that are
+    /// not answered yet, the answers that are not taken yet, and the last ticket given
+    reads: Vec<(u64, work::Cancel)>,
+    read: Vec<(u64, Result<String, String>)>,
+    tickets: u64,
+    /// where a fetch, a pull or a push would go, as it was told apart for a tool of the
+    /// agent that asks the user for it (`Host::plan`): by the ticket of that, until it is
+    /// done as that (`Host::remote_planned`) or wanted no more
+    plans: Vec<(u64, Doing, net::Expect)>,
+    /// how many things that change the repository were begun, of all vaults: the number
+    /// of the last (`Host::op`)
+    ops: u64,
     /// a test has the agent's answer wait: not taken while this is set
     #[cfg(test)]
     answers_wait: bool,
@@ -184,11 +197,23 @@ struct Change {
     went: Option<net::Destination>,
     /// a sign-in was kept: what waited for it is asked of the remote with the next frame,
     /// as it would be asked afresh (`Git::pump`)
-    again: Option<(Doing, Option<net::Destination>)>,
+    again: Option<(Doing, Option<net::Expect>)>,
     /// what became of the last one, and the number of that
     outcome: Option<(u64, Outcome)>,
     /// what is to be told of it with the next frame (`Git::pump`)
     tell: Vec<Effect>,
+    /// which thing it is that is being done, or was done last (`Git::ops`), and which
+    /// one `outcome` is of
+    op: u64,
+    ended: Option<u64>,
+    /// the next thing that is begun goes on with the one before it (the merge of a pull,
+    /// after its fetch): it is the same one
+    same: bool,
+    /// this one was asked by a tool of the agent, which is told how it ends: no dialog
+    /// says so where it fails (`Host::quietly`)
+    quiet: Option<u64>,
+    /// the commit the push that is being done was allowed to send (`net::Expect`)
+    tip: Option<git2::Oid>,
 }
 
 /// What was asked of a remote and ended for the want of a sign-in (`Change::unsigned`): it
@@ -200,6 +225,9 @@ struct Unsigned {
     host: String,
     /// where it went (`net::Destination`): asked again, it goes there or nowhere
     went: Option<net::Destination>,
+    /// the commit it was allowed to send, where it was a push a tool of the agent asked
+    /// the user for: asked again, it sends that one or nothing
+    tip: Option<git2::Oid>,
 }
 
 /// What the settings are told of a sign-in (`Change::noted`).
@@ -247,6 +275,9 @@ impl Git {
         self.know(State::Unknown);
         self.outside.clear();
         self.diffs.clear();
+        // (what the agent asked of the last vault's repository is answered to nobody)
+        self.unread();
+        (self.read, self.plans) = (vec![], vec![]);
         // (what was being done to the last vault's repository is done there, or not: it
         // is no longer told here. The message typed for it is the frontend's to keep.)
         self.change = Change::default();
@@ -277,6 +308,29 @@ impl Git {
             }
         }
         self.worker.as_ref()
+    }
+
+    /// Something that changes the repository is begun: another one than the last
+    /// (`Git::ops`), unless it goes on with it (`Change::same`).
+    fn start(&mut self, doing: Doing) {
+        if !self.change.same {
+            self.ops += 1;
+            self.change.op = self.ops;
+        }
+        self.change.doing = Some(doing);
+    }
+
+    /// What became of the thing that was being done.
+    fn end(&mut self, outcome: Outcome) {
+        self.outcomes += 1;
+        (self.change.outcome, self.change.ended) = (Some((self.outcomes, outcome)), Some(self.change.op));
+    }
+
+    /// What the agent asked to be read is read for nobody any more.
+    fn unread(&mut self) {
+        for (_, cancel) in self.reads.drain(..) {
+            cancel.set();
+        }
     }
 
     /// Whether the history held is of the repository as it was: `Log::stale`.
@@ -415,7 +469,7 @@ impl Git {
                         Outcome::SignedOut { host }
                     }
                     Ok(place) => {
-                        self.change.again = self.change.unsigned.take().filter(|waits| waits.host == host && waits.went.is_some()).map(|waits| (waits.doing, waits.went));
+                        self.change.again = self.change.unsigned.take().filter(|waits| waits.host == host && waits.went.is_some()).map(|waits| (waits.doing, waits.went.map(|went| net::Expect::SignedIn(went, waits.tip))));
                         Outcome::SignedIn { host, place }
                     }
                     // (told as it is: where the store could not be asked to forget, it
@@ -427,8 +481,23 @@ impl Git {
                         Outcome::Failed(doing, problem)
                     }
                 };
-                self.outcomes += 1;
-                self.change.outcome = Some((self.outcomes, outcome));
+                self.end(outcome);
+            }
+            Done::Queried { ticket, text } => {
+                if let Some(at) = self.reads.iter().position(|(asked, _)| *asked == ticket) {
+                    self.reads.swap_remove(at);
+                    self.read.push((ticket, text));
+                }
+            }
+            // (where it would go is kept for when it is done; what it would do is said)
+            Done::Planned { ticket, doing, plan } => {
+                if let Some(at) = self.reads.iter().position(|(asked, _)| *asked == ticket) {
+                    self.reads.swap_remove(at);
+                    self.read.push((ticket, plan.map(|(goes, said)| {
+                        self.plans.push((ticket, doing, goes));
+                        said
+                    }).map_err(|problem| problem.text())));
+                }
             }
             Done::Went { visit, went } if visit == self.visit => self.change.went = went,
             Done::Went { .. } => {}
@@ -443,6 +512,7 @@ impl Git {
             }
             Done::Described { .. } => {}
             Done::Changed { visit, doing, made, who } if visit == self.visit => {
+                let quiet = self.change.quiet.take() == Some(self.change.op);
                 self.change.doing = None;
                 self.progress = None;
                 self.rev += 1;
@@ -464,24 +534,30 @@ impl Git {
                     // marked as that, and kept.
                     Err(Problem::NeedsAuth { host, rejected }) => {
                         self.change.waits = None;
-                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take() });
+                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take(), tip: self.change.tip });
                         Outcome::Failed(doing, Problem::NeedsAuth { host, rejected })
                     }
                     Err(problem) => {
                         self.change.waits = None;
-                        self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                        if !quiet {
+                            self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                        }
                         Outcome::Failed(doing, problem)
                     }
                     // (the commit that waited for it is made with the next frame: `pump`)
                     Ok(Outcome::Identified) if waits => return self.change.resume = true,
                     Ok(done) => {
                         self.change.waits = None;
+                        // (a push the remote did not take: said where the user sees it and
+                        // can ask the agent about it, as what could not be done is)
+                        if let (Outcome::PushRejected, false, Some(told)) = (&done, quiet, done.told()) {
+                            self.change.tell.push(Effect::GitProblem { title: tr(notes_core::git::failure_title(Doing::Push)).to_string(), detail: told });
+                        }
                         done
                     }
                 };
                 let failed = matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. });
-                self.outcomes += 1;
-                self.change.outcome = Some((self.outcomes, outcome));
+                self.end(outcome);
                 // the repository is another now: read again (and with it the history shown)
                 if !failed {
                     self.ask(wake);
@@ -509,7 +585,7 @@ impl Git {
     /// merge that is begun again once who makes its commit is known is the same one.
     fn merge_of(&mut self, core: &Core, pulled: Option<repo::Pulled>) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        self.change.doing = Some(if pulled.is_some() { Doing::Pull } else { Doing::Merge });
+        self.start(if pulled.is_some() { Doing::Pull } else { Doing::Merge });
         self.change.waits = Some(Waits::Merge(pulled.clone()));
         self.rev += 1;
         let (visit, now) = (self.visit, notes_core::clock::unix_now());
@@ -603,13 +679,17 @@ impl Git {
     }
 
     /// Fetch, push or pull (`doing`), on a thread of its own (`Worker::remote`).
-    fn remote(&mut self, core: &Core, doing: Doing, expect: Option<net::Destination>) {
+    fn remote(&mut self, core: &Core, doing: Doing, expect: Option<net::Expect>) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         let (visit, cancel) = (self.visit, self.cancel.clone());
         cancel.store(false, Ordering::Relaxed);
         // (which password store it is, and what the settings hold in place of one: asked
         // on the thread that speaks to the remote, never here)
         let in_settings = core.stored.git_secrets.iter().map(|(account, kept)| (account.clone(), kept.expose().to_string())).collect();
+        let tip = match &expect {
+            Some(net::Expect::Approved(_, tip) | net::Expect::SignedIn(_, tip)) => *tip,
+            None => None,
+        };
         let signs = net::Signs::new(notes_core::secrets::store(), in_settings, expect);
         let started = match self.worker(core.wake) {
             Some(worker) => worker.remote(doing, folder, visit, cancel, signs),
@@ -619,7 +699,8 @@ impl Git {
             self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
             return;
         }
-        self.change.doing = Some(doing);
+        self.start(doing);
+        self.change.tip = tip;
         // (the merge of a pull may wait for who makes its commit, as every merge)
         self.change.waits = None;
         // (what waited for a sign-in is this, or is asked for no more)
@@ -641,7 +722,7 @@ impl Git {
             self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
             return;
         }
-        self.change.doing = Some(doing);
+        self.start(doing);
         self.rev += 1;
     }
 
@@ -689,7 +770,17 @@ impl Host for Git {
                 Err(work::Gone) => {
                     self.worker = None;
                     // (what it was doing is not told done: whether it was, the next reading says)
-                    (self.change.doing, self.change.waits) = (None, None);
+                    // (what was being done ends here, as not done: whoever waits for how it
+                    // ended — a tool of the agent — is told that, and nobody takes what
+                    // the next thing comes to for it)
+                    if let Some(doing) = self.change.doing.take() {
+                        let problem = Problem::Other(tr("Git stopped working unexpectedly.").to_string());
+                        if self.change.quiet.take() != Some(self.change.op) {
+                            self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                        }
+                        self.end(Outcome::Failed(doing, problem));
+                    }
+                    self.change.waits = None;
                     // (and with it what read the history: no page of it follows, and none
                     // can be asked of the next worker)
                     if self.log.take().is_some() {
@@ -702,6 +793,8 @@ impl Host for Git {
                         self.asked += 1;
                         (held.of.reading, held.of.stale, held.of.stamp, held.serial) = (false, true, self.asked, 0);
                     }
+                    // (nor what the agent asked: it is told so when it looks — `take_read`)
+                    self.unread();
                     self.know(State::Failed(Problem::Other(tr("Git stopped working unexpectedly.").to_string())));
                 }
             }
@@ -716,13 +809,12 @@ impl Host for Git {
                 (true, Waits::Commit(message)) => self.commit(core, message),
                 (true, Waits::Merge(pulled)) => self.merge_of(core, pulled),
                 (false, waits) => {
-                    self.outcomes += 1;
                     let doing = match waits {
                         Waits::Commit(_) => Doing::Commit,
                         Waits::Merge(None) => Doing::Merge,
                         Waits::Merge(Some(_)) => Doing::Pull,
                     };
-                    self.change.outcome = Some((self.outcomes, Outcome::Failed(doing, Problem::Other(String::new()))));
+                    self.end(Outcome::Failed(doing, Problem::Other(String::new())));
                 }
             }
             out.append(&mut said);
@@ -736,13 +828,13 @@ impl Host for Git {
             let mut said = vec![];
             match (core.git_save_first(docs, &mut said), self.folder.clone()) {
                 (true, Some(_)) => {
-                    self.change.doing = None;
+                    (self.change.doing, self.change.same) = (None, true);
                     self.merge_of(core, Some(pulled));
+                    self.change.same = false;
                 }
                 _ => {
                     (self.change.doing, self.change.waits) = (None, None);
-                    self.outcomes += 1;
-                    self.change.outcome = Some((self.outcomes, Outcome::Failed(Doing::Pull, Problem::Other(String::new()))));
+                    self.end(Outcome::Failed(Doing::Pull, Problem::Other(String::new())));
                     self.rev += 1;
                     // (how far the branch is from what was fetched)
                     self.ask(core.wake);
@@ -946,7 +1038,8 @@ impl Host for Git {
 
     fn commit(&mut self, core: &Core, message: String) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        (self.change.doing, self.change.waits) = (Some(Doing::Commit), Some(Waits::Commit(message.clone())));
+        self.start(Doing::Commit);
+        self.change.waits = Some(Waits::Commit(message.clone()));
         self.rev += 1;
         let (visit, now) = (self.visit, notes_core::clock::unix_now());
         if let Some(worker) = self.worker(core.wake) {
@@ -956,7 +1049,7 @@ impl Host for Git {
 
     fn identify(&mut self, core: &Core, name: String, email: String) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        self.change.doing = Some(Doing::Identity);
+        self.start(Doing::Identity);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
@@ -968,7 +1061,7 @@ impl Host for Git {
         // (in a folder that is in a repository there is nothing to make: told by the worker,
         // which looks at the folder as it is then)
         let (Some(folder), None) = (self.folder.clone(), self.change.doing) else { return };
-        self.change.doing = Some(Doing::Init);
+        self.start(Doing::Init);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
@@ -978,7 +1071,7 @@ impl Host for Git {
 
     fn set_remote(&mut self, core: &Core, url: String) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        self.change.doing = Some(Doing::Remote);
+        self.start(Doing::Remote);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
@@ -992,7 +1085,7 @@ impl Host for Git {
 
     fn resolve(&mut self, core: &Core, rel: PathBuf, anyway: bool) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        self.change.doing = Some(Doing::Resolve);
+        self.start(Doing::Resolve);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
@@ -1002,7 +1095,7 @@ impl Host for Git {
 
     fn abort_merge(&mut self, core: &Core) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        self.change.doing = Some(Doing::Abort);
+        self.start(Doing::Abort);
         self.rev += 1;
         let visit = self.visit;
         if let Some(worker) = self.worker(core.wake) {
@@ -1063,6 +1156,65 @@ impl Host for Git {
         if std::mem::take(&mut self.suggest.wanted) {
             self.moved();
         }
+    }
+
+    fn read(&mut self, core: &Core, query: notes_core::git::Query) -> Option<u64> {
+        let folder = self.folder.clone().filter(|_| self.state.repo().is_some())?;
+        // (what a tool of the agent may give, as the settings say: known on this thread)
+        let most = notes_core::content::within(notes_core::content::limits().agent_kb, 10);
+        self.tickets += 1;
+        let (ticket, cancel) = (self.tickets, work::Cancel::default());
+        self.worker(core.wake)?.ask(Job::Query { folder, ticket, query, most, cancel: cancel.clone() });
+        self.reads.push((ticket, cancel));
+        Some(ticket)
+    }
+
+    fn plan(&mut self, core: &Core, doing: Doing) -> Option<u64> {
+        let folder = self.folder.clone().filter(|_| self.state.repo().is_some())?;
+        self.tickets += 1;
+        let ticket = self.tickets;
+        self.worker(core.wake)?.ask(Job::Plan { folder, ticket, doing });
+        self.reads.push((ticket, work::Cancel::default()));
+        Some(ticket)
+    }
+
+    fn remote_planned(&mut self, core: &Core, plan: u64) {
+        // (no such plan: nothing is done, and nothing begun — whoever asked sees that)
+        let Some(at) = self.plans.iter().position(|(ticket, ..)| *ticket == plan) else { return };
+        let (_, doing, goes) = self.plans.swap_remove(at);
+        self.remote(core, doing, Some(goes));
+    }
+
+    fn op(&self) -> u64 {
+        self.ops
+    }
+
+    fn outcome_op(&self) -> Option<u64> {
+        self.change.ended
+    }
+
+    fn take_read(&mut self, ticket: u64) -> Option<Result<String, String>> {
+        if let Some(at) = self.read.iter().position(|(of, _)| *of == ticket) {
+            return Some(self.read.swap_remove(at).1);
+        }
+        // (asked of a vault that was left since, or of a worker that is gone)
+        (!self.reads.iter().any(|(asked, _)| *asked == ticket)).then(|| Err("Nothing was read: the vault was closed meanwhile, or git stopped working. Ask again.".to_string()))
+    }
+
+    fn drop_read(&mut self, ticket: u64) {
+        // (what the worker is at for it is given up at its next pause)
+        self.reads.retain(|(asked, cancel)| {
+            if *asked == ticket {
+                cancel.set();
+            }
+            *asked != ticket
+        });
+        self.read.retain(|(of, _)| *of != ticket);
+        self.plans.retain(|(of, ..)| *of != ticket);
+    }
+
+    fn quietly(&mut self, op: u64) {
+        self.change.quiet = Some(op).filter(|op| *op == self.change.op && self.change.doing.is_some());
     }
 
     fn suggestion(&self) -> Option<&notes_core::git::Suggestion> {

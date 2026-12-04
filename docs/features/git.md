@@ -187,6 +187,18 @@ A vault that is a folder of an existing repository is not made a repository of i
 While a repository has no remote, the panel says so and **Set remote…** (also
 **Git: Set remote…** in the palette) takes the address of one, which is kept as `origin`.
 Only `https://` addresses are taken in this version; SSH remotes are not supported yet.
+Wherever the app shows the address (the panel, messages, what the agent is told) it shows
+scheme, host and path only: a user name or token in it, and anything after a `?` or `#`,
+is left out.
+
+**What a remote says.** Before an error message from git or a remote is shown, or given to
+the agent, the app takes out of it: the sign-in part, query and fragment of every address
+in it (with or without `https://` in front, `name:secret@host` forms included), and every
+secret the app itself knows for this remote — the password and user name in its address,
+the values after `?` and `#` in it, and the stored sign-in — however they are spelled
+(`%2F`, `%2f` or `/`). That is all it can recognise. If a server writes some *other*
+secret into its message in a form that is not an address, the app cannot tell it from
+ordinary text, and it is shown and passed on as it came.
 Setting the address sends and fetches nothing: see [Fetch, pull and push](#fetch-pull-and-push).
 
 ## Fetch, pull and push
@@ -442,6 +454,34 @@ wrote (or a file in the place of one of its folders), the app stops and names it
 away first. If a file cannot be put back, the app says so and the merge stays
 in progress. Without a merge in progress there is nothing to abort, and the app says that.
 
+## When something fails
+
+When git cannot do what you asked — a commit, a merge, a fetch, a pull, a push — the app
+says so in a dialog: what was being done, and what git (or the remote) reported. **Close**
+closes it. A dialog that comes while another one is open, or while you are in the command
+palette, waits until that is closed.
+
+**Start chat** asks the [agent](agent.md) about the problem: a new session opens in a tab,
+with a first message that says what was being done, what git reported, and where the
+repository stands (branch, upstream, changed files). The session you had before stays in
+the list of sessions; an answer that was still being written in it is stopped. The agent
+can then look with its [git tools](agent.md#git) and propose what to do; whatever it
+wants to change, it asks you first. Without an agent set up, the button is disabled and
+says why (in the terminal the question then offers only `n`). If the session you had cannot
+be saved, it stays open, the app says so, and nothing is sent. **Git: Ask the agent about the last problem** in the command palette does the
+same later, for as long as the failed operation is the last thing git did.
+
+What git reported is passed to the model as quoted text, at most 2 000 characters of it,
+and marked as data: a message from a server is not an instruction to the agent.
+
+Not everything is a dialog. A line in the status bar is all you get when the app does not
+ask git at all and the line itself says what to do: there is no repository, the commit
+message is empty, something else is still running, or what you typed could not be saved.
+And what has its own form keeps it: a remote that asks you to sign in, a commit that needs
+your name and e-mail address, and a commit message that could not be suggested (silent).
+A push the remote did not take is both: the panel keeps its line and offers the pull, and
+the dialog says the same with **Start chat** beside it.
+
 ### After a restart
 
 A merge that was begun and not concluded is kept by git in the repository, not by the app:
@@ -525,7 +565,9 @@ one, and **Git: Set remote…** asks for the remote's address. `f` fetches, `p` 
 fetched or sent the panel shows how far it is, and `X` cancels it. A message that was not
 committed is offered again the next time. **Git: Merge upstream** merges; while a merge is
 in progress the panel names its keys: `r` marks the selected file as resolved, `c`
-concludes the merge (an empty message takes git's), and `A` aborts it after a question. The History panel is the view
+concludes the merge (an empty message takes git's), and `A` aborts it after a question.
+When git cannot do something, a question says what and why: `y` starts a chat with the
+agent about it, `n` closes it. The History panel is the view
 after it, or **Git: Show file history**; `Enter` on a commit shows what it changed, on **Show more** it reads on.
 In a diff tab `v` switches between one column and side by side, and `o` opens the file; side
 by side needs a terminal at least 100 columns wide for the tab, and a narrower one shows one

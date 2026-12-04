@@ -475,7 +475,7 @@ impl App {
                                     });
                                 });
                                 ui.horizontal_wrapped(|ui| {
-                                    for (answer, label) in ANSWERS {
+                                    for (answer, label) in ANSWERS.into_iter().filter(|(answer, _)| asking.offers(*answer)) {
                                         let tip = match answer {
                                             Answer::AllowSession | Answer::AllowAlways => asking.kinds.iter().map(Change::label).collect::<Vec<_>>().join("; "),
                                             _ => String::new(),
@@ -944,7 +944,7 @@ mod tests {
         let mut app = App::new();
         configured(&mut app);
         let decided = |acts: Vec<Act>| acts.into_iter().find_map(|a| if let Act::Cmd(Command::AgentDecide(answer)) = a { Some(answer) } else { None });
-        agent(&mut app).session.asking = Some(Asking { kinds: vec![Change::PythonNotes], what: "Run Python that will: create or change notes".into(), detail: "import vault\n".into() });
+        agent(&mut app).session.asking = Some(Asking { kinds: vec![Change::PythonNotes], what: "Run Python that will: create or change notes".into(), detail: "import vault\n".into(), most: Answer::AllowAlways });
         for (label, answer) in [("Reject", Answer::Reject), ("Allow", Answer::Allow), ("Allow for session", Answer::AllowSession), ("Always allow", Answer::AllowAlways)] {
             let (found, acts) = click(&mut app, label);
             assert_eq!((found, decided(acts)), (true, Some(answer)), "{label}");

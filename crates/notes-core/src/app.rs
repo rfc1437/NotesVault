@@ -582,10 +582,13 @@ impl Core {
             }
             // what the scripts that run printed and asked for since the last frame
             c.with_scripts(|host, c| host.pump(c, now, docs, out));
+            // what was read of the repository since then — before the agent's turn: a tool
+            // of its that waits for git (what it asked to be read, how a commit ended) is
+            // answered in the frame git's worker woke the app for, which is the only one
+            // there may be
+            c.with_git(|host, c| host.pump(c, now, docs, out));
             // what the model sent and asked of the vault since then
             c.with_agent(|host, c| host.pump(c, now, docs, out));
-            // what was read of the repository since then
-            c.with_git(|host, c| host.pump(c, now, docs, out));
             if c.vault.saves_waiting() {
                 out.push(Effect::WakeAfter(AUTOSAVE));
             }
@@ -924,7 +927,9 @@ impl Core {
             Command::StopScript(rel) => self.stop_script(rel),
             Command::AgentSend { text, note, line, selection } => self.with_agent(|host, c| host.send(c, text, note, line, selection)),
             Command::AgentStop => self.with_agent(|host, _| host.stop()),
-            Command::AgentNew => self.with_agent(|host, _| host.new_session(out)),
+            Command::AgentNew => self.with_agent(|host, _| {
+                host.new_session(out);
+            }),
             Command::AgentDecide(answer) => self.with_agent(|host, c| host.decide(c, answer, docs, out)),
             Command::AgentAnswer(answer) => self.with_agent(|host, c| host.answer(c, answer, docs, out)),
             Command::AgentModel(model) => self.with_agent(|host, _| host.set_model(model)),
@@ -945,11 +950,12 @@ impl Core {
             Command::GitMerge => self.git_merge(docs, out),
             Command::GitResolve { rel, anyway } => self.git_resolve(rel, anyway, docs, out),
             Command::GitAbortMerge => self.with_git(|host, c| host.abort_merge(c)),
-            Command::GitFetch => self.git_remote(crate::git::Doing::Fetch, docs, out),
-            Command::GitPush => self.git_remote(crate::git::Doing::Push, docs, out),
-            Command::GitPull => self.git_remote(crate::git::Doing::Pull, docs, out),
+            Command::GitFetch => self.git_remote(crate::git::Doing::Fetch, None, docs, out),
+            Command::GitPush => self.git_remote(crate::git::Doing::Push, None, docs, out),
+            Command::GitPull => self.git_remote(crate::git::Doing::Pull, None, docs, out),
             Command::GitCancel => self.with_git(|host, c| host.cancel(c)),
             Command::GitSuggest => self.with_git(|host, c| host.suggest(c, true)),
+            Command::GitChat { about } => self.git_chat(about, docs, out),
             Command::GitSignIn { host, user, secret } => self.git_sign_in(host, user, secret, out),
             Command::GitSignOut { host } => self.git_sign_out(host, out),
             Command::GitSetRemote { url } => self.with_git(|host, c| host.set_remote(c, url)),

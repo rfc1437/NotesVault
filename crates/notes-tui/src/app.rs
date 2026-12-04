@@ -89,6 +89,9 @@ pub enum Question {
     Restore { rel: PathBuf, snap: PathBuf, ts: i64, shown: Rc<String> },
     /// give up the merge that is going on
     AbortMerge,
+    /// git could not do something (`Effect::GitProblem`: what was being done, why not):
+    /// ask the agent about it (yes), or close this (no)
+    GitProblem { title: String, detail: String },
 }
 
 /// Where an entry of a sidebar list leads.
@@ -244,6 +247,9 @@ pub struct App {
     /// a remote asked who is there while a prompt or a picker was open: the user is asked
     /// to sign in at this host once that is closed (nothing typed there is taken away)
     pub git_sign_in_due: Option<String>,
+    /// git could not do something while the user was at something else (another question,
+    /// the palette): they are told once that is over — (what was being done, why not)
+    pub git_problem_due: Option<(String, String)>,
     /// the search of the left sidebar, whether it is typed into, the result selected
     pub search: Field,
     pub search_typing: bool,
@@ -370,6 +376,7 @@ impl App {
             git_edits: 0,
             git_asked_at: 0,
             git_sign_in_due: None,
+            git_problem_due: None,
             search: Field::default(),
             search_typing: false,
             search_sel: 0,
@@ -1256,6 +1263,10 @@ impl App {
             }
             Some(Overlay::Ask(q)) => {
                 let q = q.clone();
+                // (a problem of git's with no agent to ask about it: there is no yes to it)
+                if a == Act::Confirm(true) && matches!(q, Question::GitProblem { .. }) && !self.core.agent.as_ref().is_some_and(|agent| agent.ready()) {
+                    return;
+                }
                 if matches!(a, Act::Confirm(_) | Act::Escape) {
                     self.overlay = None;
                 }
@@ -1264,6 +1275,7 @@ impl App {
                         Question::RemoveProp(rel, key) => self.run(Command::SetProperty { rel, key, value: None }),
                         Question::Restore { rel, snap, ts, shown } => self.restore(rel, snap, ts, &shown),
                         Question::AbortMerge => self.run(Command::GitAbortMerge),
+                        Question::GitProblem { title, detail } => self.run(Command::GitChat { about: Some((title, detail)) }),
                     }
                 }
                 return;
@@ -2497,6 +2509,12 @@ impl App {
             self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(host), field: Field::default(), error: None }));
             self.dirty = true;
         }
+        if self.overlay.is_none()
+            && let Some((title, detail)) = self.git_problem_due.take()
+        {
+            self.overlay = Some(Overlay::Ask(Question::GitProblem { title, detail }));
+            self.dirty = true;
+        }
         // a diff tab is in sight: what it shows is read for it, and again once the file or
         // the repository changed; and what was read for a tab that is closed is let go
         if let Tab::Diff { rel, rev } = self.core.ws.tab()
@@ -2566,6 +2584,9 @@ impl App {
             }
             match e {
                 Effect::Error { msg, file } => self.msg = Some(Msg { text: msg, error: true, file, until: None, settings: false }),
+                // (asked once nothing else is: `tick`. The last one there was, where more
+                // than one came meanwhile.)
+                Effect::GitProblem { title, detail } => self.git_problem_due = Some((title, detail)),
                 Effect::SettingsError(msg) => self.msg = Some(Msg { text: msg, error: true, file: None, until: None, settings: true }),
                 Effect::Written(rel) => {
                     if self.msg.as_ref().is_some_and(|m| m.file.as_deref() == Some(rel.as_path())) {
@@ -2650,6 +2671,11 @@ impl App {
                     self.views.clear();
                     // (and who was to be asked to sign in was asked for the last one's remote)
                     self.git_sign_in_due = None;
+                    // (nor is a problem of its repository told, or asked about, here)
+                    self.git_problem_due = None;
+                    if matches!(&self.overlay, Some(Overlay::Ask(Question::GitProblem { .. }))) {
+                        self.overlay = None;
+                    }
                     // (the message that was typed or suggested was for its repository)
                     (self.git_message, self.git_suggested, self.git_asked_at) = (String::new(), None, self.git_edits);
                     if matches!(&self.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit | Ask::GitName | Ask::GitEmail(_) | Ask::GitRemote | Ask::GitUser(_) | Ask::GitSecret { .. }, .. }))) {

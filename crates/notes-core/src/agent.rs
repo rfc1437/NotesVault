@@ -47,6 +47,8 @@ pub trait Host: std::any::Any {
     /// message waits for its end. Nothing happens where it cannot be sent (no endpoint, one
     /// out of reach).
     fn send(&mut self, core: &mut Core, text: String, note: Option<std::path::PathBuf>, line: Option<usize>, selection: String);
+    /// A message can be sent: an endpoint is set up, and not known to be out of reach.
+    fn ready(&self) -> bool;
     /// Stop the turn that runs.
     fn stop(&mut self);
     /// Keep now what was said and is not kept yet, with no later try to wait for (the app
@@ -56,8 +58,8 @@ pub trait Host: std::any::Any {
     /// The last try to keep what was said failed, and none went through since.
     fn unkept(&self) -> bool;
     /// Start a new session. The one there is stays kept; where it cannot be kept, it stays
-    /// the one there is, and the user is told (`out`).
-    fn new_session(&mut self, out: &mut Vec<Effect>);
+    /// the one there is, and the user is told (`out`). Whether there is a new one.
+    fn new_session(&mut self, out: &mut Vec<Effect>) -> bool;
     /// The user's word on the change the agent asks for.
     fn decide(&mut self, core: &mut Core, answer: Answer, docs: &mut dyn Docs, out: &mut Vec<Effect>);
     /// The user's answer to what the agent's code asks them.
