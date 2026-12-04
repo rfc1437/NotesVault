@@ -136,50 +136,14 @@ impl Book {
 pub mod fixture {
     /// A zip archive of `files` (name, content), stored as they are.
     pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
-        fn crc(data: &[u8]) -> u32 {
-            let mut c = !0u32;
-            for b in data {
-                c ^= u32::from(*b);
-                for _ in 0..8 {
-                    c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-                }
-            }
-            !c
-        }
-        let (mut out, mut dir) = (vec![], vec![]);
+        use std::io::Write;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         for (name, data) in files {
-            let at = out.len() as u32;
-            // version, flags, method (stored), time, date, crc, sizes, name length, extra length
-            let mut head = vec![];
-            for v in [20u16, 0, 0, 0, 0x21] {
-                head.extend(v.to_le_bytes());
-            }
-            for v in [crc(data), data.len() as u32, data.len() as u32] {
-                head.extend(v.to_le_bytes());
-            }
-            head.extend((name.len() as u16).to_le_bytes());
-            head.extend(0u16.to_le_bytes());
-            out.extend(b"PK\x03\x04");
-            out.extend(&head);
-            out.extend(name.as_bytes());
-            out.extend(*data);
-            dir.extend(b"PK\x01\x02");
-            dir.extend(20u16.to_le_bytes());
-            dir.extend(&head);
-            // comment length, disk, internal and external attributes, where the file starts
-            dir.extend([0u8; 2 + 2 + 2 + 4]);
-            dir.extend(at.to_le_bytes());
-            dir.extend(name.as_bytes());
+            out.start_file(*name, stored).expect("a fixture entry starts");
+            out.write_all(data).expect("a fixture entry is written");
         }
-        let (at, n) = (out.len() as u32, files.len() as u16);
-        out.extend(&dir);
-        out.extend(b"PK\x05\x06\0\0\0\0");
-        out.extend(n.to_le_bytes());
-        out.extend(n.to_le_bytes());
-        out.extend((dir.len() as u32).to_le_bytes());
-        out.extend(at.to_le_bytes());
-        out.extend([0u8; 2]);
-        out
+        out.finish().expect("a fixture archive ends").into_inner()
     }
 
     /// An `xlsx` workbook of `sheets` (name, rows of cells). A cell that reads as a number
