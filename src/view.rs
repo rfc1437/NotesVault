@@ -365,24 +365,29 @@ impl eframe::App for App {
         if self.right {
             egui::Panel::right("right").default_size(280.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side).inner_margin(10.0)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline"), (RightView::Agent, "agent", "Agent")] {
+                    for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline"), (RightView::Agent, "agent", "Agent"), (RightView::Git, "git", "Git")] {
                         if icon_btn(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p) {
                             self.right_view = v;
                         }
                     }
                 });
                 ui.add_space(6.0);
-                let cur = match self.tab() {
-                    Tab::Note(c) => self.core.vault.note(&c).cloned(),
-                    _ => None,
-                };
                 // (the agent lays out its own: a session that scrolls over a field that stays)
                 if self.right_view == RightView::Agent {
                     let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
                     return self.agent_view(ui, &vault, &p, &mut acts, false);
                 }
+                // (so does the list of changed files, of which only the rows in sight are made)
+                if self.right_view == RightView::Git {
+                    return self.git_view(ui, &p, &mut acts);
+                }
+                // (after the views that are about no note: the note is copied, and theirs are drawn every frame)
+                let cur = match self.tab() {
+                    Tab::Note(c) => self.core.vault.note(&c).cloned(),
+                    _ => None,
+                };
                 egui::ScrollArea::vertical().id_salt("right").auto_shrink(false).show(ui, |ui| match self.right_view {
-                    RightView::Agent => {}
+                    RightView::Agent | RightView::Git => {}
                     RightView::Backlinks => {
                         let Some(cur) = cur else { return };
                         let back = self.core.vault.backlinks(&cur.rel);

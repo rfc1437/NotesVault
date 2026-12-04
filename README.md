@@ -109,6 +109,8 @@ names the pages with the details.
 - A vault in a git repository shows what changed since the last commit: new, changed and
   conflicting files are coloured in the file list and the bookmarks, and so is a folder with
   changes inside. Git is built in; no `git` program is needed.
+- The Git panel of the right sidebar (**Git: Show changes** in the palette) lists them in
+  groups, deleted files included, under the branch and how far it is from its remote.
 
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax

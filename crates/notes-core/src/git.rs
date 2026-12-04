@@ -34,7 +34,45 @@ pub enum State {
     Failed(Problem),
 }
 
+/// How a line of what a panel says of the repository is meant (`State::summary`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// where the vault stands: its branch
+    Title,
+    /// a remark
+    Muted,
+    /// what asks for the user's eye: a merge that is going on, a repository that cannot be read
+    Warn,
+}
+
 impl State {
+    /// What a panel says of the repository above the list of changed files, line by line,
+    /// in the language of the interface: the branch, the branch it follows and how far the
+    /// two are apart (↑ commits here alone, ↓ commits there alone), a merge that is going
+    /// on, that nothing is changed; or why there is no list.
+    pub fn summary(&self) -> Vec<(Tone, String)> {
+        use crate::i18n::tr;
+        let said = |tone, text: &str| (tone, text.to_string());
+        match self {
+            State::Unknown => vec![said(Tone::Muted, tr("Reading the repository…"))],
+            State::NoRepo => vec![said(Tone::Muted, tr("This vault is not a git repository."))],
+            State::Failed(Problem::Other(why)) => vec![said(Tone::Warn, tr("The repository could not be read.")), said(Tone::Muted, why)],
+            State::Repo(repo) => {
+                let mut lines = vec![said(Tone::Title, repo.branch.as_deref().unwrap_or(tr("No branch (detached HEAD)")))];
+                if let Some(Upstream { name, ahead, behind }) = &repo.upstream {
+                    lines.push((Tone::Muted, format!("{name}  ↑{ahead} ↓{behind}")));
+                }
+                if repo.merging {
+                    lines.push(said(Tone::Warn, tr("A merge is in progress.")));
+                }
+                if repo.changes.is_empty() {
+                    lines.push(said(Tone::Muted, tr("No changes since the last commit.")));
+                }
+                lines
+            }
+        }
+    }
+
     /// The repository the vault is in, where it is in one that was read.
     pub fn repo(&self) -> Option<&Repo> {
         match self {
@@ -92,6 +130,17 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Which of the groups a panel lists the changed files in a change of this kind is of
+    /// (`GROUPS`): a renamed file stands with the changed ones.
+    pub fn group(self) -> usize {
+        match self {
+            Kind::Conflicted => 0,
+            Kind::Modified | Kind::Renamed => 1,
+            Kind::Added => 2,
+            Kind::Deleted => 3,
+        }
+    }
+
     /// The letter a change of this kind is marked with, as git's own lists mark it.
     pub fn letter(self) -> char {
         match self {
@@ -120,6 +169,23 @@ pub struct Changes {
     /// sorted by `rel`, each once: what is below a folder stands together, right after
     /// where the folder itself would stand
     files: Vec<FileChange>,
+    /// `files` as a panel lists them: by their groups (`GROUPS`), and by their paths in each
+    listed: Vec<usize>,
+    /// where each group begins in `listed`, and where the last ends
+    starts: [usize; GROUPS.len() + 1],
+}
+
+/// The groups a panel lists the changed files in, in their order: what each is called
+/// (`Kind::group` says which a change is of).
+pub const GROUPS: [&str; 4] = ["Conflicts", "Changes", "Added", "Deleted"];
+
+/// A row of the list of changed files as a panel shows it (`Changes::row`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Row<'a> {
+    /// the title of a group, and how many files it has
+    Group { title: &'static str, count: usize },
+    /// a file, and which of the files listed it is (`Changes::nth`)
+    File { change: &'a FileChange, nth: usize },
 }
 
 impl Changes {
@@ -127,7 +193,47 @@ impl Changes {
     pub fn new(mut files: Vec<FileChange>) -> Changes {
         files.sort_by(|a, b| a.rel.cmp(&b.rel));
         files.dedup_by(|later, first| later.rel == first.rel);
-        Changes { files }
+        // (here, once for a reading, on the thread that read: a panel that draws the list
+        // asks for the rows in sight and orders nothing)
+        let mut listed: Vec<usize> = (0..files.len()).collect();
+        listed.sort_by_key(|i| files[*i].kind.group());
+        let mut starts = [0; GROUPS.len() + 1];
+        for change in &files {
+            starts[change.kind.group() + 1] += 1;
+        }
+        for group in 0..GROUPS.len() {
+            starts[group + 1] += starts[group];
+        }
+        Changes { files, listed, starts }
+    }
+
+    /// How many rows the list of changed files has: a title for each group that has files,
+    /// and the files.
+    pub fn rows(&self) -> usize {
+        self.files.len() + self.starts.windows(2).filter(|of| of[0] < of[1]).count()
+    }
+
+    /// Row `k` of the list of changed files.
+    pub fn row(&self, mut k: usize) -> Option<Row<'_>> {
+        for (group, of) in self.starts.windows(2).enumerate().filter(|(_, of)| of[0] < of[1]) {
+            let count = of[1] - of[0];
+            match k {
+                0 => return Some(Row::Group { title: GROUPS[group], count }),
+                _ if k <= count => return Some(Row::File { change: &self.files[self.listed[of[0] + k - 1]], nth: of[0] + k - 1 }),
+                _ => k -= count + 1,
+            }
+        }
+        None
+    }
+
+    /// The file listed as number `nth` (of the files alone, the titles not counted).
+    pub fn nth(&self, nth: usize) -> Option<&FileChange> {
+        Some(&self.files[*self.listed.get(nth)?])
+    }
+
+    /// The row of the list the file listed as number `nth` stands in.
+    pub fn row_of(&self, nth: usize) -> usize {
+        nth + self.starts.windows(2).filter(|of| of[0] < of[1] && of[0] <= nth).count()
     }
 
     /// All of them, in the order of their paths.
@@ -216,5 +322,25 @@ mod tests {
         assert!(within("") && within("b") && within("b/c") && within("b-side"));
         assert!(!within("a.md") && !within("b/c/d.md") && !within("b-") && !within("c") && !within("a"));
         assert!(!Changes::default().within(Path::new("")) && Changes::default().is_empty());
+    }
+
+    /// The list of a panel has the files by their groups, each under its title and by its
+    /// path, a renamed file with the changed ones, and no title for a group without files.
+    #[test]
+    fn changes_are_listed_by_their_groups() {
+        let change = |rel: &str, kind| FileChange { rel: rel.into(), kind };
+        let changes = Changes::new(vec![change("z.md", Kind::Added), change("b.md", Kind::Renamed), change("a.md", Kind::Added), change("c.md", Kind::Conflicted), change("a/x.md", Kind::Modified)]);
+        let rows: Vec<String> = (0..changes.rows())
+            .map(|k| match changes.row(k).unwrap() {
+                Row::Group { title, count } => format!("{title} {count}"),
+                Row::File { change, nth } => format!("{nth} {} {}", change.kind.letter(), change.rel.display()),
+            })
+            .collect();
+        assert_eq!(rows, ["Conflicts 1", "0 ! c.md", "Changes 2", "1 M a/x.md", "2 R b.md", "Added 2", "3 A a.md", "4 A z.md"]);
+        assert_eq!(changes.row(changes.rows()), None);
+        for nth in 0..5 {
+            assert_eq!(changes.row(changes.row_of(nth)), Some(Row::File { change: changes.nth(nth).unwrap(), nth }));
+        }
+        assert_eq!((changes.nth(5), Changes::default().rows(), Changes::default().row(0)), (None, 0, None));
     }
 }

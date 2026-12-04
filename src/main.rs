@@ -10,6 +10,7 @@ mod canvas;
 mod complete;
 mod extras;
 mod files;
+mod git;
 mod icons;
 mod md;
 mod media;
@@ -190,6 +191,8 @@ enum RightView {
     Tags,
     /// the agent of the vault (`agent::agent_view`)
     Agent,
+    /// where the repository of the vault stands, and its changed files (`git::git_view`)
+    Git,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum PKind {
@@ -356,6 +359,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Agent: Toggle agent", String::new(), Act::ToggleAgent),
         ("Agent: Open session in tab", String::new(), Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: true })),
         ("Agent: Settings", String::new(), Act::AgentSettings),
+        ("Git: Show changes", String::new(), Act::RightView(RightView::Git)),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
         ("Open online documentation", String::new(), Act::Menu("docs")),
     ];

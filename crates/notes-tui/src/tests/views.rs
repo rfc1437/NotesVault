@@ -651,3 +651,119 @@ fn the_file_tree_shows_what_git_tells_changed() {
     let s = screen(&app);
     assert!(s.contains("Changed M") && s.contains("Same") && !s.contains("Same M"), "in the bookmarks:\n{s}");
 }
+
+/// An app on the vault of `d`, with what the worker read of its repository taken in.
+fn with_git(d: &Dir, w: u16, h: u16) -> (App, notes_git::test_hooks::Woken) {
+    let mut app = reopen(d, w, h);
+    let woken;
+    (app.core.wake, woken) = notes_git::test_hooks::waker();
+    notes_git::install(&mut app.core);
+    let now = Instant::now();
+    app.tick(now);
+    woken.wait();
+    app.tick(now);
+    (app, woken)
+}
+
+/// The git panel of the right sidebar says where the repository stands and lists the changed
+/// files by their groups — a group without files has no title — each with its letter, its
+/// name in the colour of its change and its folder; a file that is gone is listed here.
+/// Enter opens the file, and does nothing for one that is gone. A repository without
+/// changes, and a vault in none, say so. The palette shows the panel, and it is one of the
+/// views the sidebar goes through.
+#[test]
+fn the_git_panel_lists_the_changes() {
+    use crate::app::RightView;
+    use ratatui::style::Color;
+    let files = [("Welcome.md", "w\n"), ("Sub/Changed.md", "before\n"), ("Gone.md", "gone\n")];
+    let (d, _) = app("gitpanel", &files, 140, 30);
+    notes_git::test_hooks::init(&d.vault());
+    notes_git::test_hooks::commit(&d.vault());
+    fs::write(d.vault().join("Sub/Changed.md"), "after\n").unwrap();
+    fs::write(d.vault().join("Fresh.md"), "new\n").unwrap();
+    fs::remove_file(d.vault().join("Gone.md")).unwrap();
+    let (mut app, woken) = with_git(&d, 140, 30);
+
+    typ(&mut app, ":git: show<Enter>");
+    assert!(app.right && app.right_view == RightView::Git && app.focus == Focus::Right);
+    let s = screen(&app);
+    let at = |text: &str| s.find(text).unwrap_or_else(|| panic!("{text} is not on the screen:\n{s}"));
+    let order = ["trunk", "Changes  1", "M Changed.md", "Added  1", "A Fresh.md", "Deleted  1", "D Gone.md"].map(at);
+    assert!(order.is_sorted() && !s.contains("Conflicts"), "{s}");
+    assert!(s.lines().any(|l| l.contains("M Changed.md") && l.trim_end().ends_with("Sub")), "the folder of a file in one:\n{s}");
+    app.theme = Theme { color: true };
+    let b = buffer(&app);
+    for (name, colour) in [("M Changed.md", Color::Yellow), ("A Fresh.md", Color::Green), ("D Gone.md", Color::Red)] {
+        let (x, y) = find(&b, name).unwrap();
+        assert_eq!((b[(x, y)].fg, b[(x + 2, y)].fg), (colour, colour), "{name}");
+    }
+    app.theme = Theme { color: false };
+
+    // Enter opens the file selected; one that is gone has nothing to open
+    typ(&mut app, "j<Enter>");
+    assert_eq!(app.core.ws.current(), Some("Fresh.md".into()));
+    typ(&mut app, ":git: show<Enter>jj<Enter>");
+    assert!(app.core.ws.current() == Some("Fresh.md".into()) && app.msg.is_none(), "{}", screen(&app));
+
+    // one of the views of the sidebar, after the outline and before the backlinks again
+    app.right_view = RightView::Outline;
+    typ(&mut app, "l");
+    assert_eq!(app.right_view, RightView::Git);
+    typ(&mut app, "l");
+    assert_eq!(app.right_view, RightView::Backlinks);
+    typ(&mut app, "h");
+    assert_eq!(app.right_view, RightView::Git);
+
+    // all committed: nothing is listed, and the panel says so
+    notes_git::test_hooks::commit(&d.vault());
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    woken.wait();
+    app.tick(Instant::now());
+    let s = screen(&app);
+    assert!(s.contains("trunk") && s.contains("No changes since the last") && !s.contains("Changes  "), "{s}");
+
+    // a vault in no repository
+    let (plain, _) = super::app("gitpanel-plain", &[("Welcome.md", "w\n")], 140, 30);
+    let (mut app, _woken) = with_git(&plain, 140, 30);
+    typ(&mut app, ":git: show<Enter>");
+    assert!(screen(&app).contains("This vault is not a git"), "{}", screen(&app));
+}
+
+/// A list of changed files longer than the panel follows its selection, and a click picks
+/// the file under it.
+#[test]
+fn a_long_list_of_changes_scrolls() {
+    let names: Vec<String> = (0..60).map(|i| format!("N{i:02}.md")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "n\n")).collect();
+    let (d, _) = app("gitlong", &files, 140, 20);
+    notes_git::test_hooks::init(&d.vault());
+    let (mut app, _woken) = with_git(&d, 140, 20);
+    typ(&mut app, ":git: show<Enter>");
+    let s = screen(&app);
+    assert!(s.contains("Added  60") && s.contains("A N00.md") && !s.contains("A N59.md"), "{s}");
+    typ(&mut app, "G");
+    let s = screen(&app);
+    assert!(s.contains("A N59.md") && !s.contains("A N00.md"), "{s}");
+    // a click on the row of a file opens it
+    let b = buffer(&app);
+    let (x, y) = find(&b, "A N57.md").unwrap();
+    app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: x, row: y, modifiers: crossterm::event::KeyModifiers::NONE });
+    assert_eq!(app.core.ws.current(), Some("N57.md".into()));
+}
+
+/// Two changed files of one name are told apart in the Git panel: where the row is too
+/// narrow for a folder, its end is shown.
+#[test]
+fn changed_files_of_one_name_are_told_apart() {
+    let files = [("Welcome.md", "w\n"), ("Projects/Work/Alpha/Meeting notes.md", "a\n"), ("Projects/Work/Beta/Meeting notes.md", "b\n")];
+    let (d, _) = app("gitsame", &files, 80, 20);
+    notes_git::test_hooks::init(&d.vault());
+    let (mut app, _woken) = with_git(&d, 80, 20);
+    typ(&mut app, ":git: show<Enter>");
+    let s = screen(&app);
+    for folder in ["Alpha", "Beta"] {
+        assert!(s.lines().any(|l| l.contains("A Meeting") && l.trim_end().ends_with(folder)), "{folder}:\n{s}");
+    }
+}

@@ -4,7 +4,7 @@ A vault that is kept in a [git](https://git-scm.com) repository shows which of i
 changed since the last commit. Git is built into the app: no `git` program has to be
 installed.
 
-Nothing of this appears for a vault that is in no repository.
+For a vault that is in no repository nothing is coloured, and the Git panel says so.
 
 > [!note]
 > Git support is being built. For now the app shows what changed; committing and syncing are
@@ -25,6 +25,7 @@ The names of changed files are coloured in the file list and in the
 | Green | `A` | is new: not in the last commit, whether git was told of it or not |
 | Yellow | `M` | is changed |
 | Yellow | `R` | is renamed |
+| Red | `D` | is deleted (listed in the [Git panel](#the-git-panel) only) |
 | Pink (magenta in the terminal) | `!` | has a merge conflict |
 
 A folder is yellow while any file inside it is changed, open or closed, so a change deep in
@@ -37,7 +38,31 @@ difference, and a change that was undone again shows nothing. Files that the vau
 The colours follow the vault as you work: after a save, and after a commit, a checkout or a
 pull made with another program, the list is read again within a moment.
 
+## The Git panel
+
+The Git panel is a view of the right sidebar: select the branch icon at its top, or run
+**Git: Show changes** from the command palette.
+
+At the top it says where the repository stands:
+
+- the branch that is checked out, or that none is (a detached HEAD)
+- the branch it follows on the remote, with `↑` the number of commits you have that the
+  remote has not, and `↓` the number the remote has that you have not
+- that a merge is in progress, while one is
+
+Below are the changed files, in groups: **Conflicts**, **Changes** (changed and renamed
+files), **Added** and **Deleted**. A group without files is not shown. Each file has the
+letter and the colour of the table above, and the folder it is in after its name. Deleted
+files are listed here, since the file list no longer has them.
+
+Click a file to open it (`Ctrl`-click, `⌘`-click on a Mac: in a new tab). A deleted file has nothing to open.
+
+When nothing changed since the last commit, the panel says so.
+
 ## In the terminal
 
-The terminal app shows the same, in the terminal's own colours. Where colours are switched off
-(`NO_COLOR`), the letter of the table stands after the name instead: `Plan M`.
+The terminal app shows the same, in the terminal's own colours. The Git panel is the last
+view of the right sidebar (`B`, then `l` to go through the views), or **Git: Show changes**
+in the palette; `j`/`k` move over the files and `Enter` opens one. Where colours are switched off
+(`NO_COLOR`), the letter of the table stands after the name in the file list and the
+bookmarks instead: `Plan M`. In the Git panel the letter always stands before the name.

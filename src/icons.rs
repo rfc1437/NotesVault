@@ -172,6 +172,14 @@ pub fn draw(painter: &Painter, r: Rect, name: &str, c: Color32) {
             line(&[(0.0, -6.0), (0.0, 6.0)]);
             line(&[(-6.0, 0.0), (6.0, 0.0)]);
         }
+        "git" => {
+            // a branch: a line of commits, and one that leaves it
+            line(&[(-4.0, -3.3), (-4.0, 3.3)]);
+            painter.circle_stroke(p(-4.0, -5.2), 1.9, s);
+            painter.circle_stroke(p(-4.0, 5.2), 1.9, s);
+            painter.circle_stroke(p(4.5, -2.5), 1.9, s);
+            line(&[(4.5, -0.6), (4.5, 0.5), (2.0, 2.5), (-4.0, 2.5)]);
+        }
         "agent" => {
             // a speech bubble with a spark in it
             line(&[(-7.0, -6.0), (7.0, -6.0), (7.0, 3.5), (-1.0, 3.5), (-4.5, 7.0), (-4.5, 3.5), (-7.0, 3.5), (-7.0, -6.0)]);

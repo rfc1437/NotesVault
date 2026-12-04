@@ -241,7 +241,7 @@ fn panel_title(app: &App, title: &str, focused: bool) -> Span<'static> {
 }
 
 /// One row of a list, its style over the whole width.
-fn row(f: &mut Frame, area: Rect, k: usize, line: Line<'static>) {
+pub(crate) fn row(f: &mut Frame, area: Rect, k: usize, line: Line<'static>) {
     let r = Rect { y: area.y + k as u16, height: 1, ..area };
     f.render_widget(line, r);
 }
@@ -439,7 +439,7 @@ fn near(text: &str, q: &str, w: usize) -> String {
 }
 
 /// `text` in lines of `w` columns at most, broken at blanks (a word longer than that cut).
-fn wrap_words(text: &str, w: usize) -> Vec<String> {
+pub(crate) fn wrap_words(text: &str, w: usize) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     let mut cur = String::new();
     for word in text.split(' ') {
@@ -748,11 +748,16 @@ fn right(f: &mut Frame, app: &App, r: Rect) {
                 RightView::Outgoing => ("Outgoing", "→"),
                 RightView::Tags => ("Tags", "#"),
                 RightView::Outline => ("Outline", "≡"),
+                RightView::Git => ("Git", "±"),
             };
             (name, sign, *v == app.right_view)
         })
         .collect();
     f.render_widget(views_line(app, &views, focused, w), Rect { x: r.x + 1, height: 1, width: w, ..r });
+    // (the list of changed files is drawn line by line, not made as rows: `crate::git`)
+    if app.right_view == RightView::Git {
+        return crate::git::draw(f, app, list_area(r, false), focused);
+    }
     let rows = app.right_rows();
     let sel = app.right_sel_in(&rows);
     side_list(f, app, list_area(r, false), rows, sel, focused);
@@ -827,7 +832,7 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
 }
 
 /// `s` cut to `w` columns, with an ellipsis where it was cut.
-fn cut(s: &str, w: usize) -> String {
+pub(crate) fn cut(s: &str, w: usize) -> String {
     if s.width() <= w {
         return s.to_string();
     }

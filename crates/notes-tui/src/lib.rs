@@ -11,6 +11,7 @@ mod base;
 mod docs;
 mod draw;
 mod editor;
+mod git;
 mod pick;
 mod keys;
 mod read;

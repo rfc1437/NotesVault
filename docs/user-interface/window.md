@@ -61,7 +61,7 @@ Delete file. Other files show the entries that apply to them.
 
 ## Right sidebar
 
-Four views, chosen with the icons at its top:
+Its views, chosen with the icons at its top:
 
 | View | Shows |
 | --- | --- |
@@ -69,6 +69,8 @@ Four views, chosen with the icons at its top:
 | [Outgoing links](../linking/backlinks.md#outgoing-links) | The links in the current note |
 | [Tags](../editing/tags.md) | Every tag of the vault with the number of notes |
 | [Outline](../features/outline.md) | The headings of the current note |
+| [Agent](../features/agent.md) | The AI assistant of the vault |
+| [Git](../features/git.md) | The branch and the changed files of a vault in a git repository |
 
 ## Status bar
 

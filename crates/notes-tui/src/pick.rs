@@ -428,6 +428,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Files in the left sidebar", Act::ShowLeft(LeftView::Files)),
         ("Bookmarks in the left sidebar", Act::ShowLeft(LeftView::Bookmarks)),
         ("Outline in the right sidebar", Act::ToggleOutline),
+        ("Git: Show changes", Act::ShowGit),
         ("Read the vault again", Act::Cmd(Command::Reload)),
         ("Save now", Act::Save),
         ("Show the keys", Act::Help),

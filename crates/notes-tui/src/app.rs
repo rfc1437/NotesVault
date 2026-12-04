@@ -58,9 +58,11 @@ pub enum RightView {
     Outgoing,
     Tags,
     Outline,
+    /// where the repository of the vault stands, and its changed files (`crate::git`)
+    Git,
 }
 
-pub const RIGHT_VIEWS: [RightView; 4] = [RightView::Backlinks, RightView::Outgoing, RightView::Tags, RightView::Outline];
+pub const RIGHT_VIEWS: [RightView; 5] = [RightView::Backlinks, RightView::Outgoing, RightView::Tags, RightView::Outline, RightView::Git];
 
 /// What is shown over everything else.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -641,6 +643,8 @@ impl App {
         };
         let mut out = vec![];
         match (self.right_view, cur) {
+            // (its list is not made as rows: `crate::git`)
+            (RightView::Git, _) => {}
             (RightView::Tags, _) => {
                 let tags = v.tags();
                 if tags.is_empty() {
@@ -737,6 +741,9 @@ impl App {
     }
 
     fn right_len(&self) -> usize {
+        if self.right_view == RightView::Git {
+            return self.git_files();
+        }
         self.right_rows().iter().filter(|r| r.go.is_some()).count()
     }
 
@@ -1280,6 +1287,11 @@ impl App {
             Act::Cmd(c) => self.command(c),
             Act::Palette(k) => self.open_picker(k),
             Act::ShowLeft(v) => self.show_left(v),
+            Act::ShowGit => {
+                (self.right, self.right_view, self.right_sel) = (true, RightView::Git, 0);
+                // (where the layout gives the sidebar room: `right_shown`)
+                self.focus = Focus::Right;
+            }
             Act::Bookmark => match self.selected() {
                 Some(p) if self.core.vault.folders.contains(&p) => self.note(tr("Only a file can be bookmarked.").to_string()),
                 Some(p) => {
@@ -1863,11 +1875,13 @@ impl App {
         match a {
             Act::Left | Act::Right => {
                 let i = RIGHT_VIEWS.iter().position(|v| *v == self.right_view).unwrap_or(0);
-                self.right_view = RIGHT_VIEWS[if a == Act::Right { (i + 1) % 4 } else { (i + 3) % 4 }];
+                let n = RIGHT_VIEWS.len();
+                self.right_view = RIGHT_VIEWS[if a == Act::Right { (i + 1) % n } else { (i + n - 1) % n }];
                 self.right_sel = 0;
             }
             Act::Enter | Act::EnterNewTab => {
-                if let Some(go) = App::go_of(self.right_rows(), self.right_sel) {
+                let go = if self.right_view == RightView::Git { self.git_go(self.right_sel) } else { App::go_of(self.right_rows(), self.right_sel) };
+                if let Some(go) = go {
                     self.side_go(go, a == Act::EnterNewTab);
                 }
             }
@@ -2210,7 +2224,9 @@ impl App {
             }
         } else if let Some(right) = a.right.filter(|r| r.contains(at)) {
             self.focus = Focus::Right;
-            if let Some(i) = draw::side_pick(self.right_rows(), draw::list_area(right, false), self.right_sel, y) {
+            let list = draw::list_area(right, false);
+            let picked = if self.right_view == RightView::Git { self.git_pick(list, y) } else { draw::side_pick(self.right_rows(), list, self.right_sel, y) };
+            if let Some(i) = picked {
                 self.right_sel = i;
                 self.right_act(Act::Enter);
             }

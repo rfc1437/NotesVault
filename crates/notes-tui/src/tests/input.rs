@@ -119,12 +119,14 @@ fn the_right_sidebar_lists_backlinks_and_the_outline() {
     assert_eq!((app.right, app.focus, app.right_view), (true, Focus::Right, RightView::Backlinks));
     assert_eq!(app.backlinks().iter().map(|b| b.0.as_str()).collect::<Vec<_>>(), ["Other", "Welcome"]);
     assert!(screen(&app).contains("Linked mentions  2"));
-    typ(&mut app, "h");
+    // (the view before the first is the last one, git's; the outline is the one before that)
+    typ(&mut app, "hh");
     assert_eq!(app.right_view, RightView::Outline);
     typ(&mut app, "j<Enter>");
     let row = app.page().unwrap().row_of(app.outline()[1].2);
     assert!(row > 0 && app.view().scroll == row.min(app.page().unwrap().lines.len() - app.main_size().1));
-    typ(&mut app, "l<Enter>");
+    // (over git's view to the first again)
+    typ(&mut app, "ll<Enter>");
     assert_eq!(app.core.ws.tab(), note("Other.md"));
     typ(&mut app, "O");
     assert_eq!((app.right, app.right_view), (true, RightView::Outline));

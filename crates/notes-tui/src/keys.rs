@@ -46,6 +46,8 @@ pub enum Act {
     ToggleRight,
     /// show the right side panel on its outline (hide it when it shows that already)
     ToggleOutline,
+    /// the right sidebar shows what git tells of the vault
+    ShowGit,
     Up,
     Down,
     HalfUp,
@@ -286,7 +288,7 @@ impl Ctx {
             Ctx::Editor(Vim::Insert) => Some("All other keys type, Backspace and the arrows as usual. Yanks go to the system clipboard (OSC 52); the terminal pastes. One insert is one undo step and one change for ., with what Enter, Tab and the completion did in it."),
             Ctx::Editor(Vim::Visual) => Some("All other keys are vim's: the motions, a text object to select (iw ap i( …), o to the other end, v V, then d x c s y > < ~ u U J r p (X D C S Y: whole lines)."),
             Ctx::Move => Some("In every list and view that is not typed into: the file tree, the search results, the bookmarks, the right sidebar, the note, a base, the file recovery, this help. h and l are left and right as each place has them (below). Where a line is typed into, no letter moves: Ctrl-j Ctrl-k (or Ctrl-n Ctrl-p, ↓ ↑) and Ctrl-f Ctrl-b do."),
-            Ctx::Right => Some("Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline."),
+            Ctx::Right => Some("Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline, Git (the changed files)."),
             Ctx::Picker | Ctx::Query | Ctx::Find => Some("All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w as in a shell."),
             Ctx::Prompt => Some("All other keys type: Backspace or Ctrl-h, Delete, Ctrl-d, ← →, Home, End, Ctrl-a, Ctrl-e, Ctrl-u, Ctrl-w, Ctrl-k as in a shell."),
             Ctx::Base => Some("Read-only. The rows move as everywhere, h and l are the columns."),
