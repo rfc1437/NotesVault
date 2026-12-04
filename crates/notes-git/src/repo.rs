@@ -54,14 +54,15 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     // (the remote that is spoken to: the one the branch follows, else `origin` — by its
     // address without what signs in there, which is for nobody to read)
     let named = head.symbolic_target_bytes().and_then(|branch| std::str::from_utf8(branch).ok()).and_then(|branch| followed(repo, branch)).map_or_else(|| "origin".to_string(), |(remote, _)| remote);
-    let remote = repo.find_remote(&named).ok().and_then(|remote| remote.url().ok().map(shown));
+    let url = repo.find_remote(&named).ok().and_then(|remote| remote.url().ok().map(str::to_string));
+    let (remote, remote_host) = (url.as_deref().map(shown), url.as_deref().and_then(site));
     let changes = changes(repo, &root, &prefix)?;
     let lfs = [root.join(".gitattributes"), root.join(&prefix).join(".gitattributes"), repo.path().join("info/attributes")].iter().any(|at| uses_lfs(at));
     // (a merge is of the whole repository: what it left in conflict outside the vault is no
     // file of the vault's, and is told by the path git has for it)
     let index = repo.index()?;
     let conflicts_outside = conflicts(&index).into_iter().filter(|path| !held(&root, path).starts_with(&prefix)).map(|path| notes_core::paths::rel_str(&path)).collect();
-    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, lfs, merging, conflicts_outside, changes })))
+    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, conflicts_outside, changes })))
 }
 
 /// The branch of a remote that the branch `local` (`refs/heads/…`) follows, and how far the
@@ -1321,6 +1322,39 @@ pub(crate) fn shown(url: &str) -> String {
         (Some((how, _)), Some((_, host, after))) => format!("{how}://{host}{after}"),
         _ => url.to_string(),
     }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+/// A test talks to a server of its own on this machine, which has no certificate
+/// (`crate::test_hooks::Server`): `http://` to this machine is spoken as `https://` is.
+pub(crate) static PLAIN_HTTP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the address `url` is one of a remote that is signed in at: `https://` alone —
+/// what signs in is sent over no other line.
+pub(crate) fn signed_in_at(url: &str) -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if PLAIN_HTTP.load(std::sync::atomic::Ordering::Relaxed) && ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"].iter().any(|own| shown(url).starts_with(own)) {
+        return true;
+    }
+    url.get(..8).is_some_and(|how| how.eq_ignore_ascii_case("https://"))
+}
+
+/// The host of the address `url` as a sign-in is kept for it: with its port where the
+/// address names another than the usual one (another port is another server), in small
+/// letters. None: it is no
+/// address that is signed in at (`signed_in_at`), or has no host.
+pub(crate) fn site(url: &str) -> Option<String> {
+    let (_, host, _) = address(url).filter(|_| signed_in_at(url))?;
+    // (the port every such address has unsaid is not said here either: one name for a
+    // host, however its address is written)
+    let usual = if url.get(..5).is_some_and(|how| how.eq_ignore_ascii_case("http:")) { ":80" } else { ":443" };
+    let host = host.to_ascii_lowercase();
+    Some(host.strip_suffix(usual).filter(|name| !name.contains(':') || name.ends_with(']')).unwrap_or(&host).to_string()).filter(|host| !host.is_empty())
+}
+
+/// The account of the password store that what signs in at `site` is kept under.
+pub(crate) fn account(site: &str) -> String {
+    format!("git:{site}")
 }
 
 /// The host of the address `url`, without its port; empty where it has none.

@@ -107,6 +107,9 @@ pub struct Repo {
     /// it keeps files with Git LFS (its `.gitattributes` says `filter=lfs`), which the app
     /// cannot do: such files are not committed here
     pub lfs: bool,
+    /// the host of that remote as a sign-in is kept for it (with its port, where the
+    /// address names one), where it is one that is signed in at (`https://`)
+    pub remote_host: Option<String>,
     /// a merge was begun and is not concluded: the files that conflict are among `changes`
     /// (`Kind::Conflicted`), and the next commit concludes it
     pub merging: bool,
@@ -579,9 +582,11 @@ pub enum Problem {
     /// a commit needs to say who made it, and git is not told a name and an e-mail address
     /// (`Host::identify` tells it, for this repository)
     NoIdentity,
-    /// the remote at `host` asks who is there, and was told nothing it takes (G11, G12:
-    /// signing in)
-    NeedsAuth { host: String },
+    /// the remote at `host` (with its port, where its address names one) asks who is there,
+    /// and was told nothing it takes: the user is asked to sign in (`Host::sign_in`), and
+    /// what was asked of the remote is done again. `rejected`: a sign-in that is kept for
+    /// that host was offered, and the remote did not take it (it is kept all the same).
+    NeedsAuth { host: String, rejected: bool },
 }
 
 impl Problem {
@@ -590,7 +595,8 @@ impl Problem {
         match self {
             Problem::Other(why) => why.clone(),
             Problem::NoIdentity => crate::i18n::tr("Git does not know your name and e-mail address yet: a commit says who made it.").to_string(),
-            Problem::NeedsAuth { host } => crate::i18n::tr("“{}” asks you to sign in, which the app cannot do yet. Use a remote that needs no sign-in, or your git tool.").replace("{}", host),
+            Problem::NeedsAuth { host, rejected: false } => crate::i18n::tr("“{}” asks you to sign in.").replace("{}", host),
+            Problem::NeedsAuth { host, rejected: true } => crate::i18n::tr("The sign-in that is kept for “{}” was not accepted. Sign in again.").replace("{}", host),
         }
     }
 }
@@ -614,6 +620,10 @@ pub enum Doing {
     Push,
     /// what the remote has is fetched, and the upstream merged (`Merge`)
     Pull,
+    /// what signs in at a remote is put into the password store
+    SignIn,
+    /// what signs in at a remote is taken out of the password store
+    SignOut,
 }
 
 impl Doing {
@@ -704,6 +714,11 @@ pub enum Outcome {
     /// the user gave it up (`Host::cancel`): nothing was merged, nothing sent that the remote
     /// took
     Cancelled,
+    /// what signs in at `host` is kept (`place`: where); what failed for the want of it,
+    /// where something did, is done again
+    SignedIn { host: String, place: crate::secrets::Place },
+    /// no sign-in is kept for `host` any more
+    SignedOut { host: String },
     /// it could not be done, and nothing was changed by it (`Doing`: what)
     Failed(Doing, Problem),
 }
@@ -726,8 +741,28 @@ impl Outcome {
             Outcome::NothingToPush => tr("Nothing to push: the remote has all of this branch.").to_string(),
             Outcome::PushRejected => tr("Not pushed: the remote has commits this branch does not have. Pull them first, then push again.").to_string(),
             Outcome::Cancelled => tr("Cancelled.").to_string(),
+            Outcome::SignedIn { host, place: crate::secrets::Place::System } => tr("The sign-in for “{}” is kept in the system's password store.").replace("{}", host),
+            Outcome::SignedIn { host, place: crate::secrets::Place::Settings } => tr("This system has no password store: the sign-in for “{}” is kept in settings.json, readable by anyone who can read your files.").replace("{}", host),
+            Outcome::SignedOut { host } => tr("The sign-in for “{}” is forgotten.").replace("{}", host),
             _ => return None,
         })
+    }
+}
+
+/// Whether the git host `host` (as a sign-in is kept for it) is GitHub's: github.com, a
+/// GitHub Enterprise in the cloud (`….ghe.com`), or one that calls itself so.
+pub fn is_github(host: &str) -> bool {
+    let name = host.rsplit_once(':').map_or(host, |(name, port)| if port.bytes().all(|b| b.is_ascii_digit()) { name } else { host }).to_ascii_lowercase();
+    name == "github.com" || name.ends_with(".ghe.com") || name.contains("github")
+}
+
+/// What the user is told of signing in at `host`, in English (a key of `crate::i18n::tr`):
+/// for GitHub that a personal access token is what it takes, and what that needs.
+pub fn sign_in_hint(host: &str) -> &'static str {
+    if is_github(host) {
+        "GitHub takes no account password here: use a personal access token as the password, with any user name or none. For a private repository it needs the “repo” scope (classic token) or “Contents: read and write” (fine-grained token), and your organisation may ask you to authorise it for SSO."
+    } else {
+        "Your user name and password, or an access token as the password where the host gives out those."
     }
 }
 
@@ -744,6 +779,8 @@ pub fn failure_title(doing: Doing) -> &'static str {
         Doing::Fetch => "Nothing was fetched.",
         Doing::Push => "Nothing was pushed.",
         Doing::Pull => "Nothing was pulled.",
+        Doing::SignIn => "The sign-in could not be kept.",
+        Doing::SignOut => "The sign-in could not be forgotten.",
     }
 }
 
@@ -830,6 +867,13 @@ pub trait Host: std::any::Any {
     fn pull(&mut self, core: &Core);
     /// Give up what is being fetched or sent, as soon as git can be told.
     fn cancel(&mut self, core: &Core);
+    /// Keep `user` and `secret` as what signs in at the remote at `host` (as
+    /// `Problem::NeedsAuth` names it), in the system's password store, on a thread of its
+    /// own. What was asked of that remote last and failed for the want of a sign-in is
+    /// asked again then, as it would be asked afresh.
+    fn sign_in(&mut self, core: &Core, host: String, user: String, secret: crate::secrets::Secret);
+    /// Forget what signs in at `host`.
+    fn sign_out(&mut self, core: &Core, host: String);
     /// How far that is, while one of them is being done.
     fn progress(&self) -> Option<&Progress>;
     /// What of those is being done.
@@ -907,6 +951,38 @@ impl Core {
                 _ => host.fetch(c),
             });
         }
+    }
+
+    /// Sign in at `host` (`Command::GitSignIn`; none: the host of the remote of the
+    /// repository) with `user` and `secret`.
+    pub(crate) fn git_sign_in(&mut self, host: Option<String>, user: String, secret: crate::secrets::Secret, out: &mut Vec<Effect>) {
+        match host.or_else(|| self.git_remote_host()) {
+            // (the name and the secret are kept as two lines: neither has a line break)
+            Some(_) if user.contains(['\n', '\r']) || secret.expose().contains(['\n', '\r']) => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("A user name and a password have no line breaks in them.").to_string()))),
+            Some(host) if !secret.is_empty() => self.with_git(|git, c| git.sign_in(c, host, user, secret)),
+            Some(_) => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("A password or token is needed to sign in.").to_string()))),
+            None => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()))),
+        }
+    }
+
+    /// Forget the sign-in for `host` (`Command::GitSignOut`; none: the host of the remote
+    /// of the repository).
+    pub(crate) fn git_sign_out(&mut self, host: Option<String>, out: &mut Vec<Effect>) {
+        match host.or_else(|| self.git_remote_host()) {
+            Some(host) => self.with_git(|git, c| git.sign_out(c, host)),
+            None => out.push(problem_effect(Doing::SignOut, &Problem::Other(crate::i18n::tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()))),
+        }
+    }
+
+    /// The host of the remote of the repository, as a sign-in is kept for it.
+    pub fn git_remote_host(&self) -> Option<String> {
+        self.git.as_ref()?.state().repo()?.remote_host.clone()
+    }
+
+    /// The git remotes a sign-in is kept for, by their hosts, each with whether the remote
+    /// refused it when it was last offered. Never what signs in.
+    pub fn git_signins(&self) -> Vec<(String, bool)> {
+        self.stored.git_signins.iter().map(|(host, refused)| (host.clone(), *refused)).collect()
     }
 
     /// How far a transfer to or from the remote is, while there is one (`Host::progress`).

@@ -289,6 +289,8 @@ enum Act {
     GitAsk(bool),
     /// the user is asked whether the merge that is going on is to be given up
     GitAbortAsk,
+    /// the user is asked to sign in at the remote of the repository
+    GitSignInAsk,
     /// show a file in the file list (open its folders, scroll to it)
     Reveal(PathBuf),
     ToggleStacked,
@@ -370,6 +372,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Git: Commit…", String::new(), Act::GitAsk(false)),
         ("Git: Set remote…", String::new(), Act::GitAsk(true)),
         ("Git: Abort merge", String::new(), Act::GitAbortAsk),
+        ("Git: Sign in…", String::new(), Act::GitSignInAsk),
         ("Git: Show file history", String::new(), Act::RightView(RightView::History)),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
         ("Open online documentation", String::new(), Act::Menu("docs")),
@@ -1460,6 +1463,7 @@ impl App {
             // repository was read is not given up unseen)
             Act::GitAbortAsk if self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => self.git_ui.abort = true,
             Act::GitAbortAsk => self.error = Some((crate::i18n::tr("No merge is in progress.").to_string(), None)),
+            Act::GitSignInAsk => self.ask_sign_in(),
             Act::Reveal(rel) => {
                 for a in rel.ancestors().skip(1) {
                     self.core.ws.collapsed.remove(a);

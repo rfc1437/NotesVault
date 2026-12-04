@@ -978,3 +978,17 @@ fn a_mention_completes_notes_and_scripts() {
     let sent = crate::message::compose(core, &format!("Explain {}", tidy[0].0), None, None, "");
     assert!(sent.contains("[The user attached `Scripts/tidy.py`:]") && sent.contains("import vault"), "{sent}");
 }
+
+/// The key that is kept in the password store is the agent's after a start: read from the
+/// store of the app's secrets, under the account it was always kept under (a key that was
+/// kept before that store kept other secrets too is found).
+#[test]
+fn the_key_that_was_kept_is_found_after_a_start() {
+    let mut app = App::new("key-kept");
+    key::store().set("agent-api-key", "sk-kept-before").unwrap();
+    key::store().set("git:example.invalid", "ann\nno-key-of-the-agent's").unwrap();
+    setup(&mut app.core);
+    app.until(Instant::now(), |agent| !matches!(agent.key_state, Some(KeyState::Reading)));
+    assert!(matches!(app.agent().key_state, Some(KeyState::Read { set: true, place: key::Place::System })));
+    assert_eq!((app.agent().key.as_str(), key::SERVICE, key::AGENT_KEY), ("sk-kept-before", "Notes Vault", "agent-api-key"));
+}

@@ -1397,3 +1397,93 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     }
     let _ = fs::remove_dir_all(&bare);
 }
+
+/// A remote that asks who is there is answered in two prompts: the user name, then the
+/// password or token, which is typed unseen (a dot for each letter). Left, what the remote
+/// said stays in the status bar; signed in, what failed is done again, and the sign-in is
+/// kept in the password store. It is asked for from the palette too, and forgotten from
+/// there. Nothing of the password is in anything that is shown.
+#[test]
+fn a_remote_that_asks_who_is_there_is_signed_in_at() {
+    use crate::pick::{Ask, Prompt};
+    use notes_core::git::{Doing, Outcome};
+    use notes_git::test_hooks::{commit, init, known, remote_url, server, tip};
+    const TOKEN: &str = "s3ntinel-t0ken";
+    let (d, _) = app("gitsignin", &[("Welcome.md", "w\n")], 140, 30);
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    let remote = server(Some(("ann", TOKEN)), Some(&tip(&d.vault())), None);
+    remote_url(&d.vault(), &remote.url("notes.git"));
+    let host = format!("127.0.0.1:{}", remote.port);
+    let (mut app, woken) = with_git(&d, 140, 30);
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    let came = |app: &App, of: &dyn Fn(&Outcome) -> bool| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| of(outcome));
+    let asked = |app: &App| if let Some(Overlay::Prompt(Prompt { ask, .. })) = &app.overlay { Some(ask.clone()) } else { None };
+    let said = |app: &App, text: &str, error: bool| app.msg.as_ref().is_some_and(|m| m.error == error && m.text.contains(text));
+
+    // a fetch: the remote asks, and so does the app — the name first
+    typ(&mut app, ":git: fetch<Enter>");
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Fetch, _))));
+    app.tick(Instant::now());
+    assert_eq!(asked(&app), Some(Ask::GitUser(host.clone())));
+    assert!(said(&app, "asks you to sign in", true) && screen(&app).contains("Your user name and password"), "{:?}\n{}", app.msg, screen(&app));
+    // left: what the remote said stays
+    typ(&mut app, "<Esc>");
+    assert!(app.overlay.is_none() && said(&app, &format!("Nothing was fetched. “{host}” asks you to sign in."), true), "{:?}", app.msg);
+
+    // from the palette: the name, then the password, unseen
+    typ(&mut app, ":git: sign in<Enter>");
+    assert_eq!(asked(&app), Some(Ask::GitUser(host.clone())));
+    typ(&mut app, "ann<Enter>");
+    assert_eq!(asked(&app), Some(Ask::GitSecret { host: host.clone(), user: "ann".into() }));
+    typ(&mut app, "<Enter>");
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { error: Some(_), .. }))), "a password first");
+    typ(&mut app, TOKEN);
+    let shown = format!("{} {:?}", screen(&app), app.overlay);
+    assert!(shown.contains(&"•".repeat(TOKEN.len())) && !shown.contains("s3ntinel") && !shown.contains("t0ken"), "{shown}");
+    typ(&mut app, "<Enter>");
+    assert!(app.overlay.is_none());
+    // signed in: the fetch that failed is done
+    until(&mut app, &|app| came(app, &|outcome| *outcome == Outcome::Fetched));
+    app.tick(Instant::now());
+    let shown = format!("{} {:?} {:?}", screen(&app), app.msg, app.core.git.as_ref().map(|git| git.state().clone()));
+    assert!(said(&app, "Fetched.", false) && !shown.contains("s3ntinel"), "{shown}");
+    assert_eq!(notes_core::secrets::store().get(&format!("git:{host}")).unwrap().as_deref(), Some("ann\ns3ntinel-t0ken"));
+
+    // forgotten, from the palette
+    typ(&mut app, ":git: sign out<Enter>");
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedOut { .. })));
+    app.tick(Instant::now());
+    assert!(said(&app, "is forgotten", false) && app.core.git_signins().is_empty(), "{:?}", app.msg);
+    assert_eq!(notes_core::secrets::store().get(&format!("git:{host}")).unwrap(), None);
+
+    // a remote that asks while something is typed elsewhere waits for that to be over:
+    // nothing typed is taken away
+    typ(&mut app, ":git: fetch<Enter>:git: set remote<Enter>half an addr");
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Fetch, _))));
+    app.tick(Instant::now());
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitRemote, field, .. })) if field.text == "half an addr"), "{:?}", app.overlay);
+    assert!(said(&app, "asks you to sign in", true));
+    typ(&mut app, "<Esc>");
+    app.tick(Instant::now());
+    assert_eq!(asked(&app), Some(Ask::GitUser(host.clone())));
+
+    // another vault is opened before the user was asked: they are not asked for the last
+    // one's remote there
+    typ(&mut app, "<Esc>:git: fetch<Enter>:git: set remote<Enter>half an addr");
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Fetch, _))));
+    app.tick(Instant::now());
+    assert!(app.git_sign_in_due.is_some());
+    let (other, _) = super::app("gitsignin-other", &[("Welcome.md", "w\n")], 140, 30);
+    let (_, fx) = app.core.switch_vault(other.vault(), &mut app.docs);
+    app.take_in(fx);
+    typ(&mut app, "<Esc>");
+    app.tick(Instant::now());
+    assert!(app.git_sign_in_due.is_none() && asked(&app).is_none(), "{:?}", app.overlay);
+}

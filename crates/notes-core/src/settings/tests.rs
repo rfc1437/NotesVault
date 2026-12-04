@@ -979,3 +979,42 @@ fn settings_that_hold_the_agents_key_are_their_owners_alone() {
     Store::at(&fresh.0).save(&s).unwrap();
     assert_eq!(mode(&fresh), 0o600);
 }
+
+/// A settings file that is kept aside (it could not be read whole) may hold a secret, as
+/// the file itself may on a system without a password store: the copy is its owner's alone
+/// to read, whatever the file was. And the settings do not print what they hold of secrets.
+#[cfg(unix)]
+#[test]
+fn secrets_in_the_settings_are_read_by_nobody_else() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = Dir::new("aside-private");
+    let mut s = Settings { agent_key: "sk-s3ntinel".into(), ..Settings::default() };
+    s.git_secrets.insert("git:example.invalid".into(), "ann\ns3ntinel-t0ken".into());
+    s.git_signins.insert("example.invalid".into(), false);
+    let shown = format!("{s:?}");
+    assert!(shown.contains("example.invalid") && !shown.contains("s3ntinel"), "{shown}");
+    // a file with those secrets and a field that cannot be read, readable by others
+    let torn = s.to_json().replacen("\"theme\":", "\"theme\": \"no number\", \"was\":", 1);
+    assert!(torn.contains("s3ntinel-t0ken") && torn.contains("no number"));
+    fs::write(d.0.join(FILE), &torn).unwrap();
+    fs::set_permissions(d.0.join(FILE), fs::Permissions::from_mode(0o644)).unwrap();
+    let Origin::Damaged { kept: Some(kept), .. } = Store::at(&d.0).load().1 else { panic!() };
+    assert_eq!(fs::read_to_string(&kept).unwrap(), torn);
+    assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+    // a copy that was kept aside before, readable by others, with the same in it: taken
+    // for the one, and its owner's alone from then on
+    fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
+    let Origin::Damaged { kept: Some(again), .. } = Store::at(&d.0).load().1 else { panic!() };
+    assert_eq!((again.clone(), fs::metadata(&again).unwrap().permissions().mode() & 0o777), (kept, 0o600));
+
+    // written and read back: both secrets are as they were, and the store that read them
+    // prints neither
+    let d = Dir::new("secrets-kept");
+    let mut store = Store::at(&d.0);
+    store.save(&s).unwrap();
+    assert!(!format!("{store:?}").contains("s3ntinel"), "{store:?}");
+    let mut store = Store::at(&d.0);
+    let (read, origin) = store.load();
+    assert_eq!((read.agent_key.expose(), read.git_secrets.get("git:example.invalid").map(|kept| kept.expose()), read.git_signins.get("example.invalid")), ("sk-s3ntinel", Some("ann\ns3ntinel-t0ken"), Some(&false)), "{origin:?}");
+    assert!(read == s && !format!("{store:?} {read:?}").contains("s3ntinel"), "{store:?}");
+}

@@ -17,6 +17,10 @@ timing-tests = []
 # Hooks for tests of the frontends: injected failures and counters in the file operations
 # and parsers. Never enabled in a release build.
 test-hooks = ["notes-content/test-hooks"]
+# The system's password store behind `secrets::store` (Keychain, Credential Manager, Secret
+# Service). For the programs that keep a secret — the agent's key, a git sign-in: the crates
+# that do ask for it. The program that runs scripts is built without, and links none of it.
+system-secrets = ["dep:keyring"]
 
 [lints]
 workspace = true
@@ -30,6 +34,8 @@ ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 yaml-rust2.workspace = true
+# The system's password store (`secrets`): only with `system-secrets`.
+keyring = { version = "4.2", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # where the shell has the roaming application data folder (`settings::storage_dir`); the

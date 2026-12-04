@@ -74,6 +74,11 @@ pub struct Git {
     /// every vault that is opened: a transfer of the last vault's is given up, and is told
     /// nothing through the next one's)
     cancel: Arc<AtomicBool>,
+    /// what the settings are told of sign-ins with the next frame (`Git::pump`: the list
+    /// of hosts, and what stands in for a password store). Of whichever vault it was
+    /// found out in: a sign-in is for a host, and is kept or forgotten whatever vault is
+    /// open by the time the password store has answered.
+    noted: Vec<Noted>,
     /// how often the repository was read (a test waits for the next reading by it)
     #[cfg(test)]
     readings: u64,
@@ -95,10 +100,42 @@ struct Change {
     /// files of the vault were written by git (a merge, or one given up): the vault is
     /// read again with the next frame (`Git::pump`), also where nothing watches its folder
     reread: bool,
+    /// what was asked of a remote last and ended for the want of a sign-in, and the host
+    /// that asked for it: asked again once a sign-in for that host is kept (`again`)
+    unsigned: Option<Unsigned>,
+    /// where what is being asked of a remote goes, as its thread told it apart
+    went: Option<net::Destination>,
+    /// a sign-in was kept: what waited for it is asked of the remote with the next frame,
+    /// as it would be asked afresh (`Git::pump`)
+    again: Option<(Doing, Option<net::Destination>)>,
     /// what became of the last one, and the number of that
     outcome: Option<(u64, Outcome)>,
     /// what is to be told of it with the next frame (`Git::pump`)
     tell: Vec<Effect>,
+}
+
+/// What was asked of a remote and ended for the want of a sign-in (`Change::unsigned`): it
+/// is asked again once the user signed in — for the branch and the remote it was asked
+/// for, and not where another branch is checked out or the remote is another by then.
+struct Unsigned {
+    doing: Doing,
+    /// the host that asked who is there
+    host: String,
+    /// where it went (`net::Destination`): asked again, it goes there or nowhere
+    went: Option<net::Destination>,
+}
+
+/// What the settings are told of a sign-in (`Change::noted`).
+enum Noted {
+    /// the store keeps the sign-in the settings held for the host; or the store could not
+    /// be asked to forget it: either way the settings hold none of it any more
+    Moved(String),
+    /// one is kept for the host; (some): in the settings themselves, as this
+    Kept(String, Option<notes_core::secrets::Secret>),
+    /// none is kept for the host any more
+    Forgotten(String),
+    /// the remote did not take the one that is kept for the host
+    Refused(String),
 }
 
 /// What needs to know who makes a commit.
@@ -188,6 +225,10 @@ impl Git {
     }
 
     fn take(&mut self, done: Done, wake: fn()) {
+        // (a kept sign-in the remote refused is marked as that, whichever vault is open)
+        if let Done::Changed { made: Err(Problem::NeedsAuth { host, rejected: true }), .. } = &done {
+            self.noted.push(Noted::Refused(host.clone()));
+        }
         match done {
             // (not what was read for a vault that was left meanwhile)
             Done::Status { visit, read: repo::Read { state, watch, head } } if visit == self.visit => {
@@ -253,6 +294,51 @@ impl Git {
                 self.change.pulled = Some(pulled);
             }
             Done::Fetched { .. } => {}
+            // A sign-in is kept, or forgotten: the settings are told (the list of hosts;
+            // the sign-in itself only where the system has no password store) — whichever
+            // vault is open by now. What was asked of that host in this vault and ended
+            // for the want of one is asked again.
+            Done::Kept { visit, doing, host, kept, placed } => {
+                match (&placed, doing) {
+                    (Ok(_), Doing::SignOut) => self.noted.push(Noted::Forgotten(host.clone())),
+                    // (the store could not be asked to forget: what the settings held of
+                    // it is out of them all the same, and the host stays listed)
+                    (Err(_), Doing::SignOut) => self.noted.push(Noted::Moved(host.clone())),
+                    (Ok(place), _) => self.noted.push(Noted::Kept(host.clone(), (*place == notes_core::secrets::Place::Settings).then_some(kept))),
+                    (Err(_), _) => {}
+                }
+                if visit != self.visit {
+                    return;
+                }
+                self.change.doing = None;
+                self.rev += 1;
+                let outcome = match placed {
+                    Ok(_) if doing == Doing::SignOut => {
+                        self.change.unsigned = None;
+                        Outcome::SignedOut { host }
+                    }
+                    Ok(place) => {
+                        self.change.again = self.change.unsigned.take().filter(|waits| waits.host == host && waits.went.is_some()).map(|waits| (waits.doing, waits.went));
+                        Outcome::SignedIn { host, place }
+                    }
+                    // (told as it is: where the store could not be asked to forget, it
+                    // may keep the sign-in, and give it out again)
+                    Err(why) => {
+                        let more = if doing == Doing::SignOut { format!(" {}", tr("The sign-in may still be used: try again when the password store can be reached.")) } else { String::new() };
+                        let problem = Problem::Other(format!("{} {why}{more}", tr("The password store could not be asked:")));
+                        self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                        Outcome::Failed(doing, problem)
+                    }
+                };
+                self.outcomes += 1;
+                self.change.outcome = Some((self.outcomes, outcome));
+            }
+            Done::Signs { visit, moved, went } => {
+                self.noted.extend(moved.into_iter().map(Noted::Moved));
+                if visit == self.visit {
+                    self.change.went = went;
+                }
+            }
             Done::Changed { visit, doing, made, who } if visit == self.visit => {
                 self.change.doing = None;
                 self.progress = None;
@@ -268,6 +354,15 @@ impl Git {
                     Err(problem) if doing == Doing::Identity && waits => {
                         self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
                         Outcome::NeedsIdentity { name: who.0, email: who.1 }
+                    }
+                    // The remote asks who is there: the frontend asks the user (its sign-in
+                    // dialog, for this outcome), and what was asked is asked again once
+                    // they said (`Host::sign_in`). A kept sign-in the remote refused is
+                    // marked as that, and kept.
+                    Err(Problem::NeedsAuth { host, rejected }) => {
+                        self.change.waits = None;
+                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take() });
+                        Outcome::Failed(doing, Problem::NeedsAuth { host, rejected })
                     }
                     Err(problem) => {
                         self.change.waits = None;
@@ -321,12 +416,16 @@ impl Git {
     }
 
     /// Fetch, push or pull (`doing`), on a thread of its own (`Worker::remote`).
-    fn remote(&mut self, core: &Core, doing: Doing) {
+    fn remote(&mut self, core: &Core, doing: Doing, expect: Option<net::Destination>) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         let (visit, cancel) = (self.visit, self.cancel.clone());
         cancel.store(false, Ordering::Relaxed);
+        // (which password store it is, and what the settings hold in place of one: asked
+        // on the thread that speaks to the remote, never here)
+        let in_settings = core.stored.git_secrets.iter().map(|(account, kept)| (account.clone(), kept.expose().to_string())).collect();
+        let signs = net::Signs::new(notes_core::secrets::store(), in_settings, expect);
         let started = match self.worker(core.wake) {
-            Some(worker) => worker.remote(doing, folder, visit, cancel),
+            Some(worker) => worker.remote(doing, folder, visit, cancel, signs),
             None => return,
         };
         if let Err(e) = started {
@@ -336,7 +435,26 @@ impl Git {
         self.change.doing = Some(doing);
         // (the merge of a pull may wait for who makes its commit, as every merge)
         self.change.waits = None;
+        // (what waited for a sign-in is this, or is asked for no more)
+        self.change.unsigned = None;
         self.progress = Some(Progress::default());
+        self.rev += 1;
+    }
+
+    /// What signs in at `host` is `kept` from now on (an empty one: nothing), as `doing`:
+    /// put into the password store on a thread of its own (`Worker::keep`).
+    fn keep(&mut self, core: &Core, doing: Doing, host: String, kept: notes_core::secrets::Secret) {
+        let (Some(_), None) = (&self.folder, self.change.doing) else { return };
+        let visit = self.visit;
+        let started = match self.worker(core.wake) {
+            Some(worker) => worker.keep(doing, host, kept, visit, notes_core::secrets::store()),
+            None => return,
+        };
+        if let Err(e) = started {
+            self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
+            return;
+        }
+        self.change.doing = Some(doing);
         self.rev += 1;
     }
 
@@ -442,6 +560,40 @@ impl Host for Git {
                     // (how far the branch is from what was fetched)
                     self.ask(core.wake);
                 }
+            }
+            out.append(&mut said);
+        }
+        // What the settings are told of sign-ins: the hosts one is kept for (never what
+        // signs in — but where the system has no password store, that stands in the
+        // settings in its place, in a file its owner alone can read).
+        for noted in self.noted.drain(..) {
+            match noted {
+                Noted::Kept(host, in_settings) => {
+                    let account = repo::account(&host);
+                    match in_settings {
+                        Some(kept) => drop(core.stored.git_secrets.insert(account, kept)),
+                        None => drop(core.stored.git_secrets.remove(&account)),
+                    }
+                    core.stored.git_signins.insert(host, false);
+                }
+                Noted::Forgotten(host) => {
+                    core.stored.git_secrets.remove(&repo::account(&host));
+                    core.stored.git_signins.remove(&host);
+                }
+                Noted::Moved(host) => drop(core.stored.git_secrets.remove(&repo::account(&host))),
+                Noted::Refused(host) => {
+                    core.stored.git_signins.entry(host).and_modify(|refused| *refused = true);
+                }
+            }
+        }
+        // What ended for the want of a sign-in, now that one is kept: asked again, as it
+        // would be asked afresh (before a pull, all that is typed is saved).
+        if let Some((doing, went)) = self.change.again.take() {
+            let mut said = vec![];
+            if doing != Doing::Pull || core.git_save_first(docs, &mut said) {
+                // (to where it went then, or nowhere: looked at on its thread, with the
+                // repository as it is set up by then)
+                self.remote(core, doing, went);
             }
             out.append(&mut said);
         }
@@ -594,15 +746,15 @@ impl Host for Git {
     }
 
     fn fetch(&mut self, core: &Core) {
-        self.remote(core, Doing::Fetch);
+        self.remote(core, Doing::Fetch, None);
     }
 
     fn push(&mut self, core: &Core) {
-        self.remote(core, Doing::Push);
+        self.remote(core, Doing::Push, None);
     }
 
     fn pull(&mut self, core: &Core) {
-        self.remote(core, Doing::Pull);
+        self.remote(core, Doing::Pull, None);
     }
 
     fn cancel(&mut self, _core: &Core) {
@@ -613,6 +765,14 @@ impl Host for Git {
             at.cancelling = true;
             self.rev += 1;
         }
+    }
+
+    fn sign_in(&mut self, core: &Core, host: String, user: String, secret: notes_core::secrets::Secret) {
+        self.keep(core, Doing::SignIn, host, notes_core::secrets::Secret::new(net::kept_as(&user, secret.expose())));
+    }
+
+    fn sign_out(&mut self, core: &Core, host: String) {
+        self.keep(core, Doing::SignOut, host, notes_core::secrets::Secret::default());
     }
 
     fn progress(&self) -> Option<&Progress> {

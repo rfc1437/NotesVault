@@ -6,7 +6,7 @@
 //! with `Problem::NeedsAuth`, at once. A certificate is checked as libgit2 checks it, and
 //! one that does not hold is never taken. The proxy is the one git or the system is set up
 //! with.
-use crate::repo::{Pulled, address, between, follow, follows, host, merged_into, place, refused, told, unlocked, unsigned, without_changes};
+use crate::repo::{Pulled, account, address, between, follow, follows, host, merged_into, place, refused, signed_in_at, site, told, unlocked, unsigned, without_changes};
 use git2::{ErrorClass, ErrorCode, Repository};
 use notes_core::git::{Outcome, Problem, Progress};
 use std::cell::{Cell, RefCell};
@@ -78,8 +78,123 @@ pub(crate) struct Wire<'a> {
     secrets: RefCell<Vec<String>>,
     /// what time it is (a test's own, in a test)
     clock: &'a dyn Fn() -> Instant,
-    /// the host that asked who is there
+    /// the host that asked who is there, and was told nothing (more) it takes
     asked: Cell<Option<String>>,
+    /// what signs in, and what was offered of it (`Signs`)
+    signs: RefCell<Signs>,
+    /// another address than the remote's asked who is there (the remote sent on to it):
+    /// its host, where that can be told (else empty)
+    elsewhere: Cell<Option<String>>,
+}
+
+/// What signs in at the remote one thing that is asked speaks to, and what was offered of
+/// it so far: a sign-in is offered to the remote's own host alone, once, and never again
+/// where the remote refused it.
+#[derive(Default)]
+pub(crate) struct Signs {
+    /// the password store (asked on this thread, which may wait for it); none: nobody
+    /// signs in (a test of a transfer alone)
+    store: Option<Box<dyn notes_core::secrets::Store + Send>>,
+    /// what the settings hold in place of that store, where the system has none: by account
+    in_settings: std::collections::BTreeMap<String, String>,
+    /// what this was asked for before, where it is asked again after a sign-in: it is
+    /// done only where it still goes to the same (`Wire::bound`)
+    expect: Option<Destination>,
+    /// where it goes, as it was told apart on this thread right before the remote was
+    /// spoken to
+    resolved: Option<Destination>,
+    /// the remote that is spoken to, as its address is set up (`Wire::at`)
+    origin: Option<Origin>,
+    /// every name and secret the remote was sent already, by libgit2 (those of its address)
+    /// or from here: none is sent a second time
+    offered: Vec<(String, String)>,
+    /// the kept sign-in is one of those, and the remote asked again
+    refused: bool,
+    /// what the settings are told afterwards (`settled`)
+    moved: Vec<String>,
+}
+
+/// Where something that is asked of a remote goes: told apart on the thread that asks,
+/// from the repository as it is set up at that moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Destination {
+    /// the branch that is checked out (empty: none)
+    branch: String,
+    /// the address that is spoken to — the one a push is sent to, for a push —, without
+    /// who signs in there
+    url: String,
+    /// the branch of the remote that is pushed to, or pulled (empty: a fetch of all)
+    theirs: String,
+    /// the whole address by a number that tells it from any other, who signs in there
+    /// included (another name in it may be another repository, where the remote goes by
+    /// who signs in) — and that shows nothing of it
+    whole: u64,
+}
+
+/// The remote that is spoken to, as its address says before anything of it is read anew.
+struct Origin {
+    /// its host as a sign-in is kept for it (`site`)
+    site: String,
+    /// how it is spoken to (`https`)
+    how: String,
+    /// its host as it may be written: as set up, as `site`, and with the usual port
+    hosts: Vec<String>,
+    /// the name that signs in there by the address, as it reads (`%41` read as `A`)
+    name: Option<String>,
+    /// who signs in by the address, as it may be written before the host: as set up, and
+    /// as it reads
+    signs: Vec<String>,
+}
+
+impl Origin {
+    /// Whether libgit2 asks for a sign-in at this very remote: `url` is its address, as
+    /// libgit2 writes it anew, and `name` the name libgit2 read out of that.
+    ///
+    /// libgit2 reads what is written with `%` in an address and writes the address anew
+    /// without it: a `/` or an `@` in the name or the password then looks like the end of
+    /// the host. So the host is not read out of `url`. It is the remote's where `url`
+    /// begins as this remote's address does in one of the ways it may be written, with the
+    /// same name read out of it; everything else is another address, and gets nothing.
+    fn is(&self, url: &str, name: Option<&str>) -> bool {
+        let Some(rest) = url.split_once("://").filter(|(how, _)| how.eq_ignore_ascii_case(&self.how)).map(|(_, rest)| rest) else { return false };
+        let at_host = |rest: &str| self.hosts.iter().any(|host| rest.get(..host.len()).is_some_and(|start| start.eq_ignore_ascii_case(host)) && rest[host.len()..].chars().next().is_none_or(|next| matches!(next, '/' | '?' | '#')));
+        match (&self.name, name) {
+            (None, None) => at_host(rest),
+            (Some(own), Some(name)) if own == name => self.signs.iter().any(|signs| rest.strip_prefix(signs.as_str()).and_then(|rest| rest.strip_prefix('@')).is_some_and(at_host)),
+            _ => false,
+        }
+    }
+}
+
+/// How often at most a sign-in is offered for one thing that is asked: libgit2 asks again
+/// whenever the remote refuses one.
+const OFFERS: usize = 3;
+
+impl Signs {
+    pub(crate) fn new(store: Box<dyn notes_core::secrets::Store + Send>, in_settings: std::collections::BTreeMap<String, String>, expect: Option<Destination>) -> Signs {
+        Signs { store: Some(store), in_settings, expect, ..Signs::default() }
+    }
+
+    /// The sign-in that is kept for the remote: (the name, the secret). What the settings
+    /// hold in the store's place where there is something, else what the store keeps.
+    /// Nothing is written here: a sign-in is moved from the settings into a store that
+    /// answers by signing in again, not by a fetch — which may be an app that was started
+    /// before another one kept a newer sign-in, and would put its old one over that.
+    fn kept(&mut self) -> Option<(String, String)> {
+        let site = self.origin.as_ref()?.site.clone();
+        let account = account(&site);
+        let kept = match self.in_settings.get(&account).filter(|kept| !kept.is_empty()) {
+            Some(kept) => kept.clone(),
+            None => self.store.as_ref()?.get(&account).ok()??,
+        };
+        kept.split_once('\n').map(|(name, secret)| (name.to_string(), secret.to_string()))
+    }
+}
+
+/// What is kept of a sign-in under its account: the name and the secret as one text.
+pub(crate) fn kept_as(user: &str, secret: &str) -> String {
+    // (a token alone signs in under any name; this one is what GitHub names for it)
+    format!("{}\n{secret}", if user.trim().is_empty() { "x-access-token" } else { user.trim() })
 }
 
 struct Told<'a> {
@@ -90,7 +205,85 @@ struct Told<'a> {
 
 impl<'a> Wire<'a> {
     pub(crate) fn new(folder: &'a Path, cancel: &'a AtomicBool, clock: &'a dyn Fn() -> Instant, report: &'a mut dyn FnMut(Progress)) -> Wire<'a> {
-        Wire { folder, cancel, clock, told: RefCell::new(Told { at: Progress::default(), throttle: Throttle::new(TOLD_EVERY), report }), stopped: Cell::new(false), sent: Cell::new(false), secrets: RefCell::new(vec![]), asked: Cell::new(None) }
+        Wire { folder, cancel, clock, told: RefCell::new(Told { at: Progress::default(), throttle: Throttle::new(TOLD_EVERY), report }), stopped: Cell::new(false), sent: Cell::new(false), secrets: RefCell::new(vec![]), asked: Cell::new(None), signs: RefCell::default(), elsewhere: Cell::new(None) }
+    }
+
+    /// What signs in at the remotes that are spoken to.
+    pub(crate) fn signing(self, signs: Signs) -> Wire<'a> {
+        Wire { signs: RefCell::new(signs), ..self }
+    }
+
+    /// What is known once all is done: (the hosts whose sign-in the settings held and the
+    /// store keeps now, where what was asked went).
+    pub(crate) fn settled(&self) -> (Vec<String>, Option<Destination>) {
+        let mut signs = self.signs.borrow_mut();
+        (std::mem::take(&mut signs.moved), signs.resolved.take())
+    }
+
+    /// What is asked goes from the branch `branch` to (or comes from) `theirs` at `url`,
+    /// as the repository is set up right now. Where it is asked again after a sign-in
+    /// (`Signs::expect`), that is where it went when the remote asked who is there — or
+    /// nothing is sent: a push that waited for a sign-in is not sent to another address,
+    /// or another branch, that was set up meanwhile.
+    fn bound(&self, branch: &str, url: &str, theirs: &str) -> Result<(), Problem> {
+        let whole = {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            url.hash(&mut hash);
+            hash.finish()
+        };
+        let goes = Destination { branch: branch.to_string(), url: crate::repo::shown(url), theirs: theirs.to_string(), whole };
+        let mut signs = self.signs.borrow_mut();
+        if signs.expect.as_ref().is_some_and(|expect| *expect != goes) {
+            return Err(refused("The remote or the branch is another than when you were asked to sign in: nothing was sent. The sign-in is kept; ask again for what you want."));
+        }
+        signs.resolved = Some(goes);
+        Ok(())
+    }
+
+    /// libgit2 asks who is there, for `url` (`name`: the name it read out of that address;
+    /// `how`: what the remote takes). The sign-in that is kept for the remote is offered —
+    /// to the remote itself alone (`Origin::is`: another address the remote sent on to
+    /// gets nothing, nor does a line that is not signed in at), once, and not where the
+    /// remote was sent that very name and secret already (libgit2 offers what the
+    /// remote's own address holds before it asks here).
+    ///
+    /// Asked again after that, the remote refused it: that is told (`Signs::refused`), and
+    /// what was asked of the remote ends (`asked`), as it does where nothing is kept.
+    fn sign_in(&self, url: &str, name: Option<&str>, how: git2::CredentialType) -> Result<git2::Cred, git2::Error> {
+        let nobody = || Err(git2::Error::from_str("the remote asks to sign in"));
+        let mut signs = self.signs.borrow_mut();
+        let Some(site) = signs.origin.as_ref().filter(|origin| origin.is(url, name)).map(|origin| origin.site.clone()) else {
+            // (which address it is, where that can be read without a doubt)
+            self.elsewhere.set(Some(site(url).filter(|_| name.is_none() && !url.contains('@')).unwrap_or_default()));
+            return nobody();
+        };
+        self.asked.set(Some(site));
+        if !how.contains(git2::CredentialType::USER_PASS_PLAINTEXT) || signs.offered.len() >= OFFERS {
+            return nobody();
+        }
+        match signs.kept() {
+            Some(kept) if !signs.offered.contains(&kept) => {
+                signs.offered.push(kept.clone());
+                // (and told to nobody, wherever it stands in what the remote says)
+                let mut secrets = self.secrets.borrow_mut();
+                secrets.push(kept.1.clone());
+                secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+                git2::Cred::userpass_plaintext(&kept.0, &kept.1)
+            }
+            // (the remote had it, and asks again: it did not take it)
+            Some(_) => {
+                signs.refused = true;
+                nobody()
+            }
+            None => nobody(),
+        }
+    }
+
+    /// What ended for the want of a sign-in at `host`: with whether the one that is kept
+    /// for it was offered and refused.
+    fn unsigned_at(&self, host: String) -> Problem {
+        Problem::NeedsAuth { host, rejected: self.signs.borrow().refused }
     }
 
     /// `tell`, as the answer to git's question whether the transfer goes on: where it does
@@ -138,6 +331,23 @@ impl<'a> Wire<'a> {
         secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
         secrets.dedup();
         *self.secrets.borrow_mut() = secrets;
+        // The remote, for who signs in there: its host is read here, out of the address as
+        // it is set up, and nowhere else (`Origin::is`). What the address itself holds to
+        // sign in is libgit2's to offer first, and counts as offered.
+        let mut signs = self.signs.borrow_mut();
+        (signs.origin, signs.offered) = (None, vec![]);
+        let (Some(site), Some((by, host, _)), Some((how, _))) = (site(url), address(url), url.split_once("://")) else { return };
+        let usual = if how.eq_ignore_ascii_case("http") { "80" } else { "443" };
+        let (name, password) = by.map_or((None, None), |by| by.split_once(':').map_or((Some(by), None), |(name, password)| (Some(name), Some(password))));
+        let read = by.map(|_| format!("{}{}", unescaped(name.unwrap_or_default()), password.map(|password| format!(":{}", unescaped(password))).unwrap_or_default()));
+        if let (Some(name), Some(password)) = (name, password) {
+            signs.offered.push((unescaped(name), unescaped(password)));
+        }
+        // (a host that is written in brackets, `[::1]`, is given back without them)
+        let written = [host.to_string(), site.clone(), format!("{site}:{usual}")];
+        let bare = written.iter().filter(|host| host.starts_with('[')).map(|host| host.replacen('[', "", 1).replacen(']', "", 1)).collect::<Vec<_>>();
+        let origin = Origin { hosts: written.into_iter().chain(bare).collect(), how: how.to_string(), name: name.map(unescaped), signs: by.map(str::to_string).into_iter().chain(read).collect(), site };
+        signs.origin = Some(origin);
     }
 
     /// The remote said `said` of its own work, of which the last line stands. Whether the
@@ -162,12 +372,8 @@ impl<'a> Wire<'a> {
         callbacks.transfer_progress(|now| self.go_on(|at| (at.objects, at.total, at.bytes) = (now.received_objects(), now.total_objects(), now.received_bytes())));
         // (what the remote says of its own work, of which the last line stands)
         callbacks.sideband_progress(|said| self.said(said));
-        // Nobody signs in here yet: the first time the remote asks, what was asked of it
-        // ends (an error from here ends it; libgit2 does not ask again).
-        callbacks.credentials(|url, _, _| {
-            self.asked.set(Some(host(url).to_string()));
-            Err(git2::Error::from_str("the remote asks to sign in"))
-        });
+        // (an error from here ends what was asked of the remote: libgit2 does not ask again)
+        callbacks.credentials(|url, name, how| self.sign_in(url, name, how));
         callbacks
     }
 
@@ -178,8 +384,14 @@ impl<'a> Wire<'a> {
         if self.stopped.get() {
             return Ok(Outcome::Cancelled);
         }
+        // (the remote sent the app on to another address, which asks who is there: no
+        // sign-in goes there, and none is asked for it — it would not be offered either)
+        if let Some(other) = self.elsewhere.take() {
+            let named = if other.is_empty() { notes_core::i18n::tr("another address").to_string() } else { format!("“{other}”") };
+            return Err(Problem::Other(notes_core::i18n::tr("The remote sends the app on to {}, which asks to sign in. A sign-in is given only to the host it is kept for: where that address is the right one, set it as the remote.").replace("{}", &named)));
+        }
         if let Some(host) = self.asked.take() {
-            return Err(Problem::NeedsAuth { host });
+            return Err(self.unsigned_at(host));
         }
         let why = self.clean(e.message());
         let said = |text: &str| Err(Problem::Other(notes_core::i18n::tr(text).replace("{}", &why)));
@@ -190,7 +402,7 @@ impl<'a> Wire<'a> {
             return said("The connection ended before the remote said whether it took the branch ({}). It may have: fetch to see what the remote has.");
         }
         match (e.code(), e.class()) {
-            (ErrorCode::Auth, _) => Err(Problem::NeedsAuth { host: host(url).to_string() }),
+            (ErrorCode::Auth, _) => Err(self.unsigned_at(site(url).unwrap_or_else(|| host(url).to_string()))),
             (ErrorCode::Certificate, _) | (_, ErrorClass::Ssl) => said("The connection to the remote is not trusted: its certificate could not be verified ({}). Where your organisation signs its servers with a certificate authority of its own, that one has to be known to this computer."),
             // (also what the system says of a line that is not there: no route, nobody listening)
             (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Os) => said("The remote could not be reached, or stopped answering ({})."),
@@ -213,16 +425,11 @@ fn unescaped(part: &str) -> String {
     String::from_utf8_lossy(&read).into_owned()
 }
 
-#[cfg(test)]
-/// A test talks to a server of its own on this machine, which has no certificate.
-pub(crate) static PLAIN_HTTP: AtomicBool = AtomicBool::new(false);
-
 /// Not where the remote at `url` is spoken to in a way the app does not speak: `https://`
 /// alone, and a folder of this machine (a path, or `file://`). An SSH remote that was set
 /// up by other means is not tried: it would ask for a key the app cannot give.
 fn spoken(url: &str) -> Result<(), Problem> {
-    #[cfg(test)]
-    if PLAIN_HTTP.load(Ordering::Relaxed) && unsigned(url).starts_with("http://127.0.0.1:") {
+    if signed_in_at(url) {
         return Ok(());
     }
     let local = match url.split_once("://") {
@@ -230,7 +437,7 @@ fn spoken(url: &str) -> Result<(), Problem> {
         // (`host:path`, as `git@example.org:notes.git`: SSH. A drive of Windows has one letter.)
         None => !url.split('/').next().is_some_and(|first| first.find(':').is_some_and(|colon| colon > 1)),
     };
-    if local || url.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")) {
+    if local {
         return Ok(());
     }
     Err(refused("Only https:// addresses can be used as a remote in this version (SSH remotes are not supported yet)."))
@@ -339,18 +546,20 @@ fn proxy<'a>() -> git2::ProxyOptions<'a> {
 /// names, which harms nothing.
 pub(crate) fn fetch(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
     let (repo, _, _) = place(folder)?;
-    let follows = checked_out(&repo).map(|branch| follows(&repo, &branch)).transpose()?.flatten();
+    let branch = checked_out(&repo);
+    let follows = branch.as_ref().map(|branch| follows(&repo, branch)).transpose()?.flatten();
     let from = follows.map_or_else(|| "origin".to_string(), |(remote, _)| remote);
     drop(repo);
-    Ok(fetched(folder, wire, &from)?.err().unwrap_or(Outcome::Fetched))
+    Ok(fetched(folder, wire, &from, branch.as_deref().unwrap_or_default(), "")?.err().unwrap_or(Outcome::Fetched))
 }
 
 /// Fetch from the remote `from`, as it is set up (`fetch`). Err: how it ended otherwise
 /// than by all being fetched (given up). Nothing of what the remote said it has is looked
 /// at here: a name among it that is no text would be no reason to fail.
-fn fetched(folder: &Path, wire: &Wire<'_>, from: &str) -> Result<Result<(), Outcome>, Problem> {
+fn fetched(folder: &Path, wire: &Wire<'_>, from: &str, branch: &str, theirs: &str) -> Result<Result<(), Outcome>, Problem> {
     let (repo, _, _) = place(folder)?;
     let (mut remote, url) = remote(&repo, from, false, wire)?;
+    wire.bound(branch, &url, theirs)?;
     between(folder, "fetch");
     let mut options = git2::FetchOptions::new();
     options.remote_callbacks(wire.callbacks()).proxy_options(proxy());
@@ -415,7 +624,7 @@ pub(crate) fn pull(folder: &Path, wire: &Wire<'_>) -> Result<Result<Pulled, Outc
     // (the list of the last fetch: this one writes its own)
     let _ = std::fs::remove_file(repo.path().join("FETCH_HEAD"));
     drop(repo);
-    if let Err(ended) = fetched(folder, wire, &from)? {
+    if let Err(ended) = fetched(folder, wire, &from, &branch, &theirs)? {
         return Ok(Err(ended));
     }
     let (repo, _, _) = place(folder)?;
@@ -471,6 +680,7 @@ pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
         _ => followed,
     };
     let (mut remote, url) = remote(&repo, &to, true, wire)?;
+    wire.bound(&branch, &url, &theirs)?;
     between(folder, "push");
     // (what the remote has of the branch, as it says itself when the push begins: not
     // what the repository last knew of it, which may be a branch the remote has no more)
@@ -613,6 +823,27 @@ mod tests {
         assert!(wire.said(b"remote: a hook says hello\n") && !wire.stopped.get());
         wire.sent.set(false);
         assert!(!wire.said(b"remote: counting objects\n") && wire.stopped.get());
+    }
+
+    /// libgit2 asks who is there with the remote's address written anew: the host of a
+    /// remote that is written in brackets comes back without them, with the usual port or
+    /// another — and is the remote's. Another host is not.
+    #[test]
+    fn a_host_in_brackets_is_the_remotes_without_them() {
+        let cancel = AtomicBool::new(false);
+        let mut report = |_| {};
+        let wire = Wire::new(Path::new("nowhere"), &cancel, &Instant::now, &mut report);
+        let is = |set_up: &str, asked: &str, name: Option<&str>| {
+            wire.at(set_up);
+            wire.signs.borrow().origin.as_ref().is_some_and(|origin| origin.is(asked, name))
+        };
+        for (set_up, asked) in [("https://[::1]/notes.git", "https://::1/notes.git"), ("https://[::1]:443/notes.git", "https://::1/notes.git"), ("https://[::1]/notes.git", "https://[::1]/notes.git"), ("https://[2001:db8::7]:8443/n", "https://2001:db8::7:8443/n"), ("https://[2001:db8::7]:8443/n", "https://[2001:db8::7]:8443/n")] {
+            assert!(is(set_up, asked, None), "{set_up} {asked}");
+        }
+        assert!(is("https://ann:pw@[::1]/n", "https://ann:pw@::1/n", Some("ann")));
+        for (set_up, asked) in [("https://[::1]/n", "https://::2/n"), ("https://[::1]/n", "https://::1.evil.example/n"), ("https://[::1]:8443/n", "https://::1/n"), ("https://[::1]/n", "http://::1/n")] {
+            assert!(!is(set_up, asked, None), "{set_up} {asked}");
+        }
     }
 
     /// Which addresses of a remote are spoken to, and the host of one.

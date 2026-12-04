@@ -92,11 +92,12 @@ a subfolder of a larger repository, status, commit and log are limited to the va
   `GitPull` (fetch + G9). Progress in the panel, cancel, timeouts. A rejected push
   (remote is ahead) offers a pull. Proxy from git config/system (`ProxyOptions::auto`).
   Panel buttons: Fetch, Pull, Push, with the ahead/behind counts.
-- **G11 Credentials.** The credentials callback tries, each once: the secret stored for the
-  host, then git's configured credential helper (`Cred::credential_helper`). When both fail
+- **G11 Credentials.** The credentials callback offers, once: what the remote's address
+  carries, then the sign-in stored for the host. When that fails
   the operation ends with `Problem::NeedsAuth { host }`, the frontend shows the sign-in
   dialog (G12), and the operation is run again. A credential that was rejected is never
   offered twice (no loop), and a stored one that fails is flagged, not silently deleted.
+  Git's credential helpers are not run (see "Not in this version").
 - **G12 Token and user/password.** Dialog (GUI modal, TUI prompts): user name + password, or
   a token alone. Kept in the system's password store under `git:<host>`; on Linux without a
   Secret Service the same fallback as the agent's key, with the same warning.
@@ -148,7 +149,9 @@ history and diffs; 2 local commits; 3 sync; 4 the agent. G1–G7 and G9 carry mo
 ## Not in this version
 
 Branch switching and creation, staging single files or hunks, discarding changes, stash,
-rebase, clone from inside the app, SSH remotes, GitHub sign-in in the browser (OAuth), submodules, following renames in the log,
+rebase, clone from inside the app, SSH remotes, git's credential helpers (running one safely
+needs a deadline, a way to stop it, no prompt of its own and no trust in the repository's
+config: the app's own stored sign-in is used instead), GitHub sign-in in the browser (OAuth), submodules, following renames in the log,
 word-level diff highlights. Git LFS is not supported by libgit2 out of the box: a repository
 whose `.gitattributes` uses it gets a warning in the panel.
 

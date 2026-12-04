@@ -182,6 +182,14 @@ impl App {
             Outcome::NeedsIdentity { name, .. } => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitName, field: Field::new(&name), error: None })),
             Outcome::Initialised => self.note(tr("The vault is a git repository now.").to_string()),
             Outcome::RemoteSet => self.note(tr("The remote is set.").to_string()),
+            // the remote asks who is there: said, and asked of the user — the name, then
+            // the password. A prompt that is left leaves what was said.
+            Outcome::Failed(doing, problem @ notes_core::git::Problem::NeedsAuth { .. }) => {
+                let notes_core::git::Problem::NeedsAuth { host, .. } = &problem else { return };
+                self.msg = Some(crate::app::Msg { text: format!("{} {}", tr(notes_core::git::failure_title(doing)), problem.text()), error: true, file: None, until: None, settings: false });
+                // (asked once nothing else is open: `App::tick`)
+                self.git_sign_in_due = Some(host.clone());
+            }
             // (a failure is told as an error, by the core)
             other => {
                 if let Some(told) = other.told() {

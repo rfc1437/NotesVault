@@ -949,6 +949,8 @@ impl Core {
             Command::GitPush => self.git_remote(crate::git::Doing::Push, docs, out),
             Command::GitPull => self.git_remote(crate::git::Doing::Pull, docs, out),
             Command::GitCancel => self.with_git(|host, c| host.cancel(c)),
+            Command::GitSignIn { host, user, secret } => self.git_sign_in(host, user, secret, out),
+            Command::GitSignOut { host } => self.git_sign_out(host, out),
             Command::GitSetRemote { url } => self.with_git(|host, c| host.set_remote(c, url)),
             Command::AgentSaveNote => self.save_agent_session(docs, out),
             Command::AgentInsert { at } => self.insert_agent_answer(at, docs, out),

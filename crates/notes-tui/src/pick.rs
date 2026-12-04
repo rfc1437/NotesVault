@@ -318,10 +318,29 @@ pub enum Ask {
     GitEmail(String),
     /// where the remote of the repository is
     GitRemote,
+    /// who signs in at the git host: the user name, then (with it) the password or token,
+    /// which is not shown as it is typed
+    GitUser(String),
+    GitSecret { host: String, user: String },
+}
+
+impl Ask {
+    /// Whether what is typed is shown as dots: a password.
+    pub fn masked(&self) -> bool {
+        matches!(self, Ask::GitSecret { .. })
+    }
+}
+
+/// (A password that is typed is not printed with the prompt, wherever that is looked at.)
+impl std::fmt::Debug for Prompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let typed = if self.ask.masked() { "•".repeat(self.field.text.chars().count()) } else { self.field.text.clone() };
+        f.debug_struct("Prompt").field("ask", &self.ask).field("typed", &typed).field("error", &self.error).finish()
+    }
 }
 
 /// A prompt: what it asks, what is typed, why the last answer was not taken (the core's word).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Prompt {
     pub ask: Ask,
     pub field: Field,
@@ -346,6 +365,7 @@ impl Prompt {
             Ask::GitName => "Your name",
             Ask::GitEmail(_) => "Your e-mail address",
             Ask::GitRemote => "Set remote",
+            Ask::GitUser(_) | Ask::GitSecret { .. } => "Git: Sign in…",
         }
     }
 
@@ -375,6 +395,8 @@ impl Prompt {
             Ask::GitCommit => tr("All changes of the vault are committed with it.").to_string(),
             Ask::GitName | Ask::GitEmail(_) => format!("{} {}", notes_core::git::Problem::NoIdentity.text(), tr("They are kept in this repository's settings.")),
             Ask::GitRemote => tr("Remote address (https://…)").to_string(),
+            Ask::GitUser(host) => format!("{} {}", tr("User name at {} (may stay empty with a token).").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
+            Ask::GitSecret { host, .. } => format!("{} {}", tr("Password or token for {}: not shown, and kept in the system's password store.").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
         }
     }
 }
@@ -447,6 +469,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Git: Commit…", Act::GitCommit),
         ("Git: Set remote…", Act::GitRemote),
         ("Git: Abort merge", Act::GitAbort),
+        ("Git: Sign in…", Act::GitSignIn),
         ("Git: Show file history", Act::ShowRight(crate::app::RightView::History)),
         ("Read the vault again", Act::Cmd(Command::Reload)),
         ("Save now", Act::Save),

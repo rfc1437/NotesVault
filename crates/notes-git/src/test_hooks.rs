@@ -210,5 +210,139 @@ pub fn held_at(folder: &Path, step: &'static str) -> (std::sync::mpsc::Receiver<
 /// The remote `origin` of the repository in `dir` is at `url` from now on, whatever that is.
 pub fn remote_url(dir: &Path, url: &str) {
     own_settings();
-    Repository::open(dir).unwrap().remote_set_url("origin", url).unwrap();
+    let repo = Repository::open(dir).unwrap();
+    match repo.find_remote("origin") {
+        Ok(_) => repo.remote_set_url("origin", url).unwrap(),
+        Err(_) => drop(repo.remote("origin", url).unwrap()),
+    }
+}
+
+/// The commit that is checked out in the repository in `dir`, by its name.
+pub fn tip(dir: &Path) -> String {
+    own_settings();
+    Repository::open(dir).unwrap().head().unwrap().target().unwrap().to_string()
+}
+
+/// A remote of a test's own that asks who is there: a server on this machine that speaks
+/// as much of git over HTTP as a fetch and a push of what is there already need, to
+/// whoever signs in as it wants — and tells what it was sent.
+pub struct Server {
+    /// the address it listens at, as it is written in an address (`127.0.0.1`, `[::1]`)
+    pub at: String,
+    pub port: u16,
+    /// every request it got: (what was asked for, what it was signed with — as sent)
+    pub seen: std::sync::Arc<Mutex<Seen>>,
+}
+
+/// The requests a `Server` got.
+pub type Seen = Vec<(String, Option<String>)>;
+
+impl Server {
+    /// Its address, for the repository `name` there.
+    pub fn url(&self, name: &str) -> String {
+        format!("http://{}:{}/{name}", self.at, self.port)
+    }
+
+    /// How often it was asked, and what the requests were signed with (each once, in the
+    /// order they first came; none: not signed).
+    pub fn asked(&self) -> (usize, Vec<Option<String>>) {
+        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut signed: Vec<Option<String>> = vec![];
+        for (_, with) in seen.iter() {
+            if !signed.contains(with) {
+                signed.push(with.clone());
+            }
+        }
+        (seen.len(), signed)
+    }
+}
+
+/// What a request is signed with for `user` and `secret` (`Authorization: Basic …`).
+pub fn basic(user: &str, secret: &str) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let plain = format!("{user}:{secret}").into_bytes();
+    let mut coded = String::from("Basic ");
+    for three in plain.chunks(3) {
+        let n = three.iter().fold(0u32, |n, byte| n << 8 | u32::from(*byte)) << (8 * (3 - three.len()));
+        for k in 0..4 {
+            coded.push(if k <= three.len() { LETTERS[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+        }
+    }
+    coded
+}
+
+/// A server (`Server`) that takes who signs in as `user` with `secret` (none: it sends
+/// everybody on to `sent_on`, another address), and says its repositories have the branch
+/// `trunk` at the commit `tip` (none: no branch). From now on `http://` to this machine is
+/// spoken by the app as `https://` is, for the whole run.
+pub fn server(signs: Option<(&str, &str)>, tip: Option<&str>, sent_on: Option<String>) -> Server {
+    server_at("127.0.0.1", signs, tip, sent_on).expect("a server on this machine")
+}
+
+/// `server`, listening at the address `at` of this machine; none: the machine has no such
+/// address (`[::1]` where it speaks no IPv6).
+pub fn server_at(at: &str, signs: Option<(&str, &str)>, tip: Option<&str>, sent_on: Option<String>) -> Option<Server> {
+    use std::io::{Read, Write};
+    crate::repo::PLAIN_HTTP.store(true, Ordering::Relaxed);
+    let listener = std::net::TcpListener::bind(format!("{at}:0")).ok()?;
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(Mutex::new(vec![]));
+    let (told, wanted, tip) = (seen.clone(), signs.map(|(user, secret)| basic(user, secret)), tip.map(str::to_string));
+    let packet = |line: &str| format!("{:04x}{line}", line.len() + 4);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            // the request: its first line, its headers, and what it sends along
+            let (mut head, mut byte) = (vec![], [0]);
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let header = |name: &str| head.lines().find_map(|line| line.split_once(':').filter(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.trim().to_string()));
+            let asked = head.lines().next().unwrap_or_default().to_string();
+            let mut body = vec![0; header("Content-Length").and_then(|n| n.parse().ok()).unwrap_or(0)];
+            let _ = stream.read_exact(&mut body);
+            if header("Transfer-Encoding").is_some_and(|how| how.eq_ignore_ascii_case("chunked")) {
+                loop {
+                    let mut size = vec![];
+                    while !size.ends_with(b"\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                        size.push(byte[0]);
+                    }
+                    let size = usize::from_str_radix(String::from_utf8_lossy(&size).trim(), 16).unwrap_or(0);
+                    let mut chunk = vec![0; size + 2];
+                    let _ = stream.read_exact(&mut chunk);
+                    body.extend(&chunk[..size]);
+                    if size == 0 {
+                        break;
+                    }
+                }
+            }
+            told.lock().unwrap_or_else(PoisonError::into_inner).push((asked.clone(), header("Authorization")));
+            let path = asked.split(' ').nth(1).unwrap_or_default();
+            let answer = |status: &str, more: &str, body: &[u8]| [format!("HTTP/1.1 {status}\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes(), body].concat();
+            let reply = if let Some(on) = &sent_on {
+                answer("301 Moved Permanently", &format!("Location: {on}{}\r\n", path.split_once('/').map_or("", |(_, rest)| rest).split_once('/').map_or("", |(_, rest)| rest)), b"")
+            } else if header("Authorization") != wanted {
+                answer("401 Unauthorized", "WWW-Authenticate: Basic realm=\"notes\"\r\n", b"")
+            } else if let Some(service) = path.split_once("/info/refs?service=").map(|(_, service)| service) {
+                // what the repository has: its one branch, or none
+                let can = "report-status delete-refs ofs-delta agent=notes-test";
+                let has = match &tip {
+                    Some(tip) => packet(&format!("{tip} refs/heads/trunk\0{can}\n")),
+                    None => packet(&format!("{} capabilities^{{}}\0{can}\n", "0".repeat(40))),
+                };
+                answer("200 OK", &format!("Content-Type: application/x-{service}-advertisement\r\nCache-Control: no-cache\r\n"), format!("{}0000{has}0000", packet(&format!("# service={service}\n"))).as_bytes())
+            } else if path.ends_with("/git-receive-pack") {
+                // (taken, whatever it is: each branch that was sent is told as that)
+                let sent = String::from_utf8_lossy(&body).into_owned();
+                let named: Vec<String> = sent.split("refs/heads/").skip(1).map(|rest| rest.split(['\0', '\n', ' ']).next().unwrap_or_default().to_string()).collect();
+                let taken: String = named.iter().take(1).map(|name| packet(&format!("ok refs/heads/{name}\n"))).collect();
+                answer("200 OK", "Content-Type: application/x-git-receive-pack-result\r\n", format!("{}{taken}0000", packet("unpack ok\n")).as_bytes())
+            } else {
+                // (nothing new is asked of it in these tests: nothing is sent)
+                answer("200 OK", "Content-Type: application/x-git-upload-pack-result\r\n", packet("NAK\n").as_bytes())
+            };
+            let _ = stream.write_all(&reply);
+        }
+    });
+    Some(Server { at: at.to_string(), port, seen })
 }

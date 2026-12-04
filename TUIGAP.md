@@ -146,7 +146,9 @@ whether that is a limit of a terminal or something not built yet.
   and the changed files of a vault in a repository; **Git: Show changes** in the palette
   shows it, `Enter` shows the changes of a file, `c` asks for a message and commits all
   changes, `f` fetches, `p` pulls and `P` pushes (with a line that says how far a transfer is, and `X`
-  to cancel it), **Git: Merge upstream** merges the upstream, and while a merge is in progress `r`
+  to cancel it), a remote that asks who is there is answered in two prompts (the user name, then the
+  password or token, typed unseen; **Git: Sign in…** and **Git: Sign out** in the palette),
+  **Git: Merge upstream** merges the upstream, and while a merge is in progress `r`
   marks the selected file as resolved, `c` concludes it and `A` aborts it after a question, `Enter` in a vault without a repository makes it one), the history of the file shown (its commits
   with date and author; **Git: Show file history**, `Enter` on a commit shows what it
   changed, on **Show more** it reads on). The changes of a file are a tab of their own, read

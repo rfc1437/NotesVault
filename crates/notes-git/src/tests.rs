@@ -212,7 +212,7 @@ fn write(dir: &Path, rel: &str, text: &str) {
 
 /// A repository as it is read where nothing is changed and no remote is followed.
 fn clean(root: PathBuf, prefix: &str, branch: Option<&str>) -> Repo {
-    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, lfs: false, merging: false, conflicts_outside: vec![], changes: Changes::default() }
+    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, remote_host: None, lfs: false, merging: false, conflicts_outside: vec![], changes: Changes::default() }
 }
 
 /// As `clean`, with the note every vault of a test has, which git was never told of.
@@ -3212,7 +3212,8 @@ impl App {
         self.until(|app| app.core.git_doing().is_none());
         assert!(self.core.git_progress().is_none());
         let outcome = self.outcome();
-        if !matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. }) {
+        // (a sign-in that is kept or forgotten changes nothing of the repository: not read)
+        if !matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. } | Outcome::SignedIn { .. } | Outcome::SignedOut { .. }) {
             self.until(|app| app.git().readings > before);
         }
         outcome
@@ -3559,14 +3560,14 @@ fn a_remote_that_cannot_be_spoken_to_is_told() {
             let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"notes\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         }
     });
-    crate::net::PLAIN_HTTP.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::repo::PLAIN_HTTP.store(true, std::sync::atomic::Ordering::Relaxed);
     repo.remote_set_url("origin", &format!("http://127.0.0.1:{port}/notes.git")).unwrap();
     for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPush, Doing::Push)] {
         let before = asked.load(std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(app.remotely(command, doing), Outcome::Failed(doing, Problem::NeedsAuth { host: "127.0.0.1".into() }));
+        assert_eq!(app.remotely(command, doing), Outcome::Failed(doing, Problem::NeedsAuth { host: format!("127.0.0.1:{port}"), rejected: false }));
         assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), before + 1, "asked once, and not again");
     }
-    assert!(Problem::NeedsAuth { host: "127.0.0.1".into() }.text().contains("asks you to sign in"));
+    assert!(Problem::NeedsAuth { host: "127.0.0.1".into(), rejected: false }.text().contains("asks you to sign in"));
 
     // nobody answers there (the server of the test is gone with its port)
     let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -3723,7 +3724,7 @@ fn what_signs_in_at_a_remote_is_told_to_nobody() {
     commit(&repo);
     // (an address at which nobody answers: the port of a listener that is gone)
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    crate::net::PLAIN_HTTP.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::repo::PLAIN_HTTP.store(true, std::sync::atomic::Ordering::Relaxed);
     repo.remote("origin", &format!("http://ann:{TOKEN}@127.0.0.1:{port}/notes.git")).unwrap();
     let state = app.read(&dir);
     assert_eq!(state.repo().unwrap().remote, Some(format!("http://127.0.0.1:{port}/notes.git")));
@@ -3998,4 +3999,402 @@ fn what_is_set_up_for_a_branch_is_followed_or_left_alone() {
     set("push.default", Some("current"));
     assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::PushRejected, "the namesake has a commit of another's");
     assert!(own().contains("merge = refs/heads/release"));
+}
+
+/// A vault whose repository has one commit, and whose remote is a server of the test's
+/// that takes who signs in as `ann` with `secret` and has that commit: (the vault's
+/// folder, the repository, the server, the host a sign-in is kept for).
+fn signed(app: &mut App, secret: &str) -> (PathBuf, Repository, crate::test_hooks::Server, String) {
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let server = crate::test_hooks::server(Some(("ann", secret)), Some(&first.to_string()), None);
+    repo.remote("origin", &server.url("notes.git")).unwrap();
+    let host = format!("127.0.0.1:{}", server.port);
+    assert_eq!(app.read(&dir).repo().unwrap().remote_host.as_deref(), Some(host.as_str()));
+    (dir, repo, server, host)
+}
+
+impl App {
+    /// The user signs in at the host of the remote, as a frontend sends it: what became
+    /// of it, and of what was asked again for it.
+    fn sign_in(&mut self, user: &str, secret: &str) -> notes_core::git::Outcome {
+        let command = notes_core::command::Command::GitSignIn { host: None, user: user.into(), secret: notes_core::secrets::Secret::new(secret) };
+        assert!(!format!("{command:?}").contains(secret), "{command:?}");
+        self.remotely(command, notes_core::git::Doing::SignIn)
+    }
+
+    /// What the password store of the test keeps for `host`.
+    fn kept(&self, host: &str) -> Option<String> {
+        notes_core::secrets::store().get(&format!("git:{host}")).unwrap()
+    }
+}
+
+/// A remote that asks who is there ends what was asked with the host that asks; signed in
+/// there, what was asked is asked again, and is done. The sign-in is kept in the password
+/// store, for that host, and is offered there from then on: for a fetch, a pull, a push.
+/// A token alone signs in under a name of its own. Signed out, nothing is kept.
+#[test]
+fn a_sign_in_is_kept_and_what_waited_for_it_is_done() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    use notes_core::secrets::Place;
+    let mut app = App::new("sign-in");
+    let (dir, repo, server, host) = signed(&mut app, "s3cret-t0ken");
+    let unsigned = |doing| Outcome::Failed(doing, Problem::NeedsAuth { host: host.clone(), rejected: false });
+    let signed_with = crate::test_hooks::basic("ann", "s3cret-t0ken");
+
+    // nobody is signed in: asked once, with nothing, and not again
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), unsigned(Doing::Fetch));
+    assert_eq!(server.asked(), (1, vec![None]));
+    assert!(app.core.git_signins().is_empty() && app.kept(&host).is_none());
+    // signed in: kept, and the fetch that waited is done
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Fetched);
+    assert_eq!((app.kept(&host).as_deref(), app.core.git_signins()), (Some("ann\ns3cret-t0ken"), vec![(host.clone(), false)]));
+    assert!(server.asked().1.contains(&Some(signed_with.clone())) && app.core.stored.git_secrets.is_empty());
+    // (in what the settings would write: the host, and nothing of the secret)
+    let written = app.core.stored.to_json();
+    assert!(written.contains(&host) && !written.contains("s3cret"), "{written}");
+
+    // from then on it is offered: a pull, a push
+    assert_eq!(app.remotely(Command::GitPull, Doing::Pull), Outcome::UpToDate);
+    write(&dir, "More.md", "# More\n");
+    commit(&repo);
+    app.reread();
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/trunk".into(), upstream_set: false });
+    assert!(server.seen.lock().unwrap().iter().any(|(asked, with)| asked.contains("git-receive-pack") && asked.starts_with("POST") && *with == Some(signed_with.clone())));
+
+    // signed in again with nothing waiting: kept, and nothing is asked of the remote
+    let before = server.asked().0;
+    assert_eq!(app.sign_in("", "an0ther-t0ken"), Outcome::SignedIn { host: host.clone(), place: Place::System });
+    assert_eq!((app.kept(&host).as_deref(), server.asked().0), (Some("x-access-token\nan0ther-t0ken"), before), "a token alone, under the name git hosts take one by");
+    // signed out: nothing is kept, and the remote asks again
+    assert_eq!(app.remotely(Command::GitSignOut { host: None }, Doing::SignOut), Outcome::SignedOut { host: host.clone() });
+    assert!(app.kept(&host).is_none() && app.core.git_signins().is_empty());
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), unsigned(Doing::Push));
+    // and the push that waits is the one that is done once they sign in
+    assert!(matches!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Pushed { .. } | Outcome::NothingToPush), "{:?}", app.outcome());
+    // without a password there is nothing to keep
+    let said = app.run(Command::GitSignIn { host: None, user: "ann".into(), secret: Default::default() });
+    assert!(said.len() == 1 && said[0].contains("password or token is needed"), "{said:?}");
+}
+
+/// A sign-in the remote does not take is offered once, and not again: what was asked ends,
+/// with the host and that the kept sign-in was refused — which is kept all the same, and
+/// marked. The right one, typed, is kept in its place. A name and password in the remote's
+/// own address are git's to offer first; the kept ones are not sent after them where they
+/// are the same. No program of git's is asked for a sign-in.
+#[test]
+fn a_sign_in_that_is_refused_is_not_offered_twice() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    use notes_core::secrets::Place;
+    let mut app = App::new("sign-in-refused");
+    let (_dir, repo, server, host) = signed(&mut app, "s3cret-t0ken");
+    let offered = |server: &crate::test_hooks::Server, user: &str, secret: &str| server.seen.lock().unwrap().iter().filter(|(_, with)| *with == Some(crate::test_hooks::basic(user, secret))).count();
+    let refused = |rejected| Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected });
+
+    // a sign-in that is kept, and wrong
+    assert_eq!(app.sign_in("ann", "wr0ng-t0ken"), Outcome::SignedIn { host: host.clone(), place: Place::System });
+    let before = server.asked().0;
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), refused(true));
+    assert!(app.outcome().told().is_none() && Problem::NeedsAuth { host: host.clone(), rejected: true }.text().contains("was not accepted"));
+    assert_eq!(offered(&server, "ann", "wr0ng-t0ken"), 1, "offered once");
+    assert!(server.asked().0 - before <= 3, "and the remote is not asked on and on: {:?}", server.seen.lock().unwrap());
+    assert_eq!((app.kept(&host).as_deref(), app.core.git_signins()), (Some("ann\nwr0ng-t0ken"), vec![(host.clone(), true)]), "kept, and marked");
+    // git's helper is no part of it: what the repository names as one is not run, nor asked
+    Repository::open(repo.workdir().unwrap()).unwrap().config().unwrap().open_level(git2::ConfigLevel::Local).unwrap().set_str("credential.helper", "!echo username=ann; echo password=s3cret-t0ken").unwrap();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), refused(true));
+
+    // typed anew for what waits: kept in place of the old one, and no longer marked
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Fetched);
+    assert_eq!((app.kept(&host).as_deref(), app.core.git_signins()), (Some("ann\ns3cret-t0ken"), vec![(host.clone(), false)]));
+
+    // a name and password in the remote's own address are git's to offer, before any other
+    assert!(matches!(app.remotely(Command::GitSignOut { host: None }, Doing::SignOut), Outcome::SignedOut { .. }));
+    repo.remote_set_url("origin", &format!("http://ann:s3cret-t0ken@{host}/notes.git")).unwrap();
+    app.reread();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    repo.remote_set_url("origin", &format!("http://ann:n0t-it@{host}/notes.git")).unwrap();
+    app.reread();
+    let before = server.asked().0;
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), refused(false));
+    assert!(offered(&server, "ann", "n0t-it") == 1 && server.asked().0 - before <= 3, "{:?}", server.seen.lock().unwrap());
+    // the same ones kept as well: not sent a second time, and told as refused
+    assert_eq!(app.sign_in("ann", "n0t-it"), refused(true));
+    assert_eq!(offered(&server, "ann", "n0t-it"), 2, "once by the address for each fetch, never from the store: {:?}", server.seen.lock().unwrap());
+    // the kept ones are other, and right: taken after those of the address
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Fetched);
+}
+
+/// The host a sign-in is for is the remote's as its address is set up, read before
+/// anything of the address is read anew: a name or password with a `/`, `?`, `#` or `@`
+/// in it (written with `%`) does not make another host of it. A usual port that is
+/// written out is the same host as without it.
+#[test]
+fn the_host_of_a_sign_in_is_the_remotes_whatever_its_address_holds() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("sign-in-address");
+    let (_dir, repo, server, host) = signed(&mut app, "s3cret-t0ken");
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::SignedIn { host: host.clone(), place: notes_core::secrets::Place::System });
+    let offered = |server: &crate::test_hooks::Server| server.seen.lock().unwrap().iter().filter(|(_, with)| *with == Some(crate::test_hooks::basic("ann", "s3cret-t0ken"))).count();
+
+    // (sign-ins that are kept for what a careless reading would take for the host)
+    for wrong in ["o", "a", "evil.example", "ann", &format!("ss@{host}"), "brien:pw", "x:p"] {
+        notes_core::secrets::store().set(&format!("git:{wrong}"), "mallory\nan0ther-h0sts").unwrap();
+    }
+    for by in ["o%2Fbrien:pw", "a%3Fb:p%23w", "evil.example%2Fx:p%40ss", "ann%40evil.example:pw", "o%2Fbrien"] {
+        repo.remote_set_url("origin", &format!("http://{by}@{host}/notes.git")).unwrap();
+        let state = app.reread();
+        assert_eq!((state.repo().unwrap().remote_host.as_deref(), state.repo().unwrap().remote.as_deref()), (Some(host.as_str()), Some(format!("http://{host}/notes.git").as_str())), "{by}");
+        // (the address's own sign-in is wrong; the one kept for the remote's host is offered)
+        let before = offered(&server);
+        assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched, "{by}");
+        assert_eq!(offered(&server), before + 1, "{by}: the one kept for the remote's host, once");
+        assert!(!server.seen.lock().unwrap().iter().any(|(_, with)| *with == Some(crate::test_hooks::basic("mallory", "an0ther-h0sts"))), "{by}: no other host's");
+        assert_eq!(app.core.git_signins(), [(host.clone(), false)], "{by}");
+    }
+
+    // one name for a host, with its usual port written out or not
+    for (url, site) in [("https://Example.org:443/n.git", "example.org"), ("https://example.org/n.git", "example.org"), ("https://example.org:8443/n", "example.org:8443"), ("https://[::1]:443/n", "[::1]"), ("https://[::1]/n", "[::1]"), ("https://ann:pw@example.org:443/n", "example.org")] {
+        assert_eq!(crate::repo::site(url).as_deref(), Some(site), "{url}");
+    }
+}
+
+/// A sign-in is for the host it was kept for, and goes to no other: a remote that sends
+/// on to another host is asked there for that host's sign-in, of which there is none. And
+/// what signs in is told nowhere: not in what is known of the repository, not in how far a
+/// transfer is, not in what came of it or what the user is told.
+#[test]
+fn a_sign_in_goes_to_its_host_alone_and_is_told_to_nobody() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    const TOKEN: &str = "s3ntinel-t0ken";
+    let mut app = App::new("sign-in-host");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let other = crate::test_hooks::server(Some(("ann", TOKEN)), Some(&first.to_string()), None);
+    let server = crate::test_hooks::server(None, None, Some(format!("http://localhost:{}/moved.git/", other.port)));
+    repo.remote("origin", &server.url("notes.git")).unwrap();
+    let host = format!("127.0.0.1:{}", server.port);
+    app.read(&dir);
+    assert_eq!(app.sign_in("ann", TOKEN), Outcome::SignedIn { host: host.clone(), place: notes_core::secrets::Place::System });
+
+    let mut told = String::new();
+    assert_eq!(app.run(Command::GitFetch), [""; 0]);
+    while app.core.git_doing().is_some() {
+        told += &format!("{:?}", app.core.git_progress());
+        told += &format!("{:?}", app.said());
+    }
+    // (no sign-in goes to another host, and none is asked for it)
+    let Outcome::Failed(Doing::Fetch, Problem::Other(why)) = app.outcome() else { panic!("{:?}", app.outcome()) };
+    assert!(why.contains(&format!("sends the app on to “localhost:{}”", other.port)) && why.contains("only to the host it is kept for"), "{why}");
+    assert!(other.asked().0 >= 1 && other.asked().1 == [None], "the other host was sent nothing that signs in: {:?}", other.seen.lock().unwrap());
+    assert_eq!(server.asked().1, [None]);
+    told += &format!("{:?} {:?} {:?} {:?}", app.state(), app.state().summary(), app.core.git_outcome(), app.core.git_signins());
+    assert!(!told.contains(TOKEN) && !told.contains("s3ntinel"), "{told}");
+    assert_eq!(app.core.git_signins(), [(host.clone(), false)], "nothing was refused: it was not offered");
+    // nor does a sign-in that is kept for that other host go there by way of this remote
+    notes_core::secrets::store().set(&format!("git:localhost:{}", other.port), &format!("ann
+{TOKEN}")).unwrap();
+    assert!(matches!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Failed(Doing::Fetch, Problem::Other(_))));
+    assert_eq!(other.asked().1, [None]);
+    // a name with a line break is none
+    let said = app.run(Command::GitSignIn { host: None, user: "ann
+x".into(), secret: notes_core::secrets::Secret::new("pw") });
+    assert!(said.len() == 1 && said[0].contains("no line breaks"), "{said:?}");
+
+    // GitHub is told by its host, and asked for a token there
+    for (host, github) in [("github.com", true), ("acme.ghe.com", true), ("github.acme.example:8443", true), ("gitlab.com", false), ("example.org:443", false)] {
+        assert_eq!((notes_core::git::is_github(host), notes_core::git::sign_in_hint(host).contains("personal access token")), (github, github), "{host}");
+    }
+    // nor is one sent over a line that is not signed in at: only `https://`
+    assert_eq!((crate::repo::site("https://Example.org:8443/notes.git").as_deref(), crate::repo::site("https://ann:pw@example.org/n").as_deref()), (Some("example.org:8443"), Some("example.org")));
+    assert!(crate::repo::site("http://example.org/notes.git").is_none() && crate::repo::site("/srv/notes.git").is_none() && crate::repo::site("ssh://git@example.org/n").is_none());
+}
+
+/// On a system without a password store (a Linux without a Secret Service) a sign-in is
+/// kept with the settings, and said to be; it signs in from there, and is taken out of
+/// them when the user signs out. Once a store answers, what the settings held is moved
+/// into it, and is the one that signs in.
+#[test]
+fn without_a_password_store_a_sign_in_is_kept_with_the_settings() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    use notes_core::secrets::Place;
+    let mut app = App::new("sign-in-settings");
+    let (_dir, _repo, _server, host) = signed(&mut app, "s3cret-t0ken");
+    let account = format!("git:{host}");
+    let unsigned = || Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected: false });
+    // (an old sign-in the store keeps from before it stopped answering)
+    notes_core::secrets::store().set(&account, "ann\n0ld-and-wr0ng").unwrap();
+    notes_core::secrets::test_store_answers(false);
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), unsigned());
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Fetched);
+    assert_eq!(app.core.stored.git_secrets.get(&account).map(|kept| kept.expose()), Some("ann\ns3cret-t0ken"));
+    assert_eq!(app.core.git_signins(), [(host.clone(), false)]);
+    assert!(!format!("{:?}", app.core.stored).contains("s3cret"), "the settings do not print it");
+    assert!(Outcome::SignedIn { host: host.clone(), place: Place::Settings }.told().is_some_and(|told| told.contains("settings.json") && told.contains("readable by anyone")));
+
+    // the store answers again: what the settings hold is the one typed last, and signs
+    // in. A fetch moves nothing (it may be an app's that knows an older sign-in than
+    // another app kept meanwhile): the store has it once it is signed in again.
+    notes_core::secrets::test_store_answers(true);
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    app.frame();
+    assert_eq!((app.kept(&host), app.core.stored.git_secrets.len()), (None, 1), "nothing was written into the store");
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::SignedIn { host: host.clone(), place: Place::System });
+    app.frame();
+    assert_eq!((app.kept(&host).as_deref(), app.core.stored.git_secrets.is_empty(), app.core.git_signins()), (Some("ann\ns3cret-t0ken"), true, vec![(host.clone(), false)]));
+
+    // signed out while no store answers: what the settings hold of it is out of them —
+    // and that the store could not be asked is told, with the host still listed
+    notes_core::secrets::test_store_answers(false);
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::SignedIn { host: host.clone(), place: Place::Settings });
+    assert_eq!(app.run(Command::GitSignOut { host: None }), [""; 0]);
+    let said = app.said();
+    let Outcome::Failed(Doing::SignOut, problem) = app.outcome() else { panic!("{:?}", app.outcome()) };
+    assert!(problem.text().contains("could not be asked") && problem.text().contains("may still be used") && said.iter().any(|msg| msg.contains("could not be forgotten")), "{problem:?} {said:?}");
+    app.frame();
+    assert!(app.core.stored.git_secrets.is_empty() && app.core.git_signins() == [(host.clone(), false)]);
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), unsigned(), "nothing signs in from the settings any more");
+    notes_core::secrets::test_store_answers(true);
+}
+
+/// A sign-in the password store keeps is not told as forgotten while the store cannot be
+/// asked: the user is told that it could not be, and that it may still be used; the host
+/// stays among those with a sign-in, and nothing is done about it later unasked. Once the
+/// store answers, the sign-in is what it was — used —, and is forgotten when that is asked
+/// again. What comes of a sign-in or a sign-out reaches the settings whichever vault is
+/// open by then: it is about the host.
+#[test]
+fn a_sign_in_is_not_told_as_forgotten_while_the_store_keeps_it() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("sign-out-unasked");
+    let (dir, _repo, _server, host) = signed(&mut app, "s3cret-t0ken");
+    assert!(matches!(app.sign_in("ann", "s3cret-t0ken"), Outcome::SignedIn { .. }));
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+
+    // (the test's store keeps nothing through "no answer": what it kept is put back after)
+    notes_core::secrets::test_store_answers(false);
+    assert_eq!(app.run(Command::GitSignOut { host: None }), [""; 0]);
+    let said = app.said();
+    let Outcome::Failed(Doing::SignOut, problem) = app.outcome() else { panic!("{:?}", app.outcome()) };
+    assert!(problem.text().contains("could not be asked") && problem.text().contains("may still be used") && said.iter().any(|msg| msg.contains("could not be forgotten")), "{problem:?} {said:?}");
+    app.frame();
+    assert_eq!(app.core.git_signins(), [(host.clone(), false)], "still listed");
+
+    // the store answers, and has the sign-in still: it signs in, as the user was told it may
+    notes_core::secrets::test_store_answers(true);
+    notes_core::secrets::store().set(&format!("git:{host}"), "ann\ns3cret-t0ken").unwrap();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert_eq!((app.kept(&host).as_deref(), app.core.git_signins()), (Some("ann\ns3cret-t0ken"), vec![(host.clone(), false)]));
+
+    // asked again, with another vault opened before the store has answered: forgotten, and
+    // the settings know
+    assert_eq!(app.run(Command::GitSignOut { host: None }), [""; 0]);
+    let other = app.vault("Other");
+    app.open(&other);
+    app.until(|app| app.core.git_signins().is_empty());
+    assert_eq!(app.kept(&host), None);
+    // and so for a sign-in: kept, and listed, though its vault is left
+    app.open(&dir);
+    app.until(|app| app.state().repo().is_some());
+    assert_eq!(app.run(Command::GitSignIn { host: None, user: "ann".into(), secret: notes_core::secrets::Secret::new("s3cret-t0ken") }), [""; 0]);
+    app.open(&other);
+    app.until(|app| !app.core.git_signins().is_empty());
+    assert_eq!((app.kept(&host).as_deref(), app.core.git_signins()), (Some("ann\ns3cret-t0ken"), vec![(host, false)]));
+}
+
+/// What waits for a sign-in is asked again only where it still goes to the same: the
+/// branch that was checked out, the address that is spoken to (the one a push is sent to,
+/// for a push), the branch there. Where any of those is another by the time the user signs
+/// in, nothing is sent: the sign-in is kept, and the user is told. Looked at on the thread
+/// that asks, with the repository as it is set up then.
+#[test]
+fn what_waits_for_a_sign_in_is_not_sent_elsewhere() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    let mut app = App::new("sign-in-bound");
+    let (dir, repo, server, host) = signed(&mut app, "s3cret-t0ken");
+    let first = repo.head().unwrap().target().unwrap();
+    // (a second server, which takes the same sign-in: where a push must not go)
+    let elsewhere = crate::test_hooks::server(Some(("ann", "s3cret-t0ken")), Some(&first.to_string()), None);
+    write(&dir, "More.md", "# More\n");
+    commit(&repo);
+    app.reread();
+    let set = |key: &str, value: Option<&str>| {
+        let mut config = Repository::open(&dir).unwrap().config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+        match value {
+            Some(value) => config.set_str(key, value).unwrap(),
+            None => drop(config.remove(key)),
+        }
+    };
+    let waits = |app: &mut App| assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Failed(Doing::Push, Problem::NeedsAuth { host: host.clone(), rejected: false }));
+    let pushes = |server: &crate::test_hooks::Server| server.seen.lock().unwrap().iter().filter(|(asked, _)| asked.starts_with("POST")).count();
+    // signed in for what waits: kept, and nothing sent — said
+    let kept_alone = |app: &mut App, why: &str| {
+        let Outcome::Failed(Doing::Push, Problem::Other(said)) = app.sign_in("ann", "s3cret-t0ken") else { panic!("{why}: {:?}", app.outcome()) };
+        assert!(said.contains("another than when you were asked to sign in") && said.contains("nothing was sent"), "{why}: {said}");
+        assert_eq!((app.kept(&host).as_deref(), pushes(&server), pushes(&elsewhere)), (Some("ann\ns3cret-t0ken"), 0, 0), "{why}");
+        assert!(matches!(app.remotely(Command::GitSignOut { host: None }, Doing::SignOut), Outcome::SignedOut { .. }));
+    };
+
+    // the address a push is sent to is another by then (what is fetched from is the same)
+    waits(&mut app);
+    set("remote.origin.pushurl", Some(&elsewhere.url("notes.git").replace("127.0.0.1", "localhost")));
+    app.reread();
+    kept_alone(&mut app, "pushurl");
+    set("remote.origin.pushurl", None);
+    // the same address, but with a name in it to sign in with by then: who signs in may
+    // say which repository it is
+    waits(&mut app);
+    set("remote.origin.pushurl", Some(&server.url("notes.git").replacen("://", "://bob:an0ther@", 1)));
+    app.reread();
+    kept_alone(&mut app, "pushurl with a name");
+    set("remote.origin.pushurl", None);
+    // another branch is checked out
+    waits(&mut app);
+    repo.branch("other", &repo.find_commit(first).unwrap(), false).unwrap();
+    repo.set_head("refs/heads/other").unwrap();
+    app.reread();
+    kept_alone(&mut app, "branch");
+    repo.set_head("refs/heads/trunk").unwrap();
+    app.reread();
+    // the remote is another (the same host, another repository)
+    waits(&mut app);
+    repo.remote_set_url("origin", &server.url("another.git")).unwrap();
+    app.reread();
+    kept_alone(&mut app, "remote");
+    // as it was asked: done
+    waits(&mut app);
+    assert!(matches!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Pushed { .. }));
+    assert!(pushes(&server) >= 1 && pushes(&elsewhere) == 0);
+}
+
+/// A remote whose host is written as a number of the newer kind (`[::1]`) is signed in at
+/// like any other, with its usual port or another: libgit2 gives such a host back without
+/// its brackets, and it is the remote's all the same.
+#[test]
+fn a_host_in_brackets_is_signed_in_at() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("sign-in-v6");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    // (a machine that speaks no IPv6 has nothing to ask here)
+    let Some(server) = crate::test_hooks::server_at("[::1]", Some(("ann", "s3cret-t0ken")), Some(&first.to_string()), None) else { return };
+    repo.remote("origin", &server.url("notes.git")).unwrap();
+    let host = format!("[::1]:{}", server.port);
+    assert_eq!(app.read(&dir).repo().unwrap().remote_host.as_deref(), Some(host.as_str()));
+    assert!(matches!(app.sign_in("ann", "s3cret-t0ken"), Outcome::SignedIn { .. }));
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert!(server.asked().1.contains(&Some(crate::test_hooks::basic("ann", "s3cret-t0ken"))));
 }

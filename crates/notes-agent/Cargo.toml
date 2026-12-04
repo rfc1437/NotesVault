@@ -26,7 +26,7 @@ live-tests = []
 workspace = true
 
 [dependencies]
-notes-core.workspace = true
+notes-core = { workspace = true, features = ["system-secrets"] }
 # `glob_match`, and later the sandbox `run_python` runs in
 notes-script.workspace = true
 serde.workspace = true
@@ -42,9 +42,6 @@ ureq = "3.5"
 # What rig's futures are run and fed with on the worker thread: an executor that is no
 # runtime, and channels a thread can fill. rig brings the crate anyway.
 futures = "0.3"
-# The system's password store, which keeps the API key (AIPLAN.md T13): Keychain,
-# Credential Manager, Secret Service.
-keyring = "4.2"
 
 [dev-dependencies]
 # a data folder and vault folders of a test's own

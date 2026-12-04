@@ -4279,7 +4279,6 @@ name = "notes-agent"
 version = "0.3.1"
 dependencies = [
  "futures",
- "keyring",
  "notes-core",
  "notes-script",
  "rig-core",
@@ -4304,6 +4303,7 @@ version = "0.3.1"
 dependencies = [
  "hayro",
  "jiff 0.2.46",
+ "keyring",
  "notes-content",
  "notify",
  "ron",

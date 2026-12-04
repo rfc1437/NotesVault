@@ -56,6 +56,8 @@ pub enum Act {
     GitResolve,
     /// whether the merge that is going on is to be given up is asked
     GitAbort,
+    /// who signs in at the remote of the repository is asked
+    GitSignIn,
     /// the right sidebar shows this view, and has the keys
     ShowRight(crate::app::RightView),
     Up,

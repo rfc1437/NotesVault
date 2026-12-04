@@ -233,6 +233,9 @@ pub struct App {
     pub git_message: String,
     /// the last outcome of git's that was taken in (`Host::outcome`), by its number
     pub git_seen: u64,
+    /// a remote asked who is there while a prompt or a picker was open: the user is asked
+    /// to sign in at this host once that is closed (nothing typed there is taken away)
+    pub git_sign_in_due: Option<String>,
     /// the search of the left sidebar, whether it is typed into, the result selected
     pub search: Field,
     pub search_typing: bool,
@@ -354,6 +357,7 @@ impl App {
             diff_tabs: 0,
             git_message: String::new(),
             git_seen: 0,
+            git_sign_in_due: None,
             search: Field::default(),
             search_typing: false,
             search_sel: 0,
@@ -1441,6 +1445,10 @@ impl App {
             // that another program began since the repository was read is not given up unseen)
             Act::GitAbort if self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => self.overlay = Some(Overlay::Ask(Question::AbortMerge)),
             Act::GitAbort => self.note(tr("No merge is in progress.").to_string()),
+            Act::GitSignIn => match self.core.git_remote_host() {
+                Some(host) => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(host), field: Field::default(), error: None })),
+                None => self.note(tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()),
+            },
             Act::OpenChanged => match self.core.ws.tab() {
                 Tab::Diff { rel, .. } => self.run(Command::Open { rel, new_tab: false }),
                 _ => self.note(tr("No changes of a file are shown.").to_string()),
@@ -2126,6 +2134,13 @@ impl App {
                     }
                     Ask::GitEmail(name) => Ok(self.core.run(Command::GitIdentity { name: name.clone(), email: text }, &mut self.docs)),
                     Ask::GitRemote => Ok(self.core.run(Command::GitSetRemote { url: text }, &mut self.docs)),
+                    Ask::GitUser(host) => {
+                        then = Some(Overlay::Prompt(Prompt { ask: Ask::GitSecret { host: host.clone(), user: text.trim().to_string() }, field: Field::default(), error: None }));
+                        Ok(vec![])
+                    }
+                    Ask::GitSecret { .. } if text.is_empty() => Err(tr("A password or token is needed to sign in.").to_string()),
+                    Ask::GitSecret { .. } if self.core.git_doing().is_some() => Err(tr("Something else is being done with the repository. Try again when it is finished.").to_string()),
+                    Ask::GitSecret { host, user } => Ok(self.core.run(Command::GitSignIn { host: Some(host.clone()), user: user.clone(), secret: notes_core::secrets::Secret::new(text) }, &mut self.docs)),
                     Ask::VaultName if text.trim().is_empty() => Err(tr("Type the name of the vault.").to_string()),
                     Ask::VaultName => {
                         let home = std::env::home_dir().map(|h| h.join("Documents")).filter(|d| d.is_dir()).or_else(std::env::home_dir);
@@ -2424,6 +2439,12 @@ impl App {
         if let Some((n, outcome)) = self.core.git_outcome().filter(|(n, _)| *n != self.git_seen).cloned() {
             self.git_took(n, outcome);
         }
+        if self.overlay.is_none()
+            && let Some(host) = self.git_sign_in_due.take()
+        {
+            self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(host), field: Field::default(), error: None }));
+            self.dirty = true;
+        }
         // a diff tab is in sight: what it shows is read for it, and again once the file or
         // the repository changed; and what was read for a tab that is closed is let go
         if let Tab::Diff { rel, rev } = self.core.ws.tab()
@@ -2575,6 +2596,8 @@ impl App {
                 Effect::Opened { .. } => {
                     // another vault: a relative path means another file here
                     self.views.clear();
+                    // (and who was to be asked to sign in was asked for the last one's remote)
+                    self.git_sign_in_due = None;
                     self.editors.clear();
                     (self.tree_sel, self.tree_top, self.right_sel, self.search_sel, self.mark_sel) = (None, 0, 0, 0, 0);
                     *self.page.borrow_mut() = None;

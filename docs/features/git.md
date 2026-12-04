@@ -8,9 +8,8 @@ For a vault that is in no repository nothing is coloured, and the Git panel offe
 it one.
 
 > [!note]
-> Git support is being built. The app fetches, pulls and pushes over `https://` with a
-> remote that needs no sign-in; signing in (a token or a password) comes with the next
-> version, and a remote that asks for it is still used with your git tool.
+> Git support is being built. The app fetches, pulls and pushes over `https://` and signs
+> in with a user name and password or a token; SSH remotes are not supported yet.
 
 ## Which vaults
 
@@ -220,9 +219,7 @@ verified, with the detail. If your organisation signs its servers with its own c
 authority (GitHub Enterprise often does), that authority has to be installed on the
 computer.
 
-**Signing in.** A remote that asks for a user name, password or token ends what you asked
-with a message that names the host; the app does not ask twice and does not hang. Signing
-in comes with the next version.
+**Signing in.** See [Sign in](#sign-in) below.
 
 **Addresses with a password.** A user name or token written into the remote's address
 (`https://user:token@host/…`) is never shown: not in the panel, not in messages, not in
@@ -233,6 +230,64 @@ with another tool is not tried: the app says that SSH remotes are not supported 
 version. A remote in a folder of this computer (a path or `file://`) works.
 
 After a fetch or a pull the History panel and open diff tabs show the new state.
+
+## Sign in
+
+A remote that asks who you are gets an answer from what is already there, each tried once
+and in this order:
+
+1. a name and password written into the remote's address (`https://user:token@host/…`),
+   which git itself offers first
+2. the sign-in the app keeps for that host (see below)
+
+Git's credential helpers (`credential.helper`: Git Credential Manager, `osxkeychain` and
+the like) are **not used** in this version: a helper is a program that a repository's own
+settings can name, and the app does not run programs for a vault. Enter the token once in
+the app instead; it is kept from then on.
+
+When neither is there, or the remote takes neither, the app asks: a dialog names the host
+and has a field for the **user name** and one for the **password or token** (shown as
+dots). Select **Sign in**, and what you had asked for (the fetch, the pull, the push) is
+done again right away. **Cancel** leaves the failure shown in the Git panel, with **Sign
+in…** to open the dialog again. **Git: Sign in…** in the command palette opens the same
+dialog for the remote of the vault at any time, to give a token before anything was
+refused or to replace one.
+
+A sign-in is offered only to the host of the vault's remote that it was typed for (a
+different port is a different host), only over `https://`, and never twice after the remote
+refused it: the app does not try on and on. A remote that sends the app on to another host
+gets no sign-in there; the app names that host, and you set it as the remote if it is the
+right one. If the remote refuses the sign-in the app keeps, the dialog says so; the sign-in
+is kept as it is (the remote may only be having a bad moment) until you type a new one or
+sign out. If you close the dialog and sign in later, what had failed is done again only
+if it still goes to the same place: the same branch, the same address (for a push, the
+address pushes are sent to) and the same branch there. If any of them was changed
+meanwhile, nothing is sent; the sign-in is kept, and the app says that the remote or the
+branch changed.
+
+**GitHub** (github.com, GitHub Enterprise) takes no account password for git: use a
+[personal access token](https://github.com/settings/tokens) as the password, with any user
+name or none. For a private repository a classic token needs the **`repo`** scope, a
+fine-grained token the repository permission **Contents: read and write**. In an
+organisation with single sign-on the token also has to be **authorised for SSO** (on the
+token's page), or the remote refuses it. The dialog says this when the host is GitHub's.
+
+**Where it is kept.** In the system's password store (Keychain on macOS, Credential
+Manager on Windows, the Secret Service on Linux), under the host's name: never in the
+vault, in a note, or in git's settings. The app's own settings only remember *which* hosts
+have a sign-in. On a Linux system without a password store the sign-in is kept in the
+app's `settings.json`, which the app then makes readable for you alone, and the app says
+so when it keeps it there; once a password store answers, signing in again moves it there. The password is never shown, also not in error messages or in
+what a remote says.
+
+**Sign out.** **Git: Sign out** in the command palette forgets the sign-in for the host of
+the vault's remote. If the password store cannot be asked at that moment (a locked
+keyring), the app says so plainly: the sign-in could not be removed from the store and may
+still be used. The host stays listed as signed in; sign out again when the store can be
+reached. (A copy the app kept in its settings for want of a store is removed either way.)
+
+In the terminal the app asks in two steps, the user name and then the password or token,
+which is typed unseen.
 
 ## Merge
 

@@ -100,6 +100,14 @@ pub(crate) enum Done {
     Changed { visit: u64, doing: Doing, made: Result<Outcome, Problem>, who: (String, String) },
     /// a pull has fetched, for the visit `visit`: its merge is next, held to `pulled`
     Fetched { visit: u64, pulled: crate::repo::Pulled },
+    /// what signs in at `host` was put into the password store, or taken out of it
+    /// (`doing`): where it is kept now, or why it could not be (`Worker::keep`); `kept`:
+    /// what was to be kept, as it is kept (for the settings, where they stand in for a store)
+    Kept { visit: u64, doing: Doing, host: String, kept: notes_core::secrets::Secret, placed: Result<notes_core::secrets::Place, String> },
+    /// what the settings are to know of sign-ins after something was asked of a remote:
+    /// the hosts whose sign-in the settings held and the password store keeps now
+    /// (`moved`), and where what was asked went (`went`)
+    Signs { visit: u64, moved: Vec<String>, went: Option<crate::net::Destination> },
     /// how far what is fetched or sent is, for the visit `visit` (`Worker::remote`)
     Progress { visit: u64, progress: notes_core::git::Progress },
     /// what changed in a file, read for the request number `serial` (`Job::Diff`)
@@ -141,7 +149,7 @@ impl Worker {
     /// look between threads, and two may read and write the objects of one repository).
     /// What it comes to is told like the end of every job; how far it is, now and then.
     /// `cancel`: the user gave it up.
-    pub(crate) fn remote(&self, doing: Doing, folder: PathBuf, visit: u64, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::io::Result<()> {
+    pub(crate) fn remote(&self, doing: Doing, folder: PathBuf, visit: u64, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, signs: crate::net::Signs) -> std::io::Result<()> {
         let (tx, wake) = (self.remote.0.clone(), self.wake);
         std::thread::Builder::new().name("notes-git-remote".into()).spawn(move || {
             let mut end = End { tx: tx.clone(), wake, visit, doing, told: false };
@@ -150,17 +158,39 @@ impl Worker {
                     wake();
                 }
             };
-            let wire = crate::net::Wire::new(&folder, &cancel, &std::time::Instant::now, &mut report);
+            let wire = crate::net::Wire::new(&folder, &cancel, &std::time::Instant::now, &mut report).signing(signs);
             let made = match doing {
-                Doing::Push => crate::net::push(&folder, &wire),
-                Doing::Pull => match crate::net::pull(&folder, &wire) {
-                    Ok(Ok(pulled)) => return end.tell(Done::Fetched { visit, pulled }),
-                    Ok(Err(ended)) => Ok(ended),
-                    Err(problem) => Err(problem),
-                },
-                _ => crate::net::fetch(&folder, &wire),
+                Doing::Push => crate::net::push(&folder, &wire).map(Err),
+                Doing::Pull => crate::net::pull(&folder, &wire),
+                _ => crate::net::fetch(&folder, &wire).map(Err),
             };
-            end.tell(Done::Changed { visit, doing, made, who: Default::default() });
+            // (what the settings are to know of sign-ins, before the end is told)
+            let (moved, went) = wire.settled();
+            let _ = end.tx.send(Done::Signs { visit, moved, went });
+            end.tell(match made {
+                Ok(Ok(pulled)) => Done::Fetched { visit, pulled },
+                Ok(Err(ended)) => Done::Changed { visit, doing, made: Ok(ended), who: Default::default() },
+                Err(problem) => Done::Changed { visit, doing, made: Err(problem), who: Default::default() },
+            });
+        })?;
+        Ok(())
+    }
+
+    /// What signs in at `host` is `kept` from now on in `store`, under its account (an
+    /// empty one: nothing is, any more) — on a thread of its own, which ends with it: a
+    /// password store may ask the user first, and takes as long as they take.
+    pub(crate) fn keep(&self, doing: Doing, host: String, kept: notes_core::secrets::Secret, visit: u64, store: Box<dyn notes_core::secrets::Store + Send>) -> std::io::Result<()> {
+        let (tx, wake) = (self.remote.0.clone(), self.wake);
+        std::thread::Builder::new().name("notes-git-secret".into()).spawn(move || {
+            let mut end = End { tx, wake, visit, doing, told: false };
+            let account = crate::repo::account(&host);
+            let placed = match doing {
+                // (taken out of the store by the store alone: where it cannot be asked, it
+                // may keep the sign-in still, and that is not told as forgotten)
+                Doing::SignOut => notes_core::secrets::forget(&*store, &account).map(|()| notes_core::secrets::Place::System),
+                _ => notes_core::secrets::save(&*store, &account, kept.expose(), notes_core::secrets::FALLBACK),
+            };
+            end.tell(Done::Kept { visit, doing, host, kept, placed: placed.map_err(|notes_core::secrets::Unavailable(why)| why) });
         })?;
         Ok(())
     }

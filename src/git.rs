@@ -28,9 +28,39 @@ pub(crate) struct GitUi {
     focus: bool,
     /// the user is asked whether the merge is to be given up (`App::abort_merge_ui`)
     pub(crate) abort: bool,
+    /// the user is asked to sign in at a remote (`App::sign_in_ui`)
+    pub(crate) sign_in: Option<SignIn>,
+    /// a remote asked who is there while the user was at something else (another dialog,
+    /// the palette): they are asked to sign in once that is over — (the host, whether a
+    /// kept sign-in was refused)
+    pub(crate) sign_in_due: Option<(String, bool)>,
+    /// how often the sign-in dialog was opened: each time its fields are new ones, with
+    /// nothing of what was typed into the last (egui keeps a field's undo steps by its name)
+    opened: u64,
+}
+
+/// What is typed to sign in at a git remote.
+#[derive(Default)]
+pub(crate) struct SignIn {
+    /// the host that asks, as the sign-in is kept for it
+    pub(crate) host: String,
+    pub(crate) user: String,
+    /// the password or token, as typed: let go of once it is sent on or the dialog is left
+    pub(crate) secret: String,
+    /// a sign-in that is kept for the host was not taken
+    pub(crate) rejected: bool,
+    focus: bool,
+    /// which opening of the dialog this is (`GitUi::opened`)
+    opening: u64,
 }
 
 impl GitUi {
+    /// The sign-in dialog is opened for `host`, with fields nobody typed into.
+    pub(crate) fn ask_sign_in(&mut self, host: String, rejected: bool) {
+        self.opened += 1;
+        self.sign_in = Some(SignIn { host, rejected, focus: true, opening: self.opened, ..SignIn::default() });
+    }
+
     /// The panel is asked for from the palette: its message field, or (`remote`) the field
     /// of the remote's address, is typed into.
     pub(crate) fn ask(&mut self, remote: bool) {
@@ -70,10 +100,20 @@ impl GitUi {
             }
             // (said where a pull is offered for it, in the panel)
             Outcome::PushRejected => None,
+            // the remote asks who is there: asked of the user (`App::sign_in_ui`)
+            Outcome::Failed(_, notes_core::git::Problem::NeedsAuth { host, rejected }) => {
+                self.sign_in_due = Some((host, rejected));
+                None
+            }
             // (a failure is told as an error, by the core)
             other => other.told(),
         };
     }
+}
+
+/// The name egui knows the password field of the sign-in dialog by, at its opening `n`.
+fn secret_field(n: u64) -> Id {
+    Id::new(("git sign in secret", n))
 }
 
 /// How high a row of the list of changed files is.
@@ -117,6 +157,73 @@ fn summary(ui: &mut egui::Ui, state: &State, p: &Pal) {
 }
 
 impl App {
+    /// What became of the last thing that changed the repository, taken in once: with
+    /// every frame, whether the panel is in sight or not (a remote that asks who is there
+    /// is answered in a dialog, wherever the fetch was asked from).
+    pub(crate) fn git_outcomes(&mut self) {
+        if let Some((n, outcome)) = self.core.git_outcome().filter(|(n, _)| *n != self.git_ui.seen).cloned() {
+            self.git_ui.took(n, outcome);
+        }
+        // A remote asked who is there: the user is asked, once they are at nothing else
+        // that takes the keys — a dialog that is open, the palette, the settings. Nothing
+        // they are typing there is taken from them.
+        if !self.modal_open() && let Some((host, rejected)) = self.git_ui.sign_in_due.take() {
+            self.git_ui.ask_sign_in(host, rejected);
+        }
+    }
+
+    /// The user is asked to sign in at the host of the repository's remote: from the
+    /// palette, before anything was refused (to give a token, or another one).
+    pub(crate) fn ask_sign_in(&mut self) {
+        match self.core.git_remote_host() {
+            Some(host) => self.git_ui.ask_sign_in(host, false),
+            None => self.error = Some((crate::i18n::tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string(), None)),
+        }
+    }
+
+    /// The dialog that asks who is there, for a git remote: the host, a user name, a
+    /// password or token (never shown), and what such a host takes. Signed in, what failed
+    /// for the want of it is done again; left, the failure stands in the panel.
+    pub(crate) fn sign_in_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        let doing = self.core.git_doing();
+        let Some(form) = &mut self.git_ui.sign_in else { return };
+        let (mut go, mut leave) = (false, false);
+        let modal = egui::Modal::new(Id::new("git sign in")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(bold(RichText::new(tr("Sign in to {}").replace("{}", &form.host)).size(17.0)));
+            ui.add_space(8.0);
+            if form.rejected {
+                ui.label(RichText::new(notes_core::git::Problem::NeedsAuth { host: form.host.clone(), rejected: true }.text()).color(Color32::from_rgb(0xc0, 0x39, 0x2b)));
+                ui.add_space(4.0);
+            }
+            ui.label(tr(notes_core::git::sign_in_hint(&form.host)));
+            ui.add_space(8.0);
+            let user = ui.add(egui::TextEdit::singleline(&mut form.user).id(Id::new(("git sign in name", form.opening))).hint_text(tr("User name (may stay empty with a token)")).desired_width(f32::INFINITY));
+            let secret = ui.add(egui::TextEdit::singleline(&mut form.secret).id(secret_field(form.opening)).password(true).hint_text(tr("Password or token")).desired_width(f32::INFINITY));
+            if std::mem::take(&mut form.focus) {
+                user.request_focus();
+            }
+            ui.label(RichText::new(tr("Kept in the system's password store, never in the vault.")).size(12.0).color(ui.visuals().weak_text_color()));
+            ui.add_space(12.0);
+            let entered = secret.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                let ready = doing.is_none() && !form.secret.is_empty();
+                go = (ui.add_enabled(ready, egui::Button::new(tr("Sign in"))).clicked() || entered) && ready;
+                leave = ui.button(tr("Cancel")).clicked();
+            });
+        });
+        if go || leave || modal.should_close() {
+            let form = self.git_ui.sign_in.take().unwrap_or_default();
+            // (what egui keeps of the password field — its text as it was typed, step by
+            // step, to undo — goes with the dialog)
+            ctx.data_mut(|kept| kept.remove::<egui::text_edit::TextEditState>(secret_field(form.opening)));
+            if go {
+                acts.push(Act::Cmd(Command::GitSignIn { host: Some(form.host), user: form.user, secret: notes_core::secrets::Secret::new(form.secret) }));
+            }
+        }
+    }
+
     /// The question before a merge is given up, which says what is lost with it: asked from
     /// the panel's button and from the palette.
     pub(crate) fn abort_merge_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
@@ -339,10 +446,7 @@ impl App {
     /// The git panel: the branch and how it stands, then the changed files by their groups.
     pub(crate) fn git_view(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;
-        // what became of the last thing that changed the repository, taken in once
-        if let Some((n, outcome)) = self.core.git_outcome().filter(|(n, _)| *n != self.git_ui.seen).cloned() {
-            self.git_ui.took(n, outcome);
-        }
+        self.git_outcomes();
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
         let doing = self.core.git_doing();
         let waits_merge = self.core.git.as_ref().and_then(|git| git.waits()) == Some(notes_core::git::Doing::Merge);
@@ -350,6 +454,14 @@ impl App {
         let form = &mut self.git_ui;
         if let Some(note) = &form.note {
             ui.label(RichText::new(note).color(p.added));
+        }
+        // What was asked of the remote ended for the want of a sign-in, and the dialog that
+        // asks for one was left: it stands here, with the way back to the dialog.
+        if let Some((_, notes_core::git::Outcome::Failed(failed, problem @ notes_core::git::Problem::NeedsAuth { host, rejected }))) = self.core.git_outcome().filter(|_| doing.is_none()) {
+            ui.label(RichText::new(format!("{} {}", tr(notes_core::git::failure_title(*failed)), problem.text())).color(p.conflict));
+            if ui.link(tr("Sign in…")).clicked() {
+                form.ask_sign_in(host.clone(), *rejected);
+            }
         }
         // While something is fetched or sent: how far it is, and a way to give it up —
         // whatever is known of the repository and its remote at this moment.

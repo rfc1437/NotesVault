@@ -155,6 +155,12 @@ pub enum Command {
     GitPull,
     /// Give up what is being fetched or sent (`Host::cancel`).
     GitCancel,
+    /// Keep `user` and `secret` as what signs in at the git remote at `host` (none: the
+    /// one of the repository's remote), and do again what failed for the want of it
+    /// (`Host::sign_in`). The secret is not printed with the command (`Secret`).
+    GitSignIn { host: Option<String>, user: String, secret: crate::secrets::Secret },
+    /// Forget what signs in at `host` (none: the host of the repository's remote).
+    GitSignOut { host: Option<String> },
     /// Where the remote `origin` of the repository is.
     GitSetRemote { url: String },
     /// Read what a diff tab shows (`Tab::Diff` of this file and commit), anew where it was
@@ -227,6 +233,7 @@ pub fn catalogue() -> Vec<Entry> {
         e("Git: Pull", String::new(), Command::GitPull),
         e("Git: Push", String::new(), Command::GitPush),
         e("Git: Cancel", String::new(), Command::GitCancel),
+        e("Git: Sign out", String::new(), Command::GitSignOut { host: None }),
         e("Git: Merge upstream", String::new(), Command::GitMerge),
         e("Git: Mark file resolved", String::new(), Command::GitResolve { rel: None, anyway: false }),
         e("Git: Mark file resolved (keep conflict markers)", String::new(), Command::GitResolve { rel: None, anyway: true }),

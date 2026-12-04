@@ -36,7 +36,9 @@ use std::time::{Duration, Instant};
 pub mod allow;
 pub mod config;
 mod http;
-pub mod key;
+/// Where the API key is kept: the store of the app's secrets (`notes_core::secrets`),
+/// under the account `key::AGENT_KEY`.
+pub use notes_core::secrets as key;
 pub mod message;
 pub mod opencode;
 mod provider;
@@ -1237,7 +1239,7 @@ impl Agent {
                 Ok(read) => {
                     // (a key the settings held is in the store now: they let it go)
                     if read.moved {
-                        core.stored.agent_key.clear();
+                        core.stored.agent_key = Default::default();
                     }
                     self.key_state = Some(KeyState::Read { set: read.key.is_some(), place: read.place });
                     self.key = read.key.unwrap_or_default();
@@ -1485,7 +1487,7 @@ const TRANSCRIPT_LINES: usize = 30;
 /// its own, since a keychain may ask the user first: the key is there with a later frame.
 pub fn setup(core: &mut Core) {
     let endpoint: Endpoint = serde_json::from_value(core.stored.agent.clone()).unwrap_or_default();
-    let in_settings = core.stored.agent_key.clone();
+    let in_settings = core.stored.agent_key.expose().to_string();
     let wake = core.wake;
     let Some(agent) = agent_mut(core) else { return };
     agent.configure(endpoint, String::new());
@@ -1493,7 +1495,7 @@ pub fn setup(core: &mut Core) {
     let (tx, rx) = channel();
     let store = key::store();
     let started = std::thread::Builder::new().name("notes-agent-key".into()).spawn(move || {
-        let _ = tx.send(key::load(&*store, Some(&in_settings), key::FALLBACK));
+        let _ = tx.send(key::load(&*store, key::AGENT_KEY, Some(&in_settings), key::FALLBACK));
         wake();
     });
     (agent.key_state, agent.key_load) = (Some(KeyState::Reading), started.is_ok().then_some(rx));
@@ -1508,9 +1510,9 @@ pub fn save_settings(core: &mut Core, endpoint: Endpoint, new_key: Option<String
     let mut kept = Ok(());
     let mut placed = None;
     if let Some(new) = &new_key {
-        match key::save(&*key::store(), new, key::FALLBACK) {
+        match key::save(&*key::store(), key::AGENT_KEY, new, key::FALLBACK) {
             Ok(place) => {
-                core.stored.agent_key = if place == key::Place::Settings { new.clone() } else { String::new() };
+                core.stored.agent_key = if place == key::Place::Settings { key::Secret::new(new.clone()) } else { Default::default() };
                 placed = Some(place);
             }
             Err(key::Unavailable(why)) => kept = Err(why),

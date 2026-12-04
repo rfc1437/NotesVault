@@ -112,8 +112,10 @@ names the pages with the details.
 - Commit all changes of the vault from the Git panel, with a message; start a repository in
   a vault that has none.
 - Fetch, pull and push over `https://` from the Git panel, with progress and cancel; a push
-  the remote does not take offers the pull that comes first. (Signing in comes next: for
-  now the remote must need none.)
+  the remote does not take offers the pull that comes first.
+- Sign in at a remote with a user name and password or a token (a personal access token
+  for GitHub): asked for when the remote wants it, kept in the system's password store, and
+  what failed is done again. (Git's credential helpers are not used: enter the token once.)
 - Merge the branch your branch follows (**Git: Merge upstream**): a fast-forward or a merge
   commit where the changes fit together; where they conflict, settle the files, mark them
   resolved and conclude the merge from the panel, or abort it.

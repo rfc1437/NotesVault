@@ -891,3 +891,134 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     drop(app);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A remote that asks who is there is answered in a dialog: it names the host and what
+/// such a host takes, and its password field shows nothing of what is typed. Left, the
+/// failure stands in the panel with the way back; signed in, what failed is done again,
+/// and the sign-in is kept in the password store. It is asked for from the palette too,
+/// and forgotten from there. Nothing of the password is in anything that is shown.
+#[test]
+fn a_remote_that_asks_who_is_there_is_signed_in_at() {
+    use notes_core::git::{Doing, Outcome};
+    use notes_git::test_hooks::{known, remote_url, server, tip};
+    const TOKEN: &str = "s3ntinel-t0ken";
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-sign-in-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    init(&vault.0);
+    known(&vault.0);
+    commit(&vault.0);
+    let remote = server(Some(("ann", TOKEN)), Some(&tip(&vault.0)), None);
+    remote_url(&vault.0, &remote.url("notes.git"));
+    let host = format!("127.0.0.1:{}", remote.port);
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    let texts = |app: &mut App| painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    // what the dialog shows (in its second frame: a dialog is laid out in the first)
+    let asked = |app: &mut App| {
+        let mut shown = vec![];
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.sign_in_ui(ui.ctx(), &mut vec![]));
+            out.textures_delta.clear();
+            shown = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect();
+        }
+        shown
+    };
+    let answer = |app: &mut App, label: &str| {
+        let mut acts = vec![];
+        assert!(click_label(&ctx, label, |ui| app.sign_in_ui(ui.ctx(), &mut acts)), "“{label}” is not asked");
+        acts
+    };
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            frame(app);
+        }
+    };
+    let came = |app: &App, of: &dyn Fn(&Outcome) -> bool| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| of(outcome));
+    for name in ["Git: Sign in…", "Git: Sign out"] {
+        assert!(commands().iter().any(|(n, _, _)| *n == name), "{name} is not in the palette");
+    }
+
+    // a fetch, asked from the palette with the panel out of sight: the remote asks
+    app.apply(Act::Cmd(Command::GitFetch), &ctx);
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Fetch, _))));
+    app.git_outcomes();
+    assert!(app.git_ui.sign_in.as_ref().is_some_and(|form| form.host == host) && app.error.is_none(), "{:?}", app.error);
+    let shown = asked(&mut app);
+    assert!(shown.contains(&format!("Sign in to {host}")) && shown.iter().any(|t| t.starts_with("Your user name and password")), "{shown:?}");
+    assert!(answer(&mut app, "Sign in").is_empty(), "a password first");
+    // left: the failure stands in the panel, with the way back
+    assert!(answer(&mut app, "Cancel").is_empty() && app.git_ui.sign_in.is_none());
+    let shown = texts(&mut app);
+    assert!(shown.contains(&format!("Nothing was fetched. “{host}” asks you to sign in.")), "{shown:?}");
+    let mut acts = vec![];
+    assert!(click_label(&ctx, "Sign in…", |ui| app.git_view(ui, &p, &mut acts)) && acts.is_empty() && app.git_ui.sign_in.is_some());
+
+    // typed: the password is not shown; signed in, the fetch is done
+    let form = app.git_ui.sign_in.as_mut().unwrap();
+    (form.user, form.secret) = ("ann".into(), TOKEN.into());
+    let shown = asked(&mut app);
+    assert!(shown.contains(&"ann".to_string()) && !format!("{shown:?}").contains("s3ntinel"), "{shown:?}");
+    let acts = answer(&mut app, "Sign in");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitSignIn { host: Some(at), user, .. })] if *at == host && user == "ann") && app.git_ui.sign_in.is_none());
+    if let [Act::Cmd(command)] = &acts[..] {
+        assert!(!format!("{command:?}").contains("s3ntinel"), "{command:?}");
+    }
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &|app| came(app, &|outcome| *outcome == Outcome::Fetched));
+    let shown = format!("{:?} {:?} {:?} {:?}", texts(&mut app), asked(&mut app), app.error, app.core.git.as_ref().map(|git| git.state().clone()));
+    assert!(shown.contains("Fetched.") && !shown.contains("s3ntinel") && !shown.contains("asks you to sign in"), "{shown}");
+    assert_eq!(notes_core::secrets::store().get(&format!("git:{host}")).unwrap().as_deref(), Some("ann\ns3ntinel-t0ken"));
+    assert_eq!(app.core.git_signins(), [(host.clone(), false)]);
+
+    // from the palette: asked for the remote's host, and forgotten
+    app.apply(Act::GitSignInAsk, &ctx);
+    assert!(app.git_ui.sign_in.as_ref().is_some_and(|form| form.host == host && form.secret.is_empty()));
+    // What is typed into the password field goes with the dialog: opened again, nothing of
+    // it comes back, also not by undoing in the field (egui keeps a field's steps by name).
+    let keys = |app: &mut App, events: Vec<egui::Event>| {
+        let input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.sign_in_ui(ui.ctx(), &mut vec![]));
+        out.textures_delta.clear();
+    };
+    let undo = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+    assert!(answer(&mut app, "Password or token").is_empty(), "the field has the keys");
+    keys(&mut app, vec![egui::Event::Text("typed-s3ntinel".into())]);
+    assert_eq!(app.git_ui.sign_in.as_ref().map(|form| form.secret.as_str()), Some("typed-s3ntinel"));
+    answer(&mut app, "Cancel");
+    app.apply(Act::GitSignInAsk, &ctx);
+    assert!(answer(&mut app, "Password or token").is_empty());
+    for _ in 0..3 {
+        keys(&mut app, vec![undo.clone()]);
+    }
+    assert_eq!(app.git_ui.sign_in.as_ref().map(|form| form.secret.as_str()), Some(""), "nothing to undo to");
+    assert!(!format!("{:?}", asked(&mut app)).contains("s3ntinel"));
+    answer(&mut app, "Cancel");
+
+    // a remote that asks while the user is at another dialog waits for that to be over
+    app.apply(Act::Cmd(Command::GitSignOut { host: None }), &ctx);
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedOut { .. })));
+    app.git_outcomes();
+    app.confirm_delete = Some("Welcome.md".into());
+    app.apply(Act::Cmd(Command::GitFetch), &ctx);
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Fetch, _))));
+    app.git_outcomes();
+    assert!(app.git_ui.sign_in.is_none() && app.git_ui.sign_in_due.is_some() && app.confirm_delete.is_some());
+    app.confirm_delete = None;
+    app.git_outcomes();
+    assert!(app.git_ui.sign_in.as_ref().is_some_and(|form| form.host == host) && app.git_ui.sign_in_due.is_none());
+    let form = app.git_ui.sign_in.as_mut().unwrap();
+    (form.user, form.secret) = ("ann".into(), TOKEN.into());
+    answer(&mut app, "Sign in").into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &|app| came(app, &|outcome| *outcome == Outcome::Fetched));
+    app.apply(Act::Cmd(Command::GitSignOut { host: None }), &ctx);
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedOut { .. })));
+    assert!(texts(&mut app).contains(&format!("The sign-in for “{host}” is forgotten.")) && app.core.git_signins().is_empty());
+    assert_eq!(notes_core::secrets::store().get(&format!("git:{host}")).unwrap(), None);
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}

@@ -1195,7 +1195,9 @@ fn prompt(f: &mut Frame, app: &App, area: Rect, p: &pick::Prompt) {
     let keys = format!("Enter {} · Esc {}", tr("done"), tr("cancel"));
     let inner = dialog(f, app, area, (64, 5), p.title(app), &keys, th.dim());
     let line = Rect { height: 1, ..inner };
-    field(f, app, line, Span::styled("› ", th.accent()), &p.field, true);
+    // (a password is typed unseen: a dot for each letter)
+    let dots = p.ask.masked().then(|| pick::Field { text: "•".repeat(p.field.text.chars().count()), ..p.field.clone() });
+    field(f, app, line, Span::styled("› ", th.accent()), dots.as_ref().unwrap_or(&p.field), true);
     let under = match &p.error {
         Some(e) => Line::styled(e.clone(), th.error()),
         None => Line::styled(p.hint(app), th.dim()),

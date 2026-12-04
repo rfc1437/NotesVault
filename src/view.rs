@@ -572,6 +572,8 @@ impl eframe::App for App {
         }
 
         self.abort_merge_ui(&ctx, &mut acts);
+        self.git_outcomes();
+        self.sign_in_ui(&ctx, &mut acts);
         self.conflict_ui(&ctx, &p);
         self.error_ui(&ctx, &p);
         let action_vault = self.core.vault.root.clone();

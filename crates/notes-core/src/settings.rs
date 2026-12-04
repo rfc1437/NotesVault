@@ -163,7 +163,15 @@ pub struct Settings {
     pub agent: Value,
     /// the agent's API key, on a system without a password store alone (Linux without a
     /// Secret Service): everywhere else it is empty, and the key is in that store
-    pub agent_key: String,
+    pub agent_key: crate::secrets::Secret,
+    /// the git remotes there is a sign-in kept for, by their hosts (with the port, where
+    /// their address names one), each with whether the remote refused it when it was last
+    /// offered. Never what signs in: that is the password store's, which cannot be asked
+    /// what it keeps — this list is what the app knows it put there.
+    pub git_signins: BTreeMap<String, bool>,
+    /// what signs in at git remotes, on a system without a password store alone (as
+    /// `agent_key`): by the account it would be kept under there
+    pub git_secrets: BTreeMap<String, crate::secrets::Secret>,
     /// how much of a file that is no note is shown, and read by the agent and the scripts
     pub limits: crate::content::Limits,
     unknown: Map<String, Value>,
@@ -200,7 +208,9 @@ impl Default for Settings {
             language: 0,
             hotkeys: String::new(),
             agent: Value::Null,
-            agent_key: String::new(),
+            agent_key: Default::default(),
+            git_signins: BTreeMap::new(),
+            git_secrets: BTreeMap::new(),
             limits: crate::content::Limits::DEFAULT,
             unknown: Map::new(),
         }
@@ -282,7 +292,6 @@ impl Origin {
 /// another saved meanwhile: under a lock all of them take (`LOCK`), the file is read again,
 /// what this store's frontend changed since its own last load or save is put into it
 /// (`merge`), and the result takes the file's place whole (`fs::write_replacing`).
-#[derive(Debug)]
 pub struct Store {
     dir: PathBuf,
     /// the settings as this store last read or wrote them (`Settings::to_json`): what a
@@ -295,6 +304,14 @@ pub struct Store {
     /// is of a later format): nothing was written, and `view` is what this store's frontend
     /// started from. A save of the same has nothing to say; any other looks again.
     held: bool,
+}
+
+/// (Without what it read of the file: that may hold a secret, on a system without a
+/// password store, and is printed with nothing.)
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").field("dir", &self.dir).field("read", &self.view.is_some()).field("synced", &self.synced).field("held", &self.held).finish()
+    }
 }
 
 impl Store {
@@ -412,9 +429,9 @@ impl Store {
             }
         }
         let wrote = disk.as_deref() != Some(result.as_bytes());
-        // a key in it (the agent's, on a system without a password store): the file is its
-        // owner's alone to read, from before the key is in it
-        if object(result.as_bytes()).is_some_and(|map| map.get("agent_key").and_then(Value::as_str).is_some_and(|key| !key.is_empty())) {
+        // a secret in it (the agent's key, a git sign-in, on a system without a password
+        // store): the file is its owner's alone to read, from before the secret is in it
+        if object(result.as_bytes()).is_some_and(|map| map.get("agent_key").and_then(Value::as_str).is_some_and(|key| !key.is_empty()) || map.get("git_secrets").and_then(Value::as_object).is_some_and(|kept| !kept.is_empty())) {
             owner_alone(&path)?;
         }
         if wrote {
@@ -433,8 +450,13 @@ impl Store {
         let mut last = None;
         for aside in kept_names(&self.dir) {
             let found = match read_own(&aside) {
-                Ok(there) => Ok(there == bytes),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::fs::write_new(&aside, bytes).map(|_| true),
+                // (one that is there with the same in it: its owner's alone from now on, as
+                // one that is made here is — it was kept before secrets were kept so)
+                Ok(there) if there == bytes => owner_alone(&aside).map(|()| true),
+                Ok(_) => Ok(false),
+                // (for its owner alone, from before the first byte is in it: what is kept
+                // aside may hold a secret, as the file it is of may)
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::fs::write_new_private(&aside, bytes).map(|_| true),
                 Err(e) => Err(e),
             };
             match found {
@@ -709,7 +731,9 @@ impl Settings {
             language: get("lang").and_then(|v| v.parse().ok()).unwrap_or(0),
             hotkeys: get("hotkeys").unwrap_or_default(),
             agent: Value::Null,
-            agent_key: String::new(),
+            agent_key: Default::default(),
+            git_signins: BTreeMap::new(),
+            git_secrets: BTreeMap::new(),
             limits: crate::content::Limits::DEFAULT,
             unknown: Map::new(),
         }
@@ -753,7 +777,9 @@ impl Settings {
         put("language", self.language.into());
         put("hotkeys", self.hotkeys.as_str().into());
         put("agent", self.agent.clone());
-        put("agent_key", self.agent_key.as_str().into());
+        put("agent_key", self.agent_key.expose().into());
+        put("git_signins", Value::Object(self.git_signins.iter().map(|(host, refused)| (host.clone(), Value::from(*refused))).collect()));
+        put("git_secrets", Value::Object(self.git_secrets.iter().map(|(account, secret)| (account.clone(), Value::from(secret.expose()))).collect()));
         put("limits", Value::Object(crate::content::Limit::ALL.iter().map(|l| (l.key().to_string(), Value::from(self.limits.get(*l)))).collect()));
         let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
         text.push('\n');
@@ -788,7 +814,9 @@ impl Settings {
                 "unique_folder" => set(&mut s.unique_folder, v.as_str().map(str::to_string)),
                 "hotkeys" => set(&mut s.hotkeys, v.as_str().map(str::to_string)),
                 "agent" => set(&mut s.agent, (v.is_null() || v.is_object()).then(|| v.clone())),
-                "agent_key" => set(&mut s.agent_key, v.as_str().map(str::to_string)),
+                "agent_key" => set(&mut s.agent_key, v.as_str().map(crate::secrets::Secret::new)),
+                "git_signins" => entries(v, &mut s.git_signins, |host, refused| Some((host.to_string(), refused.as_bool()?))),
+                "git_secrets" => entries(v, &mut s.git_secrets, |account, secret| Some((account.to_string(), crate::secrets::Secret::new(secret.as_str()?)))),
                 // (each that is there and a number; the others keep their defaults)
                 "limits" => v.as_object().is_some_and(|o| {
                     let mut all = true;
