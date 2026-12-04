@@ -29,7 +29,8 @@ pub enum State {
     Unknown,
     /// the vault is in no repository
     NoRepo,
-    Repo(Repo),
+    /// (boxed: all there is to tell of one is far more than the other states hold)
+    Repo(Box<Repo>),
     /// there is a repository, and it could not be read: why
     Failed(Problem),
 }
@@ -56,7 +57,7 @@ impl State {
         match self {
             State::Unknown => vec![said(Tone::Muted, tr("Reading the repository…"))],
             State::NoRepo => vec![said(Tone::Muted, tr("This vault is not a git repository."))],
-            State::Failed(Problem::Other(why)) => vec![said(Tone::Warn, tr("The repository could not be read.")), said(Tone::Muted, why)],
+            State::Failed(problem) => vec![said(Tone::Warn, tr("The repository could not be read.")), said(Tone::Muted, &problem.text())],
             State::Repo(repo) => {
                 let mut lines = vec![said(Tone::Title, repo.branch.as_deref().unwrap_or(tr("No branch (detached HEAD)")))];
                 if let Some(Upstream { name, ahead, behind }) = &repo.upstream {
@@ -64,6 +65,9 @@ impl State {
                 }
                 if repo.merging {
                     lines.push(said(Tone::Warn, tr("A merge is in progress.")));
+                }
+                if repo.lfs {
+                    lines.push(said(Tone::Warn, tr("This repository uses Git LFS, which the app does not support: files kept with it cannot be committed here.")));
                 }
                 if repo.changes.is_empty() {
                     lines.push(said(Tone::Muted, tr("No changes since the last commit.")));
@@ -95,6 +99,11 @@ pub struct Repo {
     pub branch: Option<String>,
     /// the branch of a remote that `branch` follows, where it follows one that was fetched
     pub upstream: Option<Upstream>,
+    /// where the remote called `origin` is, where there is one
+    pub remote: Option<String>,
+    /// it keeps files with Git LFS (its `.gitattributes` says `filter=lfs`), which the app
+    /// cannot do: such files are not committed here
+    pub lfs: bool,
     /// a merge was begun and is not concluded: the files that conflict are among `changes`
     /// (`Kind::Conflicted`), and the next commit concludes it
     pub merging: bool,
@@ -528,6 +537,63 @@ pub fn diff_tabs_mark<'a>(tabs: impl Iterator<Item = &'a crate::workspace::Tab>)
 pub enum Problem {
     /// what git said of it
     Other(String),
+    /// a commit needs to say who made it, and git is not told a name and an e-mail address
+    /// (`Host::identify` tells it, for this repository)
+    NoIdentity,
+}
+
+impl Problem {
+    /// What it is told as, in the language of the interface.
+    pub fn text(&self) -> String {
+        match self {
+            Problem::Other(why) => why.clone(),
+            Problem::NoIdentity => crate::i18n::tr("Git does not know your name and e-mail address yet: a commit says who made it.").to_string(),
+        }
+    }
+}
+
+/// What git is doing that changes the repository (`Host::doing`): one thing at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Doing {
+    Commit,
+    Identity,
+    Init,
+    Remote,
+}
+
+/// What became of the last thing git did that changes the repository (`Host::outcome`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// a commit was made: its name in full and in short. `note`: what could not be done
+    /// after it (git's index brought up to date), which takes nothing from the commit.
+    Committed { id: String, short: String, note: Option<String> },
+    /// the commit waits for the user's name and e-mail address (`Host::identify`), with its
+    /// message kept; where git knows one of the two, that one
+    NeedsIdentity { name: String, email: String },
+    /// the name and address were written down, and no commit waited for them
+    Identified,
+    /// the vault's folder is a repository now
+    Initialised,
+    /// the remote `origin` is set
+    RemoteSet,
+    /// it could not be done, and nothing was changed by it (`Doing`: what)
+    Failed(Doing, Problem),
+}
+
+/// The title a failure of this is told under, in English (a key of `crate::i18n::tr`).
+pub fn failure_title(doing: Doing) -> &'static str {
+    match doing {
+        Doing::Commit => "The commit was not made.",
+        Doing::Identity => "The name and e-mail address could not be written down.",
+        Doing::Init => "The repository could not be made.",
+        Doing::Remote => "The remote could not be set.",
+    }
+}
+
+/// How a failure of git is told to the user. (One place for it: G16 shows a dialog with
+/// "Start chat" here, in place of the message.)
+pub fn problem_effect(doing: Doing, problem: &Problem) -> Effect {
+    Effect::Error { msg: format!("{} {}", crate::i18n::tr(failure_title(doing)), problem.text()), file: None }
 }
 
 /// What does git for the core, installed by the frontend (`Core::git`). The core lets it
@@ -568,6 +634,22 @@ pub trait Host: std::any::Any {
     fn diffs(&self) -> usize;
     /// These are the diff tabs that are open: what is held for no tab is let go.
     fn keep_diffs(&mut self, shown: &[crate::workspace::Tab]);
+    /// Commit all of the vault as it is on disk, with `message`: every file of it that is
+    /// new, changed or gone since the last commit, and nothing outside it. The caller has
+    /// saved what was typed (`Core::git_commit`). Nothing where something else is being
+    /// done (`doing`). What came of it: `outcome`.
+    fn commit(&mut self, core: &Core, message: String);
+    /// Write down who makes the commits of this repository (in its own settings, not the
+    /// user's), and go on with the commit that waited for it.
+    fn identify(&mut self, core: &Core, name: String, email: String);
+    /// Make the vault's folder a repository, where it is in none.
+    fn init(&mut self, core: &Core);
+    /// The remote `origin` of the repository is at `url` from now on.
+    fn set_remote(&mut self, core: &Core, url: String);
+    /// What of those is being done.
+    fn doing(&self) -> Option<Doing>;
+    /// What became of the last of those, and which one it was: another number with each.
+    fn outcome(&self) -> Option<&(u64, Outcome)>;
 }
 
 impl Core {
@@ -575,6 +657,52 @@ impl Core {
     /// list of files colours its rows by (`Changes::kind`, `Changes::within`).
     pub fn git_changes(&self) -> Option<&Changes> {
         Some(&self.git.as_ref()?.state().repo()?.changes)
+    }
+
+    /// What git is doing that changes the repository, and what became of the last such thing.
+    pub fn git_doing(&self) -> Option<Doing> {
+        self.git.as_ref()?.doing()
+    }
+
+    pub fn git_outcome(&self) -> Option<&(u64, Outcome)> {
+        self.git.as_ref()?.outcome()
+    }
+
+    /// Commit all of the vault with `message` (`Command::GitCommit`). What is typed and not
+    /// saved is saved first; where any of it cannot be saved, or waits for the user's word
+    /// on a conflict, nothing is committed: a commit that left an edit out would say the
+    /// vault was as it is not.
+    pub(crate) fn git_commit(&mut self, message: String, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        use crate::i18n::tr;
+        let refused = |why: &str| problem_effect(Doing::Commit, &Problem::Other(tr(why).to_string()));
+        if self.git.as_ref().is_none_or(|git| git.state().repo().is_none()) {
+            return out.push(refused("This vault is not a git repository."));
+        }
+        if message.trim().is_empty() {
+            return out.push(refused("A commit needs a message that says what changed."));
+        }
+        if self.git_save_first(docs, out) {
+            self.with_git(|host, c| host.commit(c, message));
+        }
+    }
+
+    /// All that is typed is saved, so that a commit holds the files as they are: whether it
+    /// is. Not where something could not be saved, a note waits for the user's word on a
+    /// conflict, or a cell of a base is being typed into (`Docs::busy`: no change of its
+    /// file yet, and none to leave out unseen) — the user is told what to settle (`out`).
+    /// Asked before every commit, also one that waited for something else meanwhile.
+    pub fn git_save_first(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) -> bool {
+        use crate::i18n::tr;
+        self.flush_into(docs, out);
+        let why = if !self.vault.dirty().is_empty() || docs.paths().iter().any(|rel| docs.unsaved(rel)) {
+            Some(tr("Not everything that was typed could be saved. Save it or settle it first: a commit holds the files as they are saved.").to_string())
+        } else {
+            docs.paths().into_iter().find(|rel| docs.busy(rel)).map(|rel| tr("Finish what you are typing in “{}” first: a commit holds the files as they are saved.").replace("{}", &crate::paths::rel_str(&rel)))
+        };
+        if let Some(why) = &why {
+            out.push(problem_effect(Doing::Commit, &Problem::Other(why.clone())));
+        }
+        why.is_none()
     }
 
     /// The history of a file that git holds for a panel (`Host::log`).

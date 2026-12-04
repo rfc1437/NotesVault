@@ -1112,3 +1112,87 @@ fn a_very_long_line_costs_the_rows_in_sight() {
     let s = screen(&app);
     assert!(s.lines().filter(|l| l.contains("0123456789")).count() >= 5 && !s.contains("+ 0123456789"), "{s}");
 }
+
+/// A commit is made from the git panel: `c` asks for its message, which is kept until a
+/// commit took it; where git does not know who commits, that is asked for, and the commit
+/// goes on. The panel says that it is being made, and afterwards the status bar what was
+/// committed. A vault in no repository is made one with Enter, and a remote is set from
+/// the palette.
+#[test]
+fn a_commit_is_made_from_the_git_panel() {
+    use crate::pick::{Ask, Prompt};
+    let (d, _) = app("gitcommit", &[("Welcome.md", "w\n")], 140, 30);
+    notes_git::test_hooks::init(&d.vault());
+    let (mut app, woken) = with_git(&d, 140, 30);
+    let done = |app: &mut App| {
+        woken.wait();
+        app.tick(Instant::now());
+    };
+    let asked = |app: &App| if let Some(Overlay::Prompt(Prompt { ask, field, .. })) = &app.overlay { Some((ask.clone(), field.text.clone())) } else { None };
+
+    typ(&mut app, ":git: show<Enter>");
+    let s = screen(&app);
+    assert!(s.contains("c: commit") && s.contains("No remote is set."), "{s}");
+    typ(&mut app, "c");
+    assert_eq!(asked(&app), Some((Ask::GitCommit, String::new())));
+    typ(&mut app, "The first commit<Enter>");
+    assert!(app.overlay.is_none() && app.core.git_doing() == Some(notes_core::git::Doing::Commit) && screen(&app).contains("Committing…"), "{}", screen(&app));
+    // (asked for again while it is made: not taken, and what is typed stays in the prompt)
+    typ(&mut app, ":git: commit<Enter>");
+    typ(&mut app, "<C-u>Twice<Enter>");
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, field, error: Some(_) })) if field.text == "Twice"), "{:?}", app.overlay);
+    assert_eq!(app.git_message, "The first commit");
+    typ(&mut app, "<Esc>");
+    done(&mut app);
+    // git does not know who commits: the name, then the address; the message is kept
+    assert_eq!((asked(&app), app.git_message.as_str()), (Some((Ask::GitName, String::new())), "The first commit"));
+    typ(&mut app, "<Enter>");
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitName, error: Some(_), .. }))), "a name is needed");
+    typ(&mut app, "Ann<Enter>");
+    assert_eq!(asked(&app), Some((Ask::GitEmail("Ann".into()), String::new())));
+    typ(&mut app, "ann@example.invalid<Enter>");
+    assert!(app.overlay.is_none());
+    done(&mut app); // (written down)
+    done(&mut app); // (committed)
+    assert!(app.msg.as_ref().is_some_and(|m| !m.error && m.text.starts_with("Committed ")) && app.git_message.is_empty(), "{:?}", app.msg);
+    done(&mut app); // (and the repository read again)
+    let s = screen(&app);
+    assert!(s.contains("No changes since the last") && !s.contains("c: commit"), "{s}");
+
+    // a commit that is not made keeps its message for the next try
+    fs::write(d.vault().join("Welcome.md"), "changed\n").unwrap();
+    fs::write(d.vault().join(".git/index.lock"), "").unwrap();
+    typ(&mut app, ":git: commit<Enter>");
+    assert_eq!(asked(&app), Some((Ask::GitCommit, String::new())), "from the palette");
+    typ(&mut app, "Kept<Enter>");
+    done(&mut app);
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("index is locked")), "{:?}", app.msg);
+    fs::remove_file(d.vault().join(".git/index.lock")).unwrap();
+    typ(&mut app, "<Esc>:git: commit<Enter>");
+    assert_eq!(asked(&app), Some((Ask::GitCommit, "Kept".into())));
+    typ(&mut app, "<Enter>");
+    done(&mut app);
+    done(&mut app);
+    assert!(app.git_message.is_empty() && screen(&app).contains("No changes since the last"), "{}", screen(&app));
+
+    // a remote, from the palette
+    typ(&mut app, ":git: set remote<Enter>");
+    assert_eq!(asked(&app), Some((Ask::GitRemote, String::new())));
+    typ(&mut app, "https://example.invalid/notes.git<Enter>");
+    done(&mut app);
+    done(&mut app);
+    assert!(!screen(&app).contains("No remote is set.") && app.msg.as_ref().is_some_and(|m| m.text == "The remote is set."), "{}", screen(&app));
+
+    // a vault in no repository is made one from the panel
+    let (plain, _) = super::app("gitcommit-plain", &[("Welcome.md", "w\n")], 140, 30);
+    let (mut app, woken) = with_git(&plain, 140, 30);
+    typ(&mut app, ":git: show<Enter>");
+    assert!(screen(&app).contains("Enter: make this folder a git"), "{}", screen(&app));
+    typ(&mut app, "<Enter>");
+    for _ in 0..2 {
+        woken.wait();
+        app.tick(Instant::now());
+    }
+    let s = screen(&app);
+    assert!(s.contains("main") && s.contains("A Welcome.md") && plain.vault().join(".git").is_dir(), "{s}");
+}

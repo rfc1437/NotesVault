@@ -3,6 +3,7 @@
 //! lives on takes that in between two frames (`crate::Git::pump`). That is the pattern the
 //! agent's turns use (`notes_agent::turn`).
 use crate::repo::{Page, Read, Step};
+use notes_core::git::{Doing, Outcome, Problem};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -24,6 +25,15 @@ pub(crate) enum Job {
     /// read what changed in the file at `rel` of the vault in `folder` (`crate::repo::diff`),
     /// as the request number `serial` (`crate::Git::asked`)
     Diff { folder: PathBuf, serial: u64, rel: PathBuf, rev: Option<String> },
+    /// commit all of the vault in `folder` with `message`, as made at the second `now`
+    /// (`crate::repo::commit`)
+    Commit { folder: PathBuf, visit: u64, message: String, now: i64 },
+    /// git is told who makes the commits of the repository (`crate::repo::identify`)
+    Identify { folder: PathBuf, visit: u64, name: String, email: String },
+    /// the vault's folder is made a repository (`crate::repo::init`)
+    Init { folder: PathBuf, visit: u64 },
+    /// the remote `origin` is at `url` (`crate::repo::set_remote`)
+    Remote { folder: PathBuf, visit: u64, url: String },
     /// a job that goes wrong as none should: the worker's thread ends with it
     #[cfg(test)]
     Panic,
@@ -46,6 +56,16 @@ impl Job {
             Job::Status { folder, visit } => Some(Done::Status { visit, read: crate::repo::state(&folder) }),
             Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd => None,
             Job::Diff { folder, serial, rel, rev } => Some(Done::Diff { serial, read: crate::repo::diff(&folder, &rel, rev.as_deref()) }),
+            Job::Commit { folder, visit, message, now } => {
+                let made = crate::repo::commit(&folder, &message, now).map(|crate::repo::Made { id, short, note }| Outcome::Committed { id, short, note });
+                // (who git knows of, where it does not know enough: asked for with that filled in)
+                let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
+                Some(Done::Changed { visit, doing: Doing::Commit, made, who })
+            }
+            // (`who`: what was given, which is asked for again where it was not taken)
+            Job::Identify { folder, visit, name, email } => Some(Done::Changed { visit, doing: Doing::Identity, made: crate::repo::identify(&folder, &name, &email).map(|()| Outcome::Identified), who: (name, email) }),
+            Job::Init { folder, visit } => Some(Done::Changed { visit, doing: Doing::Init, made: crate::repo::init(&folder).map(|()| Outcome::Initialised), who: Default::default() }),
+            Job::Remote { folder, visit, url } => Some(Done::Changed { visit, doing: Doing::Remote, made: crate::repo::set_remote(&folder, &url).map(|()| Outcome::RemoteSet), who: Default::default() }),
             #[cfg(test)]
             Job::Panic => panic!("a job of a test's that ends the worker"),
         }
@@ -58,6 +78,9 @@ pub(crate) enum Done {
     Status { visit: u64, read: Read },
     /// a page of the history number `serial`; `first`: its first, the others follow it
     Log { serial: u64, first: bool, page: Page },
+    /// what came of something that changes the repository, done at the visit `visit` of the
+    /// vault; `who`: the name and address git knows, where a commit lacks them
+    Changed { visit: u64, doing: Doing, made: Result<Outcome, Problem>, who: (String, String) },
     /// what changed in a file, read for the request number `serial` (`Job::Diff`)
     Diff { serial: u64, read: Result<notes_core::git::FileDiff, notes_core::git::Problem> },
 }

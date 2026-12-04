@@ -226,6 +226,11 @@ pub struct App {
     pub right_view: RightView,
     /// which diff tabs were open when git was last told (`tick`)
     pub diff_tabs: u64,
+    /// the message typed for a commit, kept until a commit took it (asked for again with
+    /// it where the commit was not made)
+    pub git_message: String,
+    /// the last outcome of git's that was taken in (`Host::outcome`), by its number
+    pub git_seen: u64,
     /// the search of the left sidebar, whether it is typed into, the result selected
     pub search: Field,
     pub search_typing: bool,
@@ -345,6 +350,8 @@ impl App {
             left_view: LeftView::Files,
             right_view: RightView::Backlinks,
             diff_tabs: 0,
+            git_message: String::new(),
+            git_seen: 0,
             search: Field::default(),
             search_typing: false,
             search_sel: 0,
@@ -1418,6 +1425,9 @@ impl App {
             Act::FindNext | Act::FindPrev => self.find_act(a),
             Act::Fold => self.fold_here(),
             Act::FoldAll(on) => self.fold_all(on),
+            // (G14: where no message is kept, one the agent suggests is put into the prompt here)
+            Act::GitCommit => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, field: Field::new(&self.git_message), error: None })),
+            Act::GitRemote => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitRemote, field: Field::default(), error: None })),
             Act::OpenChanged => match self.core.ws.tab() {
                 Tab::Diff { rel, .. } => self.run(Command::Open { rel, new_tab: false }),
                 _ => self.note(tr("No changes of a file are shown.").to_string()),
@@ -1912,6 +1922,10 @@ impl App {
                 self.right_sel = 0;
             }
             Act::Enter | Act::EnterNewTab => {
+                // (a vault in no repository: one is made of its folder)
+                if self.right_view == RightView::Git && self.core.git.as_ref().is_some_and(|git| *git.state() == notes_core::git::State::NoRepo) {
+                    return self.run(Command::GitInit);
+                }
                 let go = if crate::git::lists(self.right_view) { self.git_go(self.right_sel) } else { App::go_of(self.right_rows(), self.right_sel) };
                 if let Some(go) = go {
                     self.side_go(go, a == Act::EnterNewTab);
@@ -2085,6 +2099,20 @@ impl App {
                         then = Some(Overlay::Prompt(Prompt { ask: Ask::Prop(rel.clone(), key), field: Field::default(), error: None }));
                         Ok(fx)
                     }
+                    // (one thing at a time: what is typed stays in the prompt until it can be taken)
+                    Ask::GitCommit | Ask::GitEmail(_) | Ask::GitRemote if self.core.git_doing().is_some() => Err(tr("Something else is being done with the repository. Try again when it is finished.").to_string()),
+                    Ask::GitCommit => {
+                        self.git_message = text.clone();
+                        Ok(self.core.run(Command::GitCommit { message: text }, &mut self.docs))
+                    }
+                    Ask::GitName | Ask::GitEmail(_) if text.trim().is_empty() => Err(tr("A name and an e-mail address are both needed, without <, > or line breaks.").to_string()),
+                    Ask::GitName => {
+                        let known = self.core.git_outcome().and_then(|(_, outcome)| if let notes_core::git::Outcome::NeedsIdentity { email, .. } = outcome { Some(email.clone()) } else { None }).unwrap_or_default();
+                        then = Some(Overlay::Prompt(Prompt { ask: Ask::GitEmail(text.trim().to_string()), field: Field::new(&known), error: None }));
+                        Ok(vec![])
+                    }
+                    Ask::GitEmail(name) => Ok(self.core.run(Command::GitIdentity { name: name.clone(), email: text }, &mut self.docs)),
+                    Ask::GitRemote => Ok(self.core.run(Command::GitSetRemote { url: text }, &mut self.docs)),
                     Ask::VaultName if text.trim().is_empty() => Err(tr("Type the name of the vault.").to_string()),
                     Ask::VaultName => {
                         let home = std::env::home_dir().map(|h| h.join("Documents")).filter(|d| d.is_dir()).or_else(std::env::home_dir);
@@ -2379,6 +2407,10 @@ impl App {
         }
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
+        // what became of the last thing that changed the repository, taken in once
+        if let Some((n, outcome)) = self.core.git_outcome().filter(|(n, _)| *n != self.git_seen).cloned() {
+            self.git_took(n, outcome);
+        }
         // a diff tab is in sight: what it shows is read for it, and again once the file or
         // the repository changed; and what was read for a tab that is closed is let go
         if let Tab::Diff { rel, rev } = self.core.ws.tab()

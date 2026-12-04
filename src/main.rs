@@ -284,6 +284,9 @@ enum Act {
     Menu(&'static str),
     DocBacklinks,
     RightView(RightView),
+    /// the git panel is shown, with its message field (`false`) or the field of the
+    /// remote's address (`true`) to type into
+    GitAsk(bool),
     /// show a file in the file list (open its folders, scroll to it)
     Reveal(PathBuf),
     ToggleStacked,
@@ -362,6 +365,8 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Agent: Open session in tab", String::new(), Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: true })),
         ("Agent: Settings", String::new(), Act::AgentSettings),
         ("Git: Show changes", String::new(), Act::RightView(RightView::Git)),
+        ("Git: Commit…", String::new(), Act::GitAsk(false)),
+        ("Git: Set remote…", String::new(), Act::GitAsk(true)),
         ("Git: Show file history", String::new(), Act::RightView(RightView::History)),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
         ("Open online documentation", String::new(), Act::Menu("docs")),
@@ -417,6 +422,8 @@ struct App {
     right_view: RightView,
     /// which diff tabs were open when git was last told (`release_diffs`)
     diff_tabs: u64,
+    /// what the git panel holds beside what git tells: the message typed, the forms that are open
+    git_ui: git::GitUi,
     search: String,
     focus_search: bool,
     palette: Option<(PKind, String, usize)>,
@@ -579,6 +586,7 @@ impl App {
             left_view: LeftView::Files,
             right_view: RightView::Backlinks,
             diff_tabs: 0,
+            git_ui: git::GitUi::default(),
             search: String::new(),
             focus_search: false,
             palette: None,
@@ -1439,6 +1447,10 @@ impl App {
             Act::RightView(v) => {
                 self.right = true;
                 self.right_view = v;
+            }
+            Act::GitAsk(remote) => {
+                (self.right, self.right_view) = (true, RightView::Git);
+                self.git_ui.ask(remote);
             }
             Act::Reveal(rel) => {
                 for a in rel.ancestors().skip(1) {

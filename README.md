@@ -109,6 +109,8 @@ names the pages with the details.
 - A vault in a git repository shows what changed since the last commit: new, changed and
   conflicting files are coloured in the file list and the bookmarks, and so is a folder with
   changes inside. Git is built in; no `git` program is needed.
+- Commit all changes of the vault from the Git panel, with a message; start a repository in
+  a vault that has none.
 - The Git panel of the right sidebar (**Git: Show changes** in the palette) lists them in
   groups, deleted files included, under the branch and how far it is from its remote.
 - The History panel (**Git: Show file history**) lists the commits that changed the file

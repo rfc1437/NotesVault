@@ -1,14 +1,15 @@
 # Git
 
 A vault that is kept in a [git](https://git-scm.com) repository shows which of its files
-changed since the last commit. Git is built into the app: no `git` program has to be
-installed.
+changed since the last commit, and commits them. Git is built into the app: no `git` program
+has to be installed.
 
-For a vault that is in no repository nothing is coloured, and the Git panel says so.
+For a vault that is in no repository nothing is coloured, and the Git panel offers to make
+it one.
 
 > [!note]
-> Git support is being built. For now the app shows what changed, line by line and commit
-> by commit; committing and syncing are still done with your git tool.
+> Git support is being built. For now the app shows what changed and commits it; sending
+> commits to a remote and fetching from it (push, pull) are still done with your git tool.
 
 ## Which vaults
 
@@ -59,6 +60,75 @@ Click a file to see [its changes](#the-changes-of-a-file) in a tab (`Ctrl`-click
 on a Mac: in a new tab). That works for a deleted file too: all its lines are shown as removed.
 
 When nothing changed since the last commit, the panel says so.
+
+## Commit
+
+Type what changed into the **Commit message** field of the Git panel and select **Commit**
+(or press `Ctrl+Enter` in the field, `⌘+Enter` on a Mac). The first line of the message is
+its summary; more lines may follow. **Git: Commit…** in the command palette shows the panel
+with the field ready to type into.
+
+A commit takes **all changes of the vault at once**: every file that is new, changed,
+renamed or deleted, exactly as the panel lists them. There is no staging of single files.
+
+- What you typed and had not saved is saved first. If something cannot be saved, a note
+  waits for your answer about a conflict, or a cell of a base is still being typed into,
+  nothing is committed and the app says what to finish.
+- The commit holds the files as they are on disk at that moment. A file that changes
+  between your look at the panel and the commit is committed as it then is.
+- Left out are: files your `.gitignore` names, a git repository inside the vault (a
+  submodule or a folder with a `.git` of its own, which stays exactly as the last commit
+  has it), and the app's own temporary folders beside a file while it is being saved. The vault's `.trash` and `.obsidian` folders are
+  files like any other: add them to `.gitignore` if you do not want them committed.
+- In a vault that is a folder of a larger repository, only the vault's files are
+  committed. What is staged elsewhere in that repository stays staged and is in no commit
+  made here.
+- Files kept with **Git LFS** or through any other git filter program, and files git is
+  told to store in another encoding (`working-tree-encoding`), cannot be committed here: the
+  app cannot run the filter or the conversion, and would commit the file as it is on disk
+  where git keeps a small pointer or converted text. Deleting such a file can be committed. A commit that would include such a file is refused and names it; commit
+  those with your git tool, or leave them out with `.gitignore`. The panel says when a
+  repository uses LFS.
+- The field keeps your text while you work elsewhere, until a commit took it. Afterwards
+  the panel says which commit was made.
+- Git's hooks (`pre-commit`, `commit-msg`…) are **not** run: the app does not start
+  programs for git.
+
+A commit is not made, and the app says why, when the message is empty, when nothing
+changed, while another git program is working on the repository, while a merge or another
+git operation is unfinished (finish it with your git tool; merges in the app come later), and
+while no branch is checked out (a detached HEAD: a commit made then would belong to no
+branch), and while a file of the vault has a conflict that is not settled (also one left by
+a stash or cherry-pick: the file holds both sides, and is not committed like that). A commit that is not made changes nothing, also not what you staged with another
+tool.
+
+If another program commits or switches the branch at the very moment of your commit, the app
+says that **the repository changed meanwhile** and commits nothing: try again. If that
+happens just after your commit was made, or another program holds git's list of staged files
+then, your commit stands and the app says that the list could not be brought up to date;
+other git tools then show the committed files as staged, and nothing is lost. A file that
+another program staged while your commit was made keeps what that program staged.
+
+### Your name and e-mail address
+
+A commit says who made it. Git takes the name and e-mail address from its own settings.
+Where it has none, the panel asks for them once and writes them to **this repository's**
+settings (not to your user-wide git settings), then makes the commit.
+
+### Start a repository
+
+In a vault that is in no repository, **Initialise repository** in the Git panel (or
+**Git: Initialise repository** in the command palette) makes the vault's folder one. No
+commit is made for you: all files then show as new, and you commit them as described above.
+The first branch gets the name git is set up to give it (`init.defaultBranch`), else `main`.
+A vault that is a folder of an existing repository is not made a repository of its own.
+
+### The remote
+
+While a repository has no remote, the panel says so and **Set remote…** (also
+**Git: Set remote…** in the palette) takes the address of one, which is kept as `origin`.
+Only `https://` addresses are taken in this version; SSH remotes are not supported yet.
+Nothing is sent or fetched here: that comes with a later version.
 
 ## The history of a file
 
@@ -121,7 +191,11 @@ line (`@@ -3,7 +3,8 @@`) starts each stretch of changes with the line numbers it
 
 The terminal app shows the same, in the terminal's own colours. The Git panel is a
 view of the right sidebar (`B`, then `l` to go through the views), or **Git: Show changes**
-in the palette; `j`/`k` move over the files and `Enter` shows the changes of one. The History panel is the view
+in the palette; `j`/`k` move over the files and `Enter` shows the changes of one. `c` in
+the panel (or **Git: Commit…**) asks for the message and commits; your name and address are
+asked for the same way when git has none; `Enter` in a vault without a repository makes it
+one, and **Git: Set remote…** asks for the remote's address. A message that was not
+committed is offered again the next time. The History panel is the view
 after it, or **Git: Show file history**; `Enter` on a commit shows what it changed, on **Show more** it reads on.
 In a diff tab `v` switches between one column and side by side, and `o` opens the file; side
 by side needs a terminal at least 100 columns wide for the tab, and a narrower one shows one

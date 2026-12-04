@@ -149,7 +149,7 @@ fn the_git_panel_lists_the_changes() {
     woken.wait();
     frame(&mut app);
     let texts: Vec<String> = painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect();
-    assert_eq!(texts, ["trunk", "No changes since the last commit."]);
+    assert!(texts.starts_with(&["trunk".to_string(), "No changes since the last commit.".to_string()]) && !texts.iter().any(|t| notes_core::git::GROUPS.contains(&t.as_str())), "{texts:?}");
 
     // the palette shows the panel in the right sidebar
     assert!(commands().iter().any(|(name, _, act)| *name == "Git: Show changes" && matches!(act, Act::RightView(RightView::Git))));
@@ -161,9 +161,9 @@ fn the_git_panel_lists_the_changes() {
     // a vault in no repository
     fs::create_dir_all(&plain).unwrap();
     fs::write(plain.join("Note.md"), "n\n").unwrap();
-    let (app, _woken) = read(&plain);
+    let (mut app, _woken) = read(&plain);
     let texts: Vec<String> = painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect();
-    assert_eq!(texts, ["This vault is not a git repository."]);
+    assert_eq!(texts, ["This vault is not a git repository.", "Initialise repository"]);
     drop(app);
     let _ = fs::remove_dir_all(&root);
 }
@@ -476,6 +476,161 @@ fn the_changes_of_a_canvas_with_a_pending_edit_are_shown() {
     frame(&mut app);
     let texts = painted(|ui| app.diff_view(ui, rel, None, &p, &mut vec![]));
     assert!(texts.iter().any(|(t, colour)| t.contains("a card that is not saved") && *colour == p.added), "{texts:?}");
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A commit is made from the git panel: its message is typed into the field, which keeps it
+/// whatever is read of the repository and whatever the sidebar shows; the button is for
+/// when there is a message and something to commit, and not twice while a commit is made.
+/// Where git does not know who commits, the panel asks, and goes on. Afterwards the field
+/// is empty and the panel says what was committed. A vault in no repository is made one
+/// from the panel, and a repository without a remote is given one. All of it is in the
+/// palette, and what cannot be done is told as an error.
+#[test]
+fn a_commit_is_made_from_the_git_panel() {
+    use notes_core::git::Doing;
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-commit-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let (vault, plain) = (Vault(root.join("V")), root.join("Plain"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    init(&vault.0);
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    let texts = |app: &mut App| painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    // a click on the button `label` of the panel: what it asks for
+    let click = |app: &mut App, label: &str| {
+        let mut acts = vec![];
+        click_label(&ctx, label, |ui| app.git_view(ui, &p, &mut acts));
+        acts
+    };
+    // the worker did what was asked of it: the frame after that
+    let done = |app: &mut App| {
+        woken.wait();
+        frame(app);
+    };
+    for name in ["Git: Commit…", "Git: Set remote…", "Git: Initialise repository"] {
+        assert!(commands().iter().any(|(n, _, _)| *n == name), "{name} is not in the palette");
+    }
+
+    // no message: nothing to press
+    assert!(texts(&mut app).contains(&"Commit".to_string()));
+    assert!(click(&mut app, "Commit").is_empty(), "a commit needs a message");
+    app.apply(Act::GitAsk(false), &ctx);
+    assert!(app.right && app.right_view == RightView::Git);
+    app.git_ui.message = "The first commit".into();
+    // what is typed stays: the repository is read again, the sidebar shows something else
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    done(&mut app);
+    app.apply(Act::RightView(RightView::Tags), &ctx);
+    app.apply(Act::RightView(RightView::Git), &ctx);
+    assert!(texts(&mut app).contains(&"The first commit".to_string()));
+
+    let acts = click(&mut app, "Commit");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitCommit { message })] if message == "The first commit"), "pressed once");
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    // while it is made, there is nothing to press
+    assert_eq!(app.core.git_doing(), Some(Doing::Commit));
+    assert!(texts(&mut app).contains(&"Committing…".to_string()) && click(&mut app, "Committing…").is_empty());
+    done(&mut app);
+    // git does not know who commits: asked for here, and the message is kept
+    let shown = texts(&mut app);
+    assert!(shown.contains(&"Save and commit".to_string()) && shown.contains(&"The first commit".to_string()) && app.git_ui.who.is_some(), "{shown:?}");
+    assert!(click(&mut app, "Save and commit").is_empty(), "a name and an address first");
+    app.git_ui.who = Some(("Ann".into(), "ann@example.invalid".into()));
+    let acts = click(&mut app, "Save and commit");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitIdentity { name, email })] if name == "Ann" && email == "ann@example.invalid"));
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    done(&mut app); // (written down)
+    done(&mut app); // (committed)
+    done(&mut app); // (and the repository read again)
+    let shown = texts(&mut app);
+    let committed = shown.iter().find(|t| t.starts_with("Committed ")).unwrap_or_else(|| panic!("{shown:?}"));
+    assert!(committed.len() > "Committed .".len() && app.git_ui.message.is_empty() && app.git_ui.who.is_none());
+    assert!(shown.contains(&"No changes since the last commit.".to_string()) && !shown.contains(&"The first commit".to_string()), "{shown:?}");
+
+    // what is typed while a commit is made is for the next one: it stays
+    fs::write(vault.0.join("Welcome.md"), "changed\n").unwrap();
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    done(&mut app);
+    app.git_ui.message = "The second commit".into();
+    click(&mut app, "Commit").into_iter().for_each(|act| app.apply(act, &ctx));
+    app.git_ui.message = "Typed meanwhile".into();
+    done(&mut app);
+    done(&mut app);
+    let shown = texts(&mut app);
+    assert!(shown.iter().any(|t| t.starts_with("Committed ")) && app.git_ui.message == "Typed meanwhile", "{shown:?}");
+    app.git_ui.message.clear();
+
+    // nothing to commit: told as an error, and the message stays
+    app.git_ui.message = "Nothing".into();
+    app.apply(Act::Cmd(Command::GitCommit { message: "Nothing".into() }), &ctx);
+    done(&mut app);
+    assert!(app.error.as_ref().is_some_and(|e| e.0.contains("nothing to commit")), "{:?}", app.error);
+    assert!(texts(&mut app).contains(&"Nothing".to_string()));
+
+    // no remote: its address is typed here
+    assert!(texts(&mut app).contains(&"No remote is set.".to_string()));
+    app.apply(Act::GitAsk(true), &ctx);
+    assert!(click(&mut app, "Set remote").is_empty(), "an address first");
+    app.git_ui.remote = Some("https://example.invalid/notes.git".into());
+    let acts = click(&mut app, "Set remote");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitSetRemote { url })] if url == "https://example.invalid/notes.git"));
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    done(&mut app);
+    done(&mut app);
+    let shown = texts(&mut app);
+    assert!(shown.contains(&"The remote is set.".to_string()) && !shown.contains(&"No remote is set.".to_string()) && app.git_ui.remote.is_none(), "{shown:?}");
+    drop(app);
+
+    // a vault in no repository is made one from the panel
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(plain.join("Note.md"), "n\n").unwrap();
+    let (mut app, woken) = read(&plain);
+    let acts = click(&mut app, "Initialise repository");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitInit)]));
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    for _ in 0..2 {
+        woken.wait();
+        frame(&mut app);
+    }
+    let shown = texts(&mut app);
+    assert!(shown.contains(&"main".to_string()) && shown.contains(&"Note.md".to_string()) && shown.contains(&"The vault is a git repository now.".to_string()), "{shown:?}");
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A commit is not made while a cell of a base is being typed into: what is typed there is
+/// no change of a file yet, and would be left out unseen.
+#[test]
+fn a_commit_waits_for_a_cell_that_is_being_typed() {
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-base-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    let rel = Path::new("List.base");
+    fs::write(vault.0.join(rel), "views:\n  - type: table\n    name: All\n    order: [file.name, status]\n").unwrap();
+    fs::write(vault.0.join("Welcome.md"), "---\nstatus: open\n---\nw\n").unwrap();
+    init(&vault.0);
+    let (mut app, woken) = read(&vault.0);
+    let ctx = egui::Context::default();
+    app.open(rel.into(), false);
+    app.bases.get_mut(rel).expect("the base that is open").1.edit = Some(("Welcome.md".into(), "status".into(), "done".into()));
+    app.apply(Act::Cmd(Command::GitCommit { message: "with a cell half typed".into() }), &ctx);
+    assert!(app.error.as_ref().is_some_and(|e| e.0.contains("Finish what you are typing in “List.base”")), "{:?}", app.error);
+    assert!(app.core.git_doing().is_none(), "nothing was asked of git");
+    // settled: the commit is asked for (and waits for who makes it, in a repository that is told none)
+    app.bases.get_mut(rel).unwrap().1.edit = None;
+    app.apply(Act::Cmd(Command::GitCommit { message: "settled".into() }), &ctx);
+    assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Commit));
+    woken.wait();
+    frame(&mut app);
+    assert!(matches!(app.core.git_outcome(), Some((_, notes_core::git::Outcome::NeedsIdentity { .. }))));
     drop(app);
     let _ = fs::remove_dir_all(&root);
 }

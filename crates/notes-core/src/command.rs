@@ -132,6 +132,16 @@ pub enum Command {
     GitLog(PathBuf),
     /// Read the next page of that history.
     GitLogMore,
+    /// Commit all of the vault as it is, with this message, after all that was typed is
+    /// saved (`Core::git_commit`).
+    GitCommit { message: String },
+    /// Who makes the commits of this repository: written to its settings, and the commit
+    /// that waited for it goes on.
+    GitIdentity { name: String, email: String },
+    /// Make the vault's folder a git repository.
+    GitInit,
+    /// Where the remote `origin` of the repository is.
+    GitSetRemote { url: String },
     /// Read what a diff tab shows (`Tab::Diff` of this file and commit), anew where it was
     /// read before (`crate::git::Host::compare`).
     GitDiff { rel: PathBuf, rev: Option<String> },
@@ -197,6 +207,7 @@ pub fn catalogue() -> Vec<Entry> {
         e("Agent: Save session as note", String::new(), Command::AgentSaveNote),
         e("Agent: Insert last answer into note", String::new(), Command::AgentInsert { at: None }),
         e("Git: Show changes of current file", String::new(), Command::GitChanges(None)),
+        e("Git: Initialise repository", String::new(), Command::GitInit),
     ]
 }
 

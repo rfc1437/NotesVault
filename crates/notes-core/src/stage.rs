@@ -78,6 +78,21 @@ pub enum Claim {
     Ours(fs::File, bool, std::ffi::OsString),
 }
 
+/// Whether the folder `dir` is a stage folder of the app's: one it made beside a file while
+/// saving it. By its name and by the record in it, as `claim` tells one, and without taking
+/// its lock: for what only needs to know that the folder holds no file of the vault. A
+/// folder or file a user gave such a name is none.
+pub fn is_ours(dir: &Path) -> bool {
+    use std::io::Read as _;
+    let Some((dir_name, number)) = dir.file_name().and_then(|n| n.to_str()).and_then(|n| Some((n, stage_number(n)?))) else { return false };
+    let owner = dir.join(OWNER);
+    if !fs::symlink_metadata(&owner).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut record = vec![];
+    fs::File::open(&owner).is_ok_and(|file| file.take(4096).read_to_end(&mut record).is_ok()) && stage_record_target(&record, dir_name, number).is_some()
+}
+
 /// See `Claim`. Nothing is changed by asking.
 pub fn claim(dir: &Path) -> Claim {
     use std::io::Read as _;

@@ -144,7 +144,8 @@ whether that is a limit of a terminal or something not built yet.
   are in and unlinked mentions, outgoing links (missing ones marked), all tags with their
   counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch
   and the changed files of a vault in a repository; **Git: Show changes** in the palette
-  shows it, `Enter` shows the changes of a file), the history of the file shown (its commits
+  shows it, `Enter` shows the changes of a file, `c` asks for a message and commits all
+  changes, `Enter` in a vault without a repository makes it one), the history of the file shown (its commits
   with date and author; **Git: Show file history**, `Enter` on a commit shows what it
   changed, on **Show more** it reads on). The changes of a file are a tab of their own, read
   as a page: `v` switches between one column and side by side (from 100 columns on; narrower,
@@ -728,6 +729,7 @@ Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline, Git
 | `l`, `→` | Next view |
 | `Enter` | Open the entry (a tag: search for it) |
 | `t` | Open the note in a new tab |
+| `c` | Git: commit all changes (asks for the message) |
 
 ### Editor, normal mode
 

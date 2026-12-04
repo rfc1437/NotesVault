@@ -7,6 +7,69 @@
 use super::*;
 use notes_core::git::{Commit, DiffPair, DiffRow, FileChange, FileDiff, Row, Side, State, Tone};
 
+/// What the git panel holds beside what git tells it: what is typed into it, and the forms
+/// that are open. It stays whatever is read of the repository and whatever the sidebar shows.
+#[derive(Default)]
+pub(crate) struct GitUi {
+    /// the message of the next commit
+    pub(crate) message: String,
+    /// the message the commit that is being made was asked with: the field is emptied for
+    /// it only where it still holds that (what was typed since is for the next commit)
+    submitted: Option<String>,
+    /// the last outcome of git's that was taken in (`Host::outcome`), by its number
+    seen: u64,
+    /// what the last one came to, where that went well
+    pub(crate) note: Option<String>,
+    /// the name and address that are asked for, while a commit waits for them
+    pub(crate) who: Option<(String, String)>,
+    /// the address of the remote, while it is typed
+    pub(crate) remote: Option<String>,
+    /// the field that was asked for takes the keys with the next frame
+    focus: bool,
+}
+
+impl GitUi {
+    /// The panel is asked for from the palette: its message field, or (`remote`) the field
+    /// of the remote's address, is typed into.
+    pub(crate) fn ask(&mut self, remote: bool) {
+        self.focus = true;
+        if remote {
+            self.remote.get_or_insert_default();
+        }
+    }
+
+    /// What became of the thing number `n` that changed the repository.
+    fn took(&mut self, n: u64, outcome: notes_core::git::Outcome) {
+        use notes_core::git::Outcome;
+        let tr = crate::i18n::tr;
+        self.seen = n;
+        self.note = match outcome {
+            // (the message is the commit's now: the field is for the next, unless something
+            // else was typed into it meanwhile)
+            Outcome::Committed { short, note, .. } => {
+                if self.submitted.take().is_some_and(|submitted| submitted == self.message) {
+                    self.message.clear();
+                }
+                self.who = None;
+                let done = tr("Committed {}.").replace("{}", &short);
+                Some(note.map_or(done.clone(), |note| format!("{done} {note}")))
+            }
+            Outcome::NeedsIdentity { name, email } => {
+                self.who = Some((name, email));
+                None
+            }
+            Outcome::Identified => None,
+            Outcome::Initialised => Some(tr("The vault is a git repository now.").to_string()),
+            Outcome::RemoteSet => {
+                self.remote = None;
+                Some(tr("The remote is set.").to_string())
+            }
+            // (told as an error, by the core)
+            Outcome::Failed(..) => None,
+        };
+    }
+}
+
 /// How high a row of the list of changed files is.
 const ROW: f32 = 24.0;
 
@@ -236,11 +299,81 @@ impl App {
     }
 
     /// The git panel: the branch and how it stands, then the changed files by their groups.
-    pub(crate) fn git_view(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
+    pub(crate) fn git_view(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        // what became of the last thing that changed the repository, taken in once
+        if let Some((n, outcome)) = self.core.git_outcome().filter(|(n, _)| *n != self.git_ui.seen).cloned() {
+            self.git_ui.took(n, outcome);
+        }
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
+        let doing = self.core.git_doing();
         summary(ui, state, p);
-        // (G8: "Initialise repository" goes here, for a vault that is in none)
-        let Some(repo) = state.repo() else { return };
+        let form = &mut self.git_ui;
+        if let Some(note) = &form.note {
+            ui.label(RichText::new(note).color(p.added));
+        }
+        let Some(repo) = state.repo() else {
+            // a vault in no repository: one can be made of its folder
+            if *state == State::NoRepo {
+                ui.add_space(6.0);
+                if ui.add_enabled(doing.is_none(), egui::Button::new(tr("Initialise repository"))).clicked() {
+                    acts.push(Act::Cmd(Command::GitInit));
+                }
+            }
+            return;
+        };
+        // no remote yet: where it is, typed here (nothing is sent to it in this version)
+        if repo.remote.is_none() || form.remote.is_some() {
+            ui.add_space(4.0);
+            match &mut form.remote {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr("No remote is set.")).color(p.muted));
+                        if ui.link(tr("Set remote…")).clicked() {
+                            form.remote = Some(String::new());
+                        }
+                    });
+                }
+                Some(url) => {
+                    let field = ui.add(egui::TextEdit::singleline(url).hint_text(tr("Remote address (https://…)")).desired_width(f32::INFINITY));
+                    if std::mem::take(&mut form.focus) {
+                        field.request_focus();
+                    }
+                    let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui.add_enabled(doing.is_none() && !url.trim().is_empty(), egui::Button::new(tr("Set remote"))).clicked() || entered) && doing.is_none() && !url.trim().is_empty() {
+                        acts.push(Act::Cmd(Command::GitSetRemote { url: url.clone() }));
+                    }
+                }
+            }
+        }
+        // who makes the commits, asked once where git does not know
+        if let Some((name, email)) = &mut form.who {
+            ui.add_space(6.0);
+            ui.label(RichText::new(notes_core::git::Problem::NoIdentity.text()).color(p.muted));
+            ui.add(egui::TextEdit::singleline(name).hint_text(tr("Your name")).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(email).hint_text(tr("Your e-mail address")).desired_width(f32::INFINITY));
+            ui.label(RichText::new(tr("They are kept in this repository's settings.")).size(12.0).color(p.faint));
+            if ui.add_enabled(doing.is_none() && !name.trim().is_empty() && !email.trim().is_empty(), egui::Button::new(tr("Save and commit"))).clicked() {
+                acts.push(Act::Cmd(Command::GitIdentity { name: name.clone(), email: email.clone() }));
+            }
+        }
+        // The message of the next commit, and the commit of all that is listed below. What
+        // is typed stays, whatever is read of the repository meanwhile and whatever the
+        // sidebar shows, until a commit took it. (G14: where the field is empty, a
+        // message the agent suggests is put into it here.)
+        ui.add_space(6.0);
+        let field = ui.add(egui::TextEdit::multiline(&mut form.message).hint_text(tr("Commit message")).desired_rows(3).desired_width(f32::INFINITY));
+        if std::mem::take(&mut form.focus) && form.remote.is_none() {
+            field.request_focus();
+        }
+        let ready = doing.is_none() && !repo.changes.is_empty() && !repo.merging && !form.message.trim().is_empty();
+        let keys = field.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        let button = ui.add_enabled(ready, egui::Button::new(tr(if doing == Some(notes_core::git::Doing::Commit) { "Committing…" } else { "Commit" })));
+        if (button.clicked() || keys) && ready {
+            form.note = None;
+            form.submitted = Some(form.message.clone());
+            acts.push(Act::Cmd(Command::GitCommit { message: form.message.clone() }));
+        }
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         // only the rows in sight are laid out: the list may be a long one

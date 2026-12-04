@@ -13,7 +13,7 @@ mod tests;
 mod work;
 
 use notes_core::app::Core;
-use notes_core::git::{DiffOf, Host, Log, Problem, SETTLE, SETTLE_AT_MOST, State};
+use notes_core::git::{DiffOf, Doing, Host, Log, Outcome, Problem, SETTLE, SETTLE_AT_MOST, State};
 use notes_core::workspace::Tab;
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
@@ -58,9 +58,29 @@ pub struct Git {
     serial: u64,
     /// what was read for the diff tabs that are open (`Host::compare`, `keep_diffs`)
     diffs: Vec<Held>,
+    change: Change,
+    /// how many outcomes there were, of all vaults: the number of the next (a frontend
+    /// knows the last it took in by its number, whichever vault it was of)
+    outcomes: u64,
     /// how often a comparison was asked for, or one that is held changed: the numbers of
     /// the requests (`Held::serial`) and of what is held (`DiffOf::stamp`)
     asked: u64,
+}
+
+/// What is being done that changes the repository, and what is kept for it.
+#[derive(Default)]
+struct Change {
+    doing: Option<Doing>,
+    /// the message of the commit that is being made, or that waits for the user to say who
+    /// they are (`Host::identify` goes on with it)
+    message: Option<String>,
+    /// who makes the commits was written down, and the commit that waited for it (`message`)
+    /// is made with the next frame, once all that is typed is saved again (`Git::pump`)
+    resume: bool,
+    /// what became of the last one, and the number of that
+    outcome: Option<(u64, Outcome)>,
+    /// what is to be told of it with the next frame (`Git::pump`)
+    tell: Vec<Effect>,
 }
 
 /// What is held for a diff tab.
@@ -86,6 +106,9 @@ impl Git {
         self.know(State::Unknown);
         self.outside.clear();
         self.diffs.clear();
+        // (what was being done to the last vault's repository is done there, or not: it
+        // is no longer told here. The message typed for it is the frontend's to keep.)
+        self.change = Change::default();
         self.visit += 1;
         // the history that was read is of a file of the last vault
         if self.log.take().is_some() {
@@ -177,6 +200,40 @@ impl Git {
                 self.date_log();
             }
             Done::Log { .. } => {}
+            Done::Changed { visit, doing, made, who } if visit == self.visit => {
+                self.change.doing = None;
+                self.rev += 1;
+                let waits = self.change.message.is_some();
+                let outcome = match made {
+                    // the commit waits for who makes it, with its message kept
+                    Err(Problem::NoIdentity) if doing == Doing::Commit => Outcome::NeedsIdentity { name: who.0, email: who.1 },
+                    // what was given is no name and address: told, and asked for again, for
+                    // the commit that still waits
+                    Err(problem) if doing == Doing::Identity && waits => {
+                        self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                        Outcome::NeedsIdentity { name: who.0, email: who.1 }
+                    }
+                    Err(problem) => {
+                        self.change.message = None;
+                        self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
+                        Outcome::Failed(doing, problem)
+                    }
+                    // (the commit that waited for it is made with the next frame: `pump`)
+                    Ok(Outcome::Identified) if waits => return self.change.resume = true,
+                    Ok(done) => {
+                        self.change.message = None;
+                        done
+                    }
+                };
+                let failed = matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. });
+                self.outcomes += 1;
+                self.change.outcome = Some((self.outcomes, outcome));
+                // the repository is another now: read again (and with it the history shown)
+                if !failed {
+                    self.ask(wake);
+                }
+            }
+            Done::Changed { .. } => {}
             Done::Diff { serial, read } => {
                 // (none: its tab was closed meanwhile, or what it shows was asked for anew)
                 let Some(held) = self.diffs.iter_mut().find(|held| held.serial == serial).map(|held| &mut held.of) else { return };
@@ -209,7 +266,7 @@ impl Git {
 }
 
 impl Host for Git {
-    fn pump(&mut self, core: &mut Core, now: Instant, _docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+    fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let folder = core.vault.folder().map(Path::to_path_buf);
         let stirred = std::mem::replace(&mut self.stirred, core.vault.stirred()) != core.vault.stirred();
         let stirred = self.stirred_outside() || stirred;
@@ -236,6 +293,8 @@ impl Host for Git {
                 // (the next job starts another)
                 Err(work::Gone) => {
                     self.worker = None;
+                    // (what it was doing is not told done: whether it was, the next reading says)
+                    (self.change.doing, self.change.message) = (None, None);
                     // (and with it what read the history: no page of it follows, and none
                     // can be asked of the next worker)
                     if self.log.take().is_some() {
@@ -252,6 +311,22 @@ impl Host for Git {
                 }
             }
         }
+        // The commit that waited for who makes it: made now, where all that is typed is
+        // saved still (something may have been typed, or a conflict come up, meanwhile).
+        if std::mem::take(&mut self.change.resume)
+            && let Some(message) = self.change.message.take()
+        {
+            let mut said = vec![];
+            if core.git_save_first(docs, &mut said) {
+                self.commit(core, message);
+            } else {
+                self.outcomes += 1;
+                self.change.outcome = Some((self.outcomes, Outcome::Failed(Doing::Commit, Problem::Other(String::new()))));
+            }
+            out.append(&mut said);
+        }
+        // (what came of something that changed the repository is told with the frame that takes it in)
+        out.append(&mut self.change.tell);
     }
 
     fn clear(&mut self) {
@@ -321,6 +396,56 @@ impl Host for Git {
 
     fn diffs(&self) -> usize {
         self.diffs.len()
+    }
+
+    fn commit(&mut self, core: &Core, message: String) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        (self.change.doing, self.change.message) = (Some(Doing::Commit), Some(message.clone()));
+        self.rev += 1;
+        let (visit, now) = (self.visit, notes_core::clock::unix_now());
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Commit { folder, visit, message, now });
+        }
+    }
+
+    fn identify(&mut self, core: &Core, name: String, email: String) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        self.change.doing = Some(Doing::Identity);
+        self.rev += 1;
+        let visit = self.visit;
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Identify { folder, visit, name, email });
+        }
+    }
+
+    fn init(&mut self, core: &Core) {
+        // (in a folder that is in a repository there is nothing to make: told by the worker,
+        // which looks at the folder as it is then)
+        let (Some(folder), None) = (self.folder.clone(), self.change.doing) else { return };
+        self.change.doing = Some(Doing::Init);
+        self.rev += 1;
+        let visit = self.visit;
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Init { folder, visit });
+        }
+    }
+
+    fn set_remote(&mut self, core: &Core, url: String) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        self.change.doing = Some(Doing::Remote);
+        self.rev += 1;
+        let visit = self.visit;
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Remote { folder, visit, url });
+        }
+    }
+
+    fn doing(&self) -> Option<Doing> {
+        self.change.doing
+    }
+
+    fn outcome(&self) -> Option<&(u64, Outcome)> {
+        self.change.outcome.as_ref()
     }
 
     fn keep_diffs(&mut self, shown: &[Tab]) {

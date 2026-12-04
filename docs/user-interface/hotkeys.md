@@ -39,6 +39,7 @@
 
 Lists such as the command palette, the quick switcher and the link suggestions use `↑` `↓`,
 `Enter` and `Esc`. Tables of a base have keys of their own: [Views](../bases/views.md#keys).
+In the message field of the Git panel, `Ctrl+Enter` commits: [Git](../features/git.md#commit).
 
 ## Set your own hotkeys
 

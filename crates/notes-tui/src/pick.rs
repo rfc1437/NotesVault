@@ -311,6 +311,13 @@ pub enum Ask {
     AgentAnswer,
     /// a setting of the agent that is typed
     AgentPref(crate::agent::AgentField),
+    /// the message of a commit of all changes
+    GitCommit,
+    /// who makes the commits, where git does not know: the name, then (with it) the address
+    GitName,
+    GitEmail(String),
+    /// where the remote of the repository is
+    GitRemote,
 }
 
 /// A prompt: what it asks, what is typed, why the last answer was not taken (the core's word).
@@ -335,6 +342,10 @@ impl Prompt {
             Ask::Agent => "Agent: Send message",
             Ask::AgentAnswer => "Answer the agent",
             Ask::AgentPref(field) => field.name(),
+            Ask::GitCommit => "Commit message",
+            Ask::GitName => "Your name",
+            Ask::GitEmail(_) => "Your e-mail address",
+            Ask::GitRemote => "Set remote",
         }
     }
 
@@ -360,6 +371,9 @@ impl Prompt {
             Ask::Agent => tr("Ask about your vault. /help lists commands, @[[Note]] sends a note along.").to_string(),
             Ask::AgentAnswer => notes_agent::agent(&app.core).and_then(|a| a.session.input.as_ref().map(|q| q.text.clone())).unwrap_or_default(),
             Ask::AgentPref(field) => tr(field.hint()).to_string(),
+            Ask::GitCommit => tr("All changes of the vault are committed with it.").to_string(),
+            Ask::GitName | Ask::GitEmail(_) => format!("{} {}", notes_core::git::Problem::NoIdentity.text(), tr("They are kept in this repository's settings.")),
+            Ask::GitRemote => tr("Remote address (https://…)").to_string(),
         }
     }
 }
@@ -429,6 +443,8 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Bookmarks in the left sidebar", Act::ShowLeft(LeftView::Bookmarks)),
         ("Outline in the right sidebar", Act::ToggleOutline),
         ("Git: Show changes", Act::ShowRight(crate::app::RightView::Git)),
+        ("Git: Commit…", Act::GitCommit),
+        ("Git: Set remote…", Act::GitRemote),
         ("Git: Show file history", Act::ShowRight(crate::app::RightView::History)),
         ("Read the vault again", Act::Cmd(Command::Reload)),
         ("Save now", Act::Save),

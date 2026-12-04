@@ -165,6 +165,29 @@ impl App {
         shown
     }
 
+    /// What became of the thing number `n` that changed the repository: said in the status
+    /// bar, the message of a commit that was made let go, and who makes the commits asked
+    /// for where git does not know.
+    pub(crate) fn git_took(&mut self, n: u64, outcome: notes_core::git::Outcome) {
+        use crate::app::Overlay;
+        use crate::pick::{Ask, Field, Prompt};
+        use notes_core::git::Outcome;
+        self.git_seen = n;
+        match outcome {
+            Outcome::Committed { short, note, .. } => {
+                self.git_message.clear();
+                let done = tr("Committed {}.").replace("{}", &short);
+                self.note(note.map_or(done.clone(), |note| format!("{done} {note}")));
+            }
+            Outcome::NeedsIdentity { name, .. } => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitName, field: Field::new(&name), error: None })),
+            Outcome::Initialised => self.note(tr("The vault is a git repository now.").to_string()),
+            Outcome::RemoteSet => self.note(tr("The remote is set.").to_string()),
+            // (a failure is told as an error, by the core)
+            Outcome::Identified | Outcome::Failed(..) => {}
+        }
+        self.dirty = true;
+    }
+
     fn git_state(&self) -> &State {
         self.core.git.as_ref().map_or(&State::Unknown, |git| git.state())
     }
@@ -191,7 +214,22 @@ impl App {
     /// in sight in a list of `h` lines with the file `sel` selected.
     fn git_lines(&self, sel: usize, w: usize, h: usize) -> (Vec<(Tone, String)>, usize, usize) {
         let state = self.git_state();
-        let mut head: Vec<(Tone, String)> = state.summary().into_iter().flat_map(|(tone, text)| draw::wrap_words(&text, w).into_iter().map(move |line| (tone, line))).collect();
+        // what the panel says of the repository, and what can be done with it from here
+        let mut said = state.summary();
+        match (state, self.core.git_doing()) {
+            (_, Some(notes_core::git::Doing::Commit)) => said.push((Tone::Muted, tr("Committing…").to_string())),
+            (State::NoRepo, _) => said.push((Tone::Muted, tr("Enter: make this folder a git repository").to_string())),
+            (State::Repo(repo), _) => {
+                if repo.remote.is_none() {
+                    said.push((Tone::Muted, format!("{} ({})", tr("No remote is set."), tr("Git: Set remote…"))));
+                }
+                if !repo.changes.is_empty() && !repo.merging {
+                    said.push((Tone::Muted, tr("c: commit").to_string()));
+                }
+            }
+            _ => {}
+        }
+        let mut head: Vec<(Tone, String)> = said.into_iter().flat_map(|(tone, text)| draw::wrap_words(&text, w).into_iter().map(move |line| (tone, line))).collect();
         let (rows, at) = match state.repo().filter(|repo| !repo.changes.is_empty()) {
             Some(repo) => {
                 head.push((Tone::Muted, String::new()));

@@ -75,7 +75,8 @@ a subfolder of a larger repository, status, commit and log are limited to the va
 - **G8 Commit.** `Command::GitCommit { message }`: save all, stage everything of the vault
   (adds, changes, deletions), commit. Name and e-mail come from git's config; where they are
   missing, the panel asks once and writes them to the repository's config. Also
-  `GitInit` (with a first commit) and `GitSetRemote { url }` so a vault can start from nothing.
+  `GitInit` (init only: the panel then lists every file as added, and the first commit is an
+  ordinary one) and `GitSetRemote { url }` so a vault can start from nothing.
   The panel gets the message field and the Commit button; TUI: a prompt.
 - **G9 Merge machinery.** `merge_analysis` after a fetch: up to date / fast-forward (safe
   checkout, then move the ref) / merge. A merge is first tried in memory

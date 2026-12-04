@@ -48,6 +48,10 @@ pub enum Act {
     ToggleOutline,
     /// the file whose changes a diff tab shows is opened
     OpenChanged,
+    /// the message of a commit of all changes is asked for
+    GitCommit,
+    /// the address of the repository's remote is asked for
+    GitRemote,
     /// the right sidebar shows this view, and has the keys
     ShowRight(crate::app::RightView),
     Up,
@@ -519,6 +523,7 @@ pub static KEYS: &[Bind] = &[
     b(R, Right, NONE, Act::Right, "Next view"),
     b(R, Enter, NONE, Act::Enter, "Open the entry (a tag: search for it)"),
     ch(R, 't', Act::EnterNewTab, "Open the note in a new tab"),
+    ch(R, 'c', Act::GitCommit, "Git: commit all changes (asks for the message)"),
     // the editor: only what vim leaves free; the other keys are the editor's
     b(EN, Esc, NONE, Act::LeaveEditor, "Back to the reading view"),
     ctrl(EN, 'e', Act::ToggleReading, "Reading view for the tab, as in the window"),

@@ -486,6 +486,12 @@ pub fn stage_name(name: &str, i: usize) -> String {
     if i == 0 { format!(".{}.saving", &name[..end]) } else { format!(".{}.saving-{i}", &name[..end]) }
 }
 
+/// Whether `dir_name` is the name of a stage folder: one the app makes beside a file while
+/// it saves it, and takes away again. What is in one is no file of the vault.
+pub fn is_stage_name(dir_name: &str) -> bool {
+    stage_number(dir_name).is_some()
+}
+
 /// The number of a stage folder of that name, when it has the name of one.
 pub(crate) fn stage_number(dir_name: &str) -> Option<usize> {
     let (name, n) = dir_name.strip_prefix('.')?.rsplit_once(".saving")?;

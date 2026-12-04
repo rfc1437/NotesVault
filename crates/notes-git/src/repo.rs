@@ -51,8 +51,10 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let branch = head.symbolic_target_bytes().and_then(|to| to.strip_prefix(b"refs/heads/")).map(|name| String::from_utf8_lossy(name).into_owned());
     let upstream = head.symbolic_target_bytes().and_then(|local| upstream(repo, local));
     let merging = repo.state() == RepositoryState::Merge;
+    let remote = repo.find_remote("origin").ok().and_then(|origin| origin.url().ok().map(str::to_string));
     let changes = changes(repo, &root, &prefix)?;
-    Ok(State::Repo(Repo { root, prefix, branch, upstream, merging, changes }))
+    let lfs = [root.join(".gitattributes"), root.join(&prefix).join(".gitattributes"), repo.path().join("info/attributes")].iter().any(|at| uses_lfs(at));
+    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, lfs, merging, changes })))
 }
 
 /// The branch of a remote that the branch `local` (`refs/heads/…`) follows, and how far the
@@ -120,7 +122,8 @@ fn changes(repo: &Repository, root: &Path, prefix: &Path) -> Result<Changes, git
     // (a name has one spelling where it is of plain letters and the repository tells large
     // and small ones apart: nothing is asked of the folders then)
     let folds = repo.config().and_then(|config| config.get_bool("core.ignorecase")).unwrap_or(false);
-    let files = told.into_iter().filter_map(|(path, kind)| {
+    // (and nothing the commit of all leaves alone: `left_alone`)
+    let files = told.into_iter().filter(|(path, _)| !left_alone(root, path)).filter_map(|(path, kind)| {
         let plain = !folds && path.to_str().is_some_and(str::is_ascii);
         let held = if plain { path } else { held(root, &path) };
         Some(FileChange { rel: held.strip_prefix(prefix).ok()?.to_path_buf(), kind })
@@ -564,4 +567,440 @@ fn same_entry(a: &Path, b: &Path) -> bool {
 #[cfg(not(unix))]
 fn same_entry(a: &Path, b: &Path) -> bool {
     !a.is_symlink() && !b.is_symlink() && real(a).is_some_and(|a| Some(a) == real(b))
+}
+
+/// Whether the attributes file at `at` keeps files with Git LFS (its first part is looked at).
+fn uses_lfs(at: &Path) -> bool {
+    use std::io::Read;
+    let mut text = vec![];
+    std::fs::File::open(at).is_ok_and(|file| file.take(1 << 16).read_to_end(&mut text).is_ok()) && String::from_utf8_lossy(&text).contains("filter=lfs")
+}
+
+/// Whether the commit of all of the vault leaves `path` of the worktree in `root` alone,
+/// and the status tells nothing of it, so that the two agree — as far as the folders say:
+/// - what is in a folder the app made beside a file while saving it (a stage folder, told
+///   by its name and the record in it: `notes_core::stage::is_ours`), which is taken away
+///   again and is no file of the vault. A file or folder a user gave such a name is theirs.
+/// - a repository of its own inside this one (a folder with a `.git`), and what is in it:
+///   that is committed there (G2: submodules are not for this version).
+///
+/// The vault's `.trash` and `.obsidian` are files like any other: whether they are committed
+/// is said by the `.gitignore` of the vault.
+fn left_alone(root: &Path, path: &Path) -> bool {
+    let mut at = root.to_path_buf();
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        // (a file is no folder of the app's, whatever it is called)
+        let stage = parts.peek().is_some() && part.as_os_str().to_str().is_some_and(notes_core::fs::is_stage_name) && notes_core::stage::is_ours(&at);
+        if stage || at.join(".git").exists() {
+            return true;
+        }
+    }
+    false
+}
+
+/// A failure of git as it is told: another program holding the index as that, what else it
+/// said in its own words.
+fn told(e: git2::Error) -> Problem {
+    if e.code() == ErrorCode::Locked {
+        return refused("Another git program is working on this repository (its index is locked). Try again when it is done.");
+    }
+    Problem::Other(e.message().to_string())
+}
+
+/// What is not done, and why, in the language of the interface.
+fn refused(why: &str) -> Problem {
+    Problem::Other(notes_core::i18n::tr(why).to_string())
+}
+
+/// The name and the e-mail address git is told for the commits of the repository of the
+/// vault in `folder` (in its own settings or the user's), each empty where it is told none.
+pub(crate) fn who(folder: &Path) -> (String, String) {
+    let config = Repository::discover(folder).and_then(|repo| repo.config()).ok();
+    let told = |key: &str| config.as_ref().and_then(|config| config.get_string(key).ok()).unwrap_or_default();
+    (told("user.name"), told("user.email"))
+}
+
+#[cfg(test)]
+type Between = Box<dyn FnMut(&str) + Send>;
+
+#[cfg(test)]
+/// What a test does between two steps of a commit in a folder: another program's doing,
+/// at the moment the test names (`between`).
+pub(crate) static BETWEEN: std::sync::Mutex<Vec<(PathBuf, Between)>> = std::sync::Mutex::new(vec![]);
+
+/// The commit in `folder` is between two of its steps: `step` is done.
+fn between(_folder: &Path, _step: &str) {
+    #[cfg(test)]
+    for (_, then) in BETWEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter_mut().filter(|(of, _)| of == _folder) {
+        then(_step);
+    }
+}
+
+/// The bytes git has for the path `path` of a worktree.
+fn git_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    return path.to_string_lossy().replace('\\', "/").into_bytes();
+}
+
+/// The path git means by these bytes.
+fn git_path(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    return PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes));
+    #[cfg(not(unix))]
+    return PathBuf::from(String::from_utf8_lossy(bytes).into_owned());
+}
+
+/// A commit that was made (`commit`).
+pub(crate) struct Made {
+    pub(crate) id: String,
+    pub(crate) short: String,
+    /// what could not be done after it: git's index brought up to date
+    pub(crate) note: Option<String>,
+}
+
+/// Commit all of the vault in `folder` as it is on disk, with `message`, as made at the
+/// second `now`.
+///
+/// Everything of the vault that the status tells as changed is in it — new files, changed
+/// ones, and those that are gone — and nothing else: no ignored file, nothing the status
+/// leaves alone (`left_alone`, and every submodule), and of a larger repository nothing
+/// outside the vault's folder. What was staged of those by other means stays staged, and is
+/// in no commit made here. So the commit holds the vault as it is on disk at this moment:
+/// what changed since the status was shown is in it.
+///
+/// Nothing is committed where there is nothing to say (no message), nothing to commit,
+/// nobody to name as its author (`Problem::NoIdentity`), a merge or another operation going
+/// on (a merge's conflicts are never committed unseen: G9 concludes merges), no branch to
+/// commit on, or a file that goes through a filter of git's that cannot be run here (Git
+/// LFS: its file would be committed whole, where git keeps a pointer). Git's hooks are not
+/// run: libgit2 has none.
+///
+/// The order of its steps is what keeps another program's work safe, and the user's index:
+/// 1. the branch that is checked out and the commit it stands at are taken together;
+/// 2. the vault is staged in memory alone (`staging`): git's index on disk is not written;
+/// 3. the tree — the last commit's, with the vault's folder as it is staged — and the commit
+///    are written as objects no branch names yet (which harms nothing where the rest fails);
+/// 4. that branch is moved from that commit to the new one, or not at all: where it stands
+///    elsewhere by now, or another branch is checked out, nothing is committed and nothing
+///    was changed;
+/// 5. only then git's index on disk is told what was committed (`tell_index`): by git's own
+///    writing of it, and of each file only where the index still has what it had when the
+///    vault was staged. Where that cannot be done, the commit stands, and that is told with
+///    it (`Made::note`): the status reads the truth either way.
+pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Problem> {
+    let repo = Repository::discover(folder).map_err(told)?;
+    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
+    let Some((prefix, root)) = place else { return Err(refused("This vault is not a git repository.")) };
+    // (the vault's folder was taken away and something else put in its place: no folder to commit)
+    if !root.join(&prefix).is_dir() {
+        return Err(refused("The vault's folder is no folder any more: there is nothing of it to commit."));
+    }
+    // (every state but the plain one: a merge, a cherry-pick, a revert, a rebase, a bisect,
+    // a mailbox being applied)
+    match repo.state() {
+        RepositoryState::Clean => {}
+        RepositoryState::Merge => return Err(refused("A merge is in progress. Committing it comes with a later version; conclude or abort it with your git tool.")),
+        _ => return Err(refused("The repository is in the middle of another operation (a rebase, a revert…). Finish it with your git tool first.")),
+    }
+    // (as git tidies a message: no blanks at the ends of its lines, one line end at its end.
+    // Nothing is taken for a comment: a line of Markdown may begin with `#`)
+    let message = git2::message_prettify(message, None).map_err(told)?;
+    if message.trim().is_empty() {
+        return Err(refused("A commit needs a message that says what changed."));
+    }
+    // A commit made with no branch checked out belongs to none, and is hard to find again
+    // once another is checked out: not made here, where no branch can be made for it.
+    let detached = || refused("No branch is checked out (a detached HEAD): a commit made now would belong to no branch. Check out a branch with your git tool first.");
+    let branch = repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes().and_then(|name| std::str::from_utf8(name).ok().map(str::to_string)).ok_or_else(detached)?;
+    // (none: the branch has no commit yet, and this is its first)
+    let tip = match repo.refname_to_id(&branch) {
+        Ok(tip) => Some(tip),
+        Err(e) if e.code() == ErrorCode::NotFound => None,
+        Err(e) => return Err(told(e)),
+    };
+    let parent = tip.map(|tip| repo.find_commit(tip)).transpose().map_err(told)?;
+    let base = match &parent {
+        Some(parent) => parent.tree().map_err(told)?,
+        None => repo.find_tree(repo.treebuilder(None).and_then(|empty| empty.write()).map_err(told)?).map_err(told)?,
+    };
+    // (another git program is at work on the repository: not begun beside it)
+    if repo.index().ok().and_then(|index| index.path().map(|at| at.with_extension("lock"))).is_some_and(|lock| lock.exists()) {
+        return Err(refused("Another git program is working on this repository (its index is locked). Try again when it is done."));
+    }
+    if changes(&repo, &root, &prefix).map_err(told)?.is_empty() {
+        return Err(refused("Nothing changed since the last commit: there is nothing to commit."));
+    }
+    let config = repo.config().map_err(told)?;
+    let known = |key: &str| config.get_string(key).ok().filter(|told| !told.trim().is_empty());
+    let (Some(name), Some(email)) = (known("user.name"), known("user.email")) else { return Err(Problem::NoIdentity) };
+    // (the time is the caller's; how far the user's clock is from Greenwich is asked of git)
+    let offset = repo.signature().map_or(0, |now| now.when().offset_minutes());
+    let author = git2::Signature::new(&name, &email, &git2::Time::new(now, offset)).map_err(told)?;
+
+    // Which paths git has are the vault's: those below its folder as git spells it, where
+    // that name is of plain letters (compared without their case where the repository does
+    // not tell it); else by where the path is on disk (`held`), as the status does.
+    let folds = config.get_bool("core.ignorecase").unwrap_or(false);
+    let spelled = as_git_has_it(&repo, &base, &root, &prefix);
+    let plain: Option<Vec<String>> = spelled.components().map(|c| if let Component::Normal(part) = c { part.to_str().filter(|part| part.is_ascii()).map(str::to_string) } else { None }).collect();
+    let in_vault = |path: &Path| match &plain {
+        Some(folder) => {
+            let mut parts = path.components();
+            folder.iter().all(|of| parts.next().and_then(|part| part.as_os_str().to_str()).is_some_and(|part| if folds { part.eq_ignore_ascii_case(of) } else { part == of }))
+        }
+        None => held(&root, path).starts_with(&prefix),
+    };
+
+    // 2. Staged in memory: this index is read from disk and not written back here.
+    let mut index = repo.index().map_err(told)?;
+    index.read(true).map_err(told)?;
+    // A file of the vault that git holds in conflict — also where no merge is going on any
+    // more: after a stash that did not apply, say — has the marks of both sides in it, and
+    // is not committed so: nothing is, until it is settled.
+    let conflicted: Vec<String> = index.iter().filter(|entry| (entry.flags >> 12) & 3 != 0).map(|entry| git_path(&entry.path)).filter(|path| in_vault(path)).map(|path| notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path))).collect();
+    if let Some(first) = conflicted.first() {
+        return Err(Problem::Other(notes_core::i18n::tr("“{}” has a conflict that is not settled. Settle it with your git tool first: nothing is committed while a file holds both sides of a conflict.").replace("{}", first)));
+    }
+    // what the index has of the vault now, to tell afterwards what the staging changed
+    let before: HashMap<Vec<u8>, (git2::Oid, u32)> = index.iter().filter(|entry| in_vault(&git_path(&entry.path))).map(|entry| (entry.path, (entry.id, entry.mode))).collect();
+    // Every submodule of the vault is left alone, by the entry git has for it — in the index
+    // or in the last commit (one that is gone from the folder has one still): its pointer
+    // is committed as the last commit has it, whatever was staged of it by other means.
+    let gitlink = u32::from(git2::FileMode::Commit);
+    let mut links: Vec<PathBuf> = index.iter().filter(|entry| entry.mode == gitlink).map(|entry| git_path(&entry.path)).filter(|path| in_vault(path)).collect();
+    if let Ok(of_vault) = if spelled.as_os_str().is_empty() { Ok(base.clone()) } else { base.get_path(&spelled).and_then(|folder| repo.find_tree(folder.id())) } {
+        of_vault
+            .walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+                if entry.filemode() == i32::from(git2::FileMode::Commit) {
+                    links.push(spelled.join(dir).join(entry.name().unwrap_or_default()));
+                }
+                git2::TreeWalkResult::Ok
+            })
+            .map_err(told)?;
+    }
+    let linked = |path: &Path| links.iter().any(|link| path.starts_with(link));
+    let ours = |path: &Path| in_vault(path) && !linked(path) && !left_alone(&root, path);
+    // The vault's files: what git has and the folder has changed or has no more, then what
+    // git was never told of. Git's own matching narrows that to the folder where its name
+    // can be no pattern; which paths are taken is said here in every case.
+    let exact = plain.as_ref().filter(|folder| !folder.is_empty() && !folder.iter().any(|part| part.contains(['*', '?', '[', ']', '\\']))).map(|folder| folder.join("/"));
+    let (spec, flags) = match &exact {
+        Some(folder) => (folder.as_str(), git2::IndexAddOption::DISABLE_PATHSPEC_MATCH),
+        None => ("*", git2::IndexAddOption::DEFAULT),
+    };
+    // (0: staged; 1: left as it is)
+    let mut take = |path: &Path, _: &[u8]| i32::from(!ours(path));
+    index.update_all([spec], Some(&mut take)).map_err(told)?;
+    index.add_all([spec], flags, Some(&mut take)).map_err(told)?;
+    // What that changed in the index: the files that are staged anew, and (none) those it
+    // has no more. This is what is committed beyond the last commit, and what git's index is
+    // told afterwards (step 5); a submodule is none of it.
+    let mut staged: Vec<(Vec<u8>, Option<git2::IndexEntry>)> = index.iter().filter(|entry| before.get(&entry.path) != Some(&(entry.id, entry.mode))).map(|entry| (entry.path.clone(), Some(entry))).collect();
+    staged.extend(before.keys().filter(|path| index.get_path(&git_path(path), 0).is_none()).map(|path| (path.clone(), None)));
+    staged.retain(|(path, _)| {
+        let path = git_path(path);
+        in_vault(&path) && !linked(&path)
+    });
+    // A file that git is told to change on its way in — through a filter (`filter=lfs`, or
+    // any other program), or into another encoding (`working-tree-encoding`) — would be
+    // committed as it is on disk, since none of that is done here: where git keeps a small
+    // pointer to a large file, the large file itself. Not committed at all, then. (A file
+    // that is gone is committed as gone: nothing of it is read.)
+    let mut unfit: Vec<(String, String)> = vec![];
+    for (path, _) in staged.iter().filter(|(_, entry)| entry.is_some()) {
+        let path = git_path(path);
+        for attribute in ["filter", "working-tree-encoding"] {
+            if let git2::AttrValue::String(how) = git2::AttrValue::from_string(repo.get_attr(&path, attribute, git2::AttrCheckFlags::FILE_THEN_INDEX).map_err(told)?) {
+                unfit.push((notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path)), format!("{attribute}={how}")));
+            }
+        }
+    }
+    if let Some((_, how)) = unfit.first() {
+        let names: Vec<&str> = unfit.iter().take(5).map(|(name, _)| name.as_str()).collect();
+        let more = if unfit.len() > names.len() { ", …" } else { "" };
+        return Err(Problem::Other(format!("{} {}{more}", notes_core::i18n::tr("These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:").replace("{}", how), names.join(", "))));
+    }
+    // (a submodule's pointer as the last commit has it, in this index: in the tree below)
+    for link in &links {
+        let zero = git2::IndexTime::new(0, 0);
+        match base.get_path(link) {
+            Ok(entry) if entry.filemode() == i32::from(git2::FileMode::Commit) => index.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: gitlink, uid: 0, gid: 0, file_size: 0, id: entry.id(), flags: 0, flags_extended: 0, path: git_bytes(link) }).map_err(told)?,
+            _ => drop(index.remove_path(link)),
+        }
+    }
+    // 3. The tree: the last commit's, with the vault's folder as it is staged now. Nothing
+    // that git has outside the vault is in this index any more when its tree is written:
+    // whatever is staged there, or in conflict, is not read for the commit, nor changed.
+    let of_vault: Vec<git2::IndexEntry> = index.iter().filter(|entry| in_vault(&git_path(&entry.path))).collect();
+    index.clear().map_err(told)?;
+    for entry in &of_vault {
+        index.add(entry).map_err(told)?;
+    }
+    let all = repo.find_tree(index.write_tree().map_err(told)?).map_err(told)?;
+    let tree = if prefix.as_os_str().is_empty() {
+        all
+    } else {
+        let spelled = as_git_has_it(&repo, &all, &root, &prefix);
+        let folder = all.get_path(&spelled).ok().map(|folder| folder.id());
+        let parts: Vec<&std::ffi::OsStr> = spelled.components().map(|part| part.as_os_str()).collect();
+        repo.find_tree(grafted(&repo, Some(&base), &parts, folder).map_err(told)?).map_err(told)?
+    };
+    between(folder, "staged");
+
+    // The commit, on no branch yet.
+    let id = repo.commit(None, &author, &author, &message, &tree, &parent.iter().collect::<Vec<_>>()).map_err(told)?;
+    between(folder, "made");
+
+    // 4. The branch moves from where it stood to the commit, or nothing does.
+    let moved = || refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was committed; try again.");
+    if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) {
+        return Err(moved());
+    }
+    let log = format!("commit{}: {}", if tip.is_none() { " (initial)" } else { "" }, message.lines().next().unwrap_or_default());
+    let published = match tip {
+        Some(tip) => repo.reference_matching(&branch, id, true, tip, &log),
+        // (a first commit: only where the branch has none still)
+        None => repo.reference(&branch, id, false, &log),
+    };
+    match published {
+        Ok(_) => {}
+        Err(e) if matches!(e.code(), ErrorCode::Modified | ErrorCode::Exists) => return Err(moved()),
+        Err(e) => return Err(told(e)),
+    }
+    between(folder, "published");
+
+    // 5. Git's index, for what was committed.
+    let note = tell_index(&repo, folder, &branch, id, &before, &staged).err().map(|why| notes_core::i18n::tr("The commit was made, but git's list of staged files could not be brought up to date ({}). Other git tools show the committed files as staged until that is done; nothing is lost.").replace("{}", &why.text()));
+    let short = repo.find_object(id, None).and_then(|commit| commit.short_id()).ok().and_then(|short| short.as_str().ok().map(str::to_string)).unwrap_or_else(|| id.to_string());
+    Ok(Made { id: id.to_string(), short, note })
+}
+
+/// Git's index on disk is told what the commit `id` on `branch` committed: each file of
+/// `staged` gets the entry that was committed (none: it has no entry any more) — where the
+/// index still has for it what it had when the vault was staged (`before`). A file that
+/// another program staged meanwhile stays as that program put it, and no other file is
+/// touched. Not at all where the branch is no longer checked out at that commit: the index
+/// is then for something else.
+///
+/// The index is read again from disk, changed in memory (nothing is read of any file), and
+/// written by git's own writing of it: under its lock, with what else it holds kept. Where
+/// the file changed between that reading and the writing, it is read and changed again.
+/// ponytail: between the last look at the file and git taking its lock, another program can
+/// still write the index, and that writing is lost — the moment every program built on
+/// libgit2 has. Closing it needs the lock held from the reading on, which libgit2 does not
+/// offer: write the index file here, under git's lock protocol, if that ever matters.
+fn tell_index(repo: &Repository, folder: &Path, branch: &str, id: git2::Oid, before: &HashMap<Vec<u8>, (git2::Oid, u32)>, staged: &[(Vec<u8>, Option<git2::IndexEntry>)]) -> Result<(), Problem> {
+    let mut index = repo.index().map_err(told)?;
+    let at = index.path().map(Path::to_path_buf).ok_or_else(|| refused("This vault is not a git repository."))?;
+    // (which index it is: all of it. Its length and the checksum at its end would do, were
+    // there always one: `index.skipHash` leaves that zero)
+    let stamp = || std::fs::read(&at).ok();
+    for _ in 0..3 {
+        let read = stamp();
+        index.read(true).map_err(told)?;
+        // What is gone first, then what is new or changed: a file that takes the place of a
+        // folder (or a folder of a file) finds the place empty, unless another program
+        // staged something there since — then it is left alone like any path that program
+        // changed, and the index never holds a file and a file below it at once (git cannot
+        // write a tree of that).
+        let ours = |index: &git2::Index, path: &[u8]| index.get_path(&git_path(path), 0).map(|has| (has.id, has.mode)).as_ref() == before.get(path);
+        for (path, _) in staged.iter().filter(|(_, entry)| entry.is_none()) {
+            if ours(&index, path) {
+                drop(index.remove_path(&git_path(path)));
+            }
+        }
+        for (path, entry) in staged {
+            let Some(entry) = entry.as_ref().filter(|_| ours(&index, path)) else { continue };
+            let at_path = git_path(path);
+            let above = at_path.ancestors().skip(1).filter(|above| !above.as_os_str().is_empty()).any(|above| index.get_path(above, 0).is_some());
+            let below = [path.as_slice(), b"/"].concat();
+            let under = index.find_prefix(git_path(&below)).ok().is_some_and(|first| index.get(first).is_some_and(|has| has.path.starts_with(&below)));
+            if !(above || under) {
+                index.add(&git2::IndexEntry { path: entry.path.clone(), ..*entry }).map_err(told)?;
+            }
+        }
+        between(folder, "index read");
+        // The index is for what is checked out: only where that is still the commit just
+        // made, on its branch, is it told of it — looked at with every try, right before
+        // the writing.
+        if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) || repo.refname_to_id(branch).ok() != Some(id) {
+            return Err(refused("Another commit or branch was checked out right after it"));
+        }
+        if stamp() == read {
+            return index.write().map_err(told);
+        }
+    }
+    Err(refused("Another git program is working on this repository (its index is locked). Try again when it is done."))
+}
+
+/// The tree `base` (none: an empty one) with the tree `folder` at the path `parts` below it
+/// (none: with nothing there), whatever was at that path or on the way to it before — a
+/// file where a folder is now is replaced. A folder that is left empty by it is not kept.
+fn grafted(repo: &Repository, base: Option<&git2::Tree<'_>>, parts: &[&std::ffi::OsStr], folder: Option<git2::Oid>) -> Result<git2::Oid, git2::Error> {
+    let Some((first, rest)) = parts.split_first() else { return folder.map_or_else(|| repo.treebuilder(None)?.write(), Ok) };
+    let name = Path::new(first);
+    let mut tree = repo.treebuilder(base)?;
+    let child = if rest.is_empty() {
+        folder
+    } else {
+        let below = base.and_then(|base| base.get_path(name).ok()).filter(|entry| entry.kind() == Some(git2::ObjectType::Tree)).and_then(|entry| repo.find_tree(entry.id()).ok());
+        let below = grafted(repo, below.as_ref(), rest, folder)?;
+        (!repo.find_tree(below)?.is_empty()).then_some(below)
+    };
+    match child {
+        Some(child) => drop(tree.insert(name, child, i32::from(git2::FileMode::Tree))?),
+        None if tree.get(name)?.is_some() => tree.remove(name)?,
+        None => {}
+    }
+    tree.write()
+}
+
+/// Git is told who makes the commits of the repository of the vault in `folder`: in the
+/// repository's own settings, which leaves the user's as they are.
+pub(crate) fn identify(folder: &Path, name: &str, email: &str) -> Result<(), Problem> {
+    let (name, email) = (name.trim(), email.trim());
+    if name.is_empty() || email.is_empty() || [name, email].iter().any(|told| told.contains(['<', '>', '\n', '\r'])) {
+        return Err(refused("A name and an e-mail address are both needed, without <, > or line breaks."));
+    }
+    let repo = Repository::discover(folder).map_err(told)?;
+    let mut own = repo.config().and_then(|config| config.open_level(git2::ConfigLevel::Local)).map_err(told)?;
+    own.set_str("user.name", name).and_then(|()| own.set_str("user.email", email)).map_err(told)
+}
+
+/// The vault's folder `folder` is made a repository, with no commit yet (the first is made
+/// as every other). Its first branch is called as git is set up to call one, else `main`.
+/// Not where the folder is in a repository already, its own or one around it.
+pub(crate) fn init(folder: &Path) -> Result<(), Problem> {
+    // (only where there is none: a repository around it that cannot be read is one all the same)
+    match Repository::discover(folder) {
+        Ok(_) => return Err(refused("This folder is in a git repository already.")),
+        Err(e) if e.code() == ErrorCode::NotFound => {}
+        Err(e) => return Err(told(e)),
+    }
+    let branch = git2::Config::open_default().and_then(|config| config.get_string("init.defaultBranch")).ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "main".to_string());
+    Repository::init_opts(folder, git2::RepositoryInitOptions::new().initial_head(&branch).no_reinit(true)).map(drop).map_err(told)
+}
+
+/// The remote `origin` of the repository of the vault in `folder` is at `url` from now on:
+/// made where there is none. Nothing is sent or fetched.
+pub(crate) fn set_remote(folder: &Path, url: &str) -> Result<(), Problem> {
+    let url = url.trim();
+    // (an address with a host in it: `https:///notes.git` has none)
+    // (after who signs in, and before the port)
+    let authority = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = if host.starts_with('[') { host.split(']').next().unwrap_or_default().trim_start_matches('[') } else { host.split(':').next().unwrap_or_default() };
+    if host.is_empty() || url.contains(char::is_whitespace) {
+        return Err(refused("Only https:// addresses can be used as a remote in this version (SSH remotes are not supported yet)."));
+    }
+    let repo = Repository::discover(folder).map_err(told)?;
+    match repo.find_remote("origin") {
+        Ok(_) => repo.remote_set_url("origin", url),
+        Err(_) => repo.remote("origin", url).map(drop),
+    }
+    .map_err(told)
 }

@@ -29,7 +29,7 @@ Commands that have a key show it at the right. You can give any command a key of
 | Navigate back, Navigate forward | [Tabs](tabs.md) |
 | Rename file, Delete current file | [Manage notes](../files/manage-notes.md) |
 | Bookmark/unbookmark current file | [Bookmarks](../features/bookmarks.md) |
-| Git: Show changes, Git: Show changes of current file, Git: Toggle changes side by side and Git: Open the file of these changes (in a diff tab), Git: Show file history, Git: Show more of the file history (while a history has more) | [Git](../features/git.md) |
+| Git: Commit…, Git: Initialise repository, Git: Set remote…, Git: Show changes, Git: Show changes of current file, Git: Toggle changes side by side and Git: Open the file of these changes (in a diff tab), Git: Show file history, Git: Show more of the file history (while a history has more) | [Git](../features/git.md) |
 | Add file property | [Properties](../editing/properties.md) |
 | Bases: Create new base, Bases: Insert new base | [Create a base](../bases/create-a-base.md) |
 | Scripts: Create new script, Scripts: Run current script, Scripts: Stop running script, Scripts: Run “…” (one for each script of the vault) | [Scripts](../features/scripts.md) |
