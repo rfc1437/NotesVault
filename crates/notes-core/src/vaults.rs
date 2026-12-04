@@ -108,19 +108,6 @@ fn exact_bytes(p: &Path) -> Option<Vec<u8>> {
     }
 }
 
-/// The path `exact_bytes` wrote.
-fn exact_path(b: &[u8]) -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt as _;
-        Some(PathBuf::from(std::ffi::OsStr::from_bytes(b)))
-    }
-    #[cfg(not(unix))]
-    {
-        std::str::from_utf8(b).ok().map(PathBuf::from)
-    }
-}
-
 /// What the record at `at` says: the path that data is kept under, and the folder it is
 /// the data of. Only of a file of its own, never waited for (`fs::open_regular`), and none
 /// longer than two paths are. None where it says nothing that can be read.
@@ -131,7 +118,8 @@ fn read_bound(at: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut said = vec![];
     file.take(MOST + 1).read_to_end(&mut said).ok()?;
     let cut = said.iter().position(|b| *b == 0).filter(|_| said.len() as u64 <= MOST)?;
-    let (folder, key) = (exact_path(&said[..cut])?, exact_path(&said[cut + 1..])?);
+    use crate::paths::bytes_path;
+    let (folder, key) = (bytes_path(&said[..cut])?, bytes_path(&said[cut + 1..])?);
     (folder.is_absolute() && !key.as_os_str().is_empty()).then_some((key, folder))
 }
 
