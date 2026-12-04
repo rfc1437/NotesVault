@@ -67,6 +67,18 @@ pub fn app(name: &str, files: &[(&str, &str)], w: u16, h: u16) -> (Dir, App) {
     (dir, app)
 }
 
+/// An app with the note `Sub/N.md` open and an edit of it that can be saved nowhere: its
+/// folder is gone, and a file stands where the snapshots would go.
+pub fn held_edit(name: &str) -> (Dir, App) {
+    let (d, mut app) = app(name, &[("Welcome.md", "w"), ("Sub/N.md", "n")], 100, 20);
+    app.run(notes_core::command::Command::Open { rel: "Sub/N.md".into(), new_tab: false });
+    typ(&mut app, "eA typed<Esc>");
+    fs::remove_dir_all(d.vault().join("Sub")).unwrap();
+    fs::create_dir_all(d.0.join("data")).unwrap();
+    fs::write(d.0.join("data").join("recovery"), "").unwrap();
+    (d, app)
+}
+
 /// The app started on the vault of `dir` as it is now (again, after one that was dropped).
 pub fn reopen(dir: &Dir, w: u16, h: u16) -> App {
     let core = Core::default();

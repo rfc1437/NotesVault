@@ -541,7 +541,7 @@ fn take(app: &mut App, e: Ev) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{Dir, app, screen, typ};
+    use crate::tests::{Dir, app, held_edit as nowhere, screen, typ};
     use notes_core::command::Command;
     use notes_core::workspace::Tab;
     use std::fs;
@@ -631,18 +631,6 @@ mod tests {
         let (_d, mut app) = app("tstp", &[("Welcome.md", "hello")], 80, 12);
         take(&mut app, Ev::Signal(Sig::Stop)).unwrap();
         assert!(app.suspend && !app.quit);
-    }
-
-    /// An app with an edit that can be saved nowhere: the folder of its note is gone, and a
-    /// file stands where the snapshots would go.
-    fn nowhere(name: &str) -> (Dir, App) {
-        let (d, mut app) = app(name, &[("Welcome.md", "w"), ("Sub/N.md", "n")], 100, 20);
-        app.run(Command::Open { rel: "Sub/N.md".into(), new_tab: false });
-        typ(&mut app, "eA typed<Esc>");
-        fs::remove_dir_all(d.vault().join("Sub")).unwrap();
-        fs::create_dir_all(d.0.join("data")).unwrap();
-        fs::write(d.0.join("data").join("recovery"), "").unwrap();
-        (d, app)
     }
 
     /// A signal to end, a hangup or input that ends cannot ask: the app ends in any case.
