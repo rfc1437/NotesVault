@@ -1,0 +1,30 @@
+[package]
+name = "notes-git"
+version = "0.3.1"
+edition = "2024"
+description = "Git for a Notes Vault vault: the repository it is in, read and changed in-process, on the public interface of the core"
+license = "MIT"
+publish = false
+
+[lib]
+name = "notes_git"
+
+[features]
+# The tests that depend on real time (they wait, measure how long something took, or run
+# against another process that holds a lock) are run only with this: `cargo test` alone runs
+# none of them, so that it never fails for a machine that is busy.
+timing-tests = []
+
+[lints]
+workspace = true
+
+[dependencies]
+notes-core.workspace = true
+# libgit2, linked into the app: no `git` program is asked for on the machine. Pinned exactly:
+# its API moves with every release (GITPLAN.md, G1). Without its defaults: no SSH
+# (`libssh2`), HTTPS remotes alone (Linux links the system's OpenSSL for them).
+git2 = { version = "=0.21.0", default-features = false, features = ["https"] }
+
+[dev-dependencies]
+# vault folders of a test's own
+notes-core = { workspace = true, features = ["test-hooks"] }

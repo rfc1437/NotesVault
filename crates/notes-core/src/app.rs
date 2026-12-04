@@ -52,6 +52,9 @@ pub struct Core {
     /// what holds the agent of the vault (`crate::agent::Host`), installed by the frontend;
     /// none: there is no agent
     pub agent: Option<Box<dyn crate::agent::Host>>,
+    /// what does git for the vault (`crate::git::Host`), installed by the frontend; none:
+    /// there is no git
+    pub git: Option<Box<dyn crate::git::Host>>,
     /// what the start made of the settings by itself (`restore_into`), which is no change
     /// to save while nothing else is changed (`keep`); none once something was
     shown: Option<Shown>,
@@ -159,7 +162,7 @@ pub struct Ended {
 
 impl Default for Core {
     fn default() -> Self {
-        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, fresh: false, settings_error: None, settings_wait: None, scripts: None, agent: None, shown: None }
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, fresh: false, settings_error: None, settings_wait: None, scripts: None, agent: None, git: None, shown: None }
     }
 }
 
@@ -581,6 +584,8 @@ impl Core {
             c.with_scripts(|host, c| host.pump(c, now, docs, out));
             // what the model sent and asked of the vault since then
             c.with_agent(|host, c| host.pump(c, now, docs, out));
+            // what was read of the repository since then
+            c.with_git(|host, c| host.pump(c, now, docs, out));
             if c.vault.saves_waiting() {
                 out.push(Effect::WakeAfter(AUTOSAVE));
             }
@@ -664,6 +669,10 @@ impl Core {
                     }
                     // nor does a turn of the agent, which was asked about the last one
                     if let Some(host) = &mut self.agent {
+                        host.clear();
+                    }
+                    // and nothing read of the last vault's repository is this one's
+                    if let Some(host) = &mut self.git {
                         host.clear();
                     }
                     // ponytail: the session brings back the focused pane's tabs only; save the panes and windows with it if they should return

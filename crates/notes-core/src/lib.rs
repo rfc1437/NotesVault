@@ -14,6 +14,7 @@ pub mod demo;
 pub mod edit;
 pub mod export;
 pub mod fs;
+pub mod git;
 pub mod i18n;
 pub mod index;
 pub mod mathtext;

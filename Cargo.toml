@@ -24,6 +24,8 @@ notes-tui.workspace = true
 notes-script.workspace = true
 # the agent of the vault, shown in the right sidebar
 notes-agent.workspace = true
+# git for the vault, on a thread of its own (GITPLAN.md)
+notes-git.workspace = true
 eframe = { version = "0.37.0", features = ["persistence"] }
 # (`svg_text`: SVG pictures, their text in the fonts of the system)
 egui_extras = { version = "0.37.0", features = ["datepicker", "file", "http", "image", "serde", "svg_text"] }
@@ -69,14 +71,14 @@ opt-level = 3
 winresource = "0.1.34"
 
 [workspace]
-members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent"]
+members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git"]
 # the patched editor (`[patch.crates-io]` below) is third-party code kept in the repo, not ours
 exclude = ["vendor/edtui"]
 # `cargo build` makes all three programs (the window's, `notes-vault-tui`, and
 # `notes-vault-script`, which runs the scripts of a vault for both), `cargo test` tests all
-# seven crates; `cargo run` starts the window (`default-run`), which finds the script runner
+# eight crates; `cargo run` starts the window (`default-run`), which finds the script runner
 # next to itself once `cargo build` made it
-default-members = [".", "crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent"]
+default-members = [".", "crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git"]
 
 # Clippy's findings are errors, not warnings, in all of them (`[lints] workspace = true`);
 # the commit gate (AGENTS.md) runs clippy with `-D warnings` on top, for the compiler's own
@@ -93,6 +95,8 @@ notes-tui = { path = "crates/notes-tui" }
 notes-script = { path = "crates/notes-script" }
 # the agent of a vault: its sessions, its tools, and the endpoint it talks to (AIPLAN.md)
 notes-agent = { path = "crates/notes-agent" }
+# git for a vault: the repository it is in, read and changed in-process (GITPLAN.md)
+notes-git = { path = "crates/notes-git" }
 # the terminal frontend: ratatui draws, crossterm talks to the terminal (the backend of this
 # ratatui release for crossterm 0.29, which edtui 0.11 uses as well)
 crossterm = "0.29.0"

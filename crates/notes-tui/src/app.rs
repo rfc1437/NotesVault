@@ -320,6 +320,7 @@ impl App {
     pub fn new(mut core: Core, theme: Theme) -> App {
         notes_script::install(&mut core);
         notes_agent::install(&mut core);
+        notes_git::install(&mut core);
         App {
             core,
             theme,

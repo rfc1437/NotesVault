@@ -549,6 +549,7 @@ impl App {
                 core.wake = sys::wake;
                 notes_script::install(&mut core);
                 notes_agent::install(&mut core);
+                notes_git::install(&mut core);
                 core
             },
             quit_ask: false,

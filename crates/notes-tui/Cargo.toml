@@ -28,6 +28,8 @@ notes-core.workspace = true
 notes-script.workspace = true
 # the agent of the vault, shown in a tab
 notes-agent.workspace = true
+# git for the vault, on a thread of its own
+notes-git.workspace = true
 crossterm.workspace = true
 serde_json.workspace = true
 ratatui.workspace = true
