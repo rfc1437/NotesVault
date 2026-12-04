@@ -1301,3 +1301,99 @@ fn a_note_keeps_its_place_through_a_merge() {
     typ(&mut app, "G");
     assert!(screen(&app).contains("the end, theirs"), "{}", screen(&app));
 }
+
+/// The remote is fetched from, pulled from and pushed to from the git panel, by its keys:
+/// `f`, `p` and `P`, which the panel names with how far the branch is from the one it
+/// follows. The first push sets up what the branch follows. A push the remote does not
+/// take says so, and that a pull comes first. While something is sent the panel says how
+/// far it is, and `X` gives it up.
+#[test]
+fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
+    use notes_core::git::Outcome;
+    use notes_git::test_hooks::{commit, held_at, init, known, pushed_by_another, remote_at};
+    let (d, _) = app("gitremote", &[("Welcome.md", "w\n")], 140, 30);
+    let bare = d.vault().parent().unwrap().join("gitremote-Remote.git");
+    let _ = fs::remove_dir_all(&bare);
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    remote_at(&d.vault(), &bare);
+    let (mut app, woken) = with_git(&d, 140, 30);
+    // frames, each when the app was woken, until `there`
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    let apart = |app: &App| app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(|repo| repo.upstream.as_ref().map(|up| (up.ahead, up.behind))).filter(|_| app.core.git_doing().is_none());
+    let said = |app: &App, text: &str| app.msg.as_ref().is_some_and(|m| !m.error && m.text.contains(text));
+    typ(&mut app, ":git: show<Enter>");
+    let s = screen(&app);
+    assert!(s.contains("f: fetch · p: pull ↓0 · P: push") && s.contains("the first push"), "{s}");
+
+    // the first push
+    typ(&mut app, "P");
+    assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Push));
+    until(&mut app, &|app| apart(app) == Some((0, 0)));
+    assert!(said(&app, "Pushed to origin/trunk, which this branch follows from now on."), "{:?}", app.msg);
+    assert!(screen(&app).contains("Nothing to push"), "{}", screen(&app));
+
+    // somebody else pushed: fetched, and the panel says how far the remote is
+    pushed_by_another(&bare, "Theirs.md", "theirs\n");
+    typ(&mut app, "f");
+    until(&mut app, &|app| apart(app) == Some((0, 1)));
+    assert!(said(&app, "Fetched.") && screen(&app).contains("p: pull ↓1"), "{:?}\n{}", app.msg, screen(&app));
+
+    // a commit here: the remote does not take the push, and a pull is what comes first
+    fs::write(d.vault().join("Ours.md"), "ours\n").unwrap();
+    commit(&d.vault());
+    typ(&mut app, ":read the vault again<Enter>:git: show<Enter>");
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    until(&mut app, &|app| apart(app) == Some((1, 1)));
+    typ(&mut app, "P");
+    until(&mut app, &|app| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| *outcome == Outcome::PushRejected));
+    let s = screen(&app);
+    assert!(s.contains("Not pushed: the remote has"), "{s}");
+    typ(&mut app, "p");
+    assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Pull));
+    until(&mut app, &|app| apart(app) == Some((2, 0)));
+    let s = screen(&app);
+    assert!(!s.contains("Not pushed") && s.contains("↑2") && d.vault().join("Theirs.md").exists(), "{s}");
+
+    // the push, held before the remote is spoken to: how far it is, and given up
+    let (reached, go) = held_at(&d.vault(), "push");
+    typ(&mut app, "P");
+    reached.recv().unwrap();
+    assert!(screen(&app).contains("Pushing… · X: cancel"), "{}", screen(&app));
+    typ(&mut app, "f");
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("Something else is being done")), "{:?}", app.msg);
+    typ(&mut app, "X");
+    assert!(screen(&app).contains("Cancelling…"), "{}", screen(&app));
+    go.send(()).unwrap();
+    until(&mut app, &|app| app.core.git_doing().is_none());
+    assert!(said(&app, "Cancelled."), "{:?}", app.msg);
+    until(&mut app, &|app| apart(app) == Some((2, 0)));
+    // and sent, from the palette
+    typ(&mut app, ":git: push<Enter>");
+    until(&mut app, &|app| apart(app) == Some((0, 0)));
+    assert!(said(&app, "Pushed to origin/trunk."), "{:?}", app.msg);
+
+    // an address with a token in it, at which nobody answers: what is shown of the
+    // repository and of what went wrong has nothing of the token
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    for (n, who) in ["ann", "o'brien", "ann:x@y", "a b"].into_iter().enumerate() {
+        notes_git::test_hooks::remote_url(&d.vault(), &format!("https://{who}:s3ntinel-t0ken@127.0.0.1:{port}/notes{n}.git"));
+        let mut git = app.core.git.take().unwrap();
+        git.refresh(&app.core);
+        app.core.git = Some(git);
+        until(&mut app, &|app| app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.remote.as_ref().is_some_and(|remote| remote.contains(&format!("notes{n}")))));
+        typ(&mut app, "<Esc>:git: show<Enter>f");
+        until(&mut app, &|app| app.core.git_doing().is_none());
+        let shown = format!("{} {:?} {:?}", screen(&app), app.msg, app.core.git.as_ref().map(|git| git.state().clone()));
+        assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("Nothing was fetched")) && !shown.contains("s3ntinel"), "{who}: {shown}");
+    }
+    let _ = fs::remove_dir_all(&bare);
+}

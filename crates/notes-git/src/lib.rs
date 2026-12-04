@@ -5,6 +5,7 @@
 //! Nothing of git runs on the thread the core lives on: every job goes to a thread of its
 //! own (`work`), and what came of it is taken in once a frame (`Git::pump`). The tasks named
 //! in comments (`G1`…) are those of GITPLAN.md.
+mod net;
 mod repo;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_hooks;
@@ -13,7 +14,9 @@ mod tests;
 mod work;
 
 use notes_core::app::Core;
-use notes_core::git::{DiffOf, Doing, Host, Log, Outcome, Problem, SETTLE, SETTLE_AT_MOST, State};
+use notes_core::git::{DiffOf, Doing, Host, Log, Outcome, Problem, Progress, SETTLE, SETTLE_AT_MOST, State};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use notes_core::workspace::Tab;
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
@@ -65,6 +68,15 @@ pub struct Git {
     /// how often a comparison was asked for, or one that is held changed: the numbers of
     /// the requests (`Held::serial`) and of what is held (`DiffOf::stamp`)
     asked: u64,
+    /// how far what is fetched or sent is, while something is (`Host::progress`)
+    progress: Option<Progress>,
+    /// the user gave up what is fetched or sent: its thread looks at this (another one for
+    /// every vault that is opened: a transfer of the last vault's is given up, and is told
+    /// nothing through the next one's)
+    cancel: Arc<AtomicBool>,
+    /// how often the repository was read (a test waits for the next reading by it)
+    #[cfg(test)]
+    readings: u64,
 }
 
 /// What is being done that changes the repository, and what is kept for it.
@@ -77,6 +89,9 @@ struct Change {
     /// who makes the commits was written down, and what waited for it (`waits`) is done
     /// with the next frame, once all that is typed is saved again (`Git::pump`)
     resume: bool,
+    /// a pull has fetched: its merge is asked for with the next frame, once all that was
+    /// typed meanwhile is saved (`Git::pump`)
+    pulled: Option<repo::Pulled>,
     /// files of the vault were written by git (a merge, or one given up): the vault is
     /// read again with the next frame (`Git::pump`), also where nothing watches its folder
     reread: bool,
@@ -90,7 +105,9 @@ struct Change {
 enum Waits {
     /// a commit, with its message
     Commit(String),
-    Merge,
+    /// a merge; of a pull: held to what the pull fetched for it, also when it is begun
+    /// again once who makes its commit is known
+    Merge(Option<repo::Pulled>),
 }
 
 /// What is held for a diff tab.
@@ -119,6 +136,9 @@ impl Git {
         // (what was being done to the last vault's repository is done there, or not: it
         // is no longer told here. The message typed for it is the frontend's to keep.)
         self.change = Change::default();
+        // (and what was fetched or sent for it is given up)
+        self.cancel.store(true, Ordering::Relaxed);
+        (self.cancel, self.progress) = (Arc::default(), None);
         self.visit += 1;
         // the history that was read is of a file of the last vault
         if self.log.take().is_some() {
@@ -171,6 +191,10 @@ impl Git {
         match done {
             // (not what was read for a vault that was left meanwhile)
             Done::Status { visit, read: repo::Read { state, watch, head } } if visit == self.visit => {
+                #[cfg(test)]
+                {
+                    self.readings += 1;
+                }
                 self.know(state);
                 self.head = head;
                 self.date_log();
@@ -210,12 +234,32 @@ impl Git {
                 self.date_log();
             }
             Done::Log { .. } => {}
+            // (how far a transfer is, while the app waits for it)
+            Done::Progress { visit, progress } if visit == self.visit && self.change.doing.is_some_and(Doing::remote) => {
+                if let Some(at) = &mut self.progress {
+                    *at = Progress { cancelling: at.cancelling, ..progress };
+                    self.rev += 1;
+                }
+            }
+            Done::Progress { .. } => {}
+            // A pull has fetched: its second half is the merge (asked for by `pump`, which
+            // can save what was typed meanwhile) — unless it was given up, and so merges nothing.
+            Done::Fetched { visit, pulled } if visit == self.visit && self.change.doing == Some(Doing::Pull) => {
+                self.progress = None;
+                self.rev += 1;
+                if self.cancel.load(Ordering::Relaxed) {
+                    return self.take(Done::Changed { visit, doing: Doing::Pull, made: Ok(Outcome::Cancelled), who: Default::default() }, wake);
+                }
+                self.change.pulled = Some(pulled);
+            }
+            Done::Fetched { .. } => {}
             Done::Changed { visit, doing, made, who } if visit == self.visit => {
                 self.change.doing = None;
+                self.progress = None;
                 self.rev += 1;
                 let waits = self.change.waits.is_some();
                 // (whatever came of a merge, or of giving one up: files may be other ones now)
-                self.change.reread = matches!(doing, Doing::Merge | Doing::Abort) && made != Ok(Outcome::UpToDate);
+                self.change.reread = matches!(doing, Doing::Merge | Doing::Abort | Doing::Pull) && !matches!(made, Ok(Outcome::UpToDate | Outcome::Cancelled));
                 let outcome = match made {
                     // the commit (or merge) waits for who makes it, with its message kept
                     Err(Problem::NoIdentity) if waits => Outcome::NeedsIdentity { name: who.0, email: who.1 },
@@ -260,6 +304,40 @@ impl Git {
                 self.rev += 1;
             }
         }
+    }
+
+    /// Merge the upstream of the branch checked out; `pulled`: as the second half of a
+    /// pull, held to what that fetched (`repo::merge`). Kept with what waits, so that the
+    /// merge that is begun again once who makes its commit is known is the same one.
+    fn merge_of(&mut self, core: &Core, pulled: Option<repo::Pulled>) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        self.change.doing = Some(if pulled.is_some() { Doing::Pull } else { Doing::Merge });
+        self.change.waits = Some(Waits::Merge(pulled.clone()));
+        self.rev += 1;
+        let (visit, now) = (self.visit, notes_core::clock::unix_now());
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Merge { folder, visit, now, pull: pulled });
+        }
+    }
+
+    /// Fetch, push or pull (`doing`), on a thread of its own (`Worker::remote`).
+    fn remote(&mut self, core: &Core, doing: Doing) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        let (visit, cancel) = (self.visit, self.cancel.clone());
+        cancel.store(false, Ordering::Relaxed);
+        let started = match self.worker(core.wake) {
+            Some(worker) => worker.remote(doing, folder, visit, cancel),
+            None => return,
+        };
+        if let Err(e) = started {
+            self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
+            return;
+        }
+        self.change.doing = Some(doing);
+        // (the merge of a pull may wait for who makes its commit, as every merge)
+        self.change.waits = None;
+        self.progress = Some(Progress::default());
+        self.rev += 1;
     }
 
     /// Whether anything was reported in the folders of the repository outside the vault's
@@ -331,11 +409,38 @@ impl Host for Git {
             let mut said = vec![];
             match (core.git_save_first(docs, &mut said), waits) {
                 (true, Waits::Commit(message)) => self.commit(core, message),
-                (true, Waits::Merge) => self.merge(core),
+                (true, Waits::Merge(pulled)) => self.merge_of(core, pulled),
                 (false, waits) => {
                     self.outcomes += 1;
-                    let doing = if matches!(waits, Waits::Merge) { Doing::Merge } else { Doing::Commit };
+                    let doing = match waits {
+                        Waits::Commit(_) => Doing::Commit,
+                        Waits::Merge(None) => Doing::Merge,
+                        Waits::Merge(Some(_)) => Doing::Pull,
+                    };
                     self.change.outcome = Some((self.outcomes, Outcome::Failed(doing, Problem::Other(String::new()))));
+                }
+            }
+            out.append(&mut said);
+        }
+        // The merge of a pull, after what was fetched: the fetch took its time, and what
+        // was typed into a note meanwhile is saved first, as before every merge (the file
+        // would be as the last commit has it, and the merge would write another text under
+        // what is typed). Saved, it is a change: the merge refuses, and says to commit.
+        // Where it cannot be saved, nothing is merged; what was fetched stays fetched.
+        if let Some(pulled) = self.change.pulled.take() {
+            let mut said = vec![];
+            match (core.git_save_first(docs, &mut said), self.folder.clone()) {
+                (true, Some(_)) => {
+                    self.change.doing = None;
+                    self.merge_of(core, Some(pulled));
+                }
+                _ => {
+                    (self.change.doing, self.change.waits) = (None, None);
+                    self.outcomes += 1;
+                    self.change.outcome = Some((self.outcomes, Outcome::Failed(Doing::Pull, Problem::Other(String::new()))));
+                    self.rev += 1;
+                    // (how far the branch is from what was fetched)
+                    self.ask(core.wake);
                 }
             }
             out.append(&mut said);
@@ -461,13 +566,7 @@ impl Host for Git {
     }
 
     fn merge(&mut self, core: &Core) {
-        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        (self.change.doing, self.change.waits) = (Some(Doing::Merge), Some(Waits::Merge));
-        self.rev += 1;
-        let (visit, now) = (self.visit, notes_core::clock::unix_now());
-        if let Some(worker) = self.worker(core.wake) {
-            worker.ask(Job::Merge { folder, visit, now });
-        }
+        self.merge_of(core, None);
     }
 
     fn resolve(&mut self, core: &Core, rel: PathBuf, anyway: bool) {
@@ -494,8 +593,34 @@ impl Host for Git {
         self.change.doing
     }
 
+    fn fetch(&mut self, core: &Core) {
+        self.remote(core, Doing::Fetch);
+    }
+
+    fn push(&mut self, core: &Core) {
+        self.remote(core, Doing::Push);
+    }
+
+    fn pull(&mut self, core: &Core) {
+        self.remote(core, Doing::Pull);
+    }
+
+    fn cancel(&mut self, _core: &Core) {
+        // (only while something is fetched or sent: the merge of a pull is not given up
+        // half done, and is over in a moment)
+        if let Some(at) = &mut self.progress {
+            self.cancel.store(true, Ordering::Relaxed);
+            at.cancelling = true;
+            self.rev += 1;
+        }
+    }
+
+    fn progress(&self) -> Option<&Progress> {
+        self.progress.as_ref()
+    }
+
     fn waits(&self) -> Option<Doing> {
-        self.change.waits.as_ref().map(|waits| if matches!(waits, Waits::Merge) { Doing::Merge } else { Doing::Commit })
+        self.change.waits.as_ref().map(|waits| if matches!(waits, Waits::Merge(_)) { Doing::Merge } else { Doing::Commit })
     }
 
     fn outcome(&self) -> Option<&(u64, Outcome)> {
@@ -515,4 +640,25 @@ pub fn install(core: &mut Core) {
     #[cfg(any(test, feature = "test-hooks"))]
     test_hooks::own_settings();
     core.git = Some(Box::new(Git::default()));
+}
+
+/// How long a remote may take is libgit2's from now on (`net::limits`: it has that once
+/// for the whole program). Err: what could not be set — the app works all the same, and
+/// waits for a remote that does not answer as long as git does.
+///
+/// # Safety
+///
+/// libgit2 takes these settings only while nothing else uses it: this is called once, first
+/// thing in the `main` of a program, before the program has a second thread.
+pub unsafe fn init() -> Result<(), String> {
+    // SAFETY: the caller's (see above).
+    unsafe { net::limits() }
+}
+
+impl Drop for Git {
+    /// What is fetched or sent when the app lets its git go is given up: its thread ends
+    /// at git's next question, and is not waited for here.
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }

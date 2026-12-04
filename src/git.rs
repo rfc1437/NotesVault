@@ -68,6 +68,8 @@ impl GitUi {
                 self.remote = None;
                 Some(tr("The remote is set.").to_string())
             }
+            // (said where a pull is offered for it, in the panel)
+            Outcome::PushRejected => None,
             // (a failure is told as an error, by the core)
             other => other.told(),
         };
@@ -349,6 +351,24 @@ impl App {
         if let Some(note) = &form.note {
             ui.label(RichText::new(note).color(p.added));
         }
+        // While something is fetched or sent: how far it is, and a way to give it up —
+        // whatever is known of the repository and its remote at this moment.
+        match (doing.filter(|doing| doing.remote()), self.core.git_progress()) {
+            (Some(doing), Some(at)) => {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(at.told(doing)).color(p.muted));
+                    if ui.add_enabled(!at.cancelling, egui::Button::new(tr("Cancel")).small()).clicked() {
+                        acts.push(Act::Cmd(Command::GitCancel));
+                    }
+                });
+                if at.total > 0 {
+                    ui.add(egui::ProgressBar::new(at.objects as f32 / at.total as f32).desired_height(4.0));
+                }
+            }
+            // (the merge of a pull, after what was fetched)
+            (Some(_), None) => drop(ui.label(RichText::new(tr("Merging…")).color(p.muted))),
+            _ => {}
+        }
         let Some(repo) = state.repo() else {
             // a vault in no repository: one can be made of its folder
             if *state == State::NoRepo {
@@ -380,6 +400,34 @@ impl App {
                     if (ui.add_enabled(doing.is_none() && !url.trim().is_empty(), egui::Button::new(tr("Set remote"))).clicked() || entered) && doing.is_none() && !url.trim().is_empty() {
                         acts.push(Act::Cmd(Command::GitSetRemote { url: url.clone() }));
                     }
+                }
+            }
+        }
+        // What is asked of the remote: fetch, pull and push, with how far the branch is from
+        // the one it follows. While one of them is done: how far it is, and a way to give
+        // it up.
+        if repo.remote.is_some() {
+            ui.add_space(6.0);
+            let (ahead, behind) = repo.upstream.as_ref().map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
+            let counted = |name: &str, arrow: &str, n: usize| if n > 0 { format!("{} {arrow}{n}", tr(name)) } else { tr(name).to_string() };
+            ui.horizontal(|ui| {
+                if ui.add_enabled(doing.is_none(), egui::Button::new(tr("Fetch"))).clicked() {
+                    acts.push(Act::Cmd(Command::GitFetch));
+                }
+                if ui.add_enabled(doing.is_none() && repo.to_pull(), egui::Button::new(counted("Pull", "↓", behind))).clicked() {
+                    acts.push(Act::Cmd(Command::GitPull));
+                }
+                if ui.add_enabled(doing.is_none() && repo.to_push(), egui::Button::new(counted("Push", "↑", ahead))).clicked() {
+                    acts.push(Act::Cmd(Command::GitPush));
+                }
+            });
+            if !doing.is_some_and(|doing| doing.remote()) {
+                // the remote has commits the branch has not: it did not take the push
+                if self.core.git_outcome().is_some_and(|(_, outcome)| *outcome == notes_core::git::Outcome::PushRejected) {
+                    ui.label(RichText::new(notes_core::git::Outcome::PushRejected.told().unwrap_or_default()).color(p.conflict));
+                }
+                for hint in repo.remote_hints() {
+                    ui.label(RichText::new(tr(hint)).size(12.0).color(p.faint));
                 }
             }
         }

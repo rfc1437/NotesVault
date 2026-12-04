@@ -2357,6 +2357,10 @@ const APP_ID: &str = settings::APP_ID;
 const APP_TITLE: &str = "Notes Vault";
 
 fn main() -> eframe::Result {
+    // SAFETY: the first thing this program does: it has no other thread yet (`notes_git::init`).
+    if let Err(why) = unsafe { notes_git::init() } {
+        eprintln!("notes-vault: git's timeouts could not be set ({why})");
+    }
     // `--tui [VAULT_DIR]`: the app in the terminal (over SSH, say), before anything of the
     // window is made; no display is needed for it. The rest of the line is the terminal app's
     // (`notes_tui::main`, the entry of `notes-vault-tui` as well).

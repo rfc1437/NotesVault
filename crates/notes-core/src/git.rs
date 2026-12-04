@@ -118,6 +118,38 @@ pub struct Repo {
     pub changes: Changes,
 }
 
+impl Repo {
+    /// Whether there is something to push: a branch and a remote, and commits the branch it
+    /// follows has not (or none that it follows yet: the first push sets that up).
+    pub fn to_push(&self) -> bool {
+        self.branch.is_some() && self.remote.is_some() && self.upstream.as_ref().is_none_or(|upstream| upstream.ahead > 0)
+    }
+
+    /// Whether a pull can be begun: a branch and a remote, no merge going on, and no
+    /// change in the vault (it is committed first).
+    pub fn to_pull(&self) -> bool {
+        self.branch.is_some() && self.remote.is_some() && !self.merging && self.changes.is_empty()
+    }
+
+    /// What the panel says under what can be asked of the remote, in English (keys of
+    /// `crate::i18n::tr`): why there is nothing to push, and what a pull waits for.
+    pub fn remote_hints(&self) -> Vec<&'static str> {
+        let mut hints = vec![];
+        if self.remote.is_none() || self.branch.is_none() {
+            return hints;
+        }
+        match &self.upstream {
+            None => hints.push("This branch follows no branch of the remote yet: the first push sets that up."),
+            Some(upstream) if upstream.ahead == 0 => hints.push("Nothing to push: the remote has all of this branch."),
+            Some(_) => {}
+        }
+        if !self.merging && !self.changes.is_empty() {
+            hints.push("Commit your changes before you pull.");
+        }
+        hints
+    }
+}
+
 /// The branch of a remote that the branch checked out follows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
@@ -547,6 +579,9 @@ pub enum Problem {
     /// a commit needs to say who made it, and git is not told a name and an e-mail address
     /// (`Host::identify` tells it, for this repository)
     NoIdentity,
+    /// the remote at `host` asks who is there, and was told nothing it takes (G11, G12:
+    /// signing in)
+    NeedsAuth { host: String },
 }
 
 impl Problem {
@@ -555,6 +590,7 @@ impl Problem {
         match self {
             Problem::Other(why) => why.clone(),
             Problem::NoIdentity => crate::i18n::tr("Git does not know your name and e-mail address yet: a commit says who made it.").to_string(),
+            Problem::NeedsAuth { host } => crate::i18n::tr("“{}” asks you to sign in, which the app cannot do yet. Use a remote that needs no sign-in, or your git tool.").replace("{}", host),
         }
     }
 }
@@ -572,6 +608,58 @@ pub enum Doing {
     Resolve,
     /// a merge that was begun is given up
     Abort,
+    /// what the remote has is fetched
+    Fetch,
+    /// the branch checked out is sent to the remote
+    Push,
+    /// what the remote has is fetched, and the upstream merged (`Merge`)
+    Pull,
+}
+
+impl Doing {
+    /// Whether it talks to a remote: one of those at a time, with its progress told
+    /// (`Host::progress`), and given up where the user says so (`Host::cancel`).
+    pub fn remote(self) -> bool {
+        matches!(self, Doing::Fetch | Doing::Push | Doing::Pull)
+    }
+}
+
+/// How far a transfer to or from the remote is (`Host::progress`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// the objects received (sent, for a push) and how many there are in all (0: not known yet)
+    pub objects: usize,
+    pub total: usize,
+    /// the bytes received or sent
+    pub bytes: usize,
+    /// the last line the remote said of what it is at
+    pub said: String,
+    /// the user asked for it to be given up, and git has not stopped yet
+    pub cancelling: bool,
+}
+
+impl Progress {
+    /// It in a line, in the language of the interface, for what is being done.
+    pub fn told(&self, doing: Doing) -> String {
+        use crate::i18n::tr;
+        let what = tr(match doing {
+            _ if self.cancelling => "Cancelling…",
+            Doing::Push => "Pushing…",
+            Doing::Pull => "Pulling…",
+            _ => "Fetching…",
+        });
+        let mut line = what.to_string();
+        if self.total > 0 {
+            line += &format!(" {}", tr("{} of {} objects").replacen("{}", &self.objects.to_string(), 1).replacen("{}", &self.total.to_string(), 1));
+        }
+        if self.bytes > 0 {
+            line += &format!(", {}", crate::content::size_text(self.bytes as u64));
+        }
+        if !self.said.is_empty() && self.total == 0 {
+            line += &format!(" {}", self.said);
+        }
+        line
+    }
 }
 
 /// What became of the last thing git did that changes the repository (`Host::outcome`).
@@ -603,6 +691,19 @@ pub enum Outcome {
     Resolved { rel: PathBuf },
     /// the merge was given up: the vault is as the last commit has it
     Aborted,
+    /// what the remote has was fetched (how far the branch is from its upstream is read anew)
+    Fetched,
+    /// the remote took the branch, as its branch `to` (`origin/main`); `upstream_set`: which
+    /// the branch follows from now on, having followed none
+    Pushed { to: String, upstream_set: bool },
+    /// the remote has all the branch has: nothing was sent
+    NothingToPush,
+    /// the remote did not take the branch, because it has commits the branch has not: they
+    /// are to be pulled first (the frontends offer that). Nothing was changed.
+    PushRejected,
+    /// the user gave it up (`Host::cancel`): nothing was merged, nothing sent that the remote
+    /// took
+    Cancelled,
     /// it could not be done, and nothing was changed by it (`Doing`: what)
     Failed(Doing, Problem),
 }
@@ -619,6 +720,12 @@ impl Outcome {
             Outcome::Conflicts { files } => tr("The merge stopped: {} files conflict. Settle each and mark it resolved, then conclude the merge; or abort it.").replace("{}", &files.to_string()),
             Outcome::Resolved { rel } => tr("“{}” is marked as resolved.").replace("{}", &crate::paths::rel_str(rel)),
             Outcome::Aborted => tr("The merge was aborted.").to_string(),
+            Outcome::Fetched => tr("Fetched.").to_string(),
+            Outcome::Pushed { to, upstream_set: false } => tr("Pushed to {}.").replace("{}", to),
+            Outcome::Pushed { to, upstream_set: true } => tr("Pushed to {}, which this branch follows from now on.").replace("{}", to),
+            Outcome::NothingToPush => tr("Nothing to push: the remote has all of this branch.").to_string(),
+            Outcome::PushRejected => tr("Not pushed: the remote has commits this branch does not have. Pull them first, then push again.").to_string(),
+            Outcome::Cancelled => tr("Cancelled.").to_string(),
             _ => return None,
         })
     }
@@ -634,6 +741,9 @@ pub fn failure_title(doing: Doing) -> &'static str {
         Doing::Merge => "Nothing was merged.",
         Doing::Resolve => "The file was not marked as resolved.",
         Doing::Abort => "The merge could not be aborted.",
+        Doing::Fetch => "Nothing was fetched.",
+        Doing::Push => "Nothing was pushed.",
+        Doing::Pull => "Nothing was pulled.",
     }
 }
 
@@ -707,6 +817,21 @@ pub trait Host: std::any::Any {
     /// them again, whatever was done to them since. The one thing that takes something
     /// away: asked of the user before (the frontends').
     fn abort_merge(&mut self, core: &Core);
+    /// Fetch what the remote of the branch checked out has (`origin` where it follows
+    /// none): its branches, as the repository is set up to fetch them. On a thread of its
+    /// own: the repository is read on meanwhile.
+    fn fetch(&mut self, core: &Core);
+    /// Send the branch checked out to the branch it follows; where it follows none, to the
+    /// branch of its name at `origin`, which it follows from then on. Never by force: where
+    /// the remote has commits the branch has not, nothing is sent (`Outcome::PushRejected`).
+    fn push(&mut self, core: &Core);
+    /// `fetch`, then `merge` — where a merge can be begun at all, which is looked at before
+    /// anything is fetched. The caller has saved what was typed (`Core::git_remote`).
+    fn pull(&mut self, core: &Core);
+    /// Give up what is being fetched or sent, as soon as git can be told.
+    fn cancel(&mut self, core: &Core);
+    /// How far that is, while one of them is being done.
+    fn progress(&self) -> Option<&Progress>;
     /// What of those is being done.
     fn doing(&self) -> Option<Doing>;
     /// What waits for the user to say who makes the commits (`Outcome::NeedsIdentity`): a
@@ -762,6 +887,31 @@ impl Core {
         if self.git_save_first(docs, out) {
             self.with_git(|host, c| host.merge(c));
         }
+    }
+
+    /// Fetch, push or pull (`Command::GitFetch`…), one at a time: where git is at something
+    /// that changes the repository, that is said, and nothing is begun beside it. Before a
+    /// pull, all that is typed is saved (its merge changes files of the vault).
+    pub(crate) fn git_remote(&mut self, doing: Doing, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let refused = |why: &str| problem_effect(doing, &Problem::Other(crate::i18n::tr(why).to_string()));
+        if self.git.as_ref().is_none_or(|git| git.state().repo().is_none()) {
+            return out.push(refused("This vault is not a git repository."));
+        }
+        if self.git_doing().is_some() {
+            return out.push(refused("Something else is being done with the repository. Try again when it is finished."));
+        }
+        if doing != Doing::Pull || self.git_save_first(docs, out) {
+            self.with_git(|host, c| match doing {
+                Doing::Push => host.push(c),
+                Doing::Pull => host.pull(c),
+                _ => host.fetch(c),
+            });
+        }
+    }
+
+    /// How far a transfer to or from the remote is, while there is one (`Host::progress`).
+    pub fn git_progress(&self) -> Option<&Progress> {
+        self.git.as_ref().and_then(|git| git.progress())
     }
 
     /// Mark the file at `rel` (none: the one the active tab is about) as settled, after all

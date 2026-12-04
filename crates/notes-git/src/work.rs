@@ -30,7 +30,9 @@ pub(crate) enum Job {
     Commit { folder: PathBuf, visit: u64, message: String, now: i64 },
     /// merge the upstream of the branch checked out into it, as done at the second `now`
     /// (`crate::repo::merge`)
-    Merge { folder: PathBuf, visit: u64, now: i64 },
+    /// (`pull`: as the second half of a pull, of which it is told as the end, held to what
+    /// the pull looked at before it fetched)
+    Merge { folder: PathBuf, visit: u64, now: i64, pull: Option<crate::repo::Pulled> },
     /// the file at `rel`, which is in conflict, is settled as it is on disk
     /// (`crate::repo::resolve`)
     Resolve { folder: PathBuf, visit: u64, rel: PathBuf, anyway: bool },
@@ -70,10 +72,10 @@ impl Job {
                 let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
                 Some(Done::Changed { visit, doing: Doing::Commit, made, who })
             }
-            Job::Merge { folder, visit, now } => {
-                let made = crate::repo::merge(&folder, now);
+            Job::Merge { folder, visit, now, pull } => {
+                let made = crate::repo::merge(&folder, now, pull.as_ref());
                 let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
-                Some(Done::Changed { visit, doing: Doing::Merge, made, who })
+                Some(Done::Changed { visit, doing: if pull.is_some() { Doing::Pull } else { Doing::Merge }, made, who })
             }
             Job::Resolve { folder, visit, rel, anyway } => Some(Done::Changed { visit, doing: Doing::Resolve, made: crate::repo::resolve(&folder, &rel, anyway), who: Default::default() }),
             Job::Abort { folder, visit } => Some(Done::Changed { visit, doing: Doing::Abort, made: crate::repo::abort(&folder), who: Default::default() }),
@@ -96,6 +98,10 @@ pub(crate) enum Done {
     /// what came of something that changes the repository, done at the visit `visit` of the
     /// vault; `who`: the name and address git knows, where a commit lacks them
     Changed { visit: u64, doing: Doing, made: Result<Outcome, Problem>, who: (String, String) },
+    /// a pull has fetched, for the visit `visit`: its merge is next, held to `pulled`
+    Fetched { visit: u64, pulled: crate::repo::Pulled },
+    /// how far what is fetched or sent is, for the visit `visit` (`Worker::remote`)
+    Progress { visit: u64, progress: notes_core::git::Progress },
     /// what changed in a file, read for the request number `serial` (`Job::Diff`)
     Diff { serial: u64, read: Result<notes_core::git::FileDiff, notes_core::git::Problem> },
 }
@@ -111,6 +117,9 @@ fn queue(waiting: &mut VecDeque<Job>, job: Job) {
 pub(crate) struct Worker {
     jobs: Sender<Job>,
     done: Receiver<Done>,
+    /// what the threads that talk to a remote tell (`remote`), and what they tell it with
+    remote: (Sender<Done>, Receiver<Done>),
+    wake: fn(),
 }
 
 /// The worker's thread is gone without a word (it cannot be, short of a panic there).
@@ -122,7 +131,38 @@ impl Worker {
         let (jobs, asked) = channel();
         let (tx, done) = channel();
         std::thread::Builder::new().name("notes-git".into()).spawn(move || run(&asked, tx, wake))?;
-        Ok(Worker { jobs, done })
+        Ok(Worker { jobs, done, remote: channel(), wake })
+    }
+
+    /// Fetch, push or pull (`doing`) in the repository of the vault in `folder`, for the
+    /// visit `visit` of it — on a thread of its own, which ends with it: a transfer takes
+    /// as long as the remote and the line to it take, and the worker's thread is not held
+    /// by it (the repository is read on, with a look at it of its own; libgit2 shares no
+    /// look between threads, and two may read and write the objects of one repository).
+    /// What it comes to is told like the end of every job; how far it is, now and then.
+    /// `cancel`: the user gave it up.
+    pub(crate) fn remote(&self, doing: Doing, folder: PathBuf, visit: u64, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::io::Result<()> {
+        let (tx, wake) = (self.remote.0.clone(), self.wake);
+        std::thread::Builder::new().name("notes-git-remote".into()).spawn(move || {
+            let mut end = End { tx: tx.clone(), wake, visit, doing, told: false };
+            let mut report = |progress| {
+                if tx.send(Done::Progress { visit, progress }).is_ok() {
+                    wake();
+                }
+            };
+            let wire = crate::net::Wire::new(&folder, &cancel, &std::time::Instant::now, &mut report);
+            let made = match doing {
+                Doing::Push => crate::net::push(&folder, &wire),
+                Doing::Pull => match crate::net::pull(&folder, &wire) {
+                    Ok(Ok(pulled)) => return end.tell(Done::Fetched { visit, pulled }),
+                    Ok(Err(ended)) => Ok(ended),
+                    Err(problem) => Err(problem),
+                },
+                _ => crate::net::fetch(&folder, &wire),
+            };
+            end.tell(Done::Changed { visit, doing, made, who: Default::default() });
+        })?;
+        Ok(())
     }
 
     pub(crate) fn ask(&self, job: Job) {
@@ -133,8 +173,36 @@ impl Worker {
     pub(crate) fn next(&self) -> Result<Option<Done>, Gone> {
         match self.done.try_recv() {
             Ok(done) => Ok(Some(done)),
-            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Empty) => Ok(self.remote.1.try_recv().ok()),
             Err(TryRecvError::Disconnected) => Err(Gone),
+        }
+    }
+}
+
+/// The end of a thread that talks to a remote (`Worker::remote`), which is told in every
+/// case: where the thread ends with a panic, as a failure, so that the app does not wait
+/// for a transfer that is never done.
+struct End {
+    tx: Sender<Done>,
+    wake: fn(),
+    visit: u64,
+    doing: Doing,
+    told: bool,
+}
+
+impl End {
+    fn tell(&mut self, done: Done) {
+        self.told = true;
+        if self.tx.send(done).is_ok() {
+            (self.wake)();
+        }
+    }
+}
+
+impl Drop for End {
+    fn drop(&mut self) {
+        if !self.told {
+            self.tell(Done::Changed { visit: self.visit, doing: self.doing, made: Err(Problem::Other(notes_core::i18n::tr("Git stopped working unexpectedly.").to_string())), who: Default::default() });
         }
     }
 }
@@ -289,6 +357,16 @@ fn run(asked: &Receiver<Job>, tx: Sender<Done>, wake: fn()) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread that talks to a remote and ends without a word (a panic) is told as a
+    /// failure all the same: the app does not wait for it.
+    #[test]
+    fn a_transfer_that_ends_without_a_word_is_told() {
+        let (tx, done) = channel();
+        drop(End { tx, wake: || {}, visit: 7, doing: Doing::Fetch, told: false });
+        assert!(matches!(done.try_recv(), Ok(Done::Changed { visit: 7, doing: Doing::Fetch, made: Err(Problem::Other(_)), .. })));
+        assert!(done.try_recv().is_err());
+    }
 
     /// A newer request for the status takes the place of one that still waits.
     #[test]

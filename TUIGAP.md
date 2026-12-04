@@ -145,7 +145,8 @@ whether that is a limit of a terminal or something not built yet.
   counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch
   and the changed files of a vault in a repository; **Git: Show changes** in the palette
   shows it, `Enter` shows the changes of a file, `c` asks for a message and commits all
-  changes, **Git: Merge upstream** merges the upstream, and while a merge is in progress `r`
+  changes, `f` fetches, `p` pulls and `P` pushes (with a line that says how far a transfer is, and `X`
+  to cancel it), **Git: Merge upstream** merges the upstream, and while a merge is in progress `r`
   marks the selected file as resolved, `c` concludes it and `A` aborts it after a question, `Enter` in a vault without a repository makes it one), the history of the file shown (its commits
   with date and author; **Git: Show file history**, `Enter` on a commit shows what it
   changed, on **Show more** it reads on). The changes of a file are a tab of their own, read
@@ -733,6 +734,10 @@ Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline, Git
 | `c` | Git: commit all changes (asks for the message) |
 | `r` | Git: mark the file selected as resolved |
 | `A` | Git: abort the merge (asks first) |
+| `f` | Git: fetch what the remote has |
+| `p` | Git: pull (fetch, and merge the upstream) |
+| `P` | Git: push the branch to the remote |
+| `X` | Git: cancel what is being fetched or pushed |
 
 ### Editor, normal mode
 

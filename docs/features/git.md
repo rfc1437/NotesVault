@@ -1,15 +1,16 @@
 # Git
 
 A vault that is kept in a [git](https://git-scm.com) repository shows which of its files
-changed since the last commit, and commits them. Git is built into the app: no `git` program
-has to be installed.
+changed since the last commit, commits them, and fetches from and pushes to a remote. Git
+is built into the app: no `git` program has to be installed.
 
 For a vault that is in no repository nothing is coloured, and the Git panel offers to make
 it one.
 
 > [!note]
-> Git support is being built. For now the app shows what changed and commits it; sending
-> commits to a remote and fetching from it (push, pull) are still done with your git tool.
+> Git support is being built. The app fetches, pulls and pushes over `https://` with a
+> remote that needs no sign-in; signing in (a token or a password) comes with the next
+> version, and a remote that asks for it is still used with your git tool.
 
 ## Which vaults
 
@@ -132,13 +133,113 @@ A vault that is a folder of an existing repository is not made a repository of i
 While a repository has no remote, the panel says so and **Set remote…** (also
 **Git: Set remote…** in the palette) takes the address of one, which is kept as `origin`.
 Only `https://` addresses are taken in this version; SSH remotes are not supported yet.
-Nothing is sent or fetched here: that comes with a later version.
+Setting the address sends and fetches nothing: see [Fetch, pull and push](#fetch-pull-and-push).
+
+## Fetch, pull and push
+
+Once the repository has a remote, the Git panel has three buttons, also in the command
+palette as **Git: Fetch**, **Git: Pull** and **Git: Push**:
+
+- **Fetch** asks the remote what it has and brings its commits into the repository. None of
+  your files and none of your branches changes by it; afterwards the panel says how far
+  your branch is from the one it follows: `↓` commits to pull, `↑` commits to push, also on
+  the buttons (**Pull ↓2**, **Push ↑1**). Branches the remote no longer has are forgotten
+  only where git is set up to do that (`fetch.prune`).
+- **Pull** fetches, then [merges](#merge) the branch your branch follows into it: nothing
+  when you are up to date, a fast-forward, a merge commit, or a merge that stops at
+  conflicts for you to settle.
+- **Push** sends your branch to the branch it follows. The first push of a branch that
+  follows none sends it to the branch of the same name at `origin` and sets that up as the
+  one it follows from then on.
+
+The remote is the one the branch is set up to follow, else `origin`; the buttons are there
+for whichever it is.
+
+**How git's settings are used.** The app fetches into what the repository knows of the
+remote (`refs/remotes/<remote>/…`) and its tags, and pushes one branch to one branch of the
+remote it pulls from. Settings that ask for more are not half-followed: the app says so,
+changes nothing, and leaves that to your git tool.
+
+| Setting | What the app does |
+| --- | --- |
+| `remote.<name>.url`, `.pushurl` | Used (the push address for a push). Only `https://` and folders; an address that cannot be read is refused |
+| `remote.<name>.fetch` | Used as it is. Refused for fetch, pull and push when it fetches into anything else than `refs/remotes/<name>/…` or tags (a mirror, `+refs/heads/*:refs/heads/*`): a fetch could move the branch you have checked out and drop commits you never pushed. Also refused: a rule that leaves branches out (`^refs/heads/…`) or names no place to fetch into |
+| `fetch.prune`, `remote.<name>.prune`, `remote.<name>.tagopt` | Followed, as git does |
+| `branch.<name>.remote`, `.merge` | Used: what is pulled, and where a push goes. Refused when only one of the two is set, when the branch follows a branch of the same repository (`remote = .`), and for a pull when the repository does not fetch that branch. A branch of the same name is never taken in its place |
+| no upstream set at all | The first push sets it (`origin`, same name); a pull uses the branch of the same name at `origin` and sets it once the merge was begun |
+| `push.default` | `simple` (git's default): pushed to the branch it follows when that has the same name, refused otherwise. `upstream`: to the branch it follows. `current`: to the branch of the same name. `nothing`, `matching`: refused |
+| `branch.<name>.pushRemote`, `remote.pushDefault` | Refused when they name another remote than the one the branch follows |
+| `remote.<name>.push`, `remote.<name>.mirror` | Push refused: the app would push something else than was set up |
+| `http.proxy` and the system's proxy | Used |
+
+A pull of a branch the remote no longer has is refused as well: what the repository still
+remembers of a deleted branch is never merged.
+
+**What a pull requires.** The same as a merge: a branch that is checked out, no merge or
+other git operation unfinished, no file in conflict, and **a vault without changes**:
+commit first (the panel says so, and the Pull button waits for it). What you typed is saved
+first. All of this is checked before anything is fetched, so a pull never fetches for
+minutes only to stop at a change that was there all along. Nothing is stashed for you.
+A pull merges exactly the commit the remote had when it was fetched, also when the merge
+has to wait for your name and e-mail address first.
+What you type while a pull is still fetching is saved again before the merge, and is a
+change then: nothing is merged, the pull says to commit first, and what was fetched stays
+fetched. If another program switches the branch, or what it follows, while the remote is
+fetched, nothing is merged either: the app says that the repository changed meanwhile. A
+branch that follows none and has a branch of the same name at `origin` is merged with that
+one, and follows it from then on; not after a pull that was refused or cancelled.
+
+**What a push requires.** A branch that is checked out and has a commit. Changes that are
+not committed are no part of a push and do not stand in its way. When the remote already
+has everything, the panel says **Nothing to push** (by what the remote itself says it has).
+
+**A push the remote does not take.** A push is never forced. When the remote's branch has
+commits yours does not (somebody else pushed), nothing is sent, nothing changes on your
+side, and the panel says so in place of "Pushed": **pull first**, then push again. A push
+is told as done only when the remote said that it took the branch; another refusal by the
+remote (a protected branch, say) is shown with the remote's own words.
+
+**Progress and cancel.** Fetching and pushing never block the app: you go on writing, and
+the panel keeps showing what changed. While something is fetched or sent the panel shows
+how far it is (objects and bytes) with a **Cancel** button (**Git: Cancel** in the palette).
+One thing is asked of the remote at a time; a second request says so. A fetch that is
+cancelled leaves the repository as it was; a pull that is cancelled has merged nothing. A
+push can be cancelled until its data is on the way: after that it ends as the remote ends
+it, and is told as what it was — pushed, or, if the connection breaks before the remote
+answered, as unknown: fetch to see what the remote has. While a connection is still being made there is nothing to interrupt: the cancel takes
+effect at the next step, at the latest when the connection times out.
+
+**When the remote does not answer.** The app gives up after 30 seconds without a
+connection, and after 2 minutes in which a connected remote says nothing, and tells you;
+it does not wait for ever.
+
+**Proxies and certificates.** The proxy is the one git is set up with (`http.proxy`), else
+the system's (`https_proxy`). The remote's certificate is always checked, and a connection
+that cannot be trusted is never used: the app says that the certificate could not be
+verified, with the detail. If your organisation signs its servers with its own certificate
+authority (GitHub Enterprise often does), that authority has to be installed on the
+computer.
+
+**Signing in.** A remote that asks for a user name, password or token ends what you asked
+with a message that names the host; the app does not ask twice and does not hang. Signing
+in comes with the next version.
+
+**Addresses with a password.** A user name or token written into the remote's address
+(`https://user:token@host/…`) is never shown: not in the panel, not in messages, not in
+what the remote says.
+
+**Only `https://`.** A remote with an SSH address (`git@host:…`, `ssh://…`) that was set up
+with another tool is not tried: the app says that SSH remotes are not supported in this
+version. A remote in a folder of this computer (a path or `file://`) works.
+
+After a fetch or a pull the History panel and open diff tabs show the new state.
 
 ## Merge
 
 **Git: Merge upstream** in the command palette merges the branch your branch follows (its
 upstream, `origin/main` for example, as it was last fetched) into the branch that is checked
-out. Nothing is fetched by it: it merges what the repository already has of the remote.
+out. Nothing is fetched by it: it merges what the repository already has of the remote
+(**Git: Pull** fetches first).
 
 What happens depends on how the two branches stand:
 
@@ -309,7 +410,9 @@ view of the right sidebar (`B`, then `l` to go through the views), or **Git: Sho
 in the palette; `j`/`k` move over the files and `Enter` shows the changes of one. `c` in
 the panel (or **Git: Commit…**) asks for the message and commits; your name and address are
 asked for the same way when git has none; `Enter` in a vault without a repository makes it
-one, and **Git: Set remote…** asks for the remote's address. A message that was not
+one, and **Git: Set remote…** asks for the remote's address. `f` fetches, `p` pulls and
+`P` pushes (the panel names the keys with the `↓` and `↑` counts); while something is
+fetched or sent the panel shows how far it is, and `X` cancels it. A message that was not
 committed is offered again the next time. **Git: Merge upstream** merges; while a merge is
 in progress the panel names its keys: `r` marks the selected file as resolved, `c`
 concludes the merge (an empty message takes git's), and `A` aborts it after a question. The History panel is the view

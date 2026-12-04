@@ -3,7 +3,7 @@
 //! machine, and none depends on how long anything took: a test takes a frame when the worker
 //! woke it (`App::settle`), as the app does, and never by itself.
 use crate::work::{Done, Job};
-use crate::test_hooks::{Woken, at, commit_in, commit_with, fetched, init_in, own_settings, waker, who};
+use crate::test_hooks::{Woken, at, commit_in, commit_with, fetched, held_at, init_in, own_settings, waker, who};
 use crate::{Git, install};
 use git2::Repository;
 use notes_core::app::Core;
@@ -1721,7 +1721,9 @@ fn a_repository_is_made_and_given_a_remote() {
         app.run(Command::GitSetRemote { url: format!(" {url} ") });
         app.settle();
         assert_eq!(app.outcome(), Outcome::RemoteSet);
-        assert_eq!(app.settle().repo().unwrap().remote.as_deref(), Some(url));
+        // (told without who signs in there)
+        assert_eq!(app.settle().repo().unwrap().remote.as_deref(), Some(url.replace("ann@", "").as_str()));
+        assert_eq!(Repository::discover(app.core.vault.folder().unwrap()).unwrap().find_remote("origin").unwrap().url(), Ok(url));
     }
 }
 
@@ -3160,4 +3162,840 @@ fn marks_that_came_back_are_not_committed() {
     let id = app.committed("");
     assert_eq!(committed_files(&repo, &id, ""), [("Note.md".to_string(), marks.into_bytes())]);
     assert!(repo.state() == git2::RepositoryState::Clean);
+}
+
+/// A remote of the test's own for `repo`: a repository without files beside it, in the
+/// folder `name` of the test's, known to `repo` as `origin` by its path.
+fn remote(app: &App, repo: &Repository, name: &str) -> Repository {
+    let at = app.root.join(name);
+    crate::test_hooks::remote_at(repo.workdir().unwrap(), &at);
+    Repository::open_bare(&at).unwrap()
+}
+
+/// Somebody else pushes to the remote `bare`: a commit on its `trunk`, with `files`.
+fn pushed_by_another(bare: &Repository, files: &[(&str, Option<&str>)]) -> git2::Oid {
+    let id = theirs(bare, bare.refname_to_id("refs/heads/trunk").unwrap(), files);
+    bare.reference("refs/heads/trunk", id, true, "pushed by another").unwrap();
+    id
+}
+
+impl App {
+    /// Frames, each when the app was woken, until `there`.
+    fn until(&mut self, there: impl Fn(&mut App) -> bool) {
+        while !there(self) {
+            self.woken();
+            self.frame();
+        }
+    }
+
+    /// The repository is read again, and that reading taken in.
+    fn reread(&mut self) -> State {
+        let before = self.git().readings;
+        self.refresh();
+        self.until(|app| app.git().readings > before);
+        self.state().clone()
+    }
+
+    /// `command`, which asks something of the remote as `doing`, is done (however often
+    /// the app is told how far it is meanwhile), and the repository read again where
+    /// that went well: what became of it.
+    fn remotely(&mut self, command: notes_core::command::Command, doing: notes_core::git::Doing) -> notes_core::git::Outcome {
+        assert_eq!(self.run(command), [""; 0]);
+        assert_eq!(self.core.git_doing(), Some(doing));
+        self.ended()
+    }
+
+    /// What is being done ends, and the repository is read again where that went well.
+    fn ended(&mut self) -> notes_core::git::Outcome {
+        use notes_core::git::Outcome;
+        let before = self.git().readings;
+        self.until(|app| app.core.git_doing().is_none());
+        assert!(self.core.git_progress().is_none());
+        let outcome = self.outcome();
+        if !matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. }) {
+            self.until(|app| app.git().readings > before);
+        }
+        outcome
+    }
+
+    /// What was asked of the remote and not done, and why.
+    fn not_done(&mut self, command: notes_core::command::Command, doing: notes_core::git::Doing) -> String {
+        match self.remotely(command, doing) {
+            notes_core::git::Outcome::Failed(of, problem) if of == doing => problem.text(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A push sends the branch checked out to the remote: the first to the branch of its name
+/// at `origin`, which it follows from then on; later ones to the branch it follows. What is
+/// not committed is no part of it. Where the remote has all there is, that is said.
+#[test]
+fn a_branch_is_pushed_to_the_branch_it_follows() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("push");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    app.read(&dir);
+    // no remote, no commit, no branch: nothing is pushed
+    let said = app.not_done(Command::GitPush, Doing::Push);
+    assert!(said.contains("No remote is set") && said.contains("Git: Set remote…"), "{said}");
+    let bare = remote(&app, &repo, "Remote.git");
+    repo.set_head_detached(first).unwrap();
+    let said = app.not_done(Command::GitPush, Doing::Push);
+    assert!(said.contains("detached HEAD"), "{said}");
+    repo.set_head("refs/heads/unborn").unwrap();
+    let said = app.not_done(Command::GitPush, Doing::Push);
+    assert!(said.contains("no commit yet") && bare.references().unwrap().count() == 0, "{said}");
+    repo.set_head("refs/heads/trunk").unwrap();
+
+    // the first push: with a change that is not committed, which stays here
+    write(&dir, "Note.md", "# Note\n\nnot committed\n");
+    assert_eq!(app.reread().repo().unwrap().upstream, None);
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/trunk".into(), upstream_set: true });
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), first);
+    assert_eq!(committed_files(&bare, &first.to_string(), ""), [("Note.md".to_string(), b"# Note\n".to_vec())]);
+    let state = app.state().clone();
+    assert_eq!(state.repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }));
+    assert_eq!(changes(&state), [("Note.md".to_string(), Kind::Modified)]);
+    let own = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    assert!(own.contains("[branch \"trunk\"]") && own.contains("merge = refs/heads/trunk"), "{own}");
+
+    // nothing new: said so
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::NothingToPush);
+    // a commit more
+    let second = commit(&repo);
+    assert_eq!(app.reread().repo().unwrap().upstream.as_ref().map(|up| up.ahead), Some(1));
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/trunk".into(), upstream_set: false });
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), second);
+    assert_eq!(app.state().repo().unwrap().upstream.as_ref().map(|up| (up.ahead, up.behind)), Some((0, 0)));
+
+    // the remote has the branch no more (the repository still knows it there): the push
+    // makes it again, and is told as that — by what the remote says it has
+    bare.find_reference("refs/heads/trunk").unwrap().delete().unwrap();
+    assert_eq!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), second);
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/trunk".into(), upstream_set: false });
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), second);
+
+    // a branch that follows one of a remote that is not called `origin`: that one is
+    // spoken to, and the panels know of it
+    let team = app.root.join("Team.git");
+    Repository::init_bare(&team).unwrap();
+    repo.remote_rename("origin", "team").unwrap();
+    repo.remote_set_url("team", team.to_str().unwrap()).unwrap();
+    write(&dir, "Third.md", "# Third\n");
+    let third = commit(&repo);
+    let state = app.reread();
+    assert!(state.repo().unwrap().remote.as_deref() == team.to_str() && state.repo().unwrap().to_push(), "{state:?}");
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "team/trunk".into(), upstream_set: false });
+    assert_eq!(Repository::open_bare(&team).unwrap().refname_to_id("refs/heads/trunk").unwrap(), third);
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert_eq!(app.state().repo().unwrap().upstream, Some(Upstream { name: "team/trunk".into(), ahead: 0, behind: 0 }));
+
+    // an address that cannot be read is not used, for what it is used for: the one a push
+    // goes to, where there is one, and else the one that is fetched from
+    let config = std::fs::read(dir.join(".git/config")).unwrap();
+    let unread = |key: &str| {
+        let mut bytes = config.clone();
+        bytes.extend(format!("[remote \"team\"]\n\t{key} = /nowhere/").into_bytes());
+        bytes.extend(b"\xff\xfe.git\n");
+        std::fs::write(dir.join(".git/config"), bytes).unwrap();
+    };
+    unread("pushurl");
+    write(&dir, "More.md", "# More\n");
+    commit(&repo);
+    app.reread();
+    let said = app.not_done(Command::GitPush, Doing::Push);
+    assert!(said.contains("cannot be read"), "{said}");
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched, "fetched from the other address");
+    unread("url");
+    for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPush, Doing::Push)] {
+        let said = app.not_done(command, doing);
+        assert!(said.contains("cannot be read"), "{said}");
+    }
+    assert_eq!(Repository::open_bare(&team).unwrap().refname_to_id("refs/heads/trunk").unwrap(), third);
+}
+
+/// A push that the remote does not take — it has commits the branch has not — is told as
+/// that, not as done: nothing is sent, and nothing changes here. After a pull, it is taken.
+#[test]
+fn a_push_the_remote_does_not_take_is_not_told_as_done() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("push-rejected");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    let their = pushed_by_another(&bare, &[("Theirs.md", Some("# Theirs\n"))]);
+    write(&dir, "Ours.md", "# Ours\n");
+    let ours = commit(&repo);
+    app.reread();
+
+    // (the repository does not know of the remote's commit yet; then it does)
+    for known in [false, true] {
+        let before = (standing(&repo), on_disk(&dir, &[".git"]), repo.refname_to_id("refs/remotes/origin/trunk").unwrap());
+        assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::PushRejected, "known: {known}");
+        assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), their);
+        assert_eq!((standing(&repo), on_disk(&dir, &[".git"]), repo.refname_to_id("refs/remotes/origin/trunk").unwrap()), before);
+        assert!(app.outcome().told().is_some_and(|told| told.contains("Pull them first")));
+        if !known {
+            assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+            assert_eq!(app.state().repo().unwrap().upstream.as_ref().map(|up| (up.ahead, up.behind)), Some((1, 1)));
+        }
+    }
+    // pulled, and pushed
+    let Outcome::Merged { id, .. } = app.remotely(Command::GitPull, Doing::Pull) else { panic!("{:?}", app.outcome()) };
+    let merged = git2::Oid::from_str(&id).unwrap();
+    assert_eq!(repo.find_commit(merged).unwrap().parent_ids().collect::<Vec<_>>(), [ours, their]);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { upstream_set: false, .. }));
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), merged);
+}
+
+/// A fetch brings what the remote has, and tells how far the branch is from it by then;
+/// the branches the remote has no more are forgotten where git is set up so. No branch of
+/// the repository's own and no file changes by it. A history that is shown is told as of
+/// another commit once a pull moved the branch.
+#[test]
+fn a_fetch_tells_how_far_the_remote_is() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("fetch");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+    bare.branch("side", &bare.find_commit(first).unwrap(), false).unwrap();
+    let before = on_disk(&dir, &[".git"]);
+
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert_eq!((repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), repo.refname_to_id("refs/remotes/origin/side").unwrap()), (their, first));
+    assert_eq!(app.state().repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 1 }));
+    assert!(repo.head().unwrap().target() == Some(first) && on_disk(&dir, &[".git"]) == before);
+
+    // a branch the remote has no more stays known, until git is told to forget such
+    bare.find_reference("refs/heads/side").unwrap().delete().unwrap();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert!(repo.refname_to_id("refs/remotes/origin/side").is_ok());
+    repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap().set_bool("fetch.prune", true).unwrap();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert!(repo.refname_to_id("refs/remotes/origin/side").is_err() && repo.refname_to_id("refs/remotes/origin/trunk").is_ok());
+
+    // the history that is shown is of another commit once the branch is pulled on
+    assert_eq!(app.history("Note.md"), ["a commit"]);
+    assert!(matches!(app.remotely(Command::GitPull, Doing::Pull), Outcome::FastForwarded { .. }));
+    assert!(app.log().stale && repo.head().unwrap().target() == Some(their));
+}
+
+/// A pull fetches and merges what the branch follows: nothing where it has all, by moving
+/// the branch on, by a merge that is committed, or up to the conflicts. A vault with a
+/// change is refused before anything is fetched. A branch that follows none follows its
+/// namesake at `origin` from the pull on, where that has one.
+#[test]
+fn a_pull_fetches_and_merges() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("pull");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    // (the remote has nothing of the branch, which follows none)
+    let said = app.not_done(Command::GitPull, Doing::Pull);
+    assert!(said.contains("follows no branch"), "{said}");
+    // the remote has the branch, which is not set up to follow it: it is from now on
+    repo.find_remote("origin").unwrap().push(&["refs/heads/trunk:refs/heads/trunk"], None).unwrap();
+    repo.find_reference("refs/remotes/origin/trunk").unwrap().delete().unwrap();
+    assert_eq!(app.remotely(Command::GitPull, Doing::Pull), Outcome::UpToDate);
+    assert_eq!(app.state().repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }));
+
+    // a change in the vault: refused before anything is fetched
+    let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+    assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped\n".into() }), [""; 0]);
+    let said = app.not_done(Command::GitPull, Doing::Pull);
+    assert!(said.contains("Commit your changes first"), "{said}");
+    assert_eq!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), first, "nothing was fetched");
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\ntyped\n", "saved first");
+    write(&dir, "Note.md", "# Note\n");
+    app.core.rescan(&mut ());
+    app.reread();
+
+    // moved on
+    let Outcome::FastForwarded { .. } = app.remotely(Command::GitPull, Doing::Pull) else { panic!("{:?}", app.outcome()) };
+    assert!(repo.head().unwrap().target() == Some(their) && std::fs::read_to_string(dir.join("Note.md")).unwrap() == "# Note\n\ntheirs\n");
+    assert_eq!(app.core.vault.note(Path::new("Note.md")).map(|note| note.text.as_str()), Some("# Note\n\ntheirs\n"), "read again");
+    // two sides: merged; then two sides of one line: up to the conflict
+    let their = pushed_by_another(&bare, &[("Theirs.md", Some("# Theirs\n"))]);
+    write(&dir, "Ours.md", "# Ours\n");
+    let ours = commit(&repo);
+    app.reread();
+    let Outcome::Merged { id, .. } = app.remotely(Command::GitPull, Doing::Pull) else { panic!("{:?}", app.outcome()) };
+    assert_eq!(repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap().parent_ids().collect::<Vec<_>>(), [ours, their]);
+    pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs, again\n"))]);
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    app.reread();
+    assert_eq!(app.remotely(Command::GitPull, Doing::Pull), Outcome::Conflicts { files: 1 });
+    assert!(app.state().repo().unwrap().merging && std::fs::read_to_string(dir.join("Note.md")).unwrap().contains(">>>>>>> origin/trunk"));
+}
+
+/// While something is fetched, the repository is read all the same (on another thread),
+/// and nothing else is asked of the remote beside it. Given up, a fetch leaves the
+/// repository as it was, a pull merges nothing, and a push sends nothing.
+#[test]
+fn a_transfer_holds_nothing_up_and_is_given_up() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("transfer");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+
+    // a fetch that takes its time
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitFetch), [""; 0]);
+    reached.recv().unwrap();
+    assert!(app.core.git_doing() == Some(Doing::Fetch) && app.core.git_progress().is_some());
+    // the repository is read meanwhile
+    write(&dir, "New.md", "# New\n");
+    assert_eq!(changes(&app.reread()), [("New.md".to_string(), Kind::Added)]);
+    assert_eq!(app.core.git_doing(), Some(Doing::Fetch));
+    // nothing else beside it: said
+    for command in [Command::GitPush, Command::GitPull, Command::GitFetch] {
+        let said = app.run(command);
+        assert!(said.len() == 1 && said[0].contains("Something else is being done"), "{said:?}");
+    }
+    // given up: git is told at its next question
+    assert_eq!(app.run(Command::GitCancel), [""; 0]);
+    assert!(app.core.git_progress().is_some_and(|at| at.cancelling && at.told(Doing::Fetch).starts_with("Cancelling")));
+    go.send(()).unwrap();
+    assert_eq!(app.ended(), Outcome::Cancelled);
+    assert_eq!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), first, "nothing of it is known");
+    std::fs::remove_file(dir.join("New.md")).unwrap();
+    app.reread();
+
+    // a pull that is given up merges nothing
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    reached.recv().unwrap();
+    app.run(Command::GitCancel);
+    go.send(()).unwrap();
+    assert_eq!(app.ended(), Outcome::Cancelled);
+    assert!(repo.head().unwrap().target() == Some(first) && std::fs::read_to_string(dir.join("Note.md")).unwrap() == "# Note\n" && repo.state() == git2::RepositoryState::Clean);
+    // (and both are as good as before: fetched and merged now)
+    assert!(matches!(app.remotely(Command::GitPull, Doing::Pull), Outcome::FastForwarded { .. }));
+    assert_eq!(repo.head().unwrap().target(), Some(their));
+
+    // a push that is given up sends nothing
+    write(&dir, "Ours.md", "# Ours\n");
+    let ours = commit(&repo);
+    app.reread();
+    let (reached, go) = held_at(&dir, "push");
+    assert_eq!(app.run(Command::GitPush), [""; 0]);
+    reached.recv().unwrap();
+    app.run(Command::GitCancel);
+    go.send(()).unwrap();
+    assert_eq!(app.ended(), Outcome::Cancelled);
+    assert_eq!((bare.refname_to_id("refs/heads/trunk").unwrap(), repo.refname_to_id("refs/remotes/origin/trunk").unwrap()), (their, their));
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), ours);
+    // nothing to give up: nothing is done
+    assert_eq!(app.run(Command::GitCancel), [""; 0]);
+    assert!(app.core.git_doing().is_none());
+}
+
+/// A remote that is spoken to over SSH is not tried, one that does not answer is told as
+/// that, and one that asks who is there ends what was asked at once, with the host that
+/// asked: nobody signs in yet, and nothing is asked twice.
+#[test]
+fn a_remote_that_cannot_be_spoken_to_is_told() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    use std::io::{Read, Write};
+    let mut app = App::new("remote-refused");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    app.read(&dir);
+    for url in ["git@example.invalid:notes.git", "ssh://git@example.invalid/notes.git"] {
+        let _ = repo.remote_delete("origin");
+        repo.remote("origin", url).unwrap();
+        for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPush, Doing::Push), (Command::GitPull, Doing::Pull)] {
+            let said = app.not_done(command, doing);
+            assert!(said.contains("SSH remotes are not supported"), "{url}: {said}");
+        }
+    }
+
+    // a server of the test's own on this machine, which asks who is there, every time
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let (mut request, mut byte) = (vec![], [0]);
+            while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                request.push(byte[0]);
+            }
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"notes\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    crate::net::PLAIN_HTTP.store(true, std::sync::atomic::Ordering::Relaxed);
+    repo.remote_set_url("origin", &format!("http://127.0.0.1:{port}/notes.git")).unwrap();
+    for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPush, Doing::Push)] {
+        let before = asked.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(app.remotely(command, doing), Outcome::Failed(doing, Problem::NeedsAuth { host: "127.0.0.1".into() }));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), before + 1, "asked once, and not again");
+    }
+    assert!(Problem::NeedsAuth { host: "127.0.0.1".into() }.text().contains("asks you to sign in"));
+
+    // nobody answers there (the server of the test is gone with its port)
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    repo.remote_set_url("origin", &format!("http://127.0.0.1:{nobody}/notes.git")).unwrap();
+    let said = app.not_done(Command::GitFetch, Doing::Fetch);
+    assert!(said.contains("could not be reached"), "{said}");
+}
+
+/// What is typed into a note while a pull fetches is saved before the pull merges — the
+/// file would be as the last commit has it, and the merge would write another text under
+/// the one typed — and is a change then: nothing is merged, and the pull says to commit.
+/// Where it cannot be saved, nothing is merged either. What was fetched stays fetched.
+#[test]
+fn a_pull_does_not_merge_over_what_is_typed_while_it_fetches() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("pull-typed");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+
+    // typed while the remote is fetched, and it cannot be saved
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    reached.recv().unwrap();
+    assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped meanwhile\n".into() }), [""; 0]);
+    notes_core::test_hooks::DENY_STAGE.set(true);
+    go.send(()).unwrap();
+    let mut said = vec![];
+    while app.core.git_doing().is_some() {
+        said.extend(app.said());
+    }
+    notes_core::test_hooks::DENY_STAGE.set(false);
+    assert!(said.iter().any(|msg| msg.contains("could be saved")) && matches!(app.outcome(), Outcome::Failed(Doing::Pull, _)), "{said:?} {:?}", app.outcome());
+    assert_eq!((repo.head().unwrap().target(), repo.refname_to_id("refs/remotes/origin/trunk").unwrap()), (Some(first), their), "fetched, and not merged");
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n");
+    assert!(app.core.vault.dirty().contains_key(Path::new("Note.md")), "what was typed is kept");
+
+    // it can be saved: saved, and a change then — the pull says to commit it
+    let their = pushed_by_another(&bare, &[("Other.md", Some("# Other\n"))]);
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    // (the pull itself saved what was typed before, and stops at it: before it fetches)
+    let said = match app.ended() {
+        Outcome::Failed(Doing::Pull, problem) => problem.text(),
+        other => panic!("{other:?}"),
+    };
+    assert!(said.contains("Commit your changes first") && std::fs::read_to_string(dir.join("Note.md")).unwrap() == "# Note\n\ntyped meanwhile\n", "{said}");
+    commit(&repo);
+    app.reread();
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    reached.recv().unwrap();
+    assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped again\n".into() }), [""; 0]);
+    go.send(()).unwrap();
+    let said = match app.ended() {
+        Outcome::Failed(Doing::Pull, problem) => problem.text(),
+        other => panic!("{other:?}"),
+    };
+    assert!(said.contains("Commit your changes first"), "{said}");
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\ntyped again\n", "saved, and not merged over");
+    assert!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap() == their && repo.state() == git2::RepositoryState::Clean && !dir.join("Other.md").exists());
+}
+
+/// A pull merges into the branch it was asked for, what that branch followed then: where
+/// another program checks out another branch, or has the branch follow another, while the
+/// remote is fetched, nothing is merged. A branch that follows none follows its namesake
+/// only once the merge was begun: not after a pull that was refused or given up.
+#[test]
+fn a_pull_is_held_to_what_it_was_asked_for() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("pull-held");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    let follows = |repo: &Repository| {
+        let config = repo.config().unwrap().snapshot().unwrap();
+        (config.get_string("branch.trunk.remote").ok(), config.get_string("branch.trunk.merge").ok())
+    };
+    let changed = |app: &mut App| match app.ended() {
+        Outcome::Failed(Doing::Pull, problem) => assert!(problem.text().contains("changed meanwhile") && problem.text().contains("Nothing was merged"), "{problem:?}"),
+        other => panic!("{other:?}"),
+    };
+
+    // the remote's branch has nothing to do with ours: refused, and not followed
+    let unrelated = {
+        let tree = bare.find_tree(bare.treebuilder(None).unwrap().write().unwrap()).unwrap();
+        bare.commit(Some("refs/heads/trunk"), &who(), &who(), "of another history", &tree, &[]).unwrap()
+    };
+    let said = app.not_done(Command::GitPull, Doing::Pull);
+    assert!(said.contains("share no history") && repo.refname_to_id("refs/remotes/origin/trunk").unwrap() == unrelated, "{said}");
+    assert_eq!(follows(&repo), (None, None));
+    // given up: not followed
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    reached.recv().unwrap();
+    app.run(Command::GitCancel);
+    go.send(()).unwrap();
+    assert_eq!(app.ended(), Outcome::Cancelled);
+    assert_eq!(follows(&repo), (None, None));
+
+    // the remote has our branch, and a commit more
+    repo.find_remote("origin").unwrap().push(&["+refs/heads/trunk:refs/heads/trunk"], None).unwrap();
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), first);
+    let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+    // another branch is checked out while the remote is fetched
+    repo.branch("other", &repo.find_commit(first).unwrap(), false).unwrap();
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    reached.recv().unwrap();
+    repo.set_head("refs/heads/other").unwrap();
+    go.send(()).unwrap();
+    changed(&mut app);
+    assert!(repo.refname_to_id("refs/heads/other").unwrap() == first && repo.refname_to_id("refs/heads/trunk").unwrap() == first && follows(&repo) == (None, None));
+    assert_eq!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), their);
+    repo.set_head("refs/heads/trunk").unwrap();
+    app.reread();
+
+    // pulled: merged, and followed from now on
+    assert!(matches!(app.remotely(Command::GitPull, Doing::Pull), Outcome::FastForwarded { .. }));
+    assert_eq!(follows(&repo), (Some("origin".to_string()), Some("refs/heads/trunk".to_string())));
+    // the branch is told to follow another while the remote is fetched
+    let their = pushed_by_another(&bare, &[("More.md", Some("# More\n"))]);
+    bare.branch("side", &bare.find_commit(first).unwrap(), false).unwrap();
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    reached.recv().unwrap();
+    repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap().set_str("branch.trunk.merge", "refs/heads/side").unwrap();
+    go.send(()).unwrap();
+    changed(&mut app);
+    assert!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap() == their && !dir.join("More.md").exists());
+}
+
+/// What signs in at a remote, where its address has that, is told to nobody: not with how
+/// the repository stands, not in what went wrong. And a transfer of an app that lets its
+/// git go is given up.
+#[test]
+fn what_signs_in_at_a_remote_is_told_to_nobody() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    const TOKEN: &str = "s3ntinel-t0ken";
+    let mut app = App::new("remote-token");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    // (an address at which nobody answers: the port of a listener that is gone)
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    crate::net::PLAIN_HTTP.store(true, std::sync::atomic::Ordering::Relaxed);
+    repo.remote("origin", &format!("http://ann:{TOKEN}@127.0.0.1:{port}/notes.git")).unwrap();
+    let state = app.read(&dir);
+    assert_eq!(state.repo().unwrap().remote, Some(format!("http://127.0.0.1:{port}/notes.git")));
+    assert!(!format!("{state:?} {:?}", state.summary()).contains(TOKEN));
+    for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPush, Doing::Push), (Command::GitPull, Doing::Pull)] {
+        assert_eq!(app.run(command), [""; 0]);
+        let mut said = vec![];
+        while app.core.git_doing().is_some() {
+            assert!(!format!("{:?}", app.core.git_progress()).contains(TOKEN));
+            said.extend(app.said());
+        }
+        let Outcome::Failed(of, Problem::Other(why)) = app.outcome() else { panic!("{:?}", app.outcome()) };
+        assert!(of == doing && why.contains("could not be reached") && !why.contains(TOKEN) && !format!("{said:?}").contains(TOKEN), "{why} {said:?}");
+    }
+
+    // who signs in is all up to the last `@` before the path, whatever it is written with
+    for (url, shown) in [
+        ("https://o'brien:DEMO_TOKEN@example.invalid/vault", "https://example.invalid/vault"),
+        ("https://ann:DEMO@TOKEN@example.invalid:8443/vault", "https://example.invalid:8443/vault"),
+        ("https://ann:DEMO%40TOKEN%2Fx@example.invalid/vault", "https://example.invalid/vault"),
+        ("https://a b:DEMO_TOKEN@example.invalid/vault", "https://example.invalid/vault"),
+    ] {
+        repo.remote_set_url("origin", url).unwrap();
+        let state = app.reread();
+        assert_eq!(state.repo().unwrap().remote.as_deref(), Some(shown));
+        assert!(!format!("{state:?} {:?}", state.summary()).contains("DEMO"), "{state:?}");
+    }
+
+    // a fetch that is held, and the app lets its git go: given up
+    let _ = repo.remote_delete("origin");
+    remote(&app, &repo, "Remote.git");
+    app.reread();
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitFetch), [""; 0]);
+    reached.recv().unwrap();
+    let given_up = app.git().cancel.clone();
+    assert!(!given_up.load(std::sync::atomic::Ordering::Relaxed));
+    install(&mut app.core);
+    assert!(given_up.load(std::sync::atomic::Ordering::Relaxed));
+    go.send(()).unwrap();
+}
+
+/// A repository that is set up to fetch into its own branches (as a mirror is) is not
+/// fetched from here: that would put the branch that is checked out back to what the
+/// remote has, under the files, and take a commit that was never pushed with it. Nor is
+/// anything asked of a remote for a branch that follows one of this repository.
+#[test]
+fn nothing_is_fetched_into_the_branches_of_the_repository() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("fetch-mirror");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    write(&dir, "Ours.md", "# Ours, not pushed\n");
+    let ours = commit(&repo);
+    app.reread();
+    let mut config = repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+    let own = |repo: &Repository| std::fs::read_to_string(repo.path().join("config")).unwrap();
+
+    repo.branch("private", &repo.find_commit(first).unwrap(), false).unwrap();
+    for spec in ["+refs/heads/*:refs/heads/*", "+refs/heads/trunk:refs/heads/private", "+refs/heads/trunk:refs/remotes/other/trunk", "refs/heads/trunk:HEAD"] {
+        config.set_str("remote.origin.fetch", spec).unwrap();
+        let before = (standing(&repo), on_disk(&dir, &[".git"]), repo.refname_to_id("refs/heads/private").unwrap());
+        // (a push as well: git writes down what the remote took by the same rules)
+        for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPull, Doing::Pull), (Command::GitPush, Doing::Push)] {
+            let said = app.not_done(command, doing);
+            assert!(said.contains("set up to fetch into the repository's own branches") && said.contains(spec) && said.contains("your git tool"), "{said}");
+        }
+        assert_eq!((standing(&repo), on_disk(&dir, &[".git"]), repo.refname_to_id("refs/heads/private").unwrap()), before, "{spec}");
+        assert_eq!((repo.refname_to_id("refs/heads/trunk").unwrap(), bare.refname_to_id("refs/heads/trunk").unwrap()), (ours, first));
+    }
+    config.set_str("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*").unwrap();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+
+    // a rule that names no destination, or leaves branches out, is not fetched or pushed by
+    // (git's library fetches what the one leaves out, and cannot note a push by the other)
+    for spec in ["refs/heads/trunk", "^refs/heads/hidden", "^refs/heads/hid*"] {
+        repo.remote_add_fetch("origin", spec).unwrap();
+        let before = (standing(&repo), on_disk(&dir, &[".git"]));
+        for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPull, Doing::Pull), (Command::GitPush, Doing::Push)] {
+            let said = app.not_done(command, doing);
+            assert!(said.contains("a rule for fetching that the app does not follow") && said.contains(spec) && said.contains("your git tool"), "{said}");
+        }
+        assert_eq!((standing(&repo), on_disk(&dir, &[".git"])), before, "{spec}");
+        config.remove_multivar("remote.origin.fetch", ".*").unwrap();
+        config.set_str("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*").unwrap();
+    }
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), first, "nothing was pushed");
+    // And a name the remote has that is no text is nobody's reason to fail.
+    let packed = [format!("{first} refs/odd/b").into_bytes(), b"\xff\xfe\n".to_vec()].concat();
+    std::fs::write(bare.path().join("packed-refs"), packed).unwrap();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert_eq!(app.remotely(Command::GitPull, Doing::Pull), Outcome::UpToDate);
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/trunk".into(), upstream_set: false });
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), ours);
+
+    // a branch that follows one of this repository: no remote is spoken to for it, and
+    // what it follows stays what it is
+    repo.branch("other", &repo.find_commit(first).unwrap(), false).unwrap();
+    config.set_str("branch.trunk.remote", ".").unwrap();
+    config.set_str("branch.trunk.merge", "refs/heads/other").unwrap();
+    app.reread();
+    let before = (own(&repo), standing(&repo));
+    for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPull, Doing::Pull), (Command::GitPush, Doing::Push)] {
+        let said = app.not_done(command, doing);
+        assert!(said.contains("follows a branch of this repository"), "{said}");
+    }
+    assert_eq!((own(&repo), standing(&repo)), before);
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), ours, "nothing was pushed");
+}
+
+/// A pull merges what the remote has now: a branch the remote has no more is not merged
+/// from what the repository remembers of it, and is not what a branch comes to follow.
+#[test]
+fn a_branch_the_remote_has_no_more_is_not_pulled() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("pull-gone");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    // the remote's branch is gone; the repository still knows it, a commit ahead of ours
+    bare.find_reference("refs/heads/trunk").unwrap().delete().unwrap();
+    bare.reference("refs/heads/else", first, true, "another branch").unwrap();
+    let before = (standing(&repo), on_disk(&dir, &[".git"]));
+    let said = app.not_done(Command::GitPull, Doing::Pull);
+    assert!(said.contains("has no branch “trunk” any more"), "{said}");
+    assert_eq!((standing(&repo), on_disk(&dir, &[".git"])), before);
+    assert_eq!((repo.head().unwrap().target(), repo.refname_to_id("refs/remotes/origin/trunk").unwrap()), (Some(first), their));
+
+    // nor does a branch that follows none come to follow what is remembered of it
+    // (with a look of its own at the settings: the one above has them as they were read first)
+    let mut config = Repository::open(&dir).unwrap().config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+    config.remove("branch.trunk.remote").unwrap();
+    config.remove("branch.trunk.merge").unwrap();
+    app.reread();
+    let said = app.not_done(Command::GitPull, Doing::Pull);
+    assert!(said.contains("follows no branch"), "{said}");
+    let own = std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    assert!(repo.head().unwrap().target() == Some(first) && !own.contains("merge =") && !own.contains("remote = origin"), "{own}");
+}
+
+/// A pull whose merge waits for who makes its commit is the same pull when it goes on: it
+/// merges into the branch it was asked for, or nothing where another one is checked out
+/// by then; and a branch that followed none follows what was pulled once it is merged.
+#[test]
+fn a_pull_that_waits_for_who_merges_goes_on_as_it_was_asked() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("pull-who");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    // (the remote has the branch, which is not set up to follow it)
+    repo.find_remote("origin").unwrap().push(&["refs/heads/trunk:refs/heads/trunk"], None).unwrap();
+    let their = pushed_by_another(&bare, &[("Theirs.md", Some("# Theirs\n"))]);
+    write(&dir, "Ours.md", "# Ours\n");
+    let ours = commit(&repo);
+    app.read(&dir);
+    let follows = |repo: &Repository| repo.config().unwrap().snapshot().unwrap().get_string("branch.trunk.merge").ok();
+    let who = |app: &mut App, name: &str| {
+        assert_eq!(app.run(Command::GitIdentity { name: name.into(), email: "ann@example.invalid".into() }), [""; 0]);
+        app.ended()
+    };
+
+    // two sides: the merge needs a commit, and git does not know who makes it
+    assert!(matches!(app.remotely(Command::GitPull, Doing::Pull), Outcome::NeedsIdentity { .. }));
+    assert!(follows(&repo).is_none() && repo.head().unwrap().target() == Some(ours));
+    // said: merged, as the pull that was asked for — and followed from now on
+    let Outcome::Merged { id, .. } = who(&mut app, "Ann") else { panic!("{:?}", app.outcome()) };
+    let merged = git2::Oid::from_str(&id).unwrap();
+    assert_eq!(repo.find_commit(merged).unwrap().parent_ids().collect::<Vec<_>>(), [ours, their]);
+    assert_eq!(follows(&repo).as_deref(), Some("refs/heads/trunk"));
+
+    // again, and another branch is checked out while the question is open: not merged
+    repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap().set_str("user.name", "").unwrap();
+    let their = pushed_by_another(&bare, &[("More.md", Some("# More\n"))]);
+    write(&dir, "Ours.md", "# Ours, again\n");
+    let ours = commit(&repo);
+    app.reread();
+    assert!(matches!(app.remotely(Command::GitPull, Doing::Pull), Outcome::NeedsIdentity { .. }));
+    repo.branch("other", &repo.find_commit(first).unwrap(), false).unwrap();
+    repo.branch("other", &repo.find_commit(first).unwrap(), true).unwrap().set_upstream(Some("origin/trunk")).unwrap();
+    repo.set_head("refs/heads/other").unwrap();
+    let Outcome::Failed(Doing::Pull, problem) = who(&mut app, "Ann") else { panic!("{:?}", app.outcome()) };
+    assert!(problem.text().contains("changed meanwhile") && problem.text().contains("Nothing was merged"), "{problem:?}");
+    assert_eq!((repo.refname_to_id("refs/heads/other").unwrap(), repo.refname_to_id("refs/heads/trunk").unwrap(), repo.refname_to_id("refs/remotes/origin/trunk").unwrap()), (first, ours, their));
+    assert!(repo.state() == git2::RepositoryState::Clean && !dir.join("More.md").exists());
+}
+
+/// How a branch and its remote are set up says where the app pulls from and pushes to, and
+/// what it leaves to a git tool: it merges what the branch follows, and never a namesake
+/// in its place; it pushes one branch to the remote it pulls from, as git would unasked.
+#[test]
+fn what_is_set_up_for_a_branch_is_followed_or_left_alone() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("remote-setup");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+    bare.reference("refs/heads/release", first, true, "another branch").unwrap();
+    // (each time with a look of its own at the settings, as another program has)
+    let set = |key: &str, value: Option<&str>| {
+        let mut config = Repository::open(&dir).unwrap().config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+        match value {
+            Some(value) => config.set_str(key, value).unwrap(),
+            None => drop(config.remove(key)),
+        }
+    };
+    let own = || std::fs::read_to_string(dir.join(".git/config")).unwrap();
+    let refused = |app: &mut App, command: Command, doing: Doing, why: &str| {
+        let before = (own(), standing(&repo), bare.refname_to_id("refs/heads/trunk").unwrap(), bare.refname_to_id("refs/heads/release").unwrap());
+        let said = app.not_done(command, doing);
+        assert!(said.contains(why), "{why}: {said}");
+        assert_eq!((own(), standing(&repo), bare.refname_to_id("refs/heads/trunk").unwrap(), bare.refname_to_id("refs/heads/release").unwrap()), before, "{why}");
+    };
+
+    // the branch follows one the repository does not fetch: not pulled, and its namesake
+    // is not taken in its place
+    set("branch.trunk.merge", Some("refs/heads/release"));
+    set("remote.origin.fetch", Some("+refs/heads/trunk:refs/remotes/origin/trunk"));
+    refused(&mut app, Command::GitPull, Doing::Pull, "is not set up to fetch");
+    assert!(repo.head().unwrap().target() == Some(first) && own().contains("merge = refs/heads/release"));
+    // set up by half: not following none
+    set("branch.trunk.merge", None);
+    for (command, doing) in [(Command::GitPull, Doing::Pull), (Command::GitPush, Doing::Push), (Command::GitFetch, Doing::Fetch)] {
+        refused(&mut app, command, doing, "only by half");
+    }
+
+    // it follows a branch of another name, which is fetched: pulled from that one; pushed
+    // there only where git is told to
+    set("remote.origin.fetch", Some("+refs/heads/*:refs/remotes/origin/*"));
+    set("branch.trunk.merge", Some("refs/heads/release"));
+    assert_eq!(app.remotely(Command::GitPull, Doing::Pull), Outcome::UpToDate);
+    write(&dir, "Ours.md", "# Ours\n");
+    let ours = commit(&repo);
+    app.reread();
+    refused(&mut app, Command::GitPush, Doing::Push, "a branch of another name");
+    for how in ["nothing", "matching"] {
+        set("push.default", Some(how));
+        refused(&mut app, Command::GitPush, Doing::Push, &format!("push.default = {how}"));
+    }
+    // to another remote than it follows; by rules of the remote's own; all there is
+    set("push.default", Some("upstream"));
+    for (key, value, why) in [("branch.trunk.pushRemote", "elsewhere", "another than the one it follows"), ("remote.pushDefault", "elsewhere", "another than the one it follows"), ("remote.origin.push", "refs/heads/*:refs/for/*", "rules of its own"), ("remote.origin.mirror", "true", "rules of its own")] {
+        set(key, Some(value));
+        refused(&mut app, Command::GitPush, Doing::Push, why);
+        set(key, None);
+    }
+    // told to: to the branch it follows, whatever that is called
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/release".into(), upstream_set: false });
+    assert_eq!((bare.refname_to_id("refs/heads/release").unwrap(), bare.refname_to_id("refs/heads/trunk").unwrap()), (ours, their));
+    // or to its namesake
+    set("push.default", Some("current"));
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::PushRejected, "the namesake has a commit of another's");
+    assert!(own().contains("merge = refs/heads/release"));
 }

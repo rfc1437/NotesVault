@@ -228,10 +228,24 @@ impl App {
         let mut said = state.summary();
         match (state, self.core.git_doing()) {
             (_, Some(notes_core::git::Doing::Commit)) => said.push((Tone::Muted, tr("Committing…").to_string())),
+            // what is asked of the remote: how far it is, and the key that gives it up
+            (_, Some(doing)) if doing.remote() => match self.core.git_progress() {
+                Some(at) => said.push((Tone::Muted, format!("{} · {}", at.told(doing), tr("X: cancel")))),
+                None => said.push((Tone::Muted, tr("Merging…").to_string())),
+            },
             (State::NoRepo, _) => said.push((Tone::Muted, tr("Enter: make this folder a git repository").to_string())),
             (State::Repo(repo), _) => {
                 if repo.remote.is_none() {
                     said.push((Tone::Muted, format!("{} ({})", tr("No remote is set."), tr("Git: Set remote…"))));
+                }
+                if repo.remote.is_some() {
+                    let (ahead, behind) = repo.upstream.as_ref().map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
+                    said.push((Tone::Muted, tr("f: fetch · p: pull ↓{} · P: push ↑{}").replacen("{}", &behind.to_string(), 1).replacen("{}", &ahead.to_string(), 1)));
+                    // the remote has commits the branch has not: it did not take the push
+                    if let Some(told) = self.core.git_outcome().filter(|(_, outcome)| *outcome == notes_core::git::Outcome::PushRejected).and_then(|(_, outcome)| outcome.told()) {
+                        said.push((Tone::Warn, told));
+                    }
+                    said.extend(repo.remote_hints().into_iter().map(|hint| (Tone::Muted, tr(hint).to_string())));
                 }
                 if repo.merging {
                     said.push((Tone::Muted, tr("r: mark resolved · A: abort merge · c: conclude").to_string()));

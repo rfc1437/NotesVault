@@ -166,3 +166,49 @@ pub fn known(dir: &Path) {
     config.set_str("user.name", "Test").unwrap();
     config.set_str("user.email", "test@example.invalid").unwrap();
 }
+
+/// A remote of a test's own for the repository in `dir`: a repository without files in the
+/// folder `at`, known to the one in `dir` as `origin`, by its path.
+pub fn remote_at(dir: &Path, at: &Path) {
+    own_settings();
+    Repository::init_bare(at).unwrap();
+    Repository::open(dir).unwrap().remote("origin", at.to_str().unwrap()).unwrap();
+}
+
+/// Somebody else pushes to the remote in `at`: a commit on its `trunk`, with the file at
+/// `rel` holding `text`.
+pub fn pushed_by_another(at: &Path, rel: &str, text: &str) {
+    own_settings();
+    let bare = Repository::open_bare(at).unwrap();
+    let parent = bare.find_commit(bare.refname_to_id("refs/heads/trunk").unwrap()).unwrap();
+    let mut tree = git2::build::TreeUpdateBuilder::new();
+    tree.upsert(rel, bare.blob(text.as_bytes()).unwrap(), git2::FileMode::Blob);
+    let tree = bare.find_tree(tree.create_updated(&bare, &parent.tree().unwrap()).unwrap()).unwrap();
+    bare.commit(Some("refs/heads/trunk"), &self::at(0), &self::at(0), "theirs", &tree, &[&parent]).unwrap();
+}
+
+/// A step of what git does in the vault's folder `folder` that waits for the test, once
+/// (`crate::repo::between`: `fetch` and `push` are the steps before a remote is spoken to):
+/// (the step is reached, the test lets it go on).
+pub fn held_at(folder: &Path, step: &'static str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reached, at) = std::sync::mpsc::channel();
+    let (go, on) = std::sync::mpsc::channel::<()>();
+    let mut waits = true;
+    // (the folder as the app has it: by its real path)
+    crate::repo::BETWEEN.lock().unwrap().push((
+        notes_core::vaults::real(folder).unwrap(),
+        Box::new(move |at| {
+            if at == step && std::mem::take(&mut waits) {
+                reached.send(()).unwrap();
+                let _ = on.recv();
+            }
+        }),
+    ));
+    (at, go)
+}
+
+/// The remote `origin` of the repository in `dir` is at `url` from now on, whatever that is.
+pub fn remote_url(dir: &Path, url: &str) {
+    own_settings();
+    Repository::open(dir).unwrap().remote_set_url("origin", url).unwrap();
+}

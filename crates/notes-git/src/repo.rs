@@ -51,7 +51,10 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let branch = head.symbolic_target_bytes().and_then(|to| to.strip_prefix(b"refs/heads/")).map(|name| String::from_utf8_lossy(name).into_owned());
     let upstream = head.symbolic_target_bytes().and_then(|local| upstream(repo, local));
     let merging = repo.state() == RepositoryState::Merge;
-    let remote = repo.find_remote("origin").ok().and_then(|origin| origin.url().ok().map(str::to_string));
+    // (the remote that is spoken to: the one the branch follows, else `origin` — by its
+    // address without what signs in there, which is for nobody to read)
+    let named = head.symbolic_target_bytes().and_then(|branch| std::str::from_utf8(branch).ok()).and_then(|branch| followed(repo, branch)).map_or_else(|| "origin".to_string(), |(remote, _)| remote);
+    let remote = repo.find_remote(&named).ok().and_then(|remote| remote.url().ok().map(shown));
     let changes = changes(repo, &root, &prefix)?;
     let lfs = [root.join(".gitattributes"), root.join(&prefix).join(".gitattributes"), repo.path().join("info/attributes")].iter().any(|at| uses_lfs(at));
     // (a merge is of the whole repository: what it left in conflict outside the vault is no
@@ -84,7 +87,7 @@ fn upstream(repo: &Repository, local: &[u8]) -> Option<Upstream> {
 /// git named in either are compared with the commit itself (`net`). That reads those files,
 /// and none of the others: all of the worktree against the commit would be one rule for
 /// both cases, and reads every file of the vault each time (a second for a gigabyte).
-fn changes(repo: &Repository, root: &Path, prefix: &Path) -> Result<Changes, git2::Error> {
+pub(crate) fn changes(repo: &Repository, root: &Path, prefix: &Path) -> Result<Changes, git2::Error> {
     let mut options = StatusOptions::new();
     // (the index is read and never written: a reading changes nothing below `.git`, so it
     // is no change that asks for another reading. Submodules are left out, G2: the commit
@@ -606,7 +609,7 @@ fn left_alone(root: &Path, path: &Path) -> bool {
 
 /// A failure of git as it is told: another program holding the index as that, what else it
 /// said in its own words.
-fn told(e: git2::Error) -> Problem {
+pub(crate) fn told(e: git2::Error) -> Problem {
     if e.code() == ErrorCode::Locked {
         return refused("Another git program is working on this repository (its index is locked). Try again when it is done.");
     }
@@ -614,7 +617,7 @@ fn told(e: git2::Error) -> Problem {
 }
 
 /// What is not done, and why, in the language of the interface.
-fn refused(why: &str) -> Problem {
+pub(crate) fn refused(why: &str) -> Problem {
     Problem::Other(notes_core::i18n::tr(why).to_string())
 }
 
@@ -626,17 +629,17 @@ pub(crate) fn who(folder: &Path) -> (String, String) {
     (told("user.name"), told("user.email"))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 type Between = Box<dyn FnMut(&str) + Send>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 /// What a test does between two steps of a commit in a folder: another program's doing,
 /// at the moment the test names (`between`).
 pub(crate) static BETWEEN: std::sync::Mutex<Vec<(PathBuf, Between)>> = std::sync::Mutex::new(vec![]);
 
 /// The commit in `folder` is between two of its steps: `step` is done.
-fn between(_folder: &Path, _step: &str) {
-    #[cfg(test)]
+pub(crate) fn between(_folder: &Path, _step: &str) {
+    #[cfg(any(test, feature = "test-hooks"))]
     for (_, then) in BETWEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter_mut().filter(|(of, _)| of == _folder) {
         then(_step);
     }
@@ -661,7 +664,7 @@ fn git_path(bytes: &[u8]) -> PathBuf {
 const OTHER_OPERATION: &str = "The repository is in the middle of another operation (a rebase, a revert…). Finish it with your git tool first.";
 
 /// The repository the vault in `folder` is in, its worktree, and the vault's path below that.
-fn place(folder: &Path) -> Result<(Repository, PathBuf, PathBuf), Problem> {
+pub(crate) fn place(folder: &Path) -> Result<(Repository, PathBuf, PathBuf), Problem> {
     let repo = Repository::discover(folder).map_err(told)?;
     let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
     let Some((prefix, root)) = place else { return Err(refused("This vault is not a git repository.")) };
@@ -669,7 +672,7 @@ fn place(folder: &Path) -> Result<(Repository, PathBuf, PathBuf), Problem> {
 }
 
 /// Not where another git program is at work on the repository: nothing is begun beside it.
-fn unlocked(repo: &Repository) -> Result<(), Problem> {
+pub(crate) fn unlocked(repo: &Repository) -> Result<(), Problem> {
     if repo.index().ok().and_then(|index| index.path().map(|at| at.with_extension("lock"))).is_some_and(|lock| lock.exists()) {
         return Err(refused("Another git program is working on this repository (its index is locked). Try again when it is done."));
     }
@@ -711,7 +714,7 @@ fn short(repo: &Repository, id: git2::Oid) -> String {
 }
 
 /// The paths `index` holds in conflict, as git has them, each once.
-fn conflicts(index: &git2::Index) -> Vec<PathBuf> {
+pub(crate) fn conflicts(index: &git2::Index) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = index.iter().filter(|entry| (entry.flags >> 12) & 3 != 0).map(|entry| git_path(&entry.path)).collect();
     paths.dedup();
     paths
@@ -1105,10 +1108,7 @@ pub(crate) fn set_remote(folder: &Path, url: &str) -> Result<(), Problem> {
     let url = url.trim();
     // (an address with a host in it: `https:///notes.git` has none)
     // (after who signs in, and before the port)
-    let authority = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = if host.starts_with('[') { host.split(']').next().unwrap_or_default().trim_start_matches('[') } else { host.split(':').next().unwrap_or_default() };
-    if host.is_empty() || url.contains(char::is_whitespace) {
+    if !url.starts_with("https://") || host(url).is_empty() || url.contains(char::is_whitespace) {
         return Err(refused("Only https:// addresses can be used as a remote in this version (SSH remotes are not supported yet)."));
     }
     let repo = Repository::discover(folder).map_err(told)?;
@@ -1252,6 +1252,142 @@ fn restore(repo: &Repository, commit: &git2::Commit<'_>, paths: &[PathBuf]) -> R
     repo.checkout_tree(commit.as_object(), Some(&mut back)).map_err(told)
 }
 
+/// What the branch `branch` (`refs/heads/…`) is set up to follow: (the remote, its branch
+/// there by its whole name). None: it follows none (or one of this repository).
+///
+/// For what is shown: not where it is set up to follow a branch of this repository
+/// (`branch.….remote = .`), which is no remote to speak to — told from following none
+/// where a remote is spoken to (`follows`).
+pub(crate) fn followed(repo: &Repository, branch: &str) -> Option<(String, String)> {
+    let name = branch.strip_prefix("refs/heads/")?;
+    let config = repo.config().ok()?;
+    let set = |key: &str| config.get_string(&format!("branch.{name}.{key}")).ok().filter(|set| !set.is_empty());
+    Some((set("remote").filter(|remote| remote != ".")?, set("merge")?))
+}
+
+/// What the branch `branch` (`refs/heads/…`) of `repo` is set up to follow, for what is
+/// asked of a remote: (the remote, its branch there by its whole name); none: it is set up
+/// to follow nothing at all. Not (Err) where it follows a branch of this repository
+/// (`branch.….remote = .`: nothing is fetched, pulled or pushed for it here, and what it
+/// follows is not set up anew), nor where it is set up by half: neither is following none.
+pub(crate) fn follows(repo: &Repository, branch: &str) -> Result<Option<(String, String)>, Problem> {
+    let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    let config = repo.config().and_then(|mut config| config.snapshot()).map_err(told)?;
+    let set = |key: &str| config.get_string(&format!("branch.{name}.{key}")).ok().filter(|set| !set.is_empty());
+    match (set("remote"), set("merge")) {
+        (None, None) => Ok(None),
+        (Some(here), _) if here == "." => Err(refused("This branch follows a branch of this repository, not one of a remote: fetching, pulling and pushing it are not supported here. Use your git tool.")),
+        (Some(remote), Some(theirs)) => Ok(Some((remote, theirs))),
+        _ => Err(refused("This branch is set up to follow a branch only by half (branch.<name>.remote without branch.<name>.merge, or the other way round). Set that right with your git tool.")),
+    }
+}
+
+/// The branch `branch` of `repo` follows the branch `theirs` of `remote` from now on (both
+/// by their whole names), unless it was given something to follow meanwhile (false).
+pub(crate) fn follow(repo: &Repository, branch: &str, remote: &str, theirs: &str) -> Result<bool, Problem> {
+    let name = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+    let mut own = repo.config().and_then(|config| config.open_level(git2::ConfigLevel::Local)).map_err(told)?;
+    // (only where it still follows none: what another program set meanwhile stays)
+    if ["remote", "merge"].iter().any(|key| own.get_entry(&format!("branch.{name}.{key}")).is_ok()) {
+        return Ok(false);
+    }
+    own.set_str(&format!("branch.{name}.remote"), remote).and_then(|()| own.set_str(&format!("branch.{name}.merge"), theirs)).map_err(told)?;
+    Ok(true)
+}
+
+/// The address `url` in its parts, as far as they are told apart here: (who signs in
+/// there, where it says so; the host with its port; what follows them). The host and who
+/// signs in stand between `://` and the first `/`, `?` or `#`, and who signs in is all of
+/// that up to its last `@` — whatever letters it is of (a name may have a `'` in it, a
+/// password an `@`). None: it is no address with a `://`.
+///
+/// The one place an address is taken apart: for what is shown of a remote (`unsigned`),
+/// for what is kept out of all that is told (`crate::net::Wire`), and for the host of a
+/// remote that is set (`set_remote`).
+pub(crate) fn address(url: &str) -> Option<(Option<&str>, &str, &str)> {
+    let rest = &url[url.find("://")? + 3..];
+    let (authority, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    Some(match authority.rsplit_once('@') {
+        Some((signs, host)) => (Some(signs), host, after),
+        None => (None, authority, after),
+    })
+}
+
+/// The address `url` of a remote as it is shown: without who signs in there, made anew of
+/// its other parts (no stretch of what was written is shown as it stands, whatever letters
+/// and blanks are in it). An address without `://` is a folder, and has nobody to sign in.
+pub(crate) fn shown(url: &str) -> String {
+    match (url.split_once("://"), address(url)) {
+        (Some((how, _)), Some((_, host, after))) => format!("{how}://{host}{after}"),
+        _ => url.to_string(),
+    }
+}
+
+/// The host of the address `url`, without its port; empty where it has none.
+pub(crate) fn host(url: &str) -> &str {
+    let host = address(url).map_or("", |(_, host, _)| host);
+    if host.starts_with('[') { host.split(']').next().unwrap_or_default().trim_start_matches('[') } else { host.split(':').next().unwrap_or_default() }
+}
+
+/// `text` without what signs in at an address that is in it (`https://user:token@host/…`
+/// is `https://host/…`): what git or a remote says may name the remote's address, and a
+/// token in it is for nobody to read. An address in a text ends where the text has a
+/// blank; else it is taken apart as every address is (`address`).
+pub(crate) fn unsigned(text: &str) -> String {
+    let (mut clean, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some(at) = rest.find("://") {
+        let end = at + 3 + rest[at + 3..].find(char::is_whitespace).unwrap_or(rest.len() - at - 3);
+        let (url, after) = rest.split_at(end);
+        let (_, host, path) = address(url).unwrap_or((None, "", ""));
+        clean.push_str(&url[..at + 3]);
+        clean.push_str(host);
+        clean.push_str(path);
+        rest = after;
+    }
+    clean + rest
+}
+
+/// What a pull looked at before it fetched, and what its merge is held to: where the
+/// repository is another by then, nothing is merged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Pulled {
+    /// the branch checked out (`refs/heads/…`)
+    pub(crate) branch: String,
+    /// the branch of the remote that is merged into it, as the repository knows it
+    /// (`refs/remotes/…`)
+    pub(crate) upstream: String,
+    /// the commit the remote said that branch stands at when it was fetched: this one is
+    /// merged, and no other the repository may know under that name
+    pub(crate) id: git2::Oid,
+    /// the branch follows none yet: `upstream` is its namesake at `origin`, which it
+    /// follows from this pull on — once the merge was begun, and not where it was not
+    pub(crate) adopt: bool,
+}
+
+/// The branch a merge is made into: the one checked out in `repo`, by its whole name. Not
+/// where none is, or a merge or another operation is going on.
+pub(crate) fn merged_into(repo: &Repository) -> Result<String, Problem> {
+    match repo.state() {
+        RepositoryState::Clean => {}
+        RepositoryState::Merge => return Err(refused("A merge is in progress already: conclude or abort it first.")),
+        _ => return Err(refused(OTHER_OPERATION)),
+    }
+    let detached = || refused("No branch is checked out (a detached HEAD): there is none to merge into. Check out a branch with your git tool first.");
+    repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes().and_then(|name| std::str::from_utf8(name).ok().map(str::to_string)).ok_or_else(detached)
+}
+
+/// Not where a merge cannot start for what the vault below `prefix` of the worktree `root`
+/// holds: a file in conflict (anywhere in `index`), or a change of the vault's.
+pub(crate) fn without_changes(repo: &Repository, index: &git2::Index, root: &Path, prefix: &Path) -> Result<(), Problem> {
+    if let Some(first) = conflicts(index).first() {
+        return Err(Problem::Other(notes_core::i18n::tr("“{}” has a conflict that is not settled. Settle it with your git tool first: nothing is merged while a file holds both sides of a conflict.").replace("{}", &notes_core::paths::rel_str(first))));
+    }
+    if !root.join(prefix).is_dir() || !changes(repo, root, prefix).map_err(told)?.is_empty() {
+        return Err(refused("Commit your changes first: a merge starts from a vault without changes, so that it can be taken back."));
+    }
+    Ok(())
+}
+
 /// Merge the branch that the branch checked out in the repository of the vault in `folder`
 /// follows into it, as done at the second `now`. The merge is of the whole repository, also
 /// where the vault is a folder of it: a commit has no half that could be merged alone.
@@ -1282,38 +1418,56 @@ fn restore(repo: &Repository, commit: &git2::Commit<'_>, paths: &[PathBuf]) -> R
 /// show the old files as changes that undo what was merged. Where the branch was moved by
 /// another program in between, the files that were written are put back to what is checked
 /// out by then (`restore`), and nothing was merged.
-pub(crate) fn merge(folder: &Path, now: i64) -> Result<Outcome, Problem> {
-    let (repo, root, prefix) = place(folder)?;
-    match repo.state() {
-        RepositoryState::Clean => {}
-        RepositoryState::Merge => return Err(refused("A merge is in progress already: conclude or abort it first.")),
-        _ => return Err(refused(OTHER_OPERATION)),
+///
+/// `pull`: the merge is the second half of a pull, which names the branch and what is
+/// merged into it. Where the branch checked out, or what it follows, is another than the
+/// pull saw (another program checked out a branch while the remote was fetched), nothing
+/// is merged. A branch that followed none follows what was pulled once the merge was begun
+/// — by whichever of its ways — and not where it was refused.
+pub(crate) fn merge(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, Problem> {
+    let made = merge_of(folder, now, pull)?;
+    if let Some(pull) = pull.filter(|pull| pull.adopt) {
+        // (not written: the next pull finds the namesake again)
+        drop(place(folder).and_then(|(repo, _, _)| follow(&repo, &pull.branch, "origin", &pull.branch)));
     }
-    let detached = || refused("No branch is checked out (a detached HEAD): there is none to merge into. Check out a branch with your git tool first.");
-    let branch = repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes().and_then(|name| std::str::from_utf8(name).ok().map(str::to_string)).ok_or_else(detached)?;
+    Ok(made)
+}
+
+fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, Problem> {
+    let (repo, root, prefix) = place(folder)?;
+    let branch = merged_into(&repo)?;
     let tip = match repo.refname_to_id(&branch) {
         Ok(tip) => Some(tip),
         Err(e) if e.code() == ErrorCode::NotFound => None,
         Err(e) => return Err(told(e)),
     };
     let nothing = || refused("The branch follows no branch of a remote: there is nothing to merge.");
-    let upstream = repo.branch_upstream_name(&branch).ok().and_then(|name| name.as_str().ok().map(str::to_string)).ok_or_else(nothing)?;
+    let meanwhile = || refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was merged; try again.");
+    let set_up = repo.branch_upstream_name(&branch).ok().and_then(|name| name.as_str().ok().map(str::to_string));
+    let upstream = match pull {
+        None => set_up.ok_or_else(nothing)?,
+        // (the branch the pull was asked for, following what it followed then)
+        Some(pull) if pull.branch != branch || set_up.as_ref().is_some_and(|set_up| *set_up != pull.upstream) || (set_up.is_none() && !pull.adopt) => return Err(meanwhile()),
+        Some(pull) => pull.upstream.clone(),
+    };
     let named = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream);
-    let from = repo.find_reference(&upstream).map_err(|_| Problem::Other(notes_core::i18n::tr("Nothing was fetched of “{}” yet: there is nothing to merge.").replace("{}", named)))?;
-    let theirs = from.peel_to_commit().map_err(told)?;
+    let unfetched = || Problem::Other(notes_core::i18n::tr("Nothing was fetched of “{}” yet: there is nothing to merge.").replace("{}", named));
+    // What is merged: for a pull the commit that was fetched for it, and no other; else
+    // what the repository knows the branch of the remote to stand at.
+    let (theirs, annotated) = match pull {
+        Some(pull) => (repo.find_commit(pull.id).map_err(|_| unfetched())?, repo.find_annotated_commit(pull.id).map_err(told)?),
+        None => {
+            let from = repo.find_reference(&upstream).map_err(|_| unfetched())?;
+            (from.peel_to_commit().map_err(told)?, repo.reference_to_annotated_commit(&from).map_err(told)?)
+        }
+    };
     unlocked(&repo)?;
-    let annotated = repo.reference_to_annotated_commit(&from).map_err(told)?;
     let (analysis, wish) = repo.merge_analysis(&[&annotated]).map_err(told)?;
     if analysis.is_up_to_date() {
         return Ok(Outcome::UpToDate);
     }
     let index = repo.index().map_err(told)?;
-    if let Some(first) = conflicts(&index).first() {
-        return Err(Problem::Other(notes_core::i18n::tr("“{}” has a conflict that is not settled. Settle it with your git tool first: nothing is merged while a file holds both sides of a conflict.").replace("{}", &notes_core::paths::rel_str(first))));
-    }
-    if !root.join(&prefix).is_dir() || !changes(&repo, &root, &prefix).map_err(told)?.is_empty() {
-        return Err(refused("Commit your changes first: a merge starts from a vault without changes, so that it can be taken back."));
-    }
+    without_changes(&repo, &index, &root, &prefix)?;
     let ours = tip.map(|tip| repo.find_commit(tip)).transpose().map_err(told)?;
     let our_tree = ours.as_ref().map(git2::Commit::tree).transpose().map_err(told)?;
     if ours.as_ref().is_some_and(|ours| repo.merge_base(ours.id(), theirs.id()).is_err()) {
@@ -1343,7 +1497,6 @@ pub(crate) fn merge(folder: &Path, now: i64) -> Result<Outcome, Problem> {
     free(&repo, &root, our_tree.as_ref(), &index, &written)?;
     between(folder, "looked");
     // (looked at once more, right before the first file is written)
-    let meanwhile = || refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was merged; try again.");
     if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) || repo.refname_to_id(&branch).ok() != tip {
         return Err(meanwhile());
     }
