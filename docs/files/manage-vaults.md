@@ -1,7 +1,7 @@
 # Manage vaults
 
 You can have any number of vaults, for example one for work and one for yourself. One vault is
-open at a time; each remembers its own tabs.
+open at a time; each remembers its own tabs and which folders of its file tree are collapsed.
 
 ## Switch vaults
 

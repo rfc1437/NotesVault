@@ -28,7 +28,7 @@ Settings and everything else the app remembers are in one folder per user:
 
 | File | Holds |
 | --- | --- |
-| `settings.json` | The [settings](../user-interface/settings.md), the list of vaults, the open tabs of each vault, recent files, [bookmarks](../features/bookmarks.md), [workspaces](../user-interface/workspaces.md) and your [hotkeys](../user-interface/hotkeys.md) |
+| `settings.json` | The [settings](../user-interface/settings.md), the list of vaults, the open tabs and the collapsed folders of the file tree of each vault, recent files, [bookmarks](../features/bookmarks.md), [workspaces](../user-interface/workspaces.md) and your [hotkeys](../user-interface/hotkeys.md) |
 | `recovery/` | The snapshots of [File recovery](../features/file-recovery.md) |
 | `app.ron` | Size and position of the window |
 

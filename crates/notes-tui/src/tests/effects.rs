@@ -30,10 +30,10 @@ fn deadlines_wake_the_loop_and_saves_follow() {
 #[test]
 fn a_move_is_followed_by_the_tree() {
     let (_d, mut app) = app("moved", FILES, 100, 20);
-    app.collapsed.insert("Projects/Deep".into());
+    app.core.ws.collapsed.insert("Projects/Deep".into());
     app.tree_sel = Some("Projects/Plan.md".into());
     app.run(Command::Rename { rel: "Projects".into(), name: "Work".into() });
-    assert!(app.collapsed.contains(Path::new("Work/Deep")), "{:?}", app.collapsed);
+    assert!(app.core.ws.collapsed.contains(Path::new("Work/Deep")), "{:?}", app.core.ws.collapsed);
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("Work/Plan.md")));
     assert!(app.tree_rows().iter().any(|r| r.name == "Work"));
 }
@@ -54,11 +54,11 @@ fn rescans_and_another_vault_reset_what_is_gone() {
     let other = d.0.join("W");
     fs::create_dir_all(&other).unwrap();
     fs::write(other.join("Only.md"), "only").unwrap();
-    app.collapsed.insert("Projects".into());
+    app.core.ws.collapsed.insert("Projects".into());
     app.tree_sel = Some("Sample.md".into());
     app.run(Command::SwitchVault(other));
     *app.core.vault.watch_mut() = None;
-    assert!(app.collapsed.is_empty() && app.tree_sel.is_none());
+    assert!(app.core.ws.collapsed.is_empty() && app.tree_sel.is_none());
     assert_eq!(app.core.ws.tab(), Tab::Note("Only.md".into()));
     assert!(screen(&app).contains("Only"));
 }

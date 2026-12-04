@@ -368,7 +368,6 @@ struct App {
     /// the app without its window: settings, the open vault, its tabs and history, the known
     /// vaults (`notes_core::app::Core`). The commands of the core change it (`App::command`).
     core: notes_core::app::Core,
-    collapsed: HashSet<PathBuf>,
     /// the changes could be saved nowhere: quitting asks first
     quit_ask: bool,
     /// what `quit_ask` asks about is the settings and the tabs, which could not be written
@@ -552,7 +551,6 @@ impl App {
                 notes_agent::install(&mut core);
                 core
             },
-            collapsed: HashSet::new(),
             quit_ask: false,
             quit_settings: None,
             quit_wait: false,
@@ -923,7 +921,7 @@ impl App {
     /// another folder with sample files, the sandbox least of all.
     fn shot_scene(&mut self, d: PathBuf, view: &str, ctx: &egui::Context) {
         self.open_vault(d.clone());
-        self.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
+        self.core.ws.collapsed = ["Archive", "Books", "Notes", "Travel", "Templates"].iter().map(PathBuf::from).collect();
         self.core.ws.tabs.clear();
         self.open(PathBuf::from("Projects/Website relaunch.md"), true);
         match view {
@@ -982,7 +980,7 @@ impl App {
             // a new script in its editor; and run, with what it printed (the frames of the
             // run take its output in)
             "script" | "script-output" => {
-                self.collapsed.remove(Path::new("Scripts"));
+                self.core.ws.collapsed.remove(Path::new("Scripts"));
                 self.run_cmd(Command::NewScript(None));
                 if view == "script-output" {
                     self.run_cmd(Command::RunScript(None));
@@ -1267,8 +1265,8 @@ impl App {
                 }
             }
             Act::ToggleFolder(f) => {
-                if !self.collapsed.remove(&f) {
-                    self.collapsed.insert(f);
+                if !self.core.ws.collapsed.remove(&f) {
+                    self.core.ws.collapsed.insert(f);
                 }
             }
             Act::SelectTab(i) => self.command(Command::SelectTab(i), ctx),
@@ -1433,7 +1431,7 @@ impl App {
             }
             Act::Reveal(rel) => {
                 for a in rel.ancestors().skip(1) {
-                    self.collapsed.remove(a);
+                    self.core.ws.collapsed.remove(a);
                 }
                 self.left = true;
                 self.left_view = LeftView::Files;
@@ -1484,10 +1482,10 @@ impl App {
                 }
             }
             Act::CollapseAll => {
-                if self.collapsed.is_empty() {
-                    self.collapsed = self.core.vault.folders.iter().cloned().collect();
+                if self.core.ws.collapsed.is_empty() {
+                    self.core.ws.collapsed = self.core.vault.folders.iter().cloned().collect();
                 } else {
-                    self.collapsed.clear();
+                    self.core.ws.collapsed.clear();
                 }
             }
         }
@@ -1683,7 +1681,7 @@ impl App {
                     rename_field(ui, depth, rel, buf, acts);
                     continue;
                 }
-            let open = !self.collapsed.contains(f);
+            let open = !self.core.ws.collapsed.contains(f);
             let r = tree_row(ui, depth, &name, "", Some(open), false, p);
             if r.clicked() {
                 acts.push(Act::ToggleFolder(f.clone()));

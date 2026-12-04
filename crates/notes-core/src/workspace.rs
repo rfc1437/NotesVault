@@ -1,10 +1,13 @@
 //! What is open, whatever the frontend: the tabs of the vault (what each shows, in which
-//! mode), the active one, back and forward, the files opened recently and the bookmarks.
+//! mode), the active one, back and forward, the folders of the file tree that are closed, the
+//! files opened recently and the bookmarks.
 //! Changed by the commands (`crate::app::Core::run`); the session text (`session`) is what
-//! the settings keep of the tabs of each vault, so both frontends bring back the same ones.
+//! the settings keep of the tabs and the closed folders of each vault, so both frontends
+//! bring back the same ones.
 //! What a frontend shows of a tab beside this (scroll position, editor, layout of panes) is
 //! its own, kept by `TabS::id` or by the file.
 use crate::paths::{rel_str, rel_text, text_path};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// How a note is shown.
@@ -113,6 +116,9 @@ pub struct Workspace {
     pub active: usize,
     pub hist: Vec<Tab>,
     pub hist_pos: usize,
+    /// the folders of the file tree that are closed (the others are open); kept with the
+    /// tabs of the vault (`session`)
+    pub collapsed: BTreeSet<PathBuf>,
     /// recently opened files (absolute paths), newest first
     pub recent: Vec<PathBuf>,
     /// (vault, file in it)
@@ -125,7 +131,7 @@ pub struct Workspace {
 
 impl Default for Workspace {
     fn default() -> Self {
-        Workspace { tabs: vec![], active: 0, hist: vec![], hist_pos: 0, recent: vec![], bookmarks: vec![], default_mode: Mode::Live, default_reading: false }
+        Workspace { tabs: vec![], active: 0, hist: vec![], hist_pos: 0, collapsed: BTreeSet::new(), recent: vec![], bookmarks: vec![], default_mode: Mode::Live, default_reading: false }
     }
 }
 
@@ -146,7 +152,9 @@ impl Workspace {
         if self.default_reading { Mode::Reading } else { self.default_mode }
     }
 
-    /// Open tabs as text: first line the active index, then "mode<TAB>file" per tab.
+    /// Open tabs as text: first line the active index, then "mode<TAB>file" per tab, then
+    /// "closed<TAB>folder" per closed folder of the tree (after the tabs: a version that does
+    /// not know these lines reads them as tabs whose files are gone, and counts the tabs right).
     pub fn session(&self) -> String {
         let mut out = vec![self.active.to_string()];
         for t in &self.tabs {
@@ -165,6 +173,7 @@ impl Workspace {
             };
             out.push(format!("{mode}\t{what}"));
         }
+        out.extend(self.collapsed.iter().map(|f| format!("closed\t{}", rel_text(f))));
         out.join("\n")
     }
 
@@ -177,6 +186,9 @@ impl Workspace {
         let (mut active, mut tabs) = (0, vec![]);
         for (i, l) in lines.enumerate() {
             let Some((mode, what)) = l.split_once('\t') else { continue };
+            if mode == "closed" {
+                continue; // a closed folder: `read_collapsed`
+            }
             let mode = match mode {
                 "source" => Mode::Source,
                 "reading" => Mode::Reading,
@@ -200,6 +212,12 @@ impl Workspace {
             tabs.push((tab, mode));
         }
         (!tabs.is_empty()).then_some((tabs, active))
+    }
+
+    /// The closed folders saved by `session` that are still folders of the vault at `root`.
+    pub fn read_collapsed(s: &str, root: &Path) -> BTreeSet<PathBuf> {
+        let folders = s.lines().filter_map(|l| text_path(l.strip_prefix("closed\t")?));
+        folders.filter(|f| crate::paths::inside(f) && root.join(f).is_dir()).collect()
     }
 
     /// Take the tab at `i` out of the strip; the last one leaves an empty tab.
@@ -242,14 +260,15 @@ impl Workspace {
         };
     }
 
-    /// The files of the tabs, shown or in the history, follow a move (`remap`: old path ->
-    /// new path).
+    /// The files of the tabs, shown or in the history, and the closed folders follow a move
+    /// (`remap`: old path -> new path).
     pub fn moved(&mut self, remap: &dyn Fn(&Path) -> Option<PathBuf>) {
         for p in self.tabs.iter_mut().map(|t| &mut t.tab).chain(&mut self.hist).filter_map(Tab::path_mut) {
             if let Some(n) = remap(p) {
                 *p = n;
             }
         }
+        self.collapsed = std::mem::take(&mut self.collapsed).into_iter().map(|p| remap(&p).unwrap_or(p)).collect();
     }
 
     /// A tab whose file is `lost` shows nothing from now on.

@@ -133,6 +133,50 @@ fn a_session_of_commands_is_back_at_the_next_start() {
     assert_eq!(next.vault.note(Path::new("Untitled.md")).map(|n| n.text.as_str()), Some("See [[Goal]]\nlast\n"));
 }
 
+/// The folders of the file tree that are closed are kept with the tabs of their vault: back
+/// when the vault is switched to again, and at the next start; a folder that is gone is not.
+#[test]
+fn the_closed_folders_of_each_vault_are_back() {
+    let dir = Dir::new("closed-folders");
+    let (v, w) = (dir.0.join("V"), dir.0.join("W"));
+    for (vault, folders) in [(&v, ["a", "b/c", "gone"]), (&w, ["a", "x", "y"])] {
+        for f in folders {
+            fs::create_dir_all(vault.join(f)).unwrap();
+        }
+        fs::write(vault.join("n.md"), "x").unwrap();
+    }
+    let closed = |core: &Core| core.ws.collapsed.iter().map(|f| crate::paths::rel_text(f)).collect::<Vec<_>>();
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.start(docs);
+    core.run(Command::SwitchVault(v.clone()), docs);
+    *core.vault.watch_mut() = None;
+    core.ws.collapsed = ["a", "b/c", "gone"].map(PathBuf::from).into();
+    assert!(core.ws.session().ends_with("\nclosed\ta\nclosed\tb/c\nclosed\tgone"), "{:?}", core.ws.session());
+
+    // another vault has its own (none yet), and the first one's come back with it
+    core.run(Command::SwitchVault(w.clone()), docs);
+    *core.vault.watch_mut() = None;
+    assert!(core.ws.collapsed.is_empty());
+    core.ws.collapsed.insert("x".into());
+    core.run(Command::SwitchVault(v.clone()), docs);
+    *core.vault.watch_mut() = None;
+    assert_eq!(closed(&core), ["a", "b/c", "gone"]);
+    // a closed folder follows its move
+    core.run(Command::Rename { rel: "b".into(), name: "d".into() }, docs);
+    assert_eq!(closed(&core), ["a", "d/c", "gone"]);
+    assert_eq!(core.shutdown(docs).0, Quit::Saved);
+
+    fs::remove_dir(v.join("gone")).unwrap();
+    let mut next = Core::default();
+    next.start(docs);
+    *next.vault.watch_mut() = None;
+    assert_eq!((next.vault.root.clone(), closed(&next)), (Some(v), vec!["a".to_string(), "d/c".into()]));
+    next.run(Command::SwitchVault(w), docs);
+    *next.vault.watch_mut() = None;
+    assert_eq!(closed(&next), ["x"]);
+}
+
 /// The session text is the one the window wrote before (see `session_roundtrip` in its tests),
 /// and reads back as it did: what is gone is left out, the active tab stays the one it was
 /// or the nearest one before it.

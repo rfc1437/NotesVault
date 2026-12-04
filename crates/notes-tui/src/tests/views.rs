@@ -449,7 +449,7 @@ fn the_tree_collapses_and_reveals_the_file_shown() {
     assert_eq!((app.tree_sel.as_deref(), app.focus), (Some(Path::new("A/B/Deep.md")), Focus::Tree));
     assert!(app.tree_rows().iter().any(|r| r.name == "Deep") && !app.tree_rows().iter().any(|r| r.name == "x"));
     typ(&mut app, "Z");
-    assert!(app.collapsed.is_empty());
+    assert!(app.core.ws.collapsed.is_empty());
     typ(&mut app, ":reveal file<Enter>");
     assert_eq!(app.left_view, LeftView::Files);
 }

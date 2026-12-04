@@ -218,8 +218,6 @@ pub struct App {
     pub search_sel: usize,
     /// the bookmark selected
     pub mark_sel: usize,
-    /// the folders of the tree that are closed (as in the window: the others are open)
-    pub collapsed: HashSet<PathBuf>,
     /// the row selected in the tree, by its path; the first row where none is
     pub tree_sel: Option<PathBuf>,
     /// the first row of the tree in sight
@@ -335,7 +333,6 @@ impl App {
             search_typing: false,
             search_sel: 0,
             mark_sel: 0,
-            collapsed: HashSet::new(),
             tree_sel: None,
             tree_top: 0,
             right_sel: 0,
@@ -588,7 +585,7 @@ impl App {
         let tree = self.core.vault.tree();
         let mut out = vec![];
         // depth first: a folder's own folders, then its notes and files
-        fn walk(tree: &HashMap<PathBuf, notes_core::note::Folder>, collapsed: &HashSet<PathBuf>, folder: &Path, depth: usize, out: &mut Vec<Row>) {
+        fn walk(tree: &HashMap<PathBuf, notes_core::note::Folder>, collapsed: &std::collections::BTreeSet<PathBuf>, folder: &Path, depth: usize, out: &mut Vec<Row>) {
             let Some(held) = tree.get(folder) else { return };
             for f in &held.folders {
                 let open = !collapsed.contains(f);
@@ -601,7 +598,7 @@ impl App {
                 out.push(Row { depth, path: rel.clone(), name: name.clone(), open: None, badge: badge.clone() });
             }
         }
-        walk(&tree, &self.collapsed, Path::new(""), 0, &mut out);
+        walk(&tree, &self.core.ws.collapsed, Path::new(""), 0, &mut out);
         out
     }
 
@@ -1728,7 +1725,7 @@ impl App {
             Act::Bottom => rows.len() - 1,
             Act::Left => {
                 if row.open == Some(true) {
-                    self.collapsed.insert(row.path.clone());
+                    self.core.ws.collapsed.insert(row.path.clone());
                     i
                 } else {
                     let up = row.path.parent().filter(|p| !p.as_os_str().is_empty());
@@ -1737,7 +1734,7 @@ impl App {
             }
             Act::Right => match row.open {
                 Some(false) => {
-                    self.collapsed.remove(&row.path);
+                    self.core.ws.collapsed.remove(&row.path);
                     i
                 }
                 Some(true) => to(i + 1),
@@ -1747,9 +1744,9 @@ impl App {
             Act::Enter | Act::EnterNewTab => match row.open {
                 Some(open) => {
                     if open {
-                        self.collapsed.insert(row.path.clone());
+                        self.core.ws.collapsed.insert(row.path.clone());
                     } else {
-                        self.collapsed.remove(&row.path);
+                        self.core.ws.collapsed.remove(&row.path);
                     }
                     i
                 }
@@ -2111,7 +2108,7 @@ impl App {
                 self.take_in(fx);
                 if let Some(rel) = made {
                     for up in rel.ancestors().skip(1) {
-                        self.collapsed.remove(up);
+                        self.core.ws.collapsed.remove(up);
                     }
                     self.tree_sel = Some(rel.clone());
                     self.ask_rename(rel);
@@ -2405,7 +2402,6 @@ impl App {
                     self.views.retain(|id, _| ids.contains(id));
                     self.bases.retain(|id, _| ids.contains(id));
                     let v = &self.core.vault;
-                    self.collapsed.retain(|f| v.folders.contains(f));
                     self.folds.retain(|rel, _| v.note(rel).is_some());
                     if self.tree_sel.as_ref().is_some_and(|p| v.note(p).is_none() && !v.files.contains(p) && !v.folders.contains(p)) {
                         self.tree_sel = None;
@@ -2413,7 +2409,6 @@ impl App {
                 }
                 Effect::Moved { from, to } => {
                     let remap = |p: &Path| moved(p, &from, &to);
-                    self.collapsed = self.collapsed.drain().map(|p| remap(&p).unwrap_or(p)).collect();
                     if let Some(n) = self.tree_sel.as_deref().and_then(remap) {
                         self.tree_sel = Some(n);
                     }
@@ -2453,7 +2448,6 @@ impl App {
                     // another vault: a relative path means another file here
                     self.views.clear();
                     self.editors.clear();
-                    self.collapsed.clear();
                     (self.tree_sel, self.tree_top, self.right_sel, self.search_sel, self.mark_sel) = (None, 0, 0, 0, 0);
                     *self.page.borrow_mut() = None;
                     self.bases.clear();

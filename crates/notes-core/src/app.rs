@@ -640,6 +640,7 @@ impl Core {
                     // the place of a file is no file to show.)
                     let vault = &self.vault;
                     self.ws.lose(&|p| vault.lost(p));
+                    self.ws.collapsed.retain(|f| vault.folders.contains(f));
                 }
                 Effect::Moved { from, to } => {
                     let remap = |p: &Path| crate::paths::moved(p, &from, &to);
@@ -1120,6 +1121,8 @@ impl Core {
         self.keep_session();
         let Some(aliases) = self.enter(dir, docs, out) else { return false };
         let Some(dir) = self.vault.root.clone() else { return false };
+        // (another vault: a relative path means another folder here)
+        self.ws.collapsed.clear();
         // The tabs saved for the vault; where none are, those an earlier version saved under
         // another spelling of its folder. They are read, and stay where they are: from now
         // on the tabs are saved under the vault's own path.
@@ -1143,6 +1146,7 @@ impl Core {
     fn session_into(&mut self, s: &str, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         // (which of the files are still there is asked of the folder itself)
         let Some(v) = self.vault.folder().map(Path::to_path_buf) else { return };
+        self.ws.collapsed = Workspace::read_collapsed(s, &v);
         let Some((tabs, active)) = Workspace::read_session(s, &v) else { return };
         self.ws.tabs.clear();
         self.ws.hist.clear();

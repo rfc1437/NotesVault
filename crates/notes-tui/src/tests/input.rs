@@ -21,7 +21,7 @@ fn the_tree_opens_folders_and_notes() {
     typ(&mut app, "<Tab>");
     assert_eq!(app.focus, Focus::Tree);
     typ(&mut app, "<Enter>");
-    assert!(app.collapsed.contains(Path::new("Projects")) && names(&app).len() == 10);
+    assert!(app.core.ws.collapsed.contains(Path::new("Projects")) && names(&app).len() == 10);
     typ(&mut app, "lj"); // open again, down to Deep
     assert_eq!(app.tree_sel.as_deref(), Some(Path::new("Projects/Deep")));
     typ(&mut app, "hh"); // Deep closes, then up to its folder

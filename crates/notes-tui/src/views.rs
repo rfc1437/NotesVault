@@ -754,10 +754,10 @@ impl App {
 
     /// All folders closed, or all open where some are closed (the window's "Collapse/expand all").
     pub(crate) fn collapse_all(&mut self) {
-        if self.collapsed.is_empty() {
-            self.collapsed = self.core.vault.folders.iter().cloned().collect();
+        if self.core.ws.collapsed.is_empty() {
+            self.core.ws.collapsed = self.core.vault.folders.iter().cloned().collect();
         } else {
-            self.collapsed.clear();
+            self.core.ws.collapsed.clear();
         }
         let rows = self.tree_rows();
         if !self.tree_sel.as_ref().is_some_and(|p| rows.iter().any(|r| r.path == *p)) {
@@ -770,7 +770,7 @@ impl App {
     pub(crate) fn reveal(&mut self) {
         let Some(rel) = self.core.ws.current() else { return self.note(tr("No file is shown.").to_string()) };
         for a in rel.ancestors().skip(1) {
-            self.collapsed.remove(a);
+            self.core.ws.collapsed.remove(a);
         }
         (self.left, self.left_view, self.focus) = (true, LeftView::Files, Focus::Tree);
         let rows = self.tree_rows();
