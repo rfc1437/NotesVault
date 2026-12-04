@@ -587,3 +587,67 @@ fn a_base_shown_however_deep_reads_the_index_once() {
         assert!(BASE_INDEX_ROWS.get() <= 2, "{rel}: and so does its save");
     }
 }
+
+/// A file git has a change for is drawn in the colour of its kind in the file tree, and a
+/// folder with one below it as a changed file, open or not; what is as committed looks as
+/// it always did. Drawn without a key, when the worker has read the repository; without
+/// colours a letter says the same. The bookmarks show a changed file the same way.
+#[test]
+fn the_file_tree_shows_what_git_tells_changed() {
+    use ratatui::style::Color;
+    let files = [("Welcome.md", "w\n"), ("Sub/Changed.md", "before\n"), ("Sub/Same.md", "same\n"), ("Clean/Same too.md", "same\n")];
+    let (d, _) = app("gittree", &files, 100, 30);
+    notes_git::test_hooks::init(&d.vault());
+    notes_git::test_hooks::commit(&d.vault());
+    fs::write(d.vault().join("Sub/Changed.md"), "after\n").unwrap();
+    fs::write(d.vault().join("Fresh.md"), "new\n").unwrap();
+    fs::write(d.vault().join("A name that is far too long for the list of the files of a vault.md"), "new\n").unwrap();
+    let mut app = reopen(&d, 100, 30);
+    app.run(Command::ToggleBookmark(Some("Sub/Changed.md".into())));
+    app.theme = Theme { color: true };
+    let colour = |app: &App, name: &str| {
+        let b = buffer(app);
+        let (x, y) = find(&b, name).unwrap_or_else(|| panic!("{name} is not on the screen:\n{}", screen(app)));
+        b[(x, y)].fg
+    };
+    assert_eq!(colour(&app, "Changed"), Color::Reset, "no repository was read yet");
+
+    // the worker reads the repository, and wakes the loop when it has
+    let woken;
+    (app.core.wake, woken) = notes_git::test_hooks::waker();
+    notes_git::install(&mut app.core);
+    let now = Instant::now();
+    app.tick(now);
+    woken.wait();
+    app.dirty = false;
+    app.tick(now);
+    assert!(app.dirty, "what was read is drawn without a key");
+    for (name, shown) in [("Changed", Color::Yellow), ("Fresh", Color::Green), ("Sub", Color::Yellow), ("Same", Color::Reset), ("Clean", Color::Reset)] {
+        assert_eq!(colour(&app, name), shown, "{name}:\n{}", screen(&app));
+    }
+    // the file shown keeps its weight, a folder that is closed its colour
+    app.run(Command::Open { rel: "Sub/Changed.md".into(), new_tab: false });
+    let b = buffer(&app);
+    // (in the tree, below its folder: its name stands in the title of the tab as well)
+    let (x, y) = find(&b, "    Changed").map(|(x, y)| (x + 4, y)).unwrap();
+    assert!(b[(x, y)].fg == Color::Yellow && b[(x, y)].modifier.contains(Modifier::BOLD));
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    app.core.ws.collapsed.insert("Sub".into());
+    assert_eq!(colour(&app, "Sub"), Color::Yellow);
+    app.core.ws.collapsed.clear();
+
+    app.left_view = LeftView::Bookmarks;
+    assert_eq!(colour(&app, "Changed"), Color::Yellow, "in the bookmarks");
+    app.left_view = LeftView::Files;
+
+    // without colours: a letter after the name
+    app.theme = Theme { color: false };
+    let s = screen(&app);
+    assert!(s.contains("Changed M") && s.contains("Sub M") && s.contains("Fresh A") && !s.contains("Same M") && !s.contains("Clean M"), "{s}");
+    // (a name too long for its row is cut, and its letter stays on it)
+    assert!(s.lines().any(|l| l.contains("A name that is") && l.contains("… A")), "{s}");
+    app.run(Command::ToggleBookmark(Some("Sub/Same.md".into())));
+    app.left_view = LeftView::Bookmarks;
+    let s = screen(&app);
+    assert!(s.contains("Changed M") && s.contains("Same") && !s.contains("Same M"), "in the bookmarks:\n{s}");
+}

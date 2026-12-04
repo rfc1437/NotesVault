@@ -116,6 +116,8 @@ pub enum Look {
     Hit,
     /// a link to a note not made yet
     Missing,
+    /// a file to open that git has a change for, in the colour of its kind (`Theme::git`)
+    Changed(notes_core::git::Kind),
 }
 
 /// A row of a sidebar list: what it says, what stands at its right end, how it looks, and
@@ -729,7 +731,9 @@ impl App {
         if marks.is_empty() {
             return vec![side(tr("No bookmarks yet. b bookmarks the file shown."), Look::Note, None)];
         }
-        marks.into_iter().map(|rel| SideRow { extra: rel.parent().map(rel_str).unwrap_or_default(), ..side(rel.file_stem().unwrap_or_default().to_string_lossy().into_owned(), Look::Item, Some(Go::Open(rel.clone()))) }).collect()
+        let changes = self.core.git_changes();
+        let look = |rel: &Path| changes.and_then(|c| c.kind(rel)).map_or(Look::Item, Look::Changed);
+        marks.into_iter().map(|rel| SideRow { extra: rel.parent().map(rel_str).unwrap_or_default(), ..side(rel.file_stem().unwrap_or_default().to_string_lossy().into_owned(), look(&rel), Some(Go::Open(rel.clone()))) }).collect()
     }
 
     fn right_len(&self) -> usize {
@@ -2316,6 +2320,7 @@ impl App {
             self.wake_at = None;
         }
         let was = self.shown_from();
+        let git = self.core.git.as_ref().map(|git| git.rev());
         // what is shown was made on another day (or second) than it is now: it is made
         // again, without a key and without a change of the vault
         if self.clock_seen().is_some_and(|s| s.due()) {
@@ -2342,6 +2347,11 @@ impl App {
         // a canvas or base no tab holds (embedded in the note shown, a row of a base), a
         // file's size and times in a base. A tick that found nothing draws nothing.
         if self.shown_from() != was {
+            self.dirty = true;
+        }
+        // and what was read of the repository meanwhile (its worker woke the loop): the
+        // names of the changed files are drawn in their colours
+        if self.core.git.as_ref().map(|git| git.rev()) != git {
             self.dirty = true;
         }
         if self.msg.as_ref().is_some_and(|m| m.until.is_some_and(|t| t <= now)) {

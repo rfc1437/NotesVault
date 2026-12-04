@@ -81,6 +81,7 @@ in one place.
 | [Export to PDF](features/export-to-pdf.md) | A note as a PDF file |
 | [Scripts](features/scripts.md) | Python scripts that read and change the vault, run in a sandbox |
 | [Agent](features/agent.md) | An AI assistant that works on the vault, with a model at an endpoint you name |
+| [Git](features/git.md) | See which files of a vault in a git repository changed |
 | [Word count](features/word-count.md) | Words and characters in the status bar |
 
 ## Bases

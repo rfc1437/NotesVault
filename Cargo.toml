@@ -60,6 +60,8 @@ notes-core = { workspace = true, features = ["test-hooks"] }
 notes-script = { workspace = true, features = ["test-hooks"] }
 # an endpoint for the agent that is a test's (`notes_agent::stub`)
 notes-agent = { workspace = true, features = ["test-hooks"] }
+# repositories of a test's own, and the wake of the worker to wait for
+notes-git = { workspace = true, features = ["test-hooks"] }
 
 [lints]
 workspace = true

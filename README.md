@@ -105,6 +105,11 @@ names the pages with the details.
   note, `/` lists commands; a session can be saved as a note. The API key is kept in the
   system's password store. In the terminal it is a tab with a prompt (see `TUIGAP.md`).
 
+**Git** ([git](docs/features/git.md))
+- A vault in a git repository shows what changed since the last commit: new, changed and
+  conflicting files are coloured in the file list and the bookmarks, and so is a folder with
+  changes inside. Git is built in; no `git` program is needed.
+
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax
   colours and run with one click. A script lists, reads and searches the notes through its
@@ -221,17 +226,22 @@ documentation has an introduction: [The terminal app](docs/advanced/terminal.md)
 ## Build and run
 
 You need a recent Rust toolchain (edition 2024; the script runner's interpreter needs Rust
-1.98). The project is a Cargo workspace of six crates:
+1.98). The project is a Cargo workspace of eight crates:
 
 - `notes-vault` (the top folder, `src/`): the window (eframe/egui) and the `notes-vault` program.
 - `crates/notes-core`: everything that is not drawing: vault, notes, links, search, Bases,
   canvas files, snapshots, settings, commands.
+- `crates/notes-content`: the files of a vault that are no notes: their kinds, their text,
+  and the pages of a PDF.
 - `crates/notes-tui`: the terminal frontend (ratatui, crossterm, edtui) and the
   `notes-vault-tui` program.
 - `crates/notes-script`: the [scripts](docs/features/scripts.md) of a vault for both
   frontends: their runs, the `vault` module they import, and what is told between the app
   and the program that runs them. It works on the public interface of `notes-core` alone;
   the core hands the script commands to it (`notes_core::script::Host`).
+- `crates/notes-git`: [git](docs/features/git.md) for a vault, in-process with libgit2
+  (`git2`), on a thread of its own. On the public interface of `notes-core`
+  (`notes_core::git::Host`); its plan is `GITPLAN.md`.
 - `crates/notes-agent`: the [agent](docs/features/agent.md) of a vault: its sessions, its
   tools, and the endpoint it talks to (through `rig-core`, over the HTTP client the build
   has). On the public interface of `notes-core`, like the scripts

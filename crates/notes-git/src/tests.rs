@@ -3,77 +3,38 @@
 //! machine, and none depends on how long anything took: a test takes a frame when the worker
 //! woke it (`App::settle`), as the app does, and never by itself.
 use crate::work::{Done, Job};
+use crate::test_hooks::{Woken, commit_in, init_in, own_settings, waker, who};
 use crate::{Git, install};
-use git2::{Repository, RepositoryInitOptions, Signature, Time};
+use git2::Repository;
 use notes_core::app::Core;
 use notes_core::git::{Changes, FileChange, Kind, Problem, Repo, SETTLE, SETTLE_AT_MOST, State, Upstream};
 use notes_core::watch::Watch;
 use notes_core::vault::Effect;
 use notes_core::test_hooks::{DATA_DIR, DENY_WATCH};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-
-/// How long a test waits to be woken before it fails, in place of waiting for ever. Far more
-/// than a reading takes: no test fails because the machine was busy, and none passes or
-/// fails by it otherwise.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// How often each test's app was woken and has not taken a frame for it yet. `Core::wake`
-/// is a plain function, called on the worker's thread: each test has one of its own
-/// (`WAKES`), so that no test is woken by the worker of another.
-static WOKEN: [(Mutex<usize>, Condvar); 32] = [const { (Mutex::new(0), Condvar::new()) }; 32];
-#[rustfmt::skip]
-const WAKES: [fn(); 32] = [
-    wake::<0>, wake::<1>, wake::<2>, wake::<3>, wake::<4>, wake::<5>, wake::<6>, wake::<7>,
-    wake::<8>, wake::<9>, wake::<10>, wake::<11>, wake::<12>, wake::<13>, wake::<14>, wake::<15>,
-    wake::<16>, wake::<17>, wake::<18>, wake::<19>, wake::<20>, wake::<21>, wake::<22>, wake::<23>,
-    wake::<24>, wake::<25>, wake::<26>, wake::<27>, wake::<28>, wake::<29>, wake::<30>, wake::<31>,
-];
-/// The next of `WAKES` that no test has yet.
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-fn wake<const N: usize>() {
-    let (woken, told) = &WOKEN[N];
-    *woken.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-    told.notify_all();
-}
 
 /// Folders for one test with the app and its git on them, gone again at its end.
 struct App {
     root: PathBuf,
     core: Core,
-    /// which of `WOKEN` is this test's
-    slot: usize,
+    woken: Woken,
 }
 
 impl App {
     fn new(name: &str) -> App {
-        // Nothing of how git is set up on the machine or for its user reaches a test (a
-        // list of ignored files, a name to commit with): libgit2 looks for those settings
-        // in a folder that holds none, for the whole run.
-        static OWN_SETTINGS: std::sync::Once = std::sync::Once::new();
-        OWN_SETTINGS.call_once(|| {
-            let none = notes_core::test_hooks::temp_dir().join(format!("nv-git-settings-{}", std::process::id()));
-            std::fs::create_dir_all(&none).unwrap();
-            for level in [git2::ConfigLevel::ProgramData, git2::ConfigLevel::System, git2::ConfigLevel::XDG, git2::ConfigLevel::Global] {
-                // SAFETY: libgit2 asks that no other thread uses it meanwhile. Every test
-                // that does begins here, and waits here until this is done.
-                unsafe { git2::opts::set_search_path(level, &none) }.unwrap();
-            }
-        });
+        own_settings();
         let root = notes_core::test_hooks::temp_dir().join(format!("nv-git-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         DATA_DIR.set(Some(root.join("data")));
         // (only the test changes its vaults, and only the worker wakes the app)
         DENY_WATCH.set(true);
-        let slot = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut core = Core::default();
-        core.wake = *WAKES.get(slot).expect("one of `WAKES` for every test: add to them");
+        let woken;
+        (core.wake, woken) = waker();
         install(&mut core);
-        App { root, core, slot }
+        App { root, core, woken }
     }
 
     /// A vault in the folder `rel` of the test's own, with one note.
@@ -87,7 +48,7 @@ impl App {
     /// A new repository in the folder `rel`, on the branch `trunk` (whatever the machine's
     /// git is set up to call a first branch).
     fn init(&self, rel: &str) -> Repository {
-        Repository::init_opts(self.root.join(rel), RepositoryInitOptions::new().initial_head("trunk")).unwrap()
+        init_in(&self.root.join(rel))
     }
 
     fn open(&mut self, dir: &Path) {
@@ -123,10 +84,7 @@ impl App {
 
     /// The worker wakes the app: it told the end of a job, which no frame has taken in yet.
     fn woken(&self) {
-        let (woken, told) = &WOKEN[self.slot];
-        let (mut woken, late) = told.wait_timeout_while(woken.lock().unwrap_or_else(PoisonError::into_inner), PATIENCE, |n| *n == 0).unwrap_or_else(PoisonError::into_inner);
-        assert!(!late.timed_out(), "the worker did not wake the app: {:?}", self.state());
-        *woken -= 1;
+        self.woken.wait();
     }
 
     /// The vault in `dir` is opened, and its folder looked at.
@@ -153,20 +111,8 @@ impl Drop for App {
     }
 }
 
-fn who() -> Signature<'static> {
-    Signature::new("Test", "test@example.invalid", &Time::new(0, 0)).unwrap()
-}
-
-/// A commit of the files in the worktree of `repo` as they are (new ones, changed ones, and
-/// without those that are gone), on the branch checked out.
 fn commit(repo: &Repository) -> git2::Oid {
-    let mut index = repo.index().unwrap();
-    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
-    index.update_all(["*"], None).unwrap();
-    index.write().unwrap();
-    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
-    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-    repo.commit(Some("HEAD"), &who(), &who(), "a commit", &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
+    commit_in(repo)
 }
 
 /// The file `rel` below `dir` holds `text` from now on.

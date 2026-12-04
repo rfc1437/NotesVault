@@ -6,6 +6,8 @@
 //! own (`work`), and what came of it is taken in once a frame (`Git::pump`). The tasks named
 //! in comments (`G1`…) are those of GITPLAN.md.
 mod repo;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_hooks;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -31,6 +33,8 @@ pub struct Git {
     /// (a folder alone does not say so: the vault may have been left and opened again).
     visit: u64,
     state: State,
+    /// another number with every other `state` (`Host::rev`)
+    rev: u64,
     /// what the vault told of changes below its folder when it was asked last (`Vault::stirred`)
     stirred: u64,
     /// something changed below the folder since the repository was read: it is read again
@@ -55,9 +59,18 @@ struct Outside {
 impl Git {
     /// The vault in `folder` is the one that is open from now on (none: no vault is).
     fn turn_to(&mut self, folder: Option<PathBuf>) {
-        (self.folder, self.state, self.due, self.first) = (folder, State::Unknown, None, None);
+        (self.folder, self.due, self.first) = (folder, None, None);
+        self.know(State::Unknown);
         self.outside.clear();
         self.visit += 1;
+    }
+
+    /// What is known of the repository is `state` from now on.
+    fn know(&mut self, state: State) {
+        if self.state != state {
+            self.state = state;
+            self.rev += 1;
+        }
     }
 
     /// Ask the worker to read the repository of the vault again.
@@ -66,7 +79,7 @@ impl Git {
         if self.worker.is_none() {
             match Worker::start(wake) {
                 Ok(worker) => self.worker = Some(worker),
-                Err(e) => return self.state = State::Failed(Problem::Other(e.to_string())),
+                Err(e) => return self.know(State::Failed(Problem::Other(e.to_string()))),
             }
         }
         if let Some(worker) = &self.worker {
@@ -78,7 +91,7 @@ impl Git {
         match done {
             // (not what was read for a vault that was left meanwhile)
             Done::Status { visit, state, watch } if visit == self.visit => {
-                self.state = state;
+                self.know(state);
                 if !self.outside.iter().map(|o| &o.dir).eq(&watch) {
                     self.outside = watch.into_iter().map(|dir| Outside { watch: Watch::new(&dir, wake).ok(), dir }).collect();
                     // What changed in those folders between that reading and the watch
@@ -136,7 +149,7 @@ impl Host for Git {
                 // (the next job starts another)
                 Err(work::Gone) => {
                     self.worker = None;
-                    self.state = State::Failed(Problem::Other(tr("Git stopped working unexpectedly.").to_string()));
+                    self.know(State::Failed(Problem::Other(tr("Git stopped working unexpectedly.").to_string())));
                 }
             }
         }
@@ -156,10 +169,18 @@ impl Host for Git {
     fn state(&self) -> &State {
         &self.state
     }
+
+    fn rev(&self) -> u64 {
+        self.rev
+    }
 }
 
 /// `core` has git from now on: a `Git` of its own, which looks at the vault's folder with
 /// the next frame.
 pub fn install(core: &mut Core) {
+    // (in a test, before any worker there can be: nothing of how git is set up on the
+    // machine reaches it, and no test has to think of that)
+    #[cfg(any(test, feature = "test-hooks"))]
+    test_hooks::own_settings();
     core.git = Some(Box::new(Git::default()));
 }

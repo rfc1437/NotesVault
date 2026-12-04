@@ -14,6 +14,9 @@ name = "notes_git"
 # against another process that holds a lock) are run only with this: `cargo test` alone runs
 # none of them, so that it never fails for a machine that is busy.
 timing-tests = []
+# For the tests of the frontends: repositories of a test's own, and the wake of the worker
+# to wait for (`test_hooks`). Never enabled in a release build.
+test-hooks = ["notes-core/test-hooks"]
 
 [lints]
 workspace = true

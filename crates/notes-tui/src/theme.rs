@@ -105,6 +105,23 @@ impl Theme {
     pub fn bar(&self) -> Style {
         Style::new().add_modifier(Modifier::REVERSED)
     }
+    /// A change git tells of a file, wherever those are shown (the file tree, the git panel,
+    /// a diff): the name of the file in the colour of its kind. A renamed file is shown as a
+    /// modified one: it is in the commit, and not as it is there. Without colours a name
+    /// looks as every other, and is marked with a letter instead (`git_letter`).
+    pub fn git(&self, kind: notes_core::git::Kind) -> Style {
+        use notes_core::git::Kind;
+        self.fg(match kind {
+            Kind::Added => Color::Green,
+            Kind::Modified | Kind::Renamed => Color::Yellow,
+            Kind::Deleted => Color::Red,
+            Kind::Conflicted => Color::Magenta,
+        })
+    }
+    /// The letter that says what `git` says with a colour, where there are none.
+    pub fn git_letter(&self, kind: notes_core::git::Kind) -> Option<char> {
+        (!self.color).then(|| kind.letter())
+    }
     pub fn badge(&self) -> Style {
         self.fg(Color::Yellow).add_modifier(Modifier::DIM)
     }

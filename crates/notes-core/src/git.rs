@@ -91,6 +91,19 @@ pub enum Kind {
     Conflicted,
 }
 
+impl Kind {
+    /// The letter a change of this kind is marked with, as git's own lists mark it.
+    pub fn letter(self) -> char {
+        match self {
+            Kind::Added => 'A',
+            Kind::Modified => 'M',
+            Kind::Deleted => 'D',
+            Kind::Renamed => 'R',
+            Kind::Conflicted => '!',
+        }
+    }
+}
+
 /// A file of the vault that differs from the commit checked out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileChange {
@@ -165,9 +178,18 @@ pub trait Host: std::any::Any {
     fn refresh(&mut self, core: &Core);
     /// What is known of the repository the vault is in.
     fn state(&self) -> &State;
+    /// Another number whenever `state` is another: what is drawn from it is drawn again
+    /// when this changed, without the two being compared.
+    fn rev(&self) -> u64;
 }
 
 impl Core {
+    /// The changed files of the vault, where it is in a repository that was read: what a
+    /// list of files colours its rows by (`Changes::kind`, `Changes::within`).
+    pub fn git_changes(&self) -> Option<&Changes> {
+        Some(&self.git.as_ref()?.state().repo()?.changes)
+    }
+
     /// Ask what does git (`Core::git`), which is handed the core meanwhile.
     pub(crate) fn with_git(&mut self, f: impl FnOnce(&mut dyn Host, &mut Core)) {
         if let Some(mut host) = self.git.take() {

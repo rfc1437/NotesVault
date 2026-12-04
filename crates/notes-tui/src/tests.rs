@@ -91,6 +91,9 @@ pub fn outside(app: &mut App, d: &Dir, rel: &str, new: &str) {
 pub fn reopen(dir: &Dir, w: u16, h: u16) -> App {
     let core = Core::default();
     let mut app = App::new(core, Theme { color: false });
+    // (without git, unless a test installs it: its worker would read the folder on a thread
+    // of its own, and the screen is drawn again whenever that is done)
+    app.core.git = None;
     app.size = (w, h);
     let (_, fx) = app.core.open_vault(dir.vault(), &mut app.docs);
     app.take_in(fx);

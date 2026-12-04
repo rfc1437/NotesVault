@@ -351,6 +351,8 @@ mod restore_binding;
 // what was written down of a vault opened through a link is of the folder it was opened in
 #[cfg(unix)]
 mod alias_identity;
+// what git tells of the vault, in the file tree
+mod git_tree;
 #[test]
 fn audit_desktop_restore_press_release() {
     let (v,mut app)=Vault::open("audit-swap-on-click",&[("A.md",b"original")]);

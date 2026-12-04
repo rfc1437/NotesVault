@@ -1,0 +1,107 @@
+//! For tests, here and in the frontends: repositories a test makes in folders of its own,
+//! and the wake of the worker to wait for. Compiled for the tests of this crate, and with the
+//! feature `test-hooks` for the tests of a frontend; never part of a release build.
+use git2::{Repository, RepositoryInitOptions, Signature, Time};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+/// How long a test waits to be woken before it fails, in place of waiting for ever. Far more
+/// than a reading takes: no test fails because the machine was busy, and none passes or
+/// fails by it otherwise.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How often each test's app was woken and has not taken a frame for it yet. `Core::wake`
+/// is a plain function, called on the worker's thread: each test has one of its own
+/// (`WAKES`), so that no test is woken by the worker of another.
+static WOKEN: [(Mutex<usize>, Condvar); 32] = [const { (Mutex::new(0), Condvar::new()) }; 32];
+#[rustfmt::skip]
+const WAKES: [fn(); 32] = [
+    wake::<0>, wake::<1>, wake::<2>, wake::<3>, wake::<4>, wake::<5>, wake::<6>, wake::<7>,
+    wake::<8>, wake::<9>, wake::<10>, wake::<11>, wake::<12>, wake::<13>, wake::<14>, wake::<15>,
+    wake::<16>, wake::<17>, wake::<18>, wake::<19>, wake::<20>, wake::<21>, wake::<22>, wake::<23>,
+    wake::<24>, wake::<25>, wake::<26>, wake::<27>, wake::<28>, wake::<29>, wake::<30>, wake::<31>,
+];
+/// The next of `WAKES` that no test has yet.
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn wake<const N: usize>() {
+    let (woken, told) = &WOKEN[N];
+    *woken.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    told.notify_all();
+}
+
+/// The wakes of one test's app (`waker`).
+pub struct Woken(usize);
+
+/// What a test sets as `Core::wake` before its app takes its first frame, and what it waits
+/// with for the worker to have told the end of a job.
+pub fn waker() -> (fn(), Woken) {
+    let slot = NEXT.fetch_add(1, Ordering::Relaxed);
+    (*WAKES.get(slot).expect("one of `WAKES` for every test: add to them"), Woken(slot))
+}
+
+impl Woken {
+    /// The worker wakes the app: it told the end of a job, which no frame has taken in yet.
+    /// A test takes a frame after this, as the app does, and never by itself: a job whose
+    /// end the worker did not tell fails the test here.
+    pub fn wait(&self) {
+        let (woken, told) = &WOKEN[self.0];
+        let (mut woken, late) = told.wait_timeout_while(woken.lock().unwrap_or_else(PoisonError::into_inner), PATIENCE, |n| *n == 0).unwrap_or_else(PoisonError::into_inner);
+        assert!(!late.timed_out(), "the worker did not wake the app");
+        *woken -= 1;
+    }
+}
+
+/// Nothing of how git is set up on the machine or for its user reaches a test (a list of
+/// ignored files, a name to commit with): libgit2 looks for those settings in a folder that
+/// holds none, for the whole run. In place before any worker reads a repository: whatever
+/// gives an app its git does this first (`crate::install`), and waits here while another
+/// thread is at it.
+pub fn own_settings() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let none = notes_core::test_hooks::temp_dir().join(format!("nv-git-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&none).unwrap();
+        for level in [git2::ConfigLevel::ProgramData, git2::ConfigLevel::System, git2::ConfigLevel::XDG, git2::ConfigLevel::Global] {
+            // SAFETY: libgit2 asks that no other thread uses it meanwhile. Whatever uses
+            // it in a test begins here (`crate::install`, and the helpers of this module),
+            // and waits here until this is done.
+            unsafe { git2::opts::set_search_path(level, &none) }.unwrap();
+        }
+    });
+}
+
+/// A new repository in the folder `dir`, on the branch `trunk` (whatever the machine's git
+/// is set up to call a first branch).
+pub fn init(dir: &Path) {
+    init_in(dir);
+}
+
+pub(crate) fn init_in(dir: &Path) -> Repository {
+    own_settings();
+    Repository::init_opts(dir, RepositoryInitOptions::new().initial_head("trunk")).unwrap()
+}
+
+/// A commit of the files in the worktree of the repository in `dir` as they are.
+pub fn commit(dir: &Path) {
+    own_settings();
+    commit_in(&Repository::open(dir).unwrap());
+}
+
+pub(crate) fn who() -> Signature<'static> {
+    Signature::new("Test", "test@example.invalid", &Time::new(0, 0)).unwrap()
+}
+
+/// A commit of the files in the worktree of `repo` as they are (new ones, changed ones, and
+/// without those that are gone), on the branch checked out.
+pub(crate) fn commit_in(repo: &Repository) -> git2::Oid {
+    let mut index = repo.index().unwrap();
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+    index.update_all(["*"], None).unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+    repo.commit(Some("HEAD"), &who(), &who(), "a commit", &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
+}

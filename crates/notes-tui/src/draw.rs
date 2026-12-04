@@ -358,16 +358,22 @@ fn side_lines(app: &App, rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<(Li
             continue;
         }
         let extra = if r.extra.is_empty() || r.text.width() + r.extra.width() + 2 > w { String::new() } else { r.extra };
-        let room = w.saturating_sub(if extra.is_empty() { 0 } else { extra.width() + 2 });
+        // (without colours a changed file is marked with a letter after its name, as in the tree)
+        let letter = if let Look::Changed(kind) = r.look { th.git_letter(kind) } else { None };
+        let room = w.saturating_sub(if extra.is_empty() { 0 } else { extra.width() + 2 } + if letter.is_some() { 2 } else { 0 });
         let text = if r.look == Look::Hit { cut(&near(&r.text, &q, room), room) } else { cut(&r.text, room) };
         let mut spans = match r.look {
             Look::Head => vec![Span::styled(text, th.bold())],
             Look::Note | Look::Sub => vec![Span::styled(text, th.dim())],
             Look::Item => vec![Span::styled(text, th.accent())],
+            Look::Changed(kind) => vec![Span::styled(text, th.git(kind))],
             Look::Plain => vec![Span::raw(text)],
             Look::Missing => vec![Span::styled(text, th.dim().add_modifier(ratatui::style::Modifier::ITALIC))],
             Look::Hit => marked(&text, &q, th.dim(), th.mark()),
         };
+        if let Some(letter) = letter {
+            spans.push(Span::styled(format!(" {letter}"), th.dim()));
+        }
         if !extra.is_empty() {
             let pad = w.saturating_sub(spans.iter().map(|s| s.content.width()).sum::<usize>() + extra.width());
             spans.push(Span::raw(" ".repeat(pad)));
@@ -481,18 +487,37 @@ fn tree(f: &mut Frame, app: &App, list: Rect, focused: bool) {
     let h = list.height as usize;
     let top = app.tree_top.min(rows.len().saturating_sub(h));
     let cur = app.core.ws.current();
+    // (none where the vault is in no repository: every name as it always was)
+    let changes = app.core.git_changes();
     for (k, rw) in rows.iter().enumerate().skip(top).take(h) {
         let mut spans = vec![Span::raw("  ".repeat(rw.depth))];
+        // what git tells of the row: a file's own change; a folder with changes below it,
+        // open or not, is shown as a changed file
+        let git = changes.and_then(|c| if rw.open.is_some() { c.within(&rw.path).then_some(notes_core::git::Kind::Modified) } else { c.kind(&rw.path) });
+        // (without colours the letter after the name is all that tells the change: a name
+        // too long for the row is cut so that the letter stays on it)
+        let letter = git.and_then(|kind| th.git_letter(kind));
+        let taken = rw.depth * 2 + 2 + if rw.badge.is_empty() { 0 } else { rw.badge.width() + 1 } + 2;
+        let name = if letter.is_some() { cut(&rw.name, (list.width as usize).saturating_sub(taken)) } else { rw.name.clone() };
         match rw.open {
-            Some(open) => spans.push(Span::styled(format!("{} {}", if open { "▾" } else { "▸" }, rw.name), th.bold())),
+            Some(open) => spans.push(Span::styled(format!("{} {}", if open { "▾" } else { "▸" }, name), git.map_or(th.bold(), |kind| th.git(kind).patch(th.bold())))),
             None => {
-                let st = if cur.as_ref() == Some(&rw.path) { th.accent().patch(th.bold()) } else { Style::new() };
-                spans.push(Span::styled(format!("  {}", rw.name), st));
+                // (the file shown stays bold, in the colour of its change where it has one)
+                let st = match (cur.as_ref() == Some(&rw.path), git) {
+                    (true, Some(kind)) => th.git(kind).patch(th.bold()),
+                    (true, None) => th.accent().patch(th.bold()),
+                    (false, Some(kind)) => th.git(kind),
+                    (false, None) => Style::new(),
+                };
+                spans.push(Span::styled(format!("  {name}"), st));
                 if !rw.badge.is_empty() {
                     spans.push(Span::raw(" "));
                     spans.push(Span::styled(rw.badge.clone(), th.badge()));
                 }
             }
+        }
+        if let Some(letter) = letter {
+            spans.push(Span::styled(format!(" {letter}"), th.dim()));
         }
         let line = Line::from(spans);
         let line = if k == sel { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };

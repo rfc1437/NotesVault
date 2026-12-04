@@ -1636,7 +1636,21 @@ fn icon_menu(ui: &mut egui::Ui, icon: &str, tip: &str, p: &Pal, add: impl FnOnce
 }
 
 /// One row of the file tree.
-fn tree_row(ui: &mut egui::Ui, depth: usize, label: &str, badge: &str, folder: Option<bool>, selected: bool, p: &Pal) -> egui::Response {
+struct TreeRow<'a> {
+    depth: usize,
+    label: &'a str,
+    /// what a file that is no note is (`CANVAS`, `PDF`…); empty: nothing is shown
+    badge: &'a str,
+    /// a folder: open or not; none for a file
+    folder: Option<bool>,
+    selected: bool,
+    /// the colour of its name where git has a change for it (`Pal::git`: the file's own, or
+    /// for a folder that of a changed one, with changes below it); none: as every other name
+    git: Option<Color32>,
+}
+
+fn tree_row(ui: &mut egui::Ui, row: &TreeRow, p: &Pal) -> egui::Response {
+    let TreeRow { depth, label, badge, folder, selected, git } = *row;
     let w = ui.available_width();
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 27.0), Sense::click_and_drag());
     let painter = ui.painter();
@@ -1656,7 +1670,8 @@ fn tree_row(ui: &mut egui::Ui, depth: usize, label: &str, badge: &str, folder: O
         icons::draw(painter, Rect::from_center_size(Pos2::new(x0 + 4.0, r.center().y), Vec2::splat(16.0)), if open { "chev-down" } else { "chev-right" }, p.faint);
     }
     let tx = x0 + 18.0;
-    let color = if selected { p.text } else { p.text.gamma_multiply(0.88) };
+    // (the row that is selected is told by what is behind its name: that stays as it is)
+    let color = git.unwrap_or(if selected { p.text } else { p.text.gamma_multiply(0.88) });
     let galley = painter.layout_no_wrap(label.to_string(), FontId::proportional(14.5), color);
     let gw = galley.size().x;
     painter.with_clip_rect(r).galley(Pos2::new(tx, r.center().y - galley.size().y / 2.0), galley, color);
@@ -1675,6 +1690,8 @@ impl App {
         let cur = self.current();
         let tree = self.core.vault.tree();
         let Some(held) = tree.get(folder) else { return };
+        // (none where the vault is in no repository: every name as it always was)
+        let changes = self.core.git_changes();
         for f in &held.folders {
             let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if let Some((rel, buf)) = &self.renaming
@@ -1683,7 +1700,9 @@ impl App {
                     continue;
                 }
             let open = !self.core.ws.collapsed.contains(f);
-            let r = tree_row(ui, depth, &name, "", Some(open), false, p);
+            // a folder with changes below it, open or not: as a changed file
+            let git = changes.filter(|c| c.within(f)).map(|_| p.modified);
+            let r = tree_row(ui, &TreeRow { depth, label: &name, badge: "", folder: Some(open), selected: false, git }, p);
             if r.clicked() {
                 acts.push(Act::ToggleFolder(f.clone()));
             }
@@ -1737,7 +1756,8 @@ impl App {
                     continue;
                 }
             let sel = cur.as_ref() == Some(rel);
-            let r = tree_row(ui, depth, name, badge, None, sel, p);
+            let git = changes.and_then(|c| c.kind(rel)).map(|kind| p.git(kind));
+            let r = tree_row(ui, &TreeRow { depth, label: name, badge, folder: None, selected: sel, git }, p);
             if self.reveal.as_ref() == Some(rel) {
                 r.scroll_to_me(Some(Align::Center));
             }

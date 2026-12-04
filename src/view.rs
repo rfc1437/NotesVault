@@ -297,6 +297,7 @@ impl eframe::App for App {
                     LeftView::Bookmarks => {
                         let cur = self.current();
                         let marks: Vec<PathBuf> = self.core.marks();
+                        let changes = self.core.git_changes();
                         if marks.is_empty() {
                             ui.add_space(6.0);
                             ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
@@ -304,7 +305,8 @@ impl eframe::App for App {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for rel in marks {
                             let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                            let r = tree_row(ui, 0, &name, "", None, cur.as_ref() == Some(&rel), &p);
+                            let git = changes.and_then(|c| c.kind(&rel)).map(|kind| p.git(kind));
+                            let r = tree_row(ui, &TreeRow { depth: 0, label: &name, badge: "", folder: None, selected: cur.as_ref() == Some(&rel), git }, &p);
                             if r.clicked() {
                                 acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
                             }

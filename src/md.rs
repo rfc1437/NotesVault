@@ -12,6 +12,27 @@ pub struct Pal {
     pub faint: Color32,
     pub accent: Color32,
     pub code_bg: Color32,
+    /// how a file differs from the commit checked out (`Pal::git`): readable as text on
+    /// `bg`, `side` and `hover` in every theme
+    pub added: Color32,
+    pub modified: Color32,
+    pub deleted: Color32,
+    pub conflict: Color32,
+}
+
+impl Pal {
+    /// The colour of a change of this kind, wherever git's changes are shown (the file
+    /// tree, the git panel, a diff). A renamed file is shown as a modified one: it is in the
+    /// commit, and not as it is there.
+    pub fn git(&self, kind: notes_core::git::Kind) -> Color32 {
+        use notes_core::git::Kind;
+        match kind {
+            Kind::Added => self.added,
+            Kind::Modified | Kind::Renamed => self.modified,
+            Kind::Deleted => self.deleted,
+            Kind::Conflicted => self.conflict,
+        }
+    }
 }
 
 /// Built-in color themes (index stored in the settings).
@@ -42,7 +63,10 @@ pub fn pal(dark: bool) -> Pal {
         (_, true) => [0x1e1e1e, 0x262626, 0x363636, 0x363636, 0xdadada, 0xa3a3a3, 0x666666, 0x9b87f5, 0x2a2a2a],
         (_, false) => [0xffffff, 0xf6f6f6, 0xe0e0e0, 0xe9e9e9, 0x222222, 0x5c5c5c, 0xababab, 0x705dcf, 0xf3f3f3],
     };
-    Pal { bg: c(v[0]), side: c(v[1]), border: c(v[2]), hover: c(v[3]), text: c(v[4]), muted: c(v[5]), faint: c(v[6]), accent: accent.unwrap_or(c(v[7])), code_bg: c(v[8]) }
+    // added, modified, deleted, conflict: one set for the dark themes and one for the light
+    // ones, each readable on all of their backgrounds (`tests::the_git_colours_are_readable`)
+    let g: [u32; 4] = if dark { [0x7ee0a1, 0xf0c674, 0xff9a90, 0xf49ac1] } else { [0x116329, 0x7d4e00, 0xb3261e, 0x99286e] };
+    Pal { bg: c(v[0]), side: c(v[1]), border: c(v[2]), hover: c(v[3]), text: c(v[4]), muted: c(v[5]), faint: c(v[6]), accent: accent.unwrap_or(c(v[7])), code_bg: c(v[8]), added: c(g[0]), modified: c(g[1]), deleted: c(g[2]), conflict: c(g[3]) }
 }
 
 pub fn bold(r: RichText) -> RichText {
@@ -706,6 +730,33 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The colours of git's changes can be read as text in every theme, light and dark: on
+    /// the page, on the sidebars, and on a row that is selected or pointed at (WCAG: 4.5 to 1
+    /// for text, 3 to 1 at the least).
+    #[test]
+    fn the_git_colours_are_readable() {
+        let light = |c: Color32| {
+            let part = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        };
+        let contrast = |a: Color32, b: Color32| (light(a).max(light(b)) + 0.05) / (light(a).min(light(b)) + 0.05);
+        for (theme, title) in THEMES.iter().enumerate() {
+            set_theme(theme, None);
+            for dark in [true, false] {
+                let p = pal(dark);
+                for (name, colour) in [("added", p.added), ("modified", p.modified), ("deleted", p.deleted), ("conflict", p.conflict)] {
+                    for (on, least) in [(p.bg, 4.5), (p.side, 4.5), (p.hover, 3.0)] {
+                        assert!(contrast(colour, on) >= least, "{name} in {title} ({}): {:.1}", if dark { "dark" } else { "light" }, contrast(colour, on));
+                    }
+                }
+            }
+        }
+        set_theme(0, None);
+    }
 
     /// Nothing may be wider than the column: every element wraps long text.
     #[test]
