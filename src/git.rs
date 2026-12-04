@@ -26,6 +26,8 @@ pub(crate) struct GitUi {
     pub(crate) remote: Option<String>,
     /// the field that was asked for takes the keys with the next frame
     focus: bool,
+    /// the user is asked whether the merge is to be given up (`App::abort_merge_ui`)
+    pub(crate) abort: bool,
 }
 
 impl GitUi {
@@ -43,6 +45,10 @@ impl GitUi {
         use notes_core::git::Outcome;
         let tr = crate::i18n::tr;
         self.seen = n;
+        // (who makes the commits is asked for only while something waits for it)
+        if !matches!(outcome, Outcome::NeedsIdentity { .. }) {
+            self.who = None;
+        }
         self.note = match outcome {
             // (the message is the commit's now: the field is for the next, unless something
             // else was typed into it meanwhile)
@@ -50,7 +56,6 @@ impl GitUi {
                 if self.submitted.take().is_some_and(|submitted| submitted == self.message) {
                     self.message.clear();
                 }
-                self.who = None;
                 let done = tr("Committed {}.").replace("{}", &short);
                 Some(note.map_or(done.clone(), |note| format!("{done} {note}")))
             }
@@ -58,14 +63,13 @@ impl GitUi {
                 self.who = Some((name, email));
                 None
             }
-            Outcome::Identified => None,
             Outcome::Initialised => Some(tr("The vault is a git repository now.").to_string()),
             Outcome::RemoteSet => {
                 self.remote = None;
                 Some(tr("The remote is set.").to_string())
             }
-            // (told as an error, by the core)
-            Outcome::Failed(..) => None,
+            // (a failure is told as an error, by the core)
+            other => other.told(),
         };
     }
 }
@@ -111,6 +115,38 @@ fn summary(ui: &mut egui::Ui, state: &State, p: &Pal) {
 }
 
 impl App {
+    /// The question before a merge is given up, which says what is lost with it: asked from
+    /// the panel's button and from the palette.
+    pub(crate) fn abort_merge_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        if !self.git_ui.abort {
+            return;
+        }
+        // (the merge is over by other means meanwhile: nothing to ask)
+        if !self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) {
+            return self.git_ui.abort = false;
+        }
+        let modal = egui::Modal::new(Id::new("abort merge")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(bold(RichText::new(tr("Abort the merge?")).size(17.0)));
+            ui.add_space(8.0);
+            ui.label(tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost."));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(tr("Abort merge")).color(Color32::WHITE)).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
+                    acts.push(Act::Cmd(Command::GitAbortMerge));
+                    self.git_ui.abort = false;
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    self.git_ui.abort = false;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.git_ui.abort = false;
+        }
+    }
+
     /// What was read for a diff tab that is closed is let go: whenever the diff tabs that
     /// are open are others than before, in any pane or window, git is told which they are
     /// (and holds what it read for those alone, however many tabs show the same).
@@ -307,6 +343,7 @@ impl App {
         }
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
         let doing = self.core.git_doing();
+        let waits_merge = self.core.git.as_ref().and_then(|git| git.waits()) == Some(notes_core::git::Doing::Merge);
         summary(ui, state, p);
         let form = &mut self.git_ui;
         if let Some(note) = &form.note {
@@ -353,7 +390,7 @@ impl App {
             ui.add(egui::TextEdit::singleline(name).hint_text(tr("Your name")).desired_width(f32::INFINITY));
             ui.add(egui::TextEdit::singleline(email).hint_text(tr("Your e-mail address")).desired_width(f32::INFINITY));
             ui.label(RichText::new(tr("They are kept in this repository's settings.")).size(12.0).color(p.faint));
-            if ui.add_enabled(doing.is_none() && !name.trim().is_empty() && !email.trim().is_empty(), egui::Button::new(tr("Save and commit"))).clicked() {
+            if ui.add_enabled(doing.is_none() && !name.trim().is_empty() && !email.trim().is_empty(), egui::Button::new(tr(if waits_merge { "Save and merge" } else { "Save and commit" }))).clicked() {
                 acts.push(Act::Cmd(Command::GitIdentity { name: name.clone(), email: email.clone() }));
             }
         }
@@ -366,14 +403,30 @@ impl App {
         if std::mem::take(&mut form.focus) && form.remote.is_none() {
             field.request_focus();
         }
-        let ready = doing.is_none() && !repo.changes.is_empty() && !repo.merging && !form.message.trim().is_empty();
+        // (a merge that is going on is concluded by the commit, once no file is in conflict
+        // any more; it has a message of its own where none is typed)
+        let left = if repo.merging { repo.conflicts_outside.len() + repo.changes.files().iter().filter(|change| change.kind == notes_core::git::Kind::Conflicted).count() } else { 0 };
+        let ready = doing.is_none() && if repo.merging { left == 0 } else { !repo.changes.is_empty() && !form.message.trim().is_empty() };
         let keys = field.has_focus() && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
-        let button = ui.add_enabled(ready, egui::Button::new(tr(if doing == Some(notes_core::git::Doing::Commit) { "Committing…" } else { "Commit" })));
-        if (button.clicked() || keys) && ready {
+        let (mut commit, mut abort) = (false, false);
+        ui.horizontal(|ui| {
+            let label = if doing == Some(notes_core::git::Doing::Commit) {
+                "Committing…"
+            } else if repo.merging {
+                "Conclude merge"
+            } else {
+                "Commit"
+            };
+            commit = ui.add_enabled(ready, egui::Button::new(tr(label))).clicked();
+            abort = repo.merging && ui.add_enabled(doing.is_none(), egui::Button::new(tr("Abort merge"))).clicked();
+        });
+        if (commit || keys) && ready {
             form.note = None;
             form.submitted = Some(form.message.clone());
             acts.push(Act::Cmd(Command::GitCommit { message: form.message.clone() }));
         }
+        // (asked first: it is the one thing here that takes something away)
+        form.abort |= abort;
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         // only the rows in sight are laid out: the list may be a long one
@@ -383,7 +436,10 @@ impl App {
                     Row::Group { title, count } => group_row(ui, crate::i18n::tr(title), count, p),
                     Row::File { change, .. } => {
                         let r = change_row(ui, change, p);
-                        if r.clicked()
+                        // a file in conflict is marked as settled here, as it is saved
+                        if change.kind == notes_core::git::Kind::Conflicted && resolve_button(ui, r.rect, change, doing.is_none(), p) {
+                            acts.push(Act::Cmd(Command::GitResolve { rel: Some(change.rel.clone()), anyway: false }));
+                        } else if r.clicked()
                             && let Some(act) = open_change(change, ui.input(|i| i.modifiers.command))
                         {
                             acts.push(act);
@@ -419,6 +475,17 @@ fn change_row(ui: &mut egui::Ui, change: &FileChange, p: &Pal) -> egui::Response
         painter.text(Pos2::new(name.right() + 8.0, r.center().y), Align2::LEFT_CENTER, notes_core::paths::rel_str(folder), FontId::proportional(12.0), p.faint);
     }
     resp
+}
+
+/// "Mark resolved", at the right of the row `row` of a file in conflict: whether it was
+/// pressed (not while git is at something: `ready`).
+fn resolve_button(ui: &mut egui::Ui, row: Rect, change: &FileChange, ready: bool, p: &Pal) -> bool {
+    let text = ui.painter().layout_no_wrap(crate::i18n::tr("Mark resolved").to_string(), FontId::proportional(12.0), if ready { p.text } else { p.faint });
+    let r = Rect::from_min_max(Pos2::new(row.right() - text.size().x - 14.0, row.top() + 3.0), Pos2::new(row.right() - 2.0, row.bottom() - 3.0));
+    let resp = ui.interact(r, ui.id().with(("resolve", &change.rel)), Sense::click());
+    ui.painter().rect(r, 5.0, if resp.hovered() && ready { p.hover } else { p.side }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().galley(r.center() - text.size() / 2.0, text, p.text);
+    resp.clicked() && ready
 }
 
 /// A commit of a file's history: the first line of its message, and under it when it was

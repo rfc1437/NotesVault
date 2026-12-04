@@ -145,7 +145,8 @@ whether that is a limit of a terminal or something not built yet.
   counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch
   and the changed files of a vault in a repository; **Git: Show changes** in the palette
   shows it, `Enter` shows the changes of a file, `c` asks for a message and commits all
-  changes, `Enter` in a vault without a repository makes it one), the history of the file shown (its commits
+  changes, **Git: Merge upstream** merges the upstream, and while a merge is in progress `r`
+  marks the selected file as resolved, `c` concludes it and `A` aborts it after a question, `Enter` in a vault without a repository makes it one), the history of the file shown (its commits
   with date and author; **Git: Show file history**, `Enter` on a commit shows what it
   changed, on **Show more** it reads on). The changes of a file are a tab of their own, read
   as a page: `v` switches between one column and side by side (from 100 columns on; narrower,
@@ -730,6 +731,8 @@ Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline, Git
 | `Enter` | Open the entry (a tag: search for it) |
 | `t` | Open the note in a new tab |
 | `c` | Git: commit all changes (asks for the message) |
+| `r` | Git: mark the file selected as resolved |
+| `A` | Git: abort the merge (asks first) |
 
 ### Editor, normal mode
 

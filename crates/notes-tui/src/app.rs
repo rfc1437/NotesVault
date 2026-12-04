@@ -87,6 +87,8 @@ pub enum Question {
     /// put the snapshot `snap` (made at `ts`) in place of the note `rel`: the text `shown`,
     /// what the user saw of it when asked, and only that
     Restore { rel: PathBuf, snap: PathBuf, ts: i64, shown: Rc<String> },
+    /// give up the merge that is going on
+    AbortMerge,
 }
 
 /// Where an entry of a sidebar list leads.
@@ -1242,6 +1244,7 @@ impl App {
                     match q {
                         Question::RemoveProp(rel, key) => self.run(Command::SetProperty { rel, key, value: None }),
                         Question::Restore { rel, snap, ts, shown } => self.restore(rel, snap, ts, &shown),
+                        Question::AbortMerge => self.run(Command::GitAbortMerge),
                     }
                 }
                 return;
@@ -1428,6 +1431,16 @@ impl App {
             // (G14: where no message is kept, one the agent suggests is put into the prompt here)
             Act::GitCommit => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, field: Field::new(&self.git_message), error: None })),
             Act::GitRemote => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitRemote, field: Field::default(), error: None })),
+            // (the file selected in the git panel; the palette's entry is for the file shown)
+            Act::GitResolve => match self.git_selected() {
+                Some(rel) => self.run(Command::GitResolve { rel: Some(rel), anyway: false }),
+                None => self.note(tr("No file is shown.").to_string()),
+            },
+            // (never given up without the question: it is the one thing that takes something
+            // away. Where no merge is known of, that is said, and git is asked nothing: one
+            // that another program began since the repository was read is not given up unseen)
+            Act::GitAbort if self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => self.overlay = Some(Overlay::Ask(Question::AbortMerge)),
+            Act::GitAbort => self.note(tr("No merge is in progress.").to_string()),
             Act::OpenChanged => match self.core.ws.tab() {
                 Tab::Diff { rel, .. } => self.run(Command::Open { rel, new_tab: false }),
                 _ => self.note(tr("No changes of a file are shown.").to_string()),

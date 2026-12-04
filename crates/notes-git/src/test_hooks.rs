@@ -15,9 +15,9 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// How often each test's app was woken and has not taken a frame for it yet. `Core::wake`
 /// is a plain function, called on the worker's thread: each test has one of its own
 /// (`WAKES`), so that no test is woken by the worker of another.
-static WOKEN: [(Mutex<usize>, Condvar); 64] = [const { (Mutex::new(0), Condvar::new()) }; 64];
+static WOKEN: [(Mutex<usize>, Condvar); 128] = [const { (Mutex::new(0), Condvar::new()) }; 128];
 #[rustfmt::skip]
-const WAKES: [fn(); 64] = [
+const WAKES: [fn(); 128] = [
     wake::<0>, wake::<1>, wake::<2>, wake::<3>, wake::<4>, wake::<5>, wake::<6>, wake::<7>,
     wake::<8>, wake::<9>, wake::<10>, wake::<11>, wake::<12>, wake::<13>, wake::<14>, wake::<15>,
     wake::<16>, wake::<17>, wake::<18>, wake::<19>, wake::<20>, wake::<21>, wake::<22>, wake::<23>,
@@ -26,6 +26,14 @@ const WAKES: [fn(); 64] = [
     wake::<40>, wake::<41>, wake::<42>, wake::<43>, wake::<44>, wake::<45>, wake::<46>, wake::<47>,
     wake::<48>, wake::<49>, wake::<50>, wake::<51>, wake::<52>, wake::<53>, wake::<54>, wake::<55>,
     wake::<56>, wake::<57>, wake::<58>, wake::<59>, wake::<60>, wake::<61>, wake::<62>, wake::<63>,
+    wake::<64>, wake::<65>, wake::<66>, wake::<67>, wake::<68>, wake::<69>, wake::<70>, wake::<71>,
+    wake::<72>, wake::<73>, wake::<74>, wake::<75>, wake::<76>, wake::<77>, wake::<78>, wake::<79>,
+    wake::<80>, wake::<81>, wake::<82>, wake::<83>, wake::<84>, wake::<85>, wake::<86>, wake::<87>,
+    wake::<88>, wake::<89>, wake::<90>, wake::<91>, wake::<92>, wake::<93>, wake::<94>, wake::<95>,
+    wake::<96>, wake::<97>, wake::<98>, wake::<99>, wake::<100>, wake::<101>, wake::<102>, wake::<103>,
+    wake::<104>, wake::<105>, wake::<106>, wake::<107>, wake::<108>, wake::<109>, wake::<110>, wake::<111>,
+    wake::<112>, wake::<113>, wake::<114>, wake::<115>, wake::<116>, wake::<117>, wake::<118>, wake::<119>,
+    wake::<120>, wake::<121>, wake::<122>, wake::<123>, wake::<124>, wake::<125>, wake::<126>, wake::<127>,
 ];
 /// The next of `WAKES` that no test has yet.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -124,4 +132,37 @@ pub(crate) fn commit_with(repo: &Repository, message: &str, time: i64) -> git2::
     let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
     let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
     repo.commit(Some("HEAD"), &at(time), &at(time), message, &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
+}
+
+/// The branch `trunk` of `repo` follows `origin/trunk` from now on, of which the commit
+/// `at` was fetched (written down as a fetch does it: no remote is asked).
+pub(crate) fn fetched(repo: &Repository, at: git2::Oid) {
+    if repo.find_remote("origin").is_err() {
+        repo.remote("origin", "https://example.invalid/notes.git").unwrap();
+    }
+    repo.reference("refs/remotes/origin/trunk", at, true, "fetched").unwrap();
+    let mut config = repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+    config.set_str("branch.trunk.remote", "origin").unwrap();
+    config.set_str("branch.trunk.merge", "refs/heads/trunk").unwrap();
+}
+
+/// The branch `trunk` of the repository in `dir` has an upstream from now on, of which a
+/// commit was fetched that the branch does not have: the commit checked out, with the file
+/// at `rel` holding `text`.
+pub fn upstream_with(dir: &Path, rel: &str, text: &str) {
+    own_settings();
+    let repo = Repository::open(dir).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let mut tree = git2::build::TreeUpdateBuilder::new();
+    tree.upsert(rel, repo.blob(text.as_bytes()).unwrap(), git2::FileMode::Blob);
+    let tree = repo.find_tree(tree.create_updated(&repo, &parent.tree().unwrap()).unwrap()).unwrap();
+    fetched(&repo, repo.commit(None, &at(0), &at(0), "theirs", &tree, &[&parent]).unwrap());
+}
+
+/// Who makes the commits is written down for the repository in `dir`.
+pub fn known(dir: &Path) {
+    own_settings();
+    let mut config = Repository::open(dir).unwrap().config().unwrap().open_level(git2::ConfigLevel::Local).unwrap();
+    config.set_str("user.name", "Test").unwrap();
+    config.set_str("user.email", "test@example.invalid").unwrap();
 }

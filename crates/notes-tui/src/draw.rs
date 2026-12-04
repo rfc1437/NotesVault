@@ -1482,6 +1482,7 @@ fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
     let (title, text, yes) = match q {
         Question::RemoveProp(rel, key) => ("Remove property", tr("Remove the property “{}” of “{}”?").replacen("{}", key, 1).replacen("{}", &rel_str(rel), 1), "Remove"),
         Question::Restore { rel, ts, .. } => ("File recovery", tr("Put the snapshot of {} in place of “{}”? What the note holds now is replaced.").replacen("{}", &notes_core::snapshots::fmt_ts(*ts), 1).replacen("{}", &rel_str(rel), 1), "Restore"),
+        Question::AbortMerge => ("Abort the merge?", tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost.").to_string(), "Abort merge"),
     };
     let text = vec![
         Line::raw(text),

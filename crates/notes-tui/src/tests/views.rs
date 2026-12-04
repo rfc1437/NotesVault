@@ -1196,3 +1196,108 @@ fn a_commit_is_made_from_the_git_panel() {
     let s = screen(&app);
     assert!(s.contains("main") && s.contains("A Welcome.md") && plain.vault().join(".git").is_dir(), "{s}");
 }
+
+/// A merge is begun from the palette and settled from the git panel. Where it stops at a
+/// conflict, the panel says so and names its keys: `r` marks the file selected as settled
+/// (not while it holds git's marks), `c` concludes the merge with a commit — with git's
+/// message where none is typed — and `A` gives it up, after a question that says what is
+/// lost. The note that is shown holds what the merge wrote.
+#[test]
+fn a_merge_is_settled_from_the_git_panel() {
+    use crate::app::Question;
+    use crate::pick::{Ask, Prompt};
+    use notes_git::test_hooks::{commit, init, known, upstream_with};
+    let (d, _) = app("gitmerge", &[("Welcome.md", "w\n")], 140, 30);
+    let at = d.vault().join("Welcome.md");
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    upstream_with(&d.vault(), "Welcome.md", "theirs\n");
+    fs::write(&at, "ours\n").unwrap();
+    commit(&d.vault());
+    let (mut app, woken) = with_git(&d, 140, 30);
+    // the worker did what was asked, and the repository is read again
+    let done = |app: &mut App| {
+        for _ in 0..2 {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    let said = |app: &App, text: &str, error: bool| app.msg.as_ref().is_some_and(|m| m.error == error && m.text.contains(text));
+
+    typ(&mut app, ":git: merge upstream<Enter>");
+    assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Merge));
+    done(&mut app);
+    assert!(said(&app, "The merge stopped: 1 files conflict", false), "{:?}", app.msg);
+    typ(&mut app, ":git: show<Enter>");
+    let s = screen(&app);
+    assert!(s.contains("A merge is in progress.") && s.contains("r: mark resolved") && s.contains("Conflicts") && s.contains("<<<<<<<"), "{s}");
+
+    // given up: asked first, and nothing is done where the answer is no
+    typ(&mut app, "A");
+    assert_eq!(app.overlay, Some(Overlay::Ask(Question::AbortMerge)));
+    let s = screen(&app);
+    assert!(s.contains("Abort the merge?") && s.contains("is lost"), "{s}");
+    typ(&mut app, "n");
+    assert!(app.overlay.is_none() && app.core.git_doing().is_none() && d.vault().join(".git/MERGE_HEAD").exists());
+    typ(&mut app, ":git: abort merge<Enter>");
+    assert_eq!(app.overlay, Some(Overlay::Ask(Question::AbortMerge)), "asked from the palette as well");
+    typ(&mut app, "y");
+    done(&mut app);
+    assert!(said(&app, "The merge was aborted.", false) && !d.vault().join(".git/MERGE_HEAD").exists(), "{:?}", app.msg);
+    let s = screen(&app);
+    assert!(fs::read_to_string(&at).unwrap() == "ours\n" && s.contains("ours") && !s.contains("<<<<<<<") && !s.contains("r: mark resolved"), "{s}");
+    // (no merge that is known of: said, and git is asked nothing — one that another
+    // program began since the repository was read is not given up without the question)
+    typ(&mut app, ":git: abort merge<Enter>");
+    assert!(app.overlay.is_none() && app.core.git_doing().is_none() && said(&app, "No merge is in progress", false), "{:?}", app.msg);
+
+    // merged again, and settled: not while the file holds the marks of both sides
+    typ(&mut app, ":git: merge upstream<Enter>");
+    done(&mut app);
+    typ(&mut app, ":git: show<Enter>r");
+    woken.wait();
+    app.tick(Instant::now());
+    assert!(said(&app, "conflict markers", true), "{:?}", app.msg);
+    fs::write(&at, "ours and theirs\n").unwrap();
+    typ(&mut app, "r");
+    done(&mut app);
+    assert!(said(&app, "is marked as resolved", false) && !screen(&app).contains("Conflicts"), "{:?}\n{}", app.msg, screen(&app));
+
+    // concluded by the commit, with git's message where none is typed
+    typ(&mut app, "c");
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, .. }))) && screen(&app).contains("Concludes the merge"), "{}", screen(&app));
+    typ(&mut app, "<Enter>");
+    done(&mut app);
+    assert!(said(&app, "Committed ", false) && !d.vault().join(".git/MERGE_HEAD").exists(), "{:?}", app.msg);
+    let s = screen(&app);
+    assert!(!s.contains("A merge is in progress.") && s.contains("No changes since the last"), "{s}");
+}
+
+/// A note that is read keeps its tab and its place through a merge that changes it: the
+/// page is the merged text, at the row it was scrolled to.
+#[test]
+fn a_note_keeps_its_place_through_a_merge() {
+    use notes_git::test_hooks::{commit, init, known, upstream_with};
+    let long = |last: &str| (1..=120).map(|n| format!("line {n}\n\n")).collect::<String>() + last;
+    let (d, _) = app("gitmerge-place", &[("Welcome.md", &long("the end\n"))], 100, 20);
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    upstream_with(&d.vault(), "Welcome.md", &long("the end, theirs\n"));
+    let (mut app, woken) = with_git(&d, 100, 20);
+    typ(&mut app, "<C-d><C-d>");
+    let (tab, row) = (app.core.ws.tab(), app.view().scroll);
+    assert!(row > 10 && tab == Tab::Note("Welcome.md".into()), "{row}");
+
+    typ(&mut app, ":git: merge upstream<Enter>");
+    for _ in 0..2 {
+        woken.wait();
+        app.tick(Instant::now());
+    }
+    assert!(app.msg.as_ref().is_some_and(|m| !m.error && m.text.starts_with("Updated to ")), "{:?}", app.msg);
+    assert_eq!((app.core.ws.tab(), app.view().scroll), (tab, row));
+    assert!(app.core.vault.note(Path::new("Welcome.md")).is_some_and(|note| note.text.ends_with("the end, theirs\n")));
+    typ(&mut app, "G");
+    assert!(screen(&app).contains("the end, theirs"), "{}", screen(&app));
+}

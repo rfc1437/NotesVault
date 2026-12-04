@@ -28,6 +28,14 @@ pub(crate) enum Job {
     /// commit all of the vault in `folder` with `message`, as made at the second `now`
     /// (`crate::repo::commit`)
     Commit { folder: PathBuf, visit: u64, message: String, now: i64 },
+    /// merge the upstream of the branch checked out into it, as done at the second `now`
+    /// (`crate::repo::merge`)
+    Merge { folder: PathBuf, visit: u64, now: i64 },
+    /// the file at `rel`, which is in conflict, is settled as it is on disk
+    /// (`crate::repo::resolve`)
+    Resolve { folder: PathBuf, visit: u64, rel: PathBuf, anyway: bool },
+    /// the merge that is going on is given up (`crate::repo::abort`)
+    Abort { folder: PathBuf, visit: u64 },
     /// git is told who makes the commits of the repository (`crate::repo::identify`)
     Identify { folder: PathBuf, visit: u64, name: String, email: String },
     /// the vault's folder is made a repository (`crate::repo::init`)
@@ -62,6 +70,13 @@ impl Job {
                 let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
                 Some(Done::Changed { visit, doing: Doing::Commit, made, who })
             }
+            Job::Merge { folder, visit, now } => {
+                let made = crate::repo::merge(&folder, now);
+                let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
+                Some(Done::Changed { visit, doing: Doing::Merge, made, who })
+            }
+            Job::Resolve { folder, visit, rel, anyway } => Some(Done::Changed { visit, doing: Doing::Resolve, made: crate::repo::resolve(&folder, &rel, anyway), who: Default::default() }),
+            Job::Abort { folder, visit } => Some(Done::Changed { visit, doing: Doing::Abort, made: crate::repo::abort(&folder), who: Default::default() }),
             // (`who`: what was given, which is asked for again where it was not taken)
             Job::Identify { folder, visit, name, email } => Some(Done::Changed { visit, doing: Doing::Identity, made: crate::repo::identify(&folder, &name, &email).map(|()| Outcome::Identified), who: (name, email) }),
             Job::Init { folder, visit } => Some(Done::Changed { visit, doing: Doing::Init, made: crate::repo::init(&folder).map(|()| Outcome::Initialised), who: Default::default() }),

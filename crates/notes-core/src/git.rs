@@ -66,6 +66,9 @@ impl State {
                 if repo.merging {
                     lines.push(said(Tone::Warn, tr("A merge is in progress.")));
                 }
+                if !repo.conflicts_outside.is_empty() {
+                    lines.push((Tone::Warn, format!("{} {}", tr("Conflicts outside the vault, to settle with your git tool:"), repo.conflicts_outside.join(", "))));
+                }
                 if repo.lfs {
                     lines.push(said(Tone::Warn, tr("This repository uses Git LFS, which the app does not support: files kept with it cannot be committed here.")));
                 }
@@ -107,6 +110,10 @@ pub struct Repo {
     /// a merge was begun and is not concluded: the files that conflict are among `changes`
     /// (`Kind::Conflicted`), and the next commit concludes it
     pub merging: bool,
+    /// files in conflict that are not the vault's (a merge is of the whole repository): by
+    /// their paths in the repository, as git has them. They are settled with a git tool,
+    /// and the merge is not concluded before.
+    pub conflicts_outside: Vec<String>,
     /// the files of the vault that are not as the commit checked out holds them
     pub changes: Changes,
 }
@@ -559,6 +566,12 @@ pub enum Doing {
     Identity,
     Init,
     Remote,
+    /// the branch it follows is merged into the branch checked out
+    Merge,
+    /// a file that was in conflict is marked as settled
+    Resolve,
+    /// a merge that was begun is given up
+    Abort,
 }
 
 /// What became of the last thing git did that changes the repository (`Host::outcome`).
@@ -576,8 +589,39 @@ pub enum Outcome {
     Initialised,
     /// the remote `origin` is set
     RemoteSet,
+    /// the branch has all its upstream has: nothing to merge
+    UpToDate,
+    /// the branch had nothing of its own, and stands at its upstream's commit now (`from`:
+    /// where it stood, none for a branch that had no commit; both by their short names)
+    FastForwarded { from: Option<String>, to: String },
+    /// the two were merged, and the merge committed
+    Merged { id: String, short: String },
+    /// the merge stopped at files both sides changed: this many, with both sides marked in
+    /// them. It is going on (`Repo::merging`) until it is concluded by a commit or given up.
+    Conflicts { files: usize },
+    /// the file is marked as settled
+    Resolved { rel: PathBuf },
+    /// the merge was given up: the vault is as the last commit has it
+    Aborted,
     /// it could not be done, and nothing was changed by it (`Doing`: what)
     Failed(Doing, Problem),
+}
+
+impl Outcome {
+    /// What is said of a merge and its steps where they went well, in the language of the
+    /// interface; none for the others, which the frontends say with what they do for them.
+    pub fn told(&self) -> Option<String> {
+        use crate::i18n::tr;
+        Some(match self {
+            Outcome::UpToDate => tr("Up to date: there is nothing to merge.").to_string(),
+            Outcome::FastForwarded { to, .. } => tr("Updated to {}.").replace("{}", to),
+            Outcome::Merged { short, .. } => tr("Merged: {}.").replace("{}", short),
+            Outcome::Conflicts { files } => tr("The merge stopped: {} files conflict. Settle each and mark it resolved, then conclude the merge; or abort it.").replace("{}", &files.to_string()),
+            Outcome::Resolved { rel } => tr("“{}” is marked as resolved.").replace("{}", &crate::paths::rel_str(rel)),
+            Outcome::Aborted => tr("The merge was aborted.").to_string(),
+            _ => return None,
+        })
+    }
 }
 
 /// The title a failure of this is told under, in English (a key of `crate::i18n::tr`).
@@ -587,6 +631,9 @@ pub fn failure_title(doing: Doing) -> &'static str {
         Doing::Identity => "The name and e-mail address could not be written down.",
         Doing::Init => "The repository could not be made.",
         Doing::Remote => "The remote could not be set.",
+        Doing::Merge => "Nothing was merged.",
+        Doing::Resolve => "The file was not marked as resolved.",
+        Doing::Abort => "The merge could not be aborted.",
     }
 }
 
@@ -646,8 +693,25 @@ pub trait Host: std::any::Any {
     fn init(&mut self, core: &Core);
     /// The remote `origin` of the repository is at `url` from now on.
     fn set_remote(&mut self, core: &Core, url: String);
+    /// Merge the branch that the branch checked out follows into it (`Repo::upstream`): by
+    /// moving the branch on where it has nothing of its own, else by a merge, which is
+    /// committed where the two do not conflict and left to the user to settle where they
+    /// do. Only from a vault without changes; the caller has saved what was typed
+    /// (`Core::git_merge`).
+    fn merge(&mut self, core: &Core);
+    /// The file at `rel` of the vault, which a merge left in conflict, is settled as it
+    /// is on disk (gone: by its being gone). Not while it still holds the marks of the two
+    /// sides, unless `anyway`.
+    fn resolve(&mut self, core: &Core, rel: PathBuf, anyway: bool);
+    /// Give up the merge that is going on: the files it changed are as the last commit has
+    /// them again, whatever was done to them since. The one thing that takes something
+    /// away: asked of the user before (the frontends').
+    fn abort_merge(&mut self, core: &Core);
     /// What of those is being done.
     fn doing(&self) -> Option<Doing>;
+    /// What waits for the user to say who makes the commits (`Outcome::NeedsIdentity`): a
+    /// commit or a merge, which is gone on with once that is written down.
+    fn waits(&self) -> Option<Doing>;
     /// What became of the last of those, and which one it was: another number with each.
     fn outcome(&self) -> Option<&(u64, Outcome)>;
 }
@@ -678,11 +742,36 @@ impl Core {
         if self.git.as_ref().is_none_or(|git| git.state().repo().is_none()) {
             return out.push(refused("This vault is not a git repository."));
         }
-        if message.trim().is_empty() {
+        // (a merge that is concluded has a message of its own, where none is given)
+        let merging = self.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging);
+        if message.trim().is_empty() && !merging {
             return out.push(refused("A commit needs a message that says what changed."));
         }
         if self.git_save_first(docs, out) {
             self.with_git(|host, c| host.commit(c, message));
+        }
+    }
+
+    /// Merge the upstream of the branch checked out into it (`Command::GitMerge`), after all
+    /// that is typed is saved: the merge changes files of the vault, and what was typed
+    /// into one of them would stand against it.
+    pub(crate) fn git_merge(&mut self, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if self.git.as_ref().is_none_or(|git| git.state().repo().is_none()) {
+            return out.push(problem_effect(Doing::Merge, &Problem::Other(crate::i18n::tr("This vault is not a git repository.").to_string())));
+        }
+        if self.git_save_first(docs, out) {
+            self.with_git(|host, c| host.merge(c));
+        }
+    }
+
+    /// Mark the file at `rel` (none: the one the active tab is about) as settled, after all
+    /// that is typed is saved: it is settled as it is on disk.
+    pub(crate) fn git_resolve(&mut self, rel: Option<PathBuf>, anyway: bool, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        let Some(rel) = rel.or_else(|| self.git_file()) else {
+            return out.push(problem_effect(Doing::Resolve, &Problem::Other(crate::i18n::tr("No file is shown.").to_string())));
+        };
+        if self.git_save_first(docs, out) {
+            self.with_git(|host, c| host.resolve(c, rel, anyway));
         }
     }
 

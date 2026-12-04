@@ -634,3 +634,135 @@ fn a_commit_waits_for_a_cell_that_is_being_typed() {
     drop(app);
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A merge is begun from the palette and settled from the git panel. Where it stops at a
+/// conflict, the panel says so and lists the file in conflict at its top, with "Mark
+/// resolved" on its row (not taken while the file holds git's marks); the commit button
+/// concludes the merge once nothing is in conflict, and "Abort merge" asks first, saying
+/// what is lost. The note that is shown holds what the merge wrote, and after the merge is
+/// given up what the last commit has, in its tab.
+#[test]
+fn a_merge_is_settled_from_the_git_panel() {
+    use notes_git::test_hooks::{known, upstream_with};
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-merge-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    init(&vault.0);
+    known(&vault.0);
+    commit(&vault.0);
+    upstream_with(&vault.0, "Welcome.md", "theirs\n");
+    fs::write(vault.0.join("Welcome.md"), "ours\n").unwrap();
+    commit(&vault.0);
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    let texts = |app: &mut App| painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    let click = |app: &mut App, label: &str| {
+        let mut acts = vec![];
+        click_label(&ctx, label, |ui| app.git_view(ui, &p, &mut acts));
+        acts
+    };
+    // a click in the question that is asked before a merge is given up
+    let answer = |app: &mut App, label: &str| {
+        let mut acts = vec![];
+        assert!(click_label(&ctx, label, |ui| app.abort_merge_ui(ui.ctx(), &mut acts)), "“{label}” is not asked");
+        acts
+    };
+    // the worker did what was asked, and the repository is read again
+    let done = |app: &mut App| {
+        for _ in 0..2 {
+            woken.wait();
+            frame(app);
+        }
+    };
+    let note = |app: &App| app.core.vault.note(Path::new("Welcome.md")).map(|note| note.text.clone()).unwrap_or_default();
+    for name in ["Git: Merge upstream", "Git: Mark file resolved", "Git: Mark file resolved (keep conflict markers)", "Git: Abort merge"] {
+        assert!(commands().iter().any(|(n, _, _)| *n == name), "{name} is not in the palette");
+    }
+    app.apply(Act::Cmd(Command::Open { rel: "Welcome.md".into(), new_tab: false }), &ctx);
+    app.apply(Act::RightView(RightView::Git), &ctx);
+    assert!(!texts(&mut app).iter().any(|t| t == "Abort merge" || t == "Mark resolved"));
+
+    app.apply(Act::Cmd(Command::GitMerge), &ctx);
+    assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Merge));
+    done(&mut app);
+    let shown = texts(&mut app);
+    for text in ["A merge is in progress.", "Conflicts", "Mark resolved", "Conclude merge", "Abort merge"] {
+        assert!(shown.iter().any(|t| t == text), "{text}: {shown:?}");
+    }
+    assert!(shown.iter().any(|t| t.starts_with("The merge stopped: 1 files conflict")), "{shown:?}");
+    assert!(note(&app).contains("<<<<<<<") && app.tab() == Tab::Note("Welcome.md".into()), "the note shown holds both sides: {}", note(&app));
+    assert!(click(&mut app, "Conclude merge").is_empty(), "not with a conflict left");
+
+    // given up: asked first, and nothing is done where the answer is no
+    assert!(click(&mut app, "Abort merge").is_empty() && app.git_ui.abort);
+    assert!(answer(&mut app, "Cancel").is_empty() && !app.git_ui.abort);
+    app.apply(Act::GitAbortAsk, &ctx);
+    assert!(app.git_ui.abort, "asked from the palette as well");
+    let acts = answer(&mut app, "Abort merge");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitAbortMerge)]) && !app.git_ui.abort);
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    done(&mut app);
+    let shown = texts(&mut app);
+    assert!(shown.iter().any(|t| t == "The merge was aborted.") && !shown.iter().any(|t| t == "Abort merge" || t == "A merge is in progress."), "{shown:?}");
+    assert_eq!((fs::read_to_string(vault.0.join("Welcome.md")).unwrap().as_str(), note(&app).as_str(), app.tab()), ("ours\n", "ours\n", Tab::Note("Welcome.md".into())));
+    // (no merge that is known of: said, and git is asked nothing — one that another
+    // program began since the repository was read is not given up without the question)
+    app.apply(Act::GitAbortAsk, &ctx);
+    assert!(!app.git_ui.abort && app.core.git_doing().is_none() && app.error.take().is_some_and(|e| e.0.contains("No merge is in progress")));
+
+    // merged again, and settled: not while the file holds the marks of both sides
+    app.apply(Act::Cmd(Command::GitMerge), &ctx);
+    done(&mut app);
+    let acts = click(&mut app, "Mark resolved");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitResolve { rel: Some(rel), anyway: false })] if rel == Path::new("Welcome.md")), "and the file's changes are not opened");
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    woken.wait();
+    frame(&mut app);
+    assert!(app.error.take().is_some_and(|e| e.0.contains("conflict markers")));
+    // what is typed into the note settles it, saved first
+    app.apply(Act::Cmd(Command::SetText { rel: "Welcome.md".into(), text: "ours and theirs\n".into() }), &ctx);
+    click(&mut app, "Mark resolved").into_iter().for_each(|act| app.apply(act, &ctx));
+    done(&mut app);
+    let shown = texts(&mut app);
+    assert!(shown.iter().any(|t| t.contains("is marked as resolved")) && !shown.iter().any(|t| t == "Mark resolved" || t == "Conflicts"), "{shown:?}");
+    assert_eq!(fs::read_to_string(vault.0.join("Welcome.md")).unwrap(), "ours and theirs\n");
+
+    // concluded by the commit, with git's message where none is typed
+    let acts = click(&mut app, "Conclude merge");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitCommit { message })] if message.is_empty()));
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    done(&mut app);
+    let shown = texts(&mut app);
+    assert!(shown.iter().any(|t| t.starts_with("Committed ")) && shown.iter().any(|t| t == "Commit") && !shown.iter().any(|t| t == "A merge is in progress."), "{shown:?}");
+    assert!(!vault.0.join(".git/MERGE_HEAD").exists() && app.error.is_none(), "{:?}", app.error);
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A merge that needs a commit, where git does not know who commits: the panel asks, and
+/// its button says that the merge goes on.
+#[test]
+fn a_merge_that_waits_for_who_makes_it_says_so() {
+    use notes_git::test_hooks::upstream_with;
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-merge-who-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    init(&vault.0);
+    commit(&vault.0);
+    upstream_with(&vault.0, "Theirs.md", "theirs\n");
+    fs::write(vault.0.join("Ours.md"), "ours\n").unwrap();
+    commit(&vault.0);
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    app.apply(Act::Cmd(Command::GitMerge), &ctx);
+    woken.wait();
+    frame(&mut app);
+    let shown: Vec<String> = painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect();
+    assert!(shown.iter().any(|t| t == "Save and merge") && !shown.iter().any(|t| t == "Save and commit"), "{shown:?}");
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}

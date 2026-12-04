@@ -820,7 +820,7 @@ impl App {
     fn web_covered(&self, ctx: &egui::Context) -> bool {
         (self.core.vault.root.is_none() || self.manage)
             || (self.settings || self.help || self.release_notes || self.debug_info || self.devtools || self.quit_ask)
-            || (self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some() || self.error.is_some() || self.core.vault.watch_error().is_some())
+            || (self.palette.is_some() || self.slides.is_some() || self.confirm_delete.is_some() || self.git_ui.abort || self.error.is_some() || self.core.vault.watch_error().is_some())
             || !(self.core.vault.conflicts().is_empty() && self.link_choices.is_empty())
             || egui::Popup::is_any_open(ctx)
     }

@@ -287,6 +287,8 @@ enum Act {
     /// the git panel is shown, with its message field (`false`) or the field of the
     /// remote's address (`true`) to type into
     GitAsk(bool),
+    /// the user is asked whether the merge that is going on is to be given up
+    GitAbortAsk,
     /// show a file in the file list (open its folders, scroll to it)
     Reveal(PathBuf),
     ToggleStacked,
@@ -367,6 +369,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("Git: Show changes", String::new(), Act::RightView(RightView::Git)),
         ("Git: Commit…", String::new(), Act::GitAsk(false)),
         ("Git: Set remote…", String::new(), Act::GitAsk(true)),
+        ("Git: Abort merge", String::new(), Act::GitAbortAsk),
         ("Git: Show file history", String::new(), Act::RightView(RightView::History)),
         ("Toggle light/dark mode", String::new(), Act::ToggleTheme),
         ("Open online documentation", String::new(), Act::Menu("docs")),
@@ -1452,6 +1455,11 @@ impl App {
                 (self.right, self.right_view) = (true, RightView::Git);
                 self.git_ui.ask(remote);
             }
+            // (never given up without the question. Where no merge is known of, that is
+            // said, and git is asked nothing: one that another program began since the
+            // repository was read is not given up unseen)
+            Act::GitAbortAsk if self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => self.git_ui.abort = true,
+            Act::GitAbortAsk => self.error = Some((crate::i18n::tr("No merge is in progress.").to_string(), None)),
             Act::Reveal(rel) => {
                 for a in rel.ancestors().skip(1) {
                     self.core.ws.collapsed.remove(a);

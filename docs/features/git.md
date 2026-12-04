@@ -49,7 +49,8 @@ At the top it says where the repository stands:
 - the branch that is checked out, or that none is (a detached HEAD)
 - the branch it follows on the remote, with `↑` the number of commits you have that the
   remote has not, and `↓` the number the remote has that you have not
-- that a merge is in progress, while one is
+- that a merge is in progress, while one is, and which files outside the vault it left in
+  conflict (in a vault that is a folder of a larger repository)
 
 Below are the changed files, in groups: **Conflicts**, **Changes** (changed and renamed
 files), **Added** and **Deleted**. A group without files is not shown. Each file has the
@@ -95,8 +96,8 @@ renamed or deleted, exactly as the panel lists them. There is no staging of sing
   programs for git.
 
 A commit is not made, and the app says why, when the message is empty, when nothing
-changed, while another git program is working on the repository, while a merge or another
-git operation is unfinished (finish it with your git tool; merges in the app come later), and
+changed, while another git program is working on the repository, while a git operation other than a
+merge is unfinished (a rebase, a revert, a cherry-pick: finish it with your git tool), and
 while no branch is checked out (a detached HEAD: a commit made then would belong to no
 branch), and while a file of the vault has a conflict that is not settled (also one left by
 a stash or cherry-pick: the file holds both sides, and is not committed like that). A commit that is not made changes nothing, also not what you staged with another
@@ -109,11 +110,14 @@ then, your commit stands and the app says that the list could not be brought up 
 other git tools then show the committed files as staged, and nothing is lost. A file that
 another program staged while your commit was made keeps what that program staged.
 
+While a merge is in progress, the commit [concludes it](#conclude-the-merge).
+
 ### Your name and e-mail address
 
 A commit says who made it. Git takes the name and e-mail address from its own settings.
 Where it has none, the panel asks for them once and writes them to **this repository's**
-settings (not to your user-wide git settings), then makes the commit.
+settings (not to your user-wide git settings), then makes the commit. A merge that needs a
+commit asks the same way.
 
 ### Start a repository
 
@@ -129,6 +133,117 @@ While a repository has no remote, the panel says so and **Set remote…** (also
 **Git: Set remote…** in the palette) takes the address of one, which is kept as `origin`.
 Only `https://` addresses are taken in this version; SSH remotes are not supported yet.
 Nothing is sent or fetched here: that comes with a later version.
+
+## Merge
+
+**Git: Merge upstream** in the command palette merges the branch your branch follows (its
+upstream, `origin/main` for example, as it was last fetched) into the branch that is checked
+out. Nothing is fetched by it: it merges what the repository already has of the remote.
+
+What happens depends on how the two branches stand:
+
+- **Up to date**: your branch has everything the upstream has. Nothing is done.
+- **Fast-forward**: your branch has no commits of its own. It is moved on to the upstream's
+  commit and the files are brought up to date. No commit is made.
+- **Merge**: both have commits of their own. Where the changes of the two do not touch the
+  same lines, they are merged and the merge is committed at once, with both as its parents
+  and git's usual message (`Merge remote-tracking branch 'origin/main'`).
+- **Conflicts**: where both changed the same lines, the merge stops and waits for you:
+  see below.
+
+A merge **starts only from a vault without changes**: commit first. That way a merge can
+always be taken back whole, and nothing you typed stands in its way. What you typed and had
+not saved is saved first, and counts as a change. The merge is also not begun, and nothing
+is changed, when:
+
+- no branch is checked out, the branch follows none, or nothing was fetched of it yet
+  (the app says which)
+- a merge or another git operation is unfinished, or a file is already in conflict
+- the two branches share no history
+- a file the merge would write holds something the repository does not have: changes of
+  its own, staged or not, or — where the merge brings a new file — a file git does not know
+  (also one your `.gitignore` names) in its place. The app names it. No file is ever
+  written over by a merge. The files a merge writes are those that differ between your
+  last commit and the merged result; a file both sides changed in the same way is not
+  one of them, and may have changes.
+- a file the merge would write is kept with Git LFS or another git filter, or in another
+  encoding (see [Commit](#commit)), also where the rule for it (`.gitattributes`) comes
+  with the merge itself: merge with your git tool then
+- git is set to fast-forward only (`merge.ff = only`) and the branches have diverged
+
+All of this is checked before the first file is written. Git's `merge.ff = false` is
+followed too: a merge commit is then made where a fast-forward would do.
+
+Open notes, canvases and bases show the merged files right away, in their tabs.
+
+In a vault that is a **folder of a larger repository**, the merge is of the whole
+repository: git cannot merge half of a commit. Files outside the vault are merged with it.
+The vault itself must be without changes; outside it, only the files the merge would write
+must be: one of those with changes of its own, or a file in the way of one, stops the merge
+like one inside, and other changes outside the vault are left as they are.
+
+### Conflicts
+
+When a merge stops at conflicts, the panel says that **a merge is in progress** and lists
+the files in conflict at the top, under **Conflicts**. Each of them holds both versions
+between git's markers:
+
+```
+<<<<<<< HEAD
+your lines
+=======
+their lines
+>>>>>>> origin/main
+```
+
+Edit the file until it reads as it should and the markers are gone, then select **Mark
+resolved** on its row in the panel (or run **Git: Mark file resolved** for the file that is
+shown). The file is taken as it is saved. A file that still has markers is not taken; if it
+is meant to hold such lines (a note about git, say), **Git: Mark file resolved (keep
+conflict markers)** takes it anyway. A file that one side deleted and the other changed is
+there with the changed text: keep it and mark it resolved, or delete it and mark it
+resolved to settle it as deleted.
+
+Files in conflict **outside the vault** (in a larger repository) are named at the top of
+the panel. They are not settled here: settle them with your git tool.
+
+### Conclude the merge
+
+Once no file is in conflict any more, **Conclude merge** (the commit button of the panel)
+commits the merge. Leave the message field empty to use git's message for the merge, or
+type your own. The commit holds the merge as it was settled and everything else that
+changed in the vault since. While a file is still in conflict, in the vault or outside it,
+the merge cannot be concluded. Nor is it while a file that you marked as resolved holds
+conflict markers again that it did not have then (an edit undone, say): the app names the
+file. Edit the markers away, or run **Git: Mark file resolved (keep conflict markers)** to
+take the file as it is.
+
+### Abort the merge
+
+**Abort merge** in the panel (or **Git: Abort merge** in the palette) gives the merge up.
+The app asks first, because this is the one thing in the Git panel that discards work: the
+files the merge wrote go back to the last commit, **including what you edited in them
+since to settle conflicts**. Those are the files that differ between your last commit and
+the merged result, and the files in conflict. Nothing else is touched: new files of your
+own that git does not know stay, and so do changes to files the merge did not write, in
+the vault and outside it. Where you put a folder with files in the place of a file the merge
+wrote (or a file in the place of one of its folders), the app stops and names it: move it
+away first. If a file cannot be put back, the app says so and the merge stays
+in progress. Without a merge in progress there is nothing to abort, and the app says that.
+
+### After a restart
+
+A merge that was begun and not concluded is kept by git in the repository, not by the app:
+close the app, or let it crash, and the panel shows the merge in progress again when the
+vault is opened. Settle, conclude or abort it from there. The same holds for a merge that
+you began with another git tool.
+
+If another program moves the branch at the very moment of a merge, the branch stays where
+that program put it and nothing is merged: the app says **the repository changed
+meanwhile**, or that the branch was moved. Files the merge had already written are put back
+to what is checked out then, so that the next commit takes nothing of the merge. If the
+other program made a commit in that very moment, look at that commit: it may have taken
+files of the merge along.
 
 ## The history of a file
 
@@ -195,7 +310,9 @@ in the palette; `j`/`k` move over the files and `Enter` shows the changes of one
 the panel (or **Git: Commit…**) asks for the message and commits; your name and address are
 asked for the same way when git has none; `Enter` in a vault without a repository makes it
 one, and **Git: Set remote…** asks for the remote's address. A message that was not
-committed is offered again the next time. The History panel is the view
+committed is offered again the next time. **Git: Merge upstream** merges; while a merge is
+in progress the panel names its keys: `r` marks the selected file as resolved, `c`
+concludes the merge (an empty message takes git's), and `A` aborts it after a question. The History panel is the view
 after it, or **Git: Show file history**; `Enter` on a commit shows what it changed, on **Show more** it reads on.
 In a diff tab `v` switches between one column and side by side, and `o` opens the file; side
 by side needs a terminal at least 100 columns wide for the tab, and a narrower one shows one

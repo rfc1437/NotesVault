@@ -140,6 +140,13 @@ pub enum Command {
     GitIdentity { name: String, email: String },
     /// Make the vault's folder a git repository.
     GitInit,
+    /// Merge the branch that the branch checked out follows into it (`Core::git_merge`).
+    GitMerge,
+    /// The file (none: the one shown), which a merge left in conflict, is settled as it is
+    /// saved. `anyway`: also where it still holds the marks of the two sides.
+    GitResolve { rel: Option<PathBuf>, anyway: bool },
+    /// Give up the merge that is going on (the frontend asked the user first).
+    GitAbortMerge,
     /// Where the remote `origin` of the repository is.
     GitSetRemote { url: String },
     /// Read what a diff tab shows (`Tab::Diff` of this file and commit), anew where it was
@@ -208,6 +215,9 @@ pub fn catalogue() -> Vec<Entry> {
         e("Agent: Insert last answer into note", String::new(), Command::AgentInsert { at: None }),
         e("Git: Show changes of current file", String::new(), Command::GitChanges(None)),
         e("Git: Initialise repository", String::new(), Command::GitInit),
+        e("Git: Merge upstream", String::new(), Command::GitMerge),
+        e("Git: Mark file resolved", String::new(), Command::GitResolve { rel: None, anyway: false }),
+        e("Git: Mark file resolved (keep conflict markers)", String::new(), Command::GitResolve { rel: None, anyway: true }),
     ]
 }
 

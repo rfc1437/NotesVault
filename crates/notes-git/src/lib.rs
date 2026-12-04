@@ -71,16 +71,26 @@ pub struct Git {
 #[derive(Default)]
 struct Change {
     doing: Option<Doing>,
-    /// the message of the commit that is being made, or that waits for the user to say who
-    /// they are (`Host::identify` goes on with it)
-    message: Option<String>,
-    /// who makes the commits was written down, and the commit that waited for it (`message`)
-    /// is made with the next frame, once all that is typed is saved again (`Git::pump`)
+    /// the commit or merge that is being made, or that waits for the user to say who they
+    /// are (`Host::identify` goes on with it)
+    waits: Option<Waits>,
+    /// who makes the commits was written down, and what waited for it (`waits`) is done
+    /// with the next frame, once all that is typed is saved again (`Git::pump`)
     resume: bool,
+    /// files of the vault were written by git (a merge, or one given up): the vault is
+    /// read again with the next frame (`Git::pump`), also where nothing watches its folder
+    reread: bool,
     /// what became of the last one, and the number of that
     outcome: Option<(u64, Outcome)>,
     /// what is to be told of it with the next frame (`Git::pump`)
     tell: Vec<Effect>,
+}
+
+/// What needs to know who makes a commit.
+enum Waits {
+    /// a commit, with its message
+    Commit(String),
+    Merge,
 }
 
 /// What is held for a diff tab.
@@ -203,10 +213,12 @@ impl Git {
             Done::Changed { visit, doing, made, who } if visit == self.visit => {
                 self.change.doing = None;
                 self.rev += 1;
-                let waits = self.change.message.is_some();
+                let waits = self.change.waits.is_some();
+                // (whatever came of a merge, or of giving one up: files may be other ones now)
+                self.change.reread = matches!(doing, Doing::Merge | Doing::Abort) && made != Ok(Outcome::UpToDate);
                 let outcome = match made {
-                    // the commit waits for who makes it, with its message kept
-                    Err(Problem::NoIdentity) if doing == Doing::Commit => Outcome::NeedsIdentity { name: who.0, email: who.1 },
+                    // the commit (or merge) waits for who makes it, with its message kept
+                    Err(Problem::NoIdentity) if waits => Outcome::NeedsIdentity { name: who.0, email: who.1 },
                     // what was given is no name and address: told, and asked for again, for
                     // the commit that still waits
                     Err(problem) if doing == Doing::Identity && waits => {
@@ -214,14 +226,14 @@ impl Git {
                         Outcome::NeedsIdentity { name: who.0, email: who.1 }
                     }
                     Err(problem) => {
-                        self.change.message = None;
+                        self.change.waits = None;
                         self.change.tell.push(notes_core::git::problem_effect(doing, &problem));
                         Outcome::Failed(doing, problem)
                     }
                     // (the commit that waited for it is made with the next frame: `pump`)
                     Ok(Outcome::Identified) if waits => return self.change.resume = true,
                     Ok(done) => {
-                        self.change.message = None;
+                        self.change.waits = None;
                         done
                     }
                 };
@@ -294,7 +306,7 @@ impl Host for Git {
                 Err(work::Gone) => {
                     self.worker = None;
                     // (what it was doing is not told done: whether it was, the next reading says)
-                    (self.change.doing, self.change.message) = (None, None);
+                    (self.change.doing, self.change.waits) = (None, None);
                     // (and with it what read the history: no page of it follows, and none
                     // can be asked of the next worker)
                     if self.log.take().is_some() {
@@ -314,16 +326,24 @@ impl Host for Git {
         // The commit that waited for who makes it: made now, where all that is typed is
         // saved still (something may have been typed, or a conflict come up, meanwhile).
         if std::mem::take(&mut self.change.resume)
-            && let Some(message) = self.change.message.take()
+            && let Some(waits) = self.change.waits.take()
         {
             let mut said = vec![];
-            if core.git_save_first(docs, &mut said) {
-                self.commit(core, message);
-            } else {
-                self.outcomes += 1;
-                self.change.outcome = Some((self.outcomes, Outcome::Failed(Doing::Commit, Problem::Other(String::new()))));
+            match (core.git_save_first(docs, &mut said), waits) {
+                (true, Waits::Commit(message)) => self.commit(core, message),
+                (true, Waits::Merge) => self.merge(core),
+                (false, waits) => {
+                    self.outcomes += 1;
+                    let doing = if matches!(waits, Waits::Merge) { Doing::Merge } else { Doing::Commit };
+                    self.change.outcome = Some((self.outcomes, Outcome::Failed(doing, Problem::Other(String::new()))));
+                }
             }
             out.append(&mut said);
+        }
+        // What git wrote of the vault's files is read now: nothing typed stands against it
+        // (all was saved before), and a folder that nothing watches tells of no change.
+        if std::mem::take(&mut self.change.reread) {
+            out.extend(core.rescan(docs));
         }
         // (what came of something that changed the repository is told with the frame that takes it in)
         out.append(&mut self.change.tell);
@@ -400,7 +420,7 @@ impl Host for Git {
 
     fn commit(&mut self, core: &Core, message: String) {
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
-        (self.change.doing, self.change.message) = (Some(Doing::Commit), Some(message.clone()));
+        (self.change.doing, self.change.waits) = (Some(Doing::Commit), Some(Waits::Commit(message.clone())));
         self.rev += 1;
         let (visit, now) = (self.visit, notes_core::clock::unix_now());
         if let Some(worker) = self.worker(core.wake) {
@@ -440,8 +460,42 @@ impl Host for Git {
         }
     }
 
+    fn merge(&mut self, core: &Core) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        (self.change.doing, self.change.waits) = (Some(Doing::Merge), Some(Waits::Merge));
+        self.rev += 1;
+        let (visit, now) = (self.visit, notes_core::clock::unix_now());
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Merge { folder, visit, now });
+        }
+    }
+
+    fn resolve(&mut self, core: &Core, rel: PathBuf, anyway: bool) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        self.change.doing = Some(Doing::Resolve);
+        self.rev += 1;
+        let visit = self.visit;
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Resolve { folder, visit, rel, anyway });
+        }
+    }
+
+    fn abort_merge(&mut self, core: &Core) {
+        let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
+        self.change.doing = Some(Doing::Abort);
+        self.rev += 1;
+        let visit = self.visit;
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Abort { folder, visit });
+        }
+    }
+
     fn doing(&self) -> Option<Doing> {
         self.change.doing
+    }
+
+    fn waits(&self) -> Option<Doing> {
+        self.change.waits.as_ref().map(|waits| if matches!(waits, Waits::Merge) { Doing::Merge } else { Doing::Commit })
     }
 
     fn outcome(&self) -> Option<&(u64, Outcome)> {

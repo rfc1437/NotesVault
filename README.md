@@ -111,6 +111,9 @@ names the pages with the details.
   changes inside. Git is built in; no `git` program is needed.
 - Commit all changes of the vault from the Git panel, with a message; start a repository in
   a vault that has none.
+- Merge the branch your branch follows (**Git: Merge upstream**): a fast-forward or a merge
+  commit where the changes fit together; where they conflict, settle the files, mark them
+  resolved and conclude the merge from the panel, or abort it.
 - The Git panel of the right sidebar (**Git: Show changes** in the palette) lists them in
   groups, deleted files included, under the branch and how far it is from its remote.
 - The History panel (**Git: Show file history**) lists the commits that changed the file

@@ -320,6 +320,7 @@ impl App {
         self.focus_title = None;
         // asked of the vault that is left: the same relative path is another file in the next one
         self.confirm_delete = None;
+        self.git_ui.abort = false;
         self.renaming = None;
         // the presentation and the property drafts are of a note of the vault that is left
         self.slides = None;

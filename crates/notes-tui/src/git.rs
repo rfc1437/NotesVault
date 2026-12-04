@@ -183,7 +183,11 @@ impl App {
             Outcome::Initialised => self.note(tr("The vault is a git repository now.").to_string()),
             Outcome::RemoteSet => self.note(tr("The remote is set.").to_string()),
             // (a failure is told as an error, by the core)
-            Outcome::Identified | Outcome::Failed(..) => {}
+            other => {
+                if let Some(told) = other.told() {
+                    self.note(told);
+                }
+            }
         }
         self.dirty = true;
     }
@@ -199,6 +203,12 @@ impl App {
             RightView::History => self.history(usize::MAX).entries(),
             _ => self.git_state().repo().map_or(0, |repo| repo.changes.files().len()),
         }
+    }
+
+    /// The changed file that is selected in the git panel, where that is shown.
+    pub(crate) fn git_selected(&self) -> Option<std::path::PathBuf> {
+        let changes = &self.git_state().repo().filter(|_| self.right_view == RightView::Git)?.changes;
+        Some(changes.nth(self.right_sel.min(changes.files().len().saturating_sub(1)))?.rel.clone())
     }
 
     /// Where the entry `nth` of that list leads.
@@ -223,7 +233,9 @@ impl App {
                 if repo.remote.is_none() {
                     said.push((Tone::Muted, format!("{} ({})", tr("No remote is set."), tr("Git: Set remote…"))));
                 }
-                if !repo.changes.is_empty() && !repo.merging {
+                if repo.merging {
+                    said.push((Tone::Muted, tr("r: mark resolved · A: abort merge · c: conclude").to_string()));
+                } else if !repo.changes.is_empty() {
                     said.push((Tone::Muted, tr("c: commit").to_string()));
                 }
             }

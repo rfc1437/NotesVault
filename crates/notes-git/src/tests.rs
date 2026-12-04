@@ -3,7 +3,7 @@
 //! machine, and none depends on how long anything took: a test takes a frame when the worker
 //! woke it (`App::settle`), as the app does, and never by itself.
 use crate::work::{Done, Job};
-use crate::test_hooks::{Woken, at, commit_in, commit_with, init_in, own_settings, waker, who};
+use crate::test_hooks::{Woken, at, commit_in, commit_with, fetched, init_in, own_settings, waker, who};
 use crate::{Git, install};
 use git2::Repository;
 use notes_core::app::Core;
@@ -212,7 +212,7 @@ fn write(dir: &Path, rel: &str, text: &str) {
 
 /// A repository as it is read where nothing is changed and no remote is followed.
 fn clean(root: PathBuf, prefix: &str, branch: Option<&str>) -> Repo {
-    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, lfs: false, merging: false, changes: Changes::default() }
+    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, lfs: false, merging: false, conflicts_outside: vec![], changes: Changes::default() }
 }
 
 /// As `clean`, with the note every vault of a test has, which git was never told of.
@@ -1534,9 +1534,9 @@ fn a_commit_keeps_one_entry_for_a_name_spelled_two_ways() {
 }
 
 /// A commit is not made, and nothing is staged for it, where it has no message, nothing
-/// changed, a merge is going on, no branch is checked out, or another git program holds the
-/// repository — whose lock is left where it is. Each says why. And one that is being made
-/// is not asked for twice.
+/// changed, a cherry-pick or the like is going on, no branch is checked out, or another git
+/// program holds the repository — whose lock is left where it is. Each says why. And one
+/// that is being made is not asked for twice.
 #[test]
 fn a_commit_that_cannot_be_made_changes_nothing() {
     use notes_core::git::{Doing, Outcome};
@@ -1573,10 +1573,10 @@ fn a_commit_that_cannot_be_made_changes_nothing() {
     repo.set_head_detached(first).unwrap();
     refused(&mut app, "No branch is checked out");
     repo.set_head("refs/heads/trunk").unwrap();
-    // a merge is going on
-    std::fs::write(dir.join(".git/MERGE_HEAD"), format!("{first}\n")).unwrap();
-    refused(&mut app, "A merge is in progress");
-    std::fs::remove_file(dir.join(".git/MERGE_HEAD")).unwrap();
+    // another operation is going on (a merge is concluded by a commit: see the merges)
+    std::fs::write(dir.join(".git/CHERRY_PICK_HEAD"), format!("{first}\n")).unwrap();
+    refused(&mut app, "in the middle of another operation");
+    std::fs::remove_file(dir.join(".git/CHERRY_PICK_HEAD")).unwrap();
     assert!(index() == staged && repo.head().unwrap().target() == Some(first), "nothing was staged, nothing committed");
 
     // asked twice while it is made: made once
@@ -2332,4 +2332,832 @@ fn a_vault_folder_takes_the_place_of_a_file() {
         assert!(problem.text().contains("no folder any more"), "{problem:?}");
     }
     assert_eq!(repo.head().unwrap().target().map(|tip| tip.to_string()), Some(id));
+}
+
+/// A commit after `parent` that no branch of `repo` has, as the remote's: the files of
+/// `parent` with each of `files` as given (none: without it).
+fn theirs(repo: &Repository, parent: git2::Oid, files: &[(&str, Option<&str>)]) -> git2::Oid {
+    let parent = repo.find_commit(parent).unwrap();
+    let mut tree = git2::build::TreeUpdateBuilder::new();
+    for (path, text) in files {
+        match text {
+            Some(text) => tree.upsert(*path, repo.blob(text.as_bytes()).unwrap(), git2::FileMode::Blob),
+            None => tree.remove(*path),
+        };
+    }
+    let tree = repo.find_tree(tree.create_updated(repo, &parent.tree().unwrap()).unwrap()).unwrap();
+    repo.commit(None, &who(), &who(), "theirs", &tree, &[&parent]).unwrap()
+}
+
+/// What git has below `.git` that says where the repository stands: the branch, what is
+/// checked out, the index, and whether a merge is going on.
+fn standing(repo: &Repository) -> (Option<git2::Oid>, Vec<u8>, Option<Vec<u8>>, bool) {
+    (repo.refname_to_id("refs/heads/trunk").ok(), std::fs::read(repo.path().join("HEAD")).unwrap(), std::fs::read(repo.path().join("index")).ok(), repo.path().join("MERGE_HEAD").exists())
+}
+
+/// The paths git's index holds in conflict, each with the versions it has of it (1: what
+/// both began with, 2: ours, 3: theirs).
+fn stages(repo: &Repository) -> Vec<(String, Vec<u16>)> {
+    let mut index = repo.index().unwrap();
+    index.read(true).unwrap();
+    let mut found: Vec<(String, Vec<u16>)> = vec![];
+    for entry in index.iter().filter(|entry| (entry.flags >> 12) & 3 != 0) {
+        let path = String::from_utf8(entry.path.clone()).unwrap();
+        match found.last_mut().filter(|(of, _)| *of == path) {
+            Some((_, stages)) => stages.push((entry.flags >> 12) & 3),
+            None => found.push((path, vec![(entry.flags >> 12) & 3])),
+        }
+    }
+    found
+}
+
+impl App {
+    /// The upstream is merged, as a frontend asks for it, and the repository read again
+    /// where that changed it: what became of it.
+    fn merged(&mut self) -> notes_core::git::Outcome {
+        self.done(notes_core::command::Command::GitMerge, notes_core::git::Doing::Merge)
+    }
+
+    /// `command`, which changes the repository as `doing`, is done, and the repository read
+    /// again where it was: what became of it.
+    fn done(&mut self, command: notes_core::command::Command, doing: notes_core::git::Doing) -> notes_core::git::Outcome {
+        use notes_core::git::Outcome;
+        assert_eq!(self.run(command), [""; 0]);
+        assert_eq!(self.core.git_doing(), Some(doing));
+        self.settle();
+        assert!(self.core.git_doing().is_none());
+        let outcome = self.outcome();
+        if !matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. }) {
+            self.settle();
+        }
+        outcome
+    }
+
+    /// What was not done, and why.
+    fn refused(&mut self, command: notes_core::command::Command, doing: notes_core::git::Doing) -> String {
+        match self.done(command, doing) {
+            notes_core::git::Outcome::Failed(of, problem) if of == doing => problem.text(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A branch that has all its upstream has is told as up to date, also where the vault has
+/// changes; one that follows no branch, or is not checked out, has nothing to merge.
+#[test]
+fn a_branch_that_has_all_of_its_upstream_is_up_to_date() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-none");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    app.read(&dir);
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("follows no branch"), "{said}");
+
+    fetched(&repo, first);
+    write(&dir, "Second.md", "# Second\n");
+    let second = commit(&repo);
+    write(&dir, "Note.md", "# Note\n\nchanged\n");
+    app.refresh();
+    app.settle();
+    let before = standing(&repo);
+    assert_eq!(app.merged(), Outcome::UpToDate);
+    assert_eq!(standing(&repo), before);
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\nchanged\n");
+
+    // no branch is checked out
+    repo.set_head_detached(second).unwrap();
+    app.refresh();
+    app.settle();
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("detached HEAD"), "{said}");
+}
+
+/// A branch with nothing of its own is moved on to its upstream's commit, with the files of
+/// that; also one that has no commit yet. Where a file stands in the way that the
+/// repository does not have, nothing at all is written, and the branch stays.
+#[test]
+fn a_branch_with_nothing_of_its_own_is_moved_on() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-ff");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, ".gitignore", "Zebra.md\n");
+    write(&dir, "Gone.md", "# Gone\n");
+    let first = commit(&repo);
+    let next = theirs(&repo, first, &[("Note.md", Some("# Note\n\ntheirs\n")), ("Added.md", Some("# Added\n")), ("deep/New.md", Some("# New\n")), ("Zebra.md", Some("# Zebra\n")), ("Gone.md", None)]);
+    fetched(&repo, next);
+    assert_eq!(app.read(&dir).repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 1 }));
+
+    // an ignored file of the user's where the merge brings one: nothing is written, not
+    // the files that come before it either
+    write(&dir, "Zebra.md", "mine, and ignored\n");
+    let before = (standing(&repo), on_disk(&dir, &[".git"]));
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("stands where the merge would put one") && said.contains("Zebra.md"), "{said}");
+    assert_eq!((standing(&repo), on_disk(&dir, &[".git"])), before);
+
+    std::fs::remove_file(dir.join("Zebra.md")).unwrap();
+    let Outcome::FastForwarded { from: Some(from), to } = app.merged() else { panic!("{:?}", app.outcome()) };
+    assert!(first.to_string().starts_with(&from) && next.to_string().starts_with(&to));
+    assert_eq!(repo.refname_to_id("refs/heads/trunk").unwrap(), next);
+    assert_eq!(repo.head().unwrap().shorthand(), Ok("trunk"));
+    assert_eq!(on_disk(&dir, &[".git"]), committed_files(&repo, &next.to_string(), ""));
+    let state = app.state().clone();
+    assert!(changes(&state).is_empty() && state.repo().unwrap().upstream == Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }), "{state:?}");
+    assert!(repo.reflog("refs/heads/trunk").unwrap().get(0).unwrap().message().unwrap().unwrap_or_default().contains("Fast-forward"));
+
+    // a branch without a commit, in a folder with nothing but what is ignored
+    let empty = app.root.join("Empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let other = app.init("Empty");
+    other.remote("origin", dir.to_str().unwrap()).unwrap().fetch(&["refs/heads/trunk:refs/remotes/origin/trunk"], None, None).unwrap();
+    fetched(&other, next);
+    app.read(&empty);
+    let Outcome::FastForwarded { from: None, to } = app.merged() else { panic!("{:?}", app.outcome()) };
+    assert!(next.to_string().starts_with(&to) && other.head().unwrap().target() == Some(next));
+    assert_eq!(on_disk(&empty, &[".git"]), committed_files(&repo, &next.to_string(), ""));
+    assert!(changes(app.state()).is_empty());
+}
+
+/// Two sides that changed other files are merged and the merge is committed: by the user,
+/// with both sides as its parents, git's message, and the files of both — on disk too.
+#[test]
+fn two_sides_that_do_not_conflict_are_merged_and_committed() {
+    use notes_core::git::Outcome;
+    let mut app = App::new("merge-clean");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, "Lines.md", "one\ntwo\nthree\nfour\nfive\n");
+    let first = commit(&repo);
+    let their = theirs(&repo, first, &[("Theirs.md", Some("# Theirs\n")), ("Lines.md", Some("one\ntwo\nthree\nfour\nfive, theirs\n"))]);
+    fetched(&repo, their);
+    write(&dir, "Ours.md", "# Ours\n");
+    write(&dir, "Lines.md", "one, ours\ntwo\nthree\nfour\nfive\n");
+    let ours = commit(&repo);
+    app.read(&dir);
+
+    let Outcome::Merged { id, short } = app.merged() else { panic!("{:?}", app.outcome()) };
+    assert!(id.starts_with(&short));
+    let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
+    assert_eq!(made.parent_ids().collect::<Vec<_>>(), [ours, their]);
+    assert_eq!((made.message(), made.author().name(), made.committer().email()), (Ok("Merge remote-tracking branch 'origin/trunk'\n"), Ok("Test"), Ok("test@example.invalid")));
+    assert_eq!(repo.head().unwrap().target(), Some(made.id()));
+    let held = committed_files(&repo, &id, "");
+    assert_eq!(held.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["Lines.md", "Note.md", "Ours.md", "Theirs.md"]);
+    assert_eq!(held[0].1, b"one, ours\ntwo\nthree\nfour\nfive, theirs\n");
+    assert_eq!(on_disk(&dir, &[".git"]), held);
+    let state = app.state().clone();
+    assert!(changes(&state).is_empty() && !state.repo().unwrap().merging && repo.state() == git2::RepositoryState::Clean, "{state:?}");
+    assert_eq!(state.repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 2, behind: 0 }));
+
+    // where git is told never to move a branch on (`merge.ff = false`), a merge is
+    // committed also for a branch that has nothing of its own
+    let next = theirs(&repo, made.id(), &[("Next.md", Some("# Next\n"))]);
+    fetched(&repo, next);
+    repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap().set_str("merge.ff", "false").unwrap();
+    app.refresh();
+    app.settle();
+    let Outcome::Merged { id, .. } = app.merged() else { panic!("{:?}", app.outcome()) };
+    assert_eq!(repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap().parent_ids().collect::<Vec<_>>(), [made.id(), next]);
+    assert!(dir.join("Next.md").exists() && changes(app.state()).is_empty());
+}
+
+/// A vault whose note both sides changed since the commit they share, and which follows
+/// the other side: (the vault's folder, the repository, our commit, theirs). Theirs also
+/// brings a file, changes one that we deleted, deletes one, and one that we deleted too.
+fn two_sides(app: &App, vault: &str, work: &str) -> (PathBuf, Repository, git2::Oid, git2::Oid) {
+    let dir = app.vault(vault);
+    let repo = app.init(work);
+    known(&repo);
+    let below = if vault == work { String::new() } else { format!("{}/", &vault[work.len() + 1..]) };
+    write(&dir, "Left.md", "# Left\n");
+    write(&dir, "Dropped.md", "# Dropped\n");
+    write(&dir, "Old.md", "# Old\n");
+    write(&dir, "Both.md", "# Deleted by both\n");
+    let first = commit(&repo);
+    let path = |name: &str| format!("{below}{name}");
+    let their = theirs(&repo, first, &[(&path("Note.md"), Some("# Note\n\ntheirs\n")), (&path("Brought.md"), Some("# Brought\n")), (&path("deep/Brought.md"), Some("# Brought\n")), (&path("Dropped.md"), Some("# Dropped\n\nkept by them\n")), (&path("Old.md"), None), (&path("Both.md"), None)]);
+    fetched(&repo, their);
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    write(&dir, "Left.md", "# Left\n\nours\n");
+    std::fs::remove_file(dir.join("Dropped.md")).unwrap();
+    std::fs::remove_file(dir.join("Both.md")).unwrap();
+    let ours = commit(&repo);
+    (dir, repo, ours, their)
+}
+
+/// A merge of two sides that changed the same lines stops: the files in conflict hold both
+/// sides between git's marks, git's index their versions, and the merge is told as going
+/// on. A file is marked as settled once its marks are gone (or anyway, where that is
+/// asked), one that was deleted as deleted; with none left, a commit concludes the merge.
+#[test]
+fn a_merge_that_conflicts_is_settled_and_concluded() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-conflict");
+    let (dir, repo, ours, their) = two_sides(&app, "V", "V");
+    app.read(&dir);
+
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
+    let text = std::fs::read_to_string(dir.join("Note.md")).unwrap();
+    assert_eq!(text, "# Note\n\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> origin/trunk\n");
+    assert_eq!(stages(&repo), [("Dropped.md".to_string(), vec![1, 3]), ("Note.md".to_string(), vec![1, 2, 3])]);
+    assert_eq!(std::fs::read_to_string(repo.path().join("MERGE_HEAD")).unwrap().trim(), their.to_string());
+    assert!(std::fs::read_to_string(repo.path().join("MERGE_MSG")).unwrap().starts_with("Merge remote-tracking branch 'origin/trunk'\n\n# Conflicts:\n#\tDropped.md\n"));
+    assert_eq!(repo.head().unwrap().target(), Some(ours));
+    // what did not conflict is merged: brought, and gone
+    assert!(dir.join("Brought.md").exists() && dir.join("deep/Brought.md").exists() && !dir.join("Old.md").exists());
+    let state = app.state().clone();
+    assert!(state.repo().unwrap().merging && state.repo().unwrap().conflicts_outside.is_empty());
+    assert_eq!(changes(&state).into_iter().filter(|(_, kind)| *kind == Kind::Conflicted).map(|(path, _)| path).collect::<Vec<_>>(), ["Dropped.md", "Note.md"]);
+
+    // not concluded with a conflict left, and no second merge beside it
+    assert_eq!(app.commit(""), [""; 0]);
+    app.settle();
+    let Outcome::Failed(Doing::Commit, problem) = app.outcome() else { panic!("{:?}", app.outcome()) };
+    assert!(problem.text().contains("2 files are still in conflict"), "{problem:?}");
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("in progress already"), "{said}");
+
+    // the marks are still there: not settled, unless that is asked for
+    let resolve = |rel: &str, anyway| Command::GitResolve { rel: Some(rel.into()), anyway };
+    let said = app.refused(resolve("Note.md", false), Doing::Resolve);
+    assert!(said.contains("conflict markers") && stages(&repo).len() == 2, "{said}");
+    let said = app.refused(resolve("Left.md", false), Doing::Resolve);
+    assert!(said.contains("not in conflict"), "{said}");
+    assert_eq!(app.done(resolve("Note.md", true), Doing::Resolve), Outcome::Resolved { rel: "Note.md".into() });
+    assert_eq!(repo.find_blob(entry(&repo, "Note.md").unwrap().id).unwrap().content(), text.as_bytes());
+    // settled by the file that is shown, as it is typed (saved first)
+    assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\nours and theirs\n".into() }), [""; 0]);
+    // (it is no longer in conflict: git takes it as it is with the commit)
+    // the file we deleted and they changed: there as they have it; deleted, it is settled as gone
+    assert_eq!(std::fs::read_to_string(dir.join("Dropped.md")).unwrap(), "# Dropped\n\nkept by them\n");
+    std::fs::remove_file(dir.join("Dropped.md")).unwrap();
+    assert_eq!(app.done(resolve("Dropped.md", false), Doing::Resolve), Outcome::Resolved { rel: "Dropped.md".into() });
+    assert!(stages(&repo).is_empty() && entry(&repo, "Dropped.md").is_none());
+    assert!(app.state().repo().unwrap().merging && repo.state() == git2::RepositoryState::Merge);
+
+    // concluded, with git's message for it
+    assert_eq!(app.commit(""), [""; 0]);
+    app.settle();
+    let Outcome::Committed { id, note: None, .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
+    app.settle();
+    let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
+    assert_eq!(made.parent_ids().collect::<Vec<_>>(), [ours, their]);
+    assert_eq!(made.message(), Ok("Merge remote-tracking branch 'origin/trunk'\n"));
+    let held = committed_files(&repo, &id, "");
+    assert_eq!(held.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["Brought.md", "Left.md", "Note.md", "deep/Brought.md"]);
+    assert_eq!(held[2].1, b"# Note\n\nours and theirs\n");
+    assert_eq!(on_disk(&dir, &[".git"]), held);
+    let state = app.state().clone();
+    assert!(changes(&state).is_empty() && !state.repo().unwrap().merging, "{state:?}");
+    assert!(repo.state() == git2::RepositoryState::Clean && !repo.path().join("MERGE_HEAD").exists() && !repo.path().join("MERGE_MSG").exists());
+    assert_eq!(repo.head().unwrap().target(), Some(made.id()));
+}
+
+/// A merge that is given up leaves the files it brought as the last commit has them, in the
+/// worktree and in git's index, and nothing of the merge below `.git`. A file git knows
+/// nothing of stays, and so does a change to a file the merge did not bring.
+#[test]
+fn a_merge_that_is_given_up_leaves_the_last_commit() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-abort");
+    let (dir, repo, ours, _) = two_sides(&app, "V", "V");
+    app.read(&dir);
+    let said = app.refused(Command::GitAbortMerge, Doing::Abort);
+    assert!(said.contains("No merge is in progress"), "{said}");
+    let before = on_disk(&dir, &[".git"]);
+
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
+    // meanwhile: a file of the user's that git knows nothing of, a change to a file the
+    // merge did not bring, and work on the conflicts
+    write(&dir, "Mine.md", "# Mine\n");
+    write(&dir, "deep/Mine.md", "# Mine\n");
+    // (also where both sides deleted a file: nothing of the merge is there)
+    write(&dir, "Both.md", "# Mine now\n");
+    write(&dir, "Left.md", "# Left\n\nours, and more\n");
+    write(&dir, "Note.md", "# Note\n\nhalf settled\n");
+    assert_eq!(app.done(Command::GitResolve { rel: Some("Note.md".into()), anyway: false }, Doing::Resolve), Outcome::Resolved { rel: "Note.md".into() });
+
+    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    let mut kept = before.clone();
+    kept.extend([("Both.md".to_string(), b"# Mine now\n".to_vec()), ("Mine.md".to_string(), b"# Mine\n".to_vec()), ("deep/Mine.md".to_string(), b"# Mine\n".to_vec())]);
+    kept.sort();
+    kept.iter_mut().find(|(path, _)| path == "Left.md").unwrap().1 = b"# Left\n\nours, and more\n".to_vec();
+    assert_eq!(on_disk(&dir, &[".git"]), kept);
+    assert!(repo.state() == git2::RepositoryState::Clean && !repo.path().join("MERGE_HEAD").exists() && !repo.path().join("MERGE_MSG").exists());
+    assert_eq!(repo.head().unwrap().target(), Some(ours));
+    // git's index is the last commit's again
+    assert!(stages(&repo).is_empty());
+    let mut index = repo.index().unwrap();
+    index.read(true).unwrap();
+    assert_eq!(repo.diff_tree_to_index(Some(&repo.find_commit(ours).unwrap().tree().unwrap()), Some(&index), None).unwrap().deltas().count(), 0);
+    let state = app.state().clone();
+    assert!(!state.repo().unwrap().merging);
+    assert_eq!(changes(&state), [("Both.md".to_string(), Kind::Added), ("Left.md".to_string(), Kind::Modified), ("Mine.md".to_string(), Kind::Added), ("deep/Mine.md".to_string(), Kind::Added)]);
+}
+
+/// Nothing is merged, and nothing changed, where the vault has a change (also one that was
+/// typed and is saved for it), a file the merge brings has something staged or is kept
+/// through a filter, the two sides share no history, or git is set to move a branch on only.
+#[test]
+fn a_merge_that_cannot_be_made_changes_nothing() {
+    use notes_core::command::Command;
+    use notes_core::git::Doing;
+    let mut app = App::new("merge-refused");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+    let first = commit(&repo);
+    let their = theirs(&repo, first, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+    fetched(&repo, their);
+    app.read(&dir);
+    let refused = |app: &mut App, why: &str| {
+        app.refresh();
+        app.settle();
+        let before = (standing(&repo), on_disk(&dir, &[".git"]));
+        let said = app.refused(Command::GitMerge, Doing::Merge);
+        assert!(said.contains(why), "{said}");
+        assert_eq!((standing(&repo), on_disk(&dir, &[".git"])), before, "{why}");
+    };
+
+    // a file git knows nothing of
+    write(&dir, "New.md", "# New\n");
+    refused(&mut app, "Commit your changes first");
+    std::fs::remove_file(dir.join("New.md")).unwrap();
+    // what is typed is saved first, and is a change then
+    app.refresh();
+    app.settle();
+    assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped\n".into() }), [""; 0]);
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("Commit your changes first") && std::fs::read_to_string(dir.join("Note.md")).unwrap() == "# Note\n\ntyped\n", "{said}");
+    assert_eq!(repo.head().unwrap().target(), Some(first));
+    // staged by other means, with the file as the commit has it: no change of the vault's,
+    // and not written over
+    write(&dir, "Note.md", "# Note\n");
+    stage_as(&repo, "Note.md", "# Note\n\nstaged\n");
+    refused(&mut app, "staged changes of their own (Note.md)");
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("Note.md")).unwrap();
+    index.write().unwrap();
+    // a file that Git LFS keeps
+    fetched(&repo, theirs(&repo, their, &[("Large.bin", Some("a pointer\n"))]));
+    refused(&mut app, "filter=lfs");
+    // a commit that has nothing to do with ours
+    let tree = repo.find_commit(their).unwrap().tree().unwrap();
+    fetched(&repo, repo.commit(None, &who(), &who(), "of another history", &tree, &[]).unwrap());
+    refused(&mut app, "share no history");
+    // two sides, where git is told to merge none
+    fetched(&repo, their);
+    write(&dir, "Ours.md", "# Ours\n");
+    commit(&repo);
+    repo.config().unwrap().open_level(git2::ConfigLevel::Local).unwrap().set_str("merge.ff", "only").unwrap();
+    refused(&mut app, "merge.ff = only");
+}
+
+/// A merge that is to be committed waits for who makes the commits, as a commit does, and
+/// is made once that is said.
+#[test]
+fn a_merge_waits_for_who_makes_it() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-who");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    let first = commit(&repo);
+    let their = theirs(&repo, first, &[("Theirs.md", Some("# Theirs\n"))]);
+    fetched(&repo, their);
+    write(&dir, "Ours.md", "# Ours\n");
+    let ours = commit(&repo);
+    app.read(&dir);
+    assert_eq!(app.merged(), Outcome::NeedsIdentity { name: String::new(), email: String::new() });
+    assert!(repo.head().unwrap().target() == Some(ours) && !dir.join("Theirs.md").exists());
+
+    app.run(Command::GitIdentity { name: "Ann".into(), email: "ann@example.invalid".into() });
+    assert_eq!(app.core.git_doing(), Some(Doing::Identity));
+    app.settle();
+    assert_eq!(app.core.git_doing(), Some(Doing::Merge), "and now the merge");
+    app.settle();
+    let Outcome::Merged { id, .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
+    app.settle();
+    let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
+    assert_eq!((made.author().name(), made.parent_ids().collect::<Vec<_>>()), (Ok("Ann"), vec![ours, their]));
+    assert!(dir.join("Theirs.md").exists() && changes(app.state()).is_empty());
+}
+
+/// The merge of a vault that is a folder of a larger repository is of all of that: what
+/// conflicts outside the vault is told by its path there, is not settled here, and keeps
+/// the merge from being concluded until it is settled by other means. A file outside the
+/// vault that stands in the way keeps the merge from being begun.
+#[test]
+fn a_merge_is_of_the_whole_repository() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-larger");
+    let dir = app.vault("Work/V");
+    let work = app.root.join("Work");
+    let repo = app.init("Work");
+    known(&repo);
+    write(&work, "Outside.md", "base\n");
+    let first = commit(&repo);
+    let their = theirs(&repo, first, &[("Outside.md", Some("theirs\n")), ("V/Note.md", Some("# Note\n\ntheirs\n")), ("Beside.md", Some("# Beside\n"))]);
+    fetched(&repo, their);
+    write(&work, "Outside.md", "ours\n");
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    let ours = commit(&repo);
+    app.read(&dir);
+
+    // a file of the user's outside the vault, where the merge brings one
+    write(&work, "Beside.md", "mine\n");
+    let before = (standing(&repo), on_disk(&work, &[".git"]));
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("stands where the merge would put one") && said.contains("Beside.md"), "{said}");
+    assert_eq!((standing(&repo), on_disk(&work, &[".git"])), before);
+    std::fs::remove_file(work.join("Beside.md")).unwrap();
+
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
+    let state = app.state().clone();
+    assert_eq!(state.repo().unwrap().conflicts_outside, ["Outside.md"]);
+    assert_eq!(changes(&state), [("Note.md".to_string(), Kind::Conflicted)]);
+    assert!(state.summary().iter().any(|(_, line)| line.contains("Conflicts outside the vault") && line.contains("Outside.md")), "{:?}", state.summary());
+    assert!(std::fs::read_to_string(work.join("Outside.md")).unwrap().contains("<<<<<<<") && work.join("Beside.md").exists());
+
+    // the vault's file is settled here; the other is not the vault's
+    write(&dir, "Note.md", "# Note\n\nsettled\n");
+    assert_eq!(app.done(Command::GitResolve { rel: Some("Note.md".into()), anyway: false }, Doing::Resolve), Outcome::Resolved { rel: "Note.md".into() });
+    let said = app.refused(Command::GitResolve { rel: Some("../Outside.md".into()), anyway: true }, Doing::Resolve);
+    assert!(said.contains("not in conflict"), "{said}");
+    assert_eq!(app.commit("not yet"), [""; 0]);
+    app.settle();
+    let Outcome::Failed(Doing::Commit, problem) = app.outcome() else { panic!("{:?}", app.outcome()) };
+    assert!(problem.text().contains("1 files are still in conflict") && repo.head().unwrap().target() == Some(ours), "{problem:?}");
+
+    // settled with another tool: concluded, with all of the repository in the commit
+    write(&work, "Outside.md", "settled outside\n");
+    let mut index = repo.index().unwrap();
+    index.read(true).unwrap();
+    index.add_path(Path::new("Outside.md")).unwrap();
+    index.write().unwrap();
+    app.refresh();
+    assert!(app.settle().repo().unwrap().conflicts_outside.is_empty());
+    let id = app.committed("merged by hand");
+    let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
+    assert_eq!((made.parent_ids().collect::<Vec<_>>(), made.message()), (vec![ours, their], Ok("merged by hand\n")));
+    assert_eq!(committed_files(&repo, &id, ""), on_disk(&work, &[".git"]));
+    assert_eq!(std::fs::read_to_string(work.join("Outside.md")).unwrap(), "settled outside\n");
+    assert!(repo.state() == git2::RepositoryState::Clean && !app.state().repo().unwrap().merging);
+}
+
+/// A merge that was begun and not concluded — the app was closed, or it ended — is found
+/// again as going on by an app that starts, which settles, concludes or gives it up from
+/// there: all of it is in the repository, nothing in the app.
+#[test]
+fn a_merge_that_was_interrupted_is_gone_on_with() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-again");
+    let (dir, repo, ours, their) = two_sides(&app, "V", "V");
+    app.read(&dir);
+    let before = on_disk(&dir, &[".git"]);
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
+
+    // another git for the app, which knows nothing of what the last did
+    install(&mut app.core);
+    let state = app.read(&dir);
+    assert!(state.repo().unwrap().merging && changes(&state).iter().filter(|(_, kind)| *kind == Kind::Conflicted).count() == 2, "{state:?}");
+    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert!(on_disk(&dir, &[".git"]) == before && repo.state() == git2::RepositoryState::Clean && changes(app.state()).is_empty());
+
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
+    install(&mut app.core);
+    assert!(app.read(&dir).repo().unwrap().merging);
+    write(&dir, "Note.md", "# Note\n\nsettled\n");
+    for rel in ["Note.md", "Dropped.md"] {
+        assert_eq!(app.done(Command::GitResolve { rel: Some(rel.into()), anyway: false }, Doing::Resolve), Outcome::Resolved { rel: rel.into() });
+    }
+    install(&mut app.core);
+    assert!(app.read(&dir).repo().unwrap().merging);
+    let id = app.committed("");
+    let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
+    assert_eq!((made.parent_ids().collect::<Vec<_>>(), made.message()), (vec![ours, their], Ok("Merge remote-tracking branch 'origin/trunk'\n")));
+    assert!(repo.state() == git2::RepositoryState::Clean && committed_files(&repo, &id, "") == on_disk(&dir, &[".git"]));
+}
+
+/// A branch that another program moves while it is merged stays where that program put it:
+/// it is moved from where it stood, or not at all. Before a file was written, nothing is
+/// changed; after, the files are as the merge left them, and that is said.
+#[test]
+fn a_merge_leaves_a_branch_that_was_moved_meanwhile() {
+    use notes_core::command::Command;
+    use notes_core::git::Doing;
+    let mut app = App::new("merge-meanwhile");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    let their = theirs(&repo, first, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
+    let other = theirs(&repo, first, &[("Else.md", Some("# Else\n"))]);
+    fetched(&repo, their);
+    app.read(&dir);
+    let moves = |at: &'static str| {
+        let at_dir = dir.clone();
+        meanwhile(&dir, at, move || drop(Repository::open(at_dir).unwrap().reference("refs/heads/trunk", other, true, "another program").unwrap()));
+    };
+
+    // moved right before the first file is written: nothing is
+    moves("looked");
+    let before = on_disk(&dir, &[".git"]);
+    let index = std::fs::read(dir.join(".git/index")).unwrap();
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("changed meanwhile") && said.contains("Nothing was merged"), "{said}");
+    assert!(repo.refname_to_id("refs/heads/trunk").unwrap() == other && on_disk(&dir, &[".git"]) == before && std::fs::read(dir.join(".git/index")).unwrap() == index);
+
+    // moved while the files were written (a branch that is moved on: the upstream's files
+    // by then): the files the merge wrote are put back to what is checked out now, in the
+    // worktree and in git's index, so that the next commit takes nothing of the merge
+    repo.reference("refs/heads/trunk", first, true, "back").unwrap();
+    app.refresh();
+    app.settle();
+    moves("checked out");
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("was moved by another program") && said.contains("Nothing was merged") && said.contains("look at it"), "{said}");
+    assert_eq!(repo.refname_to_id("refs/heads/trunk").unwrap(), other);
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n");
+    let held = repo.find_commit(other).unwrap().tree().unwrap().get_path(Path::new("Note.md")).unwrap().id();
+    assert_eq!(entry(&repo, "Note.md").map(|entry| entry.id), Some(held), "git's index has the file as the branch has it");
+    assert!(!repo.path().join("MERGE_HEAD").exists());
+
+    // two sides that conflict: looked at again right before the merge is begun
+    repo.reference("refs/heads/trunk", first, true, "back").unwrap();
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    let ours = commit(&repo);
+    let other = theirs(&repo, ours, &[("Else.md", Some("# Else\n"))]);
+    app.refresh();
+    app.settle();
+    let at_dir = dir.clone();
+    meanwhile(&dir, "looked", move || drop(Repository::open(at_dir).unwrap().reference("refs/heads/trunk", other, true, "another program").unwrap()));
+    let before = on_disk(&dir, &[".git"]);
+    let said = app.refused(Command::GitMerge, Doing::Merge);
+    assert!(said.contains("changed meanwhile") && said.contains("Nothing was merged"), "{said}");
+    assert!(repo.refname_to_id("refs/heads/trunk").unwrap() == other && !repo.path().join("MERGE_HEAD").exists() && on_disk(&dir, &[".git"]) == before);
+}
+
+/// The notes a merge wrote are read again right after it, also in a vault whose folder
+/// nothing watches: the one that is open shows what the merge brought, in its tab, with
+/// nothing to ask.
+#[test]
+fn an_open_note_is_read_again_after_a_merge() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    use notes_core::workspace::Tab;
+    let mut app = App::new("merge-reload");
+    let (dir, repo, _, _) = two_sides(&app, "V", "V");
+    let ours = repo.head().unwrap().target().unwrap();
+    // (first as a branch that is moved on: from the commit the two share)
+    let first = repo.find_commit(ours).unwrap().parent_id(0).unwrap();
+    repo.reference("refs/heads/trunk", first, true, "back").unwrap();
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+    app.read(&dir);
+    assert!(!app.core.vault.is_watched());
+    app.run(Command::Open { rel: "Old.md".into(), new_tab: false });
+    app.run(Command::Open { rel: "Note.md".into(), new_tab: true });
+    let shown = |app: &App| (app.core.ws.tab(), app.core.vault.note(Path::new("Note.md")).map(|note| note.text.clone()), app.core.vault.dirty().is_empty());
+    assert_eq!(shown(&app), (Tab::Note("Note.md".into()), Some("# Note\n".to_string()), true));
+
+    assert!(matches!(app.merged(), Outcome::FastForwarded { .. }));
+    assert_eq!(shown(&app), (Tab::Note("Note.md".into()), Some("# Note\n\ntheirs\n".to_string()), true));
+    assert!(app.core.vault.note(Path::new("Brought.md")).is_some() && app.core.vault.note(Path::new("Old.md")).is_none());
+    // (the tab of a file the merge deleted shows no file any more, and is not the one in front)
+    assert_eq!(app.core.ws.tabs.iter().map(|tab| tab.tab.clone()).collect::<Vec<_>>(), [Tab::Empty, Tab::Note("Note.md".into())]);
+
+    // two sides: the note holds both, and after the merge is given up ours again
+    repo.reference("refs/heads/trunk", ours, true, "ours").unwrap();
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+    app.core.rescan(&mut ());
+    app.refresh();
+    app.settle();
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
+    assert!(shown(&app).1.is_some_and(|text| text.contains("<<<<<<<")) && shown(&app).2);
+    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(shown(&app), (Tab::Note("Note.md".into()), Some("# Note\n\nours\n".to_string()), true));
+}
+
+/// A merge writes no file that holds something of the user's, anywhere in the repository:
+/// one of the files it would write that has a change, staged or not, keeps the merge from
+/// being begun. A file both sides changed alike is none the merge writes: a change the
+/// user made to it stays through the merge, and through giving the merge up.
+#[test]
+fn a_merge_writes_no_file_that_holds_something_of_the_users() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-free");
+    let dir = app.vault("Work/V");
+    let work = app.root.join("Work");
+    let repo = app.init("Work");
+    known(&repo);
+    write(&work, "Outside.md", "base\n");
+    write(&work, "Shared.md", "base\n");
+    let first = commit(&repo);
+    let their = theirs(&repo, first, &[("Outside.md", Some("theirs\n")), ("Shared.md", Some("shared\n")), ("V/Note.md", Some("# Note\n\ntheirs\n"))]);
+    fetched(&repo, their);
+    write(&work, "Shared.md", "shared\n");
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    let ours = commit(&repo);
+    app.read(&dir);
+    let refused = |app: &mut App, why: &str| {
+        let before = (standing(&repo), on_disk(&work, &[".git"]));
+        let said = app.refused(Command::GitMerge, Doing::Merge);
+        assert!(said.contains(why) && said.contains("Outside.md"), "{said}");
+        assert_eq!((standing(&repo), on_disk(&work, &[".git"])), before, "{why}");
+    };
+
+    // a file the merge would write, outside the vault, changed and not committed
+    write(&work, "Outside.md", "mine\n");
+    refused(&mut app, "has changes the merge would overwrite");
+    // staged, with the file as the commit has it
+    write(&work, "Outside.md", "base\n");
+    stage_as(&repo, "Outside.md", "staged\n");
+    refused(&mut app, "staged changes of their own");
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("Outside.md")).unwrap();
+    index.write().unwrap();
+
+    // a file both sides have alike, changed here: the merge leaves it alone, and so does
+    // giving the merge up
+    write(&work, "Shared.md", "personal\n");
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 1 });
+    assert_eq!(std::fs::read_to_string(work.join("Shared.md")).unwrap(), "personal\n");
+    assert_eq!(std::fs::read_to_string(work.join("Outside.md")).unwrap(), "theirs\n");
+    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(std::fs::read_to_string(work.join("Shared.md")).unwrap(), "personal\n");
+    assert_eq!((std::fs::read_to_string(work.join("Outside.md")).unwrap().as_str(), std::fs::read_to_string(dir.join("Note.md")).unwrap().as_str()), ("base\n", "# Note\n\nours\n"));
+    assert!(repo.state() == git2::RepositoryState::Clean && repo.head().unwrap().target() == Some(ours) && changes(app.state()).is_empty());
+}
+
+/// Giving a merge up takes away nothing outside the worktree: where a folder with a file
+/// of the merge was made a link to another folder meanwhile, the file there stays. And it
+/// puts back what the merge renamed and what it made executable.
+#[cfg(unix)]
+#[test]
+fn a_merge_that_is_given_up_follows_no_link_and_puts_back_names_and_modes() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    use std::os::unix::fs::PermissionsExt;
+    let mut app = App::new("merge-abort-link");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, "Left.md", "# Left, a text long enough to be found again under another name\n");
+    write(&dir, "Run.sh", "#!/bin/sh\n");
+    let first = repo.find_commit(commit(&repo)).unwrap();
+    // theirs: the note changed (ours too), a file renamed, one made executable, one brought
+    let their = {
+        let mut tree = git2::build::TreeUpdateBuilder::new();
+        let blob = |path: &str| first.tree().unwrap().get_path(Path::new(path)).unwrap().id();
+        tree.upsert("Note.md", repo.blob(b"# Note\n\ntheirs\n").unwrap(), git2::FileMode::Blob);
+        tree.remove("Left.md").upsert("Moved.md", blob("Left.md"), git2::FileMode::Blob);
+        tree.upsert("Run.sh", blob("Run.sh"), git2::FileMode::BlobExecutable);
+        tree.upsert("deep/Brought.md", repo.blob(b"# Brought\n").unwrap(), git2::FileMode::Blob);
+        let tree = repo.find_tree(tree.create_updated(&repo, &first.tree().unwrap()).unwrap()).unwrap();
+        repo.commit(None, &who(), &who(), "theirs", &tree, &[&first]).unwrap()
+    };
+    fetched(&repo, their);
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    app.read(&dir);
+    let before = on_disk(&dir, &[".git"]);
+    let runs = |dir: &Path| std::fs::metadata(dir.join("Run.sh")).unwrap().permissions().mode() & 0o111 != 0;
+
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 1 });
+    assert!(dir.join("Moved.md").exists() && !dir.join("Left.md").exists() && runs(&dir) && dir.join("deep/Brought.md").exists());
+    // the folder of a file the merge brought is a link out of the repository now
+    let elsewhere = app.root.join("Elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("Brought.md"), "not the merge's\n").unwrap();
+    std::fs::remove_dir_all(dir.join("deep")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join("deep")).unwrap();
+
+    // What the user put where the merge wrote a file is not taken away with it: a folder
+    // with a file in it at the place of a file, a file at the place of a folder on the way.
+    std::fs::remove_file(dir.join("Moved.md")).unwrap();
+    write(&dir, "Moved.md/precious", "the user's\n");
+    let Outcome::Failed(Doing::Abort, problem) = app.done(Command::GitAbortMerge, Doing::Abort) else { panic!("{:?}", app.outcome()) };
+    assert!(problem.text().contains("Moved.md"), "{problem:?}");
+    assert!(dir.join("Moved.md/precious").exists() && repo.state() == git2::RepositoryState::Merge, "nothing was changed");
+    std::fs::remove_dir_all(dir.join("Moved.md")).unwrap();
+
+    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(std::fs::read_to_string(elsewhere.join("Brought.md")).unwrap(), "not the merge's\n");
+    assert!(dir.join("Left.md").exists() && !dir.join("Moved.md").exists() && !runs(&dir));
+    // (the link is the user's, and stays: nothing else is left of the merge)
+    assert_eq!(changes(app.state()), [("deep".to_string(), Kind::Added)]);
+    std::fs::remove_file(dir.join("deep")).unwrap();
+    assert_eq!(on_disk(&dir, &[".git"]), before);
+    assert!(repo.state() == git2::RepositoryState::Clean);
+}
+
+/// The rules that say which files go through a filter may come with the merge, together
+/// with the files they are about: they are read from what is merged, not from the files
+/// that are there, and such a merge is not made — whichever way it would go.
+#[test]
+fn a_filter_that_comes_with_the_merge_is_seen() {
+    use notes_core::command::Command;
+    use notes_core::git::Doing;
+    let mut app = App::new("merge-filter");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    app.read(&dir);
+    let refused = |app: &mut App, why: &str, name: &str| {
+        app.refresh();
+        app.settle();
+        let before = (standing(&repo), on_disk(&dir, &[".git"]));
+        let said = app.refused(Command::GitMerge, Doing::Merge);
+        assert!(said.contains(why) && said.contains(name), "{said}");
+        assert_eq!((standing(&repo), on_disk(&dir, &[".git"])), before, "{why}");
+    };
+    // a branch that is moved on: an encoding, then a filter
+    fetched(&repo, theirs(&repo, first, &[(".gitattributes", Some("*.txt working-tree-encoding=UTF-16\n")), ("Wide.txt", Some("wide\n"))]));
+    refused(&mut app, "working-tree-encoding=UTF-16", "Wide.txt");
+    let their = theirs(&repo, first, &[("deep/.gitattributes", Some("*.bin filter=lfs diff=lfs merge=lfs -text\n")), ("deep/Large.bin", Some("a pointer\n"))]);
+    fetched(&repo, their);
+    refused(&mut app, "filter=lfs", "deep/Large.bin");
+    // two sides that are merged and committed
+    write(&dir, "Ours.md", "# Ours\n");
+    commit(&repo);
+    refused(&mut app, "filter=lfs", "deep/Large.bin");
+    // two sides that conflict
+    fetched(&repo, theirs(&repo, their, &[("Note.md", Some("# Note\n\ntheirs\n"))]));
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    refused(&mut app, "filter=lfs", "deep/Large.bin");
+    // the filter is for the very file the two sides conflict in
+    fetched(&repo, theirs(&repo, first, &[(".gitattributes", Some("Note.md filter=lfs\n")), ("Note.md", Some("# Note\n\ntheirs\n"))]));
+    refused(&mut app, "filter=lfs", "Note.md");
+}
+
+/// The commit that concludes a merge takes no marks of a conflict that came back after
+/// their file was marked as settled (an edit undone): it says which file. Marked as
+/// settled with its marks, on purpose, the file is committed with them. And a file that
+/// cannot be looked at is not settled as deleted: only one that is gone is.
+#[test]
+fn marks_that_came_back_are_not_committed() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("merge-marks");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, "deep/Both.md", "base\n");
+    let first = commit(&repo);
+    fetched(&repo, theirs(&repo, first, &[("Note.md", Some("# Note\n\ntheirs\n")), ("deep/Both.md", Some("theirs\n"))]));
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    write(&dir, "deep/Both.md", "ours\n");
+    let ours = commit(&repo);
+    app.read(&dir);
+    assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
+    let marks = std::fs::read_to_string(dir.join("Note.md")).unwrap();
+    let resolve = |rel: &str, anyway| Command::GitResolve { rel: Some(rel.into()), anyway };
+
+    // a file that cannot be looked at (its folder is a file now) is not taken for deleted
+    let both = std::fs::read(dir.join("deep/Both.md")).unwrap();
+    std::fs::remove_dir_all(dir.join("deep")).unwrap();
+    std::fs::write(dir.join("deep"), "a file where the folder was\n").unwrap();
+    let said = app.refused(resolve("deep/Both.md", false), Doing::Resolve);
+    assert!(said.contains("deep/Both.md") && stages(&repo).len() == 2, "{said}");
+    std::fs::remove_file(dir.join("deep")).unwrap();
+    write(&dir, "deep/Both.md", &String::from_utf8(both).unwrap());
+    // gone: settled as deleted
+    std::fs::remove_file(dir.join("deep/Both.md")).unwrap();
+    assert_eq!(app.done(resolve("deep/Both.md", false), Doing::Resolve), Outcome::Resolved { rel: "deep/Both.md".into() });
+
+    // settled, and then the marks are back
+    write(&dir, "Note.md", "# Note\n\nsettled\n");
+    assert_eq!(app.done(resolve("Note.md", false), Doing::Resolve), Outcome::Resolved { rel: "Note.md".into() });
+    write(&dir, "Note.md", &marks);
+    assert_eq!(app.commit(""), [""; 0]);
+    app.settle();
+    let Outcome::Failed(Doing::Commit, problem) = app.outcome() else { panic!("{:?}", app.outcome()) };
+    assert!(problem.text().contains("Note.md") && problem.text().contains("were not in it when it was marked as resolved"), "{problem:?}");
+    assert!(repo.head().unwrap().target() == Some(ours) && repo.state() == git2::RepositoryState::Merge);
+    assert_eq!(repo.find_blob(entry(&repo, "Note.md").unwrap().id).unwrap().content(), b"# Note\n\nsettled\n", "git's index is as it was");
+
+    // kept on purpose: settled once more as it is, and committed so
+    let said = app.refused(resolve("Note.md", false), Doing::Resolve);
+    assert!(said.contains("not in conflict"), "{said}");
+    assert_eq!(app.done(resolve("Note.md", true), Doing::Resolve), Outcome::Resolved { rel: "Note.md".into() });
+    let id = app.committed("");
+    assert_eq!(committed_files(&repo, &id, ""), [("Note.md".to_string(), marks.into_bytes())]);
+    assert!(repo.state() == git2::RepositoryState::Clean);
 }

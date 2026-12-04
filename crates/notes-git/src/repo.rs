@@ -1,7 +1,7 @@
 //! What is read of a repository with libgit2. All of it runs on the worker's thread
 //! (`crate::work`), and gives plain data of the core (`notes_core::git`).
 use git2::{Delta, DiffFindOptions, DiffOptions, ErrorCode, Repository, RepositoryState, Status, StatusEntry, StatusOptions};
-use notes_core::git::{Changes, Commit, DIFF_MAX, DiffLine, FileChange, FileDiff, Kind, LOG_PAGE, Problem, Repo, Side, State, Upstream};
+use notes_core::git::{Changes, Commit, DIFF_MAX, DiffLine, FileChange, FileDiff, Kind, LOG_PAGE, Outcome, Problem, Repo, Side, State, Upstream};
 use std::collections::HashMap;
 use notes_core::vaults::real;
 use std::path::{Component, Path, PathBuf};
@@ -54,7 +54,11 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let remote = repo.find_remote("origin").ok().and_then(|origin| origin.url().ok().map(str::to_string));
     let changes = changes(repo, &root, &prefix)?;
     let lfs = [root.join(".gitattributes"), root.join(&prefix).join(".gitattributes"), repo.path().join("info/attributes")].iter().any(|at| uses_lfs(at));
-    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, lfs, merging, changes })))
+    // (a merge is of the whole repository: what it left in conflict outside the vault is no
+    // file of the vault's, and is told by the path git has for it)
+    let index = repo.index()?;
+    let conflicts_outside = conflicts(&index).into_iter().filter(|path| !held(&root, path).starts_with(&prefix)).map(|path| notes_core::paths::rel_str(&path)).collect();
+    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, lfs, merging, conflicts_outside, changes })))
 }
 
 /// The branch of a remote that the branch `local` (`refs/heads/…`) follows, and how far the
@@ -654,6 +658,95 @@ fn git_path(bytes: &[u8]) -> PathBuf {
     return PathBuf::from(String::from_utf8_lossy(bytes).into_owned());
 }
 
+const OTHER_OPERATION: &str = "The repository is in the middle of another operation (a rebase, a revert…). Finish it with your git tool first.";
+
+/// The repository the vault in `folder` is in, its worktree, and the vault's path below that.
+fn place(folder: &Path) -> Result<(Repository, PathBuf, PathBuf), Problem> {
+    let repo = Repository::discover(folder).map_err(told)?;
+    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
+    let Some((prefix, root)) = place else { return Err(refused("This vault is not a git repository.")) };
+    Ok((repo, root, prefix))
+}
+
+/// Not where another git program is at work on the repository: nothing is begun beside it.
+fn unlocked(repo: &Repository) -> Result<(), Problem> {
+    if repo.index().ok().and_then(|index| index.path().map(|at| at.with_extension("lock"))).is_some_and(|lock| lock.exists()) {
+        return Err(refused("Another git program is working on this repository (its index is locked). Try again when it is done."));
+    }
+    Ok(())
+}
+
+/// Who makes a commit at the second `now`, as git is told (`Problem::NoIdentity`: it is not).
+fn author(repo: &Repository, now: i64) -> Result<git2::Signature<'static>, Problem> {
+    let config = repo.config().map_err(told)?;
+    let known = |key: &str| config.get_string(key).ok().filter(|told| !told.trim().is_empty());
+    let (Some(name), Some(email)) = (known("user.name"), known("user.email")) else { return Err(Problem::NoIdentity) };
+    // (the time is the caller's; how far the user's clock is from Greenwich is asked of git)
+    let offset = repo.signature().map_or(0, |now| now.when().offset_minutes());
+    git2::Signature::new(&name, &email, &git2::Time::new(now, offset)).map_err(told)
+}
+
+/// The branch `branch` is moved from the commit `tip` (none: it has none yet) to `id`, or
+/// not at all. Whether it was: not where it stands elsewhere by now, or another branch is
+/// checked out.
+fn published(repo: &Repository, branch: &str, tip: Option<git2::Oid>, id: git2::Oid, log: &str) -> Result<bool, Problem> {
+    if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) {
+        return Ok(false);
+    }
+    let published = match tip {
+        Some(tip) => repo.reference_matching(branch, id, true, tip, log),
+        // (a first commit: only where the branch has none still)
+        None => repo.reference(branch, id, false, log),
+    };
+    match published {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.code(), ErrorCode::Modified | ErrorCode::Exists) => Ok(false),
+        Err(e) => Err(told(e)),
+    }
+}
+
+/// The short name of the commit `id`.
+fn short(repo: &Repository, id: git2::Oid) -> String {
+    repo.find_object(id, None).and_then(|commit| commit.short_id()).ok().and_then(|short| short.as_str().ok().map(str::to_string)).unwrap_or_else(|| id.to_string())
+}
+
+/// The paths `index` holds in conflict, as git has them, each once.
+fn conflicts(index: &git2::Index) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = index.iter().filter(|entry| (entry.flags >> 12) & 3 != 0).map(|entry| git_path(&entry.path)).collect();
+    paths.dedup();
+    paths
+}
+
+/// The commits that are being merged into the one checked out (git's `MERGE_HEAD`); none:
+/// no merge is going on.
+fn merge_heads(repo: &Repository) -> Vec<git2::Oid> {
+    std::fs::read_to_string(repo.path().join("MERGE_HEAD")).unwrap_or_default().lines().filter_map(|line| git2::Oid::from_str(line.trim()).ok()).collect()
+}
+
+/// Not where one of `paths` (as git has them) is a file git is told to change on its way in
+/// or out — through a filter (`filter=lfs`, or any other program), or into another encoding
+/// (`working-tree-encoding`): none of that is done here. `rules`: where the rules for that
+/// are read (the `.gitattributes` of the worktree, or of the index of `repo` alone). `why`:
+/// what is said then, before the names of the first of them.
+fn fit(repo: &Repository, root: &Path, prefix: &Path, paths: &[PathBuf], rules: git2::AttrCheckFlags, why: &str) -> Result<(), Problem> {
+    let mut unfit: Vec<(String, String)> = vec![];
+    for path in paths {
+        for attribute in ["filter", "working-tree-encoding"] {
+            if let git2::AttrValue::String(how) = git2::AttrValue::from_string(repo.get_attr(path, attribute, rules).map_err(told)?) {
+                unfit.push((notes_core::paths::rel_str(held(root, path).strip_prefix(prefix).unwrap_or(path)), format!("{attribute}={how}")));
+            }
+        }
+    }
+    let Some((_, how)) = unfit.first() else { return Ok(()) };
+    Err(Problem::Other(format!("{} {}", notes_core::i18n::tr(why).replace("{}", how), some(unfit.iter().map(|(name, _)| name.as_str())))))
+}
+
+/// The first few of `names`, as a list to read.
+fn some<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let all: Vec<&str> = names.collect();
+    format!("{}{}", all[..all.len().min(5)].join(", "), if all.len() > 5 { ", …" } else { "" })
+}
+
 /// A commit that was made (`commit`).
 pub(crate) struct Made {
     pub(crate) id: String,
@@ -672,10 +765,15 @@ pub(crate) struct Made {
 /// in no commit made here. So the commit holds the vault as it is on disk at this moment:
 /// what changed since the status was shown is in it.
 ///
+/// While a merge is going on (`merge` stopped at conflicts, or another program began one),
+/// the commit concludes it: it is of the whole repository as the index has it, with the
+/// vault as it is on disk, has the commits that were merged as its further parents and,
+/// where no message is given, the one git wrote down for the merge; what git kept of the
+/// merge is cleared away after it. Not while a file is in conflict still, wherever it is.
+///
 /// Nothing is committed where there is nothing to say (no message), nothing to commit,
-/// nobody to name as its author (`Problem::NoIdentity`), a merge or another operation going
-/// on (a merge's conflicts are never committed unseen: G9 concludes merges), no branch to
-/// commit on, or a file that goes through a filter of git's that cannot be run here (Git
+/// nobody to name as its author (`Problem::NoIdentity`), another operation going on (a
+/// rebase, a revert…), no branch to commit on, or a file that goes through a filter of git's that cannot be run here (Git
 /// LFS: its file would be committed whole, where git keeps a pointer). Git's hooks are not
 /// run: libgit2 has none.
 ///
@@ -692,23 +790,25 @@ pub(crate) struct Made {
 ///    vault was staged. Where that cannot be done, the commit stands, and that is told with
 ///    it (`Made::note`): the status reads the truth either way.
 pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Problem> {
-    let repo = Repository::discover(folder).map_err(told)?;
-    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
-    let Some((prefix, root)) = place else { return Err(refused("This vault is not a git repository.")) };
+    let (repo, root, prefix) = place(folder)?;
     // (the vault's folder was taken away and something else put in its place: no folder to commit)
     if !root.join(&prefix).is_dir() {
         return Err(refused("The vault's folder is no folder any more: there is nothing of it to commit."));
     }
     // (every state but the plain one: a merge, a cherry-pick, a revert, a rebase, a bisect,
     // a mailbox being applied)
-    match repo.state() {
-        RepositoryState::Clean => {}
-        RepositoryState::Merge => return Err(refused("A merge is in progress. Committing it comes with a later version; conclude or abort it with your git tool.")),
-        _ => return Err(refused("The repository is in the middle of another operation (a rebase, a revert…). Finish it with your git tool first.")),
-    }
+    let merging = match repo.state() {
+        RepositoryState::Clean => false,
+        // (the commit that concludes it: see above)
+        RepositoryState::Merge => true,
+        _ => return Err(refused(OTHER_OPERATION)),
+    };
     // (as git tidies a message: no blanks at the ends of its lines, one line end at its end.
     // Nothing is taken for a comment: a line of Markdown may begin with `#`)
     let message = git2::message_prettify(message, None).map_err(told)?;
+    // (a merge has a message of its own where none is typed: the one git wrote down for it,
+    // without the lines that are for its reader alone)
+    let message = if merging && message.trim().is_empty() { git2::message_prettify(repo.message().unwrap_or_else(|_| "Merge".to_string()), Some(b'#')).map_err(told)? } else { message };
     if message.trim().is_empty() {
         return Err(refused("A commit needs a message that says what changed."));
     }
@@ -727,19 +827,13 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
         Some(parent) => parent.tree().map_err(told)?,
         None => repo.find_tree(repo.treebuilder(None).and_then(|empty| empty.write()).map_err(told)?).map_err(told)?,
     };
-    // (another git program is at work on the repository: not begun beside it)
-    if repo.index().ok().and_then(|index| index.path().map(|at| at.with_extension("lock"))).is_some_and(|lock| lock.exists()) {
-        return Err(refused("Another git program is working on this repository (its index is locked). Try again when it is done."));
-    }
-    if changes(&repo, &root, &prefix).map_err(told)?.is_empty() {
+    unlocked(&repo)?;
+    // (a merge is concluded also where it changed nothing)
+    if !merging && changes(&repo, &root, &prefix).map_err(told)?.is_empty() {
         return Err(refused("Nothing changed since the last commit: there is nothing to commit."));
     }
     let config = repo.config().map_err(told)?;
-    let known = |key: &str| config.get_string(key).ok().filter(|told| !told.trim().is_empty());
-    let (Some(name), Some(email)) = (known("user.name"), known("user.email")) else { return Err(Problem::NoIdentity) };
-    // (the time is the caller's; how far the user's clock is from Greenwich is asked of git)
-    let offset = repo.signature().map_or(0, |now| now.when().offset_minutes());
-    let author = git2::Signature::new(&name, &email, &git2::Time::new(now, offset)).map_err(told)?;
+    let author = author(&repo, now)?;
 
     // Which paths git has are the vault's: those below its folder as git spells it, where
     // that name is of plain letters (compared without their case where the repository does
@@ -758,6 +852,12 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // 2. Staged in memory: this index is read from disk and not written back here.
     let mut index = repo.index().map_err(told)?;
     index.read(true).map_err(told)?;
+    // A merge is concluded once nothing of it is in conflict any more, in the vault or
+    // outside it: the commit is of the whole repository then.
+    let left = if merging { conflicts(&index).len() } else { 0 };
+    if left > 0 {
+        return Err(Problem::Other(notes_core::i18n::tr("{} files are still in conflict. Mark each as resolved first (outside the vault: with your git tool).").replace("{}", &left.to_string())));
+    }
     // A file of the vault that git holds in conflict — also where no merge is going on any
     // more: after a stash that did not apply, say — has the marks of both sides in it, and
     // is not committed so: nothing is, until it is settled.
@@ -810,22 +910,29 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // committed as it is on disk, since none of that is done here: where git keeps a small
     // pointer to a large file, the large file itself. Not committed at all, then. (A file
     // that is gone is committed as gone: nothing of it is read.)
-    let mut unfit: Vec<(String, String)> = vec![];
-    for (path, _) in staged.iter().filter(|(_, entry)| entry.is_some()) {
-        let path = git_path(path);
-        for attribute in ["filter", "working-tree-encoding"] {
-            if let git2::AttrValue::String(how) = git2::AttrValue::from_string(repo.get_attr(&path, attribute, git2::AttrCheckFlags::FILE_THEN_INDEX).map_err(told)?) {
-                unfit.push((notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path)), format!("{attribute}={how}")));
+    // A file of the merge that was settled and holds git's marks now — put back, by an
+    // undo, after it was marked as settled — is not committed so: the marks were looked for
+    // when it was settled, and what is staged here is another text. (One that was settled
+    // with its marks, on purpose, is not staged anew: it is as it was settled.)
+    if merging {
+        let settled = match (&parent, &merge_heads(&repo)[..]) {
+            (Some(ours), [theirs]) => of_merge(&repo, ours, *theirs).ok().map(|(_, conflicted)| conflicted),
+            _ => None,
+        };
+        for (path, entry) in &staged {
+            let (path, Some(entry)) = (git_path(path), entry) else { continue };
+            // (where the files of the merge cannot be told: every file that is staged)
+            if settled.as_ref().is_none_or(|settled| settled.contains(&path)) && repo.find_blob(entry.id).is_ok_and(|text| marked(text.content())) {
+                let name = notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path));
+                return Err(Problem::Other(notes_core::i18n::tr("“{}” has conflict markers (<<<<<<<, >>>>>>>) that were not in it when it was marked as resolved. Edit them away, or use “Git: Mark file resolved (keep conflict markers)”.").replace("{}", &name)));
             }
         }
     }
-    if let Some((_, how)) = unfit.first() {
-        let names: Vec<&str> = unfit.iter().take(5).map(|(name, _)| name.as_str()).collect();
-        let more = if unfit.len() > names.len() { ", …" } else { "" };
-        return Err(Problem::Other(format!("{} {}{more}", notes_core::i18n::tr("These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:").replace("{}", how), names.join(", "))));
-    }
-    // (a submodule's pointer as the last commit has it, in this index: in the tree below)
-    for link in &links {
+    let taken: Vec<PathBuf> = staged.iter().filter(|(_, entry)| entry.is_some()).map(|(path, _)| git_path(path)).collect();
+    fit(&repo, &root, &prefix, &taken, git2::AttrCheckFlags::FILE_THEN_INDEX, "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:")?;
+    // (a submodule's pointer as the last commit has it, in this index: in the tree below.
+    // Not in a merge: there it is as the merge left it)
+    for link in links.iter().filter(|_| !merging) {
         let zero = git2::IndexTime::new(0, 0);
         match base.get_path(link) {
             Ok(entry) if entry.filemode() == i32::from(git2::FileMode::Commit) => index.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: gitlink, uid: 0, gid: 0, file_size: 0, id: entry.id(), flags: 0, flags_extended: 0, path: git_bytes(link) }).map_err(told)?,
@@ -835,48 +942,55 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // 3. The tree: the last commit's, with the vault's folder as it is staged now. Nothing
     // that git has outside the vault is in this index any more when its tree is written:
     // whatever is staged there, or in conflict, is not read for the commit, nor changed.
-    let of_vault: Vec<git2::IndexEntry> = index.iter().filter(|entry| in_vault(&git_path(&entry.path))).collect();
-    index.clear().map_err(told)?;
-    for entry in &of_vault {
-        index.add(entry).map_err(told)?;
-    }
-    let all = repo.find_tree(index.write_tree().map_err(told)?).map_err(told)?;
-    let tree = if prefix.as_os_str().is_empty() {
-        all
+    // (A merge is of the whole repository, and so is its commit: all of the index, which
+    // holds what the merge brought, and the vault as it is staged now.)
+    let tree = if merging {
+        repo.find_tree(index.write_tree().map_err(told)?).map_err(told)?
     } else {
-        let spelled = as_git_has_it(&repo, &all, &root, &prefix);
-        let folder = all.get_path(&spelled).ok().map(|folder| folder.id());
-        let parts: Vec<&std::ffi::OsStr> = spelled.components().map(|part| part.as_os_str()).collect();
-        repo.find_tree(grafted(&repo, Some(&base), &parts, folder).map_err(told)?).map_err(told)?
+        let of_vault: Vec<git2::IndexEntry> = index.iter().filter(|entry| in_vault(&git_path(&entry.path))).collect();
+        index.clear().map_err(told)?;
+        for entry in &of_vault {
+            index.add(entry).map_err(told)?;
+        }
+        let all = repo.find_tree(index.write_tree().map_err(told)?).map_err(told)?;
+        if prefix.as_os_str().is_empty() {
+            all
+        } else {
+            let spelled = as_git_has_it(&repo, &all, &root, &prefix);
+            let folder = all.get_path(&spelled).ok().map(|folder| folder.id());
+            let parts: Vec<&std::ffi::OsStr> = spelled.components().map(|part| part.as_os_str()).collect();
+            repo.find_tree(grafted(&repo, Some(&base), &parts, folder).map_err(told)?).map_err(told)?
+        }
     };
     between(folder, "staged");
 
-    // The commit, on no branch yet.
-    let id = repo.commit(None, &author, &author, &message, &tree, &parent.iter().collect::<Vec<_>>()).map_err(told)?;
+    // The commit, on no branch yet: of the last one, and in a merge of what was merged into it.
+    let mut parents: Vec<git2::Commit<'_>> = parent.into_iter().collect();
+    if merging {
+        let merged = merge_heads(&repo);
+        if merged.is_empty() {
+            return Err(refused("No merge is in progress."));
+        }
+        for id in merged {
+            parents.push(repo.find_commit(id).map_err(told)?);
+        }
+    }
+    let id = repo.commit(None, &author, &author, &message, &tree, &parents.iter().collect::<Vec<_>>()).map_err(told)?;
     between(folder, "made");
 
     // 4. The branch moves from where it stood to the commit, or nothing does.
-    let moved = || refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was committed; try again.");
-    if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) {
-        return Err(moved());
-    }
-    let log = format!("commit{}: {}", if tip.is_none() { " (initial)" } else { "" }, message.lines().next().unwrap_or_default());
-    let published = match tip {
-        Some(tip) => repo.reference_matching(&branch, id, true, tip, &log),
-        // (a first commit: only where the branch has none still)
-        None => repo.reference(&branch, id, false, &log),
-    };
-    match published {
-        Ok(_) => {}
-        Err(e) if matches!(e.code(), ErrorCode::Modified | ErrorCode::Exists) => return Err(moved()),
-        Err(e) => return Err(told(e)),
+    let log = format!("commit{}: {}", if tip.is_none() { " (initial)" } else if merging { " (merge)" } else { "" }, message.lines().next().unwrap_or_default());
+    if !published(&repo, &branch, tip, id, &log)? {
+        return Err(refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was committed; try again."));
     }
     between(folder, "published");
+    // (the merge is concluded: what git kept of it below `.git` is taken away)
+    let kept = if merging { repo.cleanup_state().err() } else { None };
 
     // 5. Git's index, for what was committed.
     let note = tell_index(&repo, folder, &branch, id, &before, &staged).err().map(|why| notes_core::i18n::tr("The commit was made, but git's list of staged files could not be brought up to date ({}). Other git tools show the committed files as staged until that is done; nothing is lost.").replace("{}", &why.text()));
-    let short = repo.find_object(id, None).and_then(|commit| commit.short_id()).ok().and_then(|short| short.as_str().ok().map(str::to_string)).unwrap_or_else(|| id.to_string());
-    Ok(Made { id: id.to_string(), short, note })
+    let note = note.or(kept.map(|why| notes_core::i18n::tr("The merge was committed, but what git kept of it could not be cleared away ({}): git still tells a merge in progress. Abort that one; the commit stands.").replace("{}", why.message())));
+    Ok(Made { id: id.to_string(), short: short(&repo, id), note })
 }
 
 /// Git's index on disk is told what the commit `id` on `branch` committed: each file of
@@ -1003,4 +1117,361 @@ pub(crate) fn set_remote(folder: &Path, url: &str) -> Result<(), Problem> {
         Err(_) => repo.remote("origin", url).map(drop),
     }
     .map_err(told)
+}
+
+/// The paths a merge writes: those that are not the same in the commit checked out (its
+/// tree `ours`; none: there is no commit yet) and in what the merge comes to (`merged`, the
+/// two sides merged in memory), and those `merged` holds in conflict. As git has them, in
+/// their order. A file both sides have alike is none of them, whatever the two began with:
+/// the merge leaves it alone, and so does all that is done about a merge here.
+fn written(repo: &Repository, ours: Option<&git2::Tree<'_>>, merged: &git2::Index) -> Result<Vec<PathBuf>, git2::Error> {
+    let diff = repo.diff_tree_to_index(ours, Some(merged), None)?;
+    let mut paths: Vec<PathBuf> = diff.deltas().flat_map(|delta| [delta.old_file().path().map(Path::to_path_buf), delta.new_file().path().map(Path::to_path_buf)]).flatten().collect();
+    paths.extend(conflicts(merged));
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Not where one of `paths`, which a merge would write, holds something the repository
+/// does not have, anywhere in it: a change that is staged (`staged`: git's index) or not,
+/// or — where the commit checked out (`ours`) has no file there — a file git knows nothing
+/// of, an ignored one as well, at the path or in place of a folder on the way to it. Said
+/// with the names of the first of them. Looked at before a file is written, for all three
+/// ways a merge goes; so every one of `paths` is as the commit has it when the merge begins.
+fn free(repo: &Repository, root: &Path, ours: Option<&git2::Tree<'_>>, staged: &git2::Index, paths: &[PathBuf]) -> Result<(), Problem> {
+    let among = |path: Option<&Path>| path.filter(|path| paths.binary_search_by(|of| of.as_path().cmp(path)).is_ok()).map(notes_core::paths::rel_str);
+    // (what is staged of one of them — the worktree may be as the commit has it all the
+    // same — would be written over with the index, and is no file a checkout looks at)
+    let diff = repo.diff_tree_to_index(ours, Some(staged), None).map_err(told)?;
+    let held: Vec<String> = diff.deltas().filter_map(|delta| among(delta.new_file().path()).or_else(|| among(delta.old_file().path()))).collect();
+    if !held.is_empty() {
+        return Err(Problem::Other(notes_core::i18n::tr("Files the merge would change have staged changes of their own ({}). Commit or unstage them with your git tool first.").replace("{}", &some(held.iter().map(String::as_str)))));
+    }
+    let mut way: Vec<String> = vec![];
+    // the files git has: changed, gone, or become something else (asked for those paths alone)
+    if !paths.is_empty() {
+        let mut options = DiffOptions::new();
+        options.disable_pathspec_match(true);
+        for path in paths {
+            options.pathspec(path);
+        }
+        let diff = repo.diff_index_to_workdir(Some(staged), Some(&mut options)).map_err(told)?;
+        way.extend(diff.deltas().filter_map(|delta| among(delta.new_file().path()).or_else(|| among(delta.old_file().path()))));
+    }
+    // and where the commit has no file: whatever stands there, or in place of a folder above
+    for path in paths.iter().filter(|path| ours.is_none_or(|ours| ours.get_path(path).is_err())) {
+        let stands = std::fs::symlink_metadata(root.join(path)).is_ok();
+        let blocked = path.ancestors().skip(1).filter(|above| !above.as_os_str().is_empty()).any(|above| std::fs::symlink_metadata(root.join(above)).is_ok_and(|above| !above.is_dir()));
+        if stands || blocked {
+            way.push(notes_core::paths::rel_str(path));
+        }
+    }
+    way.sort();
+    way.dedup();
+    if way.is_empty() { Ok(()) } else { Err(in_the_way(&way)) }
+}
+
+/// How files are checked out here: none is written over that has something the repository
+/// does not have — a change, or a file git knows nothing of, also an ignored one. The
+/// paths that stand in the way are put into `way`; where there is one, nothing is written
+/// at all (libgit2 looks at every file before it writes the first).
+fn safely(way: &mut Vec<String>) -> git2::build::CheckoutBuilder<'_> {
+    let mut how = git2::build::CheckoutBuilder::new();
+    how.safe().overwrite_ignored(false).notify_on(git2::CheckoutNotificationType::CONFLICT).notify(move |_, path, _, _, _| {
+        way.extend(path.map(notes_core::paths::rel_str));
+        true
+    });
+    how
+}
+
+/// What a checkout came to: where files stood in its way, that is said with their names.
+fn checked(done: Result<(), git2::Error>, way: &[String]) -> Result<(), Problem> {
+    match done {
+        Ok(()) => Ok(()),
+        Err(e) if way.is_empty() => Err(told(e)),
+        Err(_) => Err(in_the_way(way)),
+    }
+}
+
+/// Nothing is merged: the files `way` stand in its way.
+fn in_the_way(way: &[String]) -> Problem {
+    Problem::Other(notes_core::i18n::tr("A file stands where the merge would put one, or has changes the merge would overwrite ({}). Move it away or commit it first; nothing was changed.").replace("{}", &some(way.iter().map(String::as_str))))
+}
+
+/// The files of the worktree and git's index are made those of the commit (or tree)
+/// `target`, safely (`safely`).
+fn check_out(repo: &Repository, target: &git2::Object<'_>) -> Result<(), Problem> {
+    let mut way = vec![];
+    let done = repo.checkout_tree(target, Some(&mut safely(&mut way)));
+    checked(done, &way)
+}
+
+/// The files at `paths` — those a merge wrote (`written`) — are made those of `commit`
+/// again, in git's index and in the worktree, whatever they hold: as it has them, and gone
+/// where it has none. No other path is touched. This is what writes over a file without a
+/// look at what it holds: for a merge that is given up (the user was asked), and for one
+/// whose files were written when its branch turned out to have been moved (they held
+/// nothing of the user's: `free`).
+///
+/// The files are libgit2's to write and to take away, not this code's, by their paths: a
+/// folder on the way that was made a link meanwhile is not followed out of the worktree.
+fn restore(repo: &Repository, commit: &git2::Commit<'_>, paths: &[PathBuf]) -> Result<(), Problem> {
+    // (a checkout that is given no path takes every file there is)
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let tree = commit.tree().map_err(told)?;
+    // What the user put where a file of the merge was is not the merge's to take away: a
+    // folder with something in it at the path of a file, or a file where a folder was on
+    // the way to one, would go with the checkout (it clears the path for what it writes).
+    // Looked at before anything is written; a link on the way is left to libgit2, which
+    // does not follow it.
+    let root = repo.workdir().ok_or_else(|| refused("This vault is not a git repository."))?;
+    let kind = |path: &Path| std::fs::symlink_metadata(root.join(path)).ok().map(|meta| meta.file_type());
+    let full = |path: &Path| kind(path).is_some_and(|kind| kind.is_dir()) && std::fs::read_dir(root.join(path)).is_ok_and(|mut held| held.next().is_some());
+    let file = |path: &Path| kind(path).is_some_and(|kind| !kind.is_dir() && !kind.is_symlink());
+    let way: Vec<String> = paths.iter().filter_map(|path| if full(path) { Some(path.as_path()) } else { path.ancestors().skip(1).find(|above| !above.as_os_str().is_empty() && file(above)) }).map(notes_core::paths::rel_str).collect();
+    if !way.is_empty() {
+        return Err(Problem::Other(notes_core::i18n::tr("Something was put where the merge wrote a file ({}), and would be lost. Move it away first; nothing was changed.").replace("{}", &some(way.iter().map(String::as_str)))));
+    }
+    let mut index = repo.index().map_err(told)?;
+    index.read(true).map_err(told)?;
+    let zero = git2::IndexTime::new(0, 0);
+    let mut back = git2::build::CheckoutBuilder::new();
+    back.force().remove_untracked(true).remove_ignored(true).disable_pathspec_match(true);
+    for path in paths {
+        drop(index.conflict_remove(path));
+        match tree.get_path(path) {
+            Ok(entry) if entry.kind() != Some(git2::ObjectType::Tree) => index.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: entry.filemode().cast_unsigned(), uid: 0, gid: 0, file_size: 0, id: entry.id(), flags: 0, flags_extended: 0, path: git_bytes(path) }).map_err(told)?,
+            _ => drop(index.remove_path(path)),
+        }
+        back.path(path);
+    }
+    index.write().map_err(told)?;
+    repo.checkout_tree(commit.as_object(), Some(&mut back)).map_err(told)
+}
+
+/// Merge the branch that the branch checked out in the repository of the vault in `folder`
+/// follows into it, as done at the second `now`. The merge is of the whole repository, also
+/// where the vault is a folder of it: a commit has no half that could be merged alone.
+///
+/// - The branch has all its upstream has: nothing is done (said also where the vault has
+///   changes).
+/// - It has nothing of its own (or no commit at all): it is moved on to its upstream's
+///   commit, a fast-forward — unless git is set never to do that (`merge.ff = false`).
+/// - Else the two are merged. Without a conflict the merge is committed at once, with both
+///   as its parents and git's message for it. With one, the merge is done in the worktree
+///   as git does it: the files in conflict hold both sides between git's marks, the index
+///   holds their three versions, `MERGE_HEAD` and `MERGE_MSG` are written, and it is the
+///   user's to settle them (`resolve`), then to conclude the merge with a commit
+///   (`commit`) — or to give it up (`abort`).
+///
+/// Whichever it is, the merge is made in memory first, which tells the paths it writes
+/// (`written`). Nothing is merged where the vault has a change (so that the merge can be
+/// taken back whole, and nothing typed stands against it), no branch is checked out, the
+/// branch follows none or nothing was fetched of that one, a merge or another operation is
+/// going on, a file is in conflict already, the two share no history, a file the merge
+/// writes goes through a filter that cannot be run here (Git LFS, by the rules the merged
+/// files will have), or — anywhere in the repository — holds something the repository does
+/// not have (`free`): all of that is looked at before the first file is written.
+///
+/// The files are brought up to date first, the branch is moved after, from where it stood
+/// or not at all (as `commit` moves it). Were the program to end in between, the new files
+/// would show as changes against the old commit, which loses nothing; the other order would
+/// show the old files as changes that undo what was merged. Where the branch was moved by
+/// another program in between, the files that were written are put back to what is checked
+/// out by then (`restore`), and nothing was merged.
+pub(crate) fn merge(folder: &Path, now: i64) -> Result<Outcome, Problem> {
+    let (repo, root, prefix) = place(folder)?;
+    match repo.state() {
+        RepositoryState::Clean => {}
+        RepositoryState::Merge => return Err(refused("A merge is in progress already: conclude or abort it first.")),
+        _ => return Err(refused(OTHER_OPERATION)),
+    }
+    let detached = || refused("No branch is checked out (a detached HEAD): there is none to merge into. Check out a branch with your git tool first.");
+    let branch = repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes().and_then(|name| std::str::from_utf8(name).ok().map(str::to_string)).ok_or_else(detached)?;
+    let tip = match repo.refname_to_id(&branch) {
+        Ok(tip) => Some(tip),
+        Err(e) if e.code() == ErrorCode::NotFound => None,
+        Err(e) => return Err(told(e)),
+    };
+    let nothing = || refused("The branch follows no branch of a remote: there is nothing to merge.");
+    let upstream = repo.branch_upstream_name(&branch).ok().and_then(|name| name.as_str().ok().map(str::to_string)).ok_or_else(nothing)?;
+    let named = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream);
+    let from = repo.find_reference(&upstream).map_err(|_| Problem::Other(notes_core::i18n::tr("Nothing was fetched of “{}” yet: there is nothing to merge.").replace("{}", named)))?;
+    let theirs = from.peel_to_commit().map_err(told)?;
+    unlocked(&repo)?;
+    let annotated = repo.reference_to_annotated_commit(&from).map_err(told)?;
+    let (analysis, wish) = repo.merge_analysis(&[&annotated]).map_err(told)?;
+    if analysis.is_up_to_date() {
+        return Ok(Outcome::UpToDate);
+    }
+    let index = repo.index().map_err(told)?;
+    if let Some(first) = conflicts(&index).first() {
+        return Err(Problem::Other(notes_core::i18n::tr("“{}” has a conflict that is not settled. Settle it with your git tool first: nothing is merged while a file holds both sides of a conflict.").replace("{}", &notes_core::paths::rel_str(first))));
+    }
+    if !root.join(&prefix).is_dir() || !changes(&repo, &root, &prefix).map_err(told)?.is_empty() {
+        return Err(refused("Commit your changes first: a merge starts from a vault without changes, so that it can be taken back."));
+    }
+    let ours = tip.map(|tip| repo.find_commit(tip)).transpose().map_err(told)?;
+    let our_tree = ours.as_ref().map(git2::Commit::tree).transpose().map_err(told)?;
+    if ours.as_ref().is_some_and(|ours| repo.merge_base(ours.id(), theirs.id()).is_err()) {
+        return Err(refused("The two branches share no history: they cannot be merged here."));
+    }
+    // What the merge comes to, in memory (for a branch without a commit: the other side),
+    // and with it the paths it writes.
+    let mut merged = match &ours {
+        Some(ours) => repo.merge_commits(ours, &theirs, None).map_err(told)?,
+        None => {
+            let mut all = git2::Index::new().map_err(told)?;
+            all.read_tree(&theirs.tree().map_err(told)?).map_err(told)?;
+            all
+        }
+    };
+    let written = written(&repo, our_tree.as_ref(), &merged).map_err(told)?;
+    // A file that is written through a filter here would be written unfiltered. By the
+    // rules the files will have once they are merged — a `.gitattributes` may come with the
+    // merge, together with the files it is about — which are read from what was merged,
+    // as the index of a second look at the repository.
+    // (of every path the merge leaves a file at, one in conflict included)
+    let there: Vec<PathBuf> = written.iter().filter(|path| (0..=3).any(|stage| merged.get_path(path, stage).is_some())).cloned().collect();
+    let probe = Repository::open(repo.path()).map_err(told)?;
+    probe.set_index(&mut merged).map_err(told)?;
+    fit(&probe, &root, &prefix, &there, git2::AttrCheckFlags::INDEX_ONLY, "These files are kept through a git filter the app cannot run ({}), and the merge would write them unfiltered. Merge with your git tool:")?;
+    drop(probe);
+    free(&repo, &root, our_tree.as_ref(), &index, &written)?;
+    between(folder, "looked");
+    // (looked at once more, right before the first file is written)
+    let meanwhile = || refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was merged; try again.");
+    if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) || repo.refname_to_id(&branch).ok() != tip {
+        return Err(meanwhile());
+    }
+    // The branch was moved while the files were written: those are put back to what is
+    // checked out now, so that nothing of the merge is left. Where that cannot be done,
+    // they stay, and that is said.
+    let moved = || match repo.head().and_then(|head| head.peel_to_commit()).map_err(told).and_then(|now| restore(&repo, &now, &written)) {
+        Ok(()) => refused("The branch was moved by another program while the merge wrote its files. Nothing was merged, and the files are put back. If that program made a commit just then, look at it: it may hold files of the merge."),
+        Err(_) => refused("The branch was moved by another program while the files were brought up to date. The files are as the merge left them, and show as changes against the branch now; nothing is lost. Look at the repository with your git tool."),
+    };
+
+    if ours.is_none() || (analysis.is_fast_forward() && !wish.is_no_fast_forward()) {
+        check_out(&repo, theirs.as_object())?;
+        between(folder, "checked out");
+        if !published(&repo, &branch, tip, theirs.id(), &format!("merge {named}: Fast-forward"))? {
+            return Err(moved());
+        }
+        return Ok(Outcome::FastForwarded { from: tip.map(|tip| short(&repo, tip)), to: short(&repo, theirs.id()) });
+    }
+    let Some(ours) = ours else { return Err(nothing()) };
+    if wish.is_fastforward_only() {
+        return Err(refused("Git is set to move a branch on only (merge.ff = only), and this branch has commits of its own: they are not merged here."));
+    }
+    // (git's own words for it)
+    let message = format!("Merge remote-tracking branch '{named}'\n");
+    if merged.has_conflicts() {
+        // The merge as git does it, into the worktree.
+        let mut way = vec![];
+        // (the two sides are marked in a file as git names them: libgit2 would call the
+        // other one by the last part of its name alone)
+        let done = repo.merge(&[&annotated], None, Some(safely(&mut way).our_label("HEAD").their_label(named)));
+        checked(done, &way)?;
+        let left = repo.index().map(|index| conflicts(&index)).map_err(told)?;
+        // (the message the commit that concludes it has where none is given, as git writes
+        // it down: libgit2 names the branch by its whole reference. Not written: it is
+        // libgit2's then.)
+        let listed: String = left.iter().map(|path| format!("#\t{}\n", notes_core::paths::rel_str(path))).collect();
+        drop(std::fs::write(repo.path().join("MERGE_MSG"), format!("{message}\n# Conflicts:\n{listed}")));
+        return Ok(Outcome::Conflicts { files: left.len() });
+    }
+    let author = author(&repo, now)?;
+    let tree = repo.find_tree(merged.write_tree_to(&repo).map_err(told)?).map_err(told)?;
+    let id = repo.commit(None, &author, &author, &message, &tree, &[&ours, &theirs]).map_err(told)?;
+    check_out(&repo, &repo.find_object(id, None).map_err(told)?)?;
+    between(folder, "checked out");
+    if !published(&repo, &branch, tip, id, &format!("merge {named}: Merge made by the 'ort' strategy."))? {
+        return Err(moved());
+    }
+    Ok(Outcome::Merged { id: id.to_string(), short: short(&repo, id) })
+}
+
+/// The file at `rel` of the vault in `folder`, which git holds in conflict, is settled as
+/// it is on disk: staged so, with the three versions of the conflict gone from the index. A
+/// file that is no longer there is settled as deleted. Not while it still has the marks git
+/// put around the two sides (a line that begins with `<<<<<<<` and a later one with
+/// `>>>>>>>`), unless `anyway`: a note may be about such marks. With `anyway`, a file that
+/// was settled before is taken once more as it is now, while the merge goes on: the commit
+/// that concludes it takes no marks that came after a file was settled (`commit`).
+pub(crate) fn resolve(folder: &Path, rel: &Path, anyway: bool) -> Result<Outcome, Problem> {
+    let (repo, root, prefix) = place(folder)?;
+    unlocked(&repo)?;
+    let mut index = repo.index().map_err(told)?;
+    index.read(true).map_err(told)?;
+    let name = notes_core::paths::rel_str(rel);
+    // (by where the file is: git may spell its path another way than the folder does)
+    let is_it = |path: &PathBuf| *path == prefix.join(rel) || held(&root, path) == prefix.join(rel);
+    let path = match conflicts(&index).into_iter().find(is_it) {
+        Some(path) => path,
+        None => {
+            let known = index.iter().map(|entry| git_path(&entry.path)).find(is_it).filter(|_| anyway && repo.state() == RepositoryState::Merge);
+            known.ok_or_else(|| Problem::Other(notes_core::i18n::tr("“{}” is not in conflict.").replace("{}", &name)))?
+        }
+    };
+    let at = root.join(&path);
+    match std::fs::symlink_metadata(&at) {
+        // (gone, and only then: a file that cannot be looked at is not taken for deleted)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => index.conflict_remove(&path).map_err(told)?,
+        Err(e) => return Err(Problem::Other(format!("{name}: {e}"))),
+        Ok(file) => {
+            if file.is_file() && !anyway && marked(&std::fs::read(&at).map_err(|e| Problem::Other(format!("{name}: {e}")))?) {
+                return Err(Problem::Other(notes_core::i18n::tr("“{}” still has conflict markers (<<<<<<<, >>>>>>>). Edit them away, or use “Git: Mark file resolved (keep conflict markers)”.").replace("{}", &name)));
+            }
+            fit(&repo, &root, &prefix, std::slice::from_ref(&path), git2::AttrCheckFlags::FILE_THEN_INDEX, "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:")?;
+            index.add_path(&path).map_err(told)?;
+        }
+    }
+    index.write().map_err(told)?;
+    Ok(Outcome::Resolved { rel: rel.to_path_buf() })
+}
+
+/// Whether `text` holds the marks git puts around the two sides of a conflict.
+fn marked(text: &[u8]) -> bool {
+    let mut lines = text.split(|byte| *byte == b'\n');
+    lines.any(|line| line.starts_with(b"<<<<<<<")) && lines.any(|line| line.starts_with(b">>>>>>>"))
+}
+
+/// The files that the merge going on in `repo`, of `theirs` into `ours`, wrote and left in
+/// conflict, told by making the merge once more in memory: (all it wrote, those in conflict).
+fn of_merge(repo: &Repository, ours: &git2::Commit<'_>, theirs: git2::Oid) -> Result<(Vec<PathBuf>, Vec<PathBuf>), git2::Error> {
+    let merged = repo.merge_commits(ours, &repo.find_commit(theirs)?, None)?;
+    Ok((written(repo, Some(&ours.tree()?), &merged)?, conflicts(&merged)))
+}
+
+/// The merge that is going on in the repository of the vault in `folder` is given up: the
+/// files it wrote (`of_merge`: those that are other in what was merged than in the commit
+/// checked out, and every one in conflict) are as that commit has them again, in the
+/// worktree and in git's index, whatever was done to them since (`restore`: the user was
+/// asked); what git kept of the merge is cleared away once that is done, and not where it
+/// could not be. No other file is touched: one git knows nothing of stays, and so does a
+/// change to a file the merge did not write — also one both sides changed alike.
+pub(crate) fn abort(folder: &Path) -> Result<Outcome, Problem> {
+    let (repo, _, _) = place(folder)?;
+    let merged = merge_heads(&repo);
+    if repo.state() != RepositoryState::Merge || merged.is_empty() {
+        return Err(refused("No merge is in progress."));
+    }
+    // (what a merge of more than two wrote is not told by the merge of two)
+    let [theirs] = merged[..] else { return Err(refused("More than two branches are being merged: abort this merge with your git tool.")) };
+    unlocked(&repo)?;
+    let head = repo.head().and_then(|head| head.peel_to_commit()).map_err(told)?;
+    let (mut wrote, _) = of_merge(&repo, &head, theirs).map_err(told)?;
+    let mut index = repo.index().map_err(told)?;
+    index.read(true).map_err(told)?;
+    wrote.extend(conflicts(&index));
+    wrote.sort();
+    wrote.dedup();
+    between(folder, "abort");
+    restore(&repo, &head, &wrote)?;
+    repo.cleanup_state().map_err(told)?;
+    Ok(Outcome::Aborted)
 }
