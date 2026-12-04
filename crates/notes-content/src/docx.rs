@@ -524,39 +524,7 @@ pub mod fixture {
 
     /// A picture of one pixel, as a PNG file.
     pub fn png() -> Vec<u8> {
-        fn crc(data: &[u8]) -> u32 {
-            let mut c = !0u32;
-            for b in data {
-                c ^= u32::from(*b);
-                for _ in 0..8 {
-                    c = if c & 1 == 1 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-                }
-            }
-            !c
-        }
-        let chunk = |kind: &[u8; 4], data: &[u8]| {
-            let mut c = (data.len() as u32).to_be_bytes().to_vec();
-            let body: Vec<u8> = kind.iter().chain(data).copied().collect();
-            c.extend(&body);
-            c.extend(crc(&body).to_be_bytes());
-            c
-        };
-        // one row: no filter, then red, green, blue, alpha
-        let row = [0u8, 200, 30, 30, 255];
-        let (mut a, mut b) = (1u32, 0u32);
-        for v in row {
-            a = (a + u32::from(v)) % 65521;
-            b = (b + a) % 65521;
-        }
-        // (stored, not packed: a block of the length of the row)
-        let mut data = vec![0x78, 0x01, 0x01, row.len() as u8, 0, !(row.len() as u8), 0xFF];
-        data.extend(row);
-        data.extend(((b << 16) | a).to_be_bytes());
-        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-        out.extend(chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]));
-        out.extend(chunk(b"IDAT", &data));
-        out.extend(chunk(b"IEND", &[]));
-        out
+        include_bytes!("pixel.png").to_vec()
     }
 
     /// A `docx` document whose body is `body` (the XML inside `<w:body>`), with the styles
