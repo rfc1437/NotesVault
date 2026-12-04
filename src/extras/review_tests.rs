@@ -35,6 +35,20 @@ impl Drop for Vault {
     }
 }
 
+/// One Live Preview frame of a test: draws the note with `input`, then applies what it asked for.
+pub(crate) fn live_frame(app: &mut App, ctx: &egui::Context, dir: &Path, rel: &Path, input: egui::RawInput) {
+    let (palette, mut acts) = (pal(true), vec![]);
+    ctx.run_ui(input, |ui| {
+        let rx = Rx::new(&palette, 14.0, dir, &|_| None);
+        app.live_preview(ui, rel, &rx, &mut acts, &mut vec![], None);
+    })
+    .textures_delta
+    .clear();
+    for act in acts {
+        app.apply(act, ctx);
+    }
+}
+
 #[test]
 fn rename_rewrites_links_in_the_latest_disk_text() {
     let (vault, mut app) = Vault::open("rename-external", &[("Links.md", b"See [[Old]]"), ("Old.md", b"note")]);

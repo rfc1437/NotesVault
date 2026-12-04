@@ -14,7 +14,6 @@ fn live_rescan(before: &str, after: &str, start: usize, edited_line: usize) {
     let (vault, mut app) = Vault::open(&format!("live-rescan-{start}"), &[("A.md", before.as_bytes())]);
     let rel = PathBuf::from("A.md");
     let ctx = egui::Context::default();
-    let palette = pal(true);
     app.apply(Act::StartEdit(rel.clone(), start, 1), &ctx);
     for frame in 0..6 {
         if frame == 3 {
@@ -29,16 +28,7 @@ fn live_rescan(before: &str, after: &str, start: usize, edited_line: usize) {
         if frame == 4 {
             input.events.push(egui::Event::Text("!".into()));
         }
-        let mut acts = vec![];
-        ctx.run_ui(input, |ui| {
-            let rx = Rx::new(&palette, 14.0, &vault.0, &|_| None);
-            app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
-        })
-        .textures_delta
-        .clear();
-        for act in acts {
-            app.apply(act, &ctx);
-        }
+        live_frame(&mut app, &ctx, &vault.0, &rel, input);
     }
     app.flush();
     let disk = fs::read_to_string(vault.0.join(&rel)).unwrap();

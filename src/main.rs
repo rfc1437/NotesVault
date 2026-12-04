@@ -2531,7 +2531,6 @@ mod tests {
         let rel = PathBuf::from("a.md");
         app.open(rel.clone(), false);
         let ctx = egui::Context::default();
-        let p = pal(true);
         app.apply(Act::StartEdit(rel.clone(), 2, 1), &ctx);
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
         for frame in 0..10 {
@@ -2547,16 +2546,7 @@ mod tests {
                 8 => input.events.push(key(Key::Backspace, Modifiers::NONE)),
                 _ => {}
             }
-            let mut acts = vec![];
-            let mut out = ctx.run_ui(input, |ui| {
-                let resolve = |_: &str| None;
-                let rx = Rx::new(&p, 14.0, &dir, &resolve);
-                app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
-            });
-            out.textures_delta.clear();
-            for a in acts {
-                app.apply(a, &ctx);
-            }
+            crate::extras::review_tests::live_frame(&mut app, &ctx, &dir, &rel, input);
         }
         assert_eq!(app.core.vault.note(&rel).unwrap().text, "");
     }
@@ -2571,7 +2561,6 @@ mod tests {
         let rel = PathBuf::from("a.md");
         app.open(rel.clone(), false);
         let ctx = egui::Context::default();
-        let p = pal(true);
         app.apply(Act::StartEdit(rel.clone(), 2, 2), &ctx);
         let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
         let at = |app: &App| app.live_edit.as_ref().map(|(_, s, c)| (*s, *c));
@@ -2609,16 +2598,7 @@ mod tests {
                 49 => input.events.push(egui::Event::Text("+".into())),
                 _ => {}
             }
-            let mut acts = vec![];
-            let mut out = ctx.run_ui(input, |ui| {
-                let resolve = |_: &str| None;
-                let rx = Rx::new(&p, 14.0, &dir, &resolve);
-                app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
-            });
-            out.textures_delta.clear();
-            for a in acts {
-                app.apply(a, &ctx);
-            }
+            crate::extras::review_tests::live_frame(&mut app, &ctx, &dir, &rel, input);
         }
         assert_eq!(app.core.vault.note(&rel).unwrap().text, "+\nsecond\nline\n\nthird?");
     }
@@ -2632,7 +2612,6 @@ mod tests {
         let rel = PathBuf::from("a.md");
         app.open(rel.clone(), false);
         let ctx = egui::Context::default();
-        let p = pal(true);
         let from = egui::pos2(30.0, 12.0);
         for frame in 0..12 {
             let mut input = egui::RawInput { focused: true, ..Default::default() };
@@ -2647,16 +2626,7 @@ mod tests {
                 10 => ev.push(egui::Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }),
                 _ => {}
             }
-            let mut acts = vec![];
-            let mut out = ctx.run_ui(input, |ui| {
-                let resolve = |_: &str| None;
-                let rx = Rx::new(&p, 14.0, &dir, &resolve);
-                app.live_preview(ui, &rel, &rx, &mut acts, &mut vec![], None);
-            });
-            out.textures_delta.clear();
-            for a in acts {
-                app.apply(a, &ctx);
-            }
+            crate::extras::review_tests::live_frame(&mut app, &ctx, &dir, &rel, input);
         }
         app.core.vault.note(&rel).unwrap().text.clone()
     }
