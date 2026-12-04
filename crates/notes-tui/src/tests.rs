@@ -79,6 +79,14 @@ pub fn held_edit(name: &str) -> (Dir, App) {
     (d, app)
 }
 
+/// Another program writes the note: the vault is told as the watcher would tell it.
+pub fn outside(app: &mut App, d: &Dir, rel: &str, new: &str) {
+    fs::write(d.vault().join(rel), new).unwrap();
+    let (_, fx) = app.core.vault.outside_change(rel.as_ref(), &mut app.docs);
+    let fx = app.core.settle(fx, &mut app.docs);
+    app.take_in(fx);
+}
+
 /// The app started on the vault of `dir` as it is now (again, after one that was dropped).
 pub fn reopen(dir: &Dir, w: u16, h: u16) -> App {
     let core = Core::default();

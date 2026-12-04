@@ -25,14 +25,6 @@ fn cursor(app: &App) -> Index2 {
     app.editor().unwrap().state.borrow().cursor
 }
 
-/// Another program writes the note: the vault is told as the watcher would tell it.
-fn outside(app: &mut App, d: &Dir, rel: &str, new: &str) {
-    fs::write(d.vault().join(rel), new).unwrap();
-    let (_, fx) = app.core.vault.outside_change(Path::new(rel), &mut app.docs);
-    let fx = app.core.settle(fx, &mut app.docs);
-    app.take_in(fx);
-}
-
 /// `i` edits in insert mode: what is typed is the core's text at once, the buffer and the
 /// note never differ, and the autosave of the core writes it; the status bar tells the mode
 /// and whether it is saved.

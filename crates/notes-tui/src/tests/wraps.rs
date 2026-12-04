@@ -9,7 +9,6 @@ use notes_core::workspace::Tab;
 use ratatui::buffer::Cell;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
-use std::path::Path;
 
 /// Where the rows of the note are drawn.
 fn place(app: &App) -> Rect {
@@ -36,14 +35,6 @@ fn reversed(c: &Cell) -> bool {
 /// Marked as found (with colours: the match moved to is reversed, the others yellow).
 fn found(c: &Cell) -> bool {
     reversed(c) || c.bg == Color::Yellow
-}
-
-/// Another program writes the note: the vault is told as the watcher would tell it.
-fn outside(app: &mut App, d: &Dir, rel: &str, new: &str) {
-    fs::write(d.vault().join(rel), new).unwrap();
-    let (_, fx) = app.core.vault.outside_change(Path::new(rel), &mut app.docs);
-    let fx = app.core.settle(fx, &mut app.docs);
-    app.take_in(fx);
 }
 
 // ---------- the find goes on from the match that is marked ----------
