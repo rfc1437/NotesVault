@@ -217,7 +217,9 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — settings.** The settings list has the agent's: **Import from opencode**,
   endpoint kind, base URL, API key, model, **List models** (asks the endpoint and offers what
   it lists), context size, reasoning effort, **Test connection**, and what is always allowed,
-  to take back.
+  to take back. **Agent: Suggest commit messages** in the same list turns the suggested
+  commit message on: the Git panel then names it (`Suggested: …`), and `c` offers it in the
+  prompt to change and to commit with (**Git: Suggest commit message** asks for one now).
 - **Supported — a message while it answers.** `i` on the tab writes a message also while a
   turn runs: it waits, shown under the session, and is sent when the answer before it is
   there.

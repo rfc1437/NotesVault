@@ -38,6 +38,7 @@ impl eframe::App for App {
         let now = Instant::now();
         #[cfg(test)]
         let now = crate::extras::review_tests::AUTOSAVE_NOW.get().unwrap_or_else(Instant::now);
+        self.git_wish();
         self.core_call(|c, d| ((), c.tick(now, d)), Some(&ctx));
         self.release_diffs(&ctx);
         // a save that found the settings locked by another program is tried again by the

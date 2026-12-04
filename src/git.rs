@@ -34,6 +34,22 @@ pub(crate) struct GitUi {
     /// the palette): they are asked to sign in once that is over — (the host, whether a
     /// kept sign-in was refused)
     pub(crate) sign_in_due: Option<(String, bool)>,
+    /// the message the agent suggested and that was put into the field (`message` is that
+    /// still, where the user changed nothing of it)
+    pub(crate) suggested: Option<String>,
+    /// the user typed into the message field: nothing is suggested unasked from then on,
+    /// until a commit took the message
+    pub(crate) touched: bool,
+    /// the last suggestion that was taken in (`Suggestion::text`), by its number
+    suggestion: u64,
+    /// how often the user changed the message field, and how often they had when a
+    /// suggestion was last asked for (or could have been): one that comes after another
+    /// change of theirs is not put into the field, whatever the field holds by then
+    edits: u64,
+    asked_at: u64,
+    /// which vault's message field this is, counted: another vault has another field, with
+    /// nothing of what was typed into the last one to undo back to
+    field: u64,
     /// how often the sign-in dialog was opened: each time its fields are new ones, with
     /// nothing of what was typed into the last (egui keeps a field's undo steps by its name)
     opened: u64,
@@ -55,6 +71,14 @@ pub(crate) struct SignIn {
 }
 
 impl GitUi {
+    /// Another vault is open: the message that was typed or suggested was for the last
+    /// one's repository, and is nobody's here. The field is a new one, empty.
+    pub(crate) fn another_vault(&mut self) {
+        (self.message, self.submitted, self.suggested, self.touched, self.note) = (String::new(), None, None, false, None);
+        (self.asked_at, self.field) = (self.edits, self.field + 1);
+        (self.sign_in, self.sign_in_due, self.abort, self.who, self.remote) = (None, None, false, None, None);
+    }
+
     /// The sign-in dialog is opened for `host`, with fields nobody typed into.
     pub(crate) fn ask_sign_in(&mut self, host: String, rejected: bool) {
         self.opened += 1;
@@ -86,6 +110,8 @@ impl GitUi {
                 if self.submitted.take().is_some_and(|submitted| submitted == self.message) {
                     self.message.clear();
                 }
+                // (the next commit's message is nobody's yet: suggested anew)
+                (self.suggested, self.touched) = (None, false);
                 let done = tr("Committed {}.").replace("{}", &short);
                 Some(note.map_or(done.clone(), |note| format!("{done} {note}")))
             }
@@ -443,10 +469,43 @@ impl App {
         });
     }
 
+    /// Whether a message for the next commit is wanted of the agent unasked (G14), said to
+    /// the core before each of its turns — so that the first turn after the wish is over
+    /// knows it, and sends nothing for it. Wanted while the panel is in sight and nothing
+    /// of the user's is in the field: it is empty and they typed nothing, or it holds the
+    /// last suggestion as it came (then another is suggested where the changes are others
+    /// by now). The core asks once for the same changes, and only where the user set it
+    /// up so.
+    pub(crate) fn git_wish(&mut self) {
+        let form = &self.git_ui;
+        let unchanged = !form.message.is_empty() && Some(&form.message) == form.suggested.as_ref();
+        if self.right && self.right_view == RightView::Git && ((form.message.is_empty() && !form.touched) || unchanged) {
+            self.core.git_suggest_due();
+        } else {
+            self.core.git_suggest_over();
+        }
+    }
+
     /// The git panel: the branch and how it stands, then the changed files by their groups.
     pub(crate) fn git_view(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;
         self.git_outcomes();
+        let form = &self.git_ui;
+        let unchanged = !form.message.is_empty() && Some(&form.message) == form.suggested.as_ref();
+        // Put into the field only where the user changed nothing there since it was asked
+        // for — whatever the field holds by now: emptied by them, it stays empty.
+        let suggestion = self.core.git_suggestion().cloned().unwrap_or_default();
+        let form = &mut self.git_ui;
+        if let Some((n, text)) = suggestion.text.clone().filter(|(n, _)| *n != form.suggestion) {
+            form.suggestion = n;
+            if form.edits == form.asked_at && (form.message.is_empty() || unchanged) {
+                (form.message, form.suggested, form.touched) = (text.clone(), Some(text), false);
+            }
+        }
+        // (while none is asked for, the next one is asked for the field as it is now)
+        if !suggestion.asking {
+            form.asked_at = form.edits;
+        }
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
         let doing = self.core.git_doing();
         let waits_merge = self.core.git.as_ref().and_then(|git| git.waits()) == Some(notes_core::git::Doing::Merge);
@@ -559,9 +618,27 @@ impl App {
         // sidebar shows, until a commit took it. (G14: where the field is empty, a
         // message the agent suggests is put into it here.)
         ui.add_space(6.0);
-        let field = ui.add(egui::TextEdit::multiline(&mut form.message).hint_text(tr("Commit message")).desired_rows(3).desired_width(f32::INFINITY));
+        let field = ui.add(egui::TextEdit::multiline(&mut form.message).id(Id::new(("git message", form.field))).hint_text(tr("Commit message")).desired_rows(3).desired_width(f32::INFINITY));
         if std::mem::take(&mut form.focus) && form.remote.is_none() {
             field.request_focus();
+        }
+        if field.changed() {
+            (form.touched, form.edits) = (true, form.edits + 1);
+        }
+        // (quiet: that a message is being asked for, that the one in the field is the
+        // agent's, or that there is nobody to ask — none of it stands in the way of
+        // typing or of the commit)
+        let quiet = if suggestion.asking {
+            Some("Suggesting a commit message…")
+        } else if !form.message.is_empty() && Some(&form.message) == form.suggested.as_ref() {
+            Some("Suggested by the agent: change it as you like.")
+        } else if suggestion.no_agent && self.core.stored.git_suggest && form.message.is_empty() {
+            Some("Commit messages are suggested once the agent is set up.")
+        } else {
+            None
+        };
+        if let Some(quiet) = quiet.filter(|_| !repo.merging) {
+            ui.label(RichText::new(tr(quiet)).size(12.0).color(p.faint));
         }
         // (a merge that is going on is concluded by the commit, once no file is in conflict
         // any more; it has a message of its own where none is typed)

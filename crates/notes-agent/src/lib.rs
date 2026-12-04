@@ -431,6 +431,11 @@ pub struct Agent {
     /// the session a vault opens with is brought back with the next frame (`setup`, `clear`)
     restore: bool,
     compacting: Option<Compacting>,
+    /// what was asked of the model once, beside the session (`Host::ask_once`), each under
+    /// its ticket until its answer is taken or it is wanted no more
+    once: Vec<(u64, Asked<Result<String, provider::Failure>>)>,
+    /// the ticket of the next of those
+    tickets: u64,
     /// what it may change without asking
     pub allowed: allow::Allowed,
     pending: Option<Pending>,
@@ -1477,6 +1482,36 @@ impl notes_core::agent::Host for Agent {
     fn last_answer(&self) -> Option<String> {
         self.session.items.iter().rev().find_map(|i| if let Item::Text(said) = i { Some(said.trim().to_string()) } else { None }).filter(|said| !said.is_empty())
     }
+
+    fn ask_once(&mut self, core: &Core, system: String, prompt: String) -> Result<u64, notes_core::agent::Unasked> {
+        use notes_core::agent::Unasked;
+        if !self.configured() || matches!(self.reach, Reach::Unreachable(_)) {
+            return Err(Unasked::Nobody);
+        }
+        // (its key is being read: with the frame that has it, it can be asked)
+        if self.key_load.is_some() {
+            return Err(Unasked::NotYet);
+        }
+        // (the model of the settings, whatever the session asks of another: this is no
+        // part of the session)
+        let (endpoint, key) = (self.endpoint.clone(), self.key.clone());
+        self.tickets += 1;
+        self.once.push((self.tickets, Asked::ask(move |http| async move { provider::once(&endpoint, &key, http, &system, &prompt).await }, core.wake)));
+        Ok(self.tickets)
+    }
+
+    fn take_once(&mut self, ticket: u64) -> Option<Result<String, String>> {
+        let at = self.once.iter().position(|(of, _)| *of == ticket)?;
+        let answer = self.once[at].1.taken()?;
+        self.once.remove(at);
+        // (none: its thread ended without a word)
+        Some(answer.unwrap_or_else(|| Err(provider::Failure::ours(tr("The request could not be started.").to_string()))).map_err(|failure| failure.why))
+    }
+
+    fn drop_once(&mut self, ticket: u64) {
+        // (let go, its connection is closed: `Asked`)
+        self.once.retain(|(of, _)| *of != ticket);
+    }
 }
 
 /// How many lines of what a tool gave are kept in a session saved as a note.
@@ -1499,6 +1534,17 @@ pub fn setup(core: &mut Core) {
         wake();
     });
     (agent.key_state, agent.key_load) = (Some(KeyState::Reading), started.is_ok().then_some(rx));
+}
+
+/// The key of the agent is being read, for as long as the test says: (what the reading
+/// comes to is sent here). As a password store that takes its time to answer.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn hold_key(core: &mut Core) -> std::sync::mpsc::Sender<Result<key::Loaded, key::Unavailable>> {
+    let (tx, rx) = channel();
+    if let Some(agent) = agent_mut(core) {
+        (agent.key_state, agent.key_load) = (Some(KeyState::Reading), Some(rx));
+    }
+    tx
 }
 
 /// The settings of the agent are `endpoint` from now on, and its key `new_key` where one

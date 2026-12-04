@@ -621,11 +621,14 @@ impl App {
             Test,
             CloseList,
             Revoke(Change),
+            /// have a commit message suggested unasked, or not
+            Suggest(bool),
             /// read what opencode is set up with, to choose from; take the one at this place
             Offer,
             Take(usize),
         }
         let mut todo = vec![];
+        let core_suggests = self.core.stored.git_suggest;
         let mut key_left = false;
         let row = |ui: &mut egui::Ui, title: &str, desc: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
             ui.horizontal(|ui| {
@@ -772,6 +775,14 @@ impl App {
                 Tested::Asking => tr("Asking…").to_string(),
                 Tested::Works(found) | Tested::Failed(found) => found.clone(),
             };
+            // (the one thing the agent is asked without a message of the user's: off until
+            // they turn it on)
+            let mut suggest = core_suggests;
+            row(ui, tr("Suggest commit messages"), tr("When the Git panel shows changes and no message is typed, the changed files and what changed in them are sent to the endpoint, which answers with one line. Off: only when you ask (“Git: Suggest commit message”)."), &mut |ui| {
+                if ui.checkbox(&mut suggest, "").changed() {
+                    todo.push(Do::Suggest(suggest));
+                }
+            });
             row(ui, tr("Test connection"), &tested, &mut |ui| {
                 if ui.add_enabled(form.endpoint.configured() && agent.tested != Tested::Asking, egui::Button::new(tr("Test connection"))).on_hover_text(tr("Ask the model to call a tool, with the settings as they stand here")).clicked() {
                     todo.push(Do::Test);
@@ -819,6 +830,7 @@ impl App {
                         (form.key, form.key_typed) = (String::new(), false);
                     }
                 }
+                Do::Suggest(on) => drop(core.run(Command::SetPref(notes_core::settings::Pref::GitSuggest(on)), &mut ())),
                 Do::Revoke(kind) => {
                     let failed = notes_agent::with_agent(core, |agent, core| agent.set_always(core, kind, false)).and_then(Result::err);
                     if let Some(e) = failed {

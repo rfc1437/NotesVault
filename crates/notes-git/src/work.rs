@@ -13,7 +13,8 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 pub(crate) enum Job {
     /// read what the repository of the vault in `folder` is and how it stands, for the
     /// visit `visit` of it (`crate::Git::visit`)
-    Status { folder: PathBuf, visit: u64 },
+    /// — `serial`: which reading this is, as its answer says (`Done::Status`)
+    Status { folder: PathBuf, visit: u64, serial: u64 },
     /// read the history of the file at `rel` of the vault in `folder`, its first page, as
     /// the history number `serial` (`crate::Git::serial`); a history that is being read is
     /// given up for it
@@ -25,6 +26,13 @@ pub(crate) enum Job {
     /// read what changed in the file at `rel` of the vault in `folder` (`crate::repo::diff`),
     /// as the request number `serial` (`crate::Git::asked`)
     Diff { folder: PathBuf, serial: u64, rel: PathBuf, rev: Option<String> },
+    /// say what changed in the vault in `folder` as the agent is told it, for a commit
+    /// message it suggests (`crate::suggest::describe`); the request number `serial`
+    /// — `files`: its changes as the status just listed them, `prefix`: where the vault is
+    /// in its repository, `asked`: the changes the agent was asked for last (for those
+    /// nothing is read)
+    /// — `head`: the commit they are changes against
+    Describe { folder: PathBuf, visit: u64, serial: u64, prefix: PathBuf, files: Vec<notes_core::git::FileChange>, head: Option<String>, asked: Option<u64> },
     /// commit all of the vault in `folder` with `message`, as made at the second `now`
     /// (`crate::repo::commit`)
     Commit { folder: PathBuf, visit: u64, message: String, now: i64 },
@@ -55,7 +63,7 @@ impl Job {
     fn replaces(&self, older: &Job) -> bool {
         matches!(
             (self, older),
-            (Job::Status { .. }, Job::Status { .. }) | (Job::LogMore { .. }, Job::LogMore { .. }) | (Job::Log { .. } | Job::LogEnd, Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd)
+            (Job::Status { .. }, Job::Status { .. }) | (Job::Describe { .. }, Job::Describe { .. }) | (Job::LogMore { .. }, Job::LogMore { .. }) | (Job::Log { .. } | Job::LogEnd, Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd)
         ) || matches!((self, older), (Job::Diff { rel, rev, .. }, Job::Diff { rel: of, rev: at, .. }) if rel == of && rev == at)
     }
 
@@ -63,9 +71,10 @@ impl Job {
     /// the walk through one (`Inbox::walk`).
     fn run(self) -> Option<Done> {
         match self {
-            Job::Status { folder, visit } => Some(Done::Status { visit, read: crate::repo::state(&folder) }),
+            Job::Status { folder, visit, serial } => Some(Done::Status { visit, serial, read: crate::repo::state(&folder) }),
             Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd => None,
             Job::Diff { folder, serial, rel, rev } => Some(Done::Diff { serial, read: crate::repo::diff(&folder, &rel, rev.as_deref()) }),
+            Job::Describe { folder, visit, serial, prefix, files, head, asked } => Some(Done::Described { visit, serial, read: crate::suggest::describe(&folder, &prefix, &files, head.as_deref(), asked) }),
             Job::Commit { folder, visit, message, now } => {
                 let made = crate::repo::commit(&folder, &message, now).map(|crate::repo::Made { id, short, note }| Outcome::Committed { id, short, note });
                 // (who git knows of, where it does not know enough: asked for with that filled in)
@@ -92,7 +101,7 @@ impl Job {
 /// What came of a job.
 pub(crate) enum Done {
     /// how the repository of the vault stands that was open at the visit `visit`
-    Status { visit: u64, read: Read },
+    Status { visit: u64, serial: u64, read: Read },
     /// a page of the history number `serial`; `first`: its first, the others follow it
     Log { serial: u64, first: bool, page: Page },
     /// what came of something that changes the repository, done at the visit `visit` of the
@@ -104,10 +113,11 @@ pub(crate) enum Done {
     /// (`doing`): where it is kept now, or why it could not be (`Worker::keep`); `kept`:
     /// what was to be kept, as it is kept (for the settings, where they stand in for a store)
     Kept { visit: u64, doing: Doing, host: String, kept: notes_core::secrets::Secret, placed: Result<notes_core::secrets::Place, String> },
-    /// what the settings are to know of sign-ins after something was asked of a remote:
-    /// the hosts whose sign-in the settings held and the password store keeps now
-    /// (`moved`), and where what was asked went (`went`)
-    Signs { visit: u64, moved: Vec<String>, went: Option<crate::net::Destination> },
+    /// where what was asked of a remote went, as its thread told it apart (`Worker::remote`)
+    Went { visit: u64, went: Option<crate::net::Destination> },
+    /// the changes of the vault as the agent is told them, for the request number `serial`
+    /// (`Job::Describe`)
+    Described { visit: u64, serial: u64, read: Result<crate::suggest::Described, Problem> },
     /// how far what is fetched or sent is, for the visit `visit` (`Worker::remote`)
     Progress { visit: u64, progress: notes_core::git::Progress },
     /// what changed in a file, read for the request number `serial` (`Job::Diff`)
@@ -165,8 +175,7 @@ impl Worker {
                 _ => crate::net::fetch(&folder, &wire).map(Err),
             };
             // (what the settings are to know of sign-ins, before the end is told)
-            let (moved, went) = wire.settled();
-            let _ = end.tx.send(Done::Signs { visit, moved, went });
+            let _ = end.tx.send(Done::Went { visit, went: wire.went() });
             end.tell(match made {
                 Ok(Ok(pulled)) => Done::Fetched { visit, pulled },
                 Ok(Err(ended)) => Done::Changed { visit, doing, made: Ok(ended), who: Default::default() },
@@ -401,7 +410,7 @@ mod tests {
     /// A newer request for the status takes the place of one that still waits.
     #[test]
     fn a_newer_status_request_replaces_one_that_waits() {
-        let status = |folder: &str| Job::Status { folder: folder.into(), visit: 1 };
+        let status = |folder: &str| Job::Status { folder: folder.into(), visit: 1, serial: 0 };
         let mut waiting = VecDeque::new();
         queue(&mut waiting, status("a"));
         queue(&mut waiting, status("b"));
@@ -413,7 +422,7 @@ mod tests {
     #[test]
     fn a_newer_history_replaces_one_that_waits() {
         let log = |rel: &str, serial| Job::Log { folder: "v".into(), rel: rel.into(), serial };
-        let status = || Job::Status { folder: "v".into(), visit: 1 };
+        let status = || Job::Status { folder: "v".into(), visit: 1, serial: 0 };
         let mut waiting = VecDeque::new();
         for job in [log("a.md", 1), status(), Job::LogMore { serial: 1 }, Job::LogMore { serial: 1 }, log("b.md", 2)] {
             queue(&mut waiting, job);
@@ -459,7 +468,7 @@ mod tests {
         let (tx, done) = channel();
         // (both asked before the worker begins: it finds the status waiting at its first look)
         jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
-        jobs.send(Job::Status { folder: dir.clone(), visit: 1 }).unwrap();
+        jobs.send(Job::Status { folder: dir.clone(), visit: 1, serial: 0 }).unwrap();
         let worker = std::thread::spawn(move || run(&asked, tx, || {}));
         assert!(matches!(done.recv().unwrap(), Done::Status { .. }), "the status first");
         let Done::Log { page, .. } = done.recv().unwrap() else { panic!("then the history") };

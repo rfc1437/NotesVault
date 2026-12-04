@@ -19,6 +19,7 @@ pub(crate) struct Read {
 
 /// How the repository of the vault in `folder` stands.
 pub(crate) fn state(folder: &Path) -> Read {
+    between(folder, "status");
     // (the vault may be a folder of a larger repository: looked for upwards)
     let repo = match Repository::discover(folder) {
         Ok(repo) => repo,
@@ -443,10 +444,15 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
             let path = head.as_ref().map_or_else(|| file.clone(), |tree| as_git_has_it(&repo, tree, &root, &file));
             // A file the commit has not is new, all of it: read here, from the folder (git
             // is not asked for a file it was never told of: it may spell its name another way).
+            // Nothing is read through a link on the way to it: a folder of the vault that
+            // was put aside for a link leads anywhere, and what is there is shown in a tab
+            // and sent to the agent (`suggest`). Git does not go through one either: to it
+            // a file below is not there.
+            let linked = through_a_link(&root, &file);
             if head.as_ref().is_none_or(|tree| tree.get_path(&path).is_err()) {
-                return all_new(&root.join(&file));
+                return if linked { Ok(FileDiff::default()) } else { all_new(&root.join(&file)) };
             }
-            if std::fs::symlink_metadata(root.join(&file)).is_ok_and(|on_disk| on_disk.is_file() && on_disk.len() > DIFF_MAX) {
+            if !linked && std::fs::symlink_metadata(root.join(&file)).is_ok_and(|on_disk| on_disk.is_file() && on_disk.len() > DIFF_MAX) {
                 let mut large = FileDiff::of_too_large();
                 large.kind = Some(Kind::Modified);
                 return Ok(large);
@@ -513,6 +519,15 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
 fn text_of(line: &[u8]) -> String {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned()
+}
+
+/// Whether a folder on the way from `root` to `file` (which is below it) is a link: each
+/// of them is asked, not the file itself (a link there is told as one: `all_new`).
+// ponytail: asked before the file is opened, not while (a folder swapped in between the
+// two is followed); open below the root without following links (openat2,
+// O_NOFOLLOW_ANY) where that gap matters.
+fn through_a_link(root: &Path, file: &Path) -> bool {
+    file.ancestors().skip(1).take_while(|folder| !folder.as_os_str().is_empty()).any(|folder| std::fs::symlink_metadata(root.join(folder)).is_ok_and(|on_disk| on_disk.file_type().is_symlink()))
 }
 
 /// The file at `at` as one that is all new: every line of it added. Nothing where it is
@@ -638,10 +653,21 @@ type Between = Box<dyn FnMut(&str) + Send>;
 /// at the moment the test names (`between`).
 pub(crate) static BETWEEN: std::sync::Mutex<Vec<(PathBuf, Between)>> = std::sync::Mutex::new(vec![]);
 
+/// The same for the step `status`, the reading of a repository: on its own, since a
+/// repository is read while another step waits for its test.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) static READING: std::sync::Mutex<Vec<(PathBuf, Between)>> = std::sync::Mutex::new(vec![]);
+
+/// Where a test's doing at `step` is kept.
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn hooks(step: &str) -> &'static std::sync::Mutex<Vec<(PathBuf, Between)>> {
+    if step == "status" { &READING } else { &BETWEEN }
+}
+
 /// The commit in `folder` is between two of its steps: `step` is done.
 pub(crate) fn between(_folder: &Path, _step: &str) {
     #[cfg(any(test, feature = "test-hooks"))]
-    for (_, then) in BETWEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter_mut().filter(|(of, _)| of == _folder) {
+    for (_, then) in hooks(_step).lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter_mut().filter(|(of, _)| of == _folder) {
         then(_step);
     }
 }

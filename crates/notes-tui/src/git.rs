@@ -176,6 +176,7 @@ impl App {
         match outcome {
             Outcome::Committed { short, note, .. } => {
                 self.git_message.clear();
+                self.git_suggested = None;
                 let done = tr("Committed {}.").replace("{}", &short);
                 self.note(note.map_or(done.clone(), |note| format!("{done} {note}")));
             }
@@ -259,6 +260,16 @@ impl App {
                     said.push((Tone::Muted, tr("r: mark resolved · A: abort merge · c: conclude").to_string()));
                 } else if !repo.changes.is_empty() {
                     said.push((Tone::Muted, tr("c: commit").to_string()));
+                    // (quiet: the message the agent suggests, which `c` offers to change
+                    // and to commit with — never committed by itself)
+                    let told = self.core.git_suggestion().cloned().unwrap_or_default();
+                    if told.asking {
+                        said.push((Tone::Muted, tr("Suggesting a commit message…").to_string()));
+                    } else if !self.git_message.is_empty() && Some(&self.git_message) == self.git_suggested.as_ref() {
+                        said.push((Tone::Muted, format!("{} {}", tr("Suggested:"), self.git_message)));
+                    } else if told.no_agent && self.core.stored.git_suggest && self.git_message.is_empty() {
+                        said.push((Tone::Muted, tr("Commit messages are suggested once the agent is set up.").to_string()));
+                    }
                 }
             }
             _ => {}

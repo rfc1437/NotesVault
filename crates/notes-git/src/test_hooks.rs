@@ -188,14 +188,15 @@ pub fn pushed_by_another(at: &Path, rel: &str, text: &str) {
 }
 
 /// A step of what git does in the vault's folder `folder` that waits for the test, once
-/// (`crate::repo::between`: `fetch` and `push` are the steps before a remote is spoken to):
+/// (`crate::repo::between`: `fetch` and `push` are the steps before a remote is spoken to,
+/// `status` is the reading of the repository, `describe` the changes said for a suggestion):
 /// (the step is reached, the test lets it go on).
 pub fn held_at(folder: &Path, step: &'static str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
     let (reached, at) = std::sync::mpsc::channel();
     let (go, on) = std::sync::mpsc::channel::<()>();
     let mut waits = true;
     // (the folder as the app has it: by its real path)
-    crate::repo::BETWEEN.lock().unwrap().push((
+    crate::repo::hooks(step).lock().unwrap().push((
         notes_core::vaults::real(folder).unwrap(),
         Box::new(move |at| {
             if at == step && std::mem::take(&mut waits) {

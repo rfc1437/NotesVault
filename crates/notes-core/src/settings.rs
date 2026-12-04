@@ -140,6 +140,10 @@ pub struct Settings {
     /// the changes of a file (`workspace::Tab::Diff`) are shown side by side: what was
     /// beside what is. Else in one column.
     pub diff_split: bool,
+    /// the agent is asked for a commit message when the Git panel shows changes and its
+    /// message field is empty: the changed notes are sent to the agent's endpoint for it,
+    /// without the user sending anything. Off unless they turn it on.
+    pub git_suggest: bool,
     /// new tabs open in Source mode (else Live Preview), and in Reading view
     pub source_mode: bool,
     pub reading: bool,
@@ -192,6 +196,7 @@ impl Default for Settings {
             font_size: 16.0,
             readable: true,
             diff_split: false,
+            git_suggest: false,
             source_mode: false,
             reading: false,
             ribbon: true,
@@ -230,6 +235,7 @@ pub enum Pref {
     Readable(bool),
     /// the changes of a file are shown side by side (else in one column)
     DiffSplit(bool),
+    GitSuggest(bool),
     SmartQuotes(bool),
     SmartDashes(bool),
     TextReplace(bool),
@@ -715,6 +721,7 @@ impl Settings {
             font_size: get("font").and_then(|v| v.parse().ok()).unwrap_or(16.0),
             readable: not_off("readable"),
             diff_split: on("diff_split"),
+            git_suggest: false,
             source_mode: on("source"),
             reading: on("reading"),
             ribbon: not_off("ribbon"),
@@ -761,6 +768,7 @@ impl Settings {
         put("font_size", self.font_size.to_string().parse::<f64>().map_or(Value::Null, Value::from));
         put("readable", self.readable.into());
         put("diff_split", self.diff_split.into());
+        put("git_suggest", self.git_suggest.into());
         put("source_mode", self.source_mode.into());
         put("reading", self.reading.into());
         put("ribbon", self.ribbon.into());
@@ -833,6 +841,7 @@ impl Settings {
                 "dark" => set(&mut s.dark, v.as_bool()),
                 "readable" => set(&mut s.readable, v.as_bool()),
                 "diff_split" => set(&mut s.diff_split, v.as_bool()),
+                "git_suggest" => set(&mut s.git_suggest, v.as_bool()),
                 "source_mode" => set(&mut s.source_mode, v.as_bool()),
                 "reading" => set(&mut s.reading, v.as_bool()),
                 "ribbon" => set(&mut s.ribbon, v.as_bool()),

@@ -22,6 +22,16 @@ pub enum Answer {
     AllowAlways,
 }
 
+/// Why the model was not asked (`Host::ask_once`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unasked {
+    /// not yet: the agent is getting ready (its key is being read from the password
+    /// store). Asked again in a later frame, it may be.
+    NotYet,
+    /// there is nobody to ask: no endpoint is set up, or it is known to be out of reach
+    Nobody,
+}
+
 /// What holds the agent for the core, installed by the frontend (`Core::agent`). The core
 /// tells it what the commands ask (`Command::AgentSend`…) and lets it work once a frame
 /// (`Core::tick`). While it is asked, the core holds none (`Core::agent` is empty), as with
@@ -72,6 +82,21 @@ pub trait Host: std::any::Any {
     fn transcript(&self) -> Option<(String, String)>;
     /// What the model answered last, as Markdown.
     fn last_answer(&self) -> Option<String>;
+    /// Ask the model one thing, beside the session: `system` says what it is to do, `prompt`
+    /// is what it is given. Nothing of it is part of the session — no message, no title,
+    /// nothing counted to its context, nothing kept — and it does not wait for a turn that
+    /// runs: it is a request of its own, on a thread of its own. Asked by parts of the app
+    /// that want a few words of the model (a commit message, G14).
+    ///
+    /// What comes back is the ticket the answer is taken with (`take_once`), by whoever
+    /// asked, in a frame after the frontend was woken. Or why nothing was sent (`Unasked`).
+    fn ask_once(&mut self, core: &Core, system: String, prompt: String) -> Result<u64, Unasked>;
+    /// The answer to what was asked under `ticket`, once it is there: the model's words, or
+    /// why there are none. Given once; none: not yet (or no such ticket).
+    fn take_once(&mut self, ticket: u64) -> Option<Result<String, String>>;
+    /// What was asked under `ticket` is wanted no more: its request is ended, and its
+    /// answer is given to nobody.
+    fn drop_once(&mut self, ticket: u64);
 }
 
 impl Core {

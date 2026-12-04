@@ -155,6 +155,9 @@ pub enum Command {
     GitPull,
     /// Give up what is being fetched or sent (`Host::cancel`).
     GitCancel,
+    /// Ask the agent now for a message for the next commit (`Host::suggest`), whatever the
+    /// setting for asking unasked says: the user asks.
+    GitSuggest,
     /// Keep `user` and `secret` as what signs in at the git remote at `host` (none: the
     /// one of the repository's remote), and do again what failed for the want of it
     /// (`Host::sign_in`). The secret is not printed with the command (`Secret`).
@@ -233,6 +236,7 @@ pub fn catalogue() -> Vec<Entry> {
         e("Git: Pull", String::new(), Command::GitPull),
         e("Git: Push", String::new(), Command::GitPush),
         e("Git: Cancel", String::new(), Command::GitCancel),
+        e("Git: Suggest commit message", String::new(), Command::GitSuggest),
         e("Git: Sign out", String::new(), Command::GitSignOut { host: None }),
         e("Git: Merge upstream", String::new(), Command::GitMerge),
         e("Git: Mark file resolved", String::new(), Command::GitResolve { rel: None, anyway: false }),

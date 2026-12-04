@@ -110,8 +110,6 @@ pub(crate) struct Signs {
     offered: Vec<(String, String)>,
     /// the kept sign-in is one of those, and the remote asked again
     refused: bool,
-    /// what the settings are told afterwards (`settled`)
-    moved: Vec<String>,
 }
 
 /// Where something that is asked of a remote goes: told apart on the thread that asks,
@@ -213,11 +211,9 @@ impl<'a> Wire<'a> {
         Wire { signs: RefCell::new(signs), ..self }
     }
 
-    /// What is known once all is done: (the hosts whose sign-in the settings held and the
-    /// store keeps now, where what was asked went).
-    pub(crate) fn settled(&self) -> (Vec<String>, Option<Destination>) {
-        let mut signs = self.signs.borrow_mut();
-        (std::mem::take(&mut signs.moved), signs.resolved.take())
+    /// Where what was asked went, known once all is done.
+    pub(crate) fn went(&self) -> Option<Destination> {
+        self.signs.borrow_mut().resolved.take()
     }
 
     /// What is asked goes from the branch `branch` to (or comes from) `theirs` at `url`,

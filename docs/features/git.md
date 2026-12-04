@@ -112,6 +112,61 @@ another program staged while your commit was made keeps what that program staged
 
 While a merge is in progress, the commit [concludes it](#conclude-the-merge).
 
+### A suggested message
+
+The [agent](agent.md) can suggest the message. Run **Git: Suggest commit message** from the
+command palette, or turn on **Suggest commit messages** in the settings of the AI agent to
+have one suggested by itself whenever the Git panel shows changes and the message field is
+empty.
+
+The suggestion is put into the message field like text you typed: change it, replace it, or
+commit with it. It is never committed by itself, and what you typed is never replaced: a
+suggestion that arrives after you changed the field is dropped, also when you emptied the
+field again. It replaces only an empty field or an earlier suggestion you did not change;
+while such an unchanged suggestion stands there and you go on editing notes, a new one
+takes its place.
+
+The message field belongs to the vault: when you open another vault, what was typed or
+suggested for the last one is cleared, since it was a message for another repository. While the agent
+is asked, the panel says so quietly; you can type and commit meanwhile. If the agent gives
+no answer or is not set up, the field simply stays empty.
+
+**What is sent, and when.** To write the message the agent's endpoint is sent: the paths of
+the changed files with the kind of each change (at most 60 are named), what changed in
+them as diffs (a file that is not text, or is very large, by a note on that), and the first
+lines of up to ten earlier commits as examples of how messages read here. At most about
+12 000 characters of diffs are sent: the first 30 changed files are taken in turn, each
+gets an even share of what is left (so at least 400 characters), and the files after them
+are named only. Files that git ignores and files without changes are never sent, and
+nothing is read through a link: if a folder of the vault is a link to a folder elsewhere,
+the files below it are named but not read (a diff tab shows nothing for them either). In a vault that is a
+folder of a larger repository, only commits that changed the vault lend their first lines:
+nothing of the projects beside it is sent. Nothing of it becomes part of the agent's
+session.
+
+What was gathered is sent only while it is still wanted and still true. It is dropped
+at once — and an answer that is already on its way is ignored — as soon as you turn the
+setting off, close the Git panel or switch it to another view, type in the message field,
+open another vault, or start a commit, merge, pull or abort; and as soon as a change in the
+vault is noticed or the repository is read again, since the gathered diffs may no longer be
+what is on disk. After that the app starts over for things as they are: by itself if the
+setting is on and the panel still shows an untouched message field, and once more if you
+asked with **Git: Suggest commit message** (if that second try is overtaken too, ask
+again).
+
+By itself the app waits for quiet: while files in the vault keep changing (a program
+that writes a log there, say), nothing is gathered or sent until no change was noticed
+for a moment; then the changes are sent once. Changes the agent has answered for are not
+sent again by themselves: when you close the Git panel and come back to the same changes,
+the suggestion it gave is shown again without a new request. Only a request that was
+dropped before its answer came is made again when you come back.
+
+With the setting **off** (as it is until you turn it on) this happens only when you run
+**Git: Suggest commit message**. With it **on** it happens without your asking, each time
+the set of changes is another one — not on every refresh of the same changes — while the
+panel is shown with an empty message field. Nothing is suggested while a merge is in
+progress: a merge has git's own message.
+
 ### Your name and e-mail address
 
 A commit says who made it. Git takes the name and e-mail address from its own settings.

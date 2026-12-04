@@ -1487,3 +1487,134 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     app.tick(Instant::now());
     assert!(app.git_sign_in_due.is_none() && asked(&app).is_none(), "{:?}", app.overlay);
 }
+
+/// The agent suggests a message for the next commit: where the user set that up and the
+/// Git panel is in sight with changes and no message kept. The panel names it; `c` offers
+/// it in the prompt, to change and to commit with — Enter there is the commit, and nothing
+/// else commits it. What is typed in the prompt is not replaced by one that comes late —
+/// also where what was typed is erased again. And with the panel out of sight nothing is
+/// sent unasked: not in the first turn after it was closed either.
+#[test]
+fn a_commit_message_is_suggested_in_the_git_panel() {
+    use crate::pick::{Ask, Prompt};
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_core::git::Outcome;
+    use notes_git::test_hooks::{commit, init, known};
+    let (d, _) = app("gitsuggest", &[("Welcome.md", "w\n")], 140, 30);
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    fs::write(d.vault().join("Welcome.md"), "welcome, and pears\n").unwrap();
+    let stub = Stub::start(["`Add pears to the welcome`", "Add pears and quinces", "Come after it was typed at", "Asked for with the panel closed", "Come too late"].map(|text| Reply::Json(200, openai::whole(text))).into());
+    let (mut app, woken) = with_git(&d, 140, 30);
+    let endpoint = notes_agent::Endpoint { kind: notes_agent::Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Default::default() };
+    notes_agent::agent_mut(&mut app.core).unwrap().configure(endpoint, "sk-test".into());
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    let suggested = |app: &mut App, n: u64| until(app, &|app| app.core.git_suggestion().is_some_and(|told| told.text.as_ref().is_some_and(|(at, _)| *at == n)));
+    let asked = |app: &App| if let Some(Overlay::Prompt(Prompt { ask, field, .. })) = &app.overlay { Some((ask.clone(), field.text.clone())) } else { None };
+
+    // not set up to ask unasked: nothing is
+    typ(&mut app, ":git: show<Enter>");
+    app.tick(Instant::now());
+    assert!(stub.asked().is_empty() && !screen(&app).contains("Suggest"), "{}", screen(&app));
+    // set up, in the settings: asked, and named in the panel
+    typ(&mut app, ":open settings<Enter>");
+    assert!(screen(&app).lines().any(|l| l.contains("Agent: Suggest commit messages") && l.contains("off")), "{}", screen(&app));
+    typ(&mut app, "suggest commit<Enter>");
+    assert!(app.core.stored.git_suggest, "{:?}", app.overlay);
+    typ(&mut app, "<Esc>:git: show<Enter>");
+    app.tick(Instant::now());
+    assert!(screen(&app).contains("Suggesting a commit"), "{}", screen(&app));
+    suggested(&mut app, 1);
+    app.tick(Instant::now());
+    let s = screen(&app);
+    assert!(app.git_message == "Add pears to the welcome" && s.contains("Suggested: Add pears to the"), "{s}");
+    assert!(stub.asked()[0].body.to_string().contains("+welcome, and pears"));
+    for _ in 0..3 {
+        app.tick(Instant::now());
+    }
+    assert!(stub.asked().len() == 1 && app.core.git_doing().is_none(), "asked once, and nothing is committed by itself");
+
+    // the message kept is the suggestion as it came, and the changes are others by now:
+    // another one takes its place
+    let refresh = |app: &mut App| {
+        let mut git = app.core.git.take().unwrap();
+        git.refresh(&app.core);
+        app.core.git = Some(git);
+    };
+    fs::write(d.vault().join("Welcome.md"), "welcome, pears and quinces\n").unwrap();
+    refresh(&mut app);
+    suggested(&mut app, 2);
+    app.tick(Instant::now());
+    assert_eq!((app.git_message.as_str(), stub.asked().len()), ("Add pears and quinces", 2));
+
+    // No message is kept, and the user asks for one. Typed at in the prompt meanwhile,
+    // erased again, and the prompt let go: what comes after that is not taken — the
+    // message stays as they left it.
+    (app.git_message, app.git_suggested) = (String::new(), None);
+    fs::write(d.vault().join("Welcome.md"), "welcome, pears, quinces and plums\n").unwrap();
+    let (reached, go) = notes_git::test_hooks::held_at(&d.vault(), "describe");
+    refresh(&mut app);
+    app.run(Command::GitSuggest);
+    // (the repository is read, then the changes are said — which waits for the test)
+    woken.wait();
+    app.tick(Instant::now());
+    reached.recv().unwrap();
+    typ(&mut app, "cx<BS><Esc>");
+    go.send(()).unwrap();
+    suggested(&mut app, 3);
+    app.tick(Instant::now());
+    assert_eq!((app.git_message.as_str(), stub.asked().len()), ("", 3));
+
+    // The panel is closed while the changes are being said for it: the first turn after
+    // that — the one the worker wakes the app for — sends nothing. (What the user asks
+    // for after it is the next thing the agent hears of.)
+    fs::write(d.vault().join("Welcome.md"), "welcome, pears, quinces, plums and figs\n").unwrap();
+    let (reached, go) = notes_git::test_hooks::held_at(&d.vault(), "describe");
+    refresh(&mut app);
+    until(&mut app, &|app| app.core.git_suggestion().is_some_and(|told| told.asking));
+    reached.recv().unwrap();
+    app.right = false;
+    go.send(()).unwrap();
+    woken.wait();
+    app.tick(Instant::now());
+    assert!(!app.core.git_suggestion().is_some_and(|told| told.asking));
+    app.run(Command::GitSuggest);
+    suggested(&mut app, 4);
+    app.tick(Instant::now());
+    assert_eq!((app.git_message.as_str(), stub.asked().len()), ("Asked for with the panel closed", 4));
+    app.right = true;
+    (app.git_message, app.git_suggested) = ("Add pears to the welcome".into(), Some("Add pears to the welcome".into()));
+
+    // `c`: offered in the prompt; what is typed there is the user's, also while another
+    // suggestion comes
+    typ(&mut app, "c");
+    assert_eq!(asked(&app), Some((Ask::GitCommit, "Add pears to the welcome".into())));
+    typ(&mut app, ", at last");
+    app.run(Command::GitSuggest);
+    suggested(&mut app, 5);
+    app.tick(Instant::now());
+    assert_eq!((asked(&app), app.git_message.as_str()), (Some((Ask::GitCommit, "Add pears to the welcome, at last".into())), "Add pears to the welcome"));
+    // Enter there is the commit
+    typ(&mut app, "<Enter>");
+    until(&mut app, &|app| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| matches!(outcome, Outcome::Committed { .. })));
+    app.tick(Instant::now());
+    assert!(app.git_message.is_empty() && app.git_suggested.is_none() && app.msg.as_ref().is_some_and(|m| !m.error && m.text.starts_with("Committed ")), "{:?}", app.msg);
+    let head = fs::read_to_string(d.vault().join(".git/logs/HEAD")).unwrap();
+    assert!(head.contains("Add pears to the welcome, at last"), "{head}");
+
+    // a message is for the repository of its vault: it is gone with another vault, and so
+    // is the prompt it is typed in
+    (app.git_message, app.git_suggested) = ("A message for the vault that is left".into(), Some("A message for the vault that is left".into()));
+    typ(&mut app, ":git: show<Enter>c");
+    assert!(asked(&app).is_some());
+    let (other, _) = super::app("gitsuggest-other", &[("Welcome.md", "w\n")], 140, 30);
+    let (_, fx) = app.core.switch_vault(other.vault(), &mut app.docs);
+    app.take_in(fx);
+    assert!(app.git_message.is_empty() && app.git_suggested.is_none() && asked(&app).is_none(), "{:?}", app.overlay);
+}

@@ -992,3 +992,91 @@ fn the_key_that_was_kept_is_found_after_a_start() {
     assert!(matches!(app.agent().key_state, Some(KeyState::Read { set: true, place: key::Place::System })));
     assert_eq!((app.agent().key.as_str(), key::SERVICE, key::AGENT_KEY), ("sk-kept-before", "Notes Vault", "agent-api-key"));
 }
+
+/// The model is asked one thing beside the session (`Host::ask_once`): what it is told
+/// and given is sent to the endpoint with nothing of the session, and its answer — or why
+/// there is none — is taken once by who asked, under the ticket they got. The session is
+/// as it was: no message, no title, nothing counted. What is wanted no more is ended, and
+/// where there is no endpoint nothing is asked.
+#[test]
+fn the_model_is_asked_once_beside_the_session() {
+    use notes_core::agent::Host as _;
+    let stub = Stub::start(vec![
+        answer(Kind::OpenAi, "Apples are in the fruit note."),
+        Reply::Json(200, openai::whole("  Add the plan for apples \n")),
+        Reply::Json(500, json!({"error": {"message": "the model is down"}})),
+        Reply::Stream(vec![Part::Hold]),
+        Reply::Json(200, openai::whole("While a turn runs")),
+        Reply::Stream(vec![Part::Send(openai::open() + &openai::text("Hm")), Part::Hold]),
+    ]);
+    let mut app = App::new("once");
+    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
+    app.ask("Where are apples?");
+    let session = |app: &App| {
+        let s = &app.agent().session;
+        (s.items.clone(), s.title.clone(), s.context, s.usage, app.agent().context_used())
+    };
+    let before = session(&app);
+    let ask = |app: &mut App, system: &str, prompt: &str| with_agent(&mut app.core, |agent, core| agent.ask_once(core, system.into(), prompt.into())).unwrap();
+    // (frames go by until the answer under `ticket` is there)
+    let taken = |app: &mut App, ticket: u64| {
+        let give_up = Instant::now() + PATIENCE;
+        loop {
+            app.frame(Instant::now());
+            if let Some(answer) = app.agent_mut().take_once(ticket) {
+                return answer;
+            }
+            assert!(Instant::now() < give_up, "no answer came");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+
+    let ask = |app: &mut App, system: &str, prompt: &str| ask(app, system, prompt).ok();
+    let ticket = ask(&mut app, "SYSTEM: one line.", "PROMPT: the changes.").expect("an endpoint to ask");
+    assert_eq!(taken(&mut app, ticket), Ok("Add the plan for apples".to_string()));
+    assert_eq!(app.agent_mut().take_once(ticket), None, "given once");
+    let sent = stub.asked()[1].body.to_string();
+    assert!(sent.contains("SYSTEM: one line.") && sent.contains("PROMPT: the changes.") && !sent.contains("Where are apples?") && !sent.contains("fruit note") && !sent.contains("\"tools\""), "{sent}");
+    assert_eq!(session(&app), before, "the session is as it was");
+
+    // why there is no answer
+    let ticket = ask(&mut app, "s", "p").unwrap();
+    let Err(why) = taken(&mut app, ticket) else { panic!() };
+    assert!(why.contains("the model is down"), "{why}");
+    // wanted no more: its request is ended, and nobody gets an answer
+    let first = ask(&mut app, "s", "held").unwrap();
+    app.until(Instant::now(), |_| stub_asked(&stub) >= 4);
+    app.agent_mut().drop_once(first);
+    assert!(stub.closed(PATIENCE) && app.agent_mut().take_once(first).is_none());
+    let second = ask(&mut app, "s", "p").unwrap();
+    assert_ne!(first, second);
+    assert_eq!(taken(&mut app, second), Ok("While a turn runs".to_string()));
+    assert_eq!(session(&app), before);
+
+    // while a turn runs it is asked all the same, beside it (it does not wait for the turn)
+    assert!(app.send("And pears?"));
+    app.until(Instant::now(), |a| a.running() && stub_asked(&stub) >= 6);
+    // (nothing is left to answer it with: the stub hangs up, which is an answer too)
+    let ticket = ask(&mut app, "s", "beside the turn").unwrap();
+    assert!(taken(&mut app, ticket).is_err() && app.agent().running());
+    with_agent(&mut app.core, |agent, _| agent.stop());
+
+    // its key is being read: not yet — and with the key there, it is asked
+    use notes_core::agent::Unasked;
+    let asked = stub.asked().len();
+    let key = crate::hold_key(&mut app.core);
+    assert_eq!(with_agent(&mut app.core, |agent, core| agent.ask_once(core, "s".into(), "p".into())), Some(Err(Unasked::NotYet)));
+    key.send(Ok(key::Loaded { key: Some("sk-test".into()), place: key::Place::System, moved: false })).unwrap();
+    app.frame(Instant::now());
+    assert!(ask(&mut app, "s", "p").is_some());
+    // no endpoint: nobody to ask, and nothing is sent
+    app.until(Instant::now(), |_| stub_asked(&stub) > asked);
+    let asked = stub.asked().len();
+    app.agent_mut().configure(Endpoint::default(), String::new());
+    assert_eq!(with_agent(&mut app.core, |agent, core| agent.ask_once(core, "s".into(), "p".into())), Some(Err(Unasked::Nobody)));
+    assert_eq!(stub.asked().len(), asked);
+}
+
+fn stub_asked(stub: &Stub) -> usize {
+    stub.asked().len()
+}

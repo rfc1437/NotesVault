@@ -32,3 +32,7 @@ git2 = { version = "=0.21.0", default-features = false, features = ["https"] }
 [dev-dependencies]
 # vault folders of a test's own
 notes-core = { workspace = true, features = ["test-hooks"] }
+# the agent with its stub endpoint, for the commit message it suggests (`suggest`)
+notes-agent = { workspace = true, features = ["test-hooks"] }
+# what the stub endpoint answers with
+serde_json.workspace = true

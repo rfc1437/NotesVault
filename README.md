@@ -113,6 +113,8 @@ names the pages with the details.
   a vault that has none.
 - Fetch, pull and push over `https://` from the Git panel, with progress and cancel; a push
   the remote does not take offers the pull that comes first.
+- Let the agent suggest the commit message from the changes (on request, or by itself
+  where you turn that on); it stays yours to edit.
 - Sign in at a remote with a user name and password or a token (a personal access token
   for GitHub): asked for when the remote wants it, kept in the system's password store, and
   what failed is done again. (Git's credential helpers are not used: enter the token once.)

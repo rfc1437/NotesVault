@@ -299,7 +299,7 @@ fn a_reading_of_an_earlier_visit_is_not_told() {
     let earlier = app.git().visit;
     assert_eq!(app.read(&plain), State::NoRepo);
     // (as if the worker had told it only now: before the app looked at the vault again, and after)
-    let late = || Done::Status { visit: earlier, read: crate::repo::Read { state: State::NoRepo, watch: vec![], head: None } };
+    let late = || Done::Status { visit: earlier, serial: 0, read: crate::repo::Read { state: State::NoRepo, watch: vec![], head: None } };
     app.open(&versioned);
     app.git().take(late(), || {});
     assert_eq!(*app.state(), State::Unknown, "that was read before the vault was left");
@@ -4397,4 +4397,636 @@ fn a_host_in_brackets_is_signed_in_at() {
     assert!(matches!(app.sign_in("ann", "s3cret-t0ken"), Outcome::SignedIn { .. }));
     assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
     assert!(server.asked().1.contains(&Some(crate::test_hooks::basic("ann", "s3cret-t0ken"))));
+}
+
+/// The repository is read, the changes were said unasked for things as they are, and
+/// nothing is on its way.
+fn said_for_all(app: &mut App) -> bool {
+    let suggest = &app.git().suggest;
+    suggest.reading.is_none() && suggest.auto == Some(suggest.generation) && !suggest.told.asking
+}
+
+/// The agent of `app` talks to `stub` from now on.
+fn agent_at(app: &mut App, stub: &notes_agent::stub::Stub) {
+    use notes_agent::{Endpoint, Kind};
+    if app.core.agent.is_none() {
+        notes_agent::install(&mut app.core);
+    }
+    let endpoint = Endpoint { kind: Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Endpoint::default() };
+    notes_agent::agent_mut(&mut app.core).unwrap().configure(endpoint, "sk-test".into());
+}
+
+/// The agent suggests a message for the next commit: it is told the changed files the
+/// status lists, what changed in them up to a bound, and how the last commits read — and
+/// nothing of a file git ignores. Its answer is kept as one line. It is asked once for the
+/// same changes, however often the repository is read, and again for others; not unless
+/// the user set it up so (or asks now), not while a merge is going on, and not where there
+/// is nobody to ask. Nothing of it is part of the agent's session, and a failure is silent.
+#[test]
+fn a_commit_message_is_suggested_for_the_changes() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_core::command::Command;
+    use notes_core::settings::Pref;
+    let stub = Stub::start(vec![
+        Reply::Json(200, openai::whole("\"Add notes on pears.\"\n\nThis commit adds a note.")),
+        Reply::Json(200, openai::whole("Rewrite the note on pears")),
+        Reply::Json(200, openai::whole("Asked for now")),
+        Reply::Json(500, serde_json::json!({"error": {"message": "the model is down"}})),
+    ]);
+    let mut app = App::new("suggest");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, ".gitignore", "Secret.md\n");
+    commit_with(&repo, "Start the vault", 1);
+    write(&dir, "Plan.md", "# Plan\n");
+    commit_with(&repo, "Add the plan for the orchard", 2);
+    // changes: a note changed, one new, a large one new — and one git ignores
+    write(&dir, "Note.md", "# Note\n\nPears are ripe in autumn.\n");
+    write(&dir, "New.md", "# New\n\nA note on quinces.\n");
+    write(&dir, "Large.md", &"A long line about apples, again and again.\n".repeat(2000));
+    write(&dir, "Secret.md", "IGNORED-S3NTINEL\n");
+    agent_at(&mut app, &stub);
+    app.read(&dir);
+    let told = |app: &App| app.core.git_suggestion().cloned().unwrap_or_default();
+    let asked = |stub: &Stub| stub.asked().len();
+    // the repository is read, the changes said, and the agent has answered or was not asked
+    // (wanted with every frame, as a frontend says it while its panel is in sight)
+    let settled = |app: &mut App| {
+        app.until(|app| {
+            app.core.git_suggest_due();
+            app.core.git_suggestion().is_some_and(|told| !told.asking)
+        })
+    };
+
+    // not set up to ask unasked: nothing is sent
+    app.core.git_suggest_due();
+    app.frame();
+    assert!(told(&app) == Default::default() && asked(&stub) == 0);
+
+    assert_eq!(app.run(Command::SetPref(Pref::GitSuggest(true))), [""; 0]);
+    app.core.git_suggest_due();
+    assert!(told(&app).asking);
+    settled(&mut app);
+    assert_eq!(told(&app).text.map(|(_, text)| text).as_deref(), Some("Add notes on pears"), "one line, without its quotes and its period");
+    let sent = stub.asked()[0].body.to_string();
+    for part in ["first line of a git commit message", "M Note.md", "A New.md", "A Large.md", "+Pears are ripe in autumn.", "+A note on quinces.", "Add the plan for the orchard", "Start the vault", "(cut)"] {
+        assert!(sent.contains(part), "{part}: {sent}");
+    }
+    assert!(!sent.contains("S3NTINEL") && !sent.contains("Secret.md") && !sent.contains("\"tools\""), "{sent}");
+    assert!(sent.len() < crate::suggest::BUDGET + 4000, "a large change is cut: {} characters were sent", sent.len());
+    assert!(app.core.agent.as_ref().unwrap().transcript().is_none(), "nothing of it is in the agent's session");
+
+    // the same changes, read again: not asked again
+    app.reread();
+    app.core.git_suggest_due();
+    settled(&mut app);
+    app.core.git_suggest_due();
+    app.frame();
+    // (and what was suggested for them is told again, as the suggestion it was)
+    assert_eq!((asked(&stub), told(&app).text), (1, Some((1, "Add notes on pears".to_string()))));
+    // other changes: asked again
+    write(&dir, "Note.md", "# Note\n\nPears are ripe in autumn, and so are quinces.\n");
+    app.reread();
+    app.core.git_suggest_due();
+    settled(&mut app);
+    assert_eq!((asked(&stub), told(&app).text), (2, Some((2, "Rewrite the note on pears".to_string()))));
+    assert!(stub.asked()[1].body.to_string().contains("and so are quinces"));
+    // asked for now, by the user: also for the same changes, and whatever is set up
+    app.run(Command::SetPref(Pref::GitSuggest(false)));
+    assert_eq!(app.run(Command::GitSuggest), [""; 0]);
+    settled(&mut app);
+    assert_eq!((asked(&stub), told(&app).text), (3, Some((3, "Asked for now".to_string()))));
+    app.run(Command::SetPref(Pref::GitSuggest(true)));
+
+    // a merge has git's message: nothing is asked
+    std::fs::write(dir.join(".git/MERGE_HEAD"), format!("{}\n", repo.head().unwrap().target().unwrap())).unwrap();
+    write(&dir, "Note.md", "# Note\n\nOther again.\n");
+    assert!(app.reread().repo().unwrap().merging);
+    app.core.git_suggest_due();
+    app.frame();
+    assert!(!told(&app).asking && asked(&stub) == 3);
+    std::fs::remove_file(dir.join(".git/MERGE_HEAD")).unwrap();
+    app.reread();
+
+    // the model fails: silent, and nothing is told
+    app.core.git_suggest_due();
+    let mut said = vec![];
+    while app.core.git_suggestion().is_some_and(|told| told.asking) {
+        said.extend(app.said());
+    }
+    assert_eq!((asked(&stub), told(&app).text, said), (4, None, Vec::<String>::new()));
+    // nobody to ask: said so, quietly, and nothing is sent
+    notes_agent::agent_mut(&mut app.core).unwrap().configure(notes_agent::Endpoint::default(), String::new());
+    write(&dir, "Note.md", "# Note\n\nAnd once more.\n");
+    app.reread();
+    app.core.git_suggest_due();
+    settled(&mut app);
+    assert!(told(&app).no_agent && asked(&stub) == 4);
+}
+
+/// The changed notes are sent for a suggestion only where that is wanted at the moment
+/// they are sent, and for things as they are at that moment: whatever was prepared is let
+/// go once the setting is off, the panel wants none any more, or the repository is read
+/// again. What the user asked for themselves is then begun once more, for things as they
+/// are, whatever is set up — once. A commit ends the question, and nothing is told for the
+/// commit after it.
+#[test]
+fn a_suggestion_is_asked_and_told_only_for_things_as_they_are() {
+    use notes_agent::stub::{Part, Reply, Stub, openai};
+    use notes_core::command::Command;
+    use notes_core::settings::Pref;
+    let stub = Stub::start(vec![
+        Reply::Json(200, openai::whole("For the changes as they are now")),
+        Reply::Json(200, openai::whole("Overtaken by other changes")),
+        Reply::Json(200, openai::whole("For the changes after those")),
+        Reply::Json(200, openai::whole("Overtaken by a reading")),
+        Reply::Json(200, openai::whole("Overtaken again: the second try")),
+        Reply::Stream(vec![Part::Hold]),
+    ]);
+    let mut app = App::new("suggest-wanted");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    write(&dir, "Note.md", "# Note\n\nfirst words\n");
+    agent_at(&mut app, &stub);
+    app.read(&dir);
+    app.run(Command::SetPref(Pref::GitSuggest(true)));
+    let told = |app: &App| app.core.git_suggestion().cloned().unwrap_or_default();
+    // frames, with the suggestion wanted in each (a panel in sight), until `there`
+    let wanting = |app: &mut App, there: &dyn Fn(&mut App) -> bool| {
+        app.until(|app| {
+            app.core.git_suggest_due();
+            there(app)
+        })
+    };
+    let idle = |app: &mut App| !app.core.git_suggestion().is_some_and(|told| told.asking);
+    // frames until the agent's endpoint has `n` questions (which wakes nobody: looked for)
+    let asked = |app: &mut App, n: usize| {
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while stub.asked().len() < n {
+            assert!(Instant::now() < give_up, "the agent was not asked a {n}th time");
+            app.frame();
+            std::thread::yield_now();
+        }
+    };
+
+    // turned off while the changes are being said: nothing is sent
+    let (reached, go) = held_at(&dir, "describe");
+    app.core.git_suggest_due();
+    reached.recv().unwrap();
+    app.run(Command::SetPref(Pref::GitSuggest(false)));
+    go.send(()).unwrap();
+    wanting(&mut app, &idle);
+    assert!(stub.asked().is_empty() && told(&app).text.is_none());
+    app.run(Command::SetPref(Pref::GitSuggest(true)));
+    // the panel is left while they are being said: let go at once, and the first frame
+    // after it — the one the worker wakes the app for — sends nothing
+    let (reached, go) = held_at(&dir, "describe");
+    app.core.git_suggest_due();
+    reached.recv().unwrap();
+    app.core.git_suggest_over();
+    assert!(idle(&mut app));
+    go.send(()).unwrap();
+    app.settle();
+    assert!(app.git().suggest.ticket.is_none() && app.git().suggest.described.is_none());
+    // the changes are others by the time they were said: asked for those that are there
+    let (reached, go) = held_at(&dir, "describe");
+    app.core.git_suggest_due();
+    reached.recv().unwrap();
+    write(&dir, "Note.md", "# Note\n\nsecond words\n");
+    // (read again once the worker is free: it is held at the changes)
+    app.refresh();
+    go.send(()).unwrap();
+    wanting(&mut app, &|app| app.core.git_suggestion().is_some_and(|told| told.text.is_some()));
+    assert_eq!((stub.asked().len(), told(&app).text), (1, Some((1, "For the changes as they are now".to_string()))));
+    let sent = stub.asked()[0].body.to_string();
+    assert!(sent.contains("+second words") && !sent.contains("first words"), "{sent}");
+
+    // The user asks, with nothing set up to be asked unasked; the note changes and the
+    // repository is read again while the agent answers: that answer is told to nobody,
+    // and the changes that are there are asked for — the user asked.
+    app.run(Command::SetPref(Pref::GitSuggest(false)));
+    app.git().answers_wait = true;
+    app.run(Command::GitSuggest);
+    asked(&mut app, 2);
+    write(&dir, "Note.md", "# Note\n\nthird words\n");
+    app.reread();
+    asked(&mut app, 3);
+    app.git().answers_wait = false;
+    wanting(&mut app, &|app| app.core.git_suggestion().is_some_and(|told| told.text.as_ref().is_some_and(|(n, _)| *n == 2)));
+    assert_eq!(told(&app).text, Some((2, "For the changes after those".to_string())));
+    assert!(stub.asked()[2].body.to_string().contains("+third words"));
+    // overtaken twice: begun once more, and not a third time
+    app.git().answers_wait = true;
+    app.run(Command::GitSuggest);
+    asked(&mut app, 4);
+    app.reread();
+    asked(&mut app, 5);
+    app.reread();
+    app.git().answers_wait = false;
+    app.until(idle);
+    app.frame();
+    assert_eq!((stub.asked().len(), told(&app).text, app.git().suggest.ticket.is_some()), (5, None, false));
+
+    // a commit while the agent is asked: the question is ended, and nothing is told for
+    // the commit after it
+    app.run(Command::GitSuggest);
+    asked(&mut app, 6);
+    assert_eq!(app.commit("The third words"), [""; 0]);
+    app.until(|app| app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, notes_core::git::Outcome::Committed { .. }))));
+    assert!(stub.closed(Duration::from_secs(60)), "the question was let go");
+    // (asked for still, until the repository is read: nothing is left to ask it for)
+    app.until(idle);
+    assert!(told(&app).text.is_none(), "{:?}", told(&app));
+    assert_eq!(stub.asked().len(), 6);
+}
+
+/// A change below the vault is seen long before the repository is read again for it, and
+/// from that moment nothing that was said of the changes before is sent or told: not a
+/// description that waits for the agent's key (the text taken out of the note meanwhile
+/// would go to the model), not an answer that is on its way. Nor are the changes said
+/// while a reading of the repository is asked for and has not come.
+#[test]
+fn a_change_that_is_seen_ends_what_was_prepared_for_a_suggestion() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_core::command::Command;
+    use notes_core::settings::Pref;
+    let stub = Stub::start(vec![
+        Reply::Json(200, openai::whole("Add public words")),
+        Reply::Json(200, openai::whole("Add other words")),
+        Reply::Json(200, openai::whole("Overtaken by a change")),
+        Reply::Json(200, openai::whole("Add the last words")),
+    ]);
+    let mut app = App::new("suggest-seen");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    write(&dir, "Note.md", "# Note\n\nPRIVATE-S3NTINEL\n");
+    agent_at(&mut app, &stub);
+    app.read(&dir);
+    app.run(Command::SetPref(Pref::GitSuggest(true)));
+    let text = |app: &App| app.core.git_suggestion().and_then(|told| told.text.clone());
+    let wanting = |app: &mut App, there: &dyn Fn(&mut App) -> bool| {
+        app.until(|app| {
+            app.core.git_suggest_due();
+            there(app)
+        })
+    };
+
+    // the changes are said, and wait for the agent's key
+    let key = notes_agent::hold_key(&mut app.core);
+    wanting(&mut app, &|app| app.git().suggest.described.is_some());
+    // the private text is taken out of the note, which is seen — and the key comes
+    // before the repository is read again
+    write(&dir, "Note.md", "# Note\n\npublic words\n");
+    app.core.vault.stir();
+    let now = Instant::now();
+    app.frame_at(now);
+    assert!(app.git().suggest.described.is_none() && app.git().due.is_some());
+    key.send(Ok(notes_agent::key::Loaded { key: Some("sk-test".into()), place: notes_agent::key::Place::System, moved: false })).unwrap();
+    for _ in 0..3 {
+        app.core.git_suggest_due();
+        app.frame_at(now);
+    }
+    assert!(app.git().suggest.ticket.is_none() && app.git().suggest.describing.is_none(), "nothing is said or sent before the repository is read");
+    // the repository is read, and the changes as they are now are sent
+    app.frame_at(now + SETTLE);
+    wanting(&mut app, &|app| text(app).is_some());
+    let sent: Vec<String> = stub.asked().iter().map(|asked| asked.body.to_string()).collect();
+    assert!(sent.len() == 1 && sent[0].contains("+public words") && !sent[0].contains("S3NTINEL"), "{sent:?}");
+
+    // a reading of the repository is asked for, and takes its time: nothing is said of
+    // the changes meanwhile
+    write(&dir, "Note.md", "# Note\n\nother words\n");
+    let (reached, go) = held_at(&dir, "status");
+    app.refresh();
+    reached.recv().unwrap();
+    for _ in 0..3 {
+        app.core.git_suggest_due();
+        app.frame();
+    }
+    assert!(app.git().suggest.describing.is_none() && app.core.git_suggestion().is_some_and(|told| !told.asking));
+    go.send(()).unwrap();
+    wanting(&mut app, &|app| text(app).is_some_and(|(n, _)| n == 2));
+    assert!(stub.asked().len() == 2 && stub.asked()[1].body.to_string().contains("+other words"));
+
+    // an answer on its way when a change is seen: told to nobody, though the repository
+    // is not read yet; nor is the one before it kept, which was for other changes. Once
+    // the repository is read and it is quiet, the changes — which no answer was had
+    // for — are asked for again, the panel wanting a suggestion still
+    app.git().answers_wait = true;
+    write(&dir, "Note.md", "# Note\n\nthe last words\n");
+    app.reread();
+    let give_up = Instant::now() + Duration::from_secs(60);
+    while stub.asked().len() < 3 {
+        assert!(Instant::now() < give_up, "the agent was not asked a third time");
+        app.core.git_suggest_due();
+        app.frame();
+        std::thread::yield_now();
+    }
+    app.core.vault.stir();
+    let now = Instant::now();
+    app.frame_at(now);
+    app.git().answers_wait = false;
+    app.frame_at(now);
+    assert!(app.git().suggest.ticket.is_none() && text(&app).is_none());
+    app.frame_at(now + SETTLE);
+    wanting(&mut app, &|app| text(app).is_some());
+    assert_eq!((stub.asked().len(), text(&app)), (4, Some((3, "Add the last words".to_string()))));
+}
+
+/// Something that writes below the vault without end (a log, every fifth of a second)
+/// has the repository read every `SETTLE_AT_MOST` — and the changes sent to the agent
+/// never: unasked, they are said only once it is quiet, and then sent once. Changes the
+/// agent answered for are not sent again, however often the panel is closed and opened:
+/// what it suggested is told again. A question that was let go before its answer came
+/// is asked again, once for each time a suggestion is wanted anew.
+#[test]
+fn writes_without_end_send_nothing_to_the_agent() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_core::command::Command;
+    use notes_core::settings::Pref;
+    let stub = Stub::start(["Add a note", "Add a note and a log", "Never had", "Change the note", "Never had either", "Add more words"].map(|text| Reply::Json(200, openai::whole(text))).into());
+    let mut app = App::new("suggest-writes");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, ".gitignore", "Ignored.log\n");
+    commit_with(&repo, "Start", 1);
+    write(&dir, "Note.md", "# Note\n\nwords\n");
+    agent_at(&mut app, &stub);
+    app.read(&dir);
+    app.run(Command::SetPref(Pref::GitSuggest(true)));
+    let text = |app: &App| app.core.git_suggestion().and_then(|told| told.text.clone());
+    // frames at `at`, the panel wanting a suggestion in each, until `there`
+    let until_at = |app: &mut App, at: Instant, there: &dyn Fn(&mut App) -> bool| {
+        loop {
+            app.core.git_suggest_due();
+            app.frame_at(at);
+            if there(app) {
+                break;
+            }
+            app.woken();
+        }
+    };
+        // `file` is written every 200 ms from `from` on, for fifteen seconds: nothing is said
+    // of the changes or sent meanwhile, however often the repository is read
+    let written = |app: &mut App, from: Instant, file: &str, sent: usize| {
+        let before = app.git().readings;
+        for step in 1..=75u32 {
+            write(&dir, file, &format!("line {step}\n"));
+            app.core.vault.stir();
+            let at = from + Duration::from_millis(200) * step;
+            until_at(app, at, &|app| app.git().suggest.reading.is_none());
+            let git = app.git();
+            assert!(git.suggest.describing.is_none() && git.suggest.described.is_none() && git.suggest.ticket.is_none(), "step {step}");
+            assert_eq!(stub.asked().len(), sent, "step {step}");
+        }
+        assert!(app.git().readings >= before + 2, "the repository was read meanwhile");
+        from + Duration::from_secs(15) + SETTLE
+    };
+    let start = Instant::now();
+    until_at(&mut app, start, &|app| text(app).is_some());
+    assert_eq!(stub.asked().len(), 1);
+
+    // a file git lists, other with every write: sent once, when it is quiet
+    let then = written(&mut app, start, "Log.md", 1);
+    until_at(&mut app, then, &|app| text(app).is_some());
+    assert!(stub.asked().len() == 2 && stub.asked()[1].body.to_string().contains("+line 75"));
+    // a file git ignores, written while the agent is asked for changes: the question is
+    // let go, nothing is sent while the writes go on — and once it is quiet the changes,
+    // which no answer was had for, are sent once
+    app.git().answers_wait = true;
+    write(&dir, "Note.md", "# Note\n\nother words\n");
+    app.core.vault.stir();
+    app.frame_at(then);
+    let then = then + SETTLE;
+    until_at(&mut app, then, &|app| app.git().suggest.ticket.is_some());
+    // (the question is at the agent's endpoint: it wakes nobody, and is looked for)
+    let give_up = Instant::now() + Duration::from_secs(60);
+    while stub.asked().len() < 3 {
+        assert!(Instant::now() < give_up, "the agent was not asked a third time");
+        std::thread::yield_now();
+    }
+    let then = written(&mut app, then, "Ignored.log", 3);
+    app.git().answers_wait = false;
+    until_at(&mut app, then, &|app| text(app).is_some());
+    let suggested = Some((3, "Change the note".to_string()));
+    assert_eq!((stub.asked().len(), text(&app)), (4, suggested.clone()));
+
+    // the panel is closed and opened, again and again: the changes are the ones the
+    // agent answered for — nothing is sent, and what it suggested is told again
+    for _ in 0..3 {
+        app.core.git_suggest_over();
+        app.frame_at(then);
+        assert_eq!(text(&app), None);
+        until_at(&mut app, then, &said_for_all);
+        assert_eq!((stub.asked().len(), text(&app)), (4, suggested.clone()));
+    }
+    // closed while the agent is asked: that question is let go, and opening the panel
+    // again asks once — and not once more with the opening after that
+    app.git().answers_wait = true;
+    write(&dir, "Note.md", "# Note\n\nmore words\n");
+    app.core.vault.stir();
+    app.frame_at(then);
+    let then = then + SETTLE;
+    let sent = |n: usize| {
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while stub.asked().len() < n {
+            assert!(Instant::now() < give_up, "the agent was not asked a {n}th time");
+            std::thread::yield_now();
+        }
+    };
+    until_at(&mut app, then, &|app| app.git().suggest.ticket.is_some());
+    sent(5);
+    app.core.git_suggest_over();
+    app.frame_at(then);
+    until_at(&mut app, then, &|app| app.git().suggest.ticket.is_some());
+    sent(6);
+    app.git().answers_wait = false;
+    until_at(&mut app, then, &|app| text(app).is_some());
+    app.core.git_suggest_over();
+    app.frame_at(then);
+    until_at(&mut app, then, &said_for_all);
+    assert_eq!((stub.asked().len(), text(&app)), (6, Some((4, "Add more words".to_string()))));
+}
+
+/// What the user asked for is asked for the changes that are there: also after a commit
+/// that was made while the agent was at it, where it left something uncommitted — and
+/// also where the repository is read twice, the first reading come and the second not.
+#[test]
+fn what_the_user_asked_for_is_begun_again_for_what_is_there() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_core::command::Command;
+    let stub = Stub::start(["Overtaken by a commit", "For what the commit left", "Overtaken by a reading", "For what was read last"].map(|text| Reply::Json(200, openai::whole(text))).into());
+    let mut app = App::new("suggest-again");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    write(&dir, "Note.md", "# Note\n\nwords\n");
+    agent_at(&mut app, &stub);
+    app.read(&dir);
+    let asked = |app: &mut App, n: usize| {
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while stub.asked().len() < n {
+            assert!(Instant::now() < give_up, "the agent was not asked a {n}th time");
+            app.frame();
+            std::thread::yield_now();
+        }
+    };
+    let told = |app: &mut App, n: u64| app.until(|app| app.core.git_suggestion().is_some_and(|told| told.text.as_ref().is_some_and(|(at, _)| *at == n)));
+
+    // a commit while the agent is asked, and a file written while it is made
+    app.git().answers_wait = true;
+    app.run(Command::GitSuggest);
+    asked(&mut app, 1);
+    let (reached, go) = held_at(&dir, "staged");
+    assert_eq!(app.commit("The words"), [""; 0]);
+    reached.recv().unwrap();
+    write(&dir, "Other.md", "left over\n");
+    go.send(()).unwrap();
+    app.until(|app| app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, notes_core::git::Outcome::Committed { .. }))));
+    asked(&mut app, 2);
+    app.git().answers_wait = false;
+    told(&mut app, 1);
+    let sent = stub.asked()[1].body.to_string();
+    assert!(sent.contains("A Other.md") && sent.contains("+left over") && !sent.contains("Note.md"), "{sent}");
+
+    // read twice while the agent is asked: begun again after the second reading
+    app.git().answers_wait = true;
+    app.run(Command::GitSuggest);
+    asked(&mut app, 3);
+    let (reached, go) = held_at(&dir, "status");
+    app.refresh();
+    reached.recv().unwrap();
+    app.refresh();
+    go.send(()).unwrap();
+    asked(&mut app, 4);
+    app.git().answers_wait = false;
+    told(&mut app, 2);
+    assert_eq!(stub.asked().len(), 4);
+}
+
+/// Nothing is read through a link on the way to a file: a folder of the vault that was
+/// put aside for a link to a folder elsewhere, after the status listed a file below it,
+/// tells nothing of what is there — not in a diff tab, and not to the agent.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_became_a_link_shows_nothing_from_outside() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_core::command::Command;
+    let stub = Stub::start(vec![Reply::Json(200, openai::whole("Change the note"))]);
+    let mut app = App::new("suggest-link");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, "Sub/Kept.md", "# Kept\n\nas it was committed\n");
+    commit_with(&repo, "Start", 1);
+    write(&dir, "Sub/Kept.md", "# Kept\n\nchanged inside\n");
+    write(&dir, "Note.md", "# Note\n\nchanged words\n");
+    write(&dir, "Sub/New.md", "# New\n\ninside words\n");
+    let outside = app.root.join("Outside");
+    write(&outside, "New.md", "OUTSIDE-S3NTINEL\n");
+    write(&outside, "Kept.md", "OUTSIDE-S3NTINEL of a file git has\n");
+    agent_at(&mut app, &stub);
+    let listed = app.read(&dir);
+    assert!(listed.repo().unwrap().changes.files().iter().any(|change| change.rel == Path::new("Sub/New.md")), "{listed:?}");
+    assert!(format!("{:?}", app.diff("Sub/New.md", None)).contains("inside words"));
+    // the folder is another's now, and nothing told the app
+    std::fs::rename(dir.join("Sub"), app.root.join("Sub-aside")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("Sub")).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("Sub/New.md")).unwrap(), "OUTSIDE-S3NTINEL\n");
+    let shown = format!("{:?} {:?}", app.diff("Sub/New.md", None), app.diff("Sub/Kept.md", None));
+    assert!(!shown.contains("S3NTINEL"), "{shown}");
+    app.run(Command::GitSuggest);
+    app.until(|app| app.core.git_suggestion().is_some_and(|told| told.text.is_some()));
+    let sent = stub.asked()[0].body.to_string();
+    assert!(sent.contains("+changed words") && sent.contains("A Sub/New.md") && sent.contains("M Sub/Kept.md") && !sent.contains("S3NTINEL"), "{sent}");
+}
+
+/// Many changed files: the first of them share what is sent, each with enough of it to
+/// say something, and the others are told by their names. And the same files are other
+/// changes against another commit.
+#[test]
+fn many_changed_files_share_what_is_sent_of_them() {
+    let mut app = App::new("suggest-many");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    for n in 0..31 {
+        write(&dir, &format!("F{n:02}.md"), &format!("words of the file {n:02}\n"));
+    }
+    let files = app.read(&dir).repo().unwrap().changes.files().to_vec();
+    assert_eq!(files.len(), 31);
+    let said = crate::suggest::describe(&dir, Path::new(""), &files, Some("a"), None).unwrap();
+    let prompt = said.prompt.unwrap();
+    assert!(prompt.contains("+words of the file 00") && prompt.contains("+words of the file 29") && prompt.contains("A F30.md") && !prompt.contains("+words of the file 30"), "{prompt}");
+    assert_eq!(crate::suggest::describe(&dir, Path::new(""), &files, Some("a"), Some(said.signature)).unwrap().prompt, None);
+    assert!(crate::suggest::describe(&dir, Path::new(""), &files, Some("b"), Some(said.signature)).unwrap().prompt.is_some(), "another commit to compare with");
+}
+
+/// What the model is told of how commits read here is the vault's own: in a larger
+/// repository, the first lines of commits that changed nothing in the vault are not sent.
+/// The agent that is getting ready (its key is being read) is asked once it is. And the
+/// changes the model was asked for last are told by little, with nothing read of them.
+#[test]
+fn a_suggestion_tells_nothing_of_what_is_beside_the_vault() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_core::command::Command;
+    use notes_core::settings::Pref;
+    let stub = Stub::start(vec![Reply::Json(200, openai::whole("Add words to the note"))]);
+    let mut app = App::new("suggest-beside");
+    let dir = app.vault("Work/V");
+    let work = app.root.join("Work");
+    let repo = app.init("Work");
+    known(&repo);
+    commit_with(&repo, "Start the vault's notes", 1);
+    write(&work, "Other/Plan.md", "# A plan of another project\n");
+    commit_with(&repo, "SIBLING-ONLY: plan the other project", 2);
+    write(&dir, "Note.md", "# Note\n\nwords\n");
+    commit_with(&repo, "Add words to the vault's note", 3);
+    write(&work, "Other/Plan.md", "# A plan of another project, changed\n");
+    commit_with(&repo, "SIBLING-ONLY: change the plan", 4);
+    write(&dir, "Note.md", "# Note\n\nmore words\n");
+    write(&work, "Other/Plan.md", "# Not committed, and not the vault's\n");
+    agent_at(&mut app, &stub);
+    app.read(&dir);
+    app.run(Command::SetPref(Pref::GitSuggest(true)));
+
+    // the agent's key is being read: not asked yet — and asked once it is there
+    let key = notes_agent::hold_key(&mut app.core);
+    for _ in 0..3 {
+        app.core.git_suggest_due();
+        app.frame();
+    }
+    app.until(|app| {
+        app.core.git_suggest_due();
+        app.git().suggest.described.is_some()
+    });
+    let waits = app.core.git_suggestion().cloned().unwrap();
+    assert!(waits.asking && !waits.no_agent && stub.asked().is_empty());
+    key.send(Ok(notes_agent::key::Loaded { key: Some("sk-test".into()), place: notes_agent::key::Place::System, moved: false })).unwrap();
+    // (frames in which it is wanted, until it was asked and answered: the first has the key)
+    for _ in 0..2 {
+        app.core.git_suggest_due();
+        app.frame();
+    }
+    app.until(|app| {
+        app.core.git_suggest_due();
+        app.core.git_suggestion().is_some_and(|told| told.text.is_some())
+    });
+    let sent = stub.asked()[0].body.to_string();
+    assert!(sent.contains("Add words to the vault's note") && sent.contains("Start the vault's notes") && sent.contains("+more words"), "{sent}");
+    assert!(!sent.contains("SIBLING-ONLY") && !sent.contains("another project") && !sent.contains("Other/Plan.md"), "{sent}");
+
+    // the same changes, said again: by their paths and when they were written, and no more
+    let files = app.state().repo().unwrap().changes.files().to_vec();
+    let first = crate::suggest::describe(&dir, Path::new("V"), &files, None, None).unwrap();
+    assert!(first.prompt.is_some());
+    assert_eq!(crate::suggest::describe(&dir, Path::new("V"), &files, None, Some(first.signature)).unwrap(), crate::suggest::Described { signature: first.signature, prompt: None });
 }

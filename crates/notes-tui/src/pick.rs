@@ -619,6 +619,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         ("Smart quotes", on(s.smart_quotes), set(Pref::SmartQuotes(!s.smart_quotes))),
         ("Smart dashes", on(s.smart_dashes), set(Pref::SmartDashes(!s.smart_dashes))),
         ("Text Replacement", on(s.text_replace), set(Pref::TextReplace(!s.text_replace))),
+        ("Agent: Suggest commit messages", on(s.git_suggest), set(Pref::GitSuggest(!s.git_suggest))),
         ("Language", notes_core::i18n::LANGUAGES[notes_core::i18n::lang()].to_string(), Act::Palette(PKind::Language)),
     ];
     for p in [PrefText::TemplateFolder, PrefText::AttachmentFolder, PrefText::UniqueFolder, PrefText::SnapshotMinutes, PrefText::SnapshotDays].into_iter().chain(notes_core::content::Limit::ALL.map(PrefText::Limit)) {

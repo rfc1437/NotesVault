@@ -321,7 +321,7 @@ impl App {
         // asked of the vault that is left: the same relative path is another file in the next one
         self.confirm_delete = None;
         self.git_ui.abort = false;
-        (self.git_ui.sign_in, self.git_ui.sign_in_due) = (None, None);
+        self.git_ui.another_vault();
         self.renaming = None;
         // the presentation and the property drafts are of a note of the vault that is left
         self.slides = None;
