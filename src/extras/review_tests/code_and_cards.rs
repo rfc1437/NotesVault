@@ -1,4 +1,5 @@
 use super::merge_and_move::{BOARD, assert_canvas_eq, board};
+use super::stage_recovery::reopen;
 use super::*;
 
 /// A note as people write them: real links of every kind, and the same links spelled out as
@@ -111,13 +112,6 @@ fn merge_leaves_code_examples_and_retargets_cards_in_open_and_closed_canvases() 
     assert_canvas_eq(&serde_json::to_value(&app.canvases[Path::new("Open.canvas")].doc).unwrap(), &expected);
     assert!(!app.canvases.contains_key(Path::new("Closed.canvas")), "a board without a tab is let go once its cards are saved");
     assert!(app.core.vault.dirty().is_empty() && !vault.0.join(".Other.md.saving").exists(), "a whole merge leaves nothing behind");
-}
-
-fn reopen(root: &Path) -> App {
-    let mut app = App::new();
-    assert!(app.open_vault(root.into()));
-    *app.core.vault.watch_mut() = None;
-    app
 }
 
 /// Whatever cut the merge short, opening the vault again finishes it, once.
