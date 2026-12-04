@@ -391,6 +391,27 @@ pub fn table_cells(line: &str) -> Vec<String> {
     row_cells(line).into_iter().map(|c| c.text).collect()
 }
 
+/// Display math (`$$ ... $$`, on one or more lines) that starts on line `i`: its source
+/// joined by spaces and the last line it takes (the closing one; past the end if not closed).
+pub fn display_math(lines: &[&str], mut i: usize) -> Option<(String, usize)> {
+    let m = lines.get(i)?.trim_start().strip_prefix("$$")?;
+    let mut src = vec![];
+    if let Some(one) = m.trim_end().strip_suffix("$$") {
+        src.push(one);
+    } else {
+        src.push(m);
+        i += 1;
+        while i < lines.len() && !lines[i].trim_end().ends_with("$$") {
+            src.push(lines[i]);
+            i += 1;
+        }
+        if let Some(l) = lines.get(i) {
+            src.push(l.trim_end().trim_end_matches("$$"));
+        }
+    }
+    Some((src.join(" "), i))
+}
+
 /// The table that begins `lines` (every line on that begins with `|`): its rows of cells
 /// (`table_cells`), the header first, and how many lines it takes. A row of dashes and
 /// colons (`| --- | :-: |`, the rule below the header) is no row of it.

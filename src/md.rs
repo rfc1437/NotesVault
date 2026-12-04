@@ -54,7 +54,7 @@ pub fn bold(r: RichText) -> RichText {
 pub use notes_core::md::{Task, blocks, find_ranges, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, link_lines, section, task, unfold_over};
 #[cfg(test)]
 pub use notes_core::md::toggle_task;
-use notes_core::md::{Span, embed, footnote_def, footnote_num, inline_note_index, list_level, spans, strip_block_id, table_rows};
+use notes_core::md::{Span, display_math, embed, footnote_def, footnote_num, inline_note_index, list_level, spans, strip_block_id, table_rows};
 #[cfg(test)]
 pub use notes_core::md::{embeds, wikilinks};
 
@@ -488,24 +488,10 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 ui.label(RichText::new(code.join("\n")).monospace().size(size * 0.88));
             });
             ui.add_space(4.0);
-        } else if let Some(m) = t.strip_prefix("$$") {
-            // display math: $$ ... $$ on one or more lines
-            let mut src = vec![];
-            if let Some(one) = m.trim_end().strip_suffix("$$") {
-                src.push(one);
-            } else {
-                src.push(m);
-                i += 1;
-                while i < lines.len() && !lines[i].trim_end().ends_with("$$") {
-                    src.push(lines[i]);
-                    i += 1;
-                }
-                if let Some(l) = lines.get(i) {
-                    src.push(l.trim_end().trim_end_matches("$$"));
-                }
-            }
+        } else if let Some((src, end)) = display_math(lines, i) {
+            i = end;
             ui.add_space(4.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(crate::mathtext::to_text(&src.join(" "))).size(size * 1.15).italics()));
+            ui.vertical_centered(|ui| ui.label(RichText::new(crate::mathtext::to_text(&src)).size(size * 1.15).italics()));
             ui.add_space(4.0);
         } else if let Some((lvl, h)) = heading(line) {
             ui.add_space(size * 0.5);

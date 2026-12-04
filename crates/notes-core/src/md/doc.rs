@@ -96,23 +96,9 @@ pub fn parse<'a>(lines: &[&'a str], first: usize) -> Vec<Block<'a>> {
                 "math" => Kind::Math(code.join(" ")),
                 _ => Kind::Code { lang, lines: code },
             }
-        } else if let Some(m) = t.strip_prefix("$$") {
-            // display math: $$ ... $$ on one or more lines
-            let mut src = vec![];
-            if let Some(one) = m.trim_end().strip_suffix("$$") {
-                src.push(one);
-            } else {
-                src.push(m);
-                i += 1;
-                while i < lines.len() && !lines[i].trim_end().ends_with("$$") {
-                    src.push(lines[i]);
-                    i += 1;
-                }
-                if let Some(l) = lines.get(i) {
-                    src.push(l.trim_end().trim_end_matches("$$"));
-                }
-            }
-            Kind::Math(src.join(" "))
+        } else if let Some((src, end)) = super::display_math(lines, i) {
+            i = end;
+            Kind::Math(src)
         } else if let Some((level, text)) = heading(line) {
             Kind::Heading { level, text }
         } else if t == "---" || t == "***" || t == "___" {
@@ -229,6 +215,13 @@ mod tests {
     fn kinds<'a>(text: &'a str) -> Vec<(usize, Kind<'a>)> {
         let lines: Vec<&str> = text.split('\n').collect();
         parse(&lines, 0).into_iter().map(|b| (b.line, b.kind)).collect()
+    }
+
+    /// Display math on one line, on several, closed right above a heading, and not closed.
+    #[test]
+    fn display_math_blocks() {
+        assert_eq!(kinds("$$x^2$$\n$$\na\nb\n$$\n# H"), [(0, Kind::Math("x^2".into())), (1, Kind::Math(" a b ".into())), (5, Kind::Heading { level: 1, text: "H" })]);
+        assert_eq!(kinds("$$ a\nb"), [(0, Kind::Math(" a b".into()))]);
     }
 
     /// Every kind of block, each on the line it starts on, told apart as the reading view does.
