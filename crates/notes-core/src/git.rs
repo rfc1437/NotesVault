@@ -307,6 +307,222 @@ pub struct Log {
     pub problem: Option<Problem>,
 }
 
+/// A file larger than this is not compared line by line (`FileDiff::too_large`): a megabyte,
+/// which no text that is read is.
+pub const DIFF_MAX: u64 = 1 << 20;
+
+/// Which side of a comparison a line is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// in both: shown around what changed
+    Context,
+    Added,
+    Removed,
+}
+
+/// A line of a comparison, with its number in the file as it was and as it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub side: Side,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    /// without the end of its line
+    pub text: String,
+    /// it is the last line of its file, and has no line end there (git's "No newline at
+    /// end of file", which is told under it and is no line of the file)
+    pub no_newline: bool,
+}
+
+/// A row of a comparison shown in one column: the header of a stretch of changes (a hunk,
+/// `FileDiff::header`), or a line (`FileDiff::line`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffRow {
+    Hunk(usize),
+    Line(usize),
+    /// under a line that ends its file without a line end: the remark that says so
+    NoNewline,
+}
+
+/// A row of a comparison shown side by side: a header, or the line as it was and the line
+/// as it is (`FileDiff::line`), one of which may be missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffPair {
+    Hunk(usize),
+    Lines(Option<usize>, Option<usize>),
+    /// under lines that end their file without a line end: on which side that is said
+    NoNewline { was: bool, is: bool },
+}
+
+/// What changed in a file, between two versions of it: its changed lines in stretches (hunks),
+/// each with a few lines around it that did not change. Or why that is not shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileDiff {
+    /// the file is no text: its lines are not compared
+    pub binary: bool,
+    /// the file is larger than `DIFF_MAX`
+    pub too_large: bool,
+    /// what became of the file as a whole: new, gone, or changed. None: nothing.
+    pub kind: Option<Kind>,
+    /// the file's mode changed (whether it can be run, or it is a link now), with its text
+    /// or without
+    pub mode: bool,
+    headers: Vec<String>,
+    lines: Vec<DiffLine>,
+    unified: Vec<DiffRow>,
+    split: Vec<DiffPair>,
+    /// how many characters its longest line has (`longest`)
+    longest: usize,
+    /// the largest line number it shows (`numbers`)
+    numbers: u32,
+}
+
+impl FileDiff {
+    /// A comparison of these hunks, each its header and its lines. The rows it is shown in
+    /// are worked out here, once (`unified`, `split`): a view lays out those in sight.
+    pub fn new(hunks: Vec<(String, Vec<DiffLine>)>) -> FileDiff {
+        let mut diff = FileDiff::default();
+        for (header, lines) in hunks {
+            diff.unified.push(DiffRow::Hunk(diff.headers.len()));
+            diff.split.push(DiffPair::Hunk(diff.headers.len()));
+            diff.headers.push(header);
+            // side by side: lines that were taken out stand beside those put in their
+            // place, one beside one, and what is left of the longer run stands alone
+            let (mut out, mut put): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+            // (`ends`: the lines of this hunk that end their file without a line end)
+            let pair = |out: &mut Vec<usize>, put: &mut Vec<usize>, ends: &[usize], split: &mut Vec<DiffPair>| {
+                for k in 0..out.len().max(put.len()) {
+                    let (was, is) = (out.get(k).copied(), put.get(k).copied());
+                    split.push(DiffPair::Lines(was, is));
+                    let open = |at: Option<usize>| at.is_some_and(|at| ends.contains(&at));
+                    if open(was) || open(is) {
+                        split.push(DiffPair::NoNewline { was: open(was), is: open(is) });
+                    }
+                }
+                out.clear();
+                put.clear();
+            };
+            let ends: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.no_newline).map(|(k, _)| diff.lines.len() + k).collect();
+            for line in lines {
+                let at = diff.lines.len();
+                diff.unified.push(DiffRow::Line(at));
+                if line.no_newline {
+                    diff.unified.push(DiffRow::NoNewline);
+                }
+                match line.side {
+                    Side::Removed if put.is_empty() => out.push(at),
+                    // (taken out after lines put in: another change begins)
+                    Side::Removed => {
+                        pair(&mut out, &mut put, &ends, &mut diff.split);
+                        out.push(at);
+                    }
+                    Side::Added => put.push(at),
+                    Side::Context => {
+                        pair(&mut out, &mut put, &ends, &mut diff.split);
+                        diff.split.push(DiffPair::Lines(Some(at), Some(at)));
+                        if line.no_newline {
+                            diff.split.push(DiffPair::NoNewline { was: true, is: true });
+                        }
+                    }
+                }
+                diff.longest = diff.longest.max(line.text.chars().count());
+                diff.numbers = diff.numbers.max(line.old.unwrap_or(0)).max(line.new.unwrap_or(0));
+                diff.lines.push(line);
+            }
+            pair(&mut out, &mut put, &ends, &mut diff.split);
+        }
+        diff
+    }
+
+    /// Of a file that is no text.
+    pub fn of_binary() -> FileDiff {
+        FileDiff { binary: true, ..FileDiff::default() }
+    }
+
+    /// Of a file larger than `DIFF_MAX`.
+    pub fn of_too_large() -> FileDiff {
+        FileDiff { too_large: true, ..FileDiff::default() }
+    }
+
+    /// What a view says in place of lines, where it has none to show (in English: a key
+    /// of `crate::i18n::tr`): why not, or what became of the file all the same.
+    pub fn note(&self) -> Option<&'static str> {
+        Some(match (self.kind, self.mode) {
+            _ if self.binary => "This file is not text: its changes are not shown line by line.",
+            _ if self.too_large => "This file is too large to compare line by line.",
+            _ if !self.lines.is_empty() => return None,
+            (Some(Kind::Added), _) => "A new file, and empty.",
+            (Some(Kind::Deleted), _) => "The file is deleted; it was empty.",
+            (_, true) => "Only the mode of the file changed, not its text.",
+            _ => "No changes.",
+        })
+    }
+
+    /// The largest line number it shows: how wide the numbers stand.
+    pub fn numbers(&self) -> u32 {
+        self.numbers
+    }
+
+    /// Nothing is shown of it: no lines, and no reason why not.
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty() && !self.binary && !self.too_large
+    }
+
+    /// Its rows in one column.
+    pub fn unified(&self) -> &[DiffRow] {
+        &self.unified
+    }
+
+    /// Its rows side by side.
+    pub fn split(&self) -> &[DiffPair] {
+        &self.split
+    }
+
+    pub fn line(&self, at: usize) -> &DiffLine {
+        &self.lines[at]
+    }
+
+    /// How many characters its longest line has: how wide a view is that scrolls sideways.
+    pub fn longest(&self) -> usize {
+        self.longest
+    }
+
+    /// The header of hunk `at`, as git writes it: `@@ -3,7 +3,8 @@`.
+    pub fn header(&self, at: usize) -> &str {
+        &self.headers[at]
+    }
+}
+
+/// What a diff tab shows (`crate::workspace::Tab::Diff`), as far as it is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffOf {
+    pub rel: PathBuf,
+    /// none: the file as it is in the vault against the last commit, whatever is typed
+    /// and not saved; else the commit that is compared with the one before it
+    pub rev: Option<String>,
+    /// none: not read yet
+    pub diff: Option<FileDiff>,
+    pub reading: bool,
+    /// the repository or the vault's files changed since it was read (`Host::compare`
+    /// reads it again; what was read stays in sight meanwhile)
+    pub stale: bool,
+    pub problem: Option<Problem>,
+    /// another number whenever anything of this is another: what is laid out from it is
+    /// laid out again when this changed, and not when git read something else
+    pub stamp: u64,
+}
+
+/// A number that is another whenever the diff tabs among `tabs` are others (opened, closed,
+/// or their file renamed): a frontend that sees it change says which are open
+/// (`Command::GitDiffKeep`). Nothing is made for it.
+pub fn diff_tabs_mark<'a>(tabs: impl Iterator<Item = &'a crate::workspace::Tab>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    tabs.filter_map(|tab| if let crate::workspace::Tab::Diff { rel, rev } = tab { Some((rel, rev)) } else { None }).fold(0, |mark: u64, of| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        of.hash(&mut hasher);
+        mark.wrapping_add(hasher.finish()).wrapping_add(1)
+    })
+}
+
 /// Why git could not do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -342,6 +558,16 @@ pub trait Host: std::any::Any {
     fn more(&mut self, core: &Core);
     /// The history that was asked for last, as far as it is read.
     fn log(&self) -> Option<&Log>;
+    /// Read what changed in the file at `rel` of the vault for a tab that shows it
+    /// (`DiffOf`), anew where it was read before. Nothing where the vault is in no
+    /// repository that was read.
+    fn compare(&mut self, core: &Core, rel: PathBuf, rev: Option<String>);
+    /// What was read of that.
+    fn diff(&self, rel: &Path, rev: Option<&str>) -> Option<&DiffOf>;
+    /// How many comparisons are held.
+    fn diffs(&self) -> usize;
+    /// These are the diff tabs that are open: what is held for no tab is let go.
+    fn keep_diffs(&mut self, shown: &[crate::workspace::Tab]);
 }
 
 impl Core {
@@ -363,6 +589,57 @@ impl Core {
     pub fn git_log_due(&self, rel: &Path) -> bool {
         let Some(git) = &self.git else { return false };
         git.state().repo().is_some() && git.log().is_none_or(|log| log.rel != rel || (log.stale && !log.reading))
+    }
+
+    /// The file the active tab is about, for a panel that shows something of it: the file
+    /// it shows, or the one whose changes it shows (a diff tab).
+    pub fn git_file(&self) -> Option<PathBuf> {
+        match self.ws.tab() {
+            crate::workspace::Tab::Diff { rel, .. } => Some(rel),
+            _ => self.ws.current(),
+        }
+    }
+
+    /// What git holds of the changes a diff tab shows (`Host::diff`).
+    pub fn git_diff(&self, rel: &Path, rev: Option<&str>) -> Option<&DiffOf> {
+        self.git.as_ref()?.diff(rel, rev)
+    }
+
+    /// Whether a tab that shows those changes is to ask for them (`Command::GitDiff`): the
+    /// vault is in a repository, and they were not read, or before something changed. Asked
+    /// with every frame the tab is shown in; nothing is made for the answer.
+    pub fn git_diff_due(&self, rel: &Path, rev: Option<&str>) -> bool {
+        let Some(git) = &self.git else { return false };
+        git.state().repo().is_some() && git.diff(rel, rev).is_none_or(|held| held.stale && !held.reading)
+    }
+
+    /// Whether git holds more comparisons than `open` diff tabs are open: a frontend then
+    /// says which those are (`Command::GitDiffKeep`).
+    pub fn git_diffs_over(&self, open: usize) -> bool {
+        self.git.as_ref().is_some_and(|git| git.diffs() > open)
+    }
+
+    /// Show the changes of the file at `rel` that are not committed (none: of the file the
+    /// active tab shows), in a tab.
+    pub(crate) fn show_changes(&mut self, rel: Option<PathBuf>, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        use crate::i18n::tr;
+        use crate::workspace::Tab;
+        let Some(rel) = rel.or_else(|| self.git_file()) else {
+            return out.push(Effect::Error { msg: tr("Open a file first: its changes are shown.").to_string(), file: None });
+        };
+        // What is typed and not saved is saved first: the changes are those of the file
+        // as it is on disk. (Showing a tab does that in any case; here it is done before
+        // the file is looked up, of which git cannot know yet that it changed.)
+        // (a canvas holds its changes itself until they are handed over: `Docs::unsaved`)
+        let typed = self.vault.dirty().contains_key(&rel) || docs.unsaved(&rel);
+        self.flush_into(docs, out);
+        let Some(changes) = self.git_changes() else {
+            return out.push(Effect::Error { msg: tr("This vault is not a git repository.").to_string(), file: None });
+        };
+        if changes.kind(&rel).is_none() && !typed {
+            return out.push(Effect::Error { msg: tr("“{}” has no changes since the last commit.").replace("{}", &crate::paths::rel_str(&rel)), file: None });
+        }
+        self.show_into(Tab::Diff { rel, rev: None }, false, false, docs, out);
     }
 
     /// Ask what does git (`Core::git`), which is handed the core meanwhile.
@@ -391,6 +668,66 @@ mod tests {
         assert!(within("") && within("b") && within("b/c") && within("b-side"));
         assert!(!within("a.md") && !within("b/c/d.md") && !within("b-") && !within("c") && !within("a"));
         assert!(!Changes::default().within(Path::new("")) && Changes::default().is_empty());
+    }
+
+    /// A comparison is laid out in one column as it is read, and side by side with what
+    /// was taken out beside what was put in its place: one line beside one, the rest of
+    /// the longer run alone; a line that did not change stands on both sides.
+    #[test]
+    fn a_comparison_is_laid_out_in_one_column_and_side_by_side() {
+        let line = |side, old, new, text: &str| DiffLine { side, old, new, text: text.into(), no_newline: false };
+        use Side::{Added, Context, Removed};
+        let first = vec![
+            line(Context, Some(1), Some(1), "same"),
+            line(Removed, Some(2), None, "was a"),
+            line(Removed, Some(3), None, "was b"),
+            line(Added, None, Some(2), "is a"),
+            line(Context, Some(4), Some(3), "same too"),
+            line(Added, None, Some(4), "new"),
+            line(Removed, Some(5), None, "gone"),
+        ];
+        let second = vec![line(Removed, Some(20), None, "x"), line(Added, None, Some(19), "y"), line(Added, None, Some(20), "z")];
+        let diff = FileDiff::new(vec![("@@ -1,5 +1,4 @@".into(), first), ("@@ -20 +19,2 @@".into(), second)]);
+        use DiffRow::{Hunk, Line};
+        assert_eq!(diff.unified(), [Hunk(0), Line(0), Line(1), Line(2), Line(3), Line(4), Line(5), Line(6), Hunk(1), Line(7), Line(8), Line(9)]);
+        let l = |was, is| DiffPair::Lines(was, is);
+        let split = [DiffPair::Hunk(0), l(Some(0), Some(0)), l(Some(1), Some(3)), l(Some(2), None), l(Some(4), Some(4)), l(None, Some(5)), l(Some(6), None), DiffPair::Hunk(1), l(Some(7), Some(8)), l(None, Some(9))];
+        assert_eq!(diff.split(), split);
+        assert_eq!((diff.header(1), diff.line(3).text.as_str(), diff.line(3).new), ("@@ -20 +19,2 @@", "is a", Some(2)));
+        assert!(!diff.is_empty() && FileDiff::default().is_empty() && !FileDiff::of_binary().is_empty());
+        assert_eq!((diff.numbers(), diff.longest(), diff.note()), (20, 8, None));
+
+        // a line that ends its file without a line end has that said under it, on its side
+        let end = |side, old, new, text: &str| DiffLine { no_newline: true, ..line(side, old, new, text) };
+        let ends = FileDiff::new(vec![("@@ -1,2 +1,2 @@".into(), vec![line(Context, Some(1), Some(1), "same"), end(Removed, Some(2), None, "was"), line(Added, None, Some(2), "is")])]);
+        assert_eq!(ends.unified(), [Hunk(0), Line(0), Line(1), DiffRow::NoNewline, Line(2)]);
+        assert_eq!(ends.split(), [DiffPair::Hunk(0), l(Some(0), Some(0)), l(Some(1), Some(2)), DiffPair::NoNewline { was: true, is: false }]);
+        let both = FileDiff::new(vec![("@@ -1 +1 @@".into(), vec![end(Context, Some(1), Some(1), "same")])]);
+        assert_eq!(both.split(), [DiffPair::Hunk(0), l(Some(0), Some(0)), DiffPair::NoNewline { was: true, is: true }]);
+    }
+
+    /// A comparison without lines says what became of the file all the same.
+    #[test]
+    fn a_comparison_without_lines_says_why() {
+        let of = |kind, mode| FileDiff { kind, mode, ..FileDiff::default() };
+        assert_eq!(of(None, false).note(), Some("No changes."));
+        assert_eq!(of(Some(Kind::Added), false).note(), Some("A new file, and empty."));
+        assert_eq!(of(Some(Kind::Deleted), false).note(), Some("The file is deleted; it was empty."));
+        assert_eq!(of(Some(Kind::Modified), true).note(), Some("Only the mode of the file changed, not its text."));
+        assert!(FileDiff::of_binary().note().is_some_and(|why| why.contains("not text")) && FileDiff::of_too_large().note().is_some_and(|why| why.contains("too large")));
+    }
+
+    /// The mark of the diff tabs is another whenever they are others, and not for other tabs.
+    #[test]
+    fn the_mark_of_the_diff_tabs_follows_them() {
+        use crate::workspace::Tab;
+        let diff = |rel: &str, rev: Option<&str>| Tab::Diff { rel: rel.into(), rev: rev.map(str::to_string) };
+        let mark = |tabs: &[&Tab]| diff_tabs_mark(tabs.iter().copied());
+        let (a, b, note, commit) = (diff("a.md", None), diff("b.md", None), Tab::Note("a.md".into()), diff("a.md", Some("c1")));
+        assert_eq!(mark(&[&note]), 0);
+        assert_eq!(mark(&[&a, &note, &b]), mark(&[&b, &a]));
+        let marks = [mark(&[]), mark(&[&a]), mark(&[&b]), mark(&[&a, &b]), mark(&[&a, &a]), mark(&[&commit])];
+        assert!((0..marks.len()).all(|i| (0..i).all(|j| marks[i] != marks[j])), "{marks:?}");
     }
 
     /// The list of a panel has the files by their groups, each under its title and by its

@@ -144,8 +144,12 @@ whether that is a limit of a terminal or something not built yet.
   are in and unlinked mentions, outgoing links (missing ones marked), all tags with their
   counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch
   and the changed files of a vault in a repository; **Git: Show changes** in the palette
-  shows it, `Enter` opens a file), the history of the file shown (its commits with date and
-  author; **Git: Show file history**, `Enter` on **Show more** reads on). `h`/`l` switch views;
+  shows it, `Enter` shows the changes of a file), the history of the file shown (its commits
+  with date and author; **Git: Show file history**, `Enter` on a commit shows what it
+  changed, on **Show more** it reads on). The changes of a file are a tab of their own, read
+  as a page: `v` switches between one column and side by side (from 100 columns on; narrower,
+  one column whatever is set), `o` opens the file. Long lines are wrapped, where the window
+  scrolls sideways. `h`/`l` switch views;
   `l` in the note goes there (`Ctrl-w l`), `Ctrl-w h` or `Esc` back.
 - **Supported — bookmarks** in the left sidebar (`M`): open, rename, move, remove. `F`, `S`
   and `M` show the left sidebar on its views and hide it again (`Ctrl-b` is vim's page up
@@ -654,7 +658,8 @@ All other keys type (no letter is a command here): Backspace or Ctrl-h, Delete, 
 | `y` | Allow or answer what the script asks |
 | `z` | Folds and scrolling: then a, M, R, z, t, b |
 | `Z` | Fold all / unfold all headings and lists |
-| `v` | Text file: formatted (table) / as in the file |
+| `v` | Text file: formatted/raw; changes: side by side |
+| `o` | Changes of a file: open the file |
 | `P` | Add file property |
 | `T` | Change the type of the property selected |
 | `d`, `Delete` | Delete property selected, else the file |

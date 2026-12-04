@@ -298,7 +298,7 @@ impl App {
     fn moved(&mut self, from: &Path, to: &Path) {
         let remap = |p: &Path| notes_core::paths::moved(p, from, to);
         self.each_other_tab(&mut |t| {
-            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) = t
+            if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) | Tab::Diff { rel: p, rev: None } = t
                 && let Some(n) = remap(p) {
                     *p = n;
                 }

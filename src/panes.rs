@@ -468,6 +468,8 @@ impl App {
                 // (a script by its whole name, as its tab has it)
                 let name = if matches!(tab, Tab::Script(_)) { cur.file_name() } else { cur.file_stem() };
                 ui.label(RichText::new(name.unwrap_or_default().to_string_lossy()).size(14.5));
+            } else if let Tab::Diff { rel, .. } = &tab {
+                ui.label(RichText::new(format!("{} {}", crate::i18n::tr("Changes of"), rel_str(rel))).size(14.5).color(p.muted));
             } else if let Tab::Output(rel) = &tab {
                 ui.label(RichText::new(format!("{} {}", crate::i18n::tr("Output of"), rel_str(rel))).size(14.5).color(p.muted));
             }
@@ -660,6 +662,7 @@ impl App {
             Tab::Note(rel) => self.note_view(ui, &rel, mode, &vault, p, acts),
             Tab::Script(rel) => self.script_view(ui, &rel, p),
             Tab::Output(rel) => self.output_view(ui, &rel, &vault, p, acts),
+            Tab::Diff { rel, rev } => self.diff_view(ui, &rel, rev.as_deref(), p, acts),
             Tab::Agent => self.agent_view(ui, &vault, p, acts, true),
         }
     }

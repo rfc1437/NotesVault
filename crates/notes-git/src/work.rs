@@ -21,6 +21,9 @@ pub(crate) enum Job {
     LogMore { serial: u64 },
     /// no history is wanted any more: the one that is being read is given up
     LogEnd,
+    /// read what changed in the file at `rel` of the vault in `folder` (`crate::repo::diff`),
+    /// as the request number `serial` (`crate::Git::asked`)
+    Diff { folder: PathBuf, serial: u64, rel: PathBuf, rev: Option<String> },
     /// a job that goes wrong as none should: the worker's thread ends with it
     #[cfg(test)]
     Panic,
@@ -33,7 +36,7 @@ impl Job {
         matches!(
             (self, older),
             (Job::Status { .. }, Job::Status { .. }) | (Job::LogMore { .. }, Job::LogMore { .. }) | (Job::Log { .. } | Job::LogEnd, Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd)
-        )
+        ) || matches!((self, older), (Job::Diff { rel, rev, .. }, Job::Diff { rel: of, rev: at, .. }) if rel == of && rev == at)
     }
 
     /// Do it, where it is done in one go; none for what is about a history: that is done by
@@ -42,6 +45,7 @@ impl Job {
         match self {
             Job::Status { folder, visit } => Some(Done::Status { visit, read: crate::repo::state(&folder) }),
             Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd => None,
+            Job::Diff { folder, serial, rel, rev } => Some(Done::Diff { serial, read: crate::repo::diff(&folder, &rel, rev.as_deref()) }),
             #[cfg(test)]
             Job::Panic => panic!("a job of a test's that ends the worker"),
         }
@@ -54,6 +58,8 @@ pub(crate) enum Done {
     Status { visit: u64, read: Read },
     /// a page of the history number `serial`; `first`: its first, the others follow it
     Log { serial: u64, first: bool, page: Page },
+    /// what changed in a file, read for the request number `serial` (`Job::Diff`)
+    Diff { serial: u64, read: Result<notes_core::git::FileDiff, notes_core::git::Problem> },
 }
 
 /// `job` waits with `waiting` from now on, in place of those it makes needless.
@@ -269,6 +275,18 @@ mod tests {
         assert_eq!(waiting, [status(), log("b.md", 2)]);
         queue(&mut waiting, Job::LogEnd);
         assert_eq!(waiting, [status(), Job::LogEnd]);
+    }
+
+    /// A comparison that is asked for again takes the place of the one that waits for the
+    /// same file and commit, and of no other.
+    #[test]
+    fn a_newer_comparison_replaces_the_one_of_the_same_tab() {
+        let diff = |rel: &str, rev: Option<&str>| Job::Diff { folder: "v".into(), serial: 1, rel: rel.into(), rev: rev.map(str::to_string) };
+        let mut waiting = VecDeque::new();
+        for job in [diff("a.md", None), diff("a.md", Some("c1")), diff("b.md", None), diff("a.md", None)] {
+            queue(&mut waiting, job);
+        }
+        assert_eq!(waiting, [diff("a.md", Some("c1")), diff("b.md", None), diff("a.md", None)]);
     }
 
     /// A repository in which `Note.md` is of the first commit alone, with `after` commits

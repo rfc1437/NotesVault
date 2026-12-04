@@ -113,6 +113,8 @@ names the pages with the details.
   groups, deleted files included, under the branch and how far it is from its remote.
 - The History panel (**Git: Show file history**) lists the commits that changed the file
   shown, with date and author.
+- A diff tab shows what changed in a file, against the last commit or in one commit, line
+  by line in one column or side by side.
 
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax

@@ -13,7 +13,8 @@ mod tests;
 mod work;
 
 use notes_core::app::Core;
-use notes_core::git::{Host, Log, Problem, SETTLE, SETTLE_AT_MOST, State};
+use notes_core::git::{DiffOf, Host, Log, Problem, SETTLE, SETTLE_AT_MOST, State};
+use notes_core::workspace::Tab;
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
 use notes_core::watch::Watch;
@@ -55,6 +56,19 @@ pub struct Git {
     /// which history `log` is: another number with every one that is asked for. Pages of
     /// one asked for before are not taken.
     serial: u64,
+    /// what was read for the diff tabs that are open (`Host::compare`, `keep_diffs`)
+    diffs: Vec<Held>,
+    /// how often a comparison was asked for, or one that is held changed: the numbers of
+    /// the requests (`Held::serial`) and of what is held (`DiffOf::stamp`)
+    asked: u64,
+}
+
+/// What is held for a diff tab.
+struct Held {
+    of: DiffOf,
+    /// the request whose answer is awaited: that of an earlier one is not taken (its tab
+    /// was closed and opened again meanwhile, or it was asked again)
+    serial: u64,
 }
 
 /// A folder the repository keeps what it knows in, outside the vault's folder.
@@ -71,6 +85,7 @@ impl Git {
         (self.folder, self.due, self.first) = (folder, None, None);
         self.know(State::Unknown);
         self.outside.clear();
+        self.diffs.clear();
         self.visit += 1;
         // the history that was read is of a file of the last vault
         if self.log.take().is_some() {
@@ -126,6 +141,14 @@ impl Git {
                 self.know(state);
                 self.head = head;
                 self.date_log();
+                // The repository was read again because something changed, in the vault
+                // or in what is committed: what a file is against the last commit may be
+                // another thing now. (What a commit changed is what it always was.)
+                for held in self.diffs.iter_mut().map(|held| &mut held.of).filter(|held| held.rev.is_none() && !held.stale) {
+                    self.asked += 1;
+                    (held.stale, held.stamp) = (true, self.asked);
+                    self.rev += 1;
+                }
                 if !self.outside.iter().map(|o| &o.dir).eq(&watch) {
                     self.outside = watch.into_iter().map(|dir| Outside { watch: Watch::new(&dir, wake).ok(), dir }).collect();
                     // What changed in those folders between that reading and the watch
@@ -154,6 +177,19 @@ impl Git {
                 self.date_log();
             }
             Done::Log { .. } => {}
+            Done::Diff { serial, read } => {
+                // (none: its tab was closed meanwhile, or what it shows was asked for anew)
+                let Some(held) = self.diffs.iter_mut().find(|held| held.serial == serial).map(|held| &mut held.of) else { return };
+                held.reading = false;
+                match read {
+                    // (what was read before stays where it could not be read again)
+                    Ok(diff) => (held.diff, held.problem) = (Some(diff), None),
+                    Err(problem) => held.problem = Some(problem),
+                }
+                self.asked += 1;
+                held.stamp = self.asked;
+                self.rev += 1;
+            }
         }
     }
 
@@ -206,6 +242,12 @@ impl Host for Git {
                         self.serial += 1;
                         self.rev += 1;
                     }
+                    // (nor does what was asked of it for a diff tab: asked again by the
+                    // tab once the repository is read)
+                    for held in &mut self.diffs {
+                        self.asked += 1;
+                        (held.of.reading, held.of.stale, held.of.stamp, held.serial) = (false, true, self.asked, 0);
+                    }
                     self.know(State::Failed(Problem::Other(tr("Git stopped working unexpectedly.").to_string())));
                 }
             }
@@ -256,6 +298,33 @@ impl Host for Git {
 
     fn log(&self) -> Option<&Log> {
         self.log.as_ref()
+    }
+
+    fn compare(&mut self, core: &Core, rel: PathBuf, rev: Option<String>) {
+        let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else { return };
+        self.asked += 1;
+        let serial = self.asked;
+        match self.diffs.iter_mut().find(|held| held.of.rel == rel && held.of.rev == rev) {
+            // (what was read stays in sight until it is read again)
+            Some(held) => (held.of.reading, held.of.stale, held.of.stamp, held.serial) = (true, false, serial, serial),
+            None => self.diffs.push(Held { of: DiffOf { rel: rel.clone(), rev: rev.clone(), diff: None, reading: true, stale: false, problem: None, stamp: serial }, serial }),
+        }
+        self.rev += 1;
+        if let Some(worker) = self.worker(core.wake) {
+            worker.ask(Job::Diff { folder, serial, rel, rev });
+        }
+    }
+
+    fn diff(&self, rel: &Path, rev: Option<&str>) -> Option<&DiffOf> {
+        self.diffs.iter().map(|held| &held.of).find(|held| held.rel == rel && held.rev.as_deref() == rev)
+    }
+
+    fn diffs(&self) -> usize {
+        self.diffs.len()
+    }
+
+    fn keep_diffs(&mut self, shown: &[Tab]) {
+        self.diffs.retain(|held| shown.iter().any(|tab| matches!(tab, Tab::Diff { rel, rev } if *rel == held.of.rel && *rev == held.of.rev)));
     }
 }
 

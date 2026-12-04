@@ -224,6 +224,8 @@ pub struct App {
     pub right: bool,
     pub left_view: LeftView,
     pub right_view: RightView,
+    /// which diff tabs were open when git was last told (`tick`)
+    pub diff_tabs: u64,
     /// the search of the left sidebar, whether it is typed into, the result selected
     pub search: Field,
     pub search_typing: bool,
@@ -342,6 +344,7 @@ impl App {
             right: false,
             left_view: LeftView::Files,
             right_view: RightView::Backlinks,
+            diff_tabs: 0,
             search: Field::default(),
             search_typing: false,
             search_sel: 0,
@@ -530,6 +533,14 @@ impl App {
             Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() || notes_core::content::is_converted(&rel) => rel,
             // (no file: its page is made anew whenever what the session shows changed)
             Tab::Agent => PathBuf::from(format!("\u{1}agent/{}", crate::agent::page_key(self))),
+            // (nor has this one: made anew when what was read for it is another thing
+            // (`DiffOf::stamp`: not when git read something else), when there is no
+            // repository to say something of any more, or when it is laid out another way)
+            Tab::Diff { rel, rev } => {
+                let repo = self.core.git.as_ref().is_some_and(|git| git.state().repo().is_some());
+                let stamp = if repo { self.core.git_diff(&rel, rev.as_deref()).map_or(0, |held| held.stamp) } else { self.core.git.as_ref().map_or(0, |git| git.rev()) };
+                PathBuf::from(format!("\u{1}diff/{repo}/{stamp}/{}/{}/{}", self.core.stored.diff_split, rev.unwrap_or_default(), rel_str(&rel)))
+            }
             _ => return None,
         };
         let width = self.main_size().0;
@@ -559,6 +570,10 @@ impl App {
             Tab::Script(_) => read::script_page(&self.core.vault, &rel, self.docs.scripts.text(&rel).unwrap_or_default(), notes_script::run_of(&self.core, &rel).is_some_and(|r| r.active()), width, self.theme, &docs),
             Tab::Output(_) => read::output_page(&self.core.vault, &rel, notes_script::run_of(&self.core, &rel), width, self.theme, &docs),
             Tab::Agent => read::agent_page(&self.core.vault, &crate::agent::page_text(self), crate::agent::page_head(self), width, self.theme, &docs),
+            Tab::Diff { rel, rev } => {
+                let state = self.core.git.as_ref().map_or(&notes_core::git::State::Unknown, |git| git.state());
+                crate::git::diff_page(&rel, rev.as_deref(), state, self.core.git_diff(&rel, rev.as_deref()), self.core.stored.diff_split, width, self.theme)
+            }
             // (read when its page is made: again after a change of the file, `take_in`)
             Tab::File(_) if notes_core::content::is_document(&rel) => {
                 let text = self.read_file(&rel, |at| notes_core::content::read_document(at).map(|d| d.without_pictures()));
@@ -1403,7 +1418,16 @@ impl App {
             Act::FindNext | Act::FindPrev => self.find_act(a),
             Act::Fold => self.fold_here(),
             Act::FoldAll(on) => self.fold_all(on),
+            Act::OpenChanged => match self.core.ws.tab() {
+                Tab::Diff { rel, .. } => self.run(Command::Open { rel, new_tab: false }),
+                _ => self.note(tr("No changes of a file are shown.").to_string()),
+            },
             Act::ToggleFormatted => match self.core.ws.tab() {
+                // (the changes of a file: side by side, or in one column)
+                Tab::Diff { .. } => {
+                    self.run(Command::SetPref(notes_core::settings::Pref::DiffSplit(!self.core.stored.diff_split)));
+                    self.view_mut().scroll = 0;
+                }
                 Tab::File(rel) if notes_core::content::text_lang(&rel).is_some() => {
                     if !self.raw_files.remove(&rel) {
                         self.raw_files.insert(rel);
@@ -1944,8 +1968,8 @@ impl App {
             Go::At(rel, line) => self.run(Command::OpenAt { rel, line, new_tab }),
             Go::Line(line) => self.show_line(line),
             Go::Link(t) => self.run(Command::OpenLink(t)),
-            Go::Commit(rel, id) => self.open_commit(&rel, &id),
-            Go::Uncommitted(rel) => self.open_uncommitted(&rel),
+            Go::Commit(rel, id) => self.open_commit(rel, id, new_tab),
+            Go::Uncommitted(rel) => self.open_uncommitted(rel, new_tab),
             Go::MoreHistory => self.run(Command::GitLogMore),
             Go::Tag(t) => {
                 // as the window's: the search, for the tag
@@ -2355,11 +2379,24 @@ impl App {
         }
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
+        // a diff tab is in sight: what it shows is read for it, and again once the file or
+        // the repository changed; and what was read for a tab that is closed is let go
+        if let Tab::Diff { rel, rev } = self.core.ws.tab()
+            && self.main_shown()
+            && self.core.git_diff_due(&rel, rev.as_deref())
+        {
+            self.run(Command::GitDiff { rel, rev });
+        }
+        // (told whenever the diff tabs that are open are others than before)
+        let mark = notes_core::git::diff_tabs_mark(self.core.ws.tabs.iter().map(|t| &t.tab));
+        if std::mem::replace(&mut self.diff_tabs, mark) != mark {
+            self.run(Command::GitDiffKeep(self.core.ws.tabs.iter().map(|t| t.tab.clone()).filter(|tab| matches!(tab, Tab::Diff { .. })).collect()));
+        }
         // the history panel is in sight: the history of the file shown is read for it, and
         // again once the repository has a new commit
         if self.right_view == RightView::History
             && self.right_shown()
-            && let Some(rel) = self.core.ws.current().filter(|rel| self.core.git_log_due(rel))
+            && let Some(rel) = self.core.git_file().filter(|rel| self.core.git_log_due(rel))
         {
             self.run(Command::GitLog(rel));
         }
@@ -2459,7 +2496,7 @@ impl App {
                         self.tree_sel = Some(n);
                     }
                     for v in self.views.values_mut() {
-                        if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) = &mut v.tab
+                        if let Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) | Tab::Output(p) | Tab::Diff { rel: p, rev: None } = &mut v.tab
                             && let Some(n) = remap(p)
                         {
                             *p = n;

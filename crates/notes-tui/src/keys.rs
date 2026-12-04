@@ -46,6 +46,8 @@ pub enum Act {
     ToggleRight,
     /// show the right side panel on its outline (hide it when it shows that already)
     ToggleOutline,
+    /// the file whose changes a diff tab shows is opened
+    OpenChanged,
     /// the right sidebar shows this view, and has the keys
     ShowRight(crate::app::RightView),
     Up,
@@ -460,7 +462,8 @@ pub static KEYS: &[Bind] = &[
     ch(M, 'y', Act::AllowScript, "Allow or answer what the script asks"),
     ch(M, 'z', Act::Prefix(Pre::Z), "Folds and scrolling: then a, M, R, z, t, b"),
     ch(M, 'Z', Act::FoldAll(None), "Fold all / unfold all headings and lists"),
-    ch(M, 'v', Act::ToggleFormatted, "Text file: formatted (table) / as in the file"),
+    ch(M, 'v', Act::ToggleFormatted, "Text file: formatted/raw; changes: side by side"),
+    ch(M, 'o', Act::OpenChanged, "Changes of a file: open the file"),
     ch(M, 'P', Act::AddProperty, "Add file property"),
     ch(M, 'T', Act::PropType, "Change the type of the property selected"),
     ch(M, 'd', Act::DeleteHere, "Delete property selected, else the file"),

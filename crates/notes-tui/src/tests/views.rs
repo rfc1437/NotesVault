@@ -699,11 +699,12 @@ fn the_git_panel_lists_the_changes() {
     }
     app.theme = Theme { color: false };
 
-    // Enter opens the file selected; one that is gone has nothing to open
+    // Enter shows the changes of the file selected in a tab, also of one that is gone
     typ(&mut app, "j<Enter>");
-    assert_eq!(app.core.ws.current(), Some("Fresh.md".into()));
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "Fresh.md".into(), rev: None });
     typ(&mut app, ":git: show<Enter>jj<Enter>");
-    assert!(app.core.ws.current() == Some("Fresh.md".into()) && app.msg.is_none(), "{}", screen(&app));
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "Gone.md".into(), rev: None });
+    typ(&mut app, ":git: show<Enter>");
 
     // one of the views of the sidebar, after the outline and before the backlinks again
     app.right_view = RightView::Outline;
@@ -746,11 +747,11 @@ fn a_long_list_of_changes_scrolls() {
     typ(&mut app, "G");
     let s = screen(&app);
     assert!(s.contains("A N59.md") && !s.contains("A N00.md"), "{s}");
-    // a click on the row of a file opens it
+    // a click on the row of a file shows its changes
     let b = buffer(&app);
     let (x, y) = find(&b, "A N57.md").unwrap();
     app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: x, row: y, modifiers: crossterm::event::KeyModifiers::NONE });
-    assert_eq!(app.core.ws.current(), Some("N57.md".into()));
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "N57.md".into(), rev: None });
 }
 
 /// Two changed files of one name are told apart in the Git panel: where the row is too
@@ -822,9 +823,16 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
     app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
     assert!(in_palette(&app));
 
-    // Enter on the changes that are not committed and on a commit: nothing to open yet
-    typ(&mut app, "<Enter>j<Enter>");
-    assert!(app.core.ws.current() == Some("Welcome.md".into()) && app.msg.is_none());
+    // Enter on the changes that are not committed shows them in a tab, on a commit what it
+    // changed in the file; the panel stays with the file the tab is about
+    typ(&mut app, "<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "Welcome.md".into(), rev: None });
+    typ(&mut app, ":git: show file history<Enter>j<Enter>");
+    let newest_id = app.core.git_log().unwrap().commits[0].id.clone();
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "Welcome.md".into(), rev: Some(newest_id) });
+    assert_eq!(app.git_entries(), LOG_PAGE + 2, "the history of the file whose changes are shown");
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    typ(&mut app, ":git: show file history<Enter>");
     // the list follows the selection, and its last row reads on
     typ(&mut app, "G");
     let s = screen(&app);
@@ -861,4 +869,246 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
     let (mut app, _woken) = with_git(&plain, 140, 30);
     typ(&mut app, ":git: show file history<Enter>");
     assert!(screen(&app).contains("This vault is not a git"), "{}", screen(&app));
+}
+
+/// The changes of a file are shown in a tab: its lines with their numbers and signs in the
+/// colours of their sides, in one column or — `v`, kept in the settings — side by side,
+/// where the terminal is wide enough for two columns. Read again when the file changes;
+/// `o` opens the file. What was read is let go with the tab. The tab follows its file when
+/// that is renamed, and stays when it is moved to the trash. The palette shows the changes
+/// of the file shown, and says so where it has none.
+#[test]
+fn the_changes_of_a_file_are_shown_in_a_tab() {
+    use ratatui::style::Color;
+    let lines = |changed: &[(u32, &str)]| (1..=12).map(|n| changed.iter().find(|(at, _)| *at == n).map_or(format!("line {n}\n"), |(_, text)| format!("{text}\n"))).collect::<String>();
+    let (d, _) = app("gitdiff", &[("Welcome.md", &lines(&[])), ("Same.md", "same\n")], 140, 40);
+    notes_git::test_hooks::init(&d.vault());
+    notes_git::test_hooks::commit(&d.vault());
+    fs::write(d.vault().join("Welcome.md"), lines(&[(6, "line six")])).unwrap();
+    let (mut app, woken) = with_git(&d, 140, 40);
+    // a turn of the loop in which the tab asks for what it shows, and one when that is read
+    let read = |app: &mut App| {
+        app.tick(Instant::now());
+        woken.wait();
+        app.tick(Instant::now());
+    };
+    let diff = |rel: &str| Tab::Diff { rel: rel.into(), rev: None };
+
+    app.run(Command::Open { rel: "Same.md".into(), new_tab: false });
+    typ(&mut app, ":git: show changes of current<Enter>");
+    assert!(app.core.ws.tab() == Tab::File("Same.md".into()) || app.core.ws.tab() == Tab::Note("Same.md".into()));
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("no changes")), "{:?}", app.msg);
+    typ(&mut app, "<Esc>");
+    app.run(Command::Open { rel: "Welcome.md".into(), new_tab: false });
+    typ(&mut app, ":git: show changes of current<Enter>");
+    assert_eq!(app.core.ws.tab(), diff("Welcome.md"));
+    assert!(screen(&app).contains("Welcome.md (changes)") && screen(&app).contains("Reading the changes…"), "{}", screen(&app));
+    read(&mut app);
+
+    // one column: the line that was and the line that is under each other
+    let s = screen(&app);
+    let at = |s: &str, text: &str| s.find(text).unwrap_or_else(|| panic!("{text} is not on the screen:\n{s}"));
+    let order = ["@@ -3,7 +3,7 @@", "   5    5   line 5", "   6      - line 6", "        6 + line six", "   7    7   line 7"].map(|text| at(&s, text));
+    assert!(order.is_sorted(), "{s}");
+    app.theme = Theme { color: true };
+    let colour = |app: &App, text: &str| {
+        let b = buffer(app);
+        let (x, y) = find(&b, text).unwrap_or_else(|| panic!("{text} is not on the screen:\n{}", screen(app)));
+        b[(x, y)].fg
+    };
+    assert_eq!((colour(&app, "- line 6"), colour(&app, "+ line six"), colour(&app, "line 5")), (Color::Red, Color::Green, Color::Reset));
+
+    // side by side, kept in the settings: what was beside what is
+    typ(&mut app, "v");
+    assert!(app.core.stored.diff_split && app.core.stored.to_json().contains("\"diff_split\": true"), "{}", app.core.stored.to_json());
+    let s = screen(&app);
+    let row = s.lines().find(|l| l.contains("line 6")).unwrap_or_else(|| panic!("{s}"));
+    assert!(row.contains("   6 line 6") && row.contains(" │    6 line six") && !s.contains("- line 6"), "{s}");
+    assert_eq!((colour(&app, "line 6"), colour(&app, "line six")), (Color::Red, Color::Green));
+    // (a line that did not change is on both sides)
+    assert!(s.lines().any(|l| l.matches("line 5").count() == 2), "{s}");
+    // a terminal too narrow for two columns shows one, whatever is set
+    app.size = (crate::git::SPLIT_FROM as u16 - 1, 40);
+    app.right = false;
+    app.left = false;
+    assert!(screen(&app).contains("- line 6") && !screen(&app).contains(" │    6 line six"), "{}", screen(&app));
+    app.size = (140, 40);
+    app.theme = Theme { color: false };
+    typ(&mut app, "v");
+    assert!(!app.core.stored.diff_split);
+
+    // the file changes: read again, with what was read in sight meanwhile
+    fs::write(d.vault().join("Welcome.md"), lines(&[(6, "line six"), (7, "line seven")])).unwrap();
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    woken.wait();
+    app.tick(Instant::now());
+    assert!(screen(&app).contains("+ line six") && !screen(&app).contains("line seven"));
+    woken.wait();
+    app.tick(Instant::now());
+    assert!(screen(&app).contains("+ line seven"), "{}", screen(&app));
+
+    // the tab follows its file when that is renamed, and stays when it is trashed
+    app.run(Command::Rename { rel: "Welcome.md".into(), name: "Hello".into() });
+    assert_eq!(app.core.ws.tab(), diff("Hello.md"));
+    app.run(Command::Trash("Hello.md".into()));
+    typ(&mut app, "y");
+    assert_eq!(app.core.ws.tab(), diff("Hello.md"), "{}", screen(&app));
+
+    // o opens the file whose changes are shown; closing the tab lets go of what was read
+    fs::write(d.vault().join("Same.md"), "changed\n").unwrap();
+    app.run(Command::Show { tab: diff("Same.md"), new_tab: true });
+    read(&mut app);
+    assert!(app.core.git_diff(Path::new("Same.md"), None).is_some());
+    typ(&mut app, "o");
+    assert!(app.core.ws.current() == Some("Same.md".into()) && app.core.ws.tabs.iter().all(|t| t.tab != diff("Same.md")));
+    app.tick(Instant::now());
+    assert!(app.core.git_diff(Path::new("Same.md"), None).is_none(), "its tab shows the file now");
+}
+
+/// A long comparison costs what is in sight: its page holds no row of it, the rows shown are
+/// made when they are drawn, and the page is made again only when the comparison itself is
+/// another — not when git read something else. Line numbers of five figures have their room,
+/// and the line between the two sides stands in one column all the way down.
+#[test]
+fn a_long_comparison_is_laid_out_for_what_is_in_sight() {
+    let lines = |changed: &[(u32, &str)]| (1..=12_000).map(|n| changed.iter().find(|(at, _)| *at == n).map_or(format!("line {n}\n"), |(_, text)| format!("{text}\n"))).collect::<String>();
+    let (d, _) = app("gitdiff-long", &[("Welcome.md", "w\n"), ("Long.md", &lines(&[]))], 140, 30);
+    notes_git::test_hooks::init(&d.vault());
+    notes_git::test_hooks::commit(&d.vault());
+    let changed: Vec<(u32, String)> = (1..=12_000).filter(|n| n % 3 == 0).map(|n| (n, format!("line {n} changed"))).collect();
+    fs::write(d.vault().join("Long.md"), lines(&changed.iter().map(|(n, text)| (*n, text.as_str())).collect::<Vec<_>>())).unwrap();
+    let (mut app, woken) = with_git(&d, 140, 30);
+    app.run(Command::Show { tab: Tab::Diff { rel: "Long.md".into(), rev: None }, new_tab: false });
+    app.tick(Instant::now());
+    woken.wait();
+    app.tick(Instant::now());
+
+    let page = app.page().unwrap();
+    assert!(page.lines.len() > 12_000 && page.diff.is_some());
+    assert!(page.lines.iter().filter(|line| !line.spans.is_empty()).count() < 10, "the page holds its head, and no row of the comparison");
+    assert!(screen(&app).contains("    3       - line 3") && screen(&app).contains("          3 + line 3 changed"), "{}", screen(&app));
+    typ(&mut app, "G");
+    let s = screen(&app);
+    assert!(s.contains("12000       - line 12000") && s.contains("      12000 + line 12000 changed"), "{s}");
+    // side by side: the line between the sides stands in one column, whatever the numbers
+    typ(&mut app, "v");
+    typ(&mut app, "G");
+    let bottom: Vec<usize> = screen(&app).lines().filter(|l| l.contains("line 1199")).filter_map(|l| l.find(" │ ")).collect();
+    typ(&mut app, "gg");
+    let top: Vec<usize> = screen(&app).lines().filter(|l| l.contains("line 2")).filter_map(|l| l.find(" │ ")).collect();
+    assert!(!bottom.is_empty() && !top.is_empty() && bottom.iter().chain(&top).all(|at| *at == top[0]), "{top:?} {bottom:?}\n{}", screen(&app));
+    typ(&mut app, "v");
+
+    // git reads something else: the page is the one that was made
+    let made = app.page().unwrap();
+    app.run(Command::GitLog("Welcome.md".into()));
+    woken.wait();
+    app.tick(Instant::now());
+    assert!(app.core.git_log().is_some_and(|log| !log.reading) && std::rc::Rc::ptr_eq(&made, &app.page().unwrap()));
+    // the terminal is another width: made again, once
+    app.size = (120, 30);
+    let narrower = app.page().unwrap();
+    assert!(!std::rc::Rc::ptr_eq(&made, &narrower) && std::rc::Rc::ptr_eq(&narrower, &app.page().unwrap()));
+}
+
+/// A diff tab says what there is to say, each thing for what it is: an edit that is typed
+/// and not saved is saved when its changes are asked for, and is among them; a file without
+/// lines says what became of it; a line that ends its file without a line end has that said
+/// under it; what cannot be read says why, and is not shown as being read; and a vault that
+/// is in no repository any more says that, not what was read before. The palette lists what
+/// the tab's keys do while it is shown.
+#[test]
+fn a_diff_tab_says_what_there_is_to_say() {
+    let (d, _) = app("gitdiff-says", &[("Welcome.md", "welcome\n"), ("End.md", "a\nb\n")], 140, 30);
+    notes_git::test_hooks::init(&d.vault());
+    notes_git::test_hooks::commit(&d.vault());
+    fs::write(d.vault().join("End.md"), "a\nb").unwrap();
+    fs::write(d.vault().join("Empty.md"), "").unwrap();
+    let (mut app, woken) = with_git(&d, 140, 30);
+    let read = |app: &mut App| {
+        app.tick(Instant::now());
+        woken.wait();
+        app.tick(Instant::now());
+    };
+    let shows = |app: &mut App, rel: &str, rev: Option<&str>| app.run(Command::Show { tab: Tab::Diff { rel: rel.into(), rev: rev.map(str::to_string) }, new_tab: false });
+    let listed = |app: &App| notes_core::command::git(&app.core).into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+
+    // typed and not saved: saved when the changes are asked for, and among them
+    assert!(listed(&app).is_empty());
+    typ(&mut app, "eA typed<Esc>");
+    assert!(app.core.vault.dirty().contains_key(Path::new("Welcome.md")));
+    typ(&mut app, "<Esc>:git: show changes of current<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "Welcome.md".into(), rev: None });
+    assert!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap().contains("typed"), "saved before it is compared");
+    read(&mut app);
+    assert!(screen(&app).contains("+ welcome typed"), "{}", screen(&app));
+    assert_eq!(listed(&app), ["Git: Open the file of these changes", "Git: Toggle changes side by side"]);
+
+    shows(&mut app, "End.md", None);
+    read(&mut app);
+    let s = screen(&app);
+    assert!(s.find("+ b").is_some_and(|at| s[at..].contains("No newline at end of file")), "{s}");
+    typ(&mut app, "v");
+    assert!(screen(&app).lines().any(|l| l.contains(" │ ") && l.contains("No newline at end of file")), "{}", screen(&app));
+    typ(&mut app, "v");
+    shows(&mut app, "Empty.md", None);
+    read(&mut app);
+    assert!(screen(&app).contains("A new file, and empty.") && !screen(&app).contains("No changes."), "{}", screen(&app));
+
+    // a commit there is none of: why, and not "reading" for ever
+    shows(&mut app, "End.md", Some("0123456789012345678901234567890123456789"));
+    assert!(screen(&app).contains("Reading the changes…"));
+    read(&mut app);
+    let held = app.core.git_diff(Path::new("End.md"), Some("0123456789012345678901234567890123456789")).unwrap().clone();
+    let Some(notes_core::git::Problem::Other(why)) = &held.problem else { panic!("{held:?}") };
+    assert!(screen(&app).contains(why.split_whitespace().next().unwrap()) && !screen(&app).contains("Reading the changes…"), "{}", screen(&app));
+
+    // the repository is gone: that is said, and nothing of what was read
+    shows(&mut app, "End.md", None);
+    read(&mut app);
+    assert!(screen(&app).contains("+ b"));
+    fs::remove_dir_all(d.vault().join(".git")).unwrap();
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    woken.wait();
+    app.tick(Instant::now());
+    let s = screen(&app);
+    assert!(s.contains("This vault is not a git repository.") && !s.contains("+ b"), "{s}");
+}
+
+/// One very long line is cut into rows once, when the page of its comparison is laid out:
+/// drawing goes through the rows in sight and not through the line, wherever in it they
+/// are, and its end is shown as its end however many rows it takes.
+#[test]
+fn a_very_long_line_costs_the_rows_in_sight() {
+    let long = |end: &str| format!("{}{end}\n", "0123456789".repeat(40_000));
+    let (d, _) = app("gitdiff-line", &[("Welcome.md", "w\n"), ("Long.md", &long(" THE END AS IT WAS"))], 60, 20);
+    notes_git::test_hooks::init(&d.vault());
+    notes_git::test_hooks::commit(&d.vault());
+    fs::write(d.vault().join("Long.md"), long(" THE END AS IT IS")).unwrap();
+    let (mut app, woken) = with_git(&d, 60, 20);
+    app.left = false;
+    app.run(Command::Show { tab: Tab::Diff { rel: "Long.md".into(), rev: None }, new_tab: false });
+    app.tick(Instant::now());
+    woken.wait();
+    app.tick(Instant::now());
+    // (far more rows than a number of sixteen bits counts)
+    let page = app.page().unwrap();
+    assert!(page.lines.len() > 2 * 400_000 / 60 && page.lines.len() > usize::from(u16::MAX) / 4, "{}", page.lines.len());
+    assert!(screen(&app).contains("- 0123456789"), "{}", screen(&app));
+    typ(&mut app, "G");
+    crate::git::SHOWN.set(0);
+    let s = screen(&app);
+    // (its last rows, put together again: the end may stand on two of them)
+    let text: String = s.lines().map(|row| row.trim().trim_end_matches('█').trim_end()).collect();
+    assert!(text.contains("THE END AS IT IS") && !text.contains("THE END AS IT WAS"), "{s}");
+    let drawn = crate::git::SHOWN.get();
+    assert!(drawn > 0 && drawn <= 20 * 60, "{drawn} characters were gone through for a screen of 20 rows");
+    // the rows before the end are of the line's own text there, not of its start again
+    typ(&mut app, "k".repeat(5).as_str());
+    let s = screen(&app);
+    assert!(s.lines().filter(|l| l.contains("0123456789")).count() >= 5 && !s.contains("+ 0123456789"), "{s}");
 }

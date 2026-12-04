@@ -108,6 +108,9 @@ pub struct Page {
     pub links: Vec<Link>,
     pub rows: Vec<(usize, usize)>,
     pub texts: Vec<Text>,
+    /// the page of a diff tab: where the lines of the comparison stand on it. Their rows
+    /// in `lines` are empty, and are made when they are drawn (`crate::git::diff_lines`).
+    pub diff: Option<crate::git::DiffIndex>,
 }
 
 impl Page {

@@ -21,6 +21,14 @@ pub struct Pal {
 }
 
 impl Pal {
+    /// What is behind a line of a comparison that was put in (`added`) or taken out
+    /// (`deleted`): the page with a little of that colour in it, on which the colour itself
+    /// is still read as text (`tests::the_git_colours_are_readable`).
+    pub fn tint(&self, colour: Color32) -> Color32 {
+        let mix = |page: u8, colour: u8| (f32::from(page) + (f32::from(colour) - f32::from(page)) * 0.12).round() as u8;
+        Color32::from_rgb(mix(self.bg.r(), colour.r()), mix(self.bg.g(), colour.g()), mix(self.bg.b(), colour.b()))
+    }
+
     /// The colour of a change of this kind, wherever git's changes are shown (the file
     /// tree, the git panel, a diff). A renamed file is shown as a modified one: it is in the
     /// commit, and not as it is there.
@@ -749,7 +757,8 @@ mod tests {
             for dark in [true, false] {
                 let p = pal(dark);
                 for (name, colour) in [("added", p.added), ("modified", p.modified), ("deleted", p.deleted), ("conflict", p.conflict)] {
-                    for (on, least) in [(p.bg, 4.5), (p.side, 4.5), (p.hover, 3.0)] {
+                    // (and on the tint behind a line of a comparison that is of its side)
+                    for (on, least) in [(p.bg, 4.5), (p.side, 4.5), (p.hover, 3.0), (p.tint(colour), 4.5)] {
                         assert!(contrast(colour, on) >= least, "{name} in {title} ({}): {:.1}", if dark { "dark" } else { "light" }, contrast(colour, on));
                     }
                 }

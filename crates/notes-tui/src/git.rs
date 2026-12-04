@@ -8,7 +8,7 @@
 //! from the row each is (`Changes::row`), when they are drawn.
 use crate::app::{App, Go, RightView};
 use crate::draw;
-use notes_core::git::{Commit, FileChange, Kind, Row, State, Tone};
+use notes_core::git::{Commit, DiffLine, DiffOf, DiffPair, DiffRow, FileChange, Kind, Row, Side, State, Tone};
 use notes_core::i18n::tr;
 use notes_core::paths::rel_str;
 use ratatui::Frame;
@@ -109,20 +109,24 @@ impl History<'_> {
     }
 }
 
-/// What Enter or a click on a changed file of the panel does. (G7 shows the file's diff
-/// here; until then the file is opened, and one that is gone has nothing to open.)
+/// What Enter or a click on a changed file of the panel does: its changes that are not
+/// committed are shown, also those of a file that is gone.
 fn open_change(change: &FileChange) -> Option<Go> {
-    (change.kind != Kind::Deleted).then(|| Go::Open(change.rel.clone()))
+    Some(Go::Uncommitted(change.rel.clone()))
 }
 
 impl App {
-    /// What Enter or a click on a commit of a file's history does. (G7 shows what the commit
-    /// changed in the file here; until then there is nothing to open.)
-    pub(crate) fn open_commit(&mut self, _rel: &std::path::Path, _id: &str) {}
+    /// What Enter or a click on a commit of a file's history does: what the commit changed
+    /// in the file is shown in a tab.
+    pub(crate) fn open_commit(&mut self, rel: std::path::PathBuf, id: String, new_tab: bool) {
+        self.run(notes_core::command::Command::Show { tab: notes_core::workspace::Tab::Diff { rel, rev: Some(id) }, new_tab });
+    }
 
-    /// What Enter or a click on the changes of a file that are not committed does. (G7
-    /// shows them here, against the last commit.)
-    pub(crate) fn open_uncommitted(&mut self, _rel: &std::path::Path) {}
+    /// What Enter or a click on the changes of a file that are not committed does: they
+    /// are shown in a tab, against the last commit.
+    pub(crate) fn open_uncommitted(&mut self, rel: std::path::PathBuf, new_tab: bool) {
+        self.run(notes_core::command::Command::Show { tab: notes_core::workspace::Tab::Diff { rel, rev: None }, new_tab });
+    }
 
     /// The history panel as it is laid out in `w` columns (`History`).
     fn history(&self, w: usize) -> History<'_> {
@@ -133,7 +137,7 @@ impl App {
             state.summary().iter().for_each(|(tone, text)| say(*tone, text));
             return shown;
         };
-        let Some(rel) = self.core.ws.current() else {
+        let Some(rel) = self.core.git_file() else {
             say(Tone::Muted, tr("No file is shown."));
             return shown;
         };
@@ -320,4 +324,209 @@ fn file_line(app: &App, change: &FileChange, w: usize) -> Line<'static> {
         spans.push(Span::styled(folder, th.dim()));
     }
     Line::from(spans)
+}
+
+/// The changes of a file are shown side by side from this many columns on, where the
+/// settings ask for that: two columns of text that can be read, each with its line numbers.
+/// Narrower, they are shown in one column whatever is set.
+pub const SPLIT_FROM: usize = 100;
+
+/// How many columns a character of a line takes as the terminal shows it: a tab as four
+/// blanks, a control character as one.
+fn columns(c: char) -> usize {
+    if c == '\t' { 4 } else { unicode_width::UnicodeWidthChar::width(if c.is_control() { ' ' } else { c }).unwrap_or(0) }
+}
+
+/// Where `text` is cut into rows of `room` columns at most: the bytes of each row, handed to
+/// `put` (one row at least, an empty one for an empty text). Done once for a line, when the
+/// page of its comparison is laid out; a row is made from its bytes when it is in sight.
+fn cuts(text: &str, room: usize, mut put: impl FnMut(Cut)) {
+    let (mut from, mut used) = (0, 0);
+    for (at, c) in text.char_indices() {
+        let wide = columns(c);
+        if used + wide > room.max(1) && used > 0 {
+            put((from as u32, at as u32));
+            (from, used) = (at, 0);
+        }
+        used += wide;
+    }
+    put((from as u32, text.len() as u32));
+}
+
+/// The bytes of a line that one row shows (`cuts`). (A line is no longer than a file that
+/// is compared at all: `DIFF_MAX`.)
+type Cut = (u32, u32);
+
+#[cfg(test)]
+thread_local! {
+    /// How many characters of lines were gone through to draw rows (`shown`): what a test counts.
+    pub static SHOWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The row of `text` that `cut` is, as the terminal shows it.
+fn shown(text: &str, cut: Cut) -> String {
+    let row = text.get(cut.0 as usize..cut.1 as usize).unwrap_or_default();
+    #[cfg(test)]
+    SHOWN.set(SHOWN.get() + row.chars().count());
+    row.chars().flat_map(|c| std::iter::repeat_n(if c == '\t' || c.is_control() { ' ' } else { c }, if c == '\t' { 4 } else { 1 })).collect()
+}
+
+/// A row of the page of a comparison: the row of the comparison it shows (`FileDiff::unified`
+/// or `split`), whether it is the first row of that (which has the numbers and the sign),
+/// and the bytes of the line it shows — side by side, of the line that was and of the line
+/// that is (none: that side's line is shown above already, or there is none).
+struct At {
+    row: u32,
+    first: bool,
+    was: Option<Cut>,
+    is: Option<Cut>,
+}
+
+/// Where the lines of a comparison stand on the page of its tab: for every row of the page
+/// after its head, the row of the comparison it shows (`FileDiff::unified` or `split`) and
+/// which of that row's wrapped rows. Made once for a comparison, a width and a layout; the
+/// rows in sight are made from it when they are drawn (`diff_lines`).
+pub struct DiffIndex {
+    rel: std::path::PathBuf,
+    rev: Option<String>,
+    split: bool,
+    /// how many rows the page has before the comparison
+    head: usize,
+    rows: Vec<At>,
+    /// how many columns a line number takes, with the blank after it, and the text of a line
+    number: usize,
+    room: usize,
+    width: usize,
+}
+
+/// The changes of the file at `rel` (`rev`: in that commit) as a page of the reading view:
+/// what the tab is, then the hunks — each line with its numbers, its sign and its text in
+/// the colour of its side (`Theme::git`), in one column or, `split` and `width` allowing
+/// (`SPLIT_FROM`), what was beside what is. `state`: how the repository stands; `held`:
+/// what was read for the tab.
+pub fn diff_page(rel: &std::path::Path, rev: Option<&str>, state: &State, held: Option<&DiffOf>, split: bool, width: usize, th: crate::theme::Theme) -> crate::read::Page {
+    let mut page = crate::read::Page::default();
+    let mut say = |text: &str, style| page.lines.extend(draw::wrap_words(text, width.max(1)).into_iter().map(|line| Line::styled(line, style)));
+    say(&notes_core::workspace::tab_title(&notes_core::workspace::Tab::Diff { rel: rel.to_path_buf(), rev: rev.map(str::to_string) }), th.title());
+    // no repository that was read: that is what there is to say
+    if state.repo().is_none() {
+        state.summary().iter().for_each(|(tone, text)| say(text, if *tone == Tone::Warn { th.git(Kind::Conflicted) } else { th.dim() }));
+        return page;
+    }
+    say(tr(if rev.is_some() { "This commit against the one before it." } else { "The last commit against the file as it is saved." }), th.dim());
+    say(tr("v: side by side / one column · o: open the file"), th.dim());
+    say("", th.dim());
+    // why it could not be read; what is being read; and what was read, each for itself
+    let problem = held.and_then(|held| held.problem.as_ref());
+    if let Some(notes_core::git::Problem::Other(why)) = problem {
+        say(why, th.git(Kind::Conflicted));
+    }
+    let Some(diff) = held.and_then(|held| held.diff.as_ref()) else {
+        if problem.is_none() {
+            say(tr("Reading the changes…"), th.dim());
+        }
+        return page;
+    };
+    if let Some(why) = diff.note() {
+        say(tr(why), th.dim());
+        return page;
+    }
+    let split = split && width >= SPLIT_FROM;
+    // (room for the largest line number there is, and a blank)
+    let number = (diff.numbers().max(1).ilog10() as usize + 1).max(4) + 1;
+    let room = if split { ((width.saturating_sub(3)) / 2).saturating_sub(number) } else { width.saturating_sub(2 * number + 2) }.max(1);
+    let mut rows: Vec<At> = vec![];
+    // (the rows of the two sides of a line, kept from one line to the next)
+    let (mut left, mut right): (Vec<Cut>, Vec<Cut>) = (vec![], vec![]);
+    let cut = |at: Option<usize>, into: &mut Vec<Cut>| {
+        into.clear();
+        if let Some(at) = at {
+            cuts(&diff.line(at).text, room, |cut| into.push(cut));
+        }
+    };
+    let both = |k: usize, left: &[Cut], right: &[Cut], rows: &mut Vec<At>| rows.extend((0..left.len().max(right.len()).max(1)).map(|n| At { row: k as u32, first: n == 0, was: left.get(n).copied(), is: right.get(n).copied() }));
+    for k in 0..if split { diff.split().len() } else { diff.unified().len() } {
+        let (was, is) = match (split, diff.split().get(k), diff.unified().get(k)) {
+            (true, Some(DiffPair::Lines(was, is)), _) => (*was, *is),
+            // (in one column a line has one text, whichever side it is of)
+            (false, _, Some(DiffRow::Line(at))) => (Some(*at), None),
+            _ => (None, None),
+        };
+        cut(was, &mut left);
+        cut(is, &mut right);
+        both(k, &left, &right, &mut rows);
+    }
+    let head = page.lines.len();
+    // (the rows of the comparison hold nothing here: they are made when they are in sight)
+    page.lines.resize(head + rows.len(), Line::default());
+    page.diff = Some(DiffIndex { rel: rel.to_path_buf(), rev: rev.map(str::to_string), split, head, rows, number, room, width });
+    page
+}
+
+/// The colour of a line's side; none for one that did not change.
+fn side_style(th: crate::theme::Theme, side: Side) -> ratatui::style::Style {
+    match side {
+        Side::Added => th.git(Kind::Added),
+        Side::Removed => th.git(Kind::Deleted),
+        Side::Context => ratatui::style::Style::new(),
+    }
+}
+
+/// The rows `rows` of the page a comparison is laid out on by `index`, as they are drawn:
+/// those of its head as the page has them (`page`), those of the comparison made here.
+pub fn diff_lines(app: &App, page: &[Line<'static>], index: &DiffIndex, rows: std::ops::Range<usize>) -> Vec<Line<'static>> {
+    let th = app.theme;
+    let diff = app.core.git_diff(&index.rel, index.rev.as_deref()).and_then(|held| held.diff.as_ref());
+    let number = |n: Option<u32>| n.map_or(" ".repeat(index.number), |n| format!("{n:>w$} ", w = index.number - 1));
+    let remark = || Span::styled(tr("No newline at end of file").to_string(), th.dim());
+    rows.map(|k| {
+        let Some(at) = k.checked_sub(index.head).and_then(|k| index.rows.get(k)) else {
+            return page.get(k).cloned().unwrap_or_default();
+        };
+        // (none: it was read anew since the page was made, which is made again for it)
+        let Some(diff) = diff else { return Line::default() };
+        if index.split {
+            let half = |line: Option<&DiffLine>, cut: Option<Cut>, removed: bool| -> Vec<Span<'static>> {
+                let (Some(line), Some(cut)) = (line, cut) else { return vec![Span::raw(" ".repeat(index.number + index.room))] };
+                // (a line that did not change is on both sides, and in no colour)
+                let style = side_style(th, if line.side == Side::Context { Side::Context } else if removed { Side::Removed } else { Side::Added });
+                let text = shown(&line.text, cut);
+                let n = if at.first { if removed { line.old } else { line.new } } else { None };
+                let pad = index.room.saturating_sub(text.width());
+                vec![Span::styled(number(n), th.dim()), Span::styled(text, style), Span::raw(" ".repeat(pad))]
+            };
+            let mark = |on: bool| -> Vec<Span<'static>> {
+                let text = if on { remark() } else { Span::raw("") };
+                let pad = index.room.saturating_sub(text.content.width());
+                vec![Span::raw(" ".repeat(index.number)), text, Span::raw(" ".repeat(pad))]
+            };
+            let (mut left, right) = match diff.split().get(at.row as usize) {
+                Some(DiffPair::Hunk(at)) => return Line::styled(draw::cut(diff.header(*at), index.width), th.dim()),
+                Some(DiffPair::Lines(was, is)) => (half(was.map(|line| diff.line(line)), at.was, true), half(is.map(|line| diff.line(line)), at.is, false)),
+                Some(DiffPair::NoNewline { was, is }) => (mark(*was), mark(*is)),
+                None => return Line::default(),
+            };
+            left.push(Span::styled(" │ ", th.dim()));
+            left.extend(right);
+            return Line::from(left);
+        }
+        match diff.unified().get(at.row as usize) {
+            Some(DiffRow::Hunk(at)) => Line::styled(draw::cut(diff.header(*at), index.width), th.dim()),
+            Some(DiffRow::NoNewline) => Line::from(vec![Span::raw(" ".repeat(2 * index.number + 2)), remark()]),
+            Some(DiffRow::Line(of)) => {
+                let line = diff.line(*of);
+                let sign = match line.side {
+                    Side::Added => "+ ",
+                    Side::Removed => "- ",
+                    Side::Context => "  ",
+                };
+                // (the numbers and the sign stand with the first row of a line)
+                let gutter = if at.first { format!("{}{}", number(line.old), number(line.new)) } else { " ".repeat(2 * index.number) };
+                let style = side_style(th, line.side);
+                Line::from(vec![Span::styled(gutter, th.dim()), Span::styled(if at.first { sign } else { "  " }, style), Span::styled(at.was.map_or_else(String::new, |cut| shown(&line.text, cut)), style)])
+            }
+            None => Line::default(),
+        }
+    })
+    .collect()
 }

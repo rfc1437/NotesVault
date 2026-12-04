@@ -132,6 +132,15 @@ pub enum Command {
     GitLog(PathBuf),
     /// Read the next page of that history.
     GitLogMore,
+    /// Read what a diff tab shows (`Tab::Diff` of this file and commit), anew where it was
+    /// read before (`crate::git::Host::compare`).
+    GitDiff { rel: PathBuf, rev: Option<String> },
+    /// These are all the diff tabs the frontend has open, in every pane and window: what
+    /// was read for a tab that is closed is let go.
+    GitDiffKeep(Vec<Tab>),
+    /// Show the changes of this file that are not committed, in a tab; none: of the file
+    /// the active tab shows. An error where it has none.
+    GitChanges(Option<PathBuf>),
     /// Ask again for the answer to the last message of the user.
     AgentRetry,
     /// The message of the user at place `item` of the session is `text` instead, and is
@@ -187,6 +196,7 @@ pub fn catalogue() -> Vec<Entry> {
         e("Agent: Summarise older turns", String::new(), Command::AgentCompact),
         e("Agent: Save session as note", String::new(), Command::AgentSaveNote),
         e("Agent: Insert last answer into note", String::new(), Command::AgentInsert { at: None }),
+        e("Git: Show changes of current file", String::new(), Command::GitChanges(None)),
     ]
 }
 
@@ -202,8 +212,14 @@ pub fn scripts(vault: &Vault) -> Vec<(String, Command)> {
 /// (`Command::GitLogMore`; the panel has a row for it).
 pub fn git(core: &crate::app::Core) -> Vec<(String, Command)> {
     // (of the file shown: the history held may be of the one shown before, where its panel is not in sight)
-    let more = core.git_log().is_some_and(|log| log.more && !log.reading && core.ws.current().as_ref() == Some(&log.rel));
-    more.then(|| (crate::i18n::tr("Git: Show more of the file history").to_string(), Command::GitLogMore)).into_iter().collect()
+    let more = core.git_log().is_some_and(|log| log.more && !log.reading && core.git_file().as_ref() == Some(&log.rel));
+    let mut listed: Vec<(String, Command)> = more.then(|| (crate::i18n::tr("Git: Show more of the file history").to_string(), Command::GitLogMore)).into_iter().collect();
+    // a diff tab is shown: what its buttons and keys do
+    if let Tab::Diff { rel, .. } = core.ws.tab() {
+        listed.push((crate::i18n::tr("Git: Open the file of these changes").to_string(), Command::Open { rel, new_tab: false }));
+        listed.push((crate::i18n::tr("Git: Toggle changes side by side").to_string(), Command::SetPref(crate::settings::Pref::DiffSplit(!core.stored.diff_split))));
+    }
+    listed
 }
 
 /// The palette's list for the search `q`: the entries (name, keys, what it runs) whose name,

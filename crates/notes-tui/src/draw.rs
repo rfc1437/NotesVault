@@ -551,6 +551,7 @@ pub fn kind_of(tab: &Tab) -> &'static str {
         Tab::Note(_) => "Note",
         Tab::Script(_) => "Script",
         Tab::Output(_) => "Output of a script",
+        Tab::Diff { .. } => "Changes of a file",
         Tab::Agent => "Agent",
         Tab::Empty => "New tab",
     }
@@ -566,7 +567,7 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
         Tab::Note(_) | Tab::Script(_) if app.editor().is_some() => editor(f, app, r),
         Tab::Base(_) => base_tab(f, app, r),
         // what is read as a page: a note, and all that is shown as one (a text file among them)
-        t if matches!(t, Tab::Note(_) | Tab::Canvas(_) | Tab::Script(_) | Tab::Output(_) | Tab::Agent) || matches!(t, Tab::File(p) if notes_core::content::text_lang(p).is_some() || notes_core::content::is_converted(p)) => {
+        t if matches!(t, Tab::Note(_) | Tab::Canvas(_) | Tab::Script(_) | Tab::Output(_) | Tab::Agent | Tab::Diff { .. }) || matches!(t, Tab::File(p) if notes_core::content::text_lang(p).is_some() || notes_core::content::is_converted(p)) => {
             let mut r = r;
             if let Tab::Note(rel) | Tab::Script(rel) = &tab
                 && app.unreadable()
@@ -596,7 +597,9 @@ fn main(f: &mut Frame, app: &App, r: Rect) {
             // the link moved to (`n`/`N`) is marked here, in the rows in sight: the page is
             // the same whichever it is; what is found is marked over it
             let link = app.view().link.and_then(|i| page.links.get(i));
-            let lines: Vec<Line> = page.lines[rows.clone()]
+            // (of a comparison, the rows in sight are made now: its page holds none of them)
+            let made = page.diff.as_ref().map(|index| crate::git::diff_lines(app, &page.lines, index, rows.clone()));
+            let lines: Vec<Line> = made.as_deref().unwrap_or(&page.lines[rows.clone()])
                 .iter()
                 .zip(rows)
                 .zip(&marks)

@@ -130,6 +130,28 @@ impl App {
         self.told().into_iter().map(str::to_string).collect()
     }
 
+    /// What changed in the file at `rel` is asked for (`rev`: in that commit).
+    fn compare(&mut self, rel: &str, rev: Option<&str>) {
+        let mut host = self.core.git.take().expect("the git that was installed");
+        host.compare(&self.core, rel.into(), rev.map(str::to_string));
+        self.core.git = Some(host);
+    }
+
+    /// What is held of that.
+    fn held(&self, rel: &str, rev: Option<&str>) -> &notes_core::git::DiffOf {
+        self.core.git_diff(Path::new(rel), rev).expect("a comparison that was asked for")
+    }
+
+    /// What changed in the file at `rel`, when it is read.
+    fn diff(&mut self, rel: &str, rev: Option<&str>) -> notes_core::git::FileDiff {
+        self.compare(rel, rev);
+        assert!(self.held(rel, rev).reading);
+        self.settle();
+        let held = self.held(rel, rev);
+        assert!(!held.reading && !held.stale && held.problem.is_none(), "{held:?}");
+        held.diff.clone().expect("what was read")
+    }
+
     fn refresh(&mut self) {
         let mut host = self.core.git.take().expect("the git that was installed");
         host.refresh(&self.core);
@@ -984,3 +1006,325 @@ fn a_commit_that_made_a_file_executable_is_in_its_history() {
     assert_eq!(app.history("Note.md"), ["the note may be run", "the note"]);
 }
 
+
+/// A comparison as it is shown in one column: the headers, and each line with its sign and
+/// its numbers in the file as it was and as it is.
+fn rows(diff: &notes_core::git::FileDiff) -> Vec<String> {
+    use notes_core::git::{DiffRow, Side};
+    let number = |n: Option<u32>| n.map_or("-".to_string(), |n| n.to_string());
+    diff.unified()
+        .iter()
+        .map(|row| match row {
+            DiffRow::Hunk(at) => diff.header(*at).to_string(),
+            DiffRow::NoNewline => "\\ No newline at end of file".to_string(),
+            DiffRow::Line(at) => {
+                let line = diff.line(*at);
+                let sign = match line.side {
+                    Side::Added => '+',
+                    Side::Removed => '-',
+                    Side::Context => ' ',
+                };
+                format!("{sign}{}/{} {}", number(line.old), number(line.new), line.text)
+            }
+        })
+        .collect()
+}
+
+/// The numbered lines `from..=to`, one to a line, with `changed` in place of the ones named.
+fn text(from: u32, to: u32, changed: &[(u32, &str)]) -> String {
+    (from..=to).map(|n| changed.iter().find(|(at, _)| *at == n).map_or(format!("line {n}\n"), |(_, text)| format!("{text}\n"))).collect()
+}
+
+/// What a file is against the last commit is told with the lines around each change and
+/// the numbers of every line, whatever of it git was told (staged) in between; a change
+/// that was undone is none. Read again when it is asked for again, with what was read
+/// before in sight meanwhile; and marked as of before once the repository was read again.
+#[test]
+fn the_changes_of_a_file_are_told_against_the_last_commit() {
+    let mut app = App::new("diff");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    write(&dir, "Note.md", &text(1, 12, &[]));
+    write(&dir, "Same.md", "as it was\r\n");
+    commit(&repo);
+    app.read(&dir);
+    assert!(app.core.git_diff_due(Path::new("Note.md"), None), "none is held");
+    assert!(app.diff("Note.md", None).is_empty(), "nothing changed");
+    assert!(!app.core.git_diff_due(Path::new("Note.md"), None));
+
+    // git is told of one change, and the file is changed again after that
+    write(&dir, "Note.md", &text(1, 12, &[(2, "staged")]));
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new("Note.md")).unwrap();
+    index.write().unwrap();
+    write(&dir, "Note.md", &(text(1, 12, &[(6, "line six"), (7, "")]) + "a new last line\n"));
+    write(&dir, "Same.md", "changed\r\n");
+    index.add_path(Path::new("Same.md")).unwrap();
+    index.write().unwrap();
+    write(&dir, "Same.md", "as it was\r\n");
+    app.refresh();
+    app.settle();
+    let before = app.held("Note.md", None).clone();
+    assert!(before.stale && before.diff.as_ref().is_some_and(|d| d.is_empty()) && app.core.git_diff_due(Path::new("Note.md"), None));
+    app.compare("Note.md", None);
+    assert_eq!(app.held("Note.md", None).diff, before.diff, "what was read stays in sight");
+    assert!(!app.core.git_diff_due(Path::new("Note.md"), None), "it is being read");
+    app.settle();
+    let told = [
+        // (with what git names the place by: the line before it that begins at the margin)
+        "@@ -3,10 +3,11 @@ line 2",
+        " 3/3 line 3",
+        " 4/4 line 4",
+        " 5/5 line 5",
+        "-6/- line 6",
+        "-7/- line 7",
+        "+-/6 line six",
+        "+-/7 ",
+        " 8/8 line 8",
+        " 9/9 line 9",
+        " 10/10 line 10",
+        " 11/11 line 11",
+        " 12/12 line 12",
+        "+-/13 a new last line",
+    ];
+    assert_eq!(rows(app.held("Note.md", None).diff.as_ref().unwrap()), told);
+    assert!(app.diff("Same.md", None).is_empty(), "told to git as changed, and as it was again");
+
+    // another commit is checked out: the file is as that has it
+    commit(&repo);
+    app.refresh();
+    app.settle();
+    assert!(app.held("Note.md", None).stale);
+    assert!(app.diff("Note.md", None).is_empty());
+}
+
+/// A file the last commit has not is all new, one that is gone is all taken out, and a
+/// renamed one is both, each under its name. A file that is no text and one that is too
+/// large are told as that.
+#[test]
+fn new_gone_and_other_files_are_told_whole_or_not_at_all() {
+    let mut app = App::new("diff-kinds");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    write(&dir, "Gone.md", "one\ntwo\n");
+    write(&dir, "Old name.md", "a\nb\nc\n");
+    std::fs::write(dir.join("Picture.bin"), [1u8, 0, 2, 0, 3]).unwrap();
+    std::fs::write(dir.join("Large.md"), "x\n".repeat(600_000)).unwrap();
+    commit(&repo);
+    write(&dir, "New.md", "first\nsecond, without an end");
+    write(&dir, "Empty.md", "");
+    std::fs::remove_file(dir.join("Gone.md")).unwrap();
+    std::fs::rename(dir.join("Old name.md"), dir.join("New name.md")).unwrap();
+    std::fs::write(dir.join("Picture.bin"), [1u8, 0, 2, 0, 4]).unwrap();
+    std::fs::write(dir.join("New picture.bin"), [0u8, 1, 2]).unwrap();
+    std::fs::write(dir.join("Large.md"), "y\n".repeat(600_000)).unwrap();
+    std::fs::write(dir.join("New large.md"), "z\n".repeat(600_000)).unwrap();
+    app.read(&dir);
+
+    assert_eq!(rows(&app.diff("New.md", None)), ["@@ -0,0 +1,2 @@", "+-/1 first", "+-/2 second, without an end", "\\ No newline at end of file"]);
+    assert_eq!(rows(&app.diff("Gone.md", None)), ["@@ -1,2 +0,0 @@", "-1/- one", "-2/- two"]);
+    assert_eq!(rows(&app.diff("Old name.md", None)), ["@@ -1,3 +0,0 @@", "-1/- a", "-2/- b", "-3/- c"]);
+    assert_eq!(rows(&app.diff("New name.md", None)), ["@@ -0,0 +1,3 @@", "+-/1 a", "+-/2 b", "+-/3 c"]);
+    // a file without lines says what became of it all the same
+    assert_eq!(app.diff("Empty.md", None).note(), Some("A new file, and empty."));
+    assert_eq!(app.diff("Not there.md", None).note(), Some("No changes."));
+    assert_eq!((app.diff("New.md", None).kind, app.diff("Gone.md", None).kind), (Some(Kind::Added), Some(Kind::Deleted)));
+    for (rel, binary, too_large) in [("Picture.bin", true, false), ("New picture.bin", true, false), ("Large.md", false, true), ("New large.md", false, true)] {
+        let diff = app.diff(rel, None);
+        assert_eq!((diff.binary, diff.too_large, diff.unified().len()), (binary, too_large, 0), "{rel}");
+    }
+}
+
+/// What a commit changed in a file is told against the commit before it: the first of all
+/// against nothing, a merge against the first of those it joins. It is what it always was:
+/// a later reading of the repository leaves it as it is.
+#[test]
+fn the_changes_of_a_commit_are_told_against_the_one_before() {
+    let mut app = App::new("diff-commit");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    write(&dir, "Note.md", "one\ntwo\n");
+    let first = repo.find_commit(commit_with(&repo, "first", 100)).unwrap();
+    write(&dir, "Note.md", "one\ntwo, ours\n");
+    write(&dir, "Other.md", "other\n");
+    let ours = repo.find_commit(commit_with(&repo, "ours", 200)).unwrap();
+    // a side that changed the note its own way, and a merge that made a third text of it
+    let with = |of: &git2::Commit, text: &str| {
+        let mut tree = repo.treebuilder(Some(&of.tree().unwrap())).unwrap();
+        tree.insert("Note.md", repo.blob(text.as_bytes()).unwrap(), 0o100_644).unwrap();
+        repo.find_tree(tree.write().unwrap()).unwrap()
+    };
+    let theirs = repo.find_commit(repo.commit(Some("refs/heads/other"), &at(300), &at(300), "theirs", &with(&first, "one\ntwo, theirs\n"), &[&first]).unwrap()).unwrap();
+    let merge = repo.commit(Some("HEAD"), &at(400), &at(400), "merge", &with(&ours, "one\ntwo, of both\n"), &[&ours, &theirs]).unwrap();
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+    app.read(&dir);
+
+    let (first, ours, merge) = (first.id().to_string(), ours.id().to_string(), merge.to_string());
+    assert_eq!(rows(&app.diff("Note.md", Some(&first))), ["@@ -0,0 +1,2 @@", "+-/1 one", "+-/2 two"]);
+    assert_eq!(rows(&app.diff("Note.md", Some(&ours))), ["@@ -1,2 +1,2 @@", " 1/1 one", "-2/- two", "+-/2 two, ours"]);
+    assert_eq!(rows(&app.diff("Note.md", Some(&merge))), ["@@ -1,2 +1,2 @@", " 1/1 one", "-2/- two, ours", "+-/2 two, of both"]);
+    assert!(app.diff("Other.md", Some(&merge)).is_empty(), "the merge did not change it");
+    assert!(app.diff("Note.md", None).is_empty());
+
+    // the repository is read again: what the file is now may be another thing, a commit not
+    app.refresh();
+    app.settle();
+    assert!(app.held("Note.md", None).stale && !app.held("Note.md", Some(&ours)).stale);
+    // a commit there is none of
+    app.compare("Note.md", Some("0123456789012345678901234567890123456789"));
+    app.settle();
+    assert!(app.held("Note.md", Some("0123456789012345678901234567890123456789")).problem.is_some());
+}
+
+/// The changes of a file are those of the file as the repository has it: in a vault below a
+/// larger repository, and under a name the folder spells another way than git (a Mac's: the
+/// letter and its accent apart), also where git was never told of the file.
+#[test]
+fn the_changes_are_of_the_file_as_the_repository_has_it() {
+    let mut app = App::new("diff-place");
+    let (cafe, uber) = ("Cafe\u{301}", "U\u{308}ber");
+    let dir = app.vault(&format!("Work/{cafe}"));
+    let repo = app.init("Work");
+    repo.config().unwrap().set_bool("core.precomposeunicode", true).unwrap();
+    let work = app.root.join("Work");
+    write(&work, "Note.md", "outside\n");
+    write(&dir, &format!("{uber}/{uber}.md"), "über\n");
+    commit(&repo);
+    write(&work, "Note.md", "outside, changed\n");
+    write(&dir, "Note.md", "inside, changed\n");
+    write(&dir, &format!("{uber}/{uber}.md"), "über, changed\n");
+    write(&dir, &format!("{uber}/Neu {uber}.md"), "neu\n");
+    app.read(&dir);
+    assert_eq!(rows(&app.diff("Note.md", None)), ["@@ -1 +1 @@", "-1/- # Note", "+-/1 inside, changed"]);
+    assert_eq!(rows(&app.diff(&format!("{uber}/{uber}.md"), None)), ["@@ -1 +1 @@", "-1/- über", "+-/1 über, changed"]);
+    assert_eq!(rows(&app.diff(&format!("{uber}/Neu {uber}.md"), None)), ["@@ -0,0 +1 @@", "+-/1 neu"]);
+}
+
+/// What was read for a diff tab is held while the tab is open, and let go when the frontend
+/// says it has no such tab any more, when another vault is opened, and never read where the
+/// vault is in no repository.
+#[test]
+fn a_comparison_is_held_for_as_long_as_its_tab_is_open() {
+    use notes_core::git::Host as _;
+    use notes_core::workspace::Tab;
+    let mut app = App::new("diff-held");
+    let (dir, plain) = (app.vault("V"), app.vault("Plain"));
+    let repo = app.init("V");
+    let first = commit(&repo).to_string();
+    write(&dir, "Note.md", "changed\n");
+    app.read(&dir);
+    app.diff("Note.md", None);
+    app.diff("Note.md", Some(&first));
+    let open = |rev: Option<&str>| Tab::Diff { rel: "Note.md".into(), rev: rev.map(str::to_string) };
+    assert!(app.core.git_diffs_over(1) && !app.core.git_diffs_over(2));
+    app.git().keep_diffs(&[open(None), Tab::Note("Note.md".into()), open(Some(&first))]);
+    assert!(!app.core.git_diffs_over(2));
+    app.git().keep_diffs(&[open(Some(&first))]);
+    assert!(app.core.git_diff(Path::new("Note.md"), None).is_none() && app.core.git_diff(Path::new("Note.md"), Some(&first)).is_some());
+    // one that is asked for and whose tab is closed before it is read: nothing is kept of it
+    app.compare("Note.md", None);
+    app.git().keep_diffs(&[]);
+    app.settle();
+    assert!(!app.core.git_diffs_over(0));
+
+    app.diff("Note.md", None);
+    assert_eq!(app.read(&plain), State::NoRepo);
+    assert!(!app.core.git_diffs_over(0), "of the last vault");
+    app.compare("Note.md", None);
+    assert!(!app.core.git_diffs_over(0) && !app.core.git_diff_due(Path::new("Note.md"), None), "no repository, nothing to compare with");
+}
+
+/// A change of the end of a file alone is told as that: the line that ends the file
+/// without a line end has git's remark under it, which is no line of the file. A file that
+/// is gone and was empty, and one of which only the mode changed, say so.
+#[test]
+fn what_no_line_shows_is_told_all_the_same() {
+    let mut app = App::new("diff-ends");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    write(&dir, "End.md", "a\nb\n");
+    write(&dir, "Open.md", "a\nb");
+    write(&dir, "Was empty.md", "");
+    write(&dir, "Run.md", "run\n");
+    commit(&repo);
+    write(&dir, "End.md", "a\nb");
+    write(&dir, "Open.md", "a\nb\n");
+    std::fs::remove_file(dir.join("Was empty.md")).unwrap();
+    app.read(&dir);
+    let end = "\\ No newline at end of file";
+    assert_eq!(rows(&app.diff("End.md", None)), ["@@ -1,2 +1,2 @@", " 1/1 a", "-2/- b", "+-/2 b", end]);
+    assert_eq!(rows(&app.diff("Open.md", None)), ["@@ -1,2 +1,2 @@", " 1/1 a", "-2/- b", end, "+-/2 b"]);
+    let gone = app.diff("Was empty.md", None);
+    assert_eq!((gone.kind, gone.note()), (Some(Kind::Deleted), Some("The file is deleted; it was empty.")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("Run.md"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let run = app.diff("Run.md", None);
+        assert_eq!((run.kind, run.mode, run.note()), (Some(Kind::Modified), true, Some("Only the mode of the file changed, not its text.")));
+    }
+}
+
+/// A link git was never told of is told as git would take it: where it leads, and nothing
+/// of what is there (which may be outside the vault). What is neither a file nor a link is
+/// not read at all, and says so.
+#[cfg(unix)]
+#[test]
+fn a_new_link_is_told_as_a_link() {
+    let mut app = App::new("diff-link");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    commit(&repo);
+    write(&app.root, "Outside.md", "what is outside the vault\n");
+    std::os::unix::fs::symlink("../Outside.md", dir.join("Link.md")).unwrap();
+    std::os::unix::fs::symlink("Nowhere.md", dir.join("Broken.md")).unwrap();
+    // (to a file of the same folder that git has, and that is as committed)
+    std::os::unix::fs::symlink("Note.md", dir.join("Beside.md")).unwrap();
+    let pipe = notes_core::test_hooks::output(std::process::Command::new("mkfifo").arg(dir.join("Pipe.md"))).unwrap();
+    assert!(pipe.status.success(), "{pipe:?}");
+    app.read(&dir);
+    assert_eq!(rows(&app.diff("Link.md", None)), ["@@ -0,0 +1 @@", "+-/1 ../Outside.md", "\\ No newline at end of file"]);
+    assert_eq!(rows(&app.diff("Broken.md", None)), ["@@ -0,0 +1 @@", "+-/1 Nowhere.md", "\\ No newline at end of file"]);
+    // a link is not the file it leads to: its own changes, and its own history (none yet)
+    assert_eq!(rows(&app.diff("Beside.md", None)), ["@@ -0,0 +1 @@", "+-/1 Note.md", "\\ No newline at end of file"]);
+    assert!(app.diff("Note.md", None).is_empty());
+    assert_eq!((app.history("Note.md").len(), app.history("Beside.md").len()), (1, 0));
+    // (nobody writes to the pipe: a reader that opened it would wait for ever)
+    app.compare("Pipe.md", None);
+    app.settle();
+    let held = app.held("Pipe.md", None);
+    assert!(held.diff.is_none() && !held.reading && matches!(&held.problem, Some(Problem::Other(why)) if why.contains("Pipe.md")), "{held:?}");
+}
+
+/// The answer to a request is taken by the tab that waits for it alone: not by one that was
+/// closed and opened again meanwhile, nor after the same was asked anew. And what is asked
+/// for a tab that was closed is not kept.
+#[test]
+fn an_answer_is_taken_for_the_request_that_waits_for_it() {
+    use notes_core::git::{FileDiff, Host as _};
+    let mut app = App::new("diff-serial");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    commit(&repo);
+    write(&dir, "Note.md", "changed\n");
+    app.read(&dir);
+    let read = app.diff("Note.md", None);
+    let earlier = app.git().diffs[0].serial;
+    // the tab is closed and opened again, and asks anew
+    app.git().keep_diffs(&[]);
+    app.compare("Note.md", None);
+    assert!(app.held("Note.md", None).reading && app.held("Note.md", None).diff.is_none());
+    // (as if the worker told only now what it was asked for the tab that was closed)
+    app.git().take(Done::Diff { serial: earlier, read: Ok(FileDiff::of_binary()) }, || {});
+    assert!(app.held("Note.md", None).reading && app.held("Note.md", None).diff.is_none(), "an answer to another request");
+    app.settle();
+    assert_eq!(app.held("Note.md", None).diff.as_ref(), Some(&read));
+    // each thing that changes of it is told by its stamp, and nothing else is
+    let stamp = app.held("Note.md", None).stamp;
+    app.follow("Note.md");
+    app.settle();
+    assert_eq!(app.held("Note.md", None).stamp, stamp, "a history was read: the comparison is as it was");
+    app.refresh();
+    app.settle();
+    assert!(app.held("Note.md", None).stale && app.held("Note.md", None).stamp != stamp);
+}

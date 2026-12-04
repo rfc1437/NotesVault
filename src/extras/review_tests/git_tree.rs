@@ -127,17 +127,19 @@ fn the_git_panel_lists_the_changes() {
     }
     assert_eq!(shown("Sub"), Some(p.faint), "the folder of a file in one");
 
-    // a click opens the file; one that is gone has nothing to open
+    // a click shows the changes of the file in a tab, also of one that is gone
     let ctx = egui::Context::default();
+    let shows = |acts: &[Act], rel: &str| matches!(acts, [Act::Cmd(Command::Show { tab: Tab::Diff { rel: of, rev: None }, new_tab: false })] if of == Path::new(rel));
     let mut acts = vec![];
     assert!(click_label(&ctx, "Gone.md", |ui| app.git_view(ui, &p, &mut acts)));
-    assert!(acts.is_empty());
+    assert!(shows(&acts, "Gone.md"));
+    acts.clear();
     assert!(click_label(&ctx, "Fresh.md", |ui| app.git_view(ui, &p, &mut acts)));
-    assert!(matches!(&acts[..], [Act::Open(rel, false)] if rel == Path::new("Fresh.md")));
+    assert!(shows(&acts, "Fresh.md"));
     for act in acts {
         app.apply(act, &ctx);
     }
-    assert_eq!(app.tab(), Tab::Note("Fresh.md".into()));
+    assert_eq!(app.tab(), Tab::Diff { rel: "Fresh.md".into(), rev: None });
 
     // all committed: nothing is listed, and the panel says so
     commit(&vault.0);
@@ -223,10 +225,15 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
     let log = app.core.git_log().unwrap();
     assert!(log.commits.len() == LOG_PAGE && log.more && texts.iter().any(|(t, _)| *t == log.commits[0].short));
 
-    // a click on a commit: nothing to open yet
+    // a click on a commit shows what it changed in the file, one on the changes that are
+    // not committed those, each in a tab
+    let newest_id = app.core.git_log().unwrap().commits[0].id.clone();
     let mut acts = vec![];
     assert!(click_label(&ctx, &format!("welcome {newest}"), |ui| app.history_view(ui, &p, &mut acts)));
-    assert!(acts.is_empty() && app.tab() == Tab::Note("Welcome.md".into()));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::Show { tab: Tab::Diff { rel, rev: Some(id) }, new_tab: false })] if rel == Path::new("Welcome.md") && *id == newest_id));
+    acts.clear();
+    assert!(click_label(&ctx, "M  Uncommitted changes", |ui| app.history_view(ui, &p, &mut acts)));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::Show { tab: Tab::Diff { rel, rev: None }, new_tab: false })] if rel == Path::new("Welcome.md")));
     // the rest of the history is read when it is asked for
     app.apply(Act::Cmd(Command::GitLogMore), &ctx);
     woken.wait();
@@ -249,6 +256,226 @@ fn the_history_panel_lists_the_commits_of_the_file_shown() {
     assert!(commands().iter().any(|(name, _, act)| *name == "Git: Show file history" && matches!(act, Act::RightView(RightView::History))));
     app.apply(Act::RightView(RightView::History), &ctx);
     assert!(app.right && app.right_view == RightView::History);
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// What `draw` paints behind its texts: the colours of the areas it fills.
+fn filled(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<Color32> {
+    let ctx = egui::Context::default();
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| draw(ui));
+    out.textures_delta.clear();
+    out.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.fill) } else { None }).collect()
+}
+
+/// The changes of a file are shown in a tab: its lines with their numbers and signs in the
+/// colours of their sides, on a tint of those, in one column or — the button at the top,
+/// kept in the settings — side by side. Read again when the file changes. "Open file" opens
+/// the file. What was read is let go with the tab. The tab follows its file when that is
+/// renamed, and stays when it is moved to the trash. The palette shows the changes of the
+/// file shown.
+#[test]
+fn the_changes_of_a_file_are_shown_in_a_tab() {
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-diff-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    let lines = |changed: &[(u32, &str)]| (1..=12).map(|n| changed.iter().find(|(at, _)| *at == n).map_or(format!("line {n}\n"), |(_, text)| format!("{text}\n"))).collect::<String>();
+    fs::write(vault.0.join("Welcome.md"), lines(&[])).unwrap();
+    fs::write(vault.0.join("Same.md"), "same\n").unwrap();
+    init(&vault.0);
+    commit(&vault.0);
+    fs::write(vault.0.join("Welcome.md"), lines(&[(6, "line six")])).unwrap();
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    let diff = |rel: &str| Tab::Diff { rel: rel.into(), rev: None };
+    // the tab as it is drawn, and what it asks for done; `wait`: the worker reads for it
+    let draw = |app: &mut App, wait: bool| {
+        let Tab::Diff { rel, rev } = app.tab() else { panic!("no diff tab is shown: {:?}", app.tab()) };
+        let mut acts = vec![];
+        let texts = painted(|ui| app.diff_view(ui, &rel, rev.as_deref(), &p, &mut acts));
+        assert_eq!(!acts.is_empty(), wait, "{texts:?}");
+        for act in acts {
+            app.apply(act, &ctx);
+        }
+        if wait {
+            woken.wait();
+            frame(app);
+        }
+        texts
+    };
+
+    // the palette: the changes of the file shown, and an error where it has none
+    assert!(commands().iter().any(|(name, _, act)| *name == "Git: Show changes of current file" && matches!(act, Act::Cmd(Command::GitChanges(None)))));
+    app.apply(Act::Open("Same.md".into(), false), &ctx);
+    app.apply(Act::Cmd(Command::GitChanges(None)), &ctx);
+    assert!(app.tab() != diff("Same.md") && app.error.as_ref().is_some_and(|e| e.0.contains("no changes")), "{:?}", app.error);
+    app.apply(Act::Open("Welcome.md".into(), false), &ctx);
+    app.apply(Act::Cmd(Command::GitChanges(None)), &ctx);
+    assert_eq!(app.tab(), diff("Welcome.md"));
+    assert_eq!(notes_core::workspace::tab_title(&app.tab()), "Welcome.md (changes)");
+    assert!(draw(&mut app, true).iter().any(|(t, _)| t == "Reading the changes…"));
+
+    // one column: the line that was and the line that is under each other
+    let texts = draw(&mut app, false);
+    let at = |texts: &[(String, Color32)], text: &str| texts.iter().position(|(t, _)| t == text).unwrap_or_else(|| panic!("{text} is not drawn: {texts:?}"));
+    let order = ["@@ -3,7 +3,7 @@ line 2", "line 5", "-", "line 6", "+", "line six", "line 7"].map(|text| at(&texts, text));
+    assert!(order.is_sorted(), "{texts:?}");
+    let colour = |texts: &[(String, Color32)], text: &str| texts[at(texts, text)].1;
+    assert_eq!((colour(&texts, "line 6"), colour(&texts, "line six"), colour(&texts, "line 5")), (p.deleted, p.added, p.text));
+    let Tab::Diff { rel, .. } = app.tab() else { unreachable!() };
+    let behind = filled(|ui| app.diff_view(ui, &rel, None, &p, &mut vec![]));
+    assert!(behind.contains(&p.tint(p.deleted)) && behind.contains(&p.tint(p.added)), "{behind:?}");
+
+    // side by side, kept in the settings: what was beside what is, without the signs
+    let mut acts = vec![];
+    assert!(click_label(&ctx, "Side by side", |ui| app.diff_view(ui, &rel, None, &p, &mut acts)));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(true)))]));
+    acts.drain(..).for_each(|act| app.apply(act, &ctx));
+    assert!(app.core.stored.diff_split && app.core.stored.to_json().contains("\"diff_split\": true"));
+    let texts = draw(&mut app, false);
+    assert!(texts.iter().any(|(t, _)| t == "One column") && !texts.iter().any(|(t, _)| t == "+" || t == "-"), "{texts:?}");
+    assert_eq!((colour(&texts, "line 6"), colour(&texts, "line six")), (p.deleted, p.added));
+    assert_eq!(texts.iter().filter(|(t, _)| t == "line 5").count(), 2, "a line that did not change is on both sides");
+    app.apply(Act::Cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(false))), &ctx);
+
+    // the file changes: read again, with what was read in sight meanwhile
+    fs::write(vault.0.join("Welcome.md"), lines(&[(6, "line six"), (7, "line seven")])).unwrap();
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    woken.wait();
+    frame(&mut app);
+    let texts = draw(&mut app, true);
+    assert!(texts.iter().any(|(t, _)| t == "line six") && !texts.iter().any(|(t, _)| t == "line seven"), "{texts:?}");
+    assert!(draw(&mut app, false).iter().any(|(t, _)| t == "line seven"));
+
+    // "Open file" leads to the file; the tab follows a rename and stays when the file is trashed
+    let mut acts = vec![];
+    assert!(click_label(&ctx, "Open file", |ui| app.diff_view(ui, &rel, None, &p, &mut acts)));
+    assert!(matches!(&acts[..], [Act::Open(of, false)] if *of == rel));
+    app.command(Command::Rename { rel: "Welcome.md".into(), name: "Hello".into() }, &ctx);
+    assert_eq!(app.tab(), diff("Hello.md"));
+    app.command(Command::Trash("Hello.md".into()), &ctx);
+    assert_eq!(app.tab(), diff("Hello.md"));
+
+    // what was read is let go with its tab: under the old name once the tab asked under the new
+    draw(&mut app, true);
+    app.release_diffs(&ctx);
+    assert!(app.core.git_diff(Path::new("Welcome.md"), None).is_none(), "no tab shows it under that name any more");
+    assert!(app.core.git_diff(Path::new("Hello.md"), None).is_some());
+    app.command(Command::CloseTab(None), &ctx);
+    app.release_diffs(&ctx);
+    assert!(!app.core.git_diffs_over(0));
+
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Side by side, each side keeps its half of the tab however long a line is; and a diff tab
+/// says what there is to say, each thing for what it is: a file without lines what became
+/// of it, a line that ends its file without a line end that, what cannot be read why (and
+/// not that it is being read), and a vault that is in no repository any more that, not what
+/// was read before. The palette lists what the tab's buttons do while it is shown.
+#[test]
+fn a_diff_tab_keeps_its_halves_and_says_what_there_is_to_say() {
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-diff-says-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    let long = "a very long line\twith a tab and wide signs 漢字 ".repeat(60);
+    fs::write(vault.0.join("Welcome.md"), format!("short was\n{long}was\nend")).unwrap();
+    init(&vault.0);
+    commit(&vault.0);
+    fs::write(vault.0.join("Welcome.md"), format!("short is\n{long}is\nend\n")).unwrap();
+    fs::write(vault.0.join("Empty.md"), "").unwrap();
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    // the tab of these changes as it is drawn, when they are read: its texts, and where each begins
+    let shown = |app: &mut App, rel: &str, rev: Option<&str>| {
+        app.apply(Act::Cmd(Command::Show { tab: Tab::Diff { rel: rel.into(), rev: rev.map(str::to_string) }, new_tab: false }), &ctx);
+        let mut acts = vec![];
+        painted(|ui| app.diff_view(ui, Path::new(rel), rev, &p, &mut acts));
+        if !acts.is_empty() {
+            acts.drain(..).for_each(|act| app.apply(act, &ctx));
+            woken.wait();
+            frame(app);
+        }
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.diff_view(ui, Path::new(rel), rev, &p, &mut vec![]));
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| if let egui::Shape::Text(t) = &s.shape { Some((t.galley.text().to_string(), t.pos.x)) } else { None };
+        out.shapes.iter().filter_map(text).collect::<Vec<_>>()
+    };
+
+    assert!(notes_core::command::git(&app.core).is_empty(), "no diff tab is shown");
+    app.apply(Act::Cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(true))), &ctx);
+    let texts = shown(&mut app, "Welcome.md", None);
+    assert_eq!(notes_core::command::git(&app.core).into_iter().map(|(name, _)| name).collect::<Vec<_>>(), ["Git: Open the file of these changes", "Git: Toggle changes side by side"]);
+    let at = |text: &str| texts.iter().find(|(t, _)| t == text).map(|(_, x)| *x).unwrap_or_else(|| panic!("{text} is not drawn: {:?}", texts.iter().map(|(t, _)| t.chars().take(30).collect::<String>()).collect::<Vec<_>>()));
+    // what was is in the left half and what is in the right, the long line as the short one
+    assert!(at("short was") < 500.0 && at("short is") > 500.0, "{} {}", at("short was"), at("short is"));
+    assert!(at(&format!("{long}was")) < 500.0 && at(&format!("{long}is")) > 500.0);
+    // (the file ended without a line end, and has one now: said on the left)
+    assert!(at("No newline at end of file") < 500.0);
+    app.apply(Act::Cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(false))), &ctx);
+
+    let said = |texts: Vec<(String, f32)>| texts.into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    let texts = said(shown(&mut app, "Empty.md", None));
+    assert!(texts.contains(&"A new file, and empty.".to_string()) && !texts.contains(&"No changes.".to_string()), "{texts:?}");
+    // a commit there is none of: why, and not that it is being read
+    let texts = said(shown(&mut app, "Welcome.md", Some("0123456789012345678901234567890123456789")));
+    let Some(notes_core::git::Problem::Other(why)) = app.core.git_diff(Path::new("Welcome.md"), Some("0123456789012345678901234567890123456789")).and_then(|held| held.problem.clone()) else { panic!("{texts:?}") };
+    assert!(texts.contains(&why) && !texts.contains(&"Reading the changes…".to_string()), "{texts:?}");
+
+    // the repository is gone: that is said, and nothing of what was read
+    assert!(said(shown(&mut app, "Welcome.md", None)).contains(&"short is".to_string()));
+    fs::remove_dir_all(vault.0.join(".git")).unwrap();
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    woken.wait();
+    frame(&mut app);
+    assert_eq!(said(shown(&mut app, "Welcome.md", None)), ["This vault is not a git repository."]);
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The changes of a canvas that has an edit which is not saved yet are shown when they are
+/// asked for from the palette: the edit is saved first, and is among them, also where the
+/// canvas was as committed before.
+#[test]
+fn the_changes_of_a_canvas_with_a_pending_edit_are_shown() {
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-canvas-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    let rel = Path::new("Board.canvas");
+    fs::write(vault.0.join(rel), r#"{"nodes":[],"edges":[]}"#).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    init(&vault.0);
+    commit(&vault.0);
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    app.open(rel.into(), false);
+    let view = app.canvases.get_mut(rel).unwrap();
+    let mut node = canvas::Node::new("text", Vec2::ZERO, Vec2::splat(50.0));
+    node.text = Some("a card that is not saved".into());
+    view.doc.nodes.push(node);
+    view.dirty = true;
+    assert!(app.core.git_changes().is_some_and(|c| c.kind(rel).is_none()), "git knows of no change of it");
+
+    app.apply(Act::Cmd(Command::GitChanges(None)), &ctx);
+    assert_eq!(app.tab(), Tab::Diff { rel: rel.into(), rev: None }, "{:?}", app.error);
+    assert!(fs::read_to_string(vault.0.join(rel)).unwrap().contains("a card that is not saved"), "saved before it is compared");
+    let mut acts = vec![];
+    painted(|ui| app.diff_view(ui, rel, None, &p, &mut acts));
+    acts.drain(..).for_each(|act| app.apply(act, &ctx));
+    woken.wait();
+    frame(&mut app);
+    let texts = painted(|ui| app.diff_view(ui, rel, None, &p, &mut vec![]));
+    assert!(texts.iter().any(|(t, colour)| t.contains("a card that is not saved") && *colour == p.added), "{texts:?}");
     drop(app);
     let _ = fs::remove_dir_all(&root);
 }

@@ -31,6 +31,10 @@ pub enum Tab {
     /// what the script at this path printed when it was last run (`crate::script::Run`): no
     /// file, and not kept from one session to the next
     Output(PathBuf),
+    /// what git tells is changed in the file at `rel` (`crate::git::FileDiff`): as it is in
+    /// the vault against the last commit, or (`rev`: the name of a commit) in that commit
+    /// against the one before it. No file, and not kept from one session to the next.
+    Diff { rel: PathBuf, rev: Option<String> },
     /// the session of the agent (`crate::agent`), where the sidebar is too narrow for it:
     /// no file, and not kept from one session of the app to the next
     Agent,
@@ -71,10 +75,12 @@ impl Tab {
         }
     }
 
-    /// The file it shows, or shows something of (the output of a script): what follows a move.
+    /// The file it shows, or shows something of (the output of a script, the changes of a
+    /// file that are not committed): what follows a move. What a commit changed in a file
+    /// does not: that is of the file under the name it had.
     fn path_mut(&mut self) -> Option<&mut PathBuf> {
         match self {
-            Tab::Output(p) => Some(p),
+            Tab::Output(p) | Tab::Diff { rel: p, rev: None } => Some(p),
             t => t.file_mut(),
         }
     }
@@ -87,6 +93,11 @@ pub fn tab_title(t: &Tab) -> String {
         // (a script by its whole name: `plan.py` beside the note `plan`)
         Tab::Script(r) => r.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         Tab::Output(r) => format!("▶ {}", r.file_stem().unwrap_or_default().to_string_lossy()),
+        // (the file by its whole name, and which of its changes: a commit by its short name)
+        Tab::Diff { rel, rev } => {
+            let which = rev.as_deref().map_or(crate::i18n::tr("changes"), |id| id.get(..7).unwrap_or(id));
+            format!("{} ({which})", rel.file_name().unwrap_or_default().to_string_lossy())
+        }
         Tab::Graph => crate::i18n::tr("Graph view").into(),
         Tab::Agent => crate::i18n::tr("Agent").into(),
         Tab::Empty => crate::i18n::tr("New tab").into(),
@@ -166,7 +177,7 @@ impl Workspace {
             let what = match &t.tab {
                 Tab::Note(p) | Tab::Canvas(p) | Tab::Base(p) | Tab::File(p) | Tab::Script(p) => rel_text(p),
                 // (named so that the active tab is still counted right; never brought back)
-                Tab::Output(_) | Tab::Agent => "\u{1}output".into(),
+                Tab::Output(_) | Tab::Agent | Tab::Diff { .. } => "\u{1}output".into(),
                 Tab::Graph => "\u{1}graph".into(),
                 Tab::Web(u) => format!("\u{1}web:{u}"),
                 Tab::Empty => "\u{1}empty".into(),
@@ -278,5 +289,33 @@ impl Workspace {
                 t.tab = Tab::Empty;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A diff tab is not kept from one session to the next: the tabs around it are, and the
+    /// one shown is then the nearest before it that is left (the first where it was the first).
+    #[test]
+    fn a_diff_tab_is_not_kept_in_the_session() {
+        let root = crate::test_hooks::temp_dir().join(format!("nv-session-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["A.md", "B.md"] {
+            std::fs::write(root.join(name), "text\n").unwrap();
+        }
+        let (a, b) = (Tab::Note("A.md".into()), Tab::Note("B.md".into()));
+        let diff = |rev: Option<&str>| Tab::Diff { rel: "A.md".into(), rev: rev.map(str::to_string) };
+        let kept = |tabs: Vec<Tab>, active: usize| {
+            let ws = Workspace { tabs: tabs.into_iter().map(|tab| TabS::new(tab, Mode::Reading)).collect(), active, ..Workspace::default() };
+            Workspace::read_session(&ws.session(), &root).map(|(tabs, active)| (tabs.into_iter().map(|(tab, _)| tab).collect::<Vec<_>>(), active))
+        };
+        assert_eq!(kept(vec![a.clone(), diff(None), b.clone()], 1), Some((vec![a.clone(), b.clone()], 0)));
+        assert_eq!(kept(vec![a.clone(), diff(Some("0123abc")), b.clone()], 2), Some((vec![a.clone(), b.clone()], 1)));
+        assert_eq!(kept(vec![diff(None), a.clone(), b.clone()], 0), Some((vec![a.clone(), b.clone()], 0)));
+        assert_eq!(kept(vec![diff(None)], 0), None, "no tab is left");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

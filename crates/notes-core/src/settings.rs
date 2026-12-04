@@ -137,6 +137,9 @@ pub struct Settings {
     pub accent: Option<[u8; 4]>,
     pub font_size: f32,
     pub readable: bool,
+    /// the changes of a file (`workspace::Tab::Diff`) are shown side by side: what was
+    /// beside what is. Else in one column.
+    pub diff_split: bool,
     /// new tabs open in Source mode (else Live Preview), and in Reading view
     pub source_mode: bool,
     pub reading: bool,
@@ -180,6 +183,7 @@ impl Default for Settings {
             accent: None,
             font_size: 16.0,
             readable: true,
+            diff_split: false,
             source_mode: false,
             reading: false,
             ribbon: true,
@@ -214,6 +218,8 @@ pub enum Pref {
     SourceMode(bool),
     /// the note is shown in a column of a readable width
     Readable(bool),
+    /// the changes of a file are shown side by side (else in one column)
+    DiffSplit(bool),
     SmartQuotes(bool),
     SmartDashes(bool),
     TextReplace(bool),
@@ -686,6 +692,7 @@ impl Settings {
             accent: get("accent").and_then(|v| hex_color(&v)),
             font_size: get("font").and_then(|v| v.parse().ok()).unwrap_or(16.0),
             readable: not_off("readable"),
+            diff_split: on("diff_split"),
             source_mode: on("source"),
             reading: on("reading"),
             ribbon: not_off("ribbon"),
@@ -729,6 +736,7 @@ impl Settings {
         // (as the shortest text that gives back this f32, not its value as an f64)
         put("font_size", self.font_size.to_string().parse::<f64>().map_or(Value::Null, Value::from));
         put("readable", self.readable.into());
+        put("diff_split", self.diff_split.into());
         put("source_mode", self.source_mode.into());
         put("reading", self.reading.into());
         put("ribbon", self.ribbon.into());
@@ -796,6 +804,7 @@ impl Settings {
                 }),
                 "dark" => set(&mut s.dark, v.as_bool()),
                 "readable" => set(&mut s.readable, v.as_bool()),
+                "diff_split" => set(&mut s.diff_split, v.as_bool()),
                 "source_mode" => set(&mut s.source_mode, v.as_bool()),
                 "reading" => set(&mut s.reading, v.as_bool()),
                 "ribbon" => set(&mut s.ribbon, v.as_bool()),

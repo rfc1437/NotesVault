@@ -1,7 +1,7 @@
 //! What is read of a repository with libgit2. All of it runs on the worker's thread
 //! (`crate::work`), and gives plain data of the core (`notes_core::git`).
 use git2::{Delta, DiffFindOptions, DiffOptions, ErrorCode, Repository, RepositoryState, Status, StatusEntry, StatusOptions};
-use notes_core::git::{Changes, Commit, FileChange, Kind, LOG_PAGE, Problem, Repo, State, Upstream};
+use notes_core::git::{Changes, Commit, DIFF_MAX, DiffLine, FileChange, FileDiff, Kind, LOG_PAGE, Problem, Repo, Side, State, Upstream};
 use std::collections::HashMap;
 use notes_core::vaults::real;
 use std::path::{Component, Path, PathBuf};
@@ -374,8 +374,8 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
 /// `tree` (`held` the other way round): git may spell a name with composed letters where
 /// the folder holds the letter and its accent apart, or with other large and small letters.
 /// Part by part: the name the tree has where it has that very name, else the one of its
-/// names that is the same file to the file system; a part the tree has not at all (a file
-/// git was never told of) stays as it is.
+/// names that is the same entry of the folder to the file system (`same_entry`); a part the
+/// tree has not at all (a file git was never told of) stays as it is.
 fn as_git_has_it(repo: &Repository, tree: &git2::Tree<'_>, root: &Path, file: &Path) -> PathBuf {
     let (mut git, mut dir, mut tree) = (PathBuf::new(), root.to_path_buf(), Some(tree.clone()));
     for part in file.components().filter_map(|c| if let Component::Normal(part) = c { Some(part) } else { None }) {
@@ -383,8 +383,7 @@ fn as_git_has_it(repo: &Repository, tree: &git2::Tree<'_>, root: &Path, file: &P
             if let Some(name) = part.to_str().filter(|name| tree.get_name(name).is_some()) {
                 return Some(name.to_string());
             }
-            let same = real(&dir.join(part))?;
-            tree.iter().filter_map(|entry| entry.name().ok().map(str::to_string)).find(|name| real(&dir.join(name)).as_ref() == Some(&same))
+            tree.iter().filter_map(|entry| entry.name().ok().map(str::to_string)).find(|name| same_entry(&dir.join(part), &dir.join(name)))
         });
         // (on into a folder: an entry that is a file is not read for it, whatever its size)
         tree = named.as_deref().zip(tree).and_then(|(name, tree)| {
@@ -398,4 +397,171 @@ fn as_git_has_it(repo: &Repository, tree: &git2::Tree<'_>, root: &Path, file: &P
         dir.push(part);
     }
     git
+}
+
+/// How many lines that did not change are shown around those that did.
+const CONTEXT: u32 = 3;
+
+/// What changed in the file at `rel` of the vault in `folder`. `rev` none: the file as it
+/// is in the vault against the commit checked out — whatever the index holds of it, as the
+/// changes are told (`changes`), so what the next commit of all would record. Else the
+/// commit of that name against the one before it (a merge: against the first of those it
+/// joins; the first commit of all: against nothing).
+///
+/// A file one of the two has not is all added or all taken out, under another name too
+/// (renames are not followed). One that is no text or larger than `DIFF_MAX` is told as
+/// that, with no lines. Line ends are compared as they are: a file whose line ends were
+/// all changed is changed in every line, unless git is set up to convert them.
+pub(crate) fn diff(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Problem> {
+    // (what git said of it, or the system where a file of the folder could not be read)
+    compare(folder, rel, rev).map_err(|e| Problem::Other(e.downcast_ref::<git2::Error>().map_or_else(|| e.to_string(), |git| git.message().to_string())))
+}
+
+type Failed = Box<dyn std::error::Error>;
+
+fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Failed> {
+    let repo = Repository::discover(folder)?;
+    let place = repo.workdir().and_then(real).and_then(|root| Some((real(folder)?.strip_prefix(&root).ok()?.to_path_buf(), root)));
+    let Some((prefix, root)) = place else { return Ok(FileDiff::default()) };
+    let file = prefix.join(rel);
+    let mut options = DiffOptions::new();
+    options.disable_pathspec_match(true).context_lines(CONTEXT).include_typechange(true);
+    let diff = match rev {
+        None => {
+            let head = repo.head().ok().and_then(|head| head.peel_to_tree().ok());
+            let path = head.as_ref().map_or_else(|| file.clone(), |tree| as_git_has_it(&repo, tree, &root, &file));
+            // A file the commit has not is new, all of it: read here, from the folder (git
+            // is not asked for a file it was never told of: it may spell its name another way).
+            if head.as_ref().is_none_or(|tree| tree.get_path(&path).is_err()) {
+                return all_new(&root.join(&file));
+            }
+            if std::fs::symlink_metadata(root.join(&file)).is_ok_and(|on_disk| on_disk.is_file() && on_disk.len() > DIFF_MAX) {
+                let mut large = FileDiff::of_too_large();
+                large.kind = Some(Kind::Modified);
+                return Ok(large);
+            }
+            options.pathspec(&path);
+            repo.diff_tree_to_workdir(head.as_ref(), Some(&mut options))?
+        }
+        Some(id) => {
+            let commit = repo.find_commit(git2::Oid::from_str(id)?)?;
+            let (is, was) = (commit.tree()?, commit.parent(0).ok().map(|before| before.tree()).transpose()?);
+            // (the name as that commit spells it, or the one before it where the file went with it)
+            let path = [Some(&is), was.as_ref()].into_iter().flatten().map(|tree| as_git_has_it(&repo, tree, &root, &file)).find(|path| is.get_path(path).is_ok() || was.as_ref().is_some_and(|was| was.get_path(path).is_ok())).unwrap_or_else(|| file.clone());
+            options.pathspec(&path);
+            repo.diff_tree_to_tree(was.as_ref(), Some(&is), Some(&mut options))?
+        }
+    };
+    let Some(delta) = diff.get_delta(0) else { return Ok(FileDiff::default()) };
+    // what became of the file as a whole, which is told also where no line of it is
+    let kind = match delta.status() {
+        Delta::Added | Delta::Untracked => Kind::Added,
+        Delta::Deleted => Kind::Deleted,
+        _ => Kind::Modified,
+    };
+    let mode = kind == Kind::Modified && delta.old_file().mode() != delta.new_file().mode();
+    let told = |mut diff: FileDiff| {
+        (diff.kind, diff.mode) = (Some(kind), mode);
+        diff
+    };
+    // (the size of what git holds is asked of its header: the file is not read for it)
+    let large = |file: git2::DiffFile<'_>| !file.id().is_zero() && repo.odb().and_then(|odb| odb.read_header(file.id())).is_ok_and(|(size, _)| size as u64 > DIFF_MAX);
+    if large(delta.old_file()) || large(delta.new_file()) {
+        return Ok(told(FileDiff::of_too_large()));
+    }
+    let Some(patch) = git2::Patch::from_diff(&diff, 0)? else { return Ok(told(FileDiff::default())) };
+    if patch.delta().flags().is_binary() {
+        return Ok(told(FileDiff::of_binary()));
+    }
+    let mut hunks = vec![];
+    for h in 0..patch.num_hunks() {
+        let (hunk, count) = patch.hunk(h)?;
+        let mut lines: Vec<DiffLine> = vec![];
+        for l in 0..count {
+            let line = patch.line_in_hunk(h, l)?;
+            let side = match line.origin() {
+                '+' => Side::Added,
+                '-' => Side::Removed,
+                ' ' => Side::Context,
+                // git's remark that the file ends without a line end: no line of the file,
+                // told of the line before it, which is the one that ends so
+                '=' | '>' | '<' => {
+                    lines.last_mut().into_iter().for_each(|last| last.no_newline = true);
+                    continue;
+                }
+                _ => continue,
+            };
+            lines.push(DiffLine { side, old: line.old_lineno(), new: line.new_lineno(), text: text_of(line.content()), no_newline: false });
+        }
+        hunks.push((String::from_utf8_lossy(hunk.header()).trim_end().to_string(), lines));
+    }
+    Ok(told(FileDiff::new(hunks)))
+}
+
+/// A line as it is shown: without its end, and what is no UTF-8 in it replaced.
+fn text_of(line: &[u8]) -> String {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned()
+}
+
+/// The file at `at` as one that is all new: every line of it added. Nothing where it is
+/// not there. As git would take it: a link as where it leads (what it leads to is not
+/// read, which may be outside the vault), and nothing but a file or a link at all (a pipe
+/// would keep the worker waiting for whoever writes to it). No more than `DIFF_MAX` is
+/// read of it, however it grows meanwhile.
+fn all_new(at: &Path) -> Result<FileDiff, Failed> {
+    use std::io::Read;
+    let new = |mut diff: FileDiff| {
+        diff.kind = Some(Kind::Added);
+        diff
+    };
+    let on_disk = match std::fs::symlink_metadata(at) {
+        Ok(on_disk) => on_disk,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FileDiff::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let bytes = if on_disk.file_type().is_symlink() {
+        std::fs::read_link(at)?.to_string_lossy().into_owned().into_bytes()
+    } else if on_disk.is_file() {
+        let mut bytes = vec![];
+        std::fs::File::open(at)?.take(DIFF_MAX + 1).read_to_end(&mut bytes)?;
+        bytes
+    } else {
+        let name = at.file_name().unwrap_or_default().to_string_lossy();
+        return Err(notes_core::i18n::tr("“{}” is no file that can be compared: it is neither a file nor a link.").replace("{}", &name).into());
+    };
+    if bytes.len() as u64 > DIFF_MAX {
+        return Ok(new(FileDiff::of_too_large()));
+    }
+    // (as git tells a text from other files: by a zero byte near its start)
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Ok(new(FileDiff::of_binary()));
+    }
+    if bytes.is_empty() {
+        return Ok(new(FileDiff::default()));
+    }
+    let mut lines: Vec<DiffLine> = bytes.strip_suffix(b"\n").unwrap_or(&bytes).split(|b| *b == b'\n').zip(1..).map(|(line, n)| DiffLine { side: Side::Added, old: None, new: Some(n), text: text_of(line), no_newline: false }).collect();
+    if !bytes.ends_with(b"\n") {
+        lines.last_mut().into_iter().for_each(|last| last.no_newline = true);
+    }
+    // (as git writes the header of such a stretch: a single line without its count)
+    let header = if lines.len() == 1 { "@@ -0,0 +1 @@".to_string() } else { format!("@@ -0,0 +1,{} @@", lines.len()) };
+    Ok(new(FileDiff::new(vec![(header, lines)])))
+}
+
+/// Whether `a` and `b` name one entry of a folder, spelled two ways (large and small
+/// letters, composed ones). The entries themselves, not what they lead to: a link to a
+/// file is not that file.
+#[cfg(unix)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let entry = |at: &Path| std::fs::symlink_metadata(at).ok().map(|of| (of.dev(), of.ino()));
+    entry(a).is_some_and(|a| Some(a) == entry(b))
+}
+
+/// (Where the entries of a folder have no numbers to tell them by: by where they are, and
+/// never for a link, which leads elsewhere.)
+#[cfg(not(unix))]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    !a.is_symlink() && !b.is_symlink() && real(a).is_some_and(|a| Some(a) == real(b))
 }

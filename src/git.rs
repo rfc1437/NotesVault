@@ -5,32 +5,36 @@
 //! changed the file shown (`RightView::History`), which asks the core to have that history
 //! read (`Command::GitLog`) and shows it as far as it is.
 use super::*;
-use notes_core::git::{Commit, FileChange, Kind, Row, State, Tone};
+use notes_core::git::{Commit, DiffPair, DiffRow, FileChange, FileDiff, Row, Side, State, Tone};
 
 /// How high a row of the list of changed files is.
 const ROW: f32 = 24.0;
 
-/// What a click on a changed file of the panel does. `new_tab`: asked for with the click.
-/// (G7 shows the file's diff here; until then the file is opened, and one that is gone has
-/// nothing to open.)
+/// What a click on a changed file of the panel does: its changes that are not committed are
+/// shown in a tab, also those of a file that is gone. `new_tab`: asked for with the click.
 fn open_change(change: &FileChange, new_tab: bool) -> Option<Act> {
-    (change.kind != Kind::Deleted).then(|| Act::Open(change.rel.clone(), new_tab))
+    open_uncommitted(&change.rel, new_tab)
 }
 
 /// How high a commit of a file's history is: its first line, and under it when and by whom.
 const COMMIT_ROW: f32 = 40.0;
 
-/// What a click on a commit of a file's history does. (G7 shows what the commit changed in
-/// the file here; until then there is nothing to open.)
-fn open_commit(_rel: &Path, _commit: &Commit) -> Option<Act> {
-    None
+/// What a click on a commit of a file's history does: what the commit changed in the file
+/// is shown in a tab.
+fn open_commit(rel: &Path, commit: &Commit, new_tab: bool) -> Option<Act> {
+    Some(Act::Cmd(Command::Show { tab: Tab::Diff { rel: rel.to_path_buf(), rev: Some(commit.id.clone()) }, new_tab }))
 }
 
-/// What a click on the changes of the file that are not committed does. (G7 shows them
-/// here, against the last commit.)
-fn open_uncommitted(_rel: &Path) -> Option<Act> {
-    None
+/// What a click on the changes of a file that are not committed does: they are shown in a
+/// tab, against the last commit.
+fn open_uncommitted(rel: &Path, new_tab: bool) -> Option<Act> {
+    Some(Act::Cmd(Command::Show { tab: Tab::Diff { rel: rel.to_path_buf(), rev: None }, new_tab }))
 }
+
+/// How high a line of a comparison is, and the size of its text.
+const DIFF_ROW: f32 = 19.0;
+const DIFF_TEXT: f32 = 13.0;
+
 
 /// What git says of the repository where there is nothing else to show of it (`State::summary`).
 fn summary(ui: &mut egui::Ui, state: &State, p: &Pal) {
@@ -44,13 +48,137 @@ fn summary(ui: &mut egui::Ui, state: &State, p: &Pal) {
 }
 
 impl App {
+    /// What was read for a diff tab that is closed is let go: whenever the diff tabs that
+    /// are open are others than before, in any pane or window, git is told which they are
+    /// (and holds what it read for those alone, however many tabs show the same).
+    pub(crate) fn release_diffs(&mut self, ctx: &egui::Context) {
+        use notes_core::git::diff_tabs_mark;
+        let mut mark = diff_tabs_mark(self.core.ws.tabs.iter().map(|t| &t.tab));
+        self.each_other_shown_tab(&mut |tab| mark = mark.wrapping_add(diff_tabs_mark(std::iter::once(&*tab))));
+        if std::mem::replace(&mut self.diff_tabs, mark) == mark {
+            return;
+        }
+        let mut open: Vec<Tab> = self.core.ws.tabs.iter().map(|t| t.tab.clone()).filter(|tab| matches!(tab, Tab::Diff { .. })).collect();
+        self.each_other_shown_tab(&mut |tab| open.extend(matches!(tab, Tab::Diff { .. }).then(|| tab.clone())));
+        self.command(Command::GitDiffKeep(open), ctx);
+    }
+
+    /// A diff tab: what changed in the file at `rel` — as it is saved against the last
+    /// commit, or (`rev`) in that commit against the one before — in one column or side by
+    /// side, as the settings say (the button at its top changes that for all of them).
+    pub(crate) fn diff_view(&self, ui: &mut egui::Ui, rel: &Path, rev: Option<&str>, p: &Pal, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        let say = |ui: &mut egui::Ui, text: &str, colour| {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.label(RichText::new(text).color(colour));
+            });
+        };
+        // no repository that was read: that is what there is to say (what was read of one
+        // before is not shown as if it still stood)
+        let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
+        if state.repo().is_none() {
+            return state.summary().iter().for_each(|(tone, text)| say(ui, text, if *tone == Tone::Warn { p.conflict } else { p.muted }));
+        }
+        // (read for this tab from now on, and again once the file or the repository changed)
+        if self.core.git_diff_due(rel, rev) {
+            acts.push(Act::Cmd(Command::GitDiff { rel: rel.to_path_buf(), rev: rev.map(str::to_string) }));
+        }
+        let split = self.core.stored.diff_split;
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(RichText::new(tr(if rev.is_some() { "This commit against the one before it." } else { "The last commit against the file as it is saved." })).color(p.muted));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
+                if ui.button(tr("Open file")).clicked() {
+                    acts.push(Act::Open(rel.to_path_buf(), ui.input(|i| i.modifiers.command)));
+                }
+                if ui.button(tr(if split { "One column" } else { "Side by side" })).clicked() {
+                    acts.push(Act::Cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(!split))));
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let held = self.core.git_diff(rel, rev);
+        // why it could not be read; what is being read; and what was read, each for itself
+        let problem = held.and_then(|held| held.problem.as_ref());
+        if let Some(notes_core::git::Problem::Other(why)) = problem {
+            say(ui, why, p.conflict);
+        }
+        let Some((held, diff)) = held.and_then(|held| Some((held, held.diff.as_ref()?))) else {
+            if problem.is_none() {
+                say(ui, tr("Reading the changes…"), p.muted);
+            }
+            return;
+        };
+        if let Some(why) = diff.note() {
+            return say(ui, tr(why), p.muted);
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let look = Look { font: FontId::monospace(DIFF_TEXT), number: 0.0, p };
+        let letter = ui.painter().layout_no_wrap("0".to_string(), look.font.clone(), p.text).size().x;
+        // (room for the largest line number there is)
+        let look = Look { number: (diff.numbers().max(1).ilog10() + 1) as f32 * letter + 20.0, ..look };
+        // Every line is one row, and only the rows in sight are laid out. A long line is
+        // scrolled to, as in a text file: as far as the widest line that was laid out
+        // reaches, by its real width (kept from frame to frame for this comparison).
+        let id = ui.id().with(("diff", rel, rev, split, held.stamp));
+        if !split {
+            let wide: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
+            let mut widest = wide;
+            egui::ScrollArea::both().id_salt(id).auto_shrink(false).show_rows(ui, DIFF_ROW, diff.unified().len(), |ui, rows| {
+                let width = (2.0 * look.number + 28.0 + wide).max(ui.available_width());
+                for k in rows {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(width, DIFF_ROW), Sense::hover());
+                    let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                    widest = widest.max(unified_row(&painter, r, diff, diff.unified()[k], &look));
+                }
+            });
+            if widest > wide {
+                ui.data_mut(|d| d.insert_temp(id, widest));
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        // Side by side: each side in its own half of the tab, which it stays in however
+        // long a line is. Each half scrolls sideways by itself; up and down they go together.
+        let down: f32 = ui.data(|d| d.get_temp(id.with("down"))).unwrap_or(0.0);
+        let mut moved = None;
+        ui.columns(2, |halves| {
+            for (half, removed) in halves.iter_mut().zip([true, false]) {
+                let side = id.with(removed);
+                let wide: f32 = half.data(|d| d.get_temp(side)).unwrap_or(0.0);
+                let mut widest = wide;
+                let scrolled = egui::ScrollArea::both().id_salt(side).auto_shrink(false).vertical_scroll_offset(down).show_rows(half, DIFF_ROW, diff.split().len(), |ui, rows| {
+                    let width = (look.number + 12.0 + wide).max(ui.available_width());
+                    for k in rows {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(width, DIFF_ROW), Sense::hover());
+                        let painter = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+                        widest = widest.max(split_row(&painter, r, diff, diff.split()[k], removed, &look));
+                    }
+                });
+                if (scrolled.state.offset().y - down).abs() > 0.5 {
+                    moved = Some(scrolled.state.offset().y);
+                }
+                if widest > wide {
+                    half.data_mut(|d| d.insert_temp(side, widest));
+                    half.ctx().request_repaint();
+                }
+            }
+        });
+        if let Some(to) = moved {
+            ui.data_mut(|d| d.insert_temp(id.with("down"), to));
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// The history panel: the commits that changed the file the active tab shows, the
     /// newest first, with its changes that are not committed above them.
     pub(crate) fn history_view(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
         let Some(repo) = state.repo() else { return summary(ui, state, p) };
-        let Some(rel) = self.current() else {
+        let Some(rel) = self.core.git_file() else {
             ui.label(RichText::new(tr("No file is shown.")).color(p.muted));
             return;
         };
@@ -63,7 +191,7 @@ impl App {
         if let Some(kind) = repo.changes.kind(&rel) {
             let r = ui.add(egui::Label::new(RichText::new(format!("{}  {}", kind.letter(), tr("Uncommitted changes"))).color(p.git(kind))).sense(Sense::click()));
             if r.clicked()
-                && let Some(act) = open_uncommitted(&rel)
+                && let Some(act) = open_uncommitted(&rel, ui.input(|i| i.modifiers.command))
             {
                 acts.push(act);
             }
@@ -88,7 +216,7 @@ impl App {
                 match log.commits.get(k) {
                     Some(commit) => {
                         if commit_row(ui, commit, p).clicked()
-                            && let Some(act) = open_commit(&rel, commit)
+                            && let Some(act) = open_commit(&rel, commit, ui.input(|i| i.modifiers.command))
                         {
                             acts.push(act);
                         }
@@ -173,4 +301,99 @@ fn commit_row(ui: &mut egui::Ui, commit: &Commit, p: &Pal) -> egui::Response {
     let who = painter.text(Pos2::new(when.right() + 8.0, r.top() + 29.0), Align2::LEFT_CENTER, &commit.author, FontId::proportional(12.0), p.muted);
     painter.text(Pos2::new(who.right() + 8.0, r.top() + 29.0), Align2::LEFT_CENTER, &commit.short, FontId::monospace(11.5), p.faint);
     resp
+}
+
+/// How a comparison is drawn: its font, how wide its line numbers stand, and the colours.
+struct Look<'a> {
+    font: FontId,
+    number: f32,
+    p: &'a Pal,
+}
+
+/// The colour of a line of a comparison by its side, and what is behind it (none: the page).
+fn side_colours(side: Side, p: &Pal) -> (Color32, Option<Color32>) {
+    match side {
+        Side::Added => (p.added, Some(p.tint(p.added))),
+        Side::Removed => (p.deleted, Some(p.tint(p.deleted))),
+        Side::Context => (p.text, None),
+    }
+}
+
+/// The header of a stretch of changes, over the whole row.
+fn hunk_row(painter: &egui::Painter, r: Rect, header: &str, look: &Look) {
+    painter.rect_filled(r, 0.0, look.p.code_bg);
+    painter.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, header, look.font.clone(), look.p.muted);
+}
+
+fn number(painter: &egui::Painter, right: f32, y: f32, n: Option<u32>, look: &Look) {
+    if let Some(n) = n {
+        painter.text(Pos2::new(right - 8.0, y), Align2::RIGHT_CENTER, n, look.font.clone(), look.p.faint);
+    }
+}
+
+/// A text of a comparison at `x`, in the middle of the row `r`: how wide it is, as laid out.
+fn text_at(painter: &egui::Painter, r: Rect, x: f32, text: &str, colour: Color32, look: &Look) -> f32 {
+    let galley = painter.layout_no_wrap(text.to_string(), look.font.clone(), colour);
+    let wide = galley.size().x;
+    painter.galley(Pos2::new(x, r.center().y - galley.size().y / 2.0), galley, colour);
+    wide
+}
+
+/// Git's remark under a line that ends its file without a line end.
+fn no_newline(painter: &egui::Painter, r: Rect, x: f32, look: &Look) -> f32 {
+    text_at(painter, r, x, crate::i18n::tr("No newline at end of file"), look.p.faint, look)
+}
+
+/// A row of a comparison in one column: the numbers of the line as it was and as it is,
+/// its sign, and its text in the colour of its side on a tint of that colour. How wide its
+/// text is.
+fn unified_row(painter: &egui::Painter, r: Rect, diff: &FileDiff, row: DiffRow, look: &Look) -> f32 {
+    let text = r.left() + 2.0 * look.number + 20.0;
+    let at = match row {
+        DiffRow::Hunk(at) => {
+            hunk_row(painter, r, diff.header(at), look);
+            return 0.0;
+        }
+        DiffRow::NoNewline => return no_newline(painter, r, text, look),
+        DiffRow::Line(at) => at,
+    };
+    let line = diff.line(at);
+    let (colour, behind) = side_colours(line.side, look.p);
+    if let Some(behind) = behind {
+        painter.rect_filled(r, 0.0, behind);
+    }
+    let y = r.center().y;
+    number(painter, r.left() + look.number, y, line.old, look);
+    number(painter, r.left() + 2.0 * look.number, y, line.new, look);
+    let sign = match line.side {
+        Side::Added => "+",
+        Side::Removed => "-",
+        Side::Context => "",
+    };
+    painter.text(Pos2::new(r.left() + 2.0 * look.number + 4.0, y), Align2::LEFT_CENTER, sign, look.font.clone(), colour);
+    text_at(painter, r, text, &line.text, colour, look)
+}
+
+/// One side of a row of a comparison side by side (`removed`: the left one, the file as it
+/// was): its line with its number, or nothing where that side has none. How wide its text is.
+fn split_row(painter: &egui::Painter, r: Rect, diff: &FileDiff, row: DiffPair, removed: bool, look: &Look) -> f32 {
+    let text = r.left() + look.number + 4.0;
+    let at = match row {
+        DiffPair::Hunk(at) => {
+            // (the header stands on the left, its band goes through both)
+            hunk_row(painter, r, if removed { diff.header(at) } else { "" }, look);
+            return 0.0;
+        }
+        DiffPair::NoNewline { was, is } => return if (removed && was) || (!removed && is) { no_newline(painter, r, text, look) } else { 0.0 },
+        DiffPair::Lines(was, is) => if removed { was } else { is },
+    };
+    let Some(line) = at.map(|at| diff.line(at)) else { return 0.0 };
+    // (a line that did not change is on both sides, and in no colour)
+    let side = if line.side == Side::Context { Side::Context } else if removed { Side::Removed } else { Side::Added };
+    let (colour, behind) = side_colours(side, look.p);
+    if let Some(behind) = behind {
+        painter.rect_filled(r, 0.0, behind);
+    }
+    number(painter, r.left() + look.number, r.center().y, if removed { line.old } else { line.new }, look);
+    text_at(painter, r, text, &line.text, colour, look)
 }

@@ -415,6 +415,8 @@ struct App {
     left_w: f32,
     left_view: LeftView,
     right_view: RightView,
+    /// which diff tabs were open when git was last told (`release_diffs`)
+    diff_tabs: u64,
     search: String,
     focus_search: bool,
     palette: Option<(PKind, String, usize)>,
@@ -576,6 +578,7 @@ impl App {
             left_w: 290.0,
             left_view: LeftView::Files,
             right_view: RightView::Backlinks,
+            diff_tabs: 0,
             search: String::new(),
             focus_search: false,
             palette: None,
