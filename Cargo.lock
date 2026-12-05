@@ -4276,7 +4276,7 @@ dependencies = [
 
 [[package]]
 name = "notes-agent"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "futures",
  "notes-core",
@@ -4289,7 +4289,7 @@ dependencies = [
 
 [[package]]
 name = "notes-content"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "calamine",
  "hayro",
@@ -4299,7 +4299,7 @@ dependencies = [
 
 [[package]]
 name = "notes-core"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "hayro",
  "jiff 0.2.46",
@@ -4315,7 +4315,7 @@ dependencies = [
 
 [[package]]
 name = "notes-git"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "git2",
  "notes-agent",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "notes-script"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "notes-core",
  "ruff_python_ast",
@@ -4337,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "notes-script-runner"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "monty",
  "monty-alloc",
@@ -4351,7 +4351,7 @@ dependencies = [
 
 [[package]]
 name = "notes-tui"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "crossterm",
  "edtui",
@@ -4369,7 +4369,7 @@ dependencies = [
 
 [[package]]
 name = "notes-vault"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "arboard",
  "eframe",
