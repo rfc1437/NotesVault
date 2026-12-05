@@ -83,6 +83,18 @@ changes and no message is typed: the changed files and their diffs are sent to t
 for it.
 Empty **Base URL**: there is no agent.
 
+## Git
+
+![The Git page](../images/settings-git.png)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Show changes side by side | off | A [diff tab](../features/git.md#the-changes-of-a-file) shows what was beside what is, in two columns. |
+| Suggest commit messages | off | The same switch as on the page **AI agent**. |
+| Stored sign-ins | none | The hosts a [sign-in](../features/git.md#sign-in) at a git remote is kept for. **Forget** removes one. |
+
+See [Git](../features/git.md#settings).
+
 ## Elsewhere
 
 - **View → Ribbon** hides or shows the ribbon.

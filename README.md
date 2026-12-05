@@ -135,6 +135,11 @@ names the pages with the details.
   shown, with date and author.
 - A diff tab shows what changed in a file, against the last commit or in one commit, line
   by line in one column or side by side.
+- Every git action is in the command palette (**Git: …**), and the settings have a page
+  **Git**: the diff layout, suggested commit messages, and the stored sign-ins with
+  **Forget**.
+
+![The Git panel beside the changes of a note](docs/images/git-diff.png)
 
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax
@@ -291,6 +296,7 @@ cargo test                 # the tests of all five crates
 cargo test --workspace --features timing-tests   # also the tests that depend on real time (waits, locks held by another process)
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
+cargo run -- --screenshot shots/git.png --view git       # git scenes (git, git-diff, git-diff-split, git-history, settings-git): the sample vault is made a repository first
 cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```
 

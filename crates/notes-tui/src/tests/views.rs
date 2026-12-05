@@ -1084,27 +1084,28 @@ fn a_diff_tab_says_what_there_is_to_say() {
 /// are, and its end is shown as its end however many rows it takes.
 #[test]
 fn a_very_long_line_costs_the_rows_in_sight() {
-    let long = |end: &str| format!("{}{end}\n", "0123456789".repeat(40_000));
-    let (d, _) = app("gitdiff-line", &[("Welcome.md", "w\n"), ("Long.md", &long(" THE END AS IT WAS"))], 60, 20);
+    let long = |end: &str| format!("{}{end}\n", "0123456789".repeat(100_000));
+    let (d, _) = app("gitdiff-line", &[("Welcome.md", "w\n"), ("Long.md", &long(" THE END AS IT WAS"))], 40, 20);
     notes_git::test_hooks::init(&d.vault());
     notes_git::test_hooks::commit(&d.vault());
     fs::write(d.vault().join("Long.md"), long(" THE END AS IT IS")).unwrap();
-    let (mut app, woken) = with_git(&d, 60, 20);
+    let (mut app, woken) = with_git(&d, 40, 20);
     app.left = false;
     app.run(Command::Show { tab: Tab::Diff { rel: "Long.md".into(), rev: None }, new_tab: false });
     app.tick(Instant::now());
     woken.wait();
     app.tick(Instant::now());
-    // (far more rows than a number of sixteen bits counts)
+    // (more rows than a number of sixteen bits counts)
     let page = app.page().unwrap();
-    assert!(page.lines.len() > 2 * 400_000 / 60 && page.lines.len() > usize::from(u16::MAX) / 4, "{}", page.lines.len());
+    assert!(page.lines.len() > usize::from(u16::MAX), "{}", page.lines.len());
     assert!(screen(&app).contains("- 0123456789"), "{}", screen(&app));
     typ(&mut app, "G");
     crate::git::SHOWN.set(0);
     let s = screen(&app);
-    // (its last rows, put together again: the end may stand on two of them)
-    let text: String = s.lines().map(|row| row.trim().trim_end_matches('█').trim_end()).collect();
-    assert!(text.contains("THE END AS IT IS") && !text.contains("THE END AS IT WAS"), "{s}");
+    // (its last rows, put together again without their blanks: the end may stand on two
+    // of them, cut at a blank)
+    let text: String = s.chars().filter(|c| !c.is_whitespace() && *c != '█').collect();
+    assert!(text.contains("THEENDASITIS") && !text.contains("THEENDASITWAS"), "{s}");
     let drawn = crate::git::SHOWN.get();
     assert!(drawn > 0 && drawn <= 20 * 60, "{drawn} characters were gone through for a screen of 20 rows");
     // the rows before the end are of the line's own text there, not of its start again
@@ -1464,7 +1465,26 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     assert!(said(&app, "Fetched.", false) && !shown.contains("s3ntinel"), "{shown}");
     assert_eq!(notes_core::secrets::store().get(&format!("git:{host}")).unwrap().as_deref(), Some("ann\ns3ntinel-t0ken"));
 
-    // forgotten, from the palette
+    // forgotten, in the settings: they list the remotes a sign-in is kept for
+    typ(&mut app, ":open settings<Enter>forget the sign");
+    assert!(screen(&app).lines().any(|l| l.contains("Git: Forget the sign-in") && l.contains(&host)), "{}", screen(&app));
+    typ(&mut app, "<Enter>");
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedOut { .. })));
+    app.tick(Instant::now());
+    assert!(app.overlay.is_none() && said(&app, "is forgotten", false) && app.core.git_signins().is_empty(), "{:?}", app.msg);
+    assert_eq!(notes_core::secrets::store().get(&format!("git:{host}")).unwrap(), None);
+    typ(&mut app, ":open settings<Enter>forget the sign");
+    assert!(!screen(&app).contains("Git: Forget the sign-in"), "{}", screen(&app));
+    // (and how a diff tab is laid out is a setting there)
+    typ(&mut app, "<Esc>:open settings<Enter>changes side by<Enter>");
+    assert!(app.core.stored.diff_split && screen(&app).lines().any(|l| l.contains("Git: Show changes side by side") && l.contains("on")), "{}", screen(&app));
+    typ(&mut app, "<Enter><Esc>");
+    assert!(!app.core.stored.diff_split && app.overlay.is_none());
+    // signed in again, and forgotten from the palette
+    typ(&mut app, &format!(":git: sign in<Enter>ann<Enter>{TOKEN}<Enter>"));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedIn { .. })));
+    app.tick(Instant::now());
+    assert_eq!(app.core.git_signins(), [(host.clone(), false)]);
     typ(&mut app, ":git: sign out<Enter>");
     until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedOut { .. })));
     app.tick(Instant::now());
@@ -1532,7 +1552,7 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     assert!(stub.asked().is_empty() && !screen(&app).contains("Suggest"), "{}", screen(&app));
     // set up, in the settings: asked, and named in the panel
     typ(&mut app, ":open settings<Enter>");
-    assert!(screen(&app).lines().any(|l| l.contains("Agent: Suggest commit messages") && l.contains("off")), "{}", screen(&app));
+    assert!(screen(&app).lines().any(|l| l.contains("Git: Suggest commit messages") && l.contains("off")), "{}", screen(&app));
     typ(&mut app, "suggest commit<Enter>");
     assert!(app.core.stored.git_suggest, "{:?}", app.overlay);
     typ(&mut app, "<Esc>:git: show<Enter>");

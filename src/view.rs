@@ -14,9 +14,10 @@ impl eframe::App for App {
         let mac = cfg!(target_os = "macos");
 
         // screenshot mode: draw ~120 frames, then save and quit
+        self.shot_git();
         if let Some((path, frames)) = &mut self.shot {
             *frames += 1;
-            if *frames == 120 {
+            if *frames == 120 && self.shot_git.is_none() {
                 let path = path.clone();
                 let done = self.shot_done.clone();
                 ctx.request_screenshot(move |img| {

@@ -311,6 +311,9 @@ const SETTINGS_SIZE: Vec2 = Vec2::new(900.0, 620.0);
 /// The page of the settings that is the agent's (`App::agent_settings_ui`).
 const AGENT_PAGE: usize = 7;
 
+/// The page of the settings that is git's (`App::git_settings_ui`).
+const GIT_PAGE: usize = 8;
+
 /// The command palette: the core's commands (`notes_core::command::catalogue`) and the
 /// window's own, in the order they were always listed.
 fn commands() -> Vec<(&'static str, String, Act)> {
@@ -466,6 +469,9 @@ struct App {
     graph_pan: Vec2,
     graph_zoom: f32,
     shot: Option<(PathBuf, usize)>,
+    /// a git scene of a screenshot run that is still being set up: its `--view`, and the
+    /// step it is at (`App::shot_git`)
+    shot_git: Option<(String, u8, Option<std::path::PathBuf>)>,
     shot_done: Arc<Mutex<bool>>,
     ac: complete::Ac,
     edit_click: Option<Pos2>,
@@ -618,6 +624,7 @@ impl App {
             graph_pan: Vec2::ZERO,
             graph_zoom: 1.0,
             shot: None,
+            shot_git: None,
             shot_done: Arc::new(Mutex::new(false)),
             ac: complete::Ac::default(),
             edit_click: None,
@@ -1074,6 +1081,13 @@ impl App {
                 self.settings_page = if view == "appearance" { 1 } else { 2 };
             }
             "newtab" => self.run_cmd(Command::NewTab),
+            // git: the vault is made a repository over the next frames (`App::shot_git`)
+            "git" | "git-diff" | "git-diff-split" | "git-history" => self.shot_git = Some((view.to_string(), 0, None)),
+            // (the sign-ins a remote would have asked for: no remote is spoken to for a picture)
+            "settings-git" => {
+                self.core.stored.git_signins = [("github.com".to_string(), false), ("git.example.org".to_string(), true)].into();
+                (self.settings, self.settings_page) = (true, GIT_PAGE);
+            }
             _ => {}
         }
     }
@@ -2156,7 +2170,7 @@ impl App {
     }
 
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
-        const PAGES: [&str; 8] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery", "AI agent"];
+        const PAGES: [&str; 9] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery", "AI agent", "Git"];
         let m = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
             // (as large as its fullest page needs, the agent's, and no larger than the window)
             let room = ctx.content_rect().size();
@@ -2306,6 +2320,7 @@ impl App {
                         5 => self.hotkeys_ui(ui, p),
                         6 => self.recovery_ui(ui, p),
                         AGENT_PAGE => self.agent_settings_ui(ui, p),
+                        GIT_PAGE => self.git_settings_ui(ui, p, acts),
                         _ => {
                             let v = self.core.vault.root.as_ref().map(|v| v.display().to_string()).unwrap_or_default();
                             row(ui, crate::i18n::tr("Current vault"), &v, &mut |ui| {
@@ -2443,7 +2458,8 @@ fn main() -> eframe::Result {
         }
     }
     if shot.is_some() {
-        viewport = viewport.with_active(false);
+        // (of the size asked for, whatever arranges the windows of this desktop)
+        viewport = viewport.with_active(false).with_resizable(false).with_min_inner_size(size).with_max_inner_size(size);
         #[cfg(target_os = "windows")]
         {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
@@ -2453,7 +2469,10 @@ fn main() -> eframe::Result {
     options.viewport = viewport;
 
     // settings used to live under the old name "Notizen"; copied over once
-    notes_core::app::Core::adopt_old_name();
+    // (not in a screenshot run, which writes nothing of the user's)
+    if shot.is_none() {
+        notes_core::app::Core::adopt_old_name();
+    }
     // the sample vault of this run alone, gone again when the run is over
     let fixture = match shot.as_ref().map(|_| demo::fixture()).transpose() {
         Ok(fixture) => fixture,

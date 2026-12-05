@@ -1020,8 +1020,23 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     (form.user, form.secret) = ("ann".into(), TOKEN.into());
     answer(&mut app, "Sign in").into_iter().for_each(|act| app.apply(act, &ctx));
     until(&mut app, &|app| came(app, &|outcome| *outcome == Outcome::Fetched));
-    app.apply(Act::Cmd(Command::GitSignOut { host: None }), &ctx);
+    // The settings page of git: how a diff tab is laid out, and the remotes a sign-in is
+    // kept for — forgotten there by its button.
+    let page: Vec<String> = painted(|ui| app.git_settings_ui(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect();
+    assert!(page.contains(&host) && page.contains(&"Stored sign-ins".to_string()) && !page.contains(&"No sign-in is kept.".to_string()), "{page:?}");
+    let mut acts = vec![];
+    assert!(click_label(&ctx, "Show changes side by side", |ui| app.git_settings_ui(ui, &p, &mut acts)));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(true)))]));
+    acts.clear();
+    assert!(click_label(&ctx, "Suggest commit messages", |ui| app.git_settings_ui(ui, &p, &mut acts)));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::SetPref(notes_core::settings::Pref::GitSuggest(true)))]));
+    acts.clear();
+    assert!(click_label(&ctx, "Forget", |ui| app.git_settings_ui(ui, &p, &mut acts)));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitSignOut { host: Some(at) })] if *at == host));
+    acts.drain(..).for_each(|act| app.apply(act, &ctx));
     until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedOut { .. })));
+    let page: Vec<String> = painted(|ui| app.git_settings_ui(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect();
+    assert!(page.contains(&"No sign-in is kept.".to_string()) && !page.contains(&host), "{page:?}");
     assert!(texts(&mut app).contains(&format!("The sign-in for “{host}” is forgotten.")) && app.core.git_signins().is_empty());
     assert_eq!(notes_core::secrets::store().get(&format!("git:{host}")).unwrap(), None);
     drop(app);

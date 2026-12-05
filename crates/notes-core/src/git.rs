@@ -1289,6 +1289,9 @@ impl Core {
     /// of the repository).
     pub(crate) fn git_sign_out(&mut self, host: Option<String>, out: &mut Vec<Effect>) {
         match host.or_else(|| self.git_remote_host()) {
+            // (said, and not dropped: nothing is forgotten without a vault, or while git is at work)
+            Some(_) if self.vault.root.is_none() => out.push(refusal_effect(Doing::SignOut, "Open a vault first.")),
+            Some(_) if self.git_doing().is_some() => out.push(refusal_effect(Doing::SignOut, BUSY)),
             Some(host) => self.with_git(|git, c| git.sign_out(c, host)),
             None => out.push(problem_effect(Doing::SignOut, &Problem::Other(crate::i18n::tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()))),
         }

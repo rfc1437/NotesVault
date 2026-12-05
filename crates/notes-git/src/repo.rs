@@ -83,10 +83,13 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let url = repo.find_remote(&named).ok().and_then(|remote| remote.url().ok().map(str::to_string));
     let (remote, remote_host) = (url.as_deref().map(shown), url.as_deref().and_then(site));
     let changes = changes(repo, &root, &prefix)?;
-    let lfs = [root.join(".gitattributes"), root.join(&prefix).join(".gitattributes"), repo.path().join("info/attributes")].iter().any(|at| uses_lfs(at));
     // (a merge is of the whole repository: what it left in conflict outside the vault is no
     // file of the vault's, and is told by the path git has for it)
     let index = repo.index()?;
+    // (Git LFS: by the repository's own attributes, and by every `.gitattributes` git knows
+    // of, in whatever folder — and the one at the top, which may be new)
+    let nested = index.iter().filter(|entry| entry.path == b".gitattributes" || entry.path.ends_with(b"/.gitattributes")).map(|entry| root.join(git_path(&entry.path)));
+    let lfs = [root.join(".gitattributes"), root.join(&prefix).join(".gitattributes"), repo.path().join("info/attributes")].into_iter().chain(nested).any(|at| uses_lfs(&at));
     let conflicts_outside = conflicts(&index).into_iter().filter(|path| !held(&root, path).starts_with(&prefix)).map(|path| notes_core::paths::rel_str(&path)).collect();
     let merge = if merging { merge_of_now(repo, &index, &root, &prefix, upstream.as_ref()) } else { None };
     let head = repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string());

@@ -38,7 +38,8 @@ whether that is a limit of a terminal or something not built yet.
 | Canvas | New canvas; file and link cards followed | A canvas is shown as a read-only outline of its cards and arrows | Its layout, and any editing of cards or arrows |
 | Graph | | | The graph view: a placeholder box |
 | Media / PDF | Text and data files (`txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv`, `tsv`): lines in colours, JSON and XML formatted, CSV as a table; the other view with `v`. Workbooks (`xlsx`, `xls`, `ods`): every sheet as a table. Documents (`docx`) and presentations (`pptx`): their text | Embedded pictures, PDFs, audio and other files are a line that names them; an embedded text file shows its first lines or rows; long files are listed up to a limit | Showing pictures (SVG too) and PDFs, playing audio: a placeholder box |
-| Vaults & settings | Switching, opening, creating vaults and taking them off the list; saved layouts; the language | The settings a terminal can use (12 of them), as a picker | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
+| Vaults & settings | Switching, opening, creating vaults and taking them off the list; saved layouts; the language | The settings a terminal can use, as a picker | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
+| Git | Coloured changes, the Git panel, commit, init, remote, fetch, pull, push with progress and cancel, sign-in, merge, resolve, abort, the agent's help, the history of a file, diff tabs, every **Git: …** command of the palette, the git settings | Keys in the panel where the window has buttons; the commit message is one line; a diff wraps long lines and is side by side from 100 columns on; sign-in and identity are two prompts each; the settings are entries of the settings list | |
 | Scripts | Running a script in the sandbox, stopping it, the output tab as Markdown with links, the question before renaming, moving and trashing | Editing is the vim-style editor on the plain text (indentation kept, no syntax colours) | |
 | Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
 | Platform | Linux (run here); hangup and terminal loss save pending edits; Ctrl-z suspends (Unix); mouse clicks and the wheel; `NO_COLOR` | Windows and macOS: compiled for Windows only, run on neither (see Platform); the clipboard is OSC 52, write-only | `notesvault://` links; split panes, stacked tabs, extra windows, the menu bar, the web viewer |
@@ -217,7 +218,7 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — settings.** The settings list has the agent's: **Import from opencode**,
   endpoint kind, base URL, API key, model, **List models** (asks the endpoint and offers what
   it lists), context size, reasoning effort, **Test connection**, and what is always allowed,
-  to take back. **Agent: Suggest commit messages** in the same list turns the suggested
+  to take back. **Git: Suggest commit messages** in the same list turns the suggested
   commit message on: the Git panel then names it (`Suggested: …`), and `c` offers it in the
   prompt to change and to commit with (**Git: Suggest commit message** asks for one now).
 - **Supported — git tools and problems.** The agent's git tools ask in the same picker as
@@ -251,6 +252,39 @@ whether that is a limit of a terminal or something not built yet.
   last answer). What the model thought is not shown. A session cannot be renamed here, and
   the session's model is changed with `/model name`, not from a list. None is a limit of a
   terminal.
+
+## Git
+
+The same `notes-git` as in the window: what git does, refuses and says is the same. What
+differs is how it is shown and asked for ([git](docs/features/git.md#in-the-terminal)).
+
+- **Supported.** Everything the window's Git panel, History panel and diff tab do, and every
+  **Git: …** command of the palette (the same list in both; the entries that open a panel or
+  ask for a text are the terminal's own under the window's names).
+- **Different — keys for buttons.** The panel's actions are keys (`c`, `f`, `p`, `P`, `X`,
+  `r`, `A`, `a`; the panel names those that apply), where the window has buttons and links.
+  **Set remote…** and **Sign in…** are in the palette only, where the window's panel also has
+  a link for each. A file is marked resolved with `r` on the selected row, where the window
+  has a button on the row.
+- **Different — the commit message is one line.** `c` asks in a prompt of one line; the
+  window's field takes several lines. A longer message is made with a git tool. A suggested
+  message is one line in both.
+- **Different — prompts for dialogs.** Signing in asks for the user name and then for the
+  password or token (unseen) in two prompts, and so does git's name and e-mail address; the
+  window has one dialog for each. A problem of git and the conflicts of a merge are
+  questions answered with a key (see Agent); a long report is shown by its first 600
+  characters.
+- **Different — the diff tab.** Long lines are wrapped; the window scrolls sideways. Side by
+  side needs 100 columns for the tab and is one column in a narrower terminal, whatever is
+  set; the window's two halves scroll sideways each by itself.
+- **Different — colours.** The terminal's own 16 colours (a conflict is magenta, where the
+  window has pink). With `NO_COLOR` the letter (`M`, `A`, `!`) stands after the name in the
+  file list and the bookmarks.
+- **Different — settings.** The window has a settings page **Git**; here its three settings
+  are entries of the settings list: **Git: Show changes side by side**, **Git: Suggest
+  commit messages**, and one **Git: Forget the sign-in** for each host a sign-in is kept
+  for (the host, and whether it was refused, stand beside it). A list without sign-ins has
+  no such entry, where the window's page says that none is kept.
 
 ## Scripts
 
@@ -344,7 +378,8 @@ whether that is a limit of a terminal or something not built yet.
   here), smart quotes, smart dashes, text replacement, language (English, Deutsch), template
   folder, folder for new attachments, folder for unique notes, snapshot interval and how long
   snapshots are kept, and the seven limits of what is shown of a file and read by the agent
-  (0 = no limit). A switch turns over on `Enter`; a text or number is asked for.
+  (0 = no limit), and git's (see Git). A switch turns over on `Enter`; a text or number is
+  asked for.
 - **Not supported** (terminal limits): colour scheme, theme presets, accent colour, font size,
   zoom, the ribbon. The terminal uses its own 16 colours (`NO_COLOR` turns them off).
   **Custom hotkeys** (not built: the terminal's keys are its own table, below; the window's

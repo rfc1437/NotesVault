@@ -7,9 +7,15 @@ is built into the app: no `git` program has to be installed.
 For a vault that is in no repository nothing is coloured, and the Git panel offers to make
 it one.
 
+![The Git panel with the changed files of a vault](../images/git-panel.png)
+
 > [!note]
-> Git support is being built. The app fetches, pulls and pushes over `https://` and signs
-> in with a user name and password or a token; SSH remotes are not supported yet.
+> The app fetches, pulls and pushes over `https://` and signs in with a user name and
+> password or a token; SSH remotes are not supported. What else is left to your git tool
+> is listed under [Not in the app](#not-in-the-app).
+
+Every git action is in the [command palette](../user-interface/command-palette.md) under
+**Git: …**, and the [settings](#settings) have a page for git.
 
 ## Which vaults
 
@@ -95,7 +101,10 @@ renamed or deleted, exactly as the panel lists them. There is no staging of sing
   app cannot run the filter or the conversion, and would commit the file as it is on disk
   where git keeps a small pointer or converted text. Deleting such a file can be committed. A commit that would include such a file is refused and names it; commit
   those with your git tool, or leave them out with `.gitignore`. The panel says when a
-  repository uses LFS.
+  repository uses LFS: when the repository's own attributes (`.git/info/attributes`), the
+  `.gitattributes` at its top or one that git knows of in any folder says `filter=lfs`. (A
+  `.gitattributes` in a folder below that git was never told of is not looked at for the
+  warning; a commit is refused by it all the same.)
 - The field keeps your text while you work elsewhere, until a commit took it. Afterwards
   the panel says which commit was made.
 - Git's hooks (`pre-commit`, `commit-msg`…) are **not** run: the app does not start
@@ -121,8 +130,8 @@ While a merge is in progress, the commit [concludes it](#conclude-the-merge).
 ### A suggested message
 
 The [agent](agent.md) can suggest the message. Run **Git: Suggest commit message** from the
-command palette, or turn on **Suggest commit messages** in the settings of the AI agent to
-have one suggested by itself whenever the Git panel shows changes and the message field is
+command palette, or turn on **Suggest commit messages** in the [settings](#settings) (on
+the pages **Git** and **AI agent**; it is the same switch) to have one suggested by itself whenever the Git panel shows changes and the message field is
 empty.
 
 The suggestion is put into the message field like text you typed: change it, replace it, or
@@ -241,7 +250,7 @@ changes nothing, and leaves that to your git tool.
 | no upstream set at all | The first push sets it (`origin`, same name); a pull uses the branch of the same name at `origin` and sets it once the merge was begun |
 | `push.default` | `simple` (git's default): pushed to the branch it follows when that has the same name, refused otherwise. `upstream`: to the branch it follows. `current`: to the branch of the same name. `nothing`, `matching`: refused |
 | `branch.<name>.pushRemote`, `remote.pushDefault` | Refused when they name another remote than the one the branch follows |
-| `remote.<name>.push`, `remote.<name>.mirror` | Push refused: the app would push something else than was set up |
+| `remote.<name>.push`, `remote.<name>.mirror` | Push refused: the app would push something else than was set up. For a fetch `mirror` is not looked at, as in git itself: a fetch goes by `remote.<name>.fetch` alone (the row above), which is what refuses a mirror's rules |
 | `http.proxy` and the system's proxy | Used |
 
 A pull of a branch the remote no longer has is refused as well: what the repository still
@@ -361,7 +370,8 @@ so when it keeps it there; once a password store answers, signing in again moves
 what a remote says.
 
 **Sign out.** **Git: Sign out** in the command palette forgets the sign-in for the host of
-the vault's remote. If the password store cannot be asked at that moment (a locked
+the vault's remote. The [settings](#settings) list every host a sign-in is kept for, each
+with **Forget**: that also forgets one of another vault's remote. If the password store cannot be asked at that moment (a locked
 keyring), the app says so plainly: the sign-in could not be removed from the store and may
 still be used. The host stays listed as signed in; sign out again when the store can be
 reached. (A copy the app kept in its settings for want of a store is removed either way.)
@@ -608,6 +618,8 @@ files of the merge along.
 
 ## The history of a file
 
+![The History panel with the commits of a note](../images/git-history.png)
+
 The History panel is a view of the right sidebar: select the clock icon at its top, or run
 **Git: Show file history** from the command palette. It shows the commits that changed the
 file in the active tab, the newest first: the first line of each commit's message, and under
@@ -648,8 +660,13 @@ Lines that were added are green and marked `+`, lines that were removed red and 
 each with its line number; three unchanged lines are shown around every change, and a grey
 line (`@@ -3,7 +3,8 @@`) starts each stretch of changes with the line numbers it covers.
 
+![A diff tab in one column](../images/git-diff.png)
+
+![A diff tab side by side](../images/git-diff-split.png)
+
 - **Side by side** at the top of the tab puts what was on the left beside what is on the
-  right; **One column** goes back. The choice is remembered for all diff tabs.
+  right; **One column** goes back. The choice is remembered for all diff tabs, and is the
+  switch **Show changes side by side** of the [settings](#settings).
 - **Open file** opens the file itself. Both are in the command palette too while a diff tab
   is shown: **Git: Toggle changes side by side** and **Git: Open the file of these changes**.
 - The diff shows the file **as it is saved**, and opening it saves what you typed and had
@@ -667,6 +684,51 @@ line (`@@ -3,7 +3,8 @@`) starts each stretch of changes with the line numbers it
   every line as changed, unless git is set up to convert them.
 - Diff tabs are not kept when the app is closed. When the file is renamed, the tab of its
   uncommitted changes follows it; a tab of a commit stays with the name the file had.
+
+## Settings
+
+The page **Git** of the [settings](../user-interface/settings.md#git):
+
+![The Git page of the settings](../images/settings-git.png)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Show changes side by side | off | A [diff tab](#the-changes-of-a-file) shows what was beside what is, in two columns. Off: one column. The same as **Side by side** / **One column** in a diff tab |
+| Suggest commit messages | off | The agent is asked for a [commit message](#a-suggested-message) whenever the Git panel shows changes and no message is typed: the changed files and their diffs are sent to its endpoint. Off: only when you run **Git: Suggest commit message** |
+| Stored sign-ins | none | The hosts a [sign-in](#sign-in) is kept for (never the name or the password), and whether the remote refused it when it was last offered. **Forget** removes the sign-in of that host from the password store; the remote asks again the next time |
+
+**Forget** needs an open vault, and waits its turn like every git action: while something
+else is being done with the repository, the app says so and you select it again afterwards.
+
+## In the command palette
+
+| Command | What it does |
+| --- | --- |
+| Git: Show changes | Opens the [Git panel](#the-git-panel) |
+| Git: Show changes of current file | Opens a [diff tab](#the-changes-of-a-file) of the file shown against the last commit |
+| Git: Toggle changes side by side, Git: Open the file of these changes | In a diff tab: its two buttons |
+| Git: Show file history, Git: Show more of the file history | Opens the [History panel](#the-history-of-a-file); reads on while there is more |
+| Git: Commit… | Opens the Git panel with the cursor in the message ([Commit](#commit)) |
+| Git: Suggest commit message | Asks the agent for [a message](#a-suggested-message) now |
+| Git: Initialise repository | [Starts a repository](#start-a-repository) in a vault that has none |
+| Git: Set remote… | Asks for [the remote's address](#the-remote) |
+| Git: Fetch, Git: Pull, Git: Push, Git: Cancel | [Fetch, pull and push](#fetch-pull-and-push), and give up what is being fetched or sent |
+| Git: Sign in…, Git: Sign out | [Sign in](#sign-in) at the vault's remote, or forget that sign-in |
+| Git: Merge upstream | [Merges](#merge) the branch your branch follows |
+| Git: Mark file resolved, Git: Mark file resolved (keep conflict markers) | Marks the file shown as [settled](#conflicts) |
+| Git: Abort merge | [Aborts the merge](#abort-the-merge), after a question |
+| Git: Let the agent help with the conflicts | Starts a session of the agent [about the conflicts](#conflicts-with-the-agent) |
+| Git: Ask the agent about the last problem | Starts a chat about [what failed last](#when-something-fails) |
+
+Your name and e-mail address have no command of their own: the app asks for them when a
+commit needs them.
+
+## Not in the app
+
+Left to your git tool: switching and creating branches, staging single files or parts of
+one, discarding changes, stash, rebase, cloning, SSH remotes, git's credential helpers,
+signing in at GitHub in the browser, submodules, Git LFS, following renames in a file's
+history, and highlighting the changed words inside a line.
 
 ## In the terminal
 
@@ -691,3 +753,6 @@ by side needs a terminal at least 100 columns wide for the tab, and a narrower o
 column. Long lines are wrapped, as everywhere in the terminal. Where colours are switched off
 (`NO_COLOR`), the letter of the table stands after the name in the file list and the
 bookmarks instead: `Plan M`. In the Git panel the letter always stands before the name.
+The settings list (**Open settings**) has the same three settings as the page **Git**:
+**Git: Show changes side by side**, **Git: Suggest commit messages**, and a **Git: Forget
+the sign-in** for each host a sign-in is kept for.

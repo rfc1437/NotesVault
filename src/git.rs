@@ -607,6 +607,113 @@ impl App {
         }
     }
 
+    /// The git scenes of a `--screenshot` run (`--view git`, `git-diff`, `git-diff-split`,
+    /// `git-history`): the sample vault of the run is made a repository with two commits
+    /// and changes since, by the app's own commands — one step with each frame that finds
+    /// git at rest and the repository read as the step before left it — and then shown.
+    /// The picture is taken once this is over (`App::shot`).
+    pub(crate) fn shot_git(&mut self) {
+        const NOTE: &str = "Projects/Website relaunch.md";
+        let Some((view, step, bound)) = self.shot_git.clone() else { return };
+        let Some(root) = self.core.vault.root.clone() else { return };
+        // (the sample vault it began in, and no other: over where another vault is opened)
+        if bound.as_ref().is_some_and(|bound| *bound != root) {
+            return self.shot_git = None;
+        }
+        if self.core.git_doing().is_some() {
+            return;
+        }
+        // (how many files are changed; none: the vault is in no repository, or it is being read)
+        let (no_repo, changed) = match self.core.git.as_ref().map(|git| git.state()) {
+            Some(State::NoRepo) => (true, None),
+            Some(State::Repo(repo)) => (false, Some(repo.changes.files().len())),
+            _ => (false, None),
+        };
+        let edit = |rel: &str, was: &str, is: &str| {
+            if let Ok(text) = fs::read_to_string(root.join(rel)) {
+                let _ = fs::write(root.join(rel), text.replace(was, is));
+            }
+        };
+        match (step, changed) {
+            (0, _) if no_repo => self.run_cmd(Command::GitInit),
+            (1, Some(_)) => self.run_cmd(Command::GitIdentity { name: "Ada Example".into(), email: "ada@example.invalid".into() }),
+            (2, Some(1..)) => self.run_cmd(Command::GitCommit { message: "Add the notes of the vault".into() }),
+            (3, Some(0)) => {
+                edit(NOTE, "in under a second", "in under two seconds");
+                self.rescan();
+            }
+            (4, Some(1)) => self.run_cmd(Command::GitCommit { message: "Give the pages two seconds to load".into() }),
+            (5, Some(0)) => {
+                edit(NOTE, "calm colors", "calm colours and more white space");
+                edit(NOTE, "- finally test", "- then move the blog over\n- finally test");
+                edit("Ideas.md", "| Lake | planned |", "| Lake | booked |");
+                let _ = fs::write(root.join("Projects/Launch checklist.md"), "# Launch checklist\n\n- [ ] Backup of the old site\n- [ ] Redirects\n");
+                let _ = fs::remove_file(root.join("Archive/2025 review.md"));
+                self.rescan();
+            }
+            (6, Some(4..)) => {
+                match view.as_str() {
+                    "git-history" => (self.right, self.right_view) = (true, RightView::History),
+                    "git" => (self.right, self.right_view) = (true, RightView::Git),
+                    _ => {
+                        (self.right, self.right_view) = (view == "git-diff", RightView::Git);
+                        self.run_cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(view == "git-diff-split")));
+                        self.run_cmd(Command::GitChanges(Some(NOTE.into())));
+                    }
+                }
+                self.shot_git = None;
+            }
+            _ => return,
+        }
+        self.shot_git = self.shot_git.take().map(|(view, step, _)| (view, step + 1, Some(root)));
+        // (the frames before the picture are counted from the last step)
+        if let Some((_, frames)) = &mut self.shot {
+            *frames = 0;
+        }
+    }
+
+    /// The page of the settings that is git's: how a diff tab is laid out, whether a commit
+    /// message is suggested unasked, and the remotes a sign-in is kept for (by their hosts,
+    /// never what signs in), each with a button that forgets it.
+    pub(crate) fn git_settings_ui(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
+        use notes_core::settings::Pref;
+        let tr = crate::i18n::tr;
+        let stored = &self.core.stored;
+        let switches = [
+            (Pref::DiffSplit(!stored.diff_split), "Show changes side by side", "A diff tab shows what was beside what is, in two columns. Off: in one column, under each other."),
+            (Pref::GitSuggest(!stored.git_suggest), "Suggest commit messages", "When the Git panel shows changes and no message is typed, the changed files and what changed in them are sent to the endpoint, which answers with one line. Off: only when you ask (“Git: Suggest commit message”)."),
+        ];
+        // (each with what turning it over sets)
+        for (turned, title, desc) in switches {
+            let mut on = !matches!(turned, Pref::DiffSplit(true) | Pref::GitSuggest(true));
+            if ui.checkbox(&mut on, RichText::new(tr(title)).size(14.5)).changed() {
+                acts.push(Act::Cmd(Command::SetPref(turned)));
+            }
+            ui.add(egui::Label::new(RichText::new(tr(desc)).size(12.5).color(p.muted)).wrap());
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+        }
+        ui.label(RichText::new(tr("Stored sign-ins")).size(14.5));
+        ui.add(egui::Label::new(RichText::new(tr("The remotes a user name and a password or token are kept for, in the system's password store. Forget one, and the remote asks again.")).size(12.5).color(p.muted)).wrap());
+        ui.add_space(4.0);
+        let kept = self.core.git_signins();
+        if kept.is_empty() {
+            ui.label(RichText::new(tr("No sign-in is kept.")).color(p.muted));
+        }
+        for (host, refused) in kept {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&host).size(13.0));
+                if refused {
+                    ui.label(RichText::new(tr("not accepted when last offered")).size(12.5).color(p.muted));
+                }
+                if ui.small_button(tr("Forget")).clicked() {
+                    acts.push(Act::Cmd(Command::GitSignOut { host: Some(host.clone()) }));
+                }
+            });
+        }
+    }
+
     /// The git panel: the branch and how it stands, then the changed files by their groups.
     pub(crate) fn git_view(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;

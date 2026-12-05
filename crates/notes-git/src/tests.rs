@@ -1892,6 +1892,23 @@ fn a_first_commit_is_not_made_over_another() {
     crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
 }
 
+/// The panel's warning of Git LFS goes by every `.gitattributes` git knows of: one in a
+/// folder below the top counts as the one at the top does.
+#[test]
+fn lfs_is_seen_in_a_gitattributes_of_any_folder() {
+    let mut app = App::new("lfs-nested");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, "deep/er/.gitattributes", "*.md -filter\n");
+    write(&dir, "deep/er/Note.md", "# Note\n");
+    commit(&repo);
+    assert!(!app.read(&dir).repo().unwrap().lfs);
+    write(&dir, "deep/er/.gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+    let state = app.reread();
+    assert!(state.repo().unwrap().lfs && state.summary().iter().any(|(_, line)| line.contains("Git LFS")), "{:?}", state.summary());
+}
+
 /// A file that git keeps through a filter the app cannot run (Git LFS) is not committed as
 /// it is: the whole commit is refused, with the file named, and the panel says that the
 /// repository uses LFS.
@@ -3490,7 +3507,8 @@ fn a_transfer_holds_nothing_up_and_is_given_up() {
     assert_eq!(changes(&app.reread()), [("New.md".to_string(), Kind::Added)]);
     assert_eq!(app.core.git_doing(), Some(Doing::Fetch));
     // nothing else beside it: said
-    for command in [Command::GitPush, Command::GitPull, Command::GitFetch] {
+    // (a sign-in is not forgotten beside it either, and that is said, not dropped)
+    for command in [Command::GitPush, Command::GitPull, Command::GitFetch, Command::GitSignOut { host: Some("example.invalid".into()) }] {
         let said = app.run(command);
         assert!(said.len() == 1 && said[0].contains("Something else is being done"), "{said:?}");
     }
