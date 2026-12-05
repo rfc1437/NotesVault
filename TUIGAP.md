@@ -228,6 +228,14 @@ whether that is a limit of a terminal or something not built yet.
   (**Close**) closes it; it waits while another question, a prompt or the palette is open.
   **Git: Ask the agent about the last problem** is in the palette. The question shows the
   first 600 characters of a long report; all of it (up to 2 000) goes to the agent.
+- **Supported — merge conflicts with the agent.** A pull or merge that stops at conflicts
+  asks in a question: `y` **Let the agent help** (a new session on the agent's tab; offered
+  only where an agent is set up and a file in conflict is one it can edit), `n` **Settle
+  them myself**, `a` **Abort merge** (which asks its own question). Without an agent the
+  question says how to settle a file by hand. In the Git panel `a` asks the agent later
+  (the panel names the key while it applies); **Git: Let the agent help with the
+  conflicts** is in the palette. The window's dialog has three buttons where the terminal
+  has three keys; nothing else differs.
 - **Supported — a message while it answers.** `i` on the tab writes a message also while a
   turn runs: it waits, shown under the session, and is sent when the answer before it is
   there.
@@ -746,6 +754,7 @@ Its views: Backlinks (and unlinked mentions), Outgoing links, Tags, Outline, Git
 | `c` | Git: commit all changes (asks for the message) |
 | `r` | Git: mark the file selected as resolved |
 | `A` | Git: abort the merge (asks first) |
+| `a` | Git: let the agent help with the conflicts (while a merge is in progress) |
 | `f` | Git: fetch what the remote has |
 | `p` | Git: pull (fetch, and merge the upstream) |
 | `P` | Git: push the branch to the remote |

@@ -157,13 +157,12 @@ pub const TOOLS: [Tool; 15] = [
     },
     Tool {
         name: "git_resolve",
-        description: "Mark a file that a merge left in conflict as resolved, as it is in the vault now. Edit the conflict markers away first (with `edit`). The user is asked first.",
+        description: "Mark a file that a merge left in conflict as resolved, as it is in the vault now. Edit the conflict markers away first (with `edit`): a file that still has them is not taken. The user is asked first.",
         parameters: || {
             json!({
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "The path in the vault"},
-                    "keep_markers": {"type": "boolean", "description": "Resolve it although it still has conflict markers: only where they are meant to stay in the text"},
                 },
                 "required": ["path"],
             })
@@ -196,6 +195,12 @@ pub fn is_git(name: &str) -> bool {
     name.starts_with("git_")
 }
 
+/// What a tool is told that is asked to settle a file in conflict which is the user's
+/// alone (`notes_core::git::Merge::yours`).
+pub fn yours(rel: &Path) -> Refused {
+    format!("“{}” is in conflict and is the user's to settle: it is no text your tools take (a file that is not text, or too large, or in a folder that starts with a dot). Leave it as it is, and tell the user.", rel_str(rel))
+}
+
 /// How many commits `git_log` gives where none is asked, and at most.
 pub const LOG_COMMITS: usize = 20;
 pub const MAX_LOG_COMMITS: usize = 200;
@@ -218,7 +223,9 @@ pub enum GitCall {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitChange {
     Commit { message: String },
-    Resolve { rel: PathBuf, keep_markers: bool },
+    /// (never a file that still has the marks of a conflict in it: that is the user's
+    /// own to say, with a command of theirs)
+    Resolve { rel: PathBuf },
     AbortMerge,
     Fetch,
     Pull,
@@ -263,8 +270,8 @@ impl GitChange {
         use notes_core::command::Command;
         match self {
             GitChange::Commit { message } => Command::GitCommit { message: message.clone() },
-            GitChange::Resolve { rel, keep_markers } => Command::GitResolve { rel: Some(rel.clone()), anyway: *keep_markers },
-            GitChange::AbortMerge => Command::GitAbortMerge,
+            GitChange::Resolve { rel } => Command::GitResolve { rel: Some(rel.clone()), anyway: false },
+            GitChange::AbortMerge => Command::GitAbortMerge { expect: None },
             GitChange::Fetch => Command::GitFetch,
             GitChange::Pull => Command::GitPull,
             GitChange::Push => Command::GitPush,
@@ -277,8 +284,7 @@ impl GitChange {
         match self {
             GitChange::Commit { .. } => tr("Commit all changes of the vault").to_string(),
             // (a name is the repository's to choose: what would not be seen in it is written out)
-            GitChange::Resolve { rel, keep_markers: false } => tr("Mark “{}” as resolved").replace("{}", &notes_core::i18n::visible(&rel_str(rel))),
-            GitChange::Resolve { rel, keep_markers: true } => tr("Mark “{}” as resolved, with its conflict markers").replace("{}", &notes_core::i18n::visible(&rel_str(rel))),
+            GitChange::Resolve { rel } => tr("Mark “{}” as resolved").replace("{}", &notes_core::i18n::visible(&rel_str(rel))),
             GitChange::AbortMerge => tr("Abort the merge").to_string(),
             GitChange::Fetch => tr("Fetch from the remote").to_string(),
             GitChange::Pull => tr("Pull: fetch from the remote, and merge").to_string(),
@@ -332,14 +338,7 @@ pub fn plan_git(name: &str, args: &Map<String, Value>) -> Option<Result<GitCall,
                 GitCall::Read(Query::Log { rel, skip: opt_count(args, "skip")?.unwrap_or(0).min(MAX_LOG_SKIP), count: opt_count(args, "limit")?.unwrap_or(LOG_COMMITS).clamp(1, MAX_LOG_COMMITS) })
             }
             "git_commit" => GitCall::Change(GitChange::Commit { message: text_arg(args, "message")?.trim().to_string() }),
-            "git_resolve" => {
-                let keep_markers = match args.get("keep_markers") {
-                    None | Some(Value::Null) => false,
-                    Some(Value::Bool(keep)) => *keep,
-                    Some(_) => return Err("The argument “keep_markers” must be true or false.".into()),
-                };
-                GitCall::Change(GitChange::Resolve { rel: git_rel_arg(text_arg(args, "path")?)?, keep_markers })
-            }
+            "git_resolve" => GitCall::Change(GitChange::Resolve { rel: git_rel_arg(text_arg(args, "path")?)? }),
             "git_abort_merge" => GitCall::Change(GitChange::AbortMerge),
             "git_fetch" => GitCall::Change(GitChange::Fetch),
             "git_pull" => GitCall::Change(GitChange::Pull),
@@ -361,6 +360,9 @@ pub fn git_outcome(outcome: &notes_core::git::Outcome) -> Result<String, Refused
         Outcome::Committed { short, note: Some(note), .. } => Ok(line(format!("Committed: {short}. {note}"))),
         Outcome::NeedsIdentity { .. } => Err(line("Not committed yet: git does not know the user's name and e-mail address. The app is asking the user for them now, and makes the commit once they are given. Do not try again: tell the user, and wait for them.".into())),
         Outcome::Failed(_, Problem::NeedsAuth { host, .. }) => Err(line(format!("Not done: the remote “{host}” asks to sign in. The app is asking the user to sign in now, and does this again once they have. You cannot sign in for them: tell the user, and wait for them."))),
+        // (a file that still has the marks of a conflict: the model settles it, or asks —
+        // taking it with its marks is the user's alone to say)
+        Outcome::Failed(doing @ notes_core::git::Doing::Resolve, problem) => Err(line(format!("{} {} You cannot mark a file as resolved while it has conflict markers: edit them away, or ask the user — only they can keep them, with their own command.", notes_core::i18n::tr(notes_core::git::failure_title(*doing)), problem.text()))),
         Outcome::Failed(doing, problem) => Err(line(format!("{} {}", notes_core::i18n::tr(notes_core::git::failure_title(*doing)), problem.text()))),
         Outcome::PushRejected | Outcome::Cancelled => Err(line(outcome.told().unwrap_or_default())),
         Outcome::Conflicts { files } => Ok(line(format!("The merge stopped: {files} files are in conflict (git_status lists them). For each: read its three sides with git_show, edit the file so that it holds what it should and no conflict markers, then git_resolve it. When none is left in conflict, git_commit concludes the merge."))),
@@ -844,8 +846,11 @@ mod tests {
         assert_eq!(plan("git_log", json!({"path": "a.md", "skip": 5, "limit": 100_000})), Ok(GitCall::Read(Query::Log { rel: Some("a.md".into()), skip: 5, count: MAX_LOG_COMMITS })));
         assert_eq!(plan("git_log", json!({"skip": u64::MAX, "limit": u64::MAX})), Ok(GitCall::Read(Query::Log { rel: None, skip: MAX_LOG_SKIP, count: MAX_LOG_COMMITS })));
         assert_eq!(plan("git_status", json!({})), Ok(GitCall::Read(Query::Status { last: None })));
-        assert_eq!(plan("git_resolve", json!({"path": "a.md", "keep_markers": true})), Ok(GitCall::Change(GitChange::Resolve { rel: "a.md".into(), keep_markers: true })));
-        assert!(plan("git_resolve", json!({"path": "a.md", "keep_markers": "yes"})).is_err() && plan("git_commit", json!({})).is_err() && plan("git_config", json!({})).is_err());
+        // (a file with the marks of a conflict in it is not the model's to mark: what it
+        // says of that is not listened to)
+        assert_eq!(plan("git_resolve", json!({"path": "a.md", "keep_markers": true})), Ok(GitCall::Change(GitChange::Resolve { rel: "a.md".into() })));
+        assert!(!(TOOLS.iter().find(|tool| tool.name == "git_resolve").unwrap().parameters)().to_string().contains("keep_markers"));
+        assert!(plan("git_commit", json!({})).is_err() && plan("git_config", json!({})).is_err());
         assert!(plan_git("read", &Map::new()).is_none());
         // every tool of git's that is offered is one that is planned, and none signs in
         // or sets git up
@@ -864,10 +869,10 @@ mod tests {
         use crate::Change;
         use notes_core::command::Command;
         use notes_core::git::{Doing, Outcome, Problem};
-        let all = [GitChange::Commit { message: "m".into() }, GitChange::Resolve { rel: "a.md".into(), keep_markers: false }, GitChange::AbortMerge, GitChange::Fetch, GitChange::Pull, GitChange::Push];
+        let all = [GitChange::Commit { message: "m".into() }, GitChange::Resolve { rel: "a.md".into() }, GitChange::AbortMerge, GitChange::Fetch, GitChange::Pull, GitChange::Push];
         assert_eq!(all.iter().map(GitChange::kinds).collect::<Vec<_>>(), [vec![Change::Git], vec![Change::Git], vec![], vec![Change::GitRemote], vec![Change::GitRemote], vec![Change::GitRemote]]);
         assert!(Change::Git.lasting() && !Change::GitRemote.lasting() && Change::ALL.contains(&Change::Git) && Change::ALL.contains(&Change::GitRemote));
-        assert!(matches!(all[0].command(), Command::GitCommit { message } if message == "m") && matches!(all[2].command(), Command::GitAbortMerge) && matches!(all[5].command(), Command::GitPush));
+        assert!(matches!(all[0].command(), Command::GitCommit { message } if message == "m") && matches!(all[2].command(), Command::GitAbortMerge { expect: None }) && matches!(all[5].command(), Command::GitPush));
         assert!(all.iter().all(|change| !change.what().is_empty() && !change.detail().is_empty()) && all[2].detail().contains("is lost"));
 
         let done = |outcome: Outcome| git_outcome(&outcome);

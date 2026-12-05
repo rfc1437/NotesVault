@@ -49,6 +49,8 @@ pub trait Host: std::any::Any {
     fn send(&mut self, core: &mut Core, text: String, note: Option<std::path::PathBuf>, line: Option<usize>, selection: String);
     /// A message can be sent: an endpoint is set up, and not known to be out of reach.
     fn ready(&self) -> bool;
+    /// An endpoint is set up, whether it can be reached or not.
+    fn set_up(&self) -> bool;
     /// Stop the turn that runs.
     fn stop(&mut self);
     /// Keep now what was said and is not kept yet, with no later try to wait for (the app

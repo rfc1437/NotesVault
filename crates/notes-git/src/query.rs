@@ -25,6 +25,8 @@ pub(crate) fn answer(folder: &Path, query: &Query, most: usize, cancel: &AtomicB
     match query {
         Query::Status { last } => Ok(notes_core::git::told_to_agent(&repo::state(folder).state, last.as_deref(), most)),
         Query::Commit { message } => commit_asked(folder, message),
+        Query::Standing => repo::standing(folder).map(|stands| stood(&stands)).map_err(|problem| problem.text()),
+        Query::Settleable { rel } => repo::in_conflict(folder, rel).map(|conflict| conflict.map_or("", |yours| if yours { "yours" } else { "conflict" }).to_string()).map_err(|problem| problem.text()),
         Query::Diff { rel, rev } => diff(folder, rel, rev.as_deref(), most),
         Query::Log { rel, skip, count } => Ok(log(folder, rel.as_deref(), *skip, *count, cancel)),
         Query::Show { rel, rev } => show(folder, rel, rev.as_deref(), most),
@@ -38,11 +40,32 @@ const BACK: u32 = 1000;
 /// as the repository is read at this moment (what was typed is saved before this is
 /// asked) and whether it concludes a merge, on a line; then its message as it would be.
 fn commit_asked(folder: &Path, message: &str) -> Result<String, String> {
+    // Where the repository stands is read first, and once more when all that is said of
+    // the commit is gathered: what is said is of the repository as it stood at the
+    // first, and is given only where it stands so still (a merge given up while its files
+    // were counted would have "it concludes the merge" said of a repository with none).
+    let stands = repo::standing(folder).map_err(|problem| problem.text())?;
     let (repo, ..) = repo::place(folder).map_err(|problem| problem.text())?;
     let (message, merging) = repo::message_of(&repo, message).map_err(|problem| problem.text())?;
     drop(repo);
-    let files = repo::state(folder).state.repo().map_or(0, |repo| repo.changes.files().len());
-    Ok(format!("{files} {}\n{message}", u8::from(merging)))
+    // (a repository whose changes cannot be read just now has not none of them: nothing
+    // is asked of the user with a number that is not known)
+    let files = match repo::state(folder).state {
+        notes_core::git::State::Repo(repo) => repo.changes.files().len(),
+        _ => return Err("The changes of the repository could not be read just now (another program may be at work on it), so nothing was committed and the user was not asked. Try again.".into()),
+    };
+    repo::between(folder, "commit asked");
+    if repo::standing(folder).map_err(|problem| problem.text())? != stands || merging != stands.merge.is_some() {
+        return Err("The repository changed while the commit was being prepared (another program is at work on it). Look at git_status, and ask again.".into());
+    }
+    Ok(format!("{files} {}\n{}\n{message}", u8::from(merging), stood(&stands)))
+}
+
+/// Where a repository stands, as `Query::Standing` writes it: the branch checked out, the
+/// commit checked out and the commit that is merged in, a line each, empty for one there
+/// is not.
+fn stood(stands: &notes_core::git::Standing) -> String {
+    format!("{}\n{}\n{}", stands.branch.as_deref().unwrap_or_default(), stands.head.as_deref().unwrap_or_default(), stands.merge.as_deref().unwrap_or_default())
 }
 
 /// Whether `rev` names a commit in one of the ways that are taken: its name in hex (in

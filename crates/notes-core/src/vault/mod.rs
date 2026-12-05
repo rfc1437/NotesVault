@@ -25,7 +25,7 @@ mod write;
 
 pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
 pub use read::SearchLines;
-pub use recover::Spare;
+pub use recover::{Keeping, Spare};
 
 /// For `Vault::made_of`.
 pub const ALIASES: usize = 0;

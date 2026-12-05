@@ -258,6 +258,9 @@ impl App {
                 }
                 if repo.merging {
                     said.push((Tone::Muted, tr("r: mark resolved · A: abort merge · c: conclude").to_string()));
+                    if self.git_agent_can_help() {
+                        said.push((Tone::Muted, tr("a: ask the agent to help with the conflicts").to_string()));
+                    }
                 } else if !repo.changes.is_empty() {
                     said.push((Tone::Muted, tr("c: commit").to_string()));
                     // (quiet: the message the agent suggests, which `c` offers to change

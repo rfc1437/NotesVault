@@ -219,7 +219,7 @@ fn write(dir: &Path, rel: &str, text: &str) {
 
 /// A repository as it is read where nothing is changed and no remote is followed.
 fn clean(root: PathBuf, prefix: &str, branch: Option<&str>) -> Repo {
-    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, remote_host: None, lfs: false, merging: false, conflicts_outside: vec![], changes: Changes::default() }
+    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, remote_host: None, lfs: false, merging: false, merge: None, head: None, stale: false, conflicts_outside: vec![], changes: Changes::default() }
 }
 
 /// As `clean`, with the note every vault of a test has, which git was never told of.
@@ -269,7 +269,7 @@ fn a_vault_that_is_a_repository_tells_its_branch() {
     repo.set_head_detached(first).unwrap();
     app.refresh();
     assert_eq!(*app.state(), on_trunk, "nothing was read yet");
-    assert_eq!(app.settle(), State::Repo(Box::new(clean(root, "", None))));
+    assert_eq!(app.settle(), State::Repo(Box::new(Repo { head: Some(first.to_string()), ..clean(root, "", None) })));
 }
 
 /// A vault in a folder of a larger repository is told with where it is in that.
@@ -306,7 +306,7 @@ fn a_reading_of_an_earlier_visit_is_not_told() {
     let earlier = app.git().visit;
     assert_eq!(app.read(&plain), State::NoRepo);
     // (as if the worker had told it only now: before the app looked at the vault again, and after)
-    let late = || Done::Status { visit: earlier, serial: 0, read: crate::repo::Read { state: State::NoRepo, watch: vec![], head: None } };
+    let late = || Done::Status { visit: earlier, serial: 0, read: crate::repo::Read { state: State::NoRepo, watch: vec![], head: None, passing: false } };
     app.open(&versioned);
     app.git().take(late(), || {});
     assert_eq!(*app.state(), State::Unknown, "that was read before the vault was left");
@@ -1586,9 +1586,9 @@ fn a_commit_that_cannot_be_made_changes_nothing() {
     std::fs::remove_file(dir.join(".git/CHERRY_PICK_HEAD")).unwrap();
     assert!(index() == staged && repo.head().unwrap().target() == Some(first), "nothing was staged, nothing committed");
 
-    // asked twice while it is made: made once
+    // asked twice while it is made: made once — and the second asking is told why not
     assert_eq!(app.commit("once"), [""; 0]);
-    assert_eq!(app.commit("twice"), [""; 0]);
+    assert_eq!(app.commit("twice"), ["The commit was not made. Something else is being done with the repository. Try again when it is finished."]);
     app.settle();
     let Outcome::Committed { id, .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
     app.settle();
@@ -2642,7 +2642,7 @@ fn a_merge_that_is_given_up_leaves_the_last_commit() {
     let mut app = App::new("merge-abort");
     let (dir, repo, ours, _) = two_sides(&app, "V", "V");
     app.read(&dir);
-    let said = app.refused(Command::GitAbortMerge, Doing::Abort);
+    let said = app.refused(Command::GitAbortMerge { expect: None }, Doing::Abort);
     assert!(said.contains("No merge is in progress"), "{said}");
     let before = on_disk(&dir, &[".git"]);
 
@@ -2657,7 +2657,7 @@ fn a_merge_that_is_given_up_leaves_the_last_commit() {
     write(&dir, "Note.md", "# Note\n\nhalf settled\n");
     assert_eq!(app.done(Command::GitResolve { rel: Some("Note.md".into()), anyway: false }, Doing::Resolve), Outcome::Resolved { rel: "Note.md".into() });
 
-    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(app.done(Command::GitAbortMerge { expect: None }, Doing::Abort), Outcome::Aborted);
     let mut kept = before.clone();
     kept.extend([("Both.md".to_string(), b"# Mine now\n".to_vec()), ("Mine.md".to_string(), b"# Mine\n".to_vec()), ("deep/Mine.md".to_string(), b"# Mine\n".to_vec())]);
     kept.sort();
@@ -2751,6 +2751,9 @@ fn a_merge_waits_for_who_makes_it() {
     app.read(&dir);
     assert_eq!(app.merged(), Outcome::NeedsIdentity { name: String::new(), email: String::new() });
     assert!(repo.head().unwrap().target() == Some(ours) && !dir.join("Theirs.md").exists());
+    // (what the repository knows of the upstream moves on while they are asked, as by a
+    // fetch in the background: the merge is of the commit it was asked for)
+    fetched(&repo, theirs(&repo, their, &[("Newer.md", Some("# Newer\n"))]));
 
     app.run(Command::GitIdentity { name: "Ann".into(), email: "ann@example.invalid".into() });
     assert_eq!(app.core.git_doing(), Some(Doing::Identity));
@@ -2761,7 +2764,7 @@ fn a_merge_waits_for_who_makes_it() {
     app.settle();
     let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
     assert_eq!((made.author().name(), made.parent_ids().collect::<Vec<_>>()), (Ok("Ann"), vec![ours, their]));
-    assert!(dir.join("Theirs.md").exists() && changes(app.state()).is_empty());
+    assert!(dir.join("Theirs.md").exists() && !dir.join("Newer.md").exists() && changes(app.state()).is_empty());
 }
 
 /// The merge of a vault that is a folder of a larger repository is of all of that: what
@@ -2844,7 +2847,7 @@ fn a_merge_that_was_interrupted_is_gone_on_with() {
     install(&mut app.core);
     let state = app.read(&dir);
     assert!(state.repo().unwrap().merging && changes(&state).iter().filter(|(_, kind)| *kind == Kind::Conflicted).count() == 2, "{state:?}");
-    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(app.done(Command::GitAbortMerge { expect: None }, Doing::Abort), Outcome::Aborted);
     assert!(on_disk(&dir, &[".git"]) == before && repo.state() == git2::RepositoryState::Clean && changes(app.state()).is_empty());
 
     assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
@@ -2958,7 +2961,7 @@ fn an_open_note_is_read_again_after_a_merge() {
     app.settle();
     assert_eq!(app.merged(), Outcome::Conflicts { files: 2 });
     assert!(shown(&app).1.is_some_and(|text| text.contains("<<<<<<<")) && shown(&app).2);
-    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(app.done(Command::GitAbortMerge { expect: None }, Doing::Abort), Outcome::Aborted);
     assert_eq!(shown(&app), (Tab::Note("Note.md".into()), Some("# Note\n\nours\n".to_string()), true));
 }
 
@@ -3008,7 +3011,7 @@ fn a_merge_writes_no_file_that_holds_something_of_the_users() {
     assert_eq!(app.merged(), Outcome::Conflicts { files: 1 });
     assert_eq!(std::fs::read_to_string(work.join("Shared.md")).unwrap(), "personal\n");
     assert_eq!(std::fs::read_to_string(work.join("Outside.md")).unwrap(), "theirs\n");
-    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(app.done(Command::GitAbortMerge { expect: None }, Doing::Abort), Outcome::Aborted);
     assert_eq!(std::fs::read_to_string(work.join("Shared.md")).unwrap(), "personal\n");
     assert_eq!((std::fs::read_to_string(work.join("Outside.md")).unwrap().as_str(), std::fs::read_to_string(dir.join("Note.md")).unwrap().as_str()), ("base\n", "# Note\n\nours\n"));
     assert!(repo.state() == git2::RepositoryState::Clean && repo.head().unwrap().target() == Some(ours) && changes(app.state()).is_empty());
@@ -3061,12 +3064,12 @@ fn a_merge_that_is_given_up_follows_no_link_and_puts_back_names_and_modes() {
     // with a file in it at the place of a file, a file at the place of a folder on the way.
     std::fs::remove_file(dir.join("Moved.md")).unwrap();
     write(&dir, "Moved.md/precious", "the user's\n");
-    let Outcome::Failed(Doing::Abort, problem) = app.done(Command::GitAbortMerge, Doing::Abort) else { panic!("{:?}", app.outcome()) };
+    let Outcome::Failed(Doing::Abort, problem) = app.done(Command::GitAbortMerge { expect: None }, Doing::Abort) else { panic!("{:?}", app.outcome()) };
     assert!(problem.text().contains("Moved.md"), "{problem:?}");
     assert!(dir.join("Moved.md/precious").exists() && repo.state() == git2::RepositoryState::Merge, "nothing was changed");
     std::fs::remove_dir_all(dir.join("Moved.md")).unwrap();
 
-    assert_eq!(app.done(Command::GitAbortMerge, Doing::Abort), Outcome::Aborted);
+    assert_eq!(app.done(Command::GitAbortMerge { expect: None }, Doing::Abort), Outcome::Aborted);
     assert_eq!(std::fs::read_to_string(elsewhere.join("Brought.md")).unwrap(), "not the merge's\n");
     assert!(dir.join("Left.md").exists() && !dir.join("Moved.md").exists() && !runs(&dir));
     // (the link is the user's, and stays: nothing else is left of the merge)
@@ -3705,6 +3708,22 @@ fn a_pull_is_held_to_what_it_was_asked_for() {
     // pulled: merged, and followed from now on
     assert!(matches!(app.remotely(Command::GitPull, Doing::Pull), Outcome::FastForwarded { .. }));
     assert_eq!(follows(&repo), (Some("origin".to_string()), Some("refs/heads/trunk".to_string())));
+    // another program commits on the branch while the remote is fetched (nothing of the
+    // files is changed by it): what was fetched is not merged into a commit nobody asked
+    // to pull into
+    pushed_by_another(&bare, &[("Later.md", Some("# Later\n"))]);
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    reached.recv().unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    let beside = repo.commit(Some("HEAD"), &who(), &who(), "by another program", &head.tree().unwrap(), &[&head]).unwrap();
+    go.send(()).unwrap();
+    changed(&mut app);
+    assert!(repo.refname_to_id("refs/heads/trunk").unwrap() == beside && repo.state() == git2::RepositoryState::Clean && !dir.join("Later.md").exists());
+    app.reread();
+    // (asked again, of the repository as it is now: merged)
+    assert!(matches!(app.remotely(Command::GitPull, Doing::Pull), Outcome::Merged { .. }), "{:?}", app.outcome());
+    assert!(dir.join("Later.md").exists());
     // the branch is told to follow another while the remote is fetched
     let their = pushed_by_another(&bare, &[("More.md", Some("# More\n"))]);
     bare.branch("side", &bare.find_commit(first).unwrap(), false).unwrap();
@@ -3930,7 +3949,9 @@ fn a_pull_that_waits_for_who_merges_goes_on_as_it_was_asked() {
     repo.branch("other", &repo.find_commit(first).unwrap(), true).unwrap().set_upstream(Some("origin/trunk")).unwrap();
     repo.set_head("refs/heads/other").unwrap();
     let Outcome::Failed(Doing::Pull, problem) = who(&mut app, "Ann") else { panic!("{:?}", app.outcome()) };
-    assert!(problem.text().contains("changed meanwhile") && problem.text().contains("Nothing was merged"), "{problem:?}");
+    // (held to where the repository stood when the pull was asked for: another branch is
+    // checked out, and nothing is done)
+    assert!(problem.text().contains("not as it was when this was asked for") && problem.text().contains("nothing was done"), "{problem:?}");
     assert_eq!((repo.refname_to_id("refs/heads/other").unwrap(), repo.refname_to_id("refs/heads/trunk").unwrap(), repo.refname_to_id("refs/remotes/origin/trunk").unwrap()), (first, ours, their));
     assert!(repo.state() == git2::RepositoryState::Clean && !dir.join("More.md").exists());
 }
@@ -4083,6 +4104,17 @@ fn a_sign_in_is_kept_and_what_waited_for_it_is_done() {
     assert_eq!(app.remotely(Command::GitPush, Doing::Push), unsigned(Doing::Push));
     // and the push that waits is the one that is done once they sign in
     assert!(matches!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Pushed { .. } | Outcome::NothingToPush), "{:?}", app.outcome());
+    // A pull of the user's own that waited for a sign-in is asked anew once they sign in:
+    // of the same remote and branch, into the branch as it stands then — a commit made
+    // while the dialog was open is what it merges into, with all a pull looks at first.
+    // (Only what the agent was allowed is held to the commit it was allowed for.)
+    assert_eq!(app.remotely(Command::GitSignOut { host: None }, Doing::SignOut), Outcome::SignedOut { host: host.clone() });
+    assert_eq!(app.remotely(Command::GitPull, Doing::Pull), unsigned(Doing::Pull));
+    write(&dir, "Meanwhile.md", "# Meanwhile\n");
+    let made = commit(&repo);
+    app.reread();
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::UpToDate);
+    assert!(repo.head().unwrap().target() == Some(made) && changes(app.state()).is_empty());
     // without a password there is nothing to keep
     let said = app.run(Command::GitSignIn { host: None, user: "ann".into(), secret: Default::default() });
     assert!(said.len() == 1 && said[0].contains("password or token is needed"), "{said:?}");

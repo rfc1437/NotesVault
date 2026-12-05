@@ -46,6 +46,17 @@ fn recovery_of(root: &Path) -> Option<PathBuf> {
     crate::vaults::kept_of(root)
 }
 
+/// What came of keeping a snapshot that was asked for (`Vault::keep_snapshot`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keeping {
+    /// the file recovery has it
+    Kept,
+    /// snapshots are switched off: none is wanted
+    Off,
+    /// one is wanted, and could not be kept
+    Failed,
+}
+
 impl Vault {
     /// Where the snapshots of this vault are kept, in the app's data folder
     /// (`settings::data_dir`): named after the path the vault is kept under (`root`, the same
@@ -179,6 +190,18 @@ impl Vault {
         }
         let at = self.snap_write(&dir, rel, text)?;
         self.snap_found(rel, &at, text).then_some(at)
+    }
+
+    /// Keep `text` — what the note at `rel` holds now — as a snapshot of it, whenever the
+    /// last one was made: before something replaces that text which the user did not type
+    /// (the agent settling a merge conflict in it), so that the file recovery has it.
+    /// What came of it (`Keeping`): where one is wanted and could not be kept so that the
+    /// file recovery finds it again, the caller does not go on to replace the text.
+    pub fn keep_snapshot(&self, rel: &Path, text: &str) -> Keeping {
+        if !self.config.snapshots {
+            return Keeping::Off;
+        }
+        if self.snap_kept(rel, text.as_bytes()).is_some() { Keeping::Kept } else { Keeping::Failed }
     }
 
     /// Keep a copy of the note every few minutes while it is edited (`Config::snap_minutes`),

@@ -87,11 +87,16 @@ pub enum Question {
     /// put the snapshot `snap` (made at `ts`) in place of the note `rel`: the text `shown`,
     /// what the user saw of it when asked, and only that
     Restore { rel: PathBuf, snap: PathBuf, ts: i64, shown: Rc<String> },
-    /// give up the merge that is going on
-    AbortMerge,
+    /// give up the merge that is going on: the one that went on when this was asked
+    /// (`expect`: where the repository stood then) — and no other
+    AbortMerge { expect: Option<notes_core::git::Standing> },
     /// git could not do something (`Effect::GitProblem`: what was being done, why not):
     /// ask the agent about it (yes), or close this (no)
     GitProblem { title: String, detail: String },
+    /// a merge stopped at conflicts (`Effect::GitConflicts`): let the agent help (yes),
+    /// settle them by hand (no), or give the merge up (`a`, which asks once more).
+    /// `merge`: which merge it is asked about (`Conflicts::merge`) — and of no other
+    GitConflicts { merge: String },
 }
 
 /// Where an entry of a sidebar list leads.
@@ -250,6 +255,11 @@ pub struct App {
     /// git could not do something while the user was at something else (another question,
     /// the palette): they are told once that is over — (what was being done, why not)
     pub git_problem_due: Option<(String, String)>,
+    /// a merge stopped at conflicts, and the repository was not read with it yet
+    pub git_conflicts_due: bool,
+    /// the merge that stopped so (`Conflicts::merge`): asked about once nothing else is
+    /// asked — while it is that merge that is going on, and not once it is over
+    pub git_conflicts_for: Option<String>,
     /// the search of the left sidebar, whether it is typed into, the result selected
     pub search: Field,
     pub search_typing: bool,
@@ -377,6 +387,8 @@ impl App {
             git_asked_at: 0,
             git_sign_in_due: None,
             git_problem_due: None,
+            git_conflicts_due: false,
+            git_conflicts_for: None,
             search: Field::default(),
             search_typing: false,
             search_sel: 0,
@@ -1267,6 +1279,15 @@ impl App {
                 if a == Act::Confirm(true) && matches!(q, Question::GitProblem { .. }) && !self.core.agent.as_ref().is_some_and(|agent| agent.ready()) {
                     return;
                 }
+                // (conflicts: the agent's help only where there is an agent, and a file it
+                // can settle; the merge is given up by a question of its own)
+                if matches!(q, Question::GitConflicts { .. }) {
+                    match a {
+                        Act::Confirm(true) if !self.git_agent_can_help() => return,
+                        Act::GitAbort => return self.overlay = Some(Overlay::Ask(Question::AbortMerge { expect: self.git_standing() })),
+                        _ => {}
+                    }
+                }
                 if matches!(a, Act::Confirm(_) | Act::Escape) {
                     self.overlay = None;
                 }
@@ -1274,8 +1295,9 @@ impl App {
                     match q {
                         Question::RemoveProp(rel, key) => self.run(Command::SetProperty { rel, key, value: None }),
                         Question::Restore { rel, snap, ts, shown } => self.restore(rel, snap, ts, &shown),
-                        Question::AbortMerge => self.run(Command::GitAbortMerge),
+                        Question::AbortMerge { expect } => self.run(Command::GitAbortMerge { expect }),
                         Question::GitProblem { title, detail } => self.run(Command::GitChat { about: Some((title, detail)) }),
+                        Question::GitConflicts { .. } => self.run(Command::GitConflictChat),
                     }
                 }
                 return;
@@ -1470,7 +1492,7 @@ impl App {
             // (never given up without the question: it is the one thing that takes something
             // away. Where no merge is known of, that is said, and git is asked nothing: one
             // that another program began since the repository was read is not given up unseen)
-            Act::GitAbort if self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => self.overlay = Some(Overlay::Ask(Question::AbortMerge)),
+            Act::GitAbort if self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => self.overlay = Some(Overlay::Ask(Question::AbortMerge { expect: self.git_standing() })),
             Act::GitAbort => self.note(tr("No merge is in progress.").to_string()),
             Act::GitSignIn => match self.core.git_remote_host() {
                 Some(host) => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(host), field: Field::default(), error: None })),
@@ -2515,6 +2537,40 @@ impl App {
             self.overlay = Some(Overlay::Ask(Question::GitProblem { title, detail }));
             self.dirty = true;
         }
+        // (a merge that stopped at conflicts — and is going on still: one that was
+        // concluded or given up meanwhile asks nothing)
+        // (asked once the repository is read with that merge in it — which is a moment
+        // after the merge stopped —, and not at all once git did something else since)
+        // (it is asked about the merge it stopped in, known by the commit that is merged
+        // in: not about another one that goes on later, and not once it is over — by a
+        // commit, by giving it up, here or with another program)
+        let going = self.core.git_conflicts().map(|conflicts| conflicts.merge);
+        if self.git_conflicts_due {
+            let stopped = matches!(self.core.git_outcome(), Some((_, notes_core::git::Outcome::Conflicts { .. })));
+            if !stopped || going.is_some() {
+                (self.git_conflicts_due, self.git_conflicts_for) = (false, going.clone().filter(|_| stopped));
+            }
+        }
+        if self.git_conflicts_for.is_some() && self.git_conflicts_for != going {
+            self.git_conflicts_for = None;
+        }
+        // (and so is the question whether to give a merge up: about the repository as it
+        // stood when it was asked — the merge, and the branch and commit it is made into)
+        let other = match &self.overlay {
+            Some(Overlay::Ask(Question::GitConflicts { merge })) => Some(merge) != going.as_ref(),
+            Some(Overlay::Ask(Question::AbortMerge { expect: Some(expect) })) => going.is_none() || Some(expect) != self.git_standing().as_ref(),
+            _ => false,
+        };
+        if other {
+            self.overlay = None;
+            self.dirty = true;
+        }
+        if self.overlay.is_none()
+            && let Some(merge) = self.git_conflicts_for.take()
+        {
+            self.overlay = Some(Overlay::Ask(Question::GitConflicts { merge }));
+            self.dirty = true;
+        }
         // a diff tab is in sight: what it shows is read for it, and again once the file or
         // the repository changed; and what was read for a tab that is closed is let go
         if let Tab::Diff { rel, rev } = self.core.ws.tab()
@@ -2575,6 +2631,17 @@ impl App {
         (self.core.vault.made_from(), self.docs_seen, self.docs.changes + notes_script::scripts(&self.core).map_or(0, |s| s.runs.iter().map(|r| r.rev).sum::<u64>()))
     }
 
+    /// Where the repository stands, as it is known: what a question about it is bound to.
+    pub fn git_standing(&self) -> Option<notes_core::git::Standing> {
+        self.core.git.as_ref().and_then(|git| git.state().repo()).map(|repo| repo.standing())
+    }
+
+    /// Whether the agent can be asked to help with the conflicts of the merge that is
+    /// going on: one is set up, and a file among them is one its tools take.
+    pub fn git_agent_can_help(&self) -> bool {
+        self.core.agent.as_ref().is_some_and(|agent| agent.ready()) && self.core.git_conflicts().is_some_and(|conflicts| !conflicts.files.is_empty())
+    }
+
     /// Take in what came of a call of the core, in the order it happened: what is shown beside
     /// the core follows it. Every effect is named, so a new one is not passed over.
     pub fn take_in(&mut self, fx: Vec<Effect>) {
@@ -2587,6 +2654,7 @@ impl App {
                 // (asked once nothing else is: `tick`. The last one there was, where more
                 // than one came meanwhile.)
                 Effect::GitProblem { title, detail } => self.git_problem_due = Some((title, detail)),
+                Effect::GitConflicts => self.git_conflicts_due = true,
                 Effect::SettingsError(msg) => self.msg = Some(Msg { text: msg, error: true, file: None, until: None, settings: true }),
                 Effect::Written(rel) => {
                     if self.msg.as_ref().is_some_and(|m| m.file.as_deref() == Some(rel.as_path())) {
@@ -2672,8 +2740,8 @@ impl App {
                     // (and who was to be asked to sign in was asked for the last one's remote)
                     self.git_sign_in_due = None;
                     // (nor is a problem of its repository told, or asked about, here)
-                    self.git_problem_due = None;
-                    if matches!(&self.overlay, Some(Overlay::Ask(Question::GitProblem { .. }))) {
+                    (self.git_problem_due, self.git_conflicts_due, self.git_conflicts_for) = (None, false, None);
+                    if matches!(&self.overlay, Some(Overlay::Ask(Question::GitProblem { .. } | Question::GitConflicts { .. }))) {
                         self.overlay = None;
                     }
                     // (the message that was typed or suggested was for its repository)

@@ -15,6 +15,11 @@ pub(crate) struct Read {
     pub(crate) watch: Vec<PathBuf>,
     /// the commit that is checked out, by its name; none: there is none yet
     pub(crate) head: Option<String>,
+    /// the repository is there and was opened, and reading how it stands failed (`state`
+    /// is `State::Failed`): something was in the way for a moment — a file that was being
+    /// written while it was read —, or will be until somebody mends it. What was known
+    /// before stays known, and it is read again (`crate::Git::take`).
+    pub(crate) passing: bool,
 }
 
 /// How the repository of the vault in `folder` stands.
@@ -23,12 +28,32 @@ pub(crate) fn state(folder: &Path) -> Read {
     // (the vault may be a folder of a larger repository: looked for upwards)
     let repo = match Repository::discover(folder) {
         Ok(repo) => repo,
-        Err(e) if e.code() == ErrorCode::NotFound => return Read { state: State::NoRepo, watch: vec![], head: None },
-        Err(e) => return Read { state: failed(&e), watch: vec![], head: None },
+        Err(e) if e.code() == ErrorCode::NotFound => return Read { state: State::NoRepo, watch: vec![], head: None, passing: false },
+        Err(e) => return Read { state: failed(&e), watch: vec![], head: None, passing: false },
     };
-    let state = read(&repo, folder).unwrap_or_else(|e| failed(&e));
-    Read { state, watch: outside(&repo, folder), head: repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string()) }
+    let (state, passing) = match read(&repo, folder) {
+        Ok(state) => (state, false),
+        Err(e) => (failed(&e), true),
+    };
+    // (a test has this reading fail in passing, as libgit2 does where a file is written
+    // while it is read — which no test can time)
+    #[cfg(test)]
+    let (state, passing) = {
+        let mut failing = PASSING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match failing.iter().position(|of| of == folder) {
+            Some(at) => {
+                failing.swap_remove(at);
+                (State::Failed(Problem::Other("error reading file for hashing: ".into())), true)
+            }
+            None => (state, passing),
+        }
+    };
+    Read { state, watch: outside(&repo, folder), head: repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string()), passing }
 }
+
+/// The folders whose next reading a test has fail in passing (`state`), one entry a reading.
+#[cfg(test)]
+pub(crate) static PASSING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
 
 fn failed(e: &git2::Error) -> State {
     State::Failed(Problem::Other(e.message().to_string()))
@@ -63,7 +88,111 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     // file of the vault's, and is told by the path git has for it)
     let index = repo.index()?;
     let conflicts_outside = conflicts(&index).into_iter().filter(|path| !held(&root, path).starts_with(&prefix)).map(|path| notes_core::paths::rel_str(&path)).collect();
-    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, conflicts_outside, changes })))
+    let merge = if merging { merge_of_now(repo, &index, &root, &prefix, upstream.as_ref()) } else { None };
+    let head = repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string());
+    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, merge, head, stale: false, conflicts_outside, changes })))
+}
+
+/// Where the repository of the vault in `folder` stands (`Standing`), read now.
+pub(crate) fn standing(folder: &Path) -> Result<notes_core::git::Standing, Problem> {
+    let (repo, ..) = place(folder)?;
+    // (as the status tells them: the branch by the name `HEAD` gives it, where it names one)
+    let branch = repo.find_reference("HEAD").ok().and_then(|head| head.symbolic_target_bytes().and_then(|to| to.strip_prefix(b"refs/heads/")).map(|name| String::from_utf8_lossy(name).into_owned()));
+    let head = repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string());
+    let merge = if repo.state() == RepositoryState::Merge { merge_heads(&repo).first().map(|id| id.to_string()) } else { None };
+    Ok(notes_core::git::Standing { branch, head, merge })
+}
+
+/// What is expected of the repository of the vault in `folder` right before something is
+/// done to it (`notes_core::git::Expecting`) holds: it stands as it is to (`stands`), and
+/// — for a file a tool of the agent marks as resolved — the file at `settles` is none
+/// that is the user's alone, as the merge has its sides at this moment.
+pub(crate) fn expected(folder: &Path, expect: Option<&notes_core::git::Expecting>, settles: Option<&Path>) -> Result<(), Problem> {
+    let Some(expect) = expect else { return Ok(()) };
+    stands(folder, expect.standing.as_ref())?;
+    match settles.filter(|_| expect.agent) {
+        Some(rel) => settleable(folder, rel),
+        None => Ok(()),
+    }
+}
+
+/// The file at `rel` of the vault in `folder` is one a tool of the agent may settle where
+/// a merge left it in conflict — or is in no conflict —, told from the merge as it is
+/// now: not one that is the user's alone (`Merge::yours`).
+pub(crate) fn settleable(folder: &Path, rel: &Path) -> Result<(), Problem> {
+    if in_conflict(folder, rel)? == Some(true) {
+        return Err(Problem::Other(notes_core::i18n::tr("“{}” is in conflict and is yours to settle: a side of it is no text, or too large to compare, or it is in a folder whose name starts with a dot.").replace("{}", &notes_core::paths::rel_str(rel))));
+    }
+    Ok(())
+}
+
+/// Whether the file at `rel` of the vault in `folder` is in conflict, as the index is at
+/// this moment (read anew: whatever the app last read of the repository), and then
+/// whether it is the user's alone to settle (`Merge::yours`). None: it is in none.
+pub(crate) fn in_conflict(folder: &Path, rel: &Path) -> Result<Option<bool>, Problem> {
+    let (repo, root, prefix) = place(folder)?;
+    let mut index = repo.index().map_err(told)?;
+    index.read(true).map_err(told)?;
+    if yours(&repo, &index, &root, &prefix).iter().any(|theirs| theirs == rel) {
+        return Ok(Some(true));
+    }
+    let at = |side: &git2::IndexEntry| held(&root, &git_path(&side.path)).strip_prefix(&prefix).is_ok_and(|at| at == rel);
+    let conflicted = index.conflicts().map_err(told)?.flatten().any(|conflict| [&conflict.ancestor, &conflict.our, &conflict.their].into_iter().flatten().any(at));
+    Ok(conflicted.then_some(false))
+}
+
+/// The files of the vault in conflict that are the user's alone to settle (`Merge::yours`):
+/// a path the agent's tools do not take, or a side that is no text, or one too large to
+/// compare — told from what the merge holds of the sides (their sizes without reading
+/// them; the first bytes of those that are read).
+fn yours(repo: &Repository, index: &git2::Index, root: &Path, prefix: &Path) -> Vec<PathBuf> {
+    let unreadable = |entry: &git2::IndexEntry| {
+        let size = repo.odb().and_then(|objects| objects.read_header(entry.id)).map(|(size, _)| size as u64);
+        match size {
+            Ok(size) if size <= notes_core::git::DIFF_MAX => repo.find_blob(entry.id).is_ok_and(|blob| blob.content().iter().take(8000).any(|byte| *byte == 0)),
+            _ => true,
+        }
+    };
+    let mut yours = vec![];
+    for conflict in index.conflicts().into_iter().flatten().flatten() {
+        let sides: Vec<&git2::IndexEntry> = [&conflict.ancestor, &conflict.our, &conflict.their].into_iter().flatten().collect();
+        let Some(path) = sides.first().map(|side| held(root, &git_path(&side.path))) else { continue };
+        let Ok(rel) = path.strip_prefix(prefix) else { continue };
+        let hidden = rel.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.'));
+        if hidden || sides.iter().any(|side| unreadable(side)) {
+            yours.push(rel.to_path_buf());
+        }
+    }
+    yours.sort();
+    yours.dedup();
+    yours
+}
+
+/// What was asked for and allowed is done where the repository stands as it stood then
+/// (`expect`), and not where it does not: another commit is checked out, the merge it was
+/// of is over, or another one is going on. Looked at right before it is done.
+pub(crate) fn stands(folder: &Path, expect: Option<&notes_core::git::Standing>) -> Result<(), Problem> {
+    match expect {
+        Some(expect) if standing(folder)? != *expect => Err(refused("The repository is not as it was when this was asked for (another branch or commit is checked out, or the merge is over or another one): nothing was done.")),
+        _ => Ok(()),
+    }
+}
+
+/// The merge that is going on in `repo` (`Merge`): the commit that is merged in, what it
+/// is called, and which of the vault's files in conflict are the user's alone to settle.
+/// ponytail: the sides of every file in conflict are looked at with every reading of the
+/// repository while a merge goes on (their sizes; of those that can be compared, their
+/// first bytes); remember them by their names in the index if a merge with hundreds of
+/// conflicts reads slowly.
+fn merge_of_now(repo: &Repository, index: &git2::Index, root: &Path, prefix: &Path, upstream: Option<&Upstream>) -> Option<notes_core::git::Merge> {
+    let head = *merge_heads(repo).first()?;
+    // what it is called: the branch that is followed, where that stands at it; else
+    // another branch that does; else its name cut short
+    let stands_at = |name: &str| repo.refname_to_id(name).ok() == Some(head);
+    let followed = upstream.map(|upstream| upstream.name.clone()).filter(|name| stands_at(&format!("refs/remotes/{name}")));
+    let other = || repo.references().ok()?.flatten().filter(|at| at.is_branch() || at.is_remote()).find(|at| at.target() == Some(head)).and_then(|at| at.shorthand().ok().map(str::to_string));
+    let incoming = followed.or_else(other).unwrap_or_else(|| short(repo, head));
+    Some(notes_core::git::Merge { head: head.to_string(), incoming, yours: yours(repo, index, root, prefix) })
 }
 
 /// The branch of a remote that the branch `local` (`refs/heads/…`) follows, and how far the
@@ -258,7 +387,9 @@ pub(crate) const LOOK_UP: usize = 200;
 
 /// The history of the file at `rel` of the vault in `folder`: the commits, from the one
 /// checked out back, in which the file is not what it is in the commit before — in a merge,
-/// in none of the commits it joins (as `git log` shows a file's merges). Handed to `step`
+/// in none of the commits it joins (as `git log` shows a file's merges), and also where both
+/// of them had changed the file and the merge took one as it was (more than `git log` shows:
+/// it is the commit in which the other side's text went). Handed to `step`
 /// page by page (`LOG_PAGE`), which also says whether to go on.
 ///
 /// Git has no list of the commits of a file: every commit is looked at, and what it holds
@@ -335,8 +466,14 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
             Some(here) => here,
             None => at(&commit)?,
         };
-        // the first commit of all changed the file where it has it
-        let mut changed = commit.parent_count() > 0 || here.is_some();
+        // The first commit of all changed the file where it has it; a commit with one
+        // before it, where the file is another there. A merge, where the file is another
+        // than in all of the commits it joins (as `git log` has it) — and also where both
+        // sides had changed the file and the merge took one of them as it was: that is
+        // the commit in which the other side's text went, which is what somebody who
+        // looks for "the merge that changed my note" looks for. (A merge that only
+        // brought along a file one side alone had changed is not that.)
+        let mut theres = vec![];
         for parent in commit.parent_ids() {
             let there = match held.get(&parent) {
                 Some(there) => *there,
@@ -348,7 +485,20 @@ fn walk(folder: &Path, rel: &Path, step: &mut dyn FnMut(Step) -> bool) -> Result
                     *held.entry(parent.id()).or_insert(at(&parent)?)
                 }
             };
-            changed &= there != here;
+            theres.push(there);
+        }
+        let mut changed = if theres.is_empty() { here.is_some() } else { theres.iter().all(|there| *there != here) };
+        // ponytail: of two sides with more than one commit in common that is no
+        // ancestor of another (their histories were merged into each other before), git's
+        // one best is taken; a merge of more than two is listed as `git log` lists it.
+        if !changed
+            && theres.len() == 2
+            && theres[0] != theres[1]
+            && let Ok(base) = repo.merge_base(commit.parent_id(0)?, commit.parent_id(1)?)
+        {
+            // (what the two had in common: both changed the file where neither has that)
+            let before = at(&repo.find_commit(base)?)?;
+            changed = theres.iter().all(|there| *there != before);
         }
         if changed {
             let author = commit.author();
@@ -986,7 +1136,7 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
         for (path, entry) in &staged {
             let (path, Some(entry)) = (git_path(path), entry) else { continue };
             // (where the files of the merge cannot be told: every file that is staged)
-            if settled.as_ref().is_none_or(|settled| settled.contains(&path)) && repo.find_blob(entry.id).is_ok_and(|text| marked(text.content())) {
+            if settled.as_ref().is_none_or(|settled| settled.contains(&path)) && repo.find_blob(entry.id).is_ok_and(|text| has_marks(&repo, &path, text.content())) {
                 let name = notes_core::paths::rel_str(held(&root, &path).strip_prefix(&prefix).unwrap_or(&path));
                 return Err(Problem::Other(notes_core::i18n::tr("“{}” has conflict markers (<<<<<<<, >>>>>>>) that were not in it when it was marked as resolved. Edit them away, or use “Git: Mark file resolved (keep conflict markers)”.").replace("{}", &name)));
             }
@@ -1553,9 +1703,30 @@ pub(crate) struct Pulled {
     /// the commit the remote said that branch stands at when it was fetched: this one is
     /// merged, and no other the repository may know under that name
     pub(crate) id: git2::Oid,
+    /// the commit the branch stood at before the remote was spoken to (none: a branch
+    /// without a commit): it is merged into this one, and into no other that another
+    /// program made while the fetch went on — nobody has agreed to that one
+    pub(crate) head: Option<git2::Oid>,
     /// the branch follows none yet: `upstream` is its namesake at `origin`, which it
     /// follows from this pull on — once the merge was begun, and not where it was not
     pub(crate) adopt: bool,
+    /// no pull: a merge of what the repository knew of the upstream when it was asked for
+    /// (`merging`), held to that across the question of who makes its commit
+    pub(crate) plain: bool,
+}
+
+/// What a merge of the upstream, asked for now in the vault in `folder`, merges into what:
+/// the commit the repository knows that branch to stand at, and where the branch checked
+/// out stands. The merge is held to it from its first try on — a fetch that goes on in the
+/// background while the user is asked who makes its commit brings nothing into it that
+/// was not there when it was asked for. None where there is nothing to hold it to (no
+/// upstream, nothing fetched of it: the merge says so itself).
+pub(crate) fn merging(folder: &Path) -> Option<Pulled> {
+    let (repo, ..) = place(folder).ok()?;
+    let branch = merged_into(&repo).ok()?;
+    let upstream = repo.branch_upstream_name(&branch).ok()?.as_str().ok()?.to_string();
+    let id = repo.refname_to_id(&upstream).ok()?;
+    Some(Pulled { head: repo.refname_to_id(&branch).ok(), branch, upstream, id, adopt: false, plain: true })
 }
 
 /// The branch a merge is made into: the one checked out in `repo`, by its whole name. Not
@@ -1641,7 +1812,7 @@ fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, P
     let upstream = match pull {
         None => set_up.ok_or_else(nothing)?,
         // (the branch the pull was asked for, following what it followed then)
-        Some(pull) if pull.branch != branch || set_up.as_ref().is_some_and(|set_up| *set_up != pull.upstream) || (set_up.is_none() && !pull.adopt) => return Err(meanwhile()),
+        Some(pull) if pull.branch != branch || pull.head != tip || set_up.as_ref().is_some_and(|set_up| *set_up != pull.upstream) || (set_up.is_none() && !pull.adopt) => return Err(meanwhile()),
         Some(pull) => pull.upstream.clone(),
     };
     let named = upstream.strip_prefix("refs/remotes/").unwrap_or(&upstream);
@@ -1770,7 +1941,7 @@ pub(crate) fn resolve(folder: &Path, rel: &Path, anyway: bool) -> Result<Outcome
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => index.conflict_remove(&path).map_err(told)?,
         Err(e) => return Err(Problem::Other(format!("{name}: {e}"))),
         Ok(file) => {
-            if file.is_file() && !anyway && marked(&std::fs::read(&at).map_err(|e| Problem::Other(format!("{name}: {e}")))?) {
+            if file.is_file() && !anyway && has_marks(&repo, &path, &std::fs::read(&at).map_err(|e| Problem::Other(format!("{name}: {e}")))?) {
                 return Err(Problem::Other(notes_core::i18n::tr("“{}” still has conflict markers (<<<<<<<, >>>>>>>). Edit them away, or use “Git: Mark file resolved (keep conflict markers)”.").replace("{}", &name)));
             }
             fit(&repo, &root, &prefix, std::slice::from_ref(&path), git2::AttrCheckFlags::FILE_THEN_INDEX, "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:")?;
@@ -1781,10 +1952,35 @@ pub(crate) fn resolve(folder: &Path, rel: &Path, anyway: bool) -> Result<Outcome
     Ok(Outcome::Resolved { rel: rel.to_path_buf() })
 }
 
-/// Whether `text` holds the marks git puts around the two sides of a conflict.
-fn marked(text: &[u8]) -> bool {
-    let mut lines = text.split(|byte| *byte == b'\n');
-    lines.any(|line| line.starts_with(b"<<<<<<<")) && lines.any(|line| line.starts_with(b">>>>>>>"))
+/// How long the marks of a conflict are in the file at `path` of `repo` (its path in the
+/// repository): seven signs, unless the file is set up for another length
+/// (`conflict-marker-size` in a `.gitattributes`: any number above none, as git takes it).
+pub(crate) fn mark_size(repo: &Repository, path: &Path) -> usize {
+    let set = repo.get_attr(path, "conflict-marker-size", git2::AttrCheckFlags::FILE_THEN_INDEX).ok().flatten().and_then(|size| size.trim().parse().ok());
+    set.filter(|size| *size > 0).unwrap_or(7)
+}
+
+/// Whether the file at `path` of `repo`, holding `text`, has a mark of a conflict in it:
+/// one as long as the file is set up for (what a merge made with git's own program
+/// writes), or of the seven signs the app's own merge writes whatever is set up.
+fn has_marks(repo: &Repository, path: &Path, text: &[u8]) -> bool {
+    let size = mark_size(repo, path);
+    marked(text, size) || (size != 7 && marked(text, 7))
+}
+
+/// Whether `text` holds a mark git puts around or between the sides of a conflict, of
+/// `size` signs: a line where a side begins (`<<<<<<<`, and a blank or the end of the
+/// line) or where the last ends (`>>>>>>>`). One of them left of a conflict half edited
+/// away is a mark as much as both. The lines between them are none by themselves — where
+/// the common text begins (`|||||||`: also a row of a table in Markdown), between the
+/// sides (`=======`: also what underlines a heading there) —, and git stages a file that
+/// has one; beside a line that opens or closes, the file is marked anyway.
+pub(crate) fn marked(text: &[u8], size: usize) -> bool {
+    text.split(|byte| *byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line)).any(|line| {
+        let Some(sign) = line.first().copied().filter(|sign| matches!(sign, b'<' | b'>')) else { return false };
+        let run = line.iter().take_while(|byte| **byte == sign).count();
+        run == size && line.get(run).is_none_or(|next| *next == b' ')
+    })
 }
 
 /// The files that the merge going on in `repo`, of `theirs` into `ours`, wrote and left in

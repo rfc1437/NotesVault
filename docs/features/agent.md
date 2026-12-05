@@ -144,7 +144,7 @@ only offered there; in a vault without a repository the model is not told of the
 | `git_log` | The commits that changed the vault, or one file, newest first, 20 at a time. Never asked for |
 | `git_show` | A file as a commit has it. For a file in conflict: the three versions the merge has of it (common ancestor, yours, theirs). Never asked for |
 | `git_commit` | Commits all changes of the vault with a message; concludes a merge once no file is in conflict |
-| `git_resolve` | Marks a file in conflict as resolved, as it is in the vault. The conflict markers are edited away first, with `edit` |
+| `git_resolve` | Marks a file in conflict as resolved, as it is in the vault. The conflict markers are edited away first, with `edit`: a file that still has them is refused, and only you can mark such a file (**Git: Mark file resolved (keep conflict markers)**) |
 | `git_abort_merge` | Gives up the merge in progress |
 | `git_fetch`, `git_pull`, `git_push` | What the buttons of the Git panel do |
 
@@ -157,6 +157,10 @@ says what the last git operation came to before it lists the changed files, and 
 list is long it says how many files are not named. In a vault that is a
 folder of a larger repository, the model is told how many files outside the vault are in
 conflict, not their names.
+
+When a pull or merge of yours stops at conflicts, the app offers to start a session in
+which the agent settles them with these tools, one file at a time and asking before every
+change: see [Conflicts with the agent](git.md#conflicts-with-the-agent).
 
 The tools that change something do exactly what your own commands do, with the same
 safeguards: what you typed is saved first, one operation runs at a time, a pull needs a

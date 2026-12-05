@@ -135,14 +135,17 @@ pub(crate) struct Destination {
 /// Where something goes that is asked again, or that was asked for and allowed: done only
 /// where it still goes there (`Wire::bound`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Expect {
-    /// where it went when the remote asked who is there, before the user signed in; with
-    /// the commit it was allowed to send, where it was one that was asked for and
-    /// allowed (`Approved`): signing in changes nothing of what was allowed
-    SignedIn(Destination, Option<git2::Oid>),
-    /// where the user was told it would go when they allowed it (`plan`); of a push,
-    /// with the commit the branch stood at then: that one is sent, and no other
-    Approved(Destination, Option<git2::Oid>),
+pub(crate) struct Expect {
+    /// where it goes: where the user was told it would when they allowed it (`plan`), or
+    /// where it went when the remote asked who is there, before the user signed in
+    pub(crate) goes: Destination,
+    /// it was asked of the user and allowed (`plan`) — also once they signed in for it:
+    /// signing in changes nothing of what was allowed. Then, of a push, the commit the
+    /// branch stood at (that one is sent, and no other), and where the repository stood
+    /// (`notes_core::git::Standing`): done only where it stands so still.
+    pub(crate) approved: bool,
+    pub(crate) tip: Option<git2::Oid>,
+    pub(crate) stands: Option<notes_core::git::Standing>,
 }
 
 impl Destination {
@@ -186,7 +189,8 @@ pub(crate) fn plan(folder: &Path, doing: Doing) -> Result<(Expect, String), Prob
                 _ => None,
             };
             let said = goes.said(doing);
-            Ok((Expect::Approved(goes, tip), said))
+            let stands = Some(crate::repo::standing(folder)?);
+            Ok((Expect { goes, approved: true, tip, stands }, said))
         }
         (None, Err(problem)) => Err(problem),
         (None, Ok(())) => Err(refused("There is nothing to do.")),
@@ -295,8 +299,21 @@ impl<'a> Wire<'a> {
         let goes = Destination { branch: branch.to_string(), url: crate::repo::shown(url), theirs: theirs.to_string(), whole };
         let mut signs = self.signs.borrow_mut();
         match &signs.expect {
-            Some(Expect::SignedIn(expect, _)) if *expect != goes => return Err(refused("The remote or the branch is another than when you were asked to sign in: nothing was sent. The sign-in is kept; ask again for what you want.")),
-            Some(Expect::Approved(expect, _)) if *expect != goes => return Err(refused("The remote or the branch is another than when this was asked for and allowed: nothing was fetched or sent. Ask again for what you want.")),
+            Some(expect) if expect.goes != goes && expect.approved => return Err(refused("The remote or the branch is another than when this was asked for and allowed: nothing was fetched or sent. Ask again for what you want.")),
+            Some(expect) if expect.goes != goes => return Err(refused("The remote or the branch is another than when you were asked to sign in: nothing was sent. The sign-in is kept; ask again for what you want.")),
+            // (and the repository stands as it stood when the user said yes: the branch,
+            // the commit, the merge)
+            // (of a push the commit that is sent is held to by itself — `push` —, and
+            // says so more to the point where the branch moved on)
+            Some(Expect { stands: Some(stands), tip, .. }) => {
+                let mut now = crate::repo::standing(self.folder)?;
+                if tip.is_some() {
+                    now.head.clone_from(&stands.head);
+                }
+                if now != *stands {
+                    crate::repo::stands(self.folder, Some(stands))?;
+                }
+            }
             _ => {}
         }
         signs.resolved = Some(goes);
@@ -733,6 +750,9 @@ fn brought(repo: &Repository, theirs: &str) -> Option<git2::Oid> {
 pub(crate) fn pull(folder: &Path, wire: &Wire<'_>) -> Result<Result<Pulled, Outcome>, Problem> {
     let (repo, root, prefix) = place(folder)?;
     let branch = merged_into(&repo)?;
+    // (where the branch stands now, before anything is asked of the remote: what is
+    // fetched is merged into this commit alone, `Pulled::head`)
+    let head = repo.refname_to_id(&branch).ok();
     let follows = follows(&repo, &branch)?;
     unlocked(&repo)?;
     without_changes(&repo, &repo.index().map_err(told)?, &root, &prefix)?;
@@ -755,7 +775,7 @@ pub(crate) fn pull(folder: &Path, wire: &Wire<'_>) -> Result<Result<Pulled, Outc
     }
     let (repo, _, _) = place(folder)?;
     match brought(&repo, &theirs) {
-        Some(id) if repo.refname_to_id(&upstream).ok() == Some(id) => Ok(Ok(Pulled { branch, upstream, id, adopt })),
+        Some(id) if repo.refname_to_id(&upstream).ok() == Some(id) => Ok(Ok(Pulled { branch, upstream, id, head, adopt, plain: false })),
         Some(_) => Err(refused("The repository changed meanwhile (another program committed or checked out a branch). Nothing was merged; try again.")),
         None if adopt => Err(nothing()),
         None => Err(Problem::Other(notes_core::i18n::tr("The remote has no branch “{}” any more: there is nothing to pull. (What the repository remembers of it is not merged.)").replace("{}", &short))),
@@ -811,10 +831,7 @@ pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
     // where the branch stands at another by now (another program committed meanwhile),
     // nothing is sent. Looked at here, and again at the last moment before the sending.
     let moved = || refused("The branch has other commits than when this push was asked for and allowed: nothing was sent. Ask again for what you want.");
-    let approved = match &wire.signs.borrow().expect {
-        Some(Expect::Approved(_, tip) | Expect::SignedIn(_, tip)) => *tip,
-        None => None,
-    };
+    let approved = wire.signs.borrow().expect.as_ref().and_then(|expect| expect.tip);
     if approved.is_some_and(|approved| approved != tip) {
         return Err(moved());
     }

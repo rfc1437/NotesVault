@@ -704,7 +704,7 @@ fn a_merge_is_settled_from_the_git_panel() {
     app.apply(Act::GitAbortAsk, &ctx);
     assert!(app.git_ui.abort, "asked from the palette as well");
     let acts = answer(&mut app, "Abort merge");
-    assert!(matches!(&acts[..], [Act::Cmd(Command::GitAbortMerge)]) && !app.git_ui.abort);
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitAbortMerge { expect: Some(expect) })] if expect.merge.is_some()) && !app.git_ui.abort);
     acts.into_iter().for_each(|act| app.apply(act, &ctx));
     done(&mut app);
     let shown = texts(&mut app);
@@ -1311,6 +1311,170 @@ fn a_problem_of_git_is_told_in_a_dialog_that_starts_a_chat() {
     app.apply(Act::Cmd(Command::GitChat { about: None }), &ctx);
     until(&mut app, &|app| session(app).1 == State::Idle && session(app).2.len() == 2);
     assert!(kept(&app).len() == 3 && again.asked()[0].body.to_string().contains("index is locked"));
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A merge that stops at conflicts says so in a dialog — behind another one that is open —
+/// with three ways on: the agent's help (where one is set up: a new session in a tab,
+/// begun with the files in conflict), settling them by hand (the merge stays as it is),
+/// and giving the merge up (through the question that says what is lost). The panel offers
+/// the agent while files are in conflict.
+#[test]
+fn a_merge_that_stops_at_conflicts_offers_the_agent() {
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_agent::{Item, State};
+    use notes_core::git::Outcome;
+    use notes_git::test_hooks::{known, upstream_with};
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-conflicts-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    init(&vault.0);
+    known(&vault.0);
+    commit(&vault.0);
+    upstream_with(&vault.0, "Welcome.md", "theirs\n");
+    fs::write(vault.0.join("Welcome.md"), "ours\n").unwrap();
+    commit(&vault.0);
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    let panel = |app: &mut App| painted(|ui| app.git_view(ui, &p, &mut vec![])).into_iter().map(|(t, _)| t).collect::<Vec<_>>();
+    let shown = |app: &mut App| {
+        let mut texts = vec![];
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.conflicts_ui(ui.ctx(), &mut vec![]));
+            out.textures_delta.clear();
+            texts = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect();
+        }
+        texts
+    };
+    let answer = |app: &mut App, label: &str| {
+        let mut acts = vec![];
+        assert!(click_label(&ctx, label, |ui| app.conflicts_ui(ui.ctx(), &mut acts)), "“{label}” is not offered");
+        acts
+    };
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            frame(app);
+        }
+    };
+    let merging = |app: &App| app.core.git_doing().is_none() && app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging);
+    let clean = |app: &App| app.core.git_doing().is_none() && app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| !repo.merging && repo.changes.is_empty());
+    let merged = |app: &mut App| {
+        app.apply(Act::Cmd(Command::GitMerge), &ctx);
+        until(app, &|app| merging(app) && app.core.git_outcome().is_some_and(|(_, outcome)| matches!(outcome, Outcome::Conflicts { .. })));
+    };
+    let session = |app: &App| notes_agent::agent(&app.core).map(|agent| (agent.session.id.clone(), agent.session.state.clone(), agent.session.items.clone())).unwrap();
+    assert!(commands().iter().any(|(name, _, _)| *name == "Git: Let the agent help with the conflicts"));
+
+    // while another dialog is open it waits; then it says what there is, and — with no
+    // agent set up — how to settle the files by hand
+    app.help = true;
+    merged(&mut app);
+    assert!(app.git_ui.conflicts_due && shown(&mut app).is_empty() && app.git_ui.conflicts.is_none() && app.git_ui.conflicts_for.is_some(), "it waits, for this merge");
+    app.help = false;
+    let texts = shown(&mut app);
+    assert!(texts.contains(&"Merge conflicts".to_string()) && texts.iter().any(|t| t.contains("conflict with yours in 1 files") && t.contains("To settle a file yourself") && t.contains("No agent is set up")), "{texts:?}");
+    for label in ["Let the agent help", "Settle them myself", "Abort merge"] {
+        assert!(texts.contains(&label.to_string()), "{label}: {texts:?}");
+    }
+    assert!(app.modal_open());
+    // nobody to help: not to be had, here or in the panel
+    assert!(answer(&mut app, "Let the agent help").is_empty() && app.git_ui.conflicts.is_some() && session(&app).2.is_empty());
+    // by hand: nothing is begun, and the merge is as it was
+    assert!(answer(&mut app, "Settle them myself").is_empty() && app.git_ui.conflicts.is_none() && !app.modal_open() && merging(&app));
+    let texts = panel(&mut app);
+    assert!(texts.contains(&"Ask the agent".to_string()) && texts.contains(&"Abort merge".to_string()), "{texts:?}");
+    let mut acts = vec![];
+    click_label(&ctx, "Ask the agent", |ui| app.git_view(ui, &p, &mut acts));
+    assert!(acts.is_empty(), "the panel's button has nobody to ask either");
+
+    // given up: by the question every giving up of a merge has, which says what is lost
+    app.git_ui.conflicts_due = true;
+    shown(&mut app);
+    assert!(answer(&mut app, "Abort merge").is_empty() && app.git_ui.conflicts.is_none() && app.git_ui.abort);
+    let mut acts = vec![];
+    assert!(click_label(&ctx, "Abort merge", |ui| app.abort_merge_ui(ui.ctx(), &mut acts)));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitAbortMerge { expect: Some(expect) })] if expect.merge.is_some()));
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &clean);
+    assert_eq!(fs::read_to_string(vault.0.join("Welcome.md")).unwrap(), "ours\n");
+
+    // A dialog that waits behind another one is for its merge: given up meanwhile, it is
+    // never shown — and the one that is shown goes when its merge is over.
+    app.help = true;
+    merged(&mut app);
+    assert!(shown(&mut app).is_empty() && app.git_ui.conflicts_for.is_some());
+    app.apply(Act::Cmd(Command::GitAbortMerge { expect: None }), &ctx);
+    until(&mut app, &clean);
+    app.help = false;
+    assert!(shown(&mut app).is_empty() && app.git_ui.conflicts.is_none() && app.git_ui.conflicts_for.is_none() && !app.git_ui.conflicts_due);
+    merged(&mut app);
+    assert!(!shown(&mut app).is_empty() && app.git_ui.conflicts.is_some());
+    app.apply(Act::Cmd(Command::GitAbortMerge { expect: None }), &ctx);
+    until(&mut app, &clean);
+    assert!(shown(&mut app).is_empty() && app.git_ui.conflicts.is_none() && !app.modal_open());
+
+    // (so is the question whether to give a merge up: about the merge that goes on when
+    // it is put, and gone with it)
+    merged(&mut app);
+    shown(&mut app);
+    assert!(answer(&mut app, "Abort merge").is_empty() && app.git_ui.abort);
+    let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
+    let mut out = ctx.run_ui(input(), |ui| app.abort_merge_ui(ui.ctx(), &mut vec![]));
+    out.textures_delta.clear();
+    assert!(app.git_ui.abort && app.git_ui.abort_of.as_ref().is_some_and(|asked| asked.merge.is_some()));
+    app.apply(Act::Cmd(Command::GitAbortMerge { expect: None }), &ctx);
+    until(&mut app, &clean);
+    let mut out = ctx.run_ui(input(), |ui| app.abort_merge_ui(ui.ctx(), &mut vec![]));
+    out.textures_delta.clear();
+    assert!(!app.git_ui.abort && app.git_ui.abort_of.is_none() && !app.modal_open());
+    // (and about the branch it is made into: another branch that another program checked
+    // out, merging the same commit, is not what was asked about)
+    merged(&mut app);
+    shown(&mut app);
+    assert!(answer(&mut app, "Abort merge").is_empty() && app.git_ui.abort);
+    let mut out = ctx.run_ui(input(), |ui| app.abort_merge_ui(ui.ctx(), &mut vec![]));
+    out.textures_delta.clear();
+    assert!(app.git_ui.abort && app.git_ui.abort_of.as_ref().is_some_and(|asked| asked.branch.as_deref() == Some("trunk")));
+    let git_dir = vault.0.join(".git");
+    fs::copy(git_dir.join("refs/heads/trunk"), git_dir.join("refs/heads/other")).unwrap();
+    let checked_out = |app: &mut App, branch: &str| {
+        fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+        let mut git = app.core.git.take().unwrap();
+        git.refresh(&app.core);
+        app.core.git = Some(git);
+        until(app, &|app| app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.standing().branch.as_deref() == Some(branch)));
+    };
+    checked_out(&mut app, "other");
+    let mut out = ctx.run_ui(input(), |ui| app.abort_merge_ui(ui.ctx(), &mut vec![]));
+    out.textures_delta.clear();
+    assert!(!app.git_ui.abort && app.git_ui.abort_of.is_none() && merging(&app));
+    checked_out(&mut app, "trunk");
+    app.apply(Act::Cmd(Command::GitAbortMerge { expect: None }), &ctx);
+    until(&mut app, &clean);
+
+    // with an agent: its help is a session of its own, in a tab
+    let model = Stub::start(vec![Reply::stream(openai::open() + &openai::text("I will look at Welcome.md.") + &openai::close("stop", 50, 5))]);
+    let endpoint = notes_agent::Endpoint { kind: notes_agent::Kind::OpenAi, base_url: format!("{}/v1", model.url), model: "stub-model".into(), ..Default::default() };
+    notes_agent::agent_mut(&mut app.core).unwrap().configure(endpoint, "sk-test".into());
+    merged(&mut app);
+    let texts = shown(&mut app);
+    assert!(texts.iter().any(|t| t.contains("nothing is changed or committed without your yes") && !t.contains("No agent is set up")), "{texts:?}");
+    let acts = answer(&mut app, "Let the agent help");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitConflictChat)]) && app.git_ui.conflicts.is_none());
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    assert_eq!(app.tab(), Tab::Agent);
+    until(&mut app, &|app| session(app).1 == State::Idle && session(app).2.len() == 2);
+    let Some(Item::User(first)) = session(&app).2.first().cloned() else { panic!() };
+    assert!(first.contains("stopped at conflicts") && first.contains("~~~~\nWelcome.md\n~~~~") && merging(&app), "{first}");
+    // (and the panel's button asks for the same, later)
+    let mut acts = vec![];
+    click_label(&ctx, "Ask the agent", |ui| app.git_view(ui, &p, &mut acts));
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitConflictChat)]));
     drop(app);
     let _ = fs::remove_dir_all(&root);
 }

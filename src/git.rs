@@ -39,6 +39,16 @@ pub(crate) struct GitUi {
     pub(crate) problem: Option<(String, String)>,
     /// the same, come while another dialog was open: shown once that is over
     pub(crate) problem_due: Option<(String, String)>,
+    /// the merge the question whether to give one up is about (`abort`): where the
+    /// repository stood when the question was first put
+    pub(crate) abort_of: Option<notes_core::git::Standing>,
+    /// a merge stopped at conflicts, which a dialog says (`App::conflicts_ui`): the merge
+    /// it is shown for (`Conflicts::merge`) — and for no other
+    pub(crate) conflicts: Option<String>,
+    /// the same, not shown yet: the repository was not read with that merge (`_due`), or
+    /// another dialog is open (`_for`: the merge it waits to be shown for)
+    pub(crate) conflicts_due: bool,
+    pub(crate) conflicts_for: Option<String>,
     /// the message the agent suggested and that was put into the field (`message` is that
     /// still, where the user changed nothing of it)
     pub(crate) suggested: Option<String>,
@@ -82,7 +92,7 @@ impl GitUi {
         (self.message, self.submitted, self.suggested, self.touched, self.note) = (String::new(), None, None, false, None);
         (self.asked_at, self.field) = (self.edits, self.field + 1);
         (self.sign_in, self.sign_in_due, self.abort, self.who, self.remote) = (None, None, false, None, None);
-        (self.problem, self.problem_due) = (None, None);
+        (self.problem, self.problem_due, self.conflicts, self.conflicts_due, self.conflicts_for) = (None, None, None, false, None);
     }
 
     /// The sign-in dialog is opened for `host`, with fields nobody typed into.
@@ -290,16 +300,87 @@ impl App {
         }
     }
 
+    /// A merge the user asked for stopped at conflicts (`Effect::GitConflicts`): said in a
+    /// dialog that offers the agent's help — a new session, shown in a tab
+    /// (`Command::GitConflictChat`) —, to settle them by hand, or to give the merge up
+    /// (which asks once more, saying what is lost). It waits for another dialog that is open.
+    pub(crate) fn conflicts_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        // (shown once the repository is read with that merge in it — a moment after the
+        // merge stopped —, and not at all once git did something else since)
+        // (and about the merge it stopped in, known by the commit that is merged in: not
+        // about another one that goes on later, and not once it is over — by a commit, by
+        // giving it up, here or with another program)
+        let going = self.core.git_conflicts();
+        let merge = going.as_ref().map(|conflicts| conflicts.merge.clone());
+        if self.git_ui.conflicts_due {
+            let stopped = matches!(self.core.git_outcome(), Some((_, notes_core::git::Outcome::Conflicts { .. })));
+            if !stopped || merge.is_some() {
+                (self.git_ui.conflicts_due, self.git_ui.conflicts_for) = (false, merge.clone().filter(|_| stopped));
+            }
+        }
+        if self.git_ui.conflicts_for.is_some() && self.git_ui.conflicts_for != merge {
+            self.git_ui.conflicts_for = None;
+        }
+        if self.git_ui.conflicts.is_some() && self.git_ui.conflicts != merge {
+            self.git_ui.conflicts = None;
+        }
+        if self.git_ui.conflicts.is_none() && self.git_ui.conflicts_for.is_some() && !self.modal_open() {
+            self.git_ui.conflicts = self.git_ui.conflicts_for.take();
+        }
+        let (Some(_), Some(conflicts)) = (&self.git_ui.conflicts, going) else { return };
+        let help = self.core.git_help();
+        let help_of = help;
+        let ready = help == notes_core::git::Help::Ready;
+        let can = ready && !conflicts.files.is_empty();
+        let (mut over, mut abort) = (false, false);
+        let modal = egui::Modal::new(Id::new("git conflicts")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(bold(RichText::new(tr("Merge conflicts")).size(17.0)));
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                ui.label(conflicts.said(help));
+            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let help = ui.add_enabled(can, egui::Button::new(tr("Let the agent help")));
+                let why_not = match help_of {
+                    notes_core::git::Help::Ready => "None of the files in conflict is one the agent can read and edit.",
+                    notes_core::git::Help::OutOfReach => "The agent is set up, but its endpoint cannot be reached right now.",
+                    notes_core::git::Help::None => "The agent is not set up: its endpoint is set in the settings (AI agent).",
+                };
+                let help = if can { help.on_hover_text(tr("A new session of the agent, which asks before every change.")) } else { help.on_disabled_hover_text(tr(why_not)) };
+                if help.clicked() {
+                    acts.push(Act::Cmd(Command::GitConflictChat));
+                    over = true;
+                }
+                over |= ui.button(tr("Settle them myself")).clicked();
+                abort = ui.button(tr("Abort merge")).clicked();
+            });
+        });
+        if over || abort || modal.should_close() {
+            self.git_ui.conflicts = None;
+        }
+        // (asked once more, by the question every giving up of a merge has)
+        self.git_ui.abort |= abort;
+    }
+
     /// The question before a merge is given up, which says what is lost with it: asked from
     /// the panel's button and from the palette.
     pub(crate) fn abort_merge_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;
         if !self.git_ui.abort {
-            return;
+            return self.git_ui.abort_of = None;
         }
-        // (the merge is over by other means meanwhile: nothing to ask)
-        if !self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) {
-            return self.git_ui.abort = false;
+        // The question is about the merge that goes on when it is first put: that one is
+        // given up on a yes, and no other. Where it is over by other means meanwhile, or
+        // the repository stands otherwise (another merge, another branch or commit — also
+        // one merging the same commit), there is nothing to ask.
+        let stands = self.core.git.as_ref().and_then(|git| git.state().repo()).filter(|repo| repo.merging).map(|repo| repo.standing());
+        let asked = self.git_ui.abort_of.get_or_insert_with(|| stands.clone().unwrap_or_default()).clone();
+        if stands.as_ref() != Some(&asked) {
+            (self.git_ui.abort, self.git_ui.abort_of) = (false, None);
+            return;
         }
         let modal = egui::Modal::new(Id::new("abort merge")).show(ctx, |ui| {
             ui.set_width(380.0);
@@ -309,7 +390,7 @@ impl App {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(tr("Abort merge")).color(Color32::WHITE)).fill(Color32::from_rgb(0xc0, 0x39, 0x2b))).clicked() {
-                    acts.push(Act::Cmd(Command::GitAbortMerge));
+                    acts.push(Act::Cmd(Command::GitAbortMerge { expect: Some(asked.clone()) }));
                     self.git_ui.abort = false;
                 }
                 if ui.button(tr("Cancel")).clicked() {
@@ -547,6 +628,7 @@ impl App {
             form.asked_at = form.edits;
         }
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
+        let agent_can = self.core.agent.as_ref().is_some_and(|agent| agent.ready()) && self.core.git_conflicts().is_some_and(|conflicts| !conflicts.files.is_empty());
         let doing = self.core.git_doing();
         let waits_merge = self.core.git.as_ref().and_then(|git| git.waits()) == Some(notes_core::git::Doing::Merge);
         summary(ui, state, p);
@@ -696,6 +778,14 @@ impl App {
             };
             commit = ui.add_enabled(ready, egui::Button::new(tr(label))).clicked();
             abort = repo.merging && ui.add_enabled(doing.is_none(), egui::Button::new(tr("Abort merge"))).clicked();
+            // (while files are in conflict: the agent's help with them, in a session of its own)
+            if repo.merging && left > 0 {
+                let ask = ui.add_enabled(agent_can, egui::Button::new(tr("Ask the agent")));
+                let ask = if agent_can { ask.on_hover_text(tr("A new session of the agent, which asks before every change.")) } else { ask.on_disabled_hover_text(tr("The agent is not set up, or none of the files in conflict is one it can read and edit.")) };
+                if ask.clicked() {
+                    acts.push(Act::Cmd(Command::GitConflictChat));
+                }
+            }
         });
         if (commit || keys) && ready {
             form.note = None;

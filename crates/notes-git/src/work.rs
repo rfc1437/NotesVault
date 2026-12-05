@@ -61,17 +61,20 @@ pub(crate) enum Job {
     Plan { folder: PathBuf, ticket: u64, doing: Doing },
     /// commit all of the vault in `folder` with `message`, as made at the second `now`
     /// (`crate::repo::commit`)
-    Commit { folder: PathBuf, visit: u64, message: String, now: i64 },
+    /// — `expect`: only where the repository stands so still (`crate::repo::stands`)
+    Commit { folder: PathBuf, visit: u64, message: String, now: i64, expect: Option<notes_core::git::Expecting> },
     /// merge the upstream of the branch checked out into it, as done at the second `now`
     /// (`crate::repo::merge`)
     /// (`pull`: as the second half of a pull, of which it is told as the end, held to what
     /// the pull looked at before it fetched)
-    Merge { folder: PathBuf, visit: u64, now: i64, pull: Option<crate::repo::Pulled> },
+    /// — `expect`: only where the repository stands so still (a merge that waited for who
+    /// makes its commit)
+    Merge { folder: PathBuf, visit: u64, now: i64, pull: Option<crate::repo::Pulled>, expect: Option<notes_core::git::Expecting> },
     /// the file at `rel`, which is in conflict, is settled as it is on disk
     /// (`crate::repo::resolve`)
-    Resolve { folder: PathBuf, visit: u64, rel: PathBuf, anyway: bool },
+    Resolve { folder: PathBuf, visit: u64, rel: PathBuf, anyway: bool, expect: Option<notes_core::git::Expecting> },
     /// the merge that is going on is given up (`crate::repo::abort`)
-    Abort { folder: PathBuf, visit: u64 },
+    Abort { folder: PathBuf, visit: u64, expect: Option<notes_core::git::Expecting> },
     /// git is told who makes the commits of the repository (`crate::repo::identify`)
     Identify { folder: PathBuf, visit: u64, name: String, email: String },
     /// the vault's folder is made a repository (`crate::repo::init`)
@@ -103,23 +106,31 @@ impl Job {
             Job::Describe { folder, visit, serial, prefix, files, head, asked } => Some(Done::Described { visit, serial, read: crate::suggest::describe(&folder, &prefix, &files, head.as_deref(), asked) }),
             Job::Query { folder, ticket, query, most, cancel } => Some(Done::Queried { ticket, text: crate::query::answer(&folder, &query, most, &cancel.0) }),
             Job::Plan { folder, ticket, doing } => Some(Done::Planned { ticket, doing, plan: crate::net::plan(&folder, doing) }),
-            Job::Commit { folder, visit, message, now } => {
-                let made = crate::repo::commit(&folder, &message, now).map(|crate::repo::Made { id, short, note }| Outcome::Committed { id, short, note });
+            Job::Commit { folder, visit, message, now, expect } => {
+                // (where the repository stands as this is begun: what it is held to where
+                // it is made later, once who makes it is known)
+                let stood = crate::repo::standing(&folder).ok();
+                let made = crate::repo::expected(&folder, expect.as_ref(), None).and_then(|()| crate::repo::commit(&folder, &message, now)).map(|crate::repo::Made { id, short, note }| Outcome::Committed { id, short, note });
                 // (who git knows of, where it does not know enough: asked for with that filled in)
                 let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
-                Some(Done::Changed { visit, doing: Doing::Commit, made, who })
+                Some(Done::Changed { visit, doing: Doing::Commit, stood: stood.filter(|_| made == Err(Problem::NoIdentity)).map(|stood| (stood, None)), made, who })
             }
-            Job::Merge { folder, visit, now, pull } => {
-                let made = crate::repo::merge(&folder, now, pull.as_ref());
+            Job::Merge { folder, visit, now, pull, expect } => {
+                let stood = crate::repo::standing(&folder).ok();
+                // (a merge that is no pull's is held to what the repository knows of the
+                // upstream now, as a pull is to what it fetched)
+                let pull = pull.or_else(|| crate::repo::merging(&folder));
+                let made = crate::repo::expected(&folder, expect.as_ref(), None).and_then(|()| crate::repo::merge(&folder, now, pull.as_ref()));
                 let who = if made == Err(Problem::NoIdentity) { crate::repo::who(&folder) } else { Default::default() };
-                Some(Done::Changed { visit, doing: if pull.is_some() { Doing::Pull } else { Doing::Merge }, made, who })
+                let doing = if pull.as_ref().is_some_and(|pull| !pull.plain) { Doing::Pull } else { Doing::Merge };
+                Some(Done::Changed { visit, doing, stood: stood.filter(|_| made == Err(Problem::NoIdentity)).map(|stood| (stood, pull)), made, who })
             }
-            Job::Resolve { folder, visit, rel, anyway } => Some(Done::Changed { visit, doing: Doing::Resolve, made: crate::repo::resolve(&folder, &rel, anyway), who: Default::default() }),
-            Job::Abort { folder, visit } => Some(Done::Changed { visit, doing: Doing::Abort, made: crate::repo::abort(&folder), who: Default::default() }),
+            Job::Resolve { folder, visit, rel, anyway, expect } => Some(Done::Changed { visit, doing: Doing::Resolve, made: crate::repo::expected(&folder, expect.as_ref(), Some(&rel)).and_then(|()| crate::repo::resolve(&folder, &rel, anyway)), who: Default::default(), stood: None }),
+            Job::Abort { folder, visit, expect } => Some(Done::Changed { visit, doing: Doing::Abort, made: crate::repo::expected(&folder, expect.as_ref(), None).and_then(|()| crate::repo::abort(&folder)), who: Default::default(), stood: None }),
             // (`who`: what was given, which is asked for again where it was not taken)
-            Job::Identify { folder, visit, name, email } => Some(Done::Changed { visit, doing: Doing::Identity, made: crate::repo::identify(&folder, &name, &email).map(|()| Outcome::Identified), who: (name, email) }),
-            Job::Init { folder, visit } => Some(Done::Changed { visit, doing: Doing::Init, made: crate::repo::init(&folder).map(|()| Outcome::Initialised), who: Default::default() }),
-            Job::Remote { folder, visit, url } => Some(Done::Changed { visit, doing: Doing::Remote, made: crate::repo::set_remote(&folder, &url).map(|()| Outcome::RemoteSet), who: Default::default() }),
+            Job::Identify { folder, visit, name, email } => Some(Done::Changed { visit, doing: Doing::Identity, made: crate::repo::identify(&folder, &name, &email).map(|()| Outcome::Identified), who: (name, email), stood: None }),
+            Job::Init { folder, visit } => Some(Done::Changed { visit, doing: Doing::Init, made: crate::repo::init(&folder).map(|()| Outcome::Initialised), who: Default::default(), stood: None }),
+            Job::Remote { folder, visit, url } => Some(Done::Changed { visit, doing: Doing::Remote, made: crate::repo::set_remote(&folder, &url).map(|()| Outcome::RemoteSet), who: Default::default(), stood: None }),
             #[cfg(test)]
             Job::Panic => panic!("a job of a test's that ends the worker"),
         }
@@ -134,7 +145,10 @@ pub(crate) enum Done {
     Log { serial: u64, first: bool, page: Page },
     /// what came of something that changes the repository, done at the visit `visit` of the
     /// vault; `who`: the name and address git knows, where a commit lacks them
-    Changed { visit: u64, doing: Doing, made: Result<Outcome, Problem>, who: (String, String) },
+    /// — `stood`: where the repository stood when a commit or a merge was begun that now
+    /// waits for who makes it: what it is held to when it is made (`crate::Waits`), and
+    /// for a merge what it merges (`repo::Pulled`)
+    Changed { visit: u64, doing: Doing, made: Result<Outcome, Problem>, who: (String, String), stood: Option<(notes_core::git::Standing, Option<crate::repo::Pulled>)> },
     /// a pull has fetched, for the visit `visit`: its merge is next, held to `pulled`
     Fetched { visit: u64, pulled: crate::repo::Pulled },
     /// what signs in at `host` was put into the password store, or taken out of it
@@ -210,8 +224,8 @@ impl Worker {
             let _ = end.tx.send(Done::Went { visit, went: wire.went() });
             end.tell(match made {
                 Ok(Ok(pulled)) => Done::Fetched { visit, pulled },
-                Ok(Err(ended)) => Done::Changed { visit, doing, made: Ok(ended), who: Default::default() },
-                Err(problem) => Done::Changed { visit, doing, made: Err(problem), who: Default::default() },
+                Ok(Err(ended)) => Done::Changed { visit, doing, made: Ok(ended), who: Default::default(), stood: None },
+                Err(problem) => Done::Changed { visit, doing, made: Err(problem), who: Default::default(), stood: None },
             });
         })?;
         Ok(())
@@ -273,7 +287,7 @@ impl End {
 impl Drop for End {
     fn drop(&mut self) {
         if !self.told {
-            self.tell(Done::Changed { visit: self.visit, doing: self.doing, made: Err(Problem::Other(notes_core::i18n::tr("Git stopped working unexpectedly.").to_string())), who: Default::default() });
+            self.tell(Done::Changed { visit: self.visit, doing: self.doing, made: Err(Problem::Other(notes_core::i18n::tr("Git stopped working unexpectedly.").to_string())), who: Default::default(), stood: None });
         }
     }
 }

@@ -146,7 +146,9 @@ pub enum Command {
     /// saved. `anyway`: also where it still holds the marks of the two sides.
     GitResolve { rel: Option<PathBuf>, anyway: bool },
     /// Give up the merge that is going on (the frontend asked the user first).
-    GitAbortMerge,
+    /// `expect`: where the repository stood when they were asked — the merge that was
+    /// going on then is given up, and no other (`Core::git_abort_merge`).
+    GitAbortMerge { expect: Option<crate::git::Standing> },
     /// Fetch what the remote has (`Host::fetch`).
     GitFetch,
     /// Send the branch checked out to the remote (`Host::push`).
@@ -176,6 +178,9 @@ pub enum Command {
     /// (`Core::git_chat`): `about` (what was being done, why it was not — as
     /// `Effect::GitProblem` told them), or the last problem there was.
     GitChat { about: Option<(String, String)> },
+    /// Ask the agent to help settle the conflicts of the merge that is going on, in a new
+    /// session shown in a tab (`Core::git_conflict_chat`).
+    GitConflictChat,
     /// Show the changes of this file that are not committed, in a tab; none: of the file
     /// the active tab shows. An error where it has none.
     GitChanges(Option<PathBuf>),
@@ -242,6 +247,7 @@ pub fn catalogue() -> Vec<Entry> {
         e("Git: Cancel", String::new(), Command::GitCancel),
         e("Git: Suggest commit message", String::new(), Command::GitSuggest),
         e("Git: Ask the agent about the last problem", String::new(), Command::GitChat { about: None }),
+        e("Git: Let the agent help with the conflicts", String::new(), Command::GitConflictChat),
         e("Git: Sign out", String::new(), Command::GitSignOut { host: None }),
         e("Git: Merge upstream", String::new(), Command::GitMerge),
         e("Git: Mark file resolved", String::new(), Command::GitResolve { rel: None, anyway: false }),

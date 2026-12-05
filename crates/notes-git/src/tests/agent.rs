@@ -49,11 +49,28 @@ impl App {
         (self.gave(before), told)
     }
 
+    /// `command`, which has git do something, is given and done: what came of that very
+    /// thing (told apart by its number, whatever else woke the app meanwhile), and what the
+    /// user was told on the way. Where nothing was begun, that is said with why — a test
+    /// that waits for an end that never comes says nothing.
+    fn does(&mut self, command: Command) -> (notes_core::git::Outcome, Vec<Effect>) {
+        let began = |app: &App| app.core.git.as_ref().expect("git").op();
+        let before = began(self);
+        let mut told = self.core.run(command.clone(), &mut ());
+        let op = began(self);
+        assert!(op != before, "{command:?} began nothing: told {told:?}, doing {:?}, state {:?}", self.core.git_doing(), self.state());
+        while !(self.core.git_doing().is_none() && self.core.git.as_ref().unwrap().outcome_op() == Some(op)) {
+            self.woken();
+            told.extend(self.core.tick(Instant::now(), &mut ()));
+        }
+        (self.outcome(), told)
+    }
+
     /// The upstream is merged, which stops at one file in conflict: taken in, and the
-    /// repository read again. (Whatever woke the app before: waited for by what came of it.)
+    /// repository read again with that merge in it.
     fn conflicted(&mut self) {
-        assert_eq!(self.run(Command::GitMerge), [""; 0]);
-        self.until(|app| app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, notes_core::git::Outcome::Conflicts { files: 1 }))));
+        let (outcome, told) = self.does(Command::GitMerge);
+        assert!(matches!(outcome, notes_core::git::Outcome::Conflicts { files: 1 }), "{outcome:?} {told:?}");
         self.until(|app| app.state().repo().is_some_and(|repo| repo.merging));
     }
 
@@ -329,7 +346,7 @@ fn the_agent_changes_the_repository_only_as_far_as_it_is_allowed() {
     let marked = &text[text.find("<<<<<<<").unwrap()..];
     let calls = [
         ("git_show", json!({"path": "Note.md"})),
-        ("git_resolve", json!({"path": "Note.md"})),
+        ("git_resolve", json!({"path": "Note.md", "keep_markers": true})),
         ("edit", json!({"path": "Note.md", "old": marked, "new": "ours and theirs\n"})),
         ("git_resolve", json!({"path": "Note.md"})),
         ("git_commit", json!({"message": "Merge, settled by the agent"})),
@@ -340,7 +357,9 @@ fn the_agent_changes_the_repository_only_as_far_as_it_is_allowed() {
     for part in ["is in conflict", "===== the common ancestor (base) =====\n# Note\n\nours, again\n", "===== this branch (ours) =====\n# Note\n\nours, once more\n", "===== the branch that is merged in (theirs) =====\n# Note\n\ntheirs\n"] {
         assert!(sides.contains(part), "{part}: {sides}");
     }
-    assert!(gave[1].as_ref().is_err_and(|why| why.contains("conflict markers")), "{gave:?}");
+    // (also where commits and markings are allowed for the session, and whatever the
+    // model says of keeping the marks: that is the user's alone to say)
+    assert!(gave[1].as_ref().is_err_and(|why| why.contains("still has conflict markers") && why.contains("You cannot mark a file as resolved while it has conflict markers")), "{gave:?}");
     assert!(gave[2].as_ref().is_ok_and(|said| said.contains("Edited “Note.md”")) && gave[3].as_ref().is_ok_and(|said| said.contains("is marked as resolved")), "{gave:?}");
     assert!(gave[4].as_ref().is_ok_and(|said| said.starts_with("Committed: ")) && !dir.join(".git/MERGE_HEAD").exists(), "{gave:?}");
     assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\nours and theirs\n");
@@ -391,8 +410,8 @@ fn the_agent_changes_the_repository_only_as_far_as_it_is_allowed() {
     app.reread();
     app.conflicted();
     write(&dir, "Note.md", "# Note\n\nsettled\n");
-    assert_eq!(app.run(Command::GitResolve { rel: Some("Note.md".into()), anyway: false }), [""; 0]);
-    app.until(|app| app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, Outcome::Resolved { .. }))));
+    let (outcome, told) = app.does(Command::GitResolve { rel: Some("Note.md".into()), anyway: false });
+    assert!(matches!(outcome, Outcome::Resolved { .. }), "{outcome:?} {told:?}");
     app.reread();
     app.run(Command::AgentNew);
     let stub = calling(&[("git_commit", json!({"message": ""}))]);
@@ -765,6 +784,13 @@ fn what_a_tool_reads_is_bounded_where_it_is_read() {
     let told = notes_core::git::told_to_agent(&State::Repo(Box::new(beside)), None, usize::MAX);
     assert!(told.contains("2 files outside the vault are in conflict too") && !told.contains("Their-plan") && !told.contains("Budget"), "{told}");
 
+    // (and so is the user, where a merge stops at conflicts: with what else is theirs)
+    let stopped = notes_core::git::Conflicts { files: vec!["A.md".into()], yours: (0..7).map(|n| format!("Bin{n}.png").into()).collect(), outside: 2, ..Default::default() };
+    let said = stopped.said(notes_core::git::Help::Ready);
+    assert!(said.contains("in 8 files") && said.contains("7 of them are yours to settle") && said.contains("Bin0.png, Bin1.png, Bin2.png, Bin3.png, Bin4.png, …") && said.contains("2 more files outside the vault") && !said.contains("Their-plan"), "{said}");
+    let none = notes_core::git::Conflicts { yours: vec!["x.png".into()], ..Default::default() }.said(notes_core::git::Help::Ready);
+    assert!(none.contains("To settle a file yourself") && !none.contains("The agent can propose"), "{none}");
+
     // many changed files: what git did last is said before them, and stays; of the files
     // as many are named as there is room for, and how many are not is said
     let files: Vec<FileChange> = (0..300).map(|n| FileChange { rel: format!("Folder with a long name/Note number {n:03}.md").into(), kind: Kind::Modified }).collect();
@@ -872,4 +898,795 @@ fn a_step_that_waits_for_its_test_holds_up_no_other_folder() {
     assert!(there.try_recv().is_err() && !waits.is_finished());
     go.send(()).unwrap();
     waits.join().unwrap();
+}
+
+impl App {
+    /// As `turn_on`, and which kinds of change the user was asked for, question by question.
+    fn turn_asked(&mut self, answers: &[Answer]) -> Vec<Vec<Change>> {
+        let (mut answers, mut asked) = (answers.iter(), vec![]);
+        while self.agent().session.state == Turn::Running {
+            match self.agent().session.asking.clone() {
+                Some(asking) => {
+                    let Some(answer) = answers.next() else { break };
+                    asked.push(asking.kinds);
+                    self.core.run(Command::AgentDecide(*answer), &mut ());
+                }
+                None => self.woken(),
+            }
+            self.core.tick(Instant::now(), &mut ());
+        }
+        asked
+    }
+
+    /// The user says `text` to the agent, whose model answers as `stub` plays it.
+    fn say(&mut self, stub: &Stub, text: &str) {
+        agent_at(self, stub);
+        assert_eq!(self.run(Command::AgentSend { text: text.into(), note: None, line: None, selection: String::new() }), [""; 0]);
+    }
+}
+
+/// A pull of the user's that stops at conflicts says so (`Effect::GitConflicts`) and
+/// offers the agent's help: a session of its own, begun with what was merged into what
+/// and which files are in conflict — the agent's to look at, the user's alone, by names
+/// that are shown for what they are. There the model reads the sides of a file, proposes,
+/// edits and marks it as resolved, each change asked for under its kind; where the sides
+/// mean different things it asks, and goes on with what the user says; and it concludes
+/// the merge with git's own message. What a note held before it was settled is kept for
+/// the file recovery. A pull a tool of the agent began asks nothing: the model has what
+/// came of it. A merge found in progress later is taken up the same way.
+#[test]
+fn a_pull_that_stops_at_conflicts_is_settled_with_the_agent() {
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("agent-conflicts");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let odd = "Odd\u{202e}.md";
+    for (file, text) in [("A.md", "# A\n\nbase\n"), ("B.md", "# B\n\nbase\n"), (".hidden/Conf.md", "base\n"), (odd, "base\n")] {
+        write(&dir, file, text);
+    }
+    commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    pushed_by_another(&bare, &[("A.md", Some("# A\n\ntheirs\n")), ("B.md", Some("# B\n\ntheirs\n")), (".hidden/Conf.md", Some("theirs\n")), (odd, Some("theirs\n"))]);
+    for (file, text) in [("A.md", "# A\n\nours\n"), ("B.md", "# B\n\nours\n"), (".hidden/Conf.md", "ours\n"), (odd, "ours\n")] {
+        write(&dir, file, text);
+    }
+    commit(&repo);
+    app.reread();
+    notes_agent::install(&mut app.core);
+    // a pull, until it is over: what the user was told meanwhile
+    let pulled = |app: &mut App| {
+        let (outcome, told) = app.does(Command::GitPull);
+        assert!(matches!(outcome, Outcome::Conflicts { files: 4 }), "{outcome:?} {told:?}");
+        app.until(|app| app.state().repo().is_some_and(|repo| repo.merging));
+        told
+    };
+    let aborted = |app: &mut App| {
+        let (outcome, told) = app.does(Command::GitAbortMerge { expect: None });
+        assert!(outcome == Outcome::Aborted, "{outcome:?} {told:?}");
+        app.until(|app| app.state().repo().is_some_and(|repo| !repo.merging));
+    };
+
+    // the user's pull: said, with what there is to say of the files
+    assert!(app.core.git_conflicts().is_none() && matches!(&app.core.run(Command::GitConflictChat, &mut ())[..], [Effect::Error { msg, .. }] if msg == "No merge is in progress."));
+    let told = pulled(&mut app);
+    assert!(told.contains(&Effect::GitConflicts), "{told:?}");
+    let conflicts = app.core.git_conflicts().expect("a merge in progress");
+    assert_eq!((conflicts.files.clone(), conflicts.yours.clone(), conflicts.outside), (vec![PathBuf::from("A.md"), PathBuf::from("B.md"), PathBuf::from(odd)], vec![PathBuf::from(".hidden/Conf.md")], 0));
+    assert_eq!((conflicts.branch.as_deref(), conflicts.incoming.as_str()), (Some("trunk"), "origin/trunk"));
+    let said = conflicts.said(notes_core::git::Help::Ready);
+    assert!(said.contains("in 4 files") && said.contains("nothing is changed or committed without your yes") && said.contains("1 of them are yours to settle") && said.contains(".hidden/Conf.md") && !said.contains("No agent is set up"), "{said}");
+    // (no agent that can be asked: how to settle them by hand is said, and nothing is begun)
+    let said = conflicts.said(app.core.git_help());
+    assert!(said.contains("To settle a file yourself") && said.contains("No agent is set up") && !said.contains("The agent can propose"), "{said}");
+    assert!(conflicts.said(notes_core::git::Help::OutOfReach).contains("cannot be reached right now"));
+    let told = app.core.run(Command::GitConflictChat, &mut ());
+    assert!(matches!(&told[..], [Effect::Error { msg, .. }] if msg.contains("set up its endpoint")) && app.agent().session.items.is_empty(), "{told:?}");
+    aborted(&mut app);
+
+    // a pull a tool of the agent began: the model is told, and the user is asked nothing
+    let (gave, told) = app.turn(&[("git_pull", json!({}))], &[Answer::Allow]);
+    assert!(gave[0].as_ref().is_ok_and(|said| said.contains("4 files are in conflict")) && !told.contains(&Effect::GitConflicts), "{gave:?} {told:?}");
+    // (the app is left and come back to with that merge going on: taken up from the panel)
+    let elsewhere = app.vault("Elsewhere");
+    app.open(&elsewhere);
+    app.frame();
+    app.until(|app| *app.state() == State::NoRepo);
+    app.open(&dir);
+    app.frame();
+    app.until(|app| app.state().repo().is_some_and(|repo| repo.merging));
+    let earlier = app.agent().sessions(&app.core).len();
+
+    // The agent's help: a session of its own. The model reads the sides of a file, edits
+    // it, marks it — and asks about the second, where the sides mean different things.
+    let text = std::fs::read_to_string(dir.join("A.md")).unwrap();
+    let marked = text[text.find("<<<<<<<").unwrap()..].to_string();
+    let stub = calling(&[
+        ("git_show", json!({"path": "A.md"})),
+        ("git_show", json!({"path": "A.md", "revision": "MERGE_HEAD"})),
+        ("edit", json!({"path": "A.md", "old": marked, "new": "ours and theirs\n"})),
+        ("git_resolve", json!({"path": "A.md"})),
+        ("git_show", json!({"path": "B.md"})),
+    ]);
+    agent_at(&mut app, &stub);
+    assert_eq!(app.run(Command::GitConflictChat), [""; 0]);
+    assert_eq!(app.core.ws.tab(), notes_core::workspace::Tab::Agent);
+    let asked = app.turn_asked(&[Answer::AllowSession, Answer::AllowSession]);
+    assert_eq!((asked, app.agent().session.state.clone()), (vec![vec![Change::Edit], vec![Change::Git]], Turn::Idle), "the edit and the marking, each asked for once");
+    let Some(Item::User(first)) = app.agent().session.items.first().cloned() else { panic!() };
+    for part in ["A merge of “origin/trunk” into my branch “trunk” stopped at conflicts", "~~~~\nA.md\nB.md\nOdd\\u{202e}.md\n~~~~", "mine to settle", "~~~~\n.hidden/Conf.md\n~~~~"] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(!first.contains('\u{202e}') && stub.asked()[0].body.to_string().contains("To settle a merge conflict, go file by file"), "{first}");
+    assert_eq!(app.agent().sessions(&app.core).len(), earlier + 1, "the session there was is kept");
+    let gave = app.gave(0);
+    assert!(gave[0].as_ref().is_ok_and(|sides| sides.contains("===== this branch (ours) =====\n# A\n\nours\n")) && gave[1].as_ref().is_ok_and(|theirs| theirs.ends_with("# A\n\ntheirs\n")), "{gave:?}");
+    assert!(gave[2].as_ref().is_ok_and(|said| said.contains("Edited “A.md”")) && gave[3].as_ref().is_ok_and(|said| said.contains("is marked as resolved")) && gave[4].is_ok(), "{gave:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("A.md")).unwrap(), "# A\n\nours and theirs\n");
+    // what the note held before it was settled — both sides — is the file recovery's
+    let kept = app.core.vault.snapshots(Path::new("A.md"));
+    assert!(kept.first().is_some_and(|snap| notes_core::snapshots::read_snap(&snap.path).is_ok_and(|was| was == text)), "{} snapshots", kept.len());
+
+    // the user answers what the model asked, and it goes on: nothing is asked again in
+    // this session
+    let text = std::fs::read_to_string(dir.join("B.md")).unwrap();
+    let marked = text[text.find("<<<<<<<").unwrap()..].to_string();
+    let stub = calling(&[("edit", json!({"path": "B.md", "old": marked, "new": "theirs\n"})), ("git_resolve", json!({"path": "B.md"}))]);
+    let before = app.agent().session.items.len();
+    app.say(&stub, "Take theirs for B.");
+    assert!(app.turn_asked(&[]).is_empty() && app.agent().session.state == Turn::Idle && app.gave(before).iter().all(Result::is_ok), "{:?}", app.gave(before));
+    // the files that are the user's own: settled by them
+    for file in [".hidden/Conf.md", odd] {
+        write(&dir, file, "settled by hand\n");
+        let (outcome, told) = app.does(Command::GitResolve { rel: Some(file.into()), anyway: false });
+        assert!(matches!(&outcome, Outcome::Resolved { rel } if rel == Path::new(file)), "{file}: {outcome:?} {told:?}");
+    }
+    app.reread();
+    // concluded, with git's own message for the merge
+    let stub = calling(&[("git_commit", json!({"message": ""})), ("git_status", json!({}))]);
+    let before = app.agent().session.items.len();
+    app.say(&stub, "Conclude it.");
+    assert!(app.turn_asked(&[]).is_empty());
+    let gave = app.gave(before);
+    assert!(gave[0].as_ref().is_ok_and(|said| said.starts_with("Committed: ")) && gave[1].as_ref().is_ok_and(|status| status.contains("No changes since the last commit.") && !status.contains("merge is in progress")), "{gave:?}");
+    let made = repo.head().unwrap().peel_to_commit().unwrap();
+    assert!(made.parent_count() == 2 && made.summary().ok().flatten().is_some_and(|line| line.starts_with("Merge")), "{:?}", made.message());
+    assert_eq!((std::fs::read_to_string(dir.join("A.md")).unwrap(), std::fs::read_to_string(dir.join("B.md")).unwrap()), ("# A\n\nours and theirs\n".to_string(), "# B\n\ntheirs\n".to_string()));
+    // the panel is clean, and the history of a file has the merge and both sides
+    let read = app.reread();
+    assert!(read.repo().is_some_and(|repo| !repo.merging && repo.changes.is_empty()) && app.core.git_conflicts().is_none());
+    let history = app.history("A.md");
+    assert!(history.len() == 4 && history[0].starts_with("Merge"), "{history:?}");
+    // (also of the file whose one side was taken as it was: the merge is the commit in
+    // which the other side's text went, and is found by it)
+    let history = app.history("B.md");
+    assert!(history.len() == 4 && history[0].starts_with("Merge"), "{history:?}");
+}
+
+/// The merge is the user's to give up at any moment, also while the agent is at it: what
+/// the agent edited to settle a file goes with it (the question before says so), and a
+/// change the model still waits to make is told that there is no merge any more.
+#[test]
+fn a_merge_is_given_up_while_the_agent_settles_it() {
+    use notes_core::git::Outcome;
+    let mut app = App::new("agent-conflicts-abort");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    crate::test_hooks::upstream_with(&dir, "Note.md", "# Note\n\ntheirs\n");
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    app.read(&dir);
+    app.conflicted();
+    let text = std::fs::read_to_string(dir.join("Note.md")).unwrap();
+    let marked = text[text.find("<<<<<<<").unwrap()..].to_string();
+    let stub = calling(&[("edit", json!({"path": "Note.md", "old": marked, "new": "settled\n"})), ("git_resolve", json!({"path": "Note.md"}))]);
+    agent_at(&mut app, &stub);
+    assert_eq!(app.run(Command::GitConflictChat), [""; 0]);
+    // the edit is made; the model waits for the user's word on marking the file
+    assert_eq!(app.turn_asked(&[Answer::Allow]), [vec![Change::Edit]]);
+    assert!(app.agent().session.asking.as_ref().is_some_and(|asking| asking.kinds == [Change::Git]) && std::fs::read_to_string(dir.join("Note.md")).unwrap() == "# Note\n\nsettled\n");
+    // given up meanwhile, from the panel
+    let (outcome, told) = app.does(Command::GitAbortMerge { expect: None });
+    assert!(outcome == Outcome::Aborted, "{outcome:?} {told:?}");
+    app.until(|app| app.state().repo().is_some_and(|repo| !repo.merging));
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\nours\n", "what the agent wrote into it is gone with the merge");
+    assert!(!dir.join(".git/MERGE_HEAD").exists());
+    // the question that was open is taken back — there is nothing to mark any more —
+    // and the model is told
+    assert!(app.agent().session.asking.is_none());
+    app.turn_asked(&[]);
+    let gave = app.gave(0);
+    assert!(app.agent().session.state == Turn::Idle && app.agent().session.asking.is_none() && gave[1].as_ref().is_err_and(|why| why.contains("the user is not asked any more")), "{gave:?}");
+    // (what the note held with both sides marked is the file recovery's still)
+    assert!(app.core.vault.snapshots(Path::new("Note.md")).first().is_some_and(|snap| notes_core::snapshots::read_snap(&snap.path).is_ok_and(|was| was == text)));
+}
+
+/// A yes is for what was asked: the conclusion of this merge. Where the merge is over by
+/// the time the user answers — given up with another program, and other work done since —
+/// nothing is committed: git's worker looks where the repository stands right before it
+/// acts. And where the app knows of it, the question is taken back.
+#[test]
+fn a_yes_to_conclude_a_merge_commits_nothing_else() {
+    use notes_core::git::Outcome;
+    let mut app = App::new("agent-bound");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    let asked_to_conclude = |app: &mut App, n: i64| {
+        crate::test_hooks::upstream_with(&dir, "Note.md", &format!("# Note\n\ntheirs {n}\n"));
+        write(&dir, "Note.md", &format!("# Note\n\nours {n}\n"));
+        commit(&repo);
+        if n == 0 { app.read(&dir) } else { app.reread() };
+        app.conflicted();
+        write(&dir, "Note.md", "# Note\n\nsettled\n");
+        let (outcome, told) = app.does(Command::GitResolve { rel: Some("Note.md".into()), anyway: false });
+        assert!(matches!(outcome, Outcome::Resolved { .. }), "{outcome:?} {told:?}");
+        app.reread();
+        app.run(Command::AgentNew);
+        let stub = calling(&[("git_commit", json!({"message": ""}))]);
+        agent_at(app, &stub);
+        app.run(Command::AgentSend { text: "Conclude it.".into(), note: None, line: None, selection: String::new() });
+        app.turn_asked(&[]);
+        assert!(app.agent().session.asking.as_ref().is_some_and(|asking| asking.detail.contains("It concludes the merge")), "{:?}", app.agent().session.asking);
+        stub
+    };
+
+    // given up with another program, and another note written since: the yes commits nothing
+    let _stub = asked_to_conclude(&mut app, 0);
+    let before = repo.head().unwrap().target().unwrap();
+    crate::repo::abort(&dir).unwrap();
+    write(&dir, "Other.md", "# Other work\n");
+    let told = app.turn_on(&[Answer::Allow]);
+    let gave = app.gave(0);
+    assert!(!gave.is_empty(), "{:?} {:?} {told:?}", app.agent().session.state, app.agent().session.items);
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("The commit was not made.") && why.contains("not as it was when this was asked for")) && problems(&told).is_empty(), "{gave:?} {told:?}");
+    assert!(repo.head().unwrap().target().unwrap() == before && dir.join("Other.md").exists() && !repo.head().unwrap().peel_to_tree().unwrap().get_name("Other.md").is_some());
+    std::fs::remove_file(dir.join("Other.md")).unwrap();
+
+    // given up in the app while the user is asked: the question is taken back
+    let _stub = asked_to_conclude(&mut app, 1);
+    let (outcome, _) = app.does(Command::GitAbortMerge { expect: None });
+    assert_eq!(outcome, Outcome::Aborted);
+    // (once the repository is read without that merge, the question is gone)
+    app.until(|app| app.state().repo().is_some_and(|repo| !repo.merging));
+    assert!(app.agent().session.asking.is_none());
+    app.turn_asked(&[]);
+    let gave = app.gave(0);
+    assert!(app.agent().session.asking.is_none() && app.agent().session.state == Turn::Idle && gave[0].as_ref().is_err_and(|why| why.contains("the user is not asked any more")), "{gave:?}");
+    assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().parent_count(), 1, "no merge was committed");
+}
+
+/// What the agent's tools do not take is the user's to settle, and stays that: a file in
+/// conflict that is no text, or too large to compare — told apart where the repository
+/// is read, from what the merge holds of its sides — is neither edited nor marked as
+/// resolved by a tool, whatever is allowed. The message the agent is given names them as
+/// the user's, says how many files beside the vault are in conflict, and keeps a name
+/// as it is, whatever is in it.
+#[test]
+fn a_file_in_conflict_that_is_the_users_is_not_settled_by_the_agent() {
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("agent-yours");
+    let dir = app.vault("Work/V");
+    let work = app.root.join("Work");
+    let repo = app.init("Work");
+    known(&repo);
+    let (tilde, big) = ("Odd~~~~name.md", "x".repeat(1_100_000));
+    let sides = |who: &str| vec![("V/A.md".to_string(), format!("# A\n\n{who}\n")), (format!("V/{tilde}"), format!("{who}\n")), ("V/Pic.bin".to_string(), format!("\0\u{1}{who}\0")), ("V/Big.md".to_string(), format!("{who}\n{big}\n")), ("Other/Plan.md".to_string(), format!("{who}\n"))];
+    for (file, text) in sides("base") {
+        write(&work, &file, &text);
+    }
+    commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    app.read(&dir);
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+    let theirs = sides("theirs");
+    pushed_by_another(&bare, &theirs.iter().map(|(file, text)| (file.as_str(), Some(text.as_str()))).collect::<Vec<_>>());
+    for (file, text) in sides("ours") {
+        write(&work, &file, &text);
+    }
+    commit(&repo);
+    app.reread();
+    let (outcome, told) = app.does(Command::GitPull);
+    assert!(matches!(outcome, Outcome::Conflicts { files: 5 }) && told.contains(&Effect::GitConflicts), "{outcome:?} {told:?}");
+    let read = app.reread();
+    // told apart on the worker, from the sides the merge holds
+    let merge = read.repo().unwrap().merge.clone().expect("a merge");
+    assert_eq!((merge.yours.clone(), merge.incoming.as_str(), read.repo().unwrap().conflicts_outside.clone()), (vec![PathBuf::from("Big.md"), PathBuf::from("Pic.bin")], "origin/trunk", vec!["Other/Plan.md".to_string()]));
+    let conflicts = app.core.git_conflicts().unwrap();
+    assert_eq!((conflicts.files.clone(), conflicts.yours.clone(), conflicts.outside), (vec![PathBuf::from("A.md"), PathBuf::from(tilde)], merge.yours.clone(), 1));
+
+    // the message: names as they are, the user's files as theirs, and what is beside the vault
+    let stub = calling(&[("git_resolve", json!({"path": "Pic.bin"})), ("git_resolve", json!({"path": "Big.md"})), ("edit", json!({"path": "Big.md", "old": "ours", "new": "mine"}))]);
+    agent_at(&mut app, &stub);
+    assert_eq!(app.run(Command::GitConflictChat), [""; 0]);
+    // (allowed or not: the tools do not touch them, and the user is asked nothing)
+    assert!(app.turn_asked(&[]).is_empty());
+    let Some(Item::User(first)) = app.agent().session.items.first().cloned() else { panic!() };
+    for part in ["~~~~~\nA.md\nOdd~~~~name.md\n~~~~~", "mine to settle", "~~~~\nBig.md\nPic.bin\n~~~~", "1 more files outside the vault are in conflict"] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(!first.contains("Plan.md"), "{first}");
+    let gave = app.gave(0);
+    assert!(gave.len() == 3 && gave.iter().all(|given| given.as_ref().is_err_and(|why| why.contains("is the user's to settle"))), "{gave:?}");
+    assert!(app.state().repo().is_some_and(|repo| repo.merging && repo.changes.files().iter().filter(|change| change.kind == Kind::Conflicted).count() == 4));
+    // (and where git's worker comes to mark a file for a tool, it looks at the merge as
+    // it is then — whatever the app last read of it: the user's own marking is theirs)
+    let tool = notes_core::git::Expecting { standing: None, agent: true };
+    for (file, may) in [("Pic.bin", false), ("Big.md", false), ("A.md", true), ("Not in conflict.md", true)] {
+        assert_eq!(crate::repo::expected(&dir, Some(&tool), Some(Path::new(file))).is_ok(), may, "{file}");
+        assert!(crate::repo::expected(&dir, Some(&notes_core::git::Expecting::default()), Some(Path::new(file))).is_ok(), "{file}: the user's own");
+    }
+    assert!(crate::query::answer(&dir, &notes_core::git::Query::Settleable { rel: "Pic.bin".into() }, 4096, &std::sync::atomic::AtomicBool::new(false)).as_deref() == Ok("yours"));
+}
+
+/// What is merged in is called what it is: the branch that stands at the commit, where
+/// one does — which need not be the one the branch checked out follows —, else the
+/// commit by its short name.
+#[test]
+fn a_merge_is_told_by_what_is_merged_in() {
+    let mut app = App::new("agent-incoming");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    write(&dir, "Note.md", "# Note\n\ntopic\n");
+    let topic = commit(&repo);
+    repo.branch("topic", &repo.find_commit(topic).unwrap(), false).unwrap();
+    repo.reference("refs/heads/trunk", first, true, "back").unwrap();
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+    // (a merge of the local branch `topic`, begun with another program and left)
+    std::fs::write(dir.join(".git/MERGE_HEAD"), format!("{topic}\n")).unwrap();
+    let read = app.read(&dir);
+    let merge = read.repo().unwrap().merge.clone().expect("a merge in progress");
+    assert_eq!((merge.head.as_str(), merge.incoming.as_str(), read.repo().unwrap().head.as_deref()), (topic.to_string().as_str(), "topic", Some(first.to_string().as_str())));
+    assert_eq!(app.core.git_conflicts().map(|conflicts| conflicts.incoming), Some("topic".to_string()));
+    // no branch stands at it: by its name, cut short
+    repo.find_branch("topic", git2::BranchType::Local).unwrap().delete().unwrap();
+    let read = app.reread();
+    let incoming = read.repo().unwrap().merge.clone().unwrap().incoming;
+    assert!(incoming.len() >= 7 && topic.to_string().starts_with(&incoming), "{incoming}");
+}
+
+/// A pull a tool of the agent began is that tool's also once the user signed in for it:
+/// where it then stops at conflicts, the model is at them already, and the user is not
+/// asked whether the agent should help.
+#[test]
+fn a_sign_in_keeps_a_pull_the_agents() {
+    use notes_core::git::{Doing, Outcome, Problem};
+    let mut app = App::new("agent-pull-sign-in");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    crate::test_hooks::upstream_with(&dir, "Note.md", "# Note\n\ntheirs\n");
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    // (a remote that has what the repository knows of it already, and asks who is there)
+    let theirs = repo.refname_to_id("refs/remotes/origin/trunk").unwrap();
+    let server = crate::test_hooks::server(Some(("ann", "s3cret-t0ken")), Some(&theirs.to_string()), None);
+    crate::test_hooks::remote_url(&dir, &server.url("notes.git"));
+    app.read(&dir);
+    let (gave, told) = app.turn(&[("git_pull", json!({}))], &[Answer::Allow]);
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("asks to sign in")) && !told.contains(&Effect::GitConflicts), "{gave:?}");
+    assert!(matches!(app.core.git_outcome(), Some((_, Outcome::Failed(Doing::Pull, Problem::NeedsAuth { .. })))));
+    // signed in: pulled again, by the app — and what comes of it is told as the tool's
+    let mut told = app.core.run(Command::GitSignIn { host: None, user: "ann".into(), secret: notes_core::secrets::Secret::new("s3cret-t0ken") }, &mut ());
+    while !(app.core.git_doing().is_none() && matches!(app.core.git_outcome(), Some((_, Outcome::Conflicts { .. } | Outcome::Failed(Doing::Pull, Problem::Other(_)))))) {
+        app.woken();
+        told.extend(app.core.tick(Instant::now(), &mut ()));
+    }
+    assert!(matches!(app.core.git_outcome(), Some((_, Outcome::Conflicts { files: 1 }))), "{:?}", app.core.git_outcome());
+    assert!(!told.contains(&Effect::GitConflicts) && problems(&told).is_empty(), "{told:?}");
+    // (a pull of the user's own that stops so is asked about)
+    let (outcome, _) = app.does(Command::GitAbortMerge { expect: None });
+    assert_eq!(outcome, Outcome::Aborted);
+    app.reread();
+    let (outcome, told) = app.does(Command::GitPull);
+    assert!(matches!(outcome, Outcome::Conflicts { files: 1 }) && told.contains(&Effect::GitConflicts), "{outcome:?} {told:?}");
+}
+
+/// A note in conflict is not written over by the agent unless what it holds — both sides
+/// — was kept for the file recovery first: where snapshots are on and one cannot be kept,
+/// the edit is not made, which the model and the user are told.
+#[cfg(unix)]
+#[test]
+fn a_note_in_conflict_is_not_edited_without_its_snapshot() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut app = App::new("agent-snapshot");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    crate::test_hooks::upstream_with(&dir, "Note.md", "# Note\n\ntheirs\n");
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    app.read(&dir);
+    app.conflicted();
+    let text = std::fs::read_to_string(dir.join("Note.md")).unwrap();
+    let marked = text[text.find("<<<<<<<").unwrap()..].to_string();
+    // (the folder the snapshots are kept in takes nothing)
+    let kept = app.core.vault.recovery_dir().expect("a folder for snapshots");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (gave, told) = app.turn(&[("edit", json!({"path": "Note.md", "old": marked, "new": "settled\n"}))], &[Answer::Allow]);
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("could not keep a recovery snapshot")), "{gave:?}");
+    assert!(told.iter().any(|effect| matches!(effect, Effect::Error { msg, .. } if msg.contains("recovery snapshot of it could not be kept"))), "{told:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), text, "the note holds both sides still");
+    // with snapshots switched off none is wanted, and the edit is made
+    app.core.vault.config.snapshots = false;
+    let (gave, _) = app.turn(&[("edit", json!({"path": "Note.md", "old": marked, "new": "settled\n"}))], &[Answer::Allow]);
+    assert!(gave[0].is_ok() && std::fs::read_to_string(dir.join("Note.md")).unwrap() == "# Note\n\nsettled\n", "{gave:?}");
+}
+
+/// Reading the repository can fail in passing — a file is being written, or cannot be
+/// read, at the moment it is looked at: what was known stays known, marked as that, and
+/// it is read again; what is asked meanwhile is done or refused with a word, never passed
+/// over. Only what fails again and again is told as a repository that cannot be read —
+/// and then a command says so.
+#[cfg(unix)]
+#[test]
+fn a_reading_that_fails_in_passing_keeps_what_was_known() {
+    use notes_core::git::Outcome;
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut app = App::new("read-passing");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    crate::test_hooks::upstream_with(&dir, "Note.md", "# Note\n\ntheirs\n");
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    write(&dir, "Plain.md", "# Plain\n");
+    commit(&repo);
+    app.read(&dir);
+    app.conflicted();
+    write(&dir, "Plain.md", "# Plain, and changed\n");
+    let before = app.reread();
+    let readable = |mode: u32| std::fs::set_permissions(dir.join("Plain.md"), std::fs::Permissions::from_mode(mode)).unwrap();
+    // a reading in which a file cannot be read: taken in, and what was known stays
+    // (as libgit2 fails where a file is cut short between its being measured and its
+    // being read: `crate::repo::PASSING` has the next reading of this folder end so)
+    // (the frames are taken at one moment of the test's own: the reading that is due a
+    // while after a failed one comes when the test says, not when the machine is slow)
+    let start = Instant::now();
+    let failing = |app: &mut App| {
+        let (reached, go) = held_at(&dir, "status");
+        let read = app.git().readings;
+        app.refresh();
+        reached.recv().unwrap();
+        readable(0o000);
+        crate::repo::PASSING.lock().unwrap().push(notes_core::vaults::real(&dir).unwrap());
+        go.send(()).unwrap();
+        while app.git().readings <= read || app.git().suggest.reading.is_some() {
+            app.woken();
+            app.frame_at(start);
+        }
+        readable(0o644);
+    };
+    failing(&mut app);
+    let known = app.state().repo().expect("what was known of the repository stays known").clone();
+    assert!(known.stale && known.merging && known.changes == before.repo().unwrap().changes, "{known:?}");
+    assert!(app.state().summary().iter().any(|(_, line)| line.contains("could not be read just now")));
+    // it is read again by itself, a moment later — and what is asked then is done
+    assert!(app.git().due.is_none());
+    let now = start;
+    app.frame_at(now);
+    assert!(app.git().due.is_some(), "another reading is due");
+    let read = app.git().readings;
+    app.frame_at(now + SETTLE);
+    while app.git().readings <= read {
+        app.woken();
+        app.frame_at(start);
+    }
+    assert!(app.state().repo().is_some_and(|repo| !repo.stale && repo.merging), "{:?}", app.state());
+    write(&dir, "Note.md", "# Note\n\nsettled\n");
+    let (outcome, told) = app.does(Command::GitResolve { rel: Some("Note.md".into()), anyway: false });
+    assert!(matches!(outcome, Outcome::Resolved { .. }), "{outcome:?} {told:?}");
+    app.reread();
+
+    // failing again and again, it is told as what it is — and a command says why not
+    // (no reading is on its way that would come in between, and go well)
+    while app.git().suggest.reading.is_some() {
+        app.woken();
+        app.frame_at(start);
+    }
+    // (the third in a row, `READ_TRIES`; the two before it leave what was known)
+    for _ in 0..2 {
+        failing(&mut app);
+        assert!(app.state().repo().is_some_and(|repo| repo.stale), "{:?}", app.state());
+    }
+    failing(&mut app);
+    assert!(matches!(app.state(), State::Failed(_)), "{:?}", app.state());
+    let before = app.core.git.as_ref().unwrap().op();
+    let told = app.core.run(Command::GitResolve { rel: Some("Note.md".into()), anyway: true }, &mut ());
+    assert!(matches!(&told[..], [Effect::Error { msg, .. }] if msg.starts_with("The file was not marked as resolved. The repository could not be read:")), "{told:?}");
+    assert!(app.core.git.as_ref().unwrap().op() == before && app.core.git_doing().is_none());
+    assert!(app.reread().repo().is_some_and(|repo| !repo.stale));
+}
+
+/// The marks of a conflict are as long as the file's are set up to be, and any one of
+/// them left in a file is a mark: a file is not marked as resolved with one in it —
+/// neither by a tool of the agent nor by the user's plain command.
+#[test]
+fn a_mark_of_a_conflict_is_found_whatever_its_length() {
+    use crate::repo::marked;
+    use notes_core::git::{Doing, Outcome};
+    for (text, size) in [("<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> theirs\n", 7), ("a\n>>>>>>> theirs\n", 7), ("<<<<<<<\n", 7), ("<<<<<<< HEAD\r\n", 7), ("<<< HEAD\nours\n===\ntheirs\n>>> theirs\n", 3), ("Heading\n=======\n\ntext\n>>>>>>> theirs\n", 7)] {
+        assert!(marked(text.as_bytes(), size), "{text:?} {size}");
+    }
+    // (as long as it is set up to be: git takes any number above none)
+    let long = format!("{} HEAD\nours\n{}\ntheirs\n{} theirs\n", "<".repeat(201), "=".repeat(201), ">".repeat(201));
+    assert!(marked(long.as_bytes(), 201) && !marked(long.as_bytes(), 7) && !marked(long.as_bytes(), 200));
+    // (the line between the sides alone is what underlines a heading in Markdown)
+    // (and the line of the common text a row of a table)
+    for (text, size) in [("=======\n", 7), ("Heading\n=======\n\ntext\n", 7), ("b\n===\n", 3), ("||||||| base\n", 7), ("||||||| Sunday |\n", 7), ("|||\n", 3)] {
+        assert!(!marked(text.as_bytes(), size), "{text:?} {size}");
+    }
+    for (text, size) in [("# Note\n\ntext\n", 7), ("<<<<<<<< eight\n", 7), ("<<<<<<<x\n", 7), ("======= not alone\n", 7), ("a ======= b\n", 7), ("<<< HEAD\n===\n>>> x\n", 7), ("Heading\n=========\n", 7), ("> > > quoted\n", 3), (">>>>\n", 3)] {
+        assert!(!marked(text.as_bytes(), size), "{text:?} {size}");
+    }
+
+    let mut app = App::new("marks");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, ".gitattributes", "Short.md conflict-marker-size=3\nLong.md conflict-marker-size=201\nNone.md conflict-marker-size=0\nOdd.md conflict-marker-size=many\n");
+    for (file, size) in [("Short.md", 3), ("Long.md", 201), ("None.md", 7), ("Odd.md", 7), ("Plain.md", 7)] {
+        assert_eq!(crate::repo::mark_size(&repo, Path::new(file)), size, "{file}");
+    }
+    write(&dir, "Short.md", "base\n");
+    commit(&repo);
+    crate::test_hooks::upstream_with(&dir, "Short.md", "theirs\n");
+    write(&dir, "Short.md", "ours\n");
+    commit(&repo);
+    app.read(&dir);
+    app.conflicted();
+    // (the app's own merge marks with seven signs, whatever the file is set up for; git's
+    // own program with three here)
+    let text = std::fs::read_to_string(dir.join("Short.md")).unwrap();
+    assert!(text.starts_with("<<<<<<< "), "{text}");
+    let short = "<<< HEAD\nours\n===\ntheirs\n>>> theirs\n".to_string();
+    // with its marks, of either length — and with one of them left — it is not taken
+    for left in [text.clone(), short, "ours and theirs\n>>> theirs\n".to_string(), "<<<<<<< HEAD\nours and theirs\n".to_string(), "ours and theirs\n>>>>>>> theirs\n".to_string()] {
+        write(&dir, "Short.md", &left);
+        let (outcome, _) = app.does(Command::GitResolve { rel: Some("Short.md".into()), anyway: false });
+        assert!(matches!(&outcome, Outcome::Failed(Doing::Resolve, problem) if problem.text().contains("still has conflict markers")), "{left:?}: {outcome:?}");
+    }
+    let (gave, _) = app.turn(&[("git_resolve", json!({"path": "Short.md", "keep_markers": true}))], &[Answer::AllowSession]);
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("still has conflict markers")), "{gave:?}");
+    // settled, it is — a heading underlined as Markdown has it and a row of a table are
+    // no marks, of either length —, by the user's plain command as by the tool; and the
+    // user's own command takes a file with marks that are meant
+    let settled = "Settled\n=======\n\n||||||| Sunday |\n||| x |\nours and theirs\n===\n";
+    write(&dir, "Short.md", settled);
+    let (outcome, _) = app.does(Command::GitResolve { rel: Some("Short.md".into()), anyway: false });
+    assert!(matches!(outcome, Outcome::Resolved { .. }), "{outcome:?}");
+    // (the merge once more, for the tool)
+    let (outcome, _) = app.does(Command::GitAbortMerge { expect: None });
+    assert!(matches!(outcome, Outcome::Aborted), "{outcome:?}");
+    app.reread();
+    app.conflicted();
+    write(&dir, "Short.md", settled);
+    let (gave, _) = app.turn(&[("git_resolve", json!({"path": "Short.md"}))], &[]);
+    assert!(gave[0].is_ok(), "{gave:?}");
+    write(&dir, "Short.md", "a note on marks:\n>>> theirs\n");
+    let (outcome, _) = app.does(Command::GitResolve { rel: Some("Short.md".into()), anyway: true });
+    assert!(matches!(outcome, Outcome::Resolved { .. }), "{outcome:?}");
+}
+
+/// An edit of the agent's in a repository asks git's worker first, whatever the app last
+/// read of the repository: a file a merge of another program's left in conflict a moment
+/// ago, which is the user's alone to settle, is not edited; and where the worker cannot
+/// say, the user is asked for the edit — whatever is allowed, and this once — and told so.
+#[test]
+fn an_edit_of_the_agents_asks_git_whatever_was_read() {
+    let mut app = App::new("agent-edit-asks");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, "Note.md", "# Note\n\nbase\n");
+    write(&dir, "Free.md", "# Free\n");
+    write(&dir, "data.csv", "a,b\n1,2\n");
+    let first = commit(&repo);
+    let their = theirs(&repo, first, &[("Note.md", Some("\0theirs\n"))]);
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    commit(&repo);
+    app.read(&dir);
+    // another program begins a merge, and the app has not read the repository since
+    repo.merge(&[&repo.find_annotated_commit(their).unwrap()], None, None).unwrap();
+    assert!(repo.index().unwrap().has_conflicts() && app.state().repo().is_some_and(|repo| !repo.merging && repo.changes.is_empty()));
+    let ours = std::fs::read_to_string(dir.join("Note.md")).unwrap();
+    let (gave, _) = app.turn(&[("edit", json!({"path": "Note.md", "old": "ours", "new": "mine"})), ("edit", json!({"path": "Free.md", "old": "Free", "new": "Freed"}))], &[Answer::AllowSession]);
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("is the user's to settle")) && gave[1].is_ok(), "{gave:?}");
+    assert_eq!((std::fs::read_to_string(dir.join("Note.md")).unwrap(), std::fs::read_to_string(dir.join("Free.md")).unwrap()), (ours, "# Freed\n".to_string()));
+
+    // (the repository can be read, and edits are allowed for the session: nothing is asked)
+    let (gave, _) = app.turn(&[("edit", json!({"path": "Free.md", "old": "Freed", "new": "Free"}))], &[]);
+    assert!(gave[0].is_ok(), "{gave:?}");
+    // (a snapshot that holds the note as it is now: none yet)
+    let snapped = |app: &App, text: &str| app.core.vault.snapshots(Path::new("Free.md")).iter().any(|snap| notes_core::snapshots::read_snap(&snap.path).is_ok_and(|was| was == text));
+    assert!(!snapped(&app, "# Free\n"));
+
+    // the worker cannot say (the index is cut short): asked, although edits are allowed
+    // for the session, with why — and for this once alone
+    let index = dir.join(".git/index");
+    let kept = std::fs::read(&index).unwrap();
+    std::fs::write(&index, &kept[..kept.len() / 2]).unwrap();
+    let edit_of = |app: &mut App, path: &str, old: &str, new: &str, answer: Answer| {
+        let stub = calling(&[("edit", json!({"path": path, "old": old, "new": new}))]);
+        agent_at(app, &stub);
+        let before = app.agent().session.items.len();
+        assert_eq!(app.run(Command::AgentSend { text: "Go on.".into(), note: None, line: None, selection: String::new() }), [""; 0]);
+        app.turn_on(&[]);
+        let asking = app.agent().session.asking.clone().expect("the user is asked");
+        assert!(asking.detail.starts_with("Git could not be asked whether this file is in a merge conflict (") && asking.detail.contains(new), "{asking:?}");
+        assert!(asking.kinds == [Change::Edit] && asking.offers(Answer::Allow) && !asking.offers(Answer::AllowSession), "{asking:?}");
+        app.turn_on(&[answer]);
+        assert_eq!(app.agent().session.state, Turn::Idle);
+        app.gave(before)
+    };
+    let edit = |app: &mut App, new: &str, answer: Answer| edit_of(app, "Free.md", "Free", new, answer);
+    let gave = edit(&mut app, "Lost", Answer::Reject);
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("did not allow")), "{gave:?}");
+    assert!(std::fs::read_to_string(dir.join("Free.md")).unwrap() == "# Free\n" && !snapped(&app, "# Free\n"));
+    // (an answer for more than this once is one for this once: asked again the next time)
+    let gave = edit(&mut app, "Kept", Answer::AllowSession);
+    assert!(gave[0].is_ok(), "{gave:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("Free.md")).unwrap(), "# Kept\n");
+    // (what it held is kept first: it may have been a file in conflict)
+    assert!(snapped(&app, "# Free\n"));
+    // (and so for a file that is no note)
+    let gave = edit_of(&mut app, "data.csv", "1,2", "3,4", Answer::Allow);
+    assert!(gave[0].is_ok(), "{gave:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("data.csv")).unwrap(), "a,b\n3,4\n");
+    assert!(app.core.vault.snapshots(Path::new("data.csv")).iter().any(|snap| notes_core::snapshots::read_snap(&snap.path).is_ok_and(|was| was == "a,b\n1,2\n")));
+    std::fs::write(&index, kept).unwrap();
+}
+
+/// Where nothing is allowed and git cannot say whether the file is in conflict, the user
+/// is asked once — for this once alone — and not a second time after their yes.
+#[test]
+fn an_edit_git_cannot_be_asked_about_is_asked_for_once() {
+    let mut app = App::new("agent-edit-asked-once");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    write(&dir, "Free.md", "# Free\n");
+    commit(&repo);
+    app.read(&dir);
+    let index = dir.join(".git/index");
+    let kept = std::fs::read(&index).unwrap();
+    std::fs::write(&index, &kept[..kept.len() / 2]).unwrap();
+    let stub = calling(&[("edit", json!({"path": "Free.md", "old": "Free", "new": "Kept"}))]);
+    agent_at(&mut app, &stub);
+    assert_eq!(app.run(Command::AgentSend { text: "Go on.".into(), note: None, line: None, selection: String::new() }), [""; 0]);
+    app.turn_on(&[]);
+    let asking = app.agent().session.asking.clone().expect("the user is asked");
+    assert!(asking.detail.starts_with("Git could not be asked") && !asking.offers(Answer::AllowAlways), "{asking:?}");
+    app.turn_on(&[Answer::Allow]);
+    assert_eq!(app.agent().session.state, Turn::Idle);
+    assert_eq!(std::fs::read_to_string(dir.join("Free.md")).unwrap(), "# Kept\n");
+}
+
+/// A commit whose changes cannot be read just now is not asked for with "0 changed
+/// files": the plan fails, and the model is told to try again.
+#[test]
+fn a_commit_is_not_asked_for_where_its_files_cannot_be_counted() {
+    let app = App::new("agent-commit-unread");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    write(&dir, "Another.md", "# Another\n");
+    let real = notes_core::vaults::real(&dir).unwrap();
+    let ask = || crate::query::answer(&real, &notes_core::git::Query::Commit { message: "A note".into() }, 4096, &std::sync::atomic::AtomicBool::new(false));
+    assert!(ask().is_ok_and(|said| said.starts_with("1 0\n")), "{:?}", ask());
+    crate::repo::PASSING.lock().unwrap().push(real.clone());
+    assert!(ask().is_err_and(|why| why.contains("could not be read just now") && why.contains("Try again")));
+    assert!(ask().is_ok());
+}
+
+/// What was decided on is done as that, however long it waited: a commit the user allowed
+/// that then waits for who makes it is, once they say, the commit of the repository as it
+/// stood — not of another one. And what the user is asked is said of one state of the
+/// repository, read before and after: where it changed meanwhile, they are not asked.
+#[test]
+fn what_was_decided_on_is_done_as_that_or_not_at_all() {
+    use notes_core::git::{Doing, Expecting, Outcome, Problem};
+    let mut app = App::new("agent-decided");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    // (git is told who commits for the test's own commits, and not for the app's)
+    commit(&repo);
+    let merging = |app: &mut App, n: i64, first: bool| {
+        crate::test_hooks::upstream_with(&dir, "Note.md", &format!("# Note\n\ntheirs {n}\n"));
+        write(&dir, "Note.md", &format!("# Note\n\nours {n}\n"));
+        commit(&repo);
+        if first { app.read(&dir) } else { app.reread() };
+        app.conflicted();
+        write(&dir, "Note.md", "# Note\n\nsettled\n");
+        let (outcome, told) = app.does(Command::GitResolve { rel: Some("Note.md".into()), anyway: false });
+        assert!(matches!(outcome, Outcome::Resolved { .. }), "{outcome:?} {told:?}");
+        app.reread();
+    };
+
+    // allowed, and waiting for who makes it — the merge is given up with another program
+    // meanwhile, and another note written: the name given, nothing is committed
+    merging(&mut app, 0, true);
+    let (gave, _) = app.turn(&[("git_commit", json!({"message": ""}))], &[Answer::Allow]);
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("name and e-mail address")) && matches!(app.core.git_outcome(), Some((_, Outcome::NeedsIdentity { .. }))), "{gave:?}");
+    let head = repo.head().unwrap().target().unwrap();
+    crate::repo::abort(&dir).unwrap();
+    write(&dir, "Other.md", "# Other work\n");
+    // (the name is written down, and the commit that waited for it is begun: what that
+    // comes to — the two are one thing to the user, and two to git)
+    let told = app.core.run(Command::GitIdentity { name: "Ann".into(), email: "ann@example.invalid".into() }, &mut ());
+    app.until(|app| app.core.git_doing().is_none() && app.core.git.as_ref().unwrap().waits().is_none() && !matches!(app.core.git_outcome(), Some((_, Outcome::NeedsIdentity { .. }))));
+    let outcome = app.outcome();
+    assert!(matches!(&outcome, Outcome::Failed(Doing::Commit, Problem::Other(why)) if why.contains("not as it was when this was asked for")), "{outcome:?} {told:?}");
+    assert!(repo.head().unwrap().target().unwrap() == head && repo.statuses(None).unwrap().iter().any(|entry| entry.path().ok() == Some("Other.md")), "nothing was committed");
+    std::fs::remove_file(dir.join("Other.md")).unwrap();
+    app.reread();
+
+    // what the user is asked is of one state: given up while the commit is being
+    // prepared, there is no question — and nothing that says "it concludes the merge"
+    merging(&mut app, 1, false);
+    let stub = calling(&[("git_commit", json!({"message": ""}))]);
+    agent_at(&mut app, &stub);
+    app.run(Command::AgentNew);
+    let (reached, go) = held_at(&dir, "commit asked");
+    app.run(Command::AgentSend { text: "Conclude it.".into(), note: None, line: None, selection: String::new() });
+    app.until(|app| matches!(app.agent().session.items.last(), Some(Item::Tool(tool)) if tool.name == "git_commit"));
+    reached.recv().unwrap();
+    crate::repo::abort(&dir).unwrap();
+    go.send(()).unwrap();
+    app.turn_asked(&[]);
+    let gave = app.gave(0);
+    assert!(app.agent().session.asking.is_none() && gave[0].as_ref().is_err_and(|why| why.contains("changed while the commit was being prepared")), "{gave:?}");
+    app.reread();
+
+    // another branch at the same commit is another branch: checked out while the user is
+    // asked, their yes commits nothing to it
+    write(&dir, "Note.md", "# Note\n\nmore\n");
+    app.reread();
+    let stub = calling(&[("git_commit", json!({"message": "More"}))]);
+    agent_at(&mut app, &stub);
+    app.run(Command::AgentNew);
+    app.run(Command::AgentSend { text: "Commit it.".into(), note: None, line: None, selection: String::new() });
+    app.turn_asked(&[]);
+    assert!(app.agent().session.asking.is_some());
+    let head = repo.head().unwrap().target().unwrap();
+    repo.branch("other", &repo.find_commit(head).unwrap(), false).unwrap();
+    repo.set_head("refs/heads/other").unwrap();
+    app.turn_on(&[Answer::Allow]);
+    let gave = app.gave(0);
+    assert!(gave[0].as_ref().is_err_and(|why| why.contains("not as it was when this was asked for")) && repo.refname_to_id("refs/heads/other").unwrap() == head && repo.refname_to_id("refs/heads/trunk").unwrap() == head, "{gave:?}");
+    repo.set_head("refs/heads/trunk").unwrap();
+    app.reread();
+
+    // A merge the user said to give up is that merge: where another one goes on by the
+    // time they confirm, it is left alone. (And a tool is held to the merge as it is when
+    // git's worker comes to it: a file that is the user's alone is not marked for it.)
+    std::fs::remove_file(dir.join("Note.md")).ok();
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
+    merging(&mut app, 2, false);
+    let asked = app.state().repo().unwrap().standing();
+    crate::repo::abort(&dir).unwrap();
+    crate::test_hooks::upstream_with(&dir, "Note.md", "# Note\n\ntheirs, another merge\n");
+    write(&dir, "Note.md", "# Note\n\nours, another merge\n");
+    commit(&repo);
+    app.reread();
+    app.conflicted();
+    let (outcome, _) = app.does(Command::GitAbortMerge { expect: Some(asked.clone()) });
+    assert!(matches!(&outcome, Outcome::Failed(Doing::Abort, Problem::Other(why)) if why.contains("not as it was when this was asked for")) && dir.join(".git/MERGE_HEAD").exists(), "{outcome:?}");
+    assert!(app.state().repo().unwrap().standing().merge != asked.merge);
+    assert!(crate::repo::expected(&dir, Some(&Expecting { standing: None, agent: true }), Some(Path::new("Note.md"))).is_ok());
+    let (outcome, _) = app.does(Command::GitAbortMerge { expect: Some(app.state().repo().unwrap().standing()) });
+    assert_eq!(outcome, Outcome::Aborted);
 }

@@ -1229,19 +1229,22 @@ fn a_merge_is_settled_from_the_git_panel() {
     assert_eq!(app.core.git_doing(), Some(notes_core::git::Doing::Merge));
     done(&mut app);
     assert!(said(&app, "The merge stopped: 1 files conflict", false), "{:?}", app.msg);
+    // (the user is asked what to do about the conflicts: settled by hand here)
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitConflicts { .. }))), "{:?}", app.overlay);
+    typ(&mut app, "n");
     typ(&mut app, ":git: show<Enter>");
     let s = screen(&app);
     assert!(s.contains("A merge is in progress.") && s.contains("r: mark resolved") && s.contains("Conflicts") && s.contains("<<<<<<<"), "{s}");
 
     // given up: asked first, and nothing is done where the answer is no
     typ(&mut app, "A");
-    assert_eq!(app.overlay, Some(Overlay::Ask(Question::AbortMerge)));
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::AbortMerge { expect: Some(expect) })) if expect.merge.is_some()), "{:?}", app.overlay);
     let s = screen(&app);
     assert!(s.contains("Abort the merge?") && s.contains("is lost"), "{s}");
     typ(&mut app, "n");
     assert!(app.overlay.is_none() && app.core.git_doing().is_none() && d.vault().join(".git/MERGE_HEAD").exists());
     typ(&mut app, ":git: abort merge<Enter>");
-    assert_eq!(app.overlay, Some(Overlay::Ask(Question::AbortMerge)), "asked from the palette as well");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::AbortMerge { expect: Some(expect) })) if expect.merge.is_some()), "asked from the palette as well: {:?}", app.overlay);
     typ(&mut app, "y");
     done(&mut app);
     assert!(said(&app, "The merge was aborted.", false) && !d.vault().join(".git/MERGE_HEAD").exists(), "{:?}", app.msg);
@@ -1255,7 +1258,8 @@ fn a_merge_is_settled_from_the_git_panel() {
     // merged again, and settled: not while the file holds the marks of both sides
     typ(&mut app, ":git: merge upstream<Enter>");
     done(&mut app);
-    typ(&mut app, ":git: show<Enter>r");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitConflicts { .. }))), "{:?}", app.overlay);
+    typ(&mut app, "n:git: show<Enter>r");
     woken.wait();
     app.tick(Instant::now());
     assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitProblem { detail, .. })) if detail.contains("conflict markers")), "{:?}", app.overlay);
@@ -1734,4 +1738,142 @@ fn a_problem_of_git_is_told_in_a_question_that_starts_a_chat() {
     typ(&mut app, ":git: ask the agent<Enter>");
     assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("no git problem")), "{:?}", app.msg);
     let _ = fs::remove_dir_all(&bare);
+}
+
+/// A merge that stops at conflicts asks what to do about them: let the agent help (`y`,
+/// where one is set up — a new session on the agent's tab, begun with the files in
+/// conflict), settle them by hand (`n`: the merge stays as it is), or give the merge up
+/// (`a`, which asks once more and says what is lost). Without an agent it says how to
+/// settle them by hand. The panel offers the agent later, with `a`; so does the palette.
+#[test]
+fn a_merge_that_stops_at_conflicts_offers_the_agent() {
+    use crate::app::Question;
+    use notes_agent::stub::{Reply, Stub, openai};
+    use notes_agent::{Item, State};
+    use notes_core::git::Outcome;
+    use notes_git::test_hooks::{commit, init, known, upstream_with};
+    let (d, _) = app("gitconflicts", &[("Welcome.md", "w\n")], 140, 34);
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    upstream_with(&d.vault(), "Welcome.md", "theirs\n");
+    fs::write(d.vault().join("Welcome.md"), "ours\n").unwrap();
+    commit(&d.vault());
+    let (mut app, woken) = with_git(&d, 140, 34);
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    let merging = |app: &App| app.core.git_doing().is_none() && app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging);
+    let clean = |app: &App| app.core.git_doing().is_none() && app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| !repo.merging && repo.changes.is_empty());
+    let merged = |app: &mut App| {
+        typ(app, ":git: merge upstream<Enter>");
+        until(app, &|app| merging(app) && app.core.git_outcome().is_some_and(|(_, outcome)| matches!(outcome, Outcome::Conflicts { .. })));
+        app.tick(Instant::now());
+    };
+    let session = |app: &App| notes_agent::agent(&app.core).map(|agent| (agent.session.id.clone(), agent.session.state.clone(), agent.session.items.clone())).unwrap();
+    let said = |text: &str| Stub::start(vec![Reply::stream(openai::open() + &openai::text(text) + &openai::close("stop", 50, 5))]);
+    let talk_to = |app: &mut App, stub: &Stub| {
+        let endpoint = notes_agent::Endpoint { kind: notes_agent::Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Default::default() };
+        notes_agent::agent_mut(&mut app.core).unwrap().configure(endpoint, "sk-test".into());
+    };
+
+    // no agent: asked all the same, with how to settle them by hand; `y` does nothing
+    merged(&mut app);
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitConflicts { .. }))), "{:?}", app.overlay);
+    let s = screen(&app);
+    for part in ["Merge conflicts", "conflict with yours in 1", "To settle a file yourself", "agent is set up", "n Settle them myself", "a Abort merge"] {
+        assert!(s.contains(part), "{part}: {s}");
+    }
+    assert!(!s.contains("Let the agent help"), "{s}");
+    // (in a terminal too low for all of it, what is said is cut: the answers stay in sight)
+    let size = app.size;
+    app.size = (140, 11);
+    let low = screen(&app);
+    assert!(low.contains("n Settle them myself") && low.contains("a Abort merge") && low.contains('…'), "{low}");
+    app.size = size;
+    typ(&mut app, "y<Enter>");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitConflicts { .. }))), "{:?}", app.overlay);
+    // `n`: by hand — nothing is begun, the merge is as it was; the palette says why not
+    typ(&mut app, "n");
+    assert!(app.overlay.is_none() && merging(&app) && session(&app).2.is_empty());
+    typ(&mut app, ":git: show<Enter>");
+    assert!(!screen(&app).contains("a: ask the agent"), "{}", screen(&app));
+    typ(&mut app, ":git: let the agent help<Enter>");
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.text.contains("set up its endpoint")), "{:?}", app.msg);
+
+    // `a`: the merge is given up, after the question that says what is lost
+    typ(&mut app, ":git: abort merge<Enter>y");
+    until(&mut app, &clean);
+    merged(&mut app);
+    typ(&mut app, "a");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::AbortMerge { expect: Some(expect) })) if expect.merge.is_some()), "{:?}", app.overlay);
+    assert!(screen(&app).contains("is lost"), "{}", screen(&app));
+    typ(&mut app, "y");
+    until(&mut app, &clean);
+    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "ours\n");
+
+    // a question that is open is about its merge: once that is given up by other means,
+    // it is gone — and it does not come back for the next one that stops
+    merged(&mut app);
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitConflicts { .. }))));
+    app.run(Command::GitAbortMerge { expect: None });
+    until(&mut app, &clean);
+    app.tick(Instant::now());
+    assert!(app.overlay.is_none() && app.git_conflicts_for.is_none() && !app.git_conflicts_due, "{:?}", app.overlay);
+
+    // (so is the question whether to give a merge up: about the merge that went on when
+    // it was asked, and gone with it)
+    merged(&mut app);
+    typ(&mut app, "a");
+    let Some(Overlay::Ask(Question::AbortMerge { expect: Some(asked) })) = app.overlay.clone() else { panic!("{:?}", app.overlay) };
+    assert!(asked.merge.is_some() && asked.branch.as_deref() == Some("trunk"));
+    app.run(Command::GitAbortMerge { expect: None });
+    until(&mut app, &clean);
+    app.tick(Instant::now());
+    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+    // (and about the branch it is made into: another branch that another program checked
+    // out, merging the same commit, is not what was asked about)
+    merged(&mut app);
+    typ(&mut app, "a");
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::AbortMerge { .. }))), "{:?}", app.overlay);
+    let git_dir = d.vault().join(".git");
+    fs::copy(git_dir.join("refs/heads/trunk"), git_dir.join("refs/heads/other")).unwrap();
+    let checked_out = |app: &mut App, branch: &str| {
+        fs::write(git_dir.join("HEAD"), format!("ref: refs/heads/{branch}\n")).unwrap();
+        let mut git = app.core.git.take().unwrap();
+        git.refresh(&app.core);
+        app.core.git = Some(git);
+        until(app, &|app| app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.standing().branch.as_deref() == Some(branch)));
+        app.tick(Instant::now());
+    };
+    checked_out(&mut app, "other");
+    assert!(app.overlay.is_none() && merging(&app), "{:?}", app.overlay);
+    checked_out(&mut app, "trunk");
+    app.run(Command::GitAbortMerge { expect: None });
+    until(&mut app, &clean);
+
+    // with an agent: `y` begins a session of its own on the agent's tab
+    let model = said("I will look at Welcome.md.");
+    talk_to(&mut app, &model);
+    merged(&mut app);
+    assert!(screen(&app).contains("y Let the agent help") && screen(&app).contains("The agent can propose") && !screen(&app).contains("To settle a file yourself"), "{}", screen(&app));
+    typ(&mut app, "y");
+    assert!(app.overlay.is_none() && app.core.ws.tab() == Tab::Agent);
+    until(&mut app, &|app| session(app).1 == State::Idle && session(app).2.len() == 2);
+    let (first_session, _, items) = session(&app);
+    let Some(Item::User(first)) = items.first() else { panic!("{items:?}") };
+    assert!(first.contains("stopped at conflicts") && first.contains("~~~~\nWelcome.md\n~~~~") && merging(&app), "{first}");
+    assert!(model.asked()[0].body.to_string().contains("To settle a merge conflict, go file by file"));
+
+    // later, from the panel: `a` asks the agent again, in another session
+    let again = said("Again.");
+    talk_to(&mut app, &again);
+    typ(&mut app, ":git: show<Enter>");
+    assert!(screen(&app).contains("a: ask the agent"), "{}", screen(&app));
+    typ(&mut app, "a");
+    until(&mut app, &|app| session(app).1 == State::Idle && session(app).2.len() == 2 && session(app).0 != first_session);
+    assert!(app.core.ws.tab() == Tab::Agent && again.asked().len() == 1 && merging(&app));
 }

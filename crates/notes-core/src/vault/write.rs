@@ -82,6 +82,11 @@ pub enum Effect {
     /// frontend shows it in a dialog that offers to ask the agent about it
     /// (`Command::GitChat`).
     GitProblem { title: String, detail: String },
+    /// A merge or a pull the user asked for stopped at files both sides changed
+    /// (`crate::git::Outcome::Conflicts`). A frontend says so in a dialog that offers the
+    /// agent's help (`Command::GitConflictChat`), to settle them by hand, or to give the
+    /// merge up — with what `Core::git_conflicts` tells of them.
+    GitConflicts,
     /// The vault was read again (`Vault::refresh`): what is shown of notes and files that
     /// are gone goes (their tabs, unless an edit of them waits; what is folded in them, their
     /// editors, what a base holds of them), and a block being edited follows its note. Told

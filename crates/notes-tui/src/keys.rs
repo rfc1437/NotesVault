@@ -532,6 +532,7 @@ pub static KEYS: &[Bind] = &[
     ch(R, 'c', Act::GitCommit, "Git: commit all changes (asks for the message)"),
     ch(R, 'r', Act::GitResolve, "Git: mark the file selected as resolved"),
     ch(R, 'A', Act::GitAbort, "Git: abort the merge (asks first)"),
+    ch(R, 'a', Act::Cmd(Command::GitConflictChat), "Git: let the agent help with the conflicts"),
     ch(R, 'f', Act::Cmd(Command::GitFetch), "Git: fetch what the remote has"),
     ch(R, 'p', Act::Cmd(Command::GitPull), "Git: pull (fetch, and merge the upstream)"),
     ch(R, 'P', Act::Cmd(Command::GitPush), "Git: push the branch to the remote"),
@@ -619,6 +620,7 @@ pub static KEYS: &[Bind] = &[
     ch(Y, 'y', Act::Confirm(true), "Yes (Delete)"),
     b(Y, Enter, NONE, Act::Confirm(true), "Yes (Delete)"),
     ch(Y, 'n', Act::Confirm(false), "No (Cancel)"),
+    ch(Y, 'a', Act::GitAbort, "Abort the merge (asks first)"),
     b(Y, Esc, NONE, Act::Confirm(false), "No (Cancel)"),
     ctrl(Y, 'c', Act::Confirm(false), "No (Cancel)"),
     // the help overlay (it moves as everywhere)

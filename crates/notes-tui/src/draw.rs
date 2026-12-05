@@ -1478,16 +1478,45 @@ fn wrap_rows(text: &str, w: usize) -> Vec<String> {
     rows
 }
 
+/// The paragraphs of `text` that fit into `room` rows of `width` cells, the last of them
+/// cut with a mark where the text is longer: what is left of the room is told back.
+fn text_of(text: &str, width: usize, room: &mut usize) -> Vec<String> {
+    let mut fit = vec![];
+    for part in text.split('\n') {
+        let rows = part.width().div_ceil(width).max(1);
+        if rows <= *room {
+            *room -= rows;
+            fit.push(part.to_string());
+            continue;
+        }
+        // (as much of it as the rows left hold, less the mark)
+        let cells = (*room * width).saturating_sub(2);
+        let mut cut: String = part.chars().scan(0, |used, c| { *used += unicode_width::UnicodeWidthChar::width(c).unwrap_or(0); (*used <= cells).then_some(c) }).collect();
+        cut.push('…');
+        *room = 0;
+        fit.push(cut);
+        break;
+    }
+    fit
+}
+
 /// How many characters of what git said a question shows at most.
 const GIT_PROBLEM_SHOWN: usize = 600;
 
 /// A question to answer yes or no (`Question`), in the window's words.
 fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
     let th = app.theme;
+    // (a third answer, where there is one: its key and what it does)
+    let third = matches!(q, Question::GitConflicts { .. }).then_some(("a", "Abort merge"));
     let (title, text, yes, no) = match q {
+        Question::GitConflicts { .. } => {
+            let can = app.git_agent_can_help();
+            let said = app.core.git_conflicts().map(|conflicts| conflicts.said(app.core.git_help())).unwrap_or_default();
+            ("Merge conflicts", said, if can { "Let the agent help" } else { "" }, "Settle them myself")
+        }
         Question::RemoveProp(rel, key) => ("Remove property", tr("Remove the property “{}” of “{}”?").replacen("{}", key, 1).replacen("{}", &rel_str(rel), 1), "Remove", "Cancel"),
         Question::Restore { rel, ts, .. } => ("File recovery", tr("Put the snapshot of {} in place of “{}”? What the note holds now is replaced.").replacen("{}", &notes_core::snapshots::fmt_ts(*ts), 1).replacen("{}", &rel_str(rel), 1), "Restore", "Cancel"),
-        Question::AbortMerge => ("Abort the merge?", tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost.").to_string(), "Abort merge", "Cancel"),
+        Question::AbortMerge { .. } => ("Abort the merge?", tr("The files the merge changed go back to the last commit. What you edited in them since, to settle conflicts, is lost.").to_string(), "Abort merge", "Cancel"),
         // (what git said may be long: its start is shown, all of it goes to the agent)
         Question::GitProblem { title, detail } => {
             let shown = match detail.char_indices().nth(GIT_PROBLEM_SHOWN) {
@@ -1499,16 +1528,26 @@ fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
             (title.as_str(), format!("{shown}{hint}"), if ready { "Start chat" } else { "" }, "Close")
         }
     };
-    // (a text of several paragraphs: a line each)
-    let mut text: Vec<Line> = text.split('\n').map(|part| Line::raw(part.to_string())).collect();
+    // (a text of several paragraphs: a line each. What is asked for is the answers: they
+    // have a row of their own at the foot of the window, and what is said above them is
+    // cut to the rows that are left — by how much of it there is, and by where it is drawn)
+    let width = area.width.saturating_sub(4).min(64).saturating_sub(4).max(1) as usize;
+    let mut room = usize::from(area.height.saturating_sub(8)).max(1);
+    let text: Vec<Line> = text_of(&text, width, &mut room).into_iter().map(Line::raw).collect();
     // (a question with no yes to it: only the way out is named)
     let mut keys = if yes.is_empty() { vec![] } else { vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(yes)))] };
     keys.extend([Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr(no)))]);
-    text.extend([Line::raw(""), Line::from(keys)]);
-    let inner_w = area.width.saturating_sub(4).min(64).saturating_sub(4).max(1) as usize;
-    let rows: usize = text.iter().map(|l| l.width().div_ceil(inner_w).max(1)).sum();
-    let inner = dialog(f, app, area, (64, rows as u16 + 2 + (rows > 3) as u16), title, "", th.error());
-    f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), inner);
+    if let Some((key, does)) = third {
+        keys.extend([Span::raw("    "), Span::styled(key, th.accent().patch(th.bold())), Span::raw(format!(" {}", tr(does)))]);
+    }
+    // (rows for what is said — words may wrap sooner than their width says: counted
+    // generously, and clipped where it is still too much — a blank row, the answers)
+    let rows: usize = text.iter().map(|l| (l.width() + width / 3).div_ceil(width).max(1)).sum();
+    let inner = dialog(f, app, area, (64, rows as u16 + 2 + 2 + (rows > 3) as u16), title, "", th.error());
+    let above = Rect { height: inner.height.saturating_sub(2), ..inner };
+    let answers = Rect { y: inner.y + inner.height.saturating_sub(1), height: inner.height.min(1), ..inner };
+    f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), above);
+    f.render_widget(Paragraph::new(Line::from(keys)), answers);
 }
 
 fn pad(s: &str, w: usize) -> String {

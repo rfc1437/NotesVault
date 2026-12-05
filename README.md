@@ -125,6 +125,10 @@ names the pages with the details.
 - Merge the branch your branch follows (**Git: Merge upstream**): a fast-forward or a merge
   commit where the changes fit together; where they conflict, settle the files, mark them
   resolved and conclude the merge from the panel, or abort it.
+- When a pull or merge stops at conflicts, the app asks: let the agent help, settle them
+  yourself, or abort. With the agent, a new session goes through the files one by one —
+  it shows what each side changed and what it proposes, and asks before every edit, every
+  "resolved" and the concluding commit.
 - The Git panel of the right sidebar (**Git: Show changes** in the palette) lists them in
   groups, deleted files included, under the branch and how far it is from its remote.
 - The History panel (**Git: Show file history**) lists the commits that changed the file

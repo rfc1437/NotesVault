@@ -830,7 +830,7 @@ impl App {
         (self.core.vault.root.is_none() || self.manage)
             || (self.settings || self.agent_ui.settings_shown() || self.help || self.release_notes || self.debug_info || self.quit_ask)
             || (self.palette.is_some() || self.slides.is_some() || self.renaming.is_some())
-            || (self.confirm_delete.is_some() || self.git_ui.abort || self.git_ui.sign_in.is_some() || self.git_ui.problem.is_some())
+            || (self.confirm_delete.is_some() || self.git_ui.abort || self.git_ui.sign_in.is_some() || self.git_ui.problem.is_some() || self.git_ui.conflicts.is_some())
             || !(self.core.vault.conflicts().is_empty() && self.link_choices.is_empty())
     }
 

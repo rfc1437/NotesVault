@@ -39,6 +39,12 @@ difference, and a change that was undone again shows nothing. Files that the vau
 The colours follow the vault as you work: after a save, and after a commit, a checkout or a
 pull made with another program, the list is read again within a moment.
 
+If a file is being written at the very moment the app reads the repository, the reading
+can fail. The app then keeps showing what it read before, says so in the panel, and reads
+again a moment later; only a repository that cannot be read three times in a row is
+reported as unreadable. A command given while the repository is unreadable or still being
+read says so and does nothing.
+
 ## The Git panel
 
 The Git panel is a view of the right sidebar: select the branch icon at its top, or run
@@ -246,12 +252,16 @@ other git operation unfinished, no file in conflict, and **a vault without chang
 commit first (the panel says so, and the Pull button waits for it). What you typed is saved
 first. All of this is checked before anything is fetched, so a pull never fetches for
 minutes only to stop at a change that was there all along. Nothing is stashed for you.
-A pull merges exactly the commit the remote had when it was fetched, also when the merge
-has to wait for your name and e-mail address first.
+A pull merges exactly the commit the remote had when it was fetched, into the commit your
+branch stood at when the pull began, also when the merge has to wait for your name and
+e-mail address first. A merge without a fetch (**Git: Merge upstream**) is held the same
+way: if it has to wait for your name and e-mail address, it merges the commit the
+repository knew when you asked, not one a fetch brought in meanwhile.
 What you type while a pull is still fetching is saved again before the merge, and is a
 change then: nothing is merged, the pull says to commit first, and what was fetched stays
 fetched. If another program switches the branch, or what it follows, while the remote is
-fetched, nothing is merged either: the app says that the repository changed meanwhile. A
+fetched, or commits on your branch, nothing is merged either — whether you or the agent
+asked for the pull: the app says that the repository changed meanwhile. A
 branch that follows none and has a branch of the same name at `origin` is merged with that
 one, and follows it from then on; not after a pull that was refused or cancelled.
 
@@ -330,7 +340,10 @@ sign out. If you close the dialog and sign in later, what had failed is done aga
 if it still goes to the same place: the same branch, the same address (for a push, the
 address pushes are sent to) and the same branch there. If any of them was changed
 meanwhile, nothing is sent; the sign-in is kept, and the app says that the remote or the
-branch changed.
+branch changed. Your own fetch, pull or push is then a fresh run of the same request on the
+branch as it stands at that moment — a commit you made while the dialog was open is part
+of it, and a pull checks everything a pull checks — while one the agent asked you to allow
+is done only for the commit it was allowed for.
 
 **GitHub** (github.com, GitHub Enterprise) takes no account password for git: use a
 [personal access token](https://github.com/settings/tokens) as the password, with any user
@@ -423,12 +436,109 @@ Edit the file until it reads as it should and the markers are gone, then select 
 resolved** on its row in the panel (or run **Git: Mark file resolved** for the file that is
 shown). The file is taken as it is saved. A file that still has markers is not taken; if it
 is meant to hold such lines (a note about git, say), **Git: Mark file resolved (keep
-conflict markers)** takes it anyway. A file that one side deleted and the other changed is
+conflict markers)** takes it anyway. Only the lines that open a side (`<<<<<<<`) or close
+the conflict (`>>>>>>>`) count as markers. A line of equals signs or of bars by itself does
+not: it is also how Markdown underlines a heading or writes a table row. A file that one side deleted and the other changed is
 there with the changed text: keep it and mark it resolved, or delete it and mark it
 resolved to settle it as deleted.
 
 Files in conflict **outside the vault** (in a larger repository) are named at the top of
 the panel. They are not settled here: settle them with your git tool.
+
+### Conflicts with the agent
+
+When a pull or **Git: Merge upstream** that you started stops at conflicts, a dialog says
+how many files conflict and offers three ways on:
+
+| Choice | Does |
+| --- | --- |
+| **Let the agent help** | Starts a new session of the [agent](agent.md) in a tab. The session you had stays in the list of sessions; an answer still being written in it is stopped |
+| **Settle them myself** | Closes the dialog. The merge stays in progress, with the panel as described above |
+| **Abort merge** | Asks the question [described below](#abort-the-merge) and, on yes, gives the merge up |
+
+The dialog always comes first; there is no setting that starts the agent without it. It
+waits while another dialog or the command palette is open. Later, while files are still in
+conflict, **Ask the agent** in the Git panel and **Git: Let the agent help with the
+conflicts** in the palette start the same session — also after a restart with a merge
+still in progress.
+
+**What the agent is told.** The first message of the session, written by the app, says
+which branch was merged into which and lists the files in conflict by name. The names are
+passed as data, with control characters written out. Nothing of the files' content is in
+that message: the agent reads it with its tools.
+
+**What the agent does, and what you decide.** File by file it reads the three versions
+(common ancestor, yours, theirs), tells you what each side changed and what it proposes,
+and then asks before each change:
+
+- the **edit** that settles a file, shown as the lines that go and the lines that come;
+- **marking the file as resolved**;
+- the **commit** that concludes the merge, with git's own merge message.
+
+Answer **Allow** each time, or **Allow for session** once for edits and once for
+committing/resolving to let it go through the remaining files without asking. **Reject**
+stops that step and tells the agent so. Where the two sides say different things, not just
+the same thing in other words, the agent is told to stop and ask you. It is told never to
+abort the merge unless you ask for that; and aborting, if it ever proposes it, is asked
+for every single time.
+
+**Abort merge** in the panel works the whole time, also while the agent is answering or
+waiting for your yes. It throws away the agent's edits to the conflicted files together
+with the merge, as its question says. A step the agent was still waiting to make is then
+told that there is no merge any more.
+
+**Files the agent cannot settle.** Files in folders whose name starts with a dot
+(`.obsidian`), files of which a side is not text, and files of which a side is over 1 MB
+are yours to settle. The dialog names them, the agent is told to leave them alone and
+remind you, and its tools refuse them: it can neither edit such a file nor mark it as
+resolved, whatever you allowed. Before the agent edits any file in a repository, the app
+looks the file up in git at that moment, so this also holds for a merge another program
+started a second ago. If git cannot be asked (a repository that cannot be read, say), the
+agent's edit is not made silently: you are asked for it, whatever you allowed for the
+session or always, with a line that says why git could not be asked. That answer is for
+that one edit, and you are asked only once for it; if you allow it, what the file held (a
+note or any other text file) is kept as a recovery snapshot first. If every file in conflict is of that kind, or no agent can
+be asked (none is set up, or its endpoint cannot be reached, which the dialog tells apart),
+the agent's help is not offered and the dialog says how to settle a file by hand.
+Conflicts outside the vault are yours as before; the merge cannot be concluded while any
+remain.
+
+**What a yes covers.** The agent cannot mark a file as resolved while it still has a
+conflict marker — any one of the marker lines, in the length the file is set up for
+(`conflict-marker-size`, whatever its value) or the usual seven; only you can, with **Git:
+Mark file resolved (keep conflict markers)**. Before the agent asks you for a commit, the
+app counts the files it would take in; if they cannot be read at that moment, you are not
+asked and the agent is told to try again.
+A question to mark a file, to conclude the merge or to abort it is for the merge that was
+in progress when it was asked. If that merge is over by the time you answer (aborted,
+concluded, or another commit checked out), the question disappears; and if you answer
+before the app has noticed, nothing is done and the agent is told that the repository
+changed. The same holds for the dialog itself: it is shown for the merge that stopped,
+and goes away when that merge ends.
+
+This is one rule for everything that is decided first and done later: it is done for the
+repository as it stood when it was decided — the branch checked out, its commit, and the
+merge in progress — or not at all. It covers what the agent asks you to allow, the
+**Abort merge** confirmation (from the dialog, the panel and the palette: it aborts the
+merge that was in progress when the question opened, never a later one, and closes when
+the branch, its commit or the merge is another), a commit or
+merge that waits for your name and e-mail address, and a fetch, pull or push of the agent
+that waits for you to sign in.
+
+**Getting a side back.** There are two ways, also after the merge is concluded:
+
+1. *File recovery.* Before the agent edits a note that is in conflict, the app keeps the
+   note as it was — with both sides between the markers — as a snapshot. Open [file
+   recovery](file-recovery.md) for the note and take the snapshot from just before the
+   resolution. With snapshots switched on (the default), the agent's edit is not made at
+   all if this snapshot cannot be kept; with snapshots switched off, none is kept.
+2. *From git.* Open the History panel of the file. It lists the merge commit (also when the
+   merge took one side unchanged) and the commits of both sides. Opening the merge shows
+   what it changed against your side; opening a commit of the other side shows what that
+   side had written. To get a whole side as text, ask the agent, naming the merge commit
+   from the History panel: "show me this note as `<merge>^1` had it" for your side before
+   the merge, `<merge>^2` for the side that was merged in. Copy what you need from its
+   answer into the note.
 
 ### Conclude the merge
 
@@ -509,8 +619,13 @@ only notes, and follows the tab you switch to.
 - A long history is read fifty commits at a time: **Show more** at its end reads on (also
   **Git: Show more of the file history** in the command palette, while there is more).
 - A file that git was never told of says that it is not committed yet.
-- A merge is listed where it changed the file itself; a merge that took the file from one of
-  its sides as it was is not.
+- A merge is listed where it changed the file itself, and also where both sides had changed
+  the file and the merge took one side as it was: that is the commit in which the other
+  side's text went. (This is more than `git log` lists for a file.) A merge that only
+  brought along a file that one side alone had changed is not listed. Whether both sides
+  had changed the file is judged against one common ancestor of the two (git's best one,
+  where their histories were merged into each other before); a merge of more than two
+  branches is listed only where it changed the file itself.
 - Renames are not followed: the history is that of the file under its present name and
   folder. Before it was renamed or moved, it was another file to the panel.
 - After a commit made with another program, the panel reads the history again.
@@ -567,7 +682,9 @@ committed is offered again the next time. **Git: Merge upstream** merges; while 
 in progress the panel names its keys: `r` marks the selected file as resolved, `c`
 concludes the merge (an empty message takes git's), and `A` aborts it after a question.
 When git cannot do something, a question says what and why: `y` starts a chat with the
-agent about it, `n` closes it. The History panel is the view
+agent about it, `n` closes it. When a merge stops at conflicts, a question offers `y` to
+let the agent help, `n` to settle them yourself and `a` to abort the merge (which asks
+once more); `a` in the panel asks the agent later. The History panel is the view
 after it, or **Git: Show file history**; `Enter` on a commit shows what it changed, on **Show more** it reads on.
 In a diff tab `v` switches between one column and side by side, and `o` opens the file; side
 by side needs a terminal at least 100 columns wide for the tab, and a narrower one shows one
