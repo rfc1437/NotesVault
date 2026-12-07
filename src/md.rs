@@ -83,7 +83,7 @@ pub fn bold(r: RichText) -> RichText {
 
 // ---------- parsing ----------
 
-pub use notes_core::md::{Task, blocks, find_ranges, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, link_lines, section, task, unfold_over};
+pub use notes_core::md::{Task, blocks, find_ranges, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, section, task, unfold_over};
 #[cfg(test)]
 pub use notes_core::md::toggle_task;
 use notes_core::md::{Span, display_math, embed, footnote_def, footnote_num, inline_note_index, list_level, spans, strip_block_id, table_rows};

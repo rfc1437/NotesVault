@@ -1870,10 +1870,9 @@ impl App {
             let stood: HashMap<PathBuf, Vec2> = self.graph.take().map(|g| g.rels.into_iter().zip(g.pos).collect()).unwrap_or_default();
             let n = self.core.vault.notes().len().max(1);
             let pos: Vec<Vec2> = self.core.vault.notes().iter().enumerate().map(|(i, note)| stood.get(&note.rel).copied().unwrap_or_else(|| Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * (60.0 + 8.0 * i as f32))).collect();
-            let ix = self.core.vault.link_index();
             let (mut edges, mut deg) = (vec![], vec![0.0; pos.len()]);
             for (i, note) in self.core.vault.notes().iter().enumerate() {
-                for j in note.links.iter().filter_map(|l| ix.resolve(l)).filter_map(|to| self.core.vault.note_at(&to)).filter(|j| *j != i) {
+                for j in self.core.vault.targets(note).iter().filter_map(|to| self.core.vault.note_at(to)).filter(|j| *j != i) {
                     edges.push((i as u32, j as u32));
                     deg[i] += 1.0;
                     deg[j] += 1.0;

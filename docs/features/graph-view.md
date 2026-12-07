@@ -10,7 +10,7 @@ name. It opens in a new tab.
 ## What it shows
 
 - One dot for every note. A dot is larger the more links its note has.
-- One line for every link between two notes that exist.
+- One line for every link between two notes that exist, wiki link or Markdown link.
 - The note of the tab you came from in the accent colour.
 
 Attachments, tags and links to notes that do not exist yet are not drawn.

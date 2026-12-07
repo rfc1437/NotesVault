@@ -688,7 +688,7 @@ impl App {
         if let Some((_, _, found)) = cache.as_ref().filter(|(made, of, _)| *made == v.made_from() && *of == rel) {
             return found.clone();
         }
-        let found: Vec<_> = v.backlinks(&rel).into_iter().map(|n| (n.name.clone(), n.rel.clone(), notes_core::md::link_lines(&n.text, &|t| v.resolve(t).as_ref() == Some(&rel)).first().map(|l| l.trim().to_string()).unwrap_or_default())).collect();
+        let found: Vec<_> = v.backlinks(&rel).into_iter().map(|n| (n.name.clone(), n.rel.clone(), v.link_lines(n, &rel).first().map(|l| l.trim().to_string()).unwrap_or_default())).collect();
         let found = Rc::new(found);
         *cache = Some((v.made_from(), rel, found.clone()));
         found
@@ -749,7 +749,8 @@ impl App {
                 }
                 for (l, to) in links {
                     let row = if to.is_some() { side(l.clone(), Look::Item, None) } else { side(format!("{l}  ({})", tr("not created yet")), Look::Missing, None) };
-                    out.push(SideRow { go: Some(Go::Link(l)), ..row });
+                    // (the file it means, as its note reads it; one that means none is made)
+                    out.push(SideRow { go: Some(to.map_or_else(|| Go::Link(l), Go::Open)), ..row });
                 }
             }
             (RightView::Outline, Some(_)) => {

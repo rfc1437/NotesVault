@@ -404,7 +404,7 @@ impl eframe::App for App {
                             if ui.add(egui::Label::new(RichText::new(&n.name).color(p.accent)).sense(Sense::click())).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
                             }
-                            for l in md::link_lines(&n.text, &|t| self.core.vault.resolve(t).as_ref() == Some(&cur.rel)).into_iter().take(2) {
+                            for l in self.core.vault.link_lines(n, &cur.rel).into_iter().take(2) {
                                 ui.label(RichText::new(l.trim().chars().take(140).collect::<String>()).size(12.5).color(p.muted));
                             }
                             ui.add_space(6.0);
@@ -426,7 +426,8 @@ impl eframe::App for App {
                             let exists = to.is_some();
                             let txt = RichText::new(if exists { l.clone() } else { format!("{l}  (not created yet)") }).color(if exists { p.accent } else { p.muted });
                             if ui.add(egui::Label::new(txt).sense(Sense::click())).clicked() {
-                                acts.push(Act::OpenLink(l.clone()));
+                                // (the file it means, as its note reads it; one that means none is made)
+                                acts.push(to.map_or_else(|| Act::OpenLink(l.clone()), |rel| Act::Open(rel, false)));
                             }
                         }
                     }
@@ -897,7 +898,7 @@ impl App {
             if ui.add(egui::Label::new(RichText::new(&n.name).size(15.0).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 acts.push(Act::Open(n.rel.clone(), false));
             }
-            for l in md::link_lines(&n.text, &|t| self.core.vault.resolve(t).as_deref() == Some(rel)).into_iter().take(3) {
+            for l in self.core.vault.link_lines(n, rel).into_iter().take(3) {
                 egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(egui::Label::new(RichText::new(l.trim()).size(13.5).color(p.muted)).wrap());

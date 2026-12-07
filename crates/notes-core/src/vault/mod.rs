@@ -86,14 +86,10 @@ impl Relink<'_> {
     fn url(&self, from: &Path, written: &str) -> Option<String> {
         let to = (self.remap)(from).unwrap_or_else(|| from.to_path_buf());
         let top = Path::new("");
-        let (dir, dir_then) = (from.parent().unwrap_or(top), to.parent().unwrap_or(top));
+        let dir_then = to.parent().unwrap_or(top);
         let root = written.starts_with('/');
-        let near = crate::paths::joined(if root { top } else { dir }, written).and_then(|p| self.now.at(&p));
-        let old = match &near {
-            Some(p) => p.clone(),
-            None if root || written.starts_with("./") || written.starts_with("../") => return None,
-            None => self.now.resolve(written)?,
-        };
+        let near = self.now.near(from, written);
+        let old = self.now.resolve_url(from, written)?;
         let new = (self.remap)(&old).unwrap_or_else(|| old.clone());
         if new == old && to == from {
             return None;

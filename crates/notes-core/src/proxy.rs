@@ -50,6 +50,7 @@ fn asked(url: &str) -> Option<(bool, String, String)> {
 /// `host:port` for all, or one for each kind (`http=a:80;https=b:443`), apart by `;` or
 /// blanks. One that is named for the kind, else the one for all; a kind that has none of
 /// its own in a list of kinds goes directly, as in Windows.
+#[cfg(any(windows, test))]
 fn chosen(list: &str, https: bool) -> Option<String> {
     let kind = if https { "https" } else { "http" };
     let (mut own, mut all) = (None, None);
@@ -73,6 +74,7 @@ fn chosen(list: &str, https: bool) -> Option<String> {
 /// Whether `host` is one of those `list` sends directly, as Windows writes that list:
 /// names with `*` for any run of characters (`*.example.org`, `10.*`), apart by `;` or
 /// blanks, and `<local>` for every name without a dot. Large and small letters are one.
+#[cfg(any(windows, test))]
 fn direct(list: &str, host: &str) -> bool {
     fn fits(pattern: &[u8], name: &[u8]) -> bool {
         match pattern.split_first() {
@@ -97,6 +99,7 @@ fn direct(list: &str, host: &str) -> bool {
 }
 
 /// The proxy of `list` for `host`, unless `host` is one of those `without` sends directly.
+#[cfg(any(windows, test))]
 fn through(list: Option<String>, without: Option<String>, host: &str, https: bool) -> Option<String> {
     let list = list?;
     if without.is_some_and(|without| direct(&without, host)) {

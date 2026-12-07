@@ -86,6 +86,29 @@ fn links_resolve_and_backlinks_and_outgoing_follow_them() {
 }
 
 #[test]
+fn markdown_links_count_as_links_read_from_the_folder_of_their_note() {
+    let text = "[up](../B.md#part) [same](My%20Note.md)\n![p](/pic.png) [far](C) [gone](./New.md)\n[web](https://x.org) [out](../../X.md) `[code](../D.md)`";
+    let dir = Dir::new("urls", &[("Sub/A.md", text), ("Sub/My Note.md", ""), ("B.md", "b"), ("C.md", "c"), ("D.md", ""), ("pic.png", "")]);
+    let mut v = dir.open();
+    let a = Path::new("Sub/A.md");
+    let to = |p: &str| Some(PathBuf::from(p));
+    assert_eq!(v.targets(v.note(a).unwrap()), ["B.md", "Sub/My Note.md", "pic.png", "C.md"].map(PathBuf::from));
+    assert_eq!(v.outgoing(a), [("../B.md".to_string(), to("B.md")), ("My Note.md".to_string(), to("Sub/My Note.md")), ("/pic.png".to_string(), to("pic.png")), ("C".to_string(), to("C.md")), ("Sub/New.md".to_string(), None)]);
+    for linked in ["B.md", "Sub/My Note.md", "pic.png", "C.md"] {
+        assert_eq!(rels(&v.backlinks(Path::new(linked))), ["Sub/A.md"], "{linked}");
+    }
+    assert!(v.backlinks(Path::new("D.md")).is_empty());
+    assert_eq!(v.link_lines(v.note(a).unwrap(), Path::new("pic.png")), ["![p](/pic.png) [far](C) [gone](./New.md)"]);
+    let ix = v.base_index();
+    assert_eq!(ix.rows[ix.rel_index(a).unwrap()].links, ["B.md", "Sub/My Note.md", "pic.png", "C.md", "./New.md", "../../X.md"]);
+    drop(ix);
+    // another program writes a link: it is one after the vault is read again
+    dir.write("C.md", "now [b](B.md) links");
+    v.rescan();
+    assert_eq!(rels(&v.backlinks(Path::new("B.md"))), ["C.md", "Sub/A.md"]);
+}
+
+#[test]
 fn unlinked_mentions_leave_out_the_note_and_the_notes_linking_to_it() {
     let dir = Dir::new("mentions", &[("Plan.md", "the plan itself"), ("Linked.md", "[[Plan]] the plan"), ("Named.md", "about the PLAN"), ("Other.md", "nothing")]);
     let v = dir.open();

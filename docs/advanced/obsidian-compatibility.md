@@ -56,8 +56,9 @@ See [Basic](../editing/basic-formatting-syntax.md) and
   updated. A Markdown link is read from the folder of its note first, then as a wiki link is
   (by name, or by the path in the vault), and stays the kind of path it was; its label,
   `#section`, title and `%20` are kept. Web addresses and code are left alone.
-- Markdown links are not counted as links of a note: they are not in the backlinks, the
-  graph or `file.links`, and a click on one does not open the note.
+- Markdown links to files of the vault count as links of their note, as in Obsidian: they are
+  in the backlinks, the outgoing links, the graph and `file.links`. A click on one in the
+  text of a note does not open the note yet; the Outgoing links view does.
 - A fenced code block is fenced by backticks or tildes, and closed only by a line of at
   least as many of the same sign, as in Obsidian: nothing in it is a heading, a tag or a link.
 

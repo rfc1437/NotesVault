@@ -63,6 +63,15 @@ When a file is renamed or moved, all `[[links]]` and `![[embeds]]` to it are rew
 note; on canvases the file cards follow too, and the links in the text of text cards. Headings, block names and the shown text of a link are
 kept. This cannot be switched off.
 
+## Markdown links to notes
+
+`[text](Projects/Plan.md)` and `![alt](pic.png)` link to a file of the vault as a wiki link
+does: they are counted in the [backlinks, the outgoing links](backlinks.md) and the
+[graph](../features/graph-view.md), also when another program wrote them. The path is read
+from the folder of the note first (`./` and `../` only so), with a `/` in front from the top
+of the vault, and else as a wiki link is, by name or by path in the vault. A blank in it is
+written `%20`. To follow one, use the **Outgoing links** view.
+
 ## Web links
 
 `[text](https://example.com)` is a link to a web page. See

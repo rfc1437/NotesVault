@@ -27,6 +27,9 @@ pub struct Note {
     pub raw: Option<String>,
     /// the targets of its wiki links
     pub links: Vec<String>,
+    /// the paths its Markdown links `[label](path)` name in the vault, as they are written
+    /// (`md::url_paths`): read from the folder of the note (`LinkIndex::resolve_url`)
+    pub urls: Vec<String>,
     /// its tags as "#tag": from the properties, then from the body
     pub tags: Vec<String>,
     /// (level, text, line)
@@ -59,7 +62,7 @@ impl Note {
     /// As `new`, the style `eol` where `file` has no line break (it was the note's before).
     pub fn with_eol(rel: PathBuf, file: String, eol: Eol) -> Self {
         let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut n = Note { rel, name, text: String::new(), eol, raw: None, links: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None, rev: 0 };
+        let mut n = Note { rel, name, text: String::new(), eol, raw: None, links: vec![], urls: vec![], tags: vec![], headings: vec![], aliases: vec![], stamp: None, rev: 0 };
         n.take_file(file);
         n.reparse();
         n
@@ -121,13 +124,14 @@ impl Note {
     /// Read links, tags, headings and aliases from the text. What of them is another one
     /// now: the aliases, the headings (their texts), the links. Most edits change none.
     pub fn reparse(&mut self) -> [bool; 3] {
-        let was = (std::mem::take(&mut self.aliases), std::mem::take(&mut self.headings), std::mem::take(&mut self.links));
+        let was = (std::mem::take(&mut self.aliases), std::mem::take(&mut self.headings), std::mem::take(&mut self.links), std::mem::take(&mut self.urls));
         self.read();
         let titles = |h: &[(usize, String, usize)]| h.iter().map(|(_, t, _)| t.clone()).collect::<Vec<_>>();
-        [was.0 != self.aliases, titles(&was.1) != titles(&self.headings), was.2 != self.links]
+        [was.0 != self.aliases, titles(&was.1) != titles(&self.headings), was.2 != self.links || was.3 != self.urls]
     }
     fn read(&mut self) {
         self.links = md::wikilinks(&self.text).into_iter().map(|(t, _)| t).collect();
+        self.urls = if self.text.contains("](") { md::url_paths(&self.text) } else { vec![] };
         self.headings.clear();
         // the properties are read once: the tags, the aliases and where the body starts are of that one reading
         let (properties, body_start) = props::parse(&self.text).unwrap_or_default();

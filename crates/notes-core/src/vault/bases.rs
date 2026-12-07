@@ -38,7 +38,8 @@ impl Vault {
             ctime: m.as_ref().and_then(|m| to_datetime(m.created())),
             mtime: m.as_ref().and_then(|m| to_datetime(m.modified())),
             tags: n.tags.clone(),
-            links: n.links.clone(),
+            // (a Markdown link as the path of the file it means, which is how a row is found)
+            links: n.links.iter().cloned().chain(n.urls.iter().map(|u| self.link_index().resolve_url(&n.rel, u).map_or_else(|| u.clone(), |to| rel_str(&to)))).collect(),
             embeds: md::embeds(&n.text),
             props,
             source,

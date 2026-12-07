@@ -92,6 +92,20 @@ impl LinkIndex {
         let file = self.file.get(&k).filter(|f| rel_str(f).to_lowercase() == k);
         file.or_else(|| self.path.get(k.strip_suffix(".md").unwrap_or(&k))).cloned()
     }
+    /// The file next to the note at `from` that the path `written` in a Markdown link names:
+    /// from the folder of the note, with a `/` in front from the top of the vault.
+    pub fn near(&self, from: &Path, written: &str) -> Option<PathBuf> {
+        let top = Path::new("");
+        let dir = if written.starts_with('/') { top } else { from.parent().unwrap_or(top) };
+        crate::paths::joined(dir, written).and_then(|p| self.at(&p))
+    }
+    /// The note or file the path `written` in a Markdown link of the note at `from` means,
+    /// as Obsidian reads it: from the folder of the note first (`near`; `/`, `./` and `../`
+    /// only so), else by its name or its path in the vault as a wiki link is.
+    pub fn resolve_url(&self, from: &Path, written: &str) -> Option<PathBuf> {
+        let only_near = written.starts_with('/') || written.starts_with("./") || written.starts_with("../");
+        self.near(from, written).or_else(|| if only_near { None } else { self.resolve(written) })
+    }
     /// The note or file a link to `target` means, if any.
     pub fn resolve(&self, target: &str) -> Option<PathBuf> {
         if target.trim().starts_with('/') {

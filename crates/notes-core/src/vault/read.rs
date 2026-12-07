@@ -76,7 +76,7 @@ impl Vault {
         let ix = self.link_index();
         let mut back: HashMap<PathBuf, Vec<usize>> = HashMap::new();
         for (i, n) in self.notes.iter().enumerate() {
-            for to in n.links.iter().filter_map(|l| ix.resolve(l)).filter(|to| *to != n.rel) {
+            for to in Self::targets_in(&ix, n).filter(|to| *to != n.rel) {
                 let from = back.entry(to).or_default();
                 if from.last() != Some(&i) {
                     from.push(i);
@@ -87,17 +87,41 @@ impl Vault {
         *cache = Some((self.made_of(LINKS), back.clone()));
         back
     }
+    /// The files the links of the note `n` mean, one for each link that means one: its wiki
+    /// links, then its Markdown links `[label](path)` (`LinkIndex::resolve_url`). The one
+    /// place that says what a note links to, for the backlinks, the graph and Bases alike.
+    pub fn targets(&self, n: &Note) -> Vec<PathBuf> {
+        Self::targets_in(&self.link_index(), n).collect()
+    }
+    fn targets_in<'a>(ix: &'a LinkIndex, n: &'a Note) -> impl Iterator<Item = PathBuf> + 'a {
+        n.links.iter().filter_map(|l| ix.resolve(l)).chain(n.urls.iter().filter_map(|u| ix.resolve_url(&n.rel, u)))
+    }
+    /// The lines of the note `from` with a link to the file at `to`, of either kind.
+    pub fn link_lines<'a>(&self, from: &'a Note, to: &Path) -> Vec<&'a str> {
+        let ix = self.link_index();
+        crate::md::link_lines(&from.text, &|t, url| if url { ix.resolve_url(&from.rel, t) } else { ix.resolve(t) }.as_deref() == Some(to))
+    }
     /// The notes that link to the file at `rel`, in the order of the list.
     pub fn backlinks(&self, rel: &Path) -> Vec<&Note> {
         self.back_index().get(rel).map(|from| from.iter().map(|i| &self.notes[*i]).collect()).unwrap_or_default()
     }
     /// The links of the note at `rel` as it writes them, each once and in its order, with the
-    /// file each means (none: not created yet).
+    /// file each means (none: not created yet): the wiki links, then the Markdown links
+    /// `[label](path)`. One of those that means no file stands as the path it names in the
+    /// vault, which is what following it makes (`open_link`); one that leads out of the
+    /// vault is left out.
     pub fn outgoing(&self, rel: &Path) -> Vec<(String, Option<PathBuf>)> {
-        let mut seen = vec![];
-        for l in self.note(rel).into_iter().flat_map(|n| &n.links) {
-            if !seen.iter().any(|(s, _)| s == l) {
-                seen.push((l.clone(), self.resolve(l)));
+        let mut seen: Vec<(String, Option<PathBuf>)> = vec![];
+        let Some(n) = self.note(rel) else { return seen };
+        let ix = self.link_index();
+        let dir = |u: &str| if u.starts_with('/') { Path::new("") } else { rel.parent().unwrap_or(Path::new("")) };
+        let urls = n.urls.iter().filter_map(|u| match ix.resolve_url(rel, u) {
+            Some(to) => Some((u.clone(), Some(to))),
+            None => crate::paths::joined(dir(u), u).map(|p| (rel_str(&p), None)),
+        });
+        for (l, to) in n.links.iter().map(|l| (l.clone(), ix.resolve(l))).chain(urls) {
+            if !seen.iter().any(|(s, _)| *s == l) {
+                seen.push((l, to));
             }
         }
         seen

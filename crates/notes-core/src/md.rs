@@ -436,11 +436,13 @@ pub fn embeds(text: &str) -> Vec<String> {
     links(text).iter().filter(|l| l.embed && !l.url).map(|l| link_target(&l.inner).trim().to_string()).filter(|t| !t.is_empty()).collect()
 }
 
-/// The lines of `text` with a link whose target `hit` takes.
-pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
+/// The lines of `text` with a link that `hit` takes: the target of a wiki link, or (marked
+/// `true`) the path a Markdown link names in the vault (`url_paths`).
+pub fn link_lines<'a>(text: &'a str, hit: &dyn Fn(&str, bool) -> bool) -> Vec<&'a str> {
     let mut out: Vec<&str> = vec![];
-    for l in links(text).into_iter().filter(|l| !l.url) {
-        if hit(link_target(&l.inner).trim()) {
+    for l in links(text) {
+        let found = if l.url { url_path(&l.inner).is_some_and(|p| hit(&p, true)) } else { hit(link_target(&l.inner).trim(), false) };
+        if found {
             let from = text[..l.at].rfind('\n').map_or(0, |i| i + 1);
             let line = &text[from..l.at + text[l.at..].find('\n').unwrap_or(text.len() - l.at)];
             if out.last().is_none_or(|l| l.as_ptr() != line.as_ptr()) {
@@ -1276,11 +1278,11 @@ mod tests {
         assert_eq!(table_cells(row), ["a `", "[[Book|Read this]]", "` z"]);
         assert_eq!((drawn(row), wikilinks(row)), (vec![link("Book", "Read this")], vec![link("Book", "Read this")]));
         assert_eq!(retarget(row, &to_new).as_deref(), Some(r"| a ` | [[New\|Read this]] | ` z |"));
-        assert_eq!(link_lines(&format!("p\n{row}\nq"), &|t| t == "Book"), [row]);
+        assert_eq!(link_lines(&format!("p\n{row}\nq"), &|t, _| t == "Book"), [row]);
         // a link written across the `|` between two cells: text in both, renamed in none
         let row = "| one | [[Book|Read this]] |";
         assert_eq!(table_cells(row), ["one", "[[Book", "Read this]]"]);
-        assert!(drawn(row).is_empty() && wikilinks(row).is_empty() && embeds(row).is_empty() && link_lines(row, &|_| true).is_empty());
+        assert!(drawn(row).is_empty() && wikilinks(row).is_empty() && embeds(row).is_empty() && link_lines(row, &|_, _| true).is_empty());
         assert_eq!(retarget(row, &to_new), None);
 
         // (the row, its links as shown and counted, the row after `Book` is renamed)
@@ -1343,7 +1345,7 @@ mod tests {
         let text = "```\n| [[Book\\|x]] |\n| ` | [[Book]] |\n```\n| [[Book\\|y]] | ` |\n~~~~\n| [[Book]] |\n~~~\n| [[Book]] |\n~~~~\n| [[Other\\|z]] |\n```md\n| [[Book]] |";
         assert_eq!(wikilinks(text), [link("Book", "y"), link("Other", "z")]);
         assert_eq!(retarget(text, &to_new), Some(text.replace("[[Book\\|y]]", "[[New\\|y]]")));
-        assert_eq!(link_lines(text, &|t| t == "Book"), ["| [[Book\\|y]] | ` |"]);
+        assert_eq!(link_lines(text, &|t, _| t == "Book"), ["| [[Book\\|y]] | ` |"]);
     }
 
     /// Outside a table a link is read as it was, and the spelling of a table (`\|`) means
@@ -1381,7 +1383,7 @@ mod tests {
         // fences close only with their own sign, at least as long, alone on the line; a span runs over a line break
         let nested = "````md\n```\n[[A]]\n```\n[[B]]\n````\n[[C]]\n~~~\n[[D]]\n```\n~~\n~~~ x\n~~~~\n[[E]] `one\n[[F]]` [[G]]\n\n` lone\n- [[H]] `\n```rust `x` [[I]]\n";
         assert_eq!(wikilinks(nested).into_iter().map(|(t, _)| t).collect::<Vec<_>>(), ["C", "E", "G", "H", "I"]);
-        assert_eq!(link_lines("[[A]] [[A]]\n`[[A]]`\n```\n[[A]]\n```\nlast [[A|x]]", &|t| t == "A"), ["[[A]] [[A]]", "last [[A|x]]"]);
+        assert_eq!(link_lines("[[A]] [[A]]\n`[[A]]`\n```\n[[A]]\n```\nlast [[A|x]]", &|t, _| t == "A"), ["[[A]] [[A]]", "last [[A|x]]"]);
         assert_eq!(tags_in("#one two #t-2 #123 a#b"), vec!["#one", "#t-2"]);
         assert_eq!(heading("## Hi"), Some((2, "Hi")));
         assert_eq!(heading("#tag"), None);
