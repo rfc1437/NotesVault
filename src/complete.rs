@@ -108,10 +108,18 @@ fn context_menu(ui: &mut egui::Ui) {
     }
 }
 
+/// Where the cursor goes in an editor that opens: at a place on the screen, or at a
+/// character of its text.
+#[derive(Clone, Copy)]
+pub enum At {
+    Pos(Pos2),
+    Char(usize),
+}
+
 /// Show the editor. `focus`: take the focus now and put the cursor at `click` (or the end).
 /// Returns (response, changed).
 #[allow(clippy::too_many_arguments)]
-pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<Pos2>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
+pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<At>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
     // The undo history is of the text this editor held last. A text that was changed since
     // from anywhere else (another pane, a property, a task box, another program, a block that
     // grew) is not the one its steps lead back from: undo would put an old text over that
@@ -130,7 +138,7 @@ pub fn editor(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f
 }
 
 #[allow(clippy::too_many_arguments)]
-fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<Pos2>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
+fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p: &Pal, names: &[String], ac: &mut Ac, focus: bool, click: Option<At>, op: &mut Option<EditOp>) -> (egui::Response, bool) {
     // while the popup is open, the arrow/enter/tab/escape keys belong to it
     let (mut up, mut down, mut pick, mut esc) = (false, false, false, false);
     if ac.active {
@@ -284,7 +292,8 @@ fn edit(ui: &mut egui::Ui, id: Id, text: &mut String, rows: usize, size: f32, p:
         resp.request_focus();
         let at = match click {
             // clamped into the text: a position far above / below means its first / last row
-            Some(pos) => {
+            Some(At::Char(c)) => CCursor::new(c.min(text.chars().count())),
+            Some(At::Pos(pos)) => {
                 let v = pos - out.galley_pos;
                 out.galley.cursor_from_pos(Vec2::new(v.x.clamp(-1e5, 1e5), v.y.clamp(0.0, (out.galley.rect.height() - 1.0).max(0.0))))
             }

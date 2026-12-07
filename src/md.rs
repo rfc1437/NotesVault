@@ -320,6 +320,85 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
     });
 }
 
+// ---------- where a click on drawn text is in its Markdown ----------
+
+/// A piece of text as it was drawn and the Markdown it shows: `len` bytes that begin at the
+/// address `src`, inside the text of the note.
+pub struct Hit {
+    pos: egui::Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    src: usize,
+    len: usize,
+}
+
+thread_local! {
+    static HITS: std::cell::RefCell<Option<Vec<Hit>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Note the text drawn from now on (`on`) or stop doing so; returns what was noted so far.
+pub fn record_hits(on: bool) -> Vec<Hit> {
+    HITS.with(|h| h.replace(on.then(Vec::new)).unwrap_or_default())
+}
+
+fn hit_count() -> usize {
+    HITS.with(|h| h.borrow().as_ref().map_or(0, Vec::len))
+}
+
+/// The pieces noted since there were `from` of them were drawn from `copy`, a copy of the
+/// Markdown at `src`: they show that Markdown.
+fn rebase_hits(from: usize, copy: &str, src: &str) {
+    let (a, to) = (copy.as_ptr() as usize, src.as_ptr() as usize);
+    HITS.with(|h| {
+        for hit in h.borrow_mut().iter_mut().flatten().skip(from).filter(|hit| (a..=a + copy.len()).contains(&hit.src)) {
+            hit.src = to + (hit.src - a);
+        }
+    });
+}
+
+/// The character of `block` (a piece of the note's text) that the drawn text nearest to
+/// `at` shows; none where nothing that was drawn shows text of the block.
+pub fn hit_at(hits: &[Hit], at: egui::Pos2, block: &str) -> Option<usize> {
+    let base = block.as_ptr() as usize;
+    // the row first (pieces of one row differ a little in height), then the place along it
+    let dist = |h: &Hit| {
+        let rows = h.galley.rows.iter().map(|r| {
+            let r = r.rect_without_leading_space().translate(h.pos.to_vec2());
+            let dy = (at.y - at.y.clamp(r.top(), r.bottom())).abs();
+            (if dy < 4.0 { 0.0 } else { dy }, (at.x - at.x.clamp(r.left(), r.right())).abs())
+        });
+        rows.fold((f32::INFINITY, f32::INFINITY), |a, b| if b < a { b } else { a })
+    };
+    let h = hits.iter().filter(|h| (base..=base + block.len()).contains(&h.src)).min_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal))?;
+    let off = h.src - base;
+    let shown = block.get(off..off + h.len)?;
+    let chars = h.galley.cursor_from_pos(at - h.pos).index.0;
+    let bytes = shown.char_indices().nth(chars).map_or(shown.len(), |(i, _)| i);
+    Some(block[..off + bytes].chars().count())
+}
+
+/// A label that shows the Markdown `src`, noted as such while hits are recorded.
+fn lbl(ui: &mut egui::Ui, label: egui::Label, src: &str) -> egui::Response {
+    lbl_at(ui, label, src.as_ptr() as usize, src.len())
+}
+
+fn lbl_at(ui: &mut egui::Ui, label: egui::Label, src: usize, len: usize) -> egui::Response {
+    if HITS.with(|h| h.borrow().is_none()) {
+        return ui.add(label);
+    }
+    // (as `Label::ui` draws one that is not selectable, which no text is while a block opens)
+    let (pos, galley, r) = label.layout_in_ui(ui);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), galley.text()));
+    if ui.is_rect_visible(r.rect) {
+        ui.painter().add(egui::epaint::TextShape::new(pos, galley.clone(), ui.visuals().text_color()));
+    }
+    HITS.with(|h| {
+        if let Some(h) = h.borrow_mut().as_mut() {
+            h.push(Hit { pos, galley, src, len });
+        }
+    });
+    r
+}
+
 pub fn inline(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, rx: &Rx, out: &mut Vec<Click>) {
     inline_styled(ui, s, size, strong, false, rx, out);
 }
@@ -333,7 +412,17 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.spacing_mut().interact_size.y = size * 1.5;
+        // where the Markdown of the span before ends in `s`
+        let mut at = 0;
         for sp in spans(s) {
+            let own = match &sp {
+                Span::Text(t) | Span::Bold(t) | Span::Italic(t) | Span::Code(t) | Span::Strike(t) | Span::Mark(t) | Span::Tag(t) | Span::Math(t) | Span::Url(t, _) => Some(*t),
+                _ => None,
+            };
+            let before = at;
+            if let Some(t) = own.filter(|t| !t.is_empty()) {
+                at = t.as_ptr() as usize + t.len() - s.as_ptr() as usize;
+            }
             let rt = |t: &str| {
                 let r = RichText::new(t).size(size).line_height(Some(size * 1.5));
                 let r = if done { r.strikethrough().color(p.muted) } else { r };
@@ -343,29 +432,29 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                 Span::Text(t) => {
                     let mut at = 0;
                     for (a, b) in find_ranges(t, &q) {
-                        ui.label(rt(&t[at..a]));
-                        ui.label(rt(&t[a..b]).background_color(FIND_BG));
+                        lbl(ui, egui::Label::new(rt(&t[at..a])), &t[at..a]);
+                        lbl(ui, egui::Label::new(rt(&t[a..b]).background_color(FIND_BG)), &t[a..b]);
                         at = b;
                     }
-                    ui.label(rt(&t[at..]));
+                    lbl(ui, egui::Label::new(rt(&t[at..])), &t[at..]);
                 }
                 Span::Bold(t) => {
-                    ui.label(bold(rt(t)));
+                    lbl(ui, egui::Label::new(bold(rt(t))), t);
                 }
                 Span::Italic(t) => {
-                    ui.label(rt(t).italics());
+                    lbl(ui, egui::Label::new(rt(t).italics()), t);
                 }
                 Span::Strike(t) => {
-                    ui.label(rt(t).strikethrough().color(p.muted));
+                    lbl(ui, egui::Label::new(rt(t).strikethrough().color(p.muted)), t);
                 }
                 Span::Mark(t) => {
-                    ui.label(rt(t).background_color(Color32::from_rgba_unmultiplied(255, 208, 0, 70)));
+                    lbl(ui, egui::Label::new(rt(t).background_color(Color32::from_rgba_unmultiplied(255, 208, 0, 70))), t);
                 }
                 Span::Code(t) => {
-                    ui.label(RichText::new(t).monospace().size(size * 0.88).background_color(p.code_bg));
+                    lbl(ui, egui::Label::new(RichText::new(t).monospace().size(size * 0.88).background_color(p.code_bg)), t);
                 }
                 Span::Math(t) => {
-                    ui.label(rt(&crate::mathtext::to_text(t)).italics());
+                    lbl(ui, egui::Label::new(rt(&crate::mathtext::to_text(t)).italics()), t);
                 }
                 Span::Foot(id) => {
                     let (n, body) = match id.strip_prefix('\u{1}') {
@@ -373,7 +462,7 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                         None => (footnote_num(rx.lines, &id), footnote_def(rx.lines, &id).map(String::from)),
                     };
                     let label = if n > 0 { n.to_string() } else { id.trim_start_matches('\u{1}').chars().take(3).collect() };
-                    let r = ui.add(egui::Label::new(RichText::new(format!("[{label}]")).size(size * 0.7).raised().color(p.accent)).sense(Sense::hover()));
+                    let r = lbl(ui, egui::Label::new(RichText::new(format!("[{label}]")).size(size * 0.7).raised().color(p.accent)).sense(Sense::hover()), &s[before..before]);
                     if let Some(b) = body {
                         r.on_hover_ui(|ui| {
                             ui.set_max_width(360.0);
@@ -385,7 +474,10 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                     let file = t.split('#').next().unwrap_or("");
                     let exists = file.is_empty() || (rx.resolve)(file).is_some();
                     let color = if exists { p.accent } else { p.accent.gamma_multiply(0.55) };
-                    let r = ui.add(egui::Label::new(rt(&l).color(color)).sense(Sense::click()));
+                    // (the label is written in the link, but for one like `Note > Heading`)
+                    let src = s[before..].find(l.as_str()).map_or(&s[before..before], |i| &s[before + i..before + i + l.len()]);
+                    at = before + (src.as_ptr() as usize - s[before..].as_ptr() as usize) + src.len();
+                    let r = lbl(ui, egui::Label::new(rt(&l).color(color)).sense(Sense::click()), src);
                     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.hovered() {
                         ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 2.0, Stroke::new(1.0, color));
@@ -400,14 +492,14 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                 }
                 // a file of the vault: followed as a wiki link is
                 Span::Url(l, u) if rx.local.is_some_and(|(from, link)| link(from, u).is_some()) => {
-                    let r = ui.add(egui::Label::new(rt(l).color(p.accent)).sense(Sense::click())).on_hover_text(u);
+                    let r = lbl(ui, egui::Label::new(rt(l).color(p.accent)).sense(Sense::click()), l).on_hover_text(u);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                         && let Some(t) = rx.local.and_then(|(from, link)| link(from, u)) {
                             out.push(Click::Link(t));
                         }
                 }
                 Span::Url(l, u) if WEB_LINKS.with(|w| w.get()) && u.starts_with("http") => {
-                    let r = ui.add(egui::Label::new(rt(l).color(p.accent).underline()).sense(Sense::click())).on_hover_text(u);
+                    let r = lbl(ui, egui::Label::new(rt(l).color(p.accent).underline()).sense(Sense::click()), l).on_hover_text(u);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         out.push(Click::Url(u.to_string()));
                     }
@@ -416,7 +508,7 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                     ui.hyperlink_to(rt(l).color(p.accent), u);
                 }
                 Span::Tag(t) => {
-                    let r = ui.add(egui::Label::new(rt(t).color(p.accent).background_color(p.accent.gamma_multiply(0.15))).sense(Sense::click()));
+                    let r = lbl(ui, egui::Label::new(rt(t).color(p.accent).background_color(p.accent.gamma_multiply(0.15))).sense(Sense::click()), t);
                     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         out.push(Click::Tag(t.to_string()));
                     }
@@ -531,7 +623,9 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 if !lang.is_empty() {
                     ui.label(RichText::new(lang).size(size * 0.7).color(p.faint));
                 }
-                ui.label(RichText::new(code.join("\n")).monospace().size(size * 0.88));
+                // (the lines of a note follow each other in its text, a line break between them)
+                let (src, len) = (code.first().map_or(0, |l| l.as_ptr() as usize), code.iter().map(|l| l.len() + 1).sum::<usize>().saturating_sub(1));
+                lbl_at(ui, egui::Label::new(RichText::new(code.join("\n")).monospace().size(size * 0.88)), src, len);
             });
             ui.add_space(4.0);
         } else if let Some((src, end)) = display_math(lines, i) {
@@ -633,6 +727,22 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
         } else if t.starts_with('|') {
             // the rows and their cells are the core's, as the terminal reads them (`\|` is a `|` of a cell)
             let (rows, n) = table_rows(&lines[i..]);
+            // where each cell is written: looked for in the order the cells come in
+            // ponytail: a cell with `\|` is not found as written; a click on it goes by its place on the screen
+            let table = &lines[i..i + n];
+            let mut next = (0, 0);
+            let mut written = |c: &str| {
+                let (mut k, mut off) = next;
+                while k < table.len() && !c.is_empty() {
+                    let line: &str = table[k];
+                    if let Some(a) = line[off..].find(c).map(|j| off + j) {
+                        next = (k, a + c.len());
+                        return Some(&line[a..a + c.len()]);
+                    }
+                    (k, off) = (k + 1, 0);
+                }
+                None
+            };
             i += n - 1;
             egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
                 let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
@@ -640,7 +750,11 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 egui::Grid::new(("table", first + i)).spacing([18.0, 8.0]).min_col_width(colw).show(ui, |ui| {
                     for (r, row) in rows.iter().enumerate() {
                         for c in row {
+                            let drawn = hit_count();
                             ui.scope(|ui| inline(ui, c, size * 0.95, r == 0, rx, out));
+                            if let Some(w) = written(c) {
+                                rebase_hits(drawn, c, w);
+                            }
                         }
                         ui.end_row();
                     }
@@ -779,6 +893,39 @@ mod tests {
             }
         }
         set_theme(0, None);
+    }
+
+    /// A click on drawn text is at the character of the Markdown that shows it, whatever
+    /// the Markdown around it takes up.
+    #[test]
+    fn a_click_is_where_its_text_is_written() {
+        let text = "## A **bold** [[Note|link]] word\n| a | b |\n| - | - |\n| one | `two` |\n```rust\nlet x = 1;\n```";
+        let lines: Vec<&str> = text.split('\n').collect();
+        let (p, vault, resolve) = (pal(true), std::path::PathBuf::new(), |_: &str| None);
+        let ctx = egui::Context::default();
+        let mut hits = vec![];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rx = Rx { lines: &lines, ..Rx::new(&p, 16.0, &vault, &resolve) };
+            record_hits(true);
+            render(ui, &lines, 0, &rx, &mut vec![]);
+            hits = record_hits(false);
+        });
+        out.textures_delta.clear();
+        // the left edge of the piece that shows `word`, a little inside it
+        let click = |word: &str| {
+            let h = hits.iter().find(|h| h.galley.text() == word).unwrap_or_else(|| panic!("{word} is not drawn"));
+            let r = h.galley.rows[0].rect_without_leading_space().translate(h.pos.to_vec2());
+            let at = hit_at(&hits, r.left_center() + Vec2::new(1.0, 0.0), text).expect("a hit");
+            text.chars().skip(at).collect::<String>()
+        };
+        assert!(click("bold").starts_with("bold** [[Note"));
+        assert!(click("link").starts_with("link]] word"));
+        assert!(click("one").starts_with("one | `two`"));
+        assert!(click("two").starts_with("two` |"));
+        assert!(click("let x = 1;").starts_with("let x = 1;\n```"));
+        // text of another note (an embed, a copy) is none of this block
+        let other = String::from(text);
+        assert_eq!(hit_at(&hits, egui::Pos2::ZERO, &other), None);
     }
 
     /// Nothing may be wider than the column: every element wraps long text.

@@ -22,7 +22,8 @@ The defaults for new tabs are in [Settings → Editor](../user-interface/setting
 ![Live Preview with a heading being edited](../images/live-preview-editing.png)
 
 The note is shown formatted. Click a block and that block alone turns into its Markdown text;
-click elsewhere and it is formatted again.
+click elsewhere and it is formatted again. The cursor is at the text you clicked, wherever the
+Markdown puts it (behind the `**` of bold text, inside the `|` of a table row).
 
 - A block is one line. A code block, a `$$` math block, a callout and a table are each one
   block.

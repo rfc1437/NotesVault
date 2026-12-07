@@ -480,7 +480,7 @@ struct App {
     shot_git: Option<(String, u8, Option<std::path::PathBuf>)>,
     shot_done: Arc<Mutex<bool>>,
     ac: complete::Ac,
-    edit_click: Option<Pos2>,
+    edit_click: Option<complete::At>,
     menu_q: menu::Queue,
     edit_op: Option<complete::EditOp>,
     help: bool,
@@ -2057,7 +2057,7 @@ impl App {
                 // a blank line between blocks is a line of its own
                 let (s, e) = blocks.iter().copied().find(|(s, e)| l >= *s && l < *e).unwrap_or((l, l + 1));
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
-                self.edit_click = Some(at);
+                self.edit_click = Some(complete::At::Pos(at));
             }
         }
         for (s, e) in blocks.into_iter().filter(|(s, _)| *s >= body_start && !hidden(*s)) {
@@ -2079,7 +2079,15 @@ impl App {
                 ui.add_space(size * 0.55);
             }
             let before = clicks.len();
+            let right = ui.input(|i| i.pointer.secondary_clicked());
+            // what is drawn where is noted while a block may open: the cursor goes to the
+            // Markdown of the text that was clicked, not to what the editor has at that place
+            md::record_hits(click || right || drag_from.is_some());
             let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks)).response;
+            let hits = md::record_hits(false);
+            let from = lines[s].as_ptr() as usize - text.as_ptr() as usize;
+            let block = &text[from..from + lines[s..e].iter().map(|l| l.len() + 1).sum::<usize>() - 1];
+            let at = |o: Pos2| md::hit_at(&hits, o, block).map_or(complete::At::Pos(o), complete::At::Char);
             if let (Some(g), Some((es, ec))) = (&mut grow, editing) {
                 if let Some(pg) = page_to
                     && ((e <= es && page_blk.is_none() && pg.y <= r.rect.bottom()) || (s >= es + ec && pg.y >= r.rect.top()))
@@ -2101,19 +2109,18 @@ impl App {
             // an embedded base is interactive: its source opens on double-click only
             let is_base = lines[s].trim_start().starts_with("```base") || (lines[s].contains("![[") && lines[s].to_lowercase().contains(".base"));
             let hit = if is_base { ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) } else { click };
-            let right = ui.input(|i| i.pointer.secondary_clicked());
             if right && !is_base && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
-                self.edit_click = ui.input(|i| i.pointer.interact_pos());
+                self.edit_click = ui.input(|i| i.pointer.interact_pos()).map(at);
                 complete::open_menu_next();
             }
             if hit && clicks.len() == before && ui.rect_contains_pointer(r.rect.expand2(Vec2::new(0.0, 3.0))) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
-                self.edit_click = ui.input(|i| i.pointer.interact_pos());
+                self.edit_click = ui.input(|i| i.pointer.interact_pos()).map(at);
             }
             if let Some(o) = drag_from.filter(|o| !is_base && r.rect.expand2(Vec2::new(0.0, 3.0)).contains(*o)) {
                 acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
-                self.edit_click = Some(o);
+                self.edit_click = Some(at(o));
             }
             prev_end = e;
         }
@@ -2134,7 +2141,7 @@ impl App {
         }
         if let (Some((s, e)), Some(pg)) = (page_blk, page_to) {
             acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
-            self.edit_click = Some(pg);
+            self.edit_click = Some(complete::At::Pos(pg));
         }
         if changed
             && let Some((es, ec)) = editing {
@@ -2148,7 +2155,7 @@ impl App {
                 self.live_edit = Some((rel.to_path_buf(), es, nc));
                 if gone {
                     acts.push(Act::StartEdit(rel.to_path_buf(), es.min(all.len() - 1), 1));
-                    self.edit_click = Some(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY));
+                    self.edit_click = Some(complete::At::Pos(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY)));
                 }
             }
         if let (Some((mut ns, mut ne)), Some((es, ec)), false) = (grow, editing, changed) {
