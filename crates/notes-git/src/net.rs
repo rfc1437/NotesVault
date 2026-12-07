@@ -670,10 +670,24 @@ fn known_as(remote: &git2::Remote<'_>, theirs: &str) -> Option<String> {
     })
 }
 
-fn proxy<'a>() -> git2::ProxyOptions<'a> {
-    // (the one git is set up with, or the system)
+/// The proxy what is asked of the remote `name` at `url` goes through: the one git or the
+/// environment is set up with (`http.proxy`, `remote.<name>.proxy`, `https_proxy`), which
+/// libgit2 reads itself — and where neither names one, the one the system is set up with
+/// (`notes_core::proxy::system`), so that it need not be set up again for git. Asked on
+/// the thread that speaks to the remote: the system may look for a proxy on the network.
+fn proxy<'a>(repo: &Repository, name: &str, url: &str) -> git2::ProxyOptions<'a> {
     let mut proxy = git2::ProxyOptions::new();
-    proxy.auto();
+    // (git's own word, also an empty one — which says "none" —, comes first)
+    let by_git = repo.config().is_ok_and(|config| {
+        let named = config.get_entry(&format!("remote.{name}.proxy")).is_ok();
+        named || config.entries(Some(r"^http\.(.*\.)?proxy$")).is_ok_and(|mut entries| entries.next().is_some())
+    });
+    let by_environment = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"].iter().any(|name| std::env::var_os(name).is_some_and(|proxy| !proxy.is_empty()));
+    let system = if by_git || by_environment { None } else { notes_core::proxy::system(url) };
+    match system {
+        Some(system) => proxy.url(&system),
+        None => proxy.auto(),
+    };
     proxy
 }
 
@@ -703,7 +717,7 @@ fn fetched(folder: &Path, wire: &Wire<'_>, from: &str, branch: &str, theirs: &st
     wire.bound(branch, &url, theirs)?;
     between(folder, "fetch");
     let mut options = git2::FetchOptions::new();
-    options.remote_callbacks(wire.callbacks()).proxy_options(proxy());
+    options.remote_callbacks(wire.callbacks()).proxy_options(proxy(&repo, from, &url));
     let done = remote.fetch(&[] as &[&str], Some(&mut options), None);
     drop(options);
     match done {
@@ -865,7 +879,7 @@ pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
         Ok(())
     });
     let mut options = git2::PushOptions::new();
-    options.remote_callbacks(callbacks).proxy_options(proxy());
+    options.remote_callbacks(callbacks).proxy_options(proxy(&repo, &to, &url));
     let sent = remote.push(&[format!("{branch}:{theirs}")], Some(&mut options));
     drop(options);
     if other.get() {

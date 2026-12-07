@@ -23,6 +23,7 @@ pub mod mermaid;
 pub mod note;
 pub mod paths;
 pub mod props;
+pub mod proxy;
 pub mod script;
 pub mod secrets;
 pub mod settings;

@@ -75,7 +75,7 @@ winresource = "0.1.34"
 [workspace]
 members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git"]
 # the patched editor (`[patch.crates-io]` below) is third-party code kept in the repo, not ours
-exclude = ["vendor/edtui"]
+exclude = ["vendor/edtui", "vendor/libgit2-sys"]
 # `cargo build` makes all three programs (the window's, `notes-vault-tui`, and
 # `notes-vault-script`, which runs the scripts of a vault for both), `cargo test` tests all
 # eight crates; `cargo run` starts the window (`default-run`), which finds the script runner
@@ -123,3 +123,5 @@ yaml-rust2 = "0.13.2"
 # patched copy in the repo, see vendor/edtui/VENDORED.md
 [patch.crates-io]
 edtui = { path = "vendor/edtui" }
+# libgit2 built with Schannel in place of WinHTTP on Windows: see vendor/libgit2-sys/VENDORED.md
+libgit2-sys = { path = "vendor/libgit2-sys" }

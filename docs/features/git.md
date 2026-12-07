@@ -251,7 +251,7 @@ changes nothing, and leaves that to your git tool.
 | `push.default` | `simple` (git's default): pushed to the branch it follows when that has the same name, refused otherwise. `upstream`: to the branch it follows. `current`: to the branch of the same name. `nothing`, `matching`: refused |
 | `branch.<name>.pushRemote`, `remote.pushDefault` | Refused when they name another remote than the one the branch follows |
 | `remote.<name>.push`, `remote.<name>.mirror` | Push refused: the app would push something else than was set up. For a fetch `mirror` is not looked at, as in git itself: a fetch goes by `remote.<name>.fetch` alone (the row above), which is what refuses a mirror's rules |
-| `http.proxy` and the system's proxy | Used |
+| `http.proxy`, `remote.<name>.proxy`, `http.<url>.proxy` | Used; an empty one says that no proxy is used. Where none is set: `https_proxy`, then the system's proxy (see below) |
 
 A pull of a branch the remote no longer has is refused as well: what the repository still
 remembers of a deleted branch is never merged.
@@ -299,7 +299,12 @@ connection, and after 2 minutes in which a connected remote says nothing, and te
 it does not wait for ever.
 
 **Proxies and certificates.** The proxy is the one git is set up with (`http.proxy`), else
-the system's (`https_proxy`). The remote's certificate is always checked, and a connection
+the one of the environment (`https_proxy`, with `no_proxy`), else the one the system is set
+up with: nothing has to be set up for the app. On Windows that is the proxy of the Windows
+settings — one found automatically or by a setup script included, with the hosts that are
+set to go without — and after it the machine's (`netsh winhttp`). On macOS and Linux it is
+`https_proxy` alone. A proxy that asks you to sign in, and a SOCKS proxy, are not
+supported. The remote's certificate is always checked, and a connection
 that cannot be trusted is never used: the app says that the certificate could not be
 verified, with the detail. If your organisation signs its servers with its own certificate
 authority (GitHub Enterprise often does), that authority has to be installed on the

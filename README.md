@@ -289,6 +289,10 @@ of vim), used through `[patch.crates-io]`; it is not a workspace member, its own
 `cargo test --manifest-path vendor/edtui/Cargo.toml`. `vendor/edtui/VENDORED.md` says what was
 changed and how to take a new upstream version.
 
+libgit2 is built from `vendor/libgit2-sys`, a copy of the `libgit2-sys` crate with one change:
+on Windows it uses libgit2's own HTTP client with Schannel in place of WinHTTP, which cannot
+sign in at a GitHub enterprise. `vendor/libgit2-sys/VENDORED.md` says why and how to update.
+
 ```sh
 cargo run --release        # start the app
 cargo build --release      # all three programs: target/release/notes-vault, notes-vault-tui and notes-vault-script
@@ -409,6 +413,7 @@ makes from it:
 | `crates/notes-agent/` | the agent: `turn.rs` a turn on its thread, `tools.rs` what the model can ask of the vault, `allow.rs` what it may change, `skills.rs` and `skills/` its skills, `http.rs` how its requests travel, `stub.rs` an endpoint for tests |
 | `src/agent.rs` | the agent's panel and its settings page in the window |
 | `vendor/edtui/` | the terminal's editor: edtui 0.11.9, patched (third-party, MIT) |
+| `vendor/libgit2-sys/` | libgit2 and its Rust binding: libgit2-sys 0.18.8 with libgit2 1.9.7, one build change for Windows (third-party) |
 | `packaging/` | icon and the macOS and Windows release scripts |
 | `TUIGAP.md` | what the terminal frontend supports, and its keys |
 | `docs/` | the user documentation (start at `docs/README.md`); its pictures in `docs/images/` are `--screenshot` runs |
@@ -419,4 +424,5 @@ makes from it:
 
 `vendor/edtui` is third-party code: edtui by Philipp Reiter, MIT licensed
 ([vendor/edtui/LICENSE.md](vendor/edtui/LICENSE.md)), with patches of its forks and of this
-project.
+project. `vendor/libgit2-sys` is third-party code as well: libgit2-sys (MIT or Apache-2.0) with
+libgit2 (GPL-2.0 with linking exception, [vendor/libgit2-sys/libgit2/COPYING](vendor/libgit2-sys/libgit2/COPYING)).
