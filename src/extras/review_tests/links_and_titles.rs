@@ -788,3 +788,34 @@ fn a_link_of_a_table_is_counted_and_renamed_in_the_cell_it_is_drawn_in() {
         }
     }
 }
+
+/// “⋯” beside a vault of the vault screen opens its menu: the click is the button's, not
+/// the row's, which would open the vault. Beside the button the row opens the vault as ever.
+#[test]
+fn the_options_of_a_vault_open_a_menu_and_not_the_vault() {
+    let dirs = Dirs::new("vault-menu");
+    let lone = dirs.vault("Lone", &["A"]);
+    let mut app = app_with(&[&lone]);
+    let (ctx, p) = (egui::Context::default(), pal(true));
+    let mut acts = vec![];
+    let mut draw = |ui: &mut egui::Ui| app.vault_manager(ui, &p, &mut acts);
+    frame(&ctx, vec![], "Lone", &mut draw);
+    let name = frame(&ctx, vec![], "Lone", &mut draw).expect("the vault is listed");
+    // (the button is the last 28 points of the row, in a list 340 wide with 12 + 4 around it)
+    let click = |ctx: &egui::Context, pos: Pos2, draw: &mut dyn FnMut(&mut egui::Ui)| {
+        let mut draw = |ui: &mut egui::Ui| draw(ui);
+        frame(ctx, vec![egui::Event::PointerMoved(pos)], "", &mut draw);
+        for pressed in [true, false] {
+            frame(ctx, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }], "", &mut draw);
+        }
+    };
+    click(&ctx, Pos2::new(310.0, name.y), &mut draw);
+    assert!(frame(&ctx, vec![], "Remove from list", &mut draw).is_some(), "the menu is not shown");
+    drop(draw);
+    assert!(acts.is_empty(), "the click on the button did more than open its menu");
+    let mut draw = |ui: &mut egui::Ui| app.vault_manager(ui, &p, &mut acts);
+    click(&ctx, Pos2::new(700.0, 650.0), &mut draw);
+    click(&ctx, name, &mut draw);
+    drop(draw);
+    assert!(matches!(&acts[..], [Act::SwitchVault(v)] if *v == lone), "the row opens its vault");
+}

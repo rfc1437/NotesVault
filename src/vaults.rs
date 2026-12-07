@@ -68,6 +68,7 @@ impl App {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for v in self.core.vaults.clone() {
                     let current = self.core.vault.root.as_ref() == Some(&v);
+                    let mut menu_at = None;
                     let row = egui::Frame::new().fill(if current { p.hover } else { Color32::TRANSPARENT }).corner_radius(6.0).inner_margin(egui::Margin { left: 8, right: 4, top: 8, bottom: 8 }).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_top(|ui| {
@@ -76,7 +77,9 @@ impl App {
                                 ui.label(RichText::new(vault_name(&v)).size(16.0));
                                 ui.label(RichText::new(v.display().to_string()).size(12.5).color(p.muted));
                             });
-                            icon_menu(ui, "more", "Options", p, |ui| {
+                            let more = icon_resp(ui, "more", "Options", false, p);
+                            menu_at = Some(more.rect);
+                            egui::Popup::menu(&more).show(|ui| {
                                 if ui.button(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in file manager" }).clicked() {
                                     sys::open_external(&v);
                                     ui.close();
@@ -88,7 +91,13 @@ impl App {
                             });
                         });
                     });
-                    let resp = ui.interact(row.response.rect, Id::new(("vaultrow", &v)), Sense::click());
+                    // (the row is clicked beside its "⋯" button, not over it: what is added
+                    // last takes the click, and the button's menu would never open)
+                    let mut beside = row.response.rect;
+                    if let Some(menu) = menu_at {
+                        beside.max.x = beside.max.x.min(menu.left());
+                    }
+                    let resp = ui.interact(beside, Id::new(("vaultrow", &v)), Sense::click());
                     if resp.hovered() && !current {
                         ui.painter().rect_stroke(row.response.rect, 6.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                     }
