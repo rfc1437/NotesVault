@@ -7,7 +7,7 @@ git crate (`crates/notes-git`) uses it through `git2` and `[patch.crates-io]` in
 workspace's `Cargo.toml`; `git2` stays pinned to `=0.21.0` there. It is not a workspace
 member (`exclude`).
 
-The crate is kept as published, with one change.
+The crate is kept as published, with two changes.
 
 ## What is changed
 
@@ -15,6 +15,10 @@ The crate is kept as published, with one change.
 `GIT_WINHTTP` (marked "NotesVault"). libgit2 then speaks HTTP with its own client, as on
 every other system, and uses Windows' Schannel for TLS (`USE_HTTPS=Schannel` in libgit2's
 own CMake build, there since libgit2 1.7).
+
+`lib.rs`: `GIT_REBASE_NO_OPERATION` is `usize::MAX` in place of the deprecated
+`usize::max_value()` (marked "NotesVault"), the same value. A crate taken from a path is
+compiled with its warnings shown, so every build of NotesVault warned about it.
 
 ## Why
 
@@ -36,6 +40,6 @@ drop WinHTTP.
 
 ## Updating
 
-Take the new crate from crates.io, apply the one change to `build.rs` again, and update
+Take the new crate from crates.io, apply the change to `build.rs` again (and the one to `lib.rs`, if the warning is still there), and update
 the version above and the pin of `git2`. Drop this copy once `libgit2-sys` chooses Schannel
 itself or offers a switch for it.

@@ -2084,7 +2084,8 @@ pub type git_commit_create_cb = Option<
     ) -> c_int,
 >;
 
-pub const GIT_REBASE_NO_OPERATION: usize = usize::max_value();
+// NotesVault: `usize::MAX` in place of the deprecated `usize::max_value()`
+pub const GIT_REBASE_NO_OPERATION: usize = usize::MAX;
 
 #[repr(C)]
 pub struct git_rebase_options {
