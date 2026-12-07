@@ -72,6 +72,7 @@ impl eframe::App for App {
         // no vault yet, or "manage vaults" chosen: the vault manager fills the window
         if self.core.vault.root.is_none() || self.manage {
             self.vault_manager(ui, &p, &mut acts);
+            self.vault_prefs_ui(&ctx, &p, &mut acts);
             for a in acts {
                 self.apply(a, &ctx);
             }
@@ -590,6 +591,8 @@ impl eframe::App for App {
             // (closed: what its page of the agent held is let go, a typed key kept)
             self.close_agent_settings();
         }
+        // (after the settings, which open it: it stands before them)
+        self.vault_prefs_ui(&ctx, &p, &mut acts);
         // an Insert from the menu with no editor open: add it at the end of the note
         if let Some(complete::EditOp::Insert(s)) = self.edit_op.take()
             && let Tab::Note(rel) = self.tab() {

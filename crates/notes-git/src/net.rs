@@ -97,6 +97,9 @@ pub(crate) struct Signs {
     store: Option<Box<dyn notes_core::secrets::Store + Send>>,
     /// what the settings hold in place of that store, where the system has none: by account
     in_settings: std::collections::BTreeMap<String, String>,
+    /// the sign-in the vault has of its own: the host it is kept for, and its account. It
+    /// is offered to that host alone, in place of the one kept for the host.
+    own: Option<(String, String)>,
     /// what this was asked for before, where it is asked again after a sign-in: it is
     /// done only where it still goes to the same (`Wire::bound`)
     expect: Option<Expect>,
@@ -248,12 +251,20 @@ impl Signs {
     /// before another one kept a newer sign-in, and would put its old one over that.
     fn kept(&mut self) -> Option<(String, String)> {
         let site = self.origin.as_ref()?.site.clone();
-        let account = account(&site);
+        let account = match &self.own {
+            Some((host, account)) if *host == site => account.clone(),
+            _ => account(&site),
+        };
         let kept = match self.in_settings.get(&account).filter(|kept| !kept.is_empty()) {
             Some(kept) => kept.clone(),
             None => self.store.as_ref()?.get(&account).ok()??,
         };
         kept.split_once('\n').map(|(name, secret)| (name.to_string(), secret.to_string()))
+    }
+
+    /// The vault has a sign-in of its own: kept for the host `own.0`, under the account `own.1`.
+    pub(crate) fn of_vault(self, own: Option<(String, String)>) -> Signs {
+        Signs { own, ..self }
     }
 }
 

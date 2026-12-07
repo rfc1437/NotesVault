@@ -167,13 +167,32 @@ impl Config {
         self.snap_days = s.snapshot_days;
     }
 
-    /// Put it into the settings.
-    pub fn keep(&self, s: &mut crate::settings::Settings) {
-        s.template_folder = self.template_folder.clone();
-        s.attachment_folder = self.attach_folder.clone();
-        s.unique_folder = self.unique_folder.clone();
+    /// Put it into the settings. The folders are those of the open vault, kept under
+    /// `vault` (`Settings::vault_prefs`); with no vault open, those named for every vault.
+    pub fn keep(&self, s: &mut crate::settings::Settings, vault: Option<&Path>) {
+        use crate::settings::VaultFolder;
+        match vault {
+            Some(vault) => {
+                for (which, folder) in [(VaultFolder::Template, &self.template_folder), (VaultFolder::Attachment, &self.attach_folder), (VaultFolder::Unique, &self.unique_folder)] {
+                    s.set_vault_folder(vault, which, folder);
+                }
+            }
+            None => {
+                s.template_folder = self.template_folder.clone();
+                s.attachment_folder = self.attach_folder.clone();
+                s.unique_folder = self.unique_folder.clone();
+            }
+        }
         s.snapshot_minutes = self.snap_minutes;
         s.snapshot_days = self.snap_days;
+    }
+
+    /// Take the folders of the vault kept under `vault`, as the settings have them.
+    pub fn take_folders(&mut self, s: &crate::settings::Settings, vault: &Path) {
+        use crate::settings::VaultFolder;
+        self.template_folder = s.vault_folder(vault, VaultFolder::Template).to_string();
+        self.attach_folder = s.vault_folder(vault, VaultFolder::Attachment).to_string();
+        self.unique_folder = s.vault_folder(vault, VaultFolder::Unique).to_string();
     }
 }
 

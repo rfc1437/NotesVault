@@ -297,7 +297,8 @@ impl Core {
         }
         s.source_mode = self.ws.default_mode == Mode::Source;
         s.reading = self.ws.default_reading;
-        self.vault.config.keep(s);
+        let open = self.vault.root.is_some().then(|| self.vault.key());
+        self.vault.config.keep(s, open.as_deref());
         s.workspaces = self.workspaces.clone();
         // (a language this version does not have is shown as the last one it has, and stays)
         if i18n::lang() != s.language.min(i18n::LANGUAGES.len() - 1) {
@@ -864,6 +865,8 @@ impl Core {
                 }
             }
             Command::ForgetVault(d) => {
+                // (its own sign-in is not left in the password store with nothing to show it)
+                self.vault_sign_out(d.clone(), out);
                 self.vaults.retain(|v| *v != d);
                 self.sessions.remove(&d);
             }
@@ -959,6 +962,23 @@ impl Core {
             Command::GitConflictChat => self.git_conflict_chat(docs, out),
             Command::GitSignIn { host, user, secret } => self.git_sign_in(host, user, secret, out),
             Command::GitSignOut { host } => self.git_sign_out(host, out),
+            Command::VaultSignIn { vault, user, secret } => self.vault_sign_in(vault, user, secret, out),
+            Command::VaultSignOut { vault } => self.vault_sign_out(vault, out),
+            Command::SetVaultFolder { vault, which, folder } => {
+                let folder = folder.trim();
+                if self.vault.root.as_deref() == Some(vault.as_path()) {
+                    let c = &mut self.vault.config;
+                    let slot = match which {
+                        crate::settings::VaultFolder::Template => &mut c.template_folder,
+                        crate::settings::VaultFolder::Attachment => &mut c.attach_folder,
+                        crate::settings::VaultFolder::Unique => &mut c.unique_folder,
+                    };
+                    *slot = folder.to_string();
+                } else {
+                    self.stored.set_vault_folder(&vault, which, folder);
+                }
+                self.store_into(true, None, Instant::now(), out);
+            }
             Command::GitSetRemote { url } => self.with_git(|host, c| host.set_remote(c, url)),
             Command::AgentSaveNote => self.save_agent_session(docs, out),
             Command::AgentInsert { at } => self.insert_agent_answer(at, docs, out),
@@ -1130,11 +1150,18 @@ impl Core {
             root = folder.clone();
         }
         let aliases = self.aliases_of(&root, &dir, &folder);
+        // (the folders of the vault that is left are its own: noted before another's are taken)
+        if self.vault.root.is_some() {
+            let left = self.vault.key();
+            self.vault.config.keep(&mut self.stored, Some(&left));
+        }
         let (opened, fx) = self.vault.open_in(root, folder.clone(), self.wake, docs);
         self.settle_into(fx, docs, out);
         if !opened {
             return None;
         }
+        let entered = self.vault.key();
+        self.vault.config.take_folders(&self.stored, &entered);
         // (not under the folder's own path: what is kept there is the folder's while nothing
         // says otherwise, and follows it when the folder is moved and a link left in its place)
         for a in aliases.iter().filter(|a| **a != folder) {

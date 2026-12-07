@@ -166,6 +166,13 @@ pub enum Command {
     GitSignIn { host: Option<String>, user: String, secret: crate::secrets::Secret },
     /// Forget what signs in at `host` (none: the host of the repository's remote).
     GitSignOut { host: Option<String> },
+    /// Keep `user` and `secret` as the sign-in of the listed vault `vault` alone, for the
+    /// host of its remote: offered there before the one kept for the host (`GitSignIn`).
+    VaultSignIn { vault: PathBuf, user: String, secret: crate::secrets::Secret },
+    /// Forget the sign-in the listed vault `vault` has of its own.
+    VaultSignOut { vault: PathBuf },
+    /// The folder `which` of the listed vault `vault` is `folder` from now on.
+    SetVaultFolder { vault: PathBuf, which: crate::settings::VaultFolder, folder: String },
     /// Where the remote `origin` of the repository is.
     GitSetRemote { url: String },
     /// Read what a diff tab shows (`Tab::Diff` of this file and commit), anew where it was

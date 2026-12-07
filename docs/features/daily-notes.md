@@ -20,7 +20,8 @@ the top of the vault.
 `YYYYMMDDHHmm`, for example `202612011430`. It suits notes that need no title, such as the
 cards of a Zettelkasten.
 
-The notes go into the folder set in **Settings → Files & links → Folder for unique notes**
+The notes go into the folder set under **Folder for unique notes** in the
+[vault preferences](../files/manage-vaults.md#vault-preferences)
 (empty: the top of the vault). A second note in the same minute gets a number.
 
 ## Random note

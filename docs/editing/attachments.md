@@ -16,7 +16,9 @@ file becomes a card.
 
 ## Where attachments go
 
-Into the folder set in **Settings → Files & links → Default location for new attachments**.
+Into the folder set under **Default location for new attachments** in the
+[vault preferences](../files/manage-vaults.md#vault-preferences) (the command **Vault
+preferences…**); each vault has its own.
 Leave it empty for the top folder of the vault. The folder is created when needed.
 
 If a file of that name is already there, the new one gets a number: `Photo 1.png`.

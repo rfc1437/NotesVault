@@ -819,3 +819,41 @@ fn the_options_of_a_vault_open_a_menu_and_not_the_vault() {
     drop(draw);
     assert!(matches!(&acts[..], [Act::SwitchVault(v)] if *v == lone), "the row opens its vault");
 }
+
+/// The menu of a vault of the vault screen offers its preferences: a panel with the
+/// folders of that vault and its own git sign-in, which stands before all else while it
+/// is open. Closed with nothing changed, it sets nothing.
+#[test]
+fn the_preferences_of_a_vault_are_reached_from_its_menu() {
+    let dirs = Dirs::new("vault-prefs");
+    let lone = dirs.vault("Lone", &["A"]);
+    let mut app = app_with(&[&lone]);
+    let (ctx, p) = (egui::Context::default(), pal(true));
+    let mut acts = vec![];
+    let click = |ctx: &egui::Context, pos: Pos2, draw: &mut dyn FnMut(&mut egui::Ui)| {
+        let mut draw = |ui: &mut egui::Ui| draw(ui);
+        frame(ctx, vec![egui::Event::PointerMoved(pos)], "", &mut draw);
+        for pressed in [true, false] {
+            frame(ctx, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }], "", &mut draw);
+        }
+    };
+    let mut draw = |ui: &mut egui::Ui| app.vault_manager(ui, &p, &mut acts);
+    frame(&ctx, vec![], "Lone", &mut draw);
+    let name = frame(&ctx, vec![], "Lone", &mut draw).expect("the vault is listed");
+    click(&ctx, Pos2::new(310.0, name.y), &mut draw);
+    let entry = frame(&ctx, vec![], "Preferences…", &mut draw).expect("the menu offers the preferences");
+    click(&ctx, entry, &mut draw);
+    drop(draw);
+    assert!(matches!(&acts[..], [Act::VaultPrefs(Some(v))] if *v == lone), "the entry asks for the preferences of its vault");
+    app.apply(acts.remove(0), &ctx);
+    assert!(app.vault_prefs.as_ref().is_some_and(|form| form.vault == lone) && app.modal_open());
+    let mut draw = |ui: &mut egui::Ui| app.vault_prefs_ui(ui.ctx(), &p, &mut acts);
+    frame(&ctx, vec![], "Folders", &mut draw);
+    for shown in ["Template folder location", "Default location for new attachments", "Folder for unique notes", "Git sign-in"] {
+        assert!(frame(&ctx, vec![], shown, &mut draw).is_some(), "{shown} is not shown");
+    }
+    let close = frame(&ctx, vec![], "Close", &mut draw).expect("the panel is closed with a button");
+    click(&ctx, close, &mut draw);
+    drop(draw);
+    assert!(app.vault_prefs.is_none() && acts.is_empty(), "closed with nothing typed: {}", acts.len());
+}

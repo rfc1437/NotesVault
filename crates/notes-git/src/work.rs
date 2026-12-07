@@ -154,7 +154,7 @@ pub(crate) enum Done {
     /// what signs in at `host` was put into the password store, or taken out of it
     /// (`doing`): where it is kept now, or why it could not be (`Worker::keep`); `kept`:
     /// what was to be kept, as it is kept (for the settings, where they stand in for a store)
-    Kept { visit: u64, doing: Doing, host: String, kept: notes_core::secrets::Secret, placed: Result<notes_core::secrets::Place, String> },
+    Kept { visit: u64, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret, placed: Result<notes_core::secrets::Place, String> },
     /// where what was asked of a remote went, as its thread told it apart (`Worker::remote`)
     Went { visit: u64, went: Option<crate::net::Destination> },
     /// the changes of the vault as the agent is told them, for the request number `serial`
@@ -231,21 +231,22 @@ impl Worker {
         Ok(())
     }
 
-    /// What signs in at `host` is `kept` from now on in `store`, under its account (an
+    /// What signs in at `host` — for every vault, or for the one kept under `vault` alone —
+    /// is `kept` from now on in `store`, under its account (an
     /// empty one: nothing is, any more) — on a thread of its own, which ends with it: a
     /// password store may ask the user first, and takes as long as they take.
-    pub(crate) fn keep(&self, doing: Doing, host: String, kept: notes_core::secrets::Secret, visit: u64, store: Box<dyn notes_core::secrets::Store + Send>) -> std::io::Result<()> {
+    pub(crate) fn keep(&self, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret, visit: u64, store: Box<dyn notes_core::secrets::Store + Send>) -> std::io::Result<()> {
         let (tx, wake) = (self.remote.0.clone(), self.wake);
         std::thread::Builder::new().name("notes-git-secret".into()).spawn(move || {
             let mut end = End { tx, wake, visit, doing, told: false };
-            let account = crate::repo::account(&host);
+            let account = crate::repo::account_for(&host, vault.as_deref());
             let placed = match doing {
                 // (taken out of the store by the store alone: where it cannot be asked, it
                 // may keep the sign-in still, and that is not told as forgotten)
                 Doing::SignOut => notes_core::secrets::forget(&*store, &account).map(|()| notes_core::secrets::Place::System),
                 _ => notes_core::secrets::save(&*store, &account, kept.expose(), notes_core::secrets::FALLBACK),
             };
-            end.tell(Done::Kept { visit, doing, host, kept, placed: placed.map_err(|notes_core::secrets::Unavailable(why)| why) });
+            end.tell(Done::Kept { visit, doing, host, vault, kept, placed: placed.map_err(|notes_core::secrets::Unavailable(why)| why) });
         })?;
         Ok(())
     }

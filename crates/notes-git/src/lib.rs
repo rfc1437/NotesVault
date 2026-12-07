@@ -81,6 +81,12 @@ pub struct Git {
     /// found out in: a sign-in is for a host, and is kept or forgotten whatever vault is
     /// open by the time the password store has answered.
     noted: Vec<Noted>,
+    /// the sign-in of its own the vault had when a remote was last spoken to: the path
+    /// the vault is kept under, and the host (`own_signin`)
+    own: Option<(PathBuf, String)>,
+    /// the sign-in that is being kept is the own one of a vault that is not the open one:
+    /// what waited for a sign-in here goes on waiting
+    keeping_elsewhere: bool,
     /// how often the repository was read
     readings: u64,
     /// how often it was asked to be read: the number of the last reading asked for
@@ -256,17 +262,27 @@ struct Unsigned {
     quiet: bool,
 }
 
-/// What the settings are told of a sign-in (`Change::noted`).
+/// What the settings are told of a sign-in (`Change::noted`): of the one for a host, or
+/// (some path) of the one the vault kept under that path has of its own for the host.
 enum Noted {
     /// the store could not be asked to forget the sign-in of the host: the settings hold
     /// none of it any more all the same (the host stays listed)
-    Uncopied(String),
+    Uncopied(String, Option<PathBuf>),
     /// one is kept for the host; (some): in the settings themselves, as this
-    Kept(String, Option<notes_core::secrets::Secret>),
+    Kept(String, Option<PathBuf>, Option<notes_core::secrets::Secret>),
     /// none is kept for the host any more
-    Forgotten(String),
+    Forgotten(String, Option<PathBuf>),
     /// the remote did not take the one that is kept for the host
-    Refused(String),
+    Refused(String, Option<PathBuf>),
+}
+
+/// The sign-in a vault has of its own, as the settings name it: the path the vault is
+/// kept under, and the host.
+fn own_signin(core: &Core) -> Option<(PathBuf, String)> {
+    core.vault.root.as_ref()?;
+    let key = core.vault.key();
+    let host = core.stored.vault_prefs.get(&key)?.signin.as_ref()?.0.clone();
+    Some((key, host))
 }
 
 /// What needs to know who makes a commit.
@@ -410,7 +426,8 @@ impl Git {
         }
         // (a kept sign-in the remote refused is marked as that, whichever vault is open)
         if let Done::Changed { made: Err(Problem::NeedsAuth { host, rejected: true }), .. } = &done {
-            self.noted.push(Noted::Refused(host.clone()));
+            let own = self.own.as_ref().filter(|(_, at)| at == host).map(|(vault, _)| vault.clone());
+            self.noted.push(Noted::Refused(host.clone(), own));
         }
         match done {
             // (not what was read for a vault that was left meanwhile)
@@ -493,13 +510,13 @@ impl Git {
             // the sign-in itself only where the system has no password store) — whichever
             // vault is open by now. What was asked of that host in this vault and ended
             // for the want of one is asked again.
-            Done::Kept { visit, doing, host, kept, placed } => {
+            Done::Kept { visit, doing, host, vault, kept, placed } => {
                 match (&placed, doing) {
-                    (Ok(_), Doing::SignOut) => self.noted.push(Noted::Forgotten(host.clone())),
+                    (Ok(_), Doing::SignOut) => self.noted.push(Noted::Forgotten(host.clone(), vault)),
                     // (the store could not be asked to forget: what the settings held of
                     // it is out of them all the same, and the host stays listed)
-                    (Err(_), Doing::SignOut) => self.noted.push(Noted::Uncopied(host.clone())),
-                    (Ok(place), _) => self.noted.push(Noted::Kept(host.clone(), (*place == notes_core::secrets::Place::Settings).then_some(kept))),
+                    (Err(_), Doing::SignOut) => self.noted.push(Noted::Uncopied(host.clone(), vault)),
+                    (Ok(place), _) => self.noted.push(Noted::Kept(host.clone(), vault, (*place == notes_core::secrets::Place::Settings).then_some(kept))),
                     (Err(_), _) => {}
                 }
                 if visit != self.visit {
@@ -509,9 +526,12 @@ impl Git {
                 self.rev += 1;
                 let outcome = match placed {
                     Ok(_) if doing == Doing::SignOut => {
-                        self.change.unsigned = None;
+                        if !self.keeping_elsewhere {
+                            self.change.unsigned = None;
+                        }
                         Outcome::SignedOut { host }
                     }
+                    Ok(place) if self.keeping_elsewhere => Outcome::SignedIn { host, place },
                     Ok(place) => {
                         self.change.again = self.change.unsigned.take().filter(|waits| waits.host == host && waits.went.is_some()).map(|waits| Again { doing: waits.doing, quiet: waits.quiet, expect: waits.went.map(|goes| net::Expect { goes, approved: waits.approved.is_some(), tip: waits.approved.as_ref().and_then(|(tip, _)| *tip), stands: waits.approved.and_then(|(_, stands)| stands) }) });
                         Outcome::SignedIn { host, place }
@@ -757,7 +777,10 @@ impl Git {
         // (what was allowed of it, where it was asked of the user: kept for when it is
         // asked again after a sign-in)
         let approved = expect.as_ref().filter(|expect| expect.approved).map(|expect| (expect.tip, expect.stands.clone()));
-        let signs = net::Signs::new(notes_core::secrets::store(), in_settings, expect);
+        // (the vault's own sign-in, where it has one: before the one of the host)
+        self.own = own_signin(core);
+        let own = self.own.as_ref().map(|(vault, host)| (host.clone(), repo::account_for(host, Some(vault))));
+        let signs = net::Signs::new(notes_core::secrets::store(), in_settings, expect).of_vault(own);
         let started = match self.worker(core.wake) {
             Some(worker) => worker.remote(doing, folder, visit, cancel, signs),
             None => return,
@@ -777,12 +800,17 @@ impl Git {
     }
 
     /// What signs in at `host` is `kept` from now on (an empty one: nothing), as `doing`:
-    /// put into the password store on a thread of its own (`Worker::keep`).
-    fn keep(&mut self, core: &Core, doing: Doing, host: String, kept: notes_core::secrets::Secret) {
-        let (Some(_), None) = (&self.folder, self.change.doing) else { return };
+    /// put into the password store on a thread of its own (`Worker::keep`). `vault`: for
+    /// the vault kept under that path alone — which need not be the open one, nor is any
+    /// vault open for it.
+    fn keep(&mut self, core: &Core, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret) {
+        if self.change.doing.is_some() || (self.folder.is_none() && vault.is_none()) {
+            return;
+        }
         let visit = self.visit;
+        self.keeping_elsewhere = vault.as_ref().is_some_and(|vault| core.vault.root.is_none() || *vault != core.vault.key());
         let started = match self.worker(core.wake) {
-            Some(worker) => worker.keep(doing, host, kept, visit, notes_core::secrets::store()),
+            Some(worker) => worker.keep(doing, host, vault, kept, visit, notes_core::secrets::store()),
             None => return,
         };
         if let Err(e) = started {
@@ -1009,20 +1037,37 @@ impl Host for Git {
         // settings in its place, in a file its owner alone can read).
         for noted in self.noted.drain(..) {
             match noted {
-                Noted::Kept(host, in_settings) => {
-                    let account = repo::account(&host);
+                Noted::Kept(host, vault, in_settings) => {
+                    let account = repo::account_for(&host, vault.as_deref());
                     match in_settings {
                         Some(kept) => drop(core.stored.git_secrets.insert(account, kept)),
                         None => drop(core.stored.git_secrets.remove(&account)),
                     }
-                    core.stored.git_signins.insert(host, false);
+                    match vault {
+                        Some(vault) => core.stored.vault_prefs.entry(vault).or_default().signin = Some((host, false)),
+                        None => drop(core.stored.git_signins.insert(host, false)),
+                    }
                 }
-                Noted::Forgotten(host) => {
-                    core.stored.git_secrets.remove(&repo::account(&host));
-                    core.stored.git_signins.remove(&host);
+                Noted::Forgotten(host, vault) => {
+                    core.stored.git_secrets.remove(&repo::account_for(&host, vault.as_deref()));
+                    match vault {
+                        Some(vault) => {
+                            if let Some(prefs) = core.stored.vault_prefs.get_mut(&vault) {
+                                prefs.signin = None;
+                            }
+                        }
+                        None => drop(core.stored.git_signins.remove(&host)),
+                    }
                 }
-                Noted::Uncopied(host) => drop(core.stored.git_secrets.remove(&repo::account(&host))),
-                Noted::Refused(host) => {
+                Noted::Uncopied(host, vault) => drop(core.stored.git_secrets.remove(&repo::account_for(&host, vault.as_deref()))),
+                Noted::Refused(host, Some(vault)) => {
+                    if let Some((at, refused)) = core.stored.vault_prefs.get_mut(&vault).and_then(|prefs| prefs.signin.as_mut())
+                        && *at == host
+                    {
+                        *refused = true;
+                    }
+                }
+                Noted::Refused(host, None) => {
                     core.stored.git_signins.entry(host).and_modify(|refused| *refused = true);
                 }
             }
@@ -1219,12 +1264,16 @@ impl Host for Git {
         }
     }
 
-    fn sign_in(&mut self, core: &Core, host: String, user: String, secret: notes_core::secrets::Secret) {
-        self.keep(core, Doing::SignIn, host, notes_core::secrets::Secret::new(net::kept_as(&user, secret.expose())));
+    fn sign_in(&mut self, core: &Core, host: String, vault: Option<PathBuf>, user: String, secret: notes_core::secrets::Secret) {
+        self.keep(core, Doing::SignIn, host, vault, notes_core::secrets::Secret::new(net::kept_as(&user, secret.expose())));
     }
 
-    fn sign_out(&mut self, core: &Core, host: String) {
-        self.keep(core, Doing::SignOut, host, notes_core::secrets::Secret::default());
+    fn sign_out(&mut self, core: &Core, host: String, vault: Option<PathBuf>) {
+        self.keep(core, Doing::SignOut, host, vault, notes_core::secrets::Secret::default());
+    }
+
+    fn remote_host_at(&self, folder: &Path) -> Option<String> {
+        repo::site_at(folder)
     }
 
     fn suggest(&mut self, core: &Core, anew: bool) {

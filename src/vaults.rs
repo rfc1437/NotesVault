@@ -2,7 +2,128 @@
 use super::*;
 use notes_core::paths::vault_name;
 
+/// What is typed in the preferences of one vault (`App::vault_prefs_ui`).
+pub(crate) struct VaultPrefsForm {
+    /// the vault, as it is listed
+    pub(crate) vault: PathBuf,
+    template: String,
+    attach: String,
+    unique: String,
+    /// the host of its remote as it was read when the panel was opened: of a vault that
+    /// is not open (the open one's is asked of what is known of its repository)
+    host: Option<String>,
+    user: String,
+    /// the password or token, as typed: let go of once it is sent on or the panel is left
+    secret: String,
+    /// which opening of the panel this is: its password field is another one each time
+    opening: u64,
+}
+
+/// The name egui knows the password field of the vault preferences by, at their opening `n`.
+fn own_secret_field(n: u64) -> Id {
+    Id::new(("vault prefs secret", n))
+}
+
 impl App {
+    /// The preferences of the listed vault `vault` are shown (none: of the open one).
+    pub(crate) fn ask_vault_prefs(&mut self, vault: Option<PathBuf>) {
+        use notes_core::settings::VaultFolder::{Attachment, Template, Unique};
+        let Some(vault) = vault.or_else(|| self.core.vault.root.clone()) else { return };
+        let open = self.core.vault.root.as_ref() == Some(&vault);
+        let [template, attach, unique] = [Template, Attachment, Unique].map(|which| self.core.vault_folder(&vault, which));
+        let host = if open { None } else { self.core.vault_remote_host(&vault) };
+        self.vault_prefs_opened += 1;
+        self.vault_prefs = Some(VaultPrefsForm { vault, template, attach, unique, host, user: String::new(), secret: String::new(), opening: self.vault_prefs_opened });
+    }
+
+    /// For a picture: the preferences of the listed vault `vault`, which is not the open
+    /// one, as they are with a remote at `host` and a sign-in of its own kept for it. No
+    /// folder is read and nothing is kept for it.
+    pub(crate) fn shot_vault_prefs(&mut self, vault: PathBuf, host: &str) {
+        self.core.stored.vault_prefs.entry(vault.clone()).or_default().signin = Some((host.to_string(), false));
+        self.ask_vault_prefs(Some(vault));
+        if let Some(form) = &mut self.vault_prefs {
+            form.host = Some(host.to_string());
+        }
+    }
+
+    /// The preferences of one vault: its folders for templates, attachments and unique
+    /// notes, and the sign-in it has of its own at its git remote. The folders are set
+    /// when the panel is closed; a sign-in is kept or forgotten at once.
+    pub(crate) fn vault_prefs_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
+        use notes_core::settings::VaultFolder::{Attachment, Template, Unique};
+        let tr = crate::i18n::tr;
+        let Some(form) = &mut self.vault_prefs else { return };
+        let busy = self.core.git_doing().is_some();
+        let host = if self.core.vault.root.as_ref() == Some(&form.vault) { self.core.git_remote_host() } else { form.host.clone() };
+        let own = self.core.vault_signin(&form.vault);
+        let (mut sign_in, mut forget, mut close) = (false, false, false);
+        let modal = egui::Modal::new(Id::new("vault prefs")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(bold(RichText::new(tr("Preferences of “{}”").replace("{}", &vault_name(&form.vault))).size(17.0)));
+            ui.label(RichText::new(form.vault.display().to_string()).size(12.5).color(p.muted));
+            ui.add_space(12.0);
+            ui.label(bold(RichText::new(tr("Folders")).size(14.5)));
+            ui.add(egui::Label::new(RichText::new(tr("Folders inside this vault. Empty = vault root folder.")).size(12.5).color(p.muted)).wrap());
+            ui.add_space(4.0);
+            egui::Grid::new("vault prefs folders").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                for (which, folder) in [(Template, &mut form.template), (Attachment, &mut form.attach), (Unique, &mut form.unique)] {
+                    ui.label(tr(which.name())).on_hover_text(tr(which.hint()));
+                    ui.add(egui::TextEdit::singleline(folder).desired_width(f32::INFINITY));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.label(bold(RichText::new(tr("Git sign-in")).size(14.5)));
+            ui.add(egui::Label::new(RichText::new(tr("A user name and a password or token for this vault alone, kept in the system's password store. A vault without one signs in with what is kept for the host of its remote (Settings, Git).")).size(12.5).color(p.muted)).wrap());
+            ui.add_space(4.0);
+            match &host {
+                Some(host) => ui.label(tr("Remote: {}").replace("{}", host)),
+                None => ui.label(RichText::new(tr("This vault has no remote to sign in at (only https:// remotes are signed in at).")).color(p.muted)),
+            };
+            if let Some((at, refused)) = &own {
+                ui.horizontal(|ui| {
+                    ui.label(tr("A sign-in of its own is kept for “{}”.").replace("{}", at));
+                    if *refused {
+                        ui.label(RichText::new(tr("not accepted when last offered")).size(12.5).color(p.muted));
+                    }
+                    forget = ui.add_enabled(!busy, egui::Button::new(tr("Forget")).small()).clicked();
+                });
+            }
+            if let Some(host) = &host {
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(tr(notes_core::git::sign_in_hint(host))).size(12.5).color(p.muted)).wrap());
+                ui.add_space(4.0);
+                ui.add(egui::TextEdit::singleline(&mut form.user).id(Id::new(("vault prefs name", form.opening))).hint_text(tr("User name (may stay empty with a token)")).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut form.secret).id(own_secret_field(form.opening)).password(true).hint_text(tr("Password or token")).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
+                sign_in = ui.add_enabled(!busy && !form.secret.is_empty(), egui::Button::new(tr("Sign in for this vault"))).clicked();
+            }
+            ui.add_space(12.0);
+            close = ui.button(tr("Close")).clicked();
+        });
+        if forget {
+            acts.push(Act::Cmd(Command::VaultSignOut { vault: form.vault.clone() }));
+        }
+        if sign_in {
+            let (user, secret) = (std::mem::take(&mut form.user), std::mem::take(&mut form.secret));
+            ctx.data_mut(|kept| kept.remove::<egui::text_edit::TextEditState>(own_secret_field(form.opening)));
+            acts.push(Act::Cmd(Command::VaultSignIn { vault: form.vault.clone(), user, secret: notes_core::secrets::Secret::new(secret) }));
+        }
+        if close || modal.should_close() {
+            let Some(form) = self.vault_prefs.take() else { return };
+            // (what egui keeps of the password field goes with the panel)
+            ctx.data_mut(|kept| kept.remove::<egui::text_edit::TextEditState>(own_secret_field(form.opening)));
+            for (which, typed) in [(Template, form.template), (Attachment, form.attach), (Unique, form.unique)] {
+                if typed.trim() != self.core.vault_folder(&form.vault, which) {
+                    acts.push(Act::Cmd(Command::SetVaultFolder { vault: form.vault.clone(), which, folder: typed }));
+                }
+            }
+        }
+    }
+
     /// The vault button at the bottom left: shows the vault list, switches with one click.
     /// `reserve` is the width the caller keeps for what sits to the right of the switcher.
     pub(crate) fn vault_switcher(&mut self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>, reserve: f32) {
@@ -82,6 +203,10 @@ impl App {
                             egui::Popup::menu(&more).show(|ui| {
                                 if ui.button(if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Show in file manager" }).clicked() {
                                     sys::open_external(&v);
+                                    ui.close();
+                                }
+                                if ui.button(crate::i18n::tr("Preferences…")).clicked() {
+                                    acts.push(Act::VaultPrefs(Some(v.clone())));
                                     ui.close();
                                 }
                                 if ui.add_enabled(!current, egui::Button::new(crate::i18n::tr("Remove from list"))).on_disabled_hover_text("The open vault stays in the list.").clicked() {

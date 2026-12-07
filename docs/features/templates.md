@@ -5,8 +5,10 @@ plan, a book review.
 
 ## Set up
 
-Templates are the notes of one folder, `Templates` by default. Choose another folder in
-**Settings → Templates → Template folder location**. Notes in its subfolders count too.
+Templates are the notes of one folder, `Templates` by default. Each vault has its own:
+choose another folder under **Template folder location** in the
+[vault preferences](../files/manage-vaults.md#vault-preferences) (the command **Vault
+preferences…**). Notes in its subfolders count too.
 
 ## Write a template
 

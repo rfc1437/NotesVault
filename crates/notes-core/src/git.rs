@@ -1152,10 +1152,15 @@ pub trait Host: std::any::Any {
     /// Keep `user` and `secret` as what signs in at the remote at `host` (as
     /// `Problem::NeedsAuth` names it), in the system's password store, on a thread of its
     /// own. What was asked of that remote last and failed for the want of a sign-in is
-    /// asked again then, as it would be asked afresh.
-    fn sign_in(&mut self, core: &Core, host: String, user: String, secret: crate::secrets::Secret);
-    /// Forget what signs in at `host`.
-    fn sign_out(&mut self, core: &Core, host: String);
+    /// asked again then, as it would be asked afresh. `vault`: as the sign-in of the vault
+    /// kept under that path alone (`settings::VaultPrefs::signin`), which is offered
+    /// before the one for the host — also of a vault that is not open.
+    fn sign_in(&mut self, core: &Core, host: String, vault: Option<PathBuf>, user: String, secret: crate::secrets::Secret);
+    /// Forget what signs in at `host`: for every vault, or the one `vault` has of its own.
+    fn sign_out(&mut self, core: &Core, host: String, vault: Option<PathBuf>);
+    /// The host of the remote of the repository `folder` is in, as a sign-in is kept for
+    /// it: read here and now, for a vault that is not the open one.
+    fn remote_host_at(&self, folder: &Path) -> Option<String>;
     /// How far that is, while one of them is being done.
     fn progress(&self) -> Option<&Progress>;
     /// What of those is being done.
@@ -1279,7 +1284,7 @@ impl Core {
         match host.or_else(|| self.git_remote_host()) {
             // (the name and the secret are kept as two lines: neither has a line break)
             Some(_) if user.contains(['\n', '\r']) || secret.expose().contains(['\n', '\r']) => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("A user name and a password have no line breaks in them.").to_string()))),
-            Some(host) if !secret.is_empty() => self.with_git(|git, c| git.sign_in(c, host, user, secret)),
+            Some(host) if !secret.is_empty() => self.with_git(|git, c| git.sign_in(c, host, None, user, secret)),
             Some(_) => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("A password or token is needed to sign in.").to_string()))),
             None => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()))),
         }
@@ -1292,8 +1297,67 @@ impl Core {
             // (said, and not dropped: nothing is forgotten without a vault, or while git is at work)
             Some(_) if self.vault.root.is_none() => out.push(refusal_effect(Doing::SignOut, "Open a vault first.")),
             Some(_) if self.git_doing().is_some() => out.push(refusal_effect(Doing::SignOut, BUSY)),
-            Some(host) => self.with_git(|git, c| git.sign_out(c, host)),
+            Some(host) => self.with_git(|git, c| git.sign_out(c, host, None)),
             None => out.push(problem_effect(Doing::SignOut, &Problem::Other(crate::i18n::tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()))),
+        }
+    }
+
+    /// The path the preferences of the listed vault `vault` are kept under
+    /// (`Settings::vault_prefs`): as its tabs are (`Vault::key`, for the open one).
+    pub fn vault_key(&self, vault: &Path) -> PathBuf {
+        if self.vault.root.as_deref() == Some(vault) { self.vault.key() } else { vault.to_path_buf() }
+    }
+
+    /// The folder `which` of the listed vault `vault`: of the open one as it works with it,
+    /// of another as the settings have it.
+    pub fn vault_folder(&self, vault: &Path, which: crate::settings::VaultFolder) -> String {
+        use crate::settings::VaultFolder;
+        let config = &self.vault.config;
+        if self.vault.root.as_deref() != Some(vault) {
+            return self.stored.vault_folder(vault, which).to_string();
+        }
+        match which {
+            VaultFolder::Template => config.template_folder.clone(),
+            VaultFolder::Attachment => config.attach_folder.clone(),
+            VaultFolder::Unique => config.unique_folder.clone(),
+        }
+    }
+
+    /// The host of the remote of the repository the listed vault `vault` is in, as a
+    /// sign-in is kept for it. Of a vault that is not open: read from its folder now.
+    pub fn vault_remote_host(&self, vault: &Path) -> Option<String> {
+        if self.vault.root.as_deref() == Some(vault) {
+            return self.git_remote_host();
+        }
+        self.git.as_ref()?.remote_host_at(vault)
+    }
+
+    /// The sign-in the listed vault `vault` has of its own: the host it is kept for, and
+    /// whether the remote refused it when it was last offered. Never what signs in.
+    pub fn vault_signin(&self, vault: &Path) -> Option<(String, bool)> {
+        self.stored.vault_prefs.get(&self.vault_key(vault))?.signin.clone()
+    }
+
+    /// Keep `user` and `secret` as the sign-in of the listed vault `vault` alone
+    /// (`Command::VaultSignIn`), for the host of its remote.
+    pub(crate) fn vault_sign_in(&mut self, vault: PathBuf, user: String, secret: crate::secrets::Secret, out: &mut Vec<Effect>) {
+        let key = self.vault_key(&vault);
+        match self.vault_remote_host(&vault) {
+            Some(_) if user.contains(['\n', '\r']) || secret.expose().contains(['\n', '\r']) => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("A user name and a password have no line breaks in them.").to_string()))),
+            Some(_) if self.git_doing().is_some() => out.push(refusal_effect(Doing::SignIn, BUSY)),
+            Some(host) if !secret.is_empty() => self.with_git(|git, c| git.sign_in(c, host, Some(key), user, secret)),
+            Some(_) => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("A password or token is needed to sign in.").to_string()))),
+            None => out.push(problem_effect(Doing::SignIn, &Problem::Other(crate::i18n::tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()))),
+        }
+    }
+
+    /// Forget the sign-in the listed vault `vault` has of its own (`Command::VaultSignOut`).
+    pub(crate) fn vault_sign_out(&mut self, vault: PathBuf, out: &mut Vec<Effect>) {
+        let key = self.vault_key(&vault);
+        match self.vault_signin(&vault) {
+            Some(_) if self.git_doing().is_some() => out.push(refusal_effect(Doing::SignOut, BUSY)),
+            Some((host, _)) => self.with_git(|git, c| git.sign_out(c, host, Some(key))),
+            None => {}
         }
     }
 

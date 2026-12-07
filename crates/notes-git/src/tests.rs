@@ -4093,6 +4093,61 @@ impl App {
     }
 }
 
+/// A vault may have a sign-in of its own: kept under an account of that vault, offered to
+/// the host of its remote before the one that is kept for the host, and to no other host.
+/// The settings name the host under the vault, and nothing of what signs in. Forgotten,
+/// the vault signs in with what is kept for the host again. One is kept for a listed
+/// vault that is not open, too: for the host of the remote its folder names.
+#[test]
+fn a_vault_signs_in_with_its_own_sign_in_before_the_hosts() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    use notes_core::secrets::{Place, Secret};
+    let mut app = App::new("vault-sign-in");
+    let (_dir, _repo, server, host) = signed(&mut app, "s3cret-t0ken");
+    let vault = app.core.vault.root.clone().unwrap();
+    let own = |vault: &Path| notes_core::secrets::store().get(&format!("git:{host} vault:{}", vault.to_string_lossy())).unwrap();
+    let sign_in = |vault: &Path, user: &str, secret: &str| Command::VaultSignIn { vault: vault.to_path_buf(), user: user.into(), secret: Secret::new(secret) };
+    assert_eq!(app.core.vault_remote_host(&vault).as_deref(), Some(host.as_str()));
+
+    // nobody is signed in; the vault signs in for itself, and the fetch that waited is done
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected: false }));
+    assert_eq!(app.remotely(sign_in(&vault, "ann", "s3cret-t0ken"), Doing::SignIn), Outcome::Fetched);
+    assert_eq!((own(&vault).as_deref(), app.kept(&host), app.core.git_signins()), (Some("ann\ns3cret-t0ken"), None, vec![]));
+    assert_eq!(app.core.vault_signin(&vault), Some((host.clone(), false)));
+    let written = app.core.stored.to_json();
+    assert!(written.contains("vault_prefs") && written.contains(&host) && !written.contains("s3cret"), "{written}");
+
+    // another one is kept for the host: the vault's own is the one that is offered
+    assert_eq!(app.sign_in("ann", "h0st-t0ken"), Outcome::SignedIn { host: host.clone(), place: Place::System });
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert!(!server.asked().1.contains(&Some(crate::test_hooks::basic("ann", "h0st-t0ken"))), "{:?}", server.asked());
+
+    // a listed vault that is not open: its folder says where its remote is; its sign-in
+    // is kept apart, and nothing is asked again of the open vault's remote
+    let other = app.vault("Other");
+    app.init("Other").remote("origin", &server.url("other.git")).unwrap();
+    assert_eq!(app.core.vault_remote_host(&other).as_deref(), Some(host.as_str()));
+    let before = server.asked().0;
+    assert_eq!(app.remotely(sign_in(&other, "", "0ther-t0ken"), Doing::SignIn), Outcome::SignedIn { host: host.clone(), place: Place::System });
+    assert_eq!((own(&other).as_deref(), own(&vault).as_deref(), server.asked().0), (Some("x-access-token\n0ther-t0ken"), Some("ann\ns3cret-t0ken"), before));
+    assert_eq!(app.core.vault_signin(&other), Some((host.clone(), false)));
+    // (taken off the list: its sign-in goes with it)
+    assert_eq!(app.remotely(Command::ForgetVault(other.clone()), Doing::SignOut), Outcome::SignedOut { host: host.clone() });
+    assert_eq!((own(&other), app.core.vault_signin(&other), app.core.vault_signin(&vault).is_some()), (None, None, true));
+
+    // forgotten: the vault signs in with what is kept for the host, which the remote refuses
+    assert_eq!(app.remotely(Command::VaultSignOut { vault: vault.clone() }, Doing::SignOut), Outcome::SignedOut { host: host.clone() });
+    assert_eq!((own(&vault), app.core.vault_signin(&vault), app.kept(&host).as_deref()), (None, None, Some("ann\nh0st-t0ken")));
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected: true }));
+    app.frame();
+    assert_eq!(app.core.git_signins(), vec![(host.clone(), true)]);
+    // one of its own that the remote refuses is marked as that, under the vault
+    assert_eq!(app.remotely(sign_in(&vault, "ann", "wr0ng-t0ken"), Doing::SignIn), Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected: true }));
+    app.frame();
+    assert_eq!(app.core.vault_signin(&vault), Some((host.clone(), true)));
+}
+
 /// A remote that asks who is there ends what was asked with the host that asks; signed in
 /// there, what was asked is asked again, and is done. The sign-in is kept in the password
 /// store, for that host, and is offered there from then on: for a fetch, a pull, a push.

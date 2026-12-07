@@ -116,6 +116,89 @@ pub fn adopt_old_name(old: &Path, new: &Path) {
     }
 }
 
+/// What is set for one vault alone (`Settings::vault_prefs`). A folder that is not set is
+/// the one the settings name for every vault (`Settings::template_folder` and the like:
+/// what was set before each vault had its own).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VaultPrefs {
+    pub template_folder: Option<String>,
+    pub attachment_folder: Option<String>,
+    pub unique_folder: Option<String>,
+    /// the host of the git remote the vault has a sign-in of its own kept for (as
+    /// `Settings::git_signins` names hosts), and whether the remote refused it when it was
+    /// last offered. Never what signs in. That sign-in is offered to this host alone, and
+    /// before the one that is kept for the host (`git_signins`).
+    pub signin: Option<(String, bool)>,
+    /// what a later version keeps here
+    unknown: Map<String, Value>,
+}
+
+impl VaultPrefs {
+    fn to_value(&self) -> Value {
+        let mut m = self.unknown.clone();
+        for (key, folder) in [("template_folder", &self.template_folder), ("attachment_folder", &self.attachment_folder), ("unique_folder", &self.unique_folder)] {
+            if let Some(folder) = folder {
+                m.insert(key.into(), folder.as_str().into());
+            }
+        }
+        if let Some((host, refused)) = &self.signin {
+            m.insert("signin".into(), host.as_str().into());
+            m.insert("signin_refused".into(), (*refused).into());
+        }
+        Value::Object(m)
+    }
+
+    /// None: it is no object, or one of its values is of another kind than it is written as.
+    fn from_value(v: &Value) -> Option<VaultPrefs> {
+        let mut prefs = VaultPrefs::default();
+        let mut refused = false;
+        for (k, v) in v.as_object()? {
+            match k.as_str() {
+                "template_folder" => prefs.template_folder = Some(v.as_str()?.to_string()),
+                "attachment_folder" => prefs.attachment_folder = Some(v.as_str()?.to_string()),
+                "unique_folder" => prefs.unique_folder = Some(v.as_str()?.to_string()),
+                "signin" => prefs.signin = Some((v.as_str()?.to_string(), false)),
+                "signin_refused" => refused = v.as_bool()?,
+                _ => drop(prefs.unknown.insert(k.clone(), v.clone())),
+            }
+        }
+        if let Some(signin) = &mut prefs.signin {
+            signin.1 = refused;
+        }
+        Some(prefs)
+    }
+}
+
+/// A folder of a vault that is set for that vault alone (`VaultPrefs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultFolder {
+    Template,
+    Attachment,
+    Unique,
+}
+
+impl VaultFolder {
+    pub const ALL: [VaultFolder; 3] = [VaultFolder::Template, VaultFolder::Attachment, VaultFolder::Unique];
+
+    /// Its name, in English (a key of `crate::i18n::tr`).
+    pub fn name(self) -> &'static str {
+        match self {
+            VaultFolder::Template => "Template folder location",
+            VaultFolder::Attachment => "Default location for new attachments",
+            VaultFolder::Unique => "Folder for unique notes",
+        }
+    }
+
+    /// What it is for, in English (a key of `crate::i18n::tr`).
+    pub fn hint(self) -> &'static str {
+        match self {
+            VaultFolder::Template => "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.",
+            VaultFolder::Attachment => "Files dropped or pasted into a note are copied here. Empty = vault root folder.",
+            VaultFolder::Unique => "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.",
+        }
+    }
+}
+
 /// The shared settings, as plain values. What a frontend does not know (written by a later
 /// version) is kept and written back as it was.
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +259,9 @@ pub struct Settings {
     /// what signs in at git remotes, on a system without a password store alone (as
     /// `agent_key`): by the account it would be kept under there
     pub git_secrets: BTreeMap<String, crate::secrets::Secret>,
+    /// what is set for one vault alone, by the path its tabs are kept under (`sessions`);
+    /// kept for vaults out of the list too
+    pub vault_prefs: BTreeMap<PathBuf, VaultPrefs>,
     /// how much of a file that is no note is shown, and read by the agent and the scripts
     pub limits: crate::content::Limits,
     unknown: Map<String, Value>,
@@ -216,6 +302,7 @@ impl Default for Settings {
             agent_key: Default::default(),
             git_signins: BTreeMap::new(),
             git_secrets: BTreeMap::new(),
+            vault_prefs: BTreeMap::new(),
             limits: crate::content::Limits::DEFAULT,
             unknown: Map::new(),
         }
@@ -741,9 +828,37 @@ impl Settings {
             agent_key: Default::default(),
             git_signins: BTreeMap::new(),
             git_secrets: BTreeMap::new(),
+            vault_prefs: BTreeMap::new(),
             limits: crate::content::Limits::DEFAULT,
             unknown: Map::new(),
         }
+    }
+
+    /// The folder `which` of the vault kept under `vault`: its own, else the one named for
+    /// every vault.
+    pub fn vault_folder(&self, vault: &Path, which: VaultFolder) -> &str {
+        let own = self.vault_prefs.get(vault);
+        match which {
+            VaultFolder::Template => own.and_then(|own| own.template_folder.as_deref()).unwrap_or(&self.template_folder),
+            VaultFolder::Attachment => own.and_then(|own| own.attachment_folder.as_deref()).unwrap_or(&self.attachment_folder),
+            VaultFolder::Unique => own.and_then(|own| own.unique_folder.as_deref()).unwrap_or(&self.unique_folder),
+        }
+    }
+
+    /// The folder `which` of the vault kept under `vault` is `folder` from now on. Nothing
+    /// is noted where it is that already (a vault that never had one of its own set goes
+    /// on with what is named for every vault).
+    pub fn set_vault_folder(&mut self, vault: &Path, which: VaultFolder, folder: &str) {
+        if self.vault_folder(vault, which) == folder {
+            return;
+        }
+        let own = self.vault_prefs.entry(vault.to_path_buf()).or_default();
+        let slot = match which {
+            VaultFolder::Template => &mut own.template_folder,
+            VaultFolder::Attachment => &mut own.attachment_folder,
+            VaultFolder::Unique => &mut own.unique_folder,
+        };
+        *slot = Some(folder.to_string());
     }
 
     /// The settings as `settings.json` holds them. Paths are written as the settings always
@@ -788,6 +903,7 @@ impl Settings {
         put("agent_key", self.agent_key.expose().into());
         put("git_signins", Value::Object(self.git_signins.iter().map(|(host, refused)| (host.clone(), Value::from(*refused))).collect()));
         put("git_secrets", Value::Object(self.git_secrets.iter().map(|(account, secret)| (account.clone(), Value::from(secret.expose()))).collect()));
+        put("vault_prefs", Value::Object(self.vault_prefs.iter().filter(|(_, prefs)| **prefs != VaultPrefs::default()).map(|(vault, prefs)| (path_text(vault), prefs.to_value())).collect()));
         put("limits", Value::Object(crate::content::Limit::ALL.iter().map(|l| (l.key().to_string(), Value::from(self.limits.get(*l)))).collect()));
         let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
         text.push('\n');
@@ -825,6 +941,7 @@ impl Settings {
                 "agent_key" => set(&mut s.agent_key, v.as_str().map(crate::secrets::Secret::new)),
                 "git_signins" => entries(v, &mut s.git_signins, |host, refused| Some((host.to_string(), refused.as_bool()?))),
                 "git_secrets" => entries(v, &mut s.git_secrets, |account, secret| Some((account.to_string(), crate::secrets::Secret::new(secret.as_str()?)))),
+                "vault_prefs" => entries(v, &mut s.vault_prefs, |vault, prefs| Some((text_path(vault)?, VaultPrefs::from_value(prefs)?))),
                 // (each that is there and a number; the others keep their defaults)
                 "limits" => v.as_object().is_some_and(|o| {
                     let mut all = true;

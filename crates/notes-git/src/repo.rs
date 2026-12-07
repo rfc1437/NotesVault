@@ -67,6 +67,22 @@ fn outside(repo: &Repository, folder: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// The address of the remote that is spoken to, with `HEAD` as `head`: the one the branch
+/// follows, else `origin`.
+fn spoken_to(repo: &Repository, head: &git2::Reference) -> Option<String> {
+    let named = head.symbolic_target_bytes().and_then(|branch| std::str::from_utf8(branch).ok()).and_then(|branch| followed(repo, branch)).map_or_else(|| "origin".to_string(), |(remote, _)| remote);
+    repo.find_remote(&named).ok().and_then(|remote| remote.url().ok().map(str::to_string))
+}
+
+/// The host of the remote of the repository `folder` is in, as a sign-in is kept for it
+/// (`site`): read here and now, of a vault that is not the open one (`Repo::remote_host`
+/// is the open one's). None: no repository, no remote, or none that is signed in at.
+pub(crate) fn site_at(folder: &Path) -> Option<String> {
+    let repo = Repository::discover(folder).ok()?;
+    let head = repo.find_reference("HEAD").ok()?;
+    spoken_to(&repo, &head).as_deref().and_then(site)
+}
+
 fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     // a repository without files of its own (a bare one) holds no vault
     let Some(root) = repo.workdir().and_then(real) else { return Ok(State::NoRepo) };
@@ -79,8 +95,7 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let merging = repo.state() == RepositoryState::Merge;
     // (the remote that is spoken to: the one the branch follows, else `origin` — by its
     // address without what signs in there, which is for nobody to read)
-    let named = head.symbolic_target_bytes().and_then(|branch| std::str::from_utf8(branch).ok()).and_then(|branch| followed(repo, branch)).map_or_else(|| "origin".to_string(), |(remote, _)| remote);
-    let url = repo.find_remote(&named).ok().and_then(|remote| remote.url().ok().map(str::to_string));
+    let url = spoken_to(repo, &head);
     let (remote, remote_host) = (url.as_deref().map(shown), url.as_deref().and_then(site));
     let changes = changes(repo, &root, &prefix)?;
     // (a merge is of the whole repository: what it left in conflict outside the vault is no
@@ -1571,6 +1586,16 @@ pub(crate) fn site(url: &str) -> Option<String> {
 /// The account of the password store that what signs in at `site` is kept under.
 pub(crate) fn account(site: &str) -> String {
     format!("git:{site}")
+}
+
+/// The account of the password store that what signs in at `site` is kept under: for
+/// every vault (`account`), or for the vault kept under the path `vault` alone.
+pub(crate) fn account_for(site: &str, vault: Option<&Path>) -> String {
+    match vault {
+        // (a host has no blank in it: where the host ends is told without a doubt)
+        Some(vault) => format!("git:{site} vault:{}", vault.to_string_lossy()),
+        None => account(site),
+    }
 }
 
 /// The host of the address `url`, without its port; empty where it has none.

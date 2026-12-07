@@ -376,6 +376,47 @@ fn property_commands_keep_what_they_do_not_understand() {
 
 /// A preference set by a command is where the core keeps it at once and in the settings
 /// file, as the next start (of either frontend) reads them.
+/// The folders for templates, attachments and unique notes are each vault's own: set for
+/// the open one or for another one of the list, kept in the settings under the vault, and
+/// taken when the vault is opened. A vault that has none set goes by what is named for
+/// every vault, which stays as it is.
+#[test]
+fn the_folders_of_a_vault_are_its_own() {
+    use crate::settings::{Pref, VaultFolder};
+    let dir = Dir::new("vault-folders");
+    let docs = &mut ();
+    for name in ["A", "B"] {
+        fs::create_dir_all(dir.0.join(name)).unwrap();
+    }
+    let mut core = Core::default();
+    core.start(docs);
+    assert!(core.switch_vault(dir.0.join("A"), docs).0);
+    let a = core.vault.root.clone().unwrap();
+    assert!(core.run(Command::SetPref(Pref::TemplateFolder("TA".into())), docs).is_empty());
+    assert!(core.switch_vault(dir.0.join("B"), docs).0);
+    let b = core.vault.root.clone().unwrap();
+    assert_eq!(core.vault.config.template_folder, "Templates", "B has none of its own");
+    // of a listed vault that is not open, and of the open one
+    assert!(core.run(Command::SetVaultFolder { vault: a.clone(), which: VaultFolder::Attachment, folder: " assets ".into() }, docs).is_empty());
+    assert!(core.run(Command::SetVaultFolder { vault: b.clone(), which: VaultFolder::Unique, folder: "Inbox".into() }, docs).is_empty());
+    assert_eq!((core.vault.config.unique_folder.as_str(), core.vault_folder(&a, VaultFolder::Attachment).as_str(), core.vault_folder(&b, VaultFolder::Unique).as_str()), ("Inbox", "assets", "Inbox"));
+    let (s, _) = Store::at(dir.0.join("data")).load();
+    assert_eq!((s.vault_folder(&a, VaultFolder::Template), s.vault_folder(&a, VaultFolder::Attachment), s.vault_folder(&a, VaultFolder::Unique)), ("TA", "assets", ""));
+    assert_eq!((s.vault_folder(&b, VaultFolder::Template), s.vault_folder(&b, VaultFolder::Unique), s.template_folder.as_str(), s.unique_folder.as_str()), ("Templates", "Inbox", "Templates", ""));
+    // (as it was written and read: what is set, and nothing for what is not)
+    let own = &s.vault_prefs[&b];
+    assert_eq!((own.template_folder.as_deref(), own.attachment_folder.as_deref(), own.unique_folder.as_deref(), &own.signin), (None, None, Some("Inbox"), &None));
+    // back in A: its own
+    assert!(core.switch_vault(a.clone(), docs).0);
+    let c = &core.vault.config;
+    assert_eq!((c.template_folder.as_str(), c.attach_folder.as_str(), c.unique_folder.as_str()), ("TA", "assets", ""));
+    // and at the next start, which opens it (a preference is saved at once, with the vault that is open)
+    assert!(core.run(Command::SetPref(Pref::Readable(true)), docs).is_empty());
+    let mut next = Core::default();
+    next.start(docs);
+    assert_eq!((next.vault.root.as_ref(), next.vault.config.template_folder.as_str(), next.vault.config.attach_folder.as_str()), (Some(&a), "TA", "assets"));
+}
+
 #[test]
 fn preferences_are_saved_at_once() {
     use crate::settings::Pref;

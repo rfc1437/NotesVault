@@ -329,7 +329,9 @@ and in this order:
 
 1. a name and password written into the remote's address (`https://user:token@host/…`),
    which git itself offers first
-2. the sign-in the app keeps for that host (see below)
+2. the sign-in the vault has of its own for that host, if it has one (see
+   [A sign-in for one vault](#a-sign-in-for-one-vault))
+3. else the sign-in the app keeps for that host (see below)
 
 Git's credential helpers (`credential.helper`: Git Credential Manager, `osxkeychain` and
 the like) are **not used** in this version: a helper is a program that a repository's own
@@ -373,6 +375,22 @@ have a sign-in. On a Linux system without a password store the sign-in is kept i
 app's `settings.json`, which the app then makes readable for you alone, and the app says
 so when it keeps it there; once a password store answers, signing in again moves it there. The password is never shown, also not in error messages or in
 what a remote says.
+
+### A sign-in for one vault
+
+A sign-in is kept for a host, so every vault with a remote at that host uses it. A vault
+can have one of its own instead, for example another account or a token with other rights:
+open the vault screen (**Manage vaults**), select **⋯** next to the vault and
+**Preferences…**, type the user name and the password or token under **Git sign-in**, and
+select **Sign in for this vault**. The command **Vault preferences…** opens the same panel
+for the open vault. The vault need not be open; the panel names the host of its remote.
+
+The vault's own sign-in is offered to that host alone, in place of the one kept for the
+host. It is kept in the system's password store under the host and the vault's folder; the
+app's settings remember only that the vault has one, and for which host. **Forget** in the
+same panel removes it, and so does taking the vault off the list. If the remote refuses
+it, the panel says so, and the sign-in dialog opens as for any refused sign-in; what you
+type in that dialog is kept for the host.
 
 **Sign out.** **Git: Sign out** in the command palette forgets the sign-in for the host of
 the vault's remote. The [settings](#settings) list every host a sign-in is kept for, each
@@ -760,4 +778,7 @@ column. Long lines are wrapped, as everywhere in the terminal. Where colours are
 bookmarks instead: `Plan M`. In the Git panel the letter always stands before the name.
 The settings list (**Open settings**) has the same three settings as the page **Git**:
 **Git: Show changes side by side**, **Git: Suggest commit messages**, and a **Git: Forget
-the sign-in** for each host a sign-in is kept for.
+the sign-in** for each host a sign-in is kept for. A vault's
+[own sign-in](#a-sign-in-for-one-vault) is in its preferences: **Vault preferences…**, or
+**Preferences…: name** in **Manage vaults**, has **Git: Sign in for this vault…** and, once
+one is kept, **Git: Forget this vault's sign-in**.

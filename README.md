@@ -122,6 +122,7 @@ names the pages with the details.
 - Sign in at a remote with a user name and password or a token (a personal access token
   for GitHub): asked for when the remote wants it, kept in the system's password store, and
   what failed is done again. (Git's credential helpers are not used: enter the token once.)
+  A vault can have a sign-in of its own, used before the one kept for the host.
 - Merge the branch your branch follows (**Git: Merge upstream**): a fast-forward or a merge
   commit where the changes fit together; where they conflict, settle the files, mark them
   resolved and conclude the merge from the panel, or abort it.
@@ -158,7 +159,8 @@ names the pages with the details.
 
 **App** ([vaults](docs/files/manage-vaults.md), [settings](docs/user-interface/settings.md), [hotkeys](docs/user-interface/hotkeys.md), [workspaces](docs/user-interface/workspaces.md), [web viewer](docs/features/web-viewer.md), [NotesVault URL](docs/advanced/notesvault-url.md))
 - Several vaults: switch from the button at the bottom left, or manage, create and open vaults
-  on the vault screen.
+  on the vault screen. **⋯ → Preferences…** there sets what is a vault's own: its folders
+  for templates, attachments and unique notes, and a git sign-in for that vault alone.
 - Split panes (right or down), stacked tabs, and tabs in their own window.
 - A native macOS menu bar (File, Edit, Insert, Format, View, Window, Help); on other systems
   the same menus are in the window.
@@ -301,6 +303,7 @@ cargo test --workspace --features timing-tests   # also the tests that depend on
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
 cargo run -- --screenshot shots/git.png --view git       # git scenes (git, git-diff, git-diff-split, git-history, settings-git): the sample vault is made a repository first
+cargo run -- --screenshot shots/prefs.png --view vault-prefs   # the preferences of a vault, on the vault screen
 cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```
 

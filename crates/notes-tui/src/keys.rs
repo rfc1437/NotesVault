@@ -185,6 +185,11 @@ pub enum Act {
     NewVault,
     /// ask for the text of a setting (`pick::PrefText`)
     AskPref(crate::pick::PrefText),
+    /// the preferences of the open vault (`pick::PKind::VaultPrefs`)
+    VaultPrefs,
+    /// ask for a folder of this listed vault; ask who signs in for it alone at its remote
+    AskVaultFolder(std::path::PathBuf, notes_core::settings::VaultFolder),
+    VaultSignIn(std::path::PathBuf),
     /// the folders of the tree: all closed, or all open where some are closed
     CollapseAll,
     /// the file shown, selected in the tree (its folders opened)

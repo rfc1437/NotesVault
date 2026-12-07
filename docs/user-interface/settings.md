@@ -5,8 +5,10 @@ Open the settings with `Ctrl+,`, the gear at the bottom of the left sidebar, or
 
 ![The settings window](../images/settings.png)
 
-Settings apply to the app, not to one vault. The window and the
-[terminal app](../advanced/terminal.md) share them.
+Settings apply to the app, not to one vault. What is set for one vault alone (its folders
+for templates, attachments and unique notes, and a git sign-in of its own) is in the
+[vault preferences](../files/manage-vaults.md#vault-preferences). The window and the
+[terminal app](../advanced/terminal.md) share both.
 
 ## Editor
 
@@ -43,10 +45,9 @@ With **Deutsch** the whole interface is in German, the command palette included:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Default location for new attachments | empty | Folder for dropped and pasted files. Empty is the top folder of the vault. See [Attachments](../editing/attachments.md). |
+| Folders for attachments and unique notes | | Set for each vault: **Vault preferences…** opens the [preferences](../files/manage-vaults.md#vault-preferences) of the open vault. |
 | Automatically update internal links | always on | Renaming or moving a file updates the links to it. |
 | Open web links in the app | off | Web links open in a [web viewer](../features/web-viewer.md) tab instead of the browser. |
-| Folder for unique notes | empty | Where [unique notes](../features/daily-notes.md#unique-notes) are made. |
 | Text files: megabytes shown | 4 | How much of a text file is shown. 0 = no limit, as for all that follow. See [Limits](../features/text-and-data-files.md#limits). |
 | Workbooks, documents, presentations: megabytes shown | 32 | A larger file is not opened until you ask for it. |
 | Sheets: rows shown | 50,000 | The rows shown of each sheet of a workbook. |
@@ -58,7 +59,9 @@ With **Deutsch** the whole interface is in German, the command palette included:
 ## Templates
 
 **Template folder location** (default `Templates`): the notes of this folder are offered by
-**Insert template**. See [Templates](../features/templates.md).
+**Insert template**. See [Templates](../features/templates.md). The folder is set for each
+vault: **Vault preferences…** opens the
+[preferences](../files/manage-vaults.md#vault-preferences) of the open vault.
 
 ## Vault
 

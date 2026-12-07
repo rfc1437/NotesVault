@@ -260,6 +260,8 @@ enum Act {
     SwitchVault(PathBuf),
     ManageVaults(bool),
     ForgetVault(PathBuf),
+    /// show the preferences of this listed vault (none: of the open one)
+    VaultPrefs(Option<PathBuf>),
     CreateVault,
     Fold(usize),
     FoldAll(bool),
@@ -367,6 +369,7 @@ fn commands() -> Vec<(&'static str, String, Act)> {
         ("File recovery: Open saved snapshots", String::new(), Act::Recovery),
         ("Open another vault", String::new(), Act::OpenVault),
         ("Manage vaults", String::new(), Act::ManageVaults(true)),
+        ("Vault preferences…", String::new(), Act::VaultPrefs(None)),
         ("Open settings", key_hint(","), Act::Settings),
         ("Agent: Toggle agent", String::new(), Act::ToggleAgent),
         ("Agent: Open session in tab", String::new(), Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: true })),
@@ -433,6 +436,9 @@ struct App {
     diff_tabs: u64,
     /// what the git panel holds beside what git tells: the message typed, the forms that are open
     git_ui: git::GitUi,
+    /// the preferences of one vault are shown (`vault_prefs_ui`), and how often they were
+    vault_prefs: Option<vaults::VaultPrefsForm>,
+    vault_prefs_opened: u64,
     search: String,
     focus_search: bool,
     palette: Option<(PKind, String, usize)>,
@@ -599,6 +605,8 @@ impl App {
             right_view: RightView::Backlinks,
             diff_tabs: 0,
             git_ui: git::GitUi::default(),
+            vault_prefs: None,
+            vault_prefs_opened: 0,
             search: String::new(),
             focus_search: false,
             palette: None,
@@ -1032,6 +1040,13 @@ impl App {
                 self.core.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
                 self.manage = true;
             }
+            // (the preferences of a vault that is not open, with a remote nobody is asked for)
+            "vault-prefs" => {
+                let other = d.parent().unwrap_or(&d).join("Project archive");
+                self.core.vaults = vec![d.clone(), other.clone()];
+                self.manage = true;
+                self.shot_vault_prefs(other, "github.com");
+            }
             "switcher" => {
                 self.core.vaults = vec![d.clone(), d.parent().unwrap_or(&d).join("Project archive")];
                 self.show_switcher = true;
@@ -1378,6 +1393,7 @@ impl App {
                 self.new_vault = None;
             }
             Act::ForgetVault(d) => self.command(Command::ForgetVault(d), ctx),
+            Act::VaultPrefs(vault) => self.ask_vault_prefs(vault),
             Act::CreateVault => self.create_vault(),
             Act::NewBase(folder) => self.command(Command::NewBase(Some(folder).filter(|f| f.as_os_str() != "\u{1}here")), ctx),
             Act::InsertBase => self.command(Command::InsertBase { at: None }, ctx),
@@ -2285,17 +2301,16 @@ impl App {
                             }
                         }
                         2 => {
-                            row(ui, crate::i18n::tr("Default location for new attachments"), "Files dropped or pasted into a note are copied here. Empty = vault root folder.", &mut |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.core.vault.config.attach_folder).desired_width(160.0));
+                            row(ui, crate::i18n::tr("Folders for attachments and unique notes"), "Where files dropped or pasted into a note are copied, and where “Create new unique note” puts its notes, is set for each vault.", &mut |ui| {
+                                if ui.button(crate::i18n::tr("Vault preferences…")).clicked() {
+                                    acts.push(Act::VaultPrefs(None));
+                                }
                             });
                             row(ui, crate::i18n::tr("Automatically update internal links"), "Renaming a file updates [[links]] to it in all notes.", &mut |ui| {
                                 ui.label(RichText::new(crate::i18n::tr("always on")).color(p.muted));
                             });
                             row(ui, crate::i18n::tr("Open web links in the app"), "Links to web pages open in a web viewer tab instead of your browser.", &mut |ui| {
                                 ui.checkbox(&mut self.web_links, "");
-                            });
-                            row(ui, crate::i18n::tr("Folder for unique notes"), "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.", &mut |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.core.vault.config.unique_folder).desired_width(160.0));
                             });
                             // how much of a file that is no note is shown, and read by the agent
                             let mut limits = self.core.stored.limits;
@@ -2313,8 +2328,10 @@ impl App {
                             }
                         }
                         3 => {
-                            row(ui, crate::i18n::tr("Template folder location"), "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.", &mut |ui| {
-                                ui.add(egui::TextEdit::singleline(&mut self.core.vault.config.template_folder).desired_width(160.0));
+                            row(ui, crate::i18n::tr("Template folder location"), "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}. The folder is set for each vault.", &mut |ui| {
+                                if ui.button(crate::i18n::tr("Vault preferences…")).clicked() {
+                                    acts.push(Act::VaultPrefs(None));
+                                }
                             });
                         }
                         5 => self.hotkeys_ui(ui, p),

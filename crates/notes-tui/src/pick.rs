@@ -141,6 +141,8 @@ pub enum PKind {
     /// the vault manager: a new vault, a folder to open, the known vaults to switch to or to
     /// take off the list
     ManageVaults,
+    /// what is set for this listed vault alone: its folders, its own sign-in at its remote
+    VaultPrefs(PathBuf),
     /// another type for the property `key` of the note `rel`
     PropType(PathBuf, String),
     /// where a snapshot kept by an earlier version goes (`SnapEntry::dests`)
@@ -173,6 +175,7 @@ impl PKind {
             PKind::Settings => "Settings",
             PKind::Language => "Language",
             PKind::ManageVaults => "Manage vaults",
+            PKind::VaultPrefs(_) => "Vault preferences…",
             PKind::PropType(..) => "Property type",
             PKind::RestoreTo(_) => "Restore to",
             PKind::ScriptPick(_) => "Answer the script",
@@ -197,6 +200,7 @@ impl PKind {
             PKind::Settings => "Find a setting…",
             PKind::Language => "Language of the app…",
             PKind::ManageVaults => "Create, open or remove a vault…",
+            PKind::VaultPrefs(_) => "Folders and git sign-in of this vault…",
             PKind::PropType(..) => "Choose a type…",
             PKind::RestoreTo(_) => "Choose a file…",
             PKind::ScriptPick(_) | PKind::AgentAnswer | PKind::AgentPick => "Choose an answer…",
@@ -209,9 +213,6 @@ impl PKind {
 /// A setting that is typed (`Ask::Pref`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrefText {
-    TemplateFolder,
-    AttachmentFolder,
-    UniqueFolder,
     SnapshotMinutes,
     SnapshotDays,
     /// how much of a file is shown or read
@@ -222,9 +223,6 @@ impl PrefText {
     /// Its name, as the window's settings call it.
     pub fn name(self) -> &'static str {
         match self {
-            PrefText::TemplateFolder => "Template folder location",
-            PrefText::AttachmentFolder => "Default location for new attachments",
-            PrefText::UniqueFolder => "Folder for unique notes",
             PrefText::SnapshotMinutes => "Snapshot interval (minutes)",
             PrefText::SnapshotDays => "Keep for (days)",
             PrefText::Limit(l) => l.name(),
@@ -235,9 +233,6 @@ impl PrefText {
     pub fn value(self, app: &App) -> String {
         let c = &app.core.vault.config;
         match self {
-            PrefText::TemplateFolder => c.template_folder.clone(),
-            PrefText::AttachmentFolder => c.attach_folder.clone(),
-            PrefText::UniqueFolder => c.unique_folder.clone(),
             PrefText::SnapshotMinutes => c.snap_minutes.to_string(),
             PrefText::SnapshotDays => c.snap_days.to_string(),
             PrefText::Limit(l) => app.core.stored.limits.get(l).to_string(),
@@ -248,9 +243,6 @@ impl PrefText {
     pub fn pref(self, text: &str) -> Result<Pref, String> {
         let num = |lo: u32, hi: u32| text.trim().parse::<u32>().ok().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| tr("Type a number from {} to {}.").replacen("{}", &lo.to_string(), 1).replacen("{}", &hi.to_string(), 1));
         Ok(match self {
-            PrefText::TemplateFolder => Pref::TemplateFolder(text.to_string()),
-            PrefText::AttachmentFolder => Pref::AttachmentFolder(text.to_string()),
-            PrefText::UniqueFolder => Pref::UniqueFolder(text.to_string()),
             PrefText::SnapshotMinutes => Pref::SnapshotMinutes(num(1, 120)?),
             PrefText::SnapshotDays => Pref::SnapshotDays(num(1, 365)?),
             PrefText::Limit(l) => Pref::Limit(l, num(0, u32::MAX)?),
@@ -260,9 +252,6 @@ impl PrefText {
     /// What the prompt says under the line.
     pub fn hint(self) -> &'static str {
         match self {
-            PrefText::TemplateFolder => "Notes in this folder are offered by “Insert template”. Placeholders: {{title}}, {{date}}, {{time}}.",
-            PrefText::AttachmentFolder => "Files dropped or pasted into a note are copied here. Empty = vault root folder.",
-            PrefText::UniqueFolder => "“Create new unique note” puts notes named by date and time here. Empty = vault root folder.",
             PrefText::SnapshotMinutes => "A snapshot of a note is kept at most this often while it is edited (1 to 120).",
             PrefText::SnapshotDays => "Snapshots are kept this long (1 to 365).",
             PrefText::Limit(_) => notes_core::content::LIMIT_HINT,
@@ -322,12 +311,18 @@ pub enum Ask {
     /// which is not shown as it is typed
     GitUser(String),
     GitSecret { host: String, user: String },
+    /// a folder of this listed vault
+    VaultFolder(PathBuf, notes_core::settings::VaultFolder),
+    /// who signs in for this listed vault alone at the host of its remote: as `GitUser`,
+    /// `GitSecret`
+    VaultUser { vault: PathBuf, host: String },
+    VaultSecret { vault: PathBuf, host: String, user: String },
 }
 
 impl Ask {
     /// Whether what is typed is shown as dots: a password.
     pub fn masked(&self) -> bool {
-        matches!(self, Ask::GitSecret { .. })
+        matches!(self, Ask::GitSecret { .. } | Ask::VaultSecret { .. })
     }
 }
 
@@ -366,6 +361,8 @@ impl Prompt {
             Ask::GitEmail(_) => "Your e-mail address",
             Ask::GitRemote => "Set remote",
             Ask::GitUser(_) | Ask::GitSecret { .. } => "Git: Sign in…",
+            Ask::VaultFolder(_, which) => which.name(),
+            Ask::VaultUser { .. } | Ask::VaultSecret { .. } => "Git: Sign in for this vault…",
         }
     }
 
@@ -395,8 +392,9 @@ impl Prompt {
             Ask::GitCommit => tr("All changes of the vault are committed with it.").to_string(),
             Ask::GitName | Ask::GitEmail(_) => format!("{} {}", notes_core::git::Problem::NoIdentity.text(), tr("They are kept in this repository's settings.")),
             Ask::GitRemote => tr("Remote address (https://…)").to_string(),
-            Ask::GitUser(host) => format!("{} {}", tr("User name at {} (may stay empty with a token).").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
-            Ask::GitSecret { host, .. } => format!("{} {}", tr("Password or token for {}: not shown, and kept in the system's password store.").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
+            Ask::VaultFolder(_, which) => tr(which.hint()).to_string(),
+            Ask::GitUser(host) | Ask::VaultUser { host, .. } => format!("{} {}", tr("User name at {} (may stay empty with a token).").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
+            Ask::GitSecret { host, .. } | Ask::VaultSecret { host, .. } => format!("{} {}", tr("Password or token for {}: not shown, and kept in the system's password store.").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
         }
     }
 }
@@ -449,6 +447,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Load the whole file", Act::LoadWhole),
         ("File recovery: Open saved snapshots", Act::Recovery),
         ("Manage vaults", Act::Palette(PKind::ManageVaults)),
+        ("Vault preferences…", Act::VaultPrefs),
         ("Open settings", Act::Palette(PKind::Settings)),
         ("Reveal file in navigation", Act::Reveal),
         ("Agent: Toggle agent", Act::Cmd(Command::Show { tab: Tab::Agent, new_tab: false })),
@@ -582,6 +581,7 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
             for d in &app.core.vaults {
                 let current = v.root.as_ref() == Some(d);
                 let name = vault_name(d);
+                out.push(it(format!("{}: {name}", tr("Preferences…")), d.display().to_string(), Act::Palette(PKind::VaultPrefs(d.clone()))));
                 if current {
                     out.push(it(name, format!("{} · {}", tr("current"), d.display()), Act::Escape));
                 } else {
@@ -589,6 +589,20 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
                     // (the open vault stays in the list, as in the window)
                     out.push(it(format!("{}: {name}", tr("Remove from list")), d.display().to_string(), Act::Cmd(Command::ForgetVault(d.clone()))));
                 }
+            }
+            out.retain(|i| fuzzy(q, &i.name).is_some());
+            out
+        }
+        PKind::VaultPrefs(d) => {
+            let mut out: Vec<Item> = notes_core::settings::VaultFolder::ALL.into_iter().map(|which| it(tr(which.name()).to_string(), app.core.vault_folder(d, which), Act::AskVaultFolder(d.clone(), which))).collect();
+            // (its own sign-in at its remote: before the one kept for the host)
+            match app.core.vault_remote_host(d) {
+                Some(host) => out.push(it(tr("Git: Sign in for this vault…").to_string(), host, Act::VaultSignIn(d.clone()))),
+                None => out.push(it(tr("Git: Sign in for this vault…").to_string(), tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string(), Act::Escape)),
+            }
+            if let Some((host, refused)) = app.core.vault_signin(d) {
+                let shown = if refused { format!("{host} · {}", tr("not accepted when last offered")) } else { host };
+                out.push(it(tr("Git: Forget this vault's sign-in").to_string(), shown, Act::Cmd(Command::VaultSignOut { vault: d.clone() })));
             }
             out.retain(|i| fuzzy(q, &i.name).is_some());
             out
@@ -623,7 +637,11 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         ("Git: Suggest commit messages", on(s.git_suggest), set(Pref::GitSuggest(!s.git_suggest))),
         ("Language", notes_core::i18n::LANGUAGES[notes_core::i18n::lang()].to_string(), Act::Palette(PKind::Language)),
     ];
-    for p in [PrefText::TemplateFolder, PrefText::AttachmentFolder, PrefText::UniqueFolder, PrefText::SnapshotMinutes, PrefText::SnapshotDays].into_iter().chain(notes_core::content::Limit::ALL.map(PrefText::Limit)) {
+    // (the folders for templates, attachments and unique notes are each vault's own)
+    if let Some(open) = &app.core.vault.root {
+        v.push(("Vault preferences…", vault_name(open), Act::VaultPrefs));
+    }
+    for p in [PrefText::SnapshotMinutes, PrefText::SnapshotDays].into_iter().chain(notes_core::content::Limit::ALL.map(PrefText::Limit)) {
         v.push((p.name(), p.value(app), Act::AskPref(p)));
     }
     // the remotes a sign-in is kept for (the window's settings page “Git” lists them)
@@ -650,6 +668,6 @@ pub fn can_open(app: &App, kind: &PKind) -> bool {
     match kind {
         PKind::Templates => matches!(app.core.ws.tab(), Tab::Note(_)),
         PKind::Merge => app.core.ws.current().is_some(),
-        _ => app.core.vault.root.is_some() || matches!(kind, PKind::Vaults | PKind::Commands | PKind::Settings | PKind::Language | PKind::ManageVaults),
+        _ => app.core.vault.root.is_some() || matches!(kind, PKind::Vaults | PKind::Commands | PKind::Settings | PKind::Language | PKind::ManageVaults | PKind::VaultPrefs(_)),
     }
 }

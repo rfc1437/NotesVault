@@ -372,18 +372,28 @@ fn settings_are_changed_and_saved() {
     }
     assert!(app.core.ws.default_reading && app.core.stored.smart_quotes);
     // texts and numbers
-    typ(&mut app, "<C-u>template folder<Enter>");
-    assert_eq!(asked(&app).map(|a| (a.0, a.1)), Some((Ask::Pref(crate::pick::PrefText::TemplateFolder), "Templates".into())));
+    // (the folders are the vault's own: its preferences are reached from here, and come back)
+    let open = app.core.vault.root.clone().unwrap();
+    typ(&mut app, "<C-u>vault preferences<Enter>");
+    assert_eq!(picker(&app), Some(PKind::VaultPrefs(open.clone())));
+    typ(&mut app, "template folder<Enter>");
+    assert_eq!(asked(&app).map(|a| (a.0, a.1)), Some((Ask::VaultFolder(open.clone(), notes_core::settings::VaultFolder::Template), "Templates".into())));
     typ(&mut app, "Tpl<Enter>");
-    assert_eq!((stored(&d).template_folder, app.core.vault.config.template_folder.clone()), ("Tpl".to_string(), "Tpl".to_string()));
-    assert_eq!(picker(&app), Some(PKind::Settings));
+    let kept = stored(&d);
+    assert_eq!((kept.vault_folder(&open, notes_core::settings::VaultFolder::Template), kept.template_folder.as_str(), app.core.vault.config.template_folder.as_str()), ("Tpl", "Templates", "Tpl"));
+    assert_eq!(picker(&app), Some(PKind::VaultPrefs(open)));
+    typ(&mut app, "<Esc>");
+    app.apply(crate::keys::Act::Palette(PKind::Settings));
     typ(&mut app, "<C-u>snapshot interval<Enter>0<Enter>");
     assert!(asked(&app).and_then(|a| a.2).is_some_and(|e| e.contains("1 to 120")));
     typ(&mut app, "<C-u>15<Enter>");
     assert_eq!(stored(&d).snapshot_minutes, 15);
-    typ(&mut app, "<C-u>keep for<Enter>30<Enter><C-u>attachments<Enter>files<Enter><C-u>unique<Enter>Inbox<Enter>");
+    typ(&mut app, "<C-u>keep for<Enter>30<Enter><C-u>vault preferences<Enter>attachments<Enter>files<Enter><C-u>unique<Enter>Inbox<Enter>");
     let s = stored(&d);
-    assert_eq!((s.snapshot_days, s.attachment_folder.as_str(), s.unique_folder.as_str()), (30, "files", "Inbox"));
+    let folder = |which| s.vault_folder(app.core.vault.root.as_ref().unwrap(), which);
+    assert_eq!((s.snapshot_days, folder(notes_core::settings::VaultFolder::Attachment), folder(notes_core::settings::VaultFolder::Unique)), (30, "files", "Inbox"));
+    typ(&mut app, "<Esc>");
+    app.apply(crate::keys::Act::Palette(PKind::Settings));
     // the language, at once
     typ(&mut app, "<C-u>language<Enter>");
     assert_eq!(picker(&app), Some(PKind::Language));

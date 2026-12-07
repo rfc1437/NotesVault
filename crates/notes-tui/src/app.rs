@@ -1539,6 +1539,18 @@ impl App {
             Act::Restore | Act::RestoreTo(_) | Act::CopyText | Act::Diff => self.recovery_act(a),
             Act::NewVault => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::VaultName, field: Field::default(), error: None })),
             Act::AskPref(p) => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::Pref(p), field: Field::selected(&p.value(self)), error: None })),
+            Act::VaultPrefs => match self.core.vault.root.clone() {
+                Some(open) => self.overlay = Some(Overlay::Picker(Picker { kind: PKind::VaultPrefs(open), field: Field::default(), sel: 0 })),
+                None => self.note(tr("Open a vault first.").to_string()),
+            },
+            Act::AskVaultFolder(vault, which) => {
+                let now = self.core.vault_folder(&vault, which);
+                self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::VaultFolder(vault, which), field: Field::selected(&now), error: None }));
+            }
+            Act::VaultSignIn(vault) => match self.core.vault_remote_host(&vault) {
+                Some(host) => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::VaultUser { vault, host }, field: Field::default(), error: None })),
+                None => self.note(tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()),
+            },
             Act::Agent(act) => self.agent_act(act),
             Act::CollapseAll => self.collapse_all(),
             Act::Reveal => self.reveal(),
@@ -2111,6 +2123,7 @@ impl App {
                 // a setting changed, a vault taken off the list: the list stays, as the window's page does
                 let reopen = match (&again.kind, &it.act) {
                     (PKind::Settings | PKind::ManageVaults, Act::Cmd(Command::SetPref(_) | Command::ForgetVault(_))) => Some(again),
+                    (PKind::VaultPrefs(_), Act::Cmd(Command::VaultSignOut { .. })) => Some(again),
                     // (a setting of the agent that is turned over, a session deleted)
                     (PKind::Settings, Act::Agent(crate::agent::AgentAct::Kind | crate::agent::AgentAct::Effort | crate::agent::AgentAct::Test | crate::agent::AgentAct::Revoke(_))) => Some(again),
                     (PKind::AgentSessions, Act::Cmd(Command::AgentDelete(_))) => Some(Picker { sel: 0, ..again }),
@@ -2196,6 +2209,20 @@ impl App {
                     Ask::GitSecret { .. } if text.is_empty() => Err(tr("A password or token is needed to sign in.").to_string()),
                     Ask::GitSecret { .. } if self.core.git_doing().is_some() => Err(tr("Something else is being done with the repository. Try again when it is finished.").to_string()),
                     Ask::GitSecret { host, user } => Ok(self.core.run(Command::GitSignIn { host: Some(host.clone()), user: user.clone(), secret: notes_core::secrets::Secret::new(text) }, &mut self.docs)),
+                    Ask::VaultFolder(vault, which) => {
+                        then = Some(Overlay::Picker(Picker { kind: PKind::VaultPrefs(vault.clone()), field: Field::default(), sel: notes_core::settings::VaultFolder::ALL.iter().position(|w| w == which).unwrap_or(0) }));
+                        Ok(self.core.run(Command::SetVaultFolder { vault: vault.clone(), which: *which, folder: text }, &mut self.docs))
+                    }
+                    Ask::VaultUser { vault, host } => {
+                        then = Some(Overlay::Prompt(Prompt { ask: Ask::VaultSecret { vault: vault.clone(), host: host.clone(), user: text.trim().to_string() }, field: Field::default(), error: None }));
+                        Ok(vec![])
+                    }
+                    Ask::VaultSecret { .. } if text.is_empty() => Err(tr("A password or token is needed to sign in.").to_string()),
+                    Ask::VaultSecret { .. } if self.core.git_doing().is_some() => Err(tr("Something else is being done with the repository. Try again when it is finished.").to_string()),
+                    Ask::VaultSecret { vault, user, .. } => {
+                        then = Some(Overlay::Picker(Picker { kind: PKind::VaultPrefs(vault.clone()), field: Field::default(), sel: 0 }));
+                        Ok(self.core.run(Command::VaultSignIn { vault: vault.clone(), user: user.clone(), secret: notes_core::secrets::Secret::new(text) }, &mut self.docs))
+                    }
                     Ask::VaultName if text.trim().is_empty() => Err(tr("Type the name of the vault.").to_string()),
                     Ask::VaultName => {
                         let home = std::env::home_dir().map(|h| h.join("Documents")).filter(|d| d.is_dir()).or_else(std::env::home_dir);
