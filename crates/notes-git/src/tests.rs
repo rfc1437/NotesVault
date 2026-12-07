@@ -343,6 +343,9 @@ fn a_repository_that_cannot_be_read_is_told_as_failed() {
 
 /// A branch whose name is no UTF-8 (git takes it) is told with what cannot be read replaced:
 /// the repository is read all the same.
+/// (Not on Windows: a branch is a file of its name, and Windows makes no file whose name is
+/// no Unicode — the situation cannot be set up there.)
+#[cfg(not(windows))]
 #[test]
 fn a_branch_whose_name_is_no_utf8_is_told() {
     let mut app = App::new("bytes");
@@ -1427,8 +1430,15 @@ fn a_commit_holds_the_vault_as_it_is() {
     write(&dir, ".trash/Trashed.md", "# Trashed\n");
     // a folder of the app's while it saves a file (kept here as a save that was cut short
     // leaves it), and a repository of its own inside the vault
-    std::mem::forget(notes_core::stage::Stage::new(&dir.join("Changed.md"), "being saved\n").unwrap());
-    assert!(dir.join(".Changed.md.saving/owner").is_file());
+    // (Not on Windows: the record of a save that is going on is locked, and there a
+    // locked file is read by nobody else — git cannot read the folder, and the repository
+    // is read again once the save is over, which is a moment. Kept open as it is here, it
+    // would never be read.)
+    let saving = cfg!(not(windows));
+    if saving {
+        std::mem::forget(notes_core::stage::Stage::new(&dir.join("Changed.md"), "being saved\n").unwrap());
+        assert!(dir.join(".Changed.md.saving/owner").is_file());
+    }
     // what a user called so is theirs: a file, and a folder that is none of the app's
     write(&dir, ".budget.saving", "a file of the user's\n");
     write(&dir, ".plan.saving/Notes.md", "# In a folder of the user's\n");
@@ -1450,7 +1460,7 @@ fn a_commit_holds_the_vault_as_it_is() {
     assert_eq!(repo.head().unwrap().shorthand(), Ok("trunk"));
     // the commit is the vault as it is on disk, but for what is left alone
     assert_eq!(committed_files(&repo, &id, ""), on_disk(&dir, &[".git", "Ignored.md", ".Changed.md.saving", "Inner"]));
-    assert!(dir.join("Ignored.md").exists() && dir.join("Inner/Theirs.md").exists() && dir.join(".Changed.md.saving/owner").exists());
+    assert!(dir.join("Ignored.md").exists() && dir.join("Inner/Theirs.md").exists() && dir.join(".Changed.md.saving/owner").exists() == saving);
     notes_core::test_hooks::SNAP_SECOND.set(None);
 }
 
@@ -3314,11 +3324,11 @@ fn a_branch_is_pushed_to_the_branch_it_follows() {
     let team = app.root.join("Team.git");
     Repository::init_bare(&team).unwrap();
     repo.remote_rename("origin", "team").unwrap();
-    repo.remote_set_url("team", team.to_str().unwrap()).unwrap();
+    repo.remote_set_url("team", &crate::test_hooks::local_address(&team)).unwrap();
     write(&dir, "Third.md", "# Third\n");
     let third = commit(&repo);
     let state = app.reread();
-    assert!(state.repo().unwrap().remote.as_deref() == team.to_str() && state.repo().unwrap().to_push(), "{state:?}");
+    assert!(state.repo().unwrap().remote == Some(crate::test_hooks::local_address(&team)) && state.repo().unwrap().to_push(), "{state:?}");
     assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "team/trunk".into(), upstream_set: false });
     assert_eq!(Repository::open_bare(&team).unwrap().refname_to_id("refs/heads/trunk").unwrap(), third);
     assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
@@ -3863,9 +3873,14 @@ fn nothing_is_fetched_into_the_branches_of_the_repository() {
         config.set_str("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*").unwrap();
     }
     assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), first, "nothing was pushed");
-    // And a name the remote has that is no text is nobody's reason to fail.
-    let packed = [format!("{first} refs/odd/b").into_bytes(), b"\xff\xfe\n".to_vec()].concat();
-    std::fs::write(bare.path().join("packed-refs"), packed).unwrap();
+    // And a name the remote has that is no text is nobody's reason to fail. (Not on
+    // Windows: fetched, the name becomes a file, and Windows makes no file whose name is
+    // no Unicode — there such a remote cannot be fetched from by any git.)
+    #[cfg(not(windows))]
+    {
+        let packed = [format!("{first} refs/odd/b").into_bytes(), b"\xff\xfe\n".to_vec()].concat();
+        std::fs::write(bare.path().join("packed-refs"), packed).unwrap();
+    }
     assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
     assert_eq!(app.remotely(Command::GitPull, Doing::Pull), Outcome::UpToDate);
     assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/trunk".into(), upstream_set: false });

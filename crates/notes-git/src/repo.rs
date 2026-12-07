@@ -1916,6 +1916,13 @@ fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, P
     Ok(Outcome::Merged { id: id.to_string(), short: short(&repo, id) })
 }
 
+/// Whether a folder on the way from `root` to the file at `at` is no folder: something else
+/// stands there (a file, a link), so the file is not gone but cannot be looked at.
+fn no_folder(root: &Path, at: &Path) -> bool {
+    let nearest = at.ancestors().skip(1).take_while(|dir| dir.starts_with(root)).find_map(|dir| std::fs::symlink_metadata(dir).ok());
+    nearest.is_some_and(|nearest| !nearest.is_dir())
+}
+
 /// The file at `rel` of the vault in `folder`, which git holds in conflict, is settled as
 /// it is on disk: staged so, with the three versions of the conflict gone from the index. A
 /// file that is no longer there is settled as deleted. Not while it still has the marks git
@@ -1941,6 +1948,9 @@ pub(crate) fn resolve(folder: &Path, rel: &Path, anyway: bool) -> Result<Outcome
     let at = root.join(&path);
     match std::fs::symlink_metadata(&at) {
         // (gone, and only then: a file that cannot be looked at is not taken for deleted)
+        // (Windows says "not found" also where a file stands in the place of one of its
+        // folders, which is told apart elsewhere: the file cannot be looked at, then)
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && no_folder(&root, &at) => return Err(Problem::Other(format!("{name}: {}", std::io::Error::from(std::io::ErrorKind::NotADirectory)))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => index.conflict_remove(&path).map_err(told)?,
         Err(e) => return Err(Problem::Other(format!("{name}: {e}"))),
         Ok(file) => {

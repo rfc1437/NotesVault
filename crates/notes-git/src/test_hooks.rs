@@ -170,7 +170,15 @@ pub fn known(dir: &Path) {
 pub fn remote_at(dir: &Path, at: &Path) {
     own_settings();
     Repository::init_bare(at).unwrap();
-    Repository::open(dir).unwrap().remote("origin", at.to_str().unwrap()).unwrap();
+    Repository::open(dir).unwrap().remote("origin", &local_address(at)).unwrap();
+}
+
+/// The folder `at` as the address of a remote, written with `/` on every system — as git
+/// itself tells a folder on Windows, and as libgit2 can rename a remote of: renaming one
+/// whose address has a `\` in it, libgit2 writes the address into git's settings without
+/// the second `\` such a file needs, and the settings cannot be read any more.
+pub fn local_address(at: &Path) -> String {
+    at.to_str().unwrap().replace('\\', "/")
 }
 
 /// Somebody else pushes to the remote in `at`: a commit on its `trunk`, with the file at

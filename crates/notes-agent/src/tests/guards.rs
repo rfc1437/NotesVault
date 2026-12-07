@@ -3,6 +3,7 @@
 //! session that cannot be kept or deleted. No model is needed for most of it: the tool is
 //! called as a turn calls it (`Agent::call`), and answered as the user answers.
 use super::*;
+#[cfg(unix)]
 use notes_core::command::Command;
 use notes_core::test_hooks::{AT_PUBLICATION, BEFORE_VAULT_WRITE, DENY_STAGE};
 use std::path::Path;
