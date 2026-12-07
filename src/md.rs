@@ -231,11 +231,17 @@ pub struct Rx<'a> {
     /// the pictures of what is drawn that are no files of the vault (those a document
     /// holds): the name an embed gives -> where the picture is loaded from
     pub pictures: Option<Pictures<'a>>,
+    /// the note whose text is drawn, and what a Markdown link `[label](place)` of a note
+    /// means as a wiki link (`Vault::url_link`): none where such a link is only an address
+    pub local: Option<(&'a Path, LocalLink<'a>)>,
 }
+
+/// (note, place of a Markdown link) -> the wiki link to the file of the vault it means
+pub type LocalLink<'a> = &'a dyn Fn(&Path, &str) -> Option<String>;
 
 impl<'a> Rx<'a> {
     pub fn new(p: &'a Pal, size: f32, vault: &'a Path, resolve: &'a dyn Fn(&str) -> Option<PathBuf>) -> Self {
-        Rx { p, size, vault, resolve, depth: 0, base: None, lines: &[], folded: &[], scroll_line: None, pictures: None }
+        Rx { p, size, vault, resolve, depth: 0, base: None, lines: &[], folded: &[], scroll_line: None, pictures: None, local: None }
     }
 }
 
@@ -391,6 +397,14 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
                     if rx.depth < 2 && !file.is_empty() {
                         r.on_hover_ui(|ui| preview(ui, &t, rx));
                     }
+                }
+                // a file of the vault: followed as a wiki link is
+                Span::Url(l, u) if rx.local.is_some_and(|(from, link)| link(from, u).is_some()) => {
+                    let r = ui.add(egui::Label::new(rt(l).color(p.accent)).sense(Sense::click())).on_hover_text(u);
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        && let Some(t) = rx.local.and_then(|(from, link)| link(from, u)) {
+                            out.push(Click::Link(t));
+                        }
                 }
                 Span::Url(l, u) if WEB_LINKS.with(|w| w.get()) && u.starts_with("http") => {
                     let r = ui.add(egui::Label::new(rt(l).color(p.accent).underline()).sense(Sense::click())).on_hover_text(u);
@@ -606,7 +620,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                         // a heading or block embeds just that part
                         let body = crate::props::parse(&text).map_or(0, |(_, s)| s).min(ls.len());
                         let (s, e) = frag.as_deref().and_then(|f| section(&ls, f)).unwrap_or((body, ls.len()));
-                        let sub = Rx { depth: rx.depth + 1, lines: &ls, folded: &[], scroll_line: None, ..*rx };
+                        let sub = Rx { depth: rx.depth + 1, lines: &ls, folded: &[], scroll_line: None, local: rx.local.map(|(_, link)| (rel.as_path(), link)), ..*rx };
                         render(ui, &ls[s..e], s, &sub, &mut vec![]);
                     });
                     let r = r.response.rect;

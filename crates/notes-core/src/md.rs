@@ -475,7 +475,7 @@ pub fn retarget(text: &str, f: &dyn Fn(&str) -> Option<String>) -> Option<String
 /// see `Link::url`): without its `#section`, each `%XX` the byte it stands for. `None` for
 /// what names no file of the vault: a web address or another scheme (`https:`, `mailto:`),
 /// `//host`, a section of the note itself.
-fn url_path(place: &str) -> Option<String> {
+pub fn url_path(place: &str) -> Option<String> {
     let path = &place[..place.find('#').unwrap_or(place.len())];
     let scheme = path.find(':').is_some_and(|c| c > 1 && path[..c].bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')));
     (!path.is_empty() && !scheme && !path.starts_with("//")).then(|| crate::paths::pct_decode_path(path))

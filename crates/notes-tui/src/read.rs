@@ -834,7 +834,9 @@ impl Builder<'_> {
                     out.push(piece(&l, base.patch(th.link(exists)), Some(i)));
                 }
                 Md::Url(l, u) => {
-                    let i = self.link(Target::Url(u.to_string()));
+                    // a file of the vault is followed as a wiki link is, from the note it is written in
+                    let local = self.vault.url_link(self.src.as_deref().unwrap_or(self.this), u);
+                    let i = self.link(local.map_or_else(|| Target::Url(u.to_string()), Target::Wiki));
                     out.push(piece(l, base.patch(th.url()), Some(i)));
                 }
                 Md::Tag(t) => out.push(piece(t, base.patch(th.tag()), None)),

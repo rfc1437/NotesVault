@@ -826,7 +826,8 @@ impl App {
                             let lines: Vec<&str> = text.split('\n').collect();
                             let resolve = |t: &str| self.core.vault.resolve(t);
                             let folded = self.folds.get(&rel).cloned().unwrap_or_default();
-                            let rx = Rx { base: Some(&embed), lines: &lines, folded: &folded, scroll_line: scroll_to, ..Rx::new(p, size, vault, &resolve) };
+                            let local = |from: &Path, place: &str| self.core.vault.url_link(from, place);
+                            let rx = Rx { base: Some(&embed), lines: &lines, folded: &folded, scroll_line: scroll_to, local: Some((&rel, &local)), ..Rx::new(p, size, vault, &resolve) };
                             let body = props::parse(&text).map_or(0, |(_, s)| s).min(lines.len());
                             md::render(ui, &lines[body..], body, &rx, &mut clicks);
                             ui.add_space(if self.doc_backlinks { 24.0 } else { 200.0 });
@@ -835,7 +836,8 @@ impl App {
                             let ix = self.core.vault.link_index(); // not a copy of every note on each frame
                             let resolve = |t: &str| ix.resolve(t);
                             let embed = self.embed_base_fn(&rel, vault, p);
-                            let rx = Rx { base: Some(&embed), ..Rx::new(p, size, vault, &resolve) };
+                            let local = |from: &Path, place: &str| ix.url_link(from, place);
+                            let rx = Rx { base: Some(&embed), local: Some((&rel, &local)), ..Rx::new(p, size, vault, &resolve) };
                             self.properties_ui(ui, &rel, true, p, acts);
                             self.live_preview(ui, &rel, &rx, acts, &mut clicks, scroll_to);
                         }

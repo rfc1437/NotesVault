@@ -99,6 +99,10 @@ fn markdown_links_count_as_links_read_from_the_folder_of_their_note() {
     }
     assert!(v.backlinks(Path::new("D.md")).is_empty());
     assert_eq!(v.link_lines(v.note(a).unwrap(), Path::new("pic.png")), ["![p](/pic.png) [far](C) [gone](./New.md)"]);
+    // what a click on one follows: that very file and its section, or nothing of the vault
+    assert_eq!(v.url_link(a, "../B.md#my%20part \"a title\"").as_deref(), Some("/B.md#my part"));
+    assert_eq!(v.url_link(a, "<My Note.md>").and_then(|t| v.resolve(&t)), to("Sub/My Note.md"));
+    assert_eq!((v.url_link(a, "https://x.org"), v.url_link(a, "#part"), v.url_link(a, "./New.md")), (None, None, None));
     let ix = v.base_index();
     assert_eq!(ix.rows[ix.rel_index(a).unwrap()].links, ["B.md", "Sub/My Note.md", "pic.png", "C.md", "./New.md", "../../X.md"]);
     drop(ix);

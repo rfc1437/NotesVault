@@ -510,6 +510,17 @@ fn links_shown(app: &App) -> Vec<(Target, String)> {
     page.links.iter().map(|l| (l.target.clone(), l.shown.iter().map(|&(row, a, b)| text(row, a, b)).collect::<Vec<_>>().join(" "))).collect()
 }
 
+/// A Markdown link to a file of the vault is followed as a wiki link is, read from the folder
+/// of its note; a web address stays one.
+#[test]
+fn a_markdown_link_to_a_note_opens_it() {
+    let (_d, mut app) = app("url-link", &[("Welcome.md", "[the book](Sub/Book.md) and [web](https://example.com)"), ("Sub/Book.md", BOOK)], 90, 22);
+    app.left = false;
+    assert_eq!(links_shown(&app), [(Target::Wiki("/Sub/Book.md".into()), "the book".to_string()), (Target::Url("https://example.com".into()), "web".to_string())]);
+    typ(&mut app, "n<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Sub/Book.md"));
+}
+
 const BOOK: &str = "the text of the book\n";
 
 /// A link with a label in a table, its pipe escaped as a table asks (`[[Book\|Read this]]`),

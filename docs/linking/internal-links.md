@@ -70,7 +70,7 @@ does: they are counted in the [backlinks, the outgoing links](backlinks.md) and 
 [graph](../features/graph-view.md), also when another program wrote them. The path is read
 from the folder of the note first (`./` and `../` only so), with a `/` in front from the top
 of the vault, and else as a wiki link is, by name or by path in the vault. A blank in it is
-written `%20`. To follow one, use the **Outgoing links** view.
+written `%20`. A click on one opens the file, at its `#section` where one is named.
 
 ## Web links
 

@@ -96,6 +96,11 @@ impl Vault {
     fn targets_in<'a>(ix: &'a LinkIndex, n: &'a Note) -> impl Iterator<Item = PathBuf> + 'a {
         n.links.iter().filter_map(|l| ix.resolve(l)).chain(n.urls.iter().filter_map(|u| ix.resolve_url(&n.rel, u)))
     }
+    /// The wiki link that means what the Markdown link `[label](place)` of the note at `from`
+    /// means (`LinkIndex::url_link`).
+    pub fn url_link(&self, from: &Path, place: &str) -> Option<String> {
+        self.link_index().url_link(from, place)
+    }
     /// The lines of the note `from` with a link to the file at `to`, of either kind.
     pub fn link_lines<'a>(&self, from: &'a Note, to: &Path) -> Vec<&'a str> {
         let ix = self.link_index();

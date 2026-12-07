@@ -106,6 +106,21 @@ impl LinkIndex {
         let only_near = written.starts_with('/') || written.starts_with("./") || written.starts_with("../");
         self.near(from, written).or_else(|| if only_near { None } else { self.resolve(written) })
     }
+    /// The wiki link that means what the Markdown link `[label](place)` of the note at `from`
+    /// means: the exact target of the file (`exact_link`) and the `#section`, to be followed
+    /// as any link is (`Command::OpenLink`). `place` is all that stands between the
+    /// parentheses (a title may follow the path). `None` for what means no file of the
+    /// vault: a web address, a section of the note itself, a file that is not there.
+    pub fn url_link(&self, from: &Path, place: &str) -> Option<String> {
+        let place = place.trim();
+        let place = match place.strip_prefix('<') {
+            Some(angled) => angled.split('>').next()?,
+            None => place.split_whitespace().next()?,
+        };
+        let rel = self.resolve_url(from, &crate::md::url_path(place)?)?;
+        let frag = place.split_once('#').map_or(String::new(), |(_, f)| format!("#{}", crate::paths::pct_decode_path(f)));
+        Some(format!("{}{frag}", crate::paths::exact_link(&rel)))
+    }
     /// The note or file a link to `target` means, if any.
     pub fn resolve(&self, target: &str) -> Option<PathBuf> {
         if target.trim().starts_with('/') {
