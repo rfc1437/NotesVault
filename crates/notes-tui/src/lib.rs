@@ -24,13 +24,6 @@ mod views;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-/// Run the terminal frontend and release any console handler waiting for shutdown.
-pub fn run(vault: Option<PathBuf>) -> std::io::Result<()> {
-    let result = term::run(vault);
-    term::ended();
-    result
-}
-
 /// What the command line asks of the terminal app.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cli {

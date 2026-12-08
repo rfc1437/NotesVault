@@ -920,9 +920,22 @@ pub fn spans<'a>(s: &'a str) -> Vec<Span<'a>> {
                 && e > 0 {
                     took = Some((Span::Italic(&r[1..1 + e]), e + 2));
                 }
-        } else if let Some(code) = r.strip_prefix('`') {
-            if let Some(e) = code.find('`') {
-                took = Some((Span::Code(&code[..e]), e + 2));
+        } else if r.starts_with('`') {
+            // as `inline_links` reads it: code ends at the next run of as many backticks
+            let run = |t: &str| t.bytes().take_while(|c| *c == b'`').count();
+            let n = run(r);
+            let mut j = n;
+            while let Some(d) = r[j..].find('`') {
+                j += d;
+                let m = run(&r[j..]);
+                if m == n {
+                    // (one blank at each end sets a backtick apart from the fence)
+                    let code = &r[n..j];
+                    let inner = code.strip_prefix(' ').and_then(|c| c.strip_suffix(' ')).filter(|c| !c.trim().is_empty()).unwrap_or(code);
+                    took = Some((Span::Code(inner), j + m));
+                    break;
+                }
+                j += m;
             }
         } else if wr.starts_with('[') {
             if let Some(m) = wr.find("](")
@@ -957,7 +970,7 @@ pub fn embed(t: &str) -> Option<(String, Option<f32>)> {
     }
     let inner = t.strip_prefix("![")?.strip_suffix(')')?;
     let (_, path) = inner.split_once("](")?;
-    Some((path.replace("%20", " "), None))
+    Some((crate::paths::pct_decode_path(path), None))
 }
 
 /// Nesting level of a line: a tab or four spaces per level (two spaces count as one, too).
@@ -1203,6 +1216,20 @@ mod tests {
         // a rule needs every cell of it to be one: an empty cell or an escaped pipe is none
         assert_eq!(table_rows(&["| --- |  |", "| -\\|- |", "| : | - |"]).0, [vec!["---", ""], vec!["-|-"]]);
         assert_eq!(table_rows(&["text", "| a |"]), (vec![], 0));
+    }
+
+    /// Code between more backticks than one holds single ones, and no link: for the reading
+    /// views (`spans`) as for the index (`links`). A picture embedded with a Markdown link is
+    /// named as a link names it, every `%XX` the byte it stands for.
+    #[test]
+    fn code_spans_and_embeds_read_as_links_do() {
+        let text = "a `` `[[x]]` `` b [[y]]";
+        assert!(matches!(spans(text).as_slice(), [Span::Text("a "), Span::Code("`[[x]]`"), Span::Text(" b "), Span::Wiki(..)]), "{:?}", wiki(text));
+        assert_eq!(wiki(text), [("y".to_string(), "y".to_string())]);
+        assert_eq!(links(text).iter().map(|l| l.inner.to_string()).collect::<Vec<_>>(), ["y"]);
+        // (backticks no run of as many closes are text)
+        assert_eq!(wiki("`` open [[z]]"), [("z".to_string(), "z".to_string())]);
+        assert_eq!(embed("![a](B%C3%A4r%20x.png)"), Some(("Bär x.png".to_string(), None)));
     }
 
     /// The links the reading views make of `text` (`spans`): target and label of each.

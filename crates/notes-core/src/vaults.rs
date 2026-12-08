@@ -73,12 +73,40 @@ pub fn spelled<'a>(known: impl Iterator<Item = &'a PathBuf> + Clone, dir: &Path,
 /// The name of what is kept, in the app's data folder, of the vault kept under the path
 /// `key`: the folder of its snapshots (`Vault::recovery_dir`) and the record of whose they
 /// are (`bound`). The same for every way of writing one path, and nothing else.
+///
+/// A hash of our own (FNV-1a over the parts of the path), so that the name is the same
+/// whatever compiler built the app: the standard library promises that of none of its own.
 pub fn kept_name(key: &Path) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in key.components() {
+        for b in part.as_os_str().as_encoded_bytes().iter().chain(&[0xff]) {
+            h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// The name `kept_name` gave up to version 0.4.1 (the hash of the standard library, which
+/// may change with a compiler): what stands under it is taken over (`kept_at`).
+fn former_name(key: &Path) -> String {
     use std::hash::{Hash, Hasher};
-    // ponytail: DefaultHasher is stable in practice, not guaranteed across Rust releases
     let mut h = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut h);
     format!("{:016x}", h.finish())
+}
+
+/// Where what is kept of the path `key` stands in the data folder: `kept_name` with
+/// `ending`. What an earlier version kept under its own name (`former_name`) gets the new
+/// name first, where nothing stands under that yet; where it cannot be moved it is used
+/// where it is.
+fn kept_at(key: &Path, ending: &str) -> Option<PathBuf> {
+    let dir = kept_dir()?;
+    let at = dir.join(format!("{}{ending}", kept_name(key)));
+    let former = dir.join(format!("{}{ending}", former_name(key)));
+    if std::fs::symlink_metadata(&at).is_err() && std::fs::symlink_metadata(&former).is_ok() && std::fs::rename(&former, &at).is_err() {
+        return Some(former);
+    }
+    Some(at)
 }
 
 /// Where the snapshots of the vaults and the records of `bound` are kept.
@@ -88,7 +116,7 @@ fn kept_dir() -> Option<PathBuf> {
 
 /// The folder of the snapshots of a vault kept under the path `key`.
 pub fn kept_of(key: &Path) -> Option<PathBuf> {
-    Some(kept_dir()?.join(kept_name(key)))
+    kept_at(key, "")
 }
 
 /// The ending of the record that says whose a path's kept data is (`bound`).
@@ -134,7 +162,7 @@ fn read_bound(at: &Path) -> Option<(PathBuf, PathBuf)> {
 /// from or written to as such. A record that cannot be read, or that says another path,
 /// leaves that open: the data is no folder's then (an empty path), and stays as it is.
 pub fn bound(key: &Path) -> Option<PathBuf> {
-    let at = kept_dir()?.join(format!("{}.{BOUND}", kept_name(key)));
+    let at = kept_at(key, &format!(".{BOUND}"))?;
     // (nothing stands there, or nothing can be asked there: no record)
     std::fs::symlink_metadata(&at).ok()?;
     Some(read_bound(&at).filter(|(said, _)| said == key).map(|(_, folder)| folder).unwrap_or_default())
@@ -150,8 +178,9 @@ pub fn bind(key: &Path, folder: &Path) -> Option<PathBuf> {
         && let (Some(dir), Some(f), Some(k)) = (kept_dir(), exact_bytes(folder), exact_bytes(key))
         && folder.is_absolute()
         && std::fs::create_dir_all(&dir).is_ok()
+        && let Some(at) = kept_at(key, &format!(".{BOUND}"))
     {
-        let _ = crate::fs::write_new(&dir.join(format!("{}.{BOUND}", kept_name(key))), &[&f[..], &[0], &k[..]].concat());
+        let _ = crate::fs::write_new(&at, &[&f[..], &[0], &k[..]].concat());
     }
     bound(key)
 }
@@ -166,7 +195,7 @@ pub fn bound_to(folder: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == BOUND))
-        .filter_map(|e| read_bound(&e.path()).filter(|(key, of)| of == folder && e.file_name().to_str() == Some(&format!("{}.{BOUND}", kept_name(key)))))
+        .filter_map(|e| read_bound(&e.path()).filter(|(key, of)| of == folder && [kept_name(key), former_name(key)].iter().any(|name| e.file_name().to_str() == Some(&format!("{name}.{BOUND}")))))
         .map(|(key, _)| key)
         .collect();
     keys.sort();
@@ -317,4 +346,37 @@ pub enum LinkVault {
     Missing(String),
     /// Several known vaults have the name it gives: the user picks one first.
     Ask(Vec<PathBuf>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name of what is kept of a path does not depend on the compiler, and what version
+    /// 0.4.1 kept under its own name is found again: the snapshots and the record of whose
+    /// they are take the new name the first time they are asked for.
+    #[test]
+    fn what_an_earlier_version_kept_takes_the_new_name() {
+        let root = crate::test_hooks::temp_dir().join(format!("nv-core-kept-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        crate::test_hooks::DATA_DIR.set(Some(root.join("data")));
+        let key = root.join("Vault");
+        assert_eq!(kept_name(Path::new("a").join("b").as_path()), "d2b371819297f98a");
+        let dir = kept_dir().unwrap();
+        let former = dir.join(former_name(&key));
+        std::fs::create_dir_all(&former).unwrap();
+        std::fs::write(former.join("snapshot"), "kept").unwrap();
+        std::fs::write(dir.join(format!("{}.{BOUND}", former_name(&key))), [&exact_bytes(&key).unwrap()[..], &[0], &exact_bytes(&key).unwrap()[..]].concat()).unwrap();
+        assert_eq!(bound_to(&key), std::slice::from_ref(&key));
+        let now = kept_of(&key).unwrap();
+        assert_eq!((now.file_name().unwrap().to_str(), std::fs::read_to_string(now.join("snapshot")).ok().as_deref()), (Some(kept_name(&key).as_str()), Some("kept")));
+        assert!(!former.exists());
+        assert_eq!((bound(&key), bound_to(&key)), (Some(key.clone()), vec![key.clone()]));
+        // (what stands under the new name already is never replaced by the former one)
+        std::fs::create_dir_all(&former).unwrap();
+        assert_eq!(kept_of(&key), Some(now));
+        assert!(former.exists());
+        crate::test_hooks::DATA_DIR.set(None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

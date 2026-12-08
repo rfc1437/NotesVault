@@ -41,12 +41,10 @@ pub(crate) const OWNER: &str = "owner";
 /// It names the file the folder is for exactly as the system has the name, byte for byte
 /// where the system has bytes for names.
 const STAGE_RECORD: &[u8] = b"notesvault stage 2\n";
-/// The record of an earlier version: the name as text, U+FFFD for whatever was not UTF-8.
-pub(crate) const STAGE_RECORD_TEXT: &[u8] = b"notesvault stage 1\n";
 
 /// A field of a record as it is written: its length, then its bytes. No byte in it (a line
 /// break in a file name, say) can be taken for its end.
-pub fn put_field(out: &mut Vec<u8>, bytes: &[u8]) {
+fn put_field(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(format!("{}:", bytes.len()).as_bytes());
     out.extend_from_slice(bytes);
     out.push(b'\n');
@@ -125,14 +123,11 @@ pub fn claim(dir: &Path) -> Claim {
 
 /// What the record of a stage folder says: whether it is of a merge, and the file it is for.
 /// `None` for a record that is not ours or not of this folder. No name where the record is
-/// ours but does not say which file it means: one of an earlier version whose name has
-/// U+FFFD in it, which that version wrote for every byte that is no text as well as for the
-/// character itself. More than one file can have that name; none of them is touched for it.
+/// ours but does not say which file it means: where the system has no bytes for names, one
+/// whose name has U+FFFD in it. More than one file can have that name; none of them is
+/// touched for it.
 fn stage_record_target(record: &[u8], dir_name: &str, number: usize) -> Option<(bool, Option<std::ffi::OsString>)> {
-    let (mut rest, text) = match record.strip_prefix(STAGE_RECORD) {
-        Some(rest) => (rest, false),
-        None => (record.strip_prefix(STAGE_RECORD_TEXT)?, true),
-    };
+    let mut rest = record.strip_prefix(STAGE_RECORD)?;
     let (kind, of) = (take_field(&mut rest), take_field(&mut rest));
     let merge = match kind {
         Some(b"save") => false,
@@ -148,12 +143,11 @@ fn stage_record_target(record: &[u8], dir_name: &str, number: usize) -> Option<(
         let mut parts = n.components();
         matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(part)), None) if part == n.as_os_str())
     };
-    // (the name of an earlier version is text; a new one is whatever the system takes, but
-    // no NUL: no file has that in its name)
-    let of = of.filter(|n| !n.contains(&0) && (!text || std::str::from_utf8(n).is_ok()))?;
+    // (whatever the system takes, but no NUL: no file has that in its name)
+    let of = of.filter(|n| !n.contains(&0))?;
     let name = native_bytes_path(of).filter(one_name).filter(|n| rest.is_empty() && stage_name(&n.to_string_lossy(), number) == dir_name)?;
-    // Historical text records may have substituted U+FFFD. Exact wide names carry a distinct prefix.
-    let unclear = (text || cfg!(not(unix))) && of.utf8_chunks().any(|c| c.valid().contains('\u{FFFD}'));
+    // Exact wide names carry a distinct prefix.
+    let unclear = cfg!(not(unix)) && of.utf8_chunks().any(|c| c.valid().contains('\u{FFFD}'));
     Some((merge, (!unclear).then(|| name.into_os_string())))
 }
 
@@ -213,7 +207,10 @@ impl Stage {
         let _ = owner.try_lock();
         owner.write_all(&record)?;
         stage.lock = Some(owner);
-        fs::write(stage.dir.join("new"), text)?;
+        // (on the disk before it takes the note's place: see `fs::write_whole`)
+        let mut new = fs::File::create(stage.dir.join("new"))?;
+        new.write_all(text.as_bytes())?;
+        new.sync_all()?;
         Ok(stage)
     }
 
@@ -388,14 +385,12 @@ mod stage_owner_tests {
                     ("..".to_owned(), false),
                     ("a\0b.md".to_owned(), false),
                 ] {
-                    for version in [STAGE_RECORD, STAGE_RECORD_TEXT] {
-                        let mut record = version.to_vec();
-                        put_field(&mut record, kind);
-                        put_field(&mut record, name.as_bytes());
-                        let dir = stage_name(&name, number);
-                        let got = stage_record_target(&record, &dir, number);
-                        assert_eq!(got, valid.then_some((kind == b"merge", Some(name.clone().into()))), "kind={kind:?}, sibling={number}, name={name}");
-                    }
+                    let mut record = STAGE_RECORD.to_vec();
+                    put_field(&mut record, kind);
+                    put_field(&mut record, name.as_bytes());
+                    let dir = stage_name(&name, number);
+                    let got = stage_record_target(&record, &dir, number);
+                    assert_eq!(got, valid.then_some((kind == b"merge", Some(name.clone().into()))), "kind={kind:?}, sibling={number}, name={name}");
                 }
             }
         }
@@ -404,7 +399,7 @@ mod stage_owner_tests {
     /// Decoder only: the name of a record is the name of the file, not the text of it.
     #[cfg(unix)]
     #[test]
-    fn a_name_that_is_no_text_is_read_from_a_new_record_only() {
+    fn a_name_that_is_no_text_is_read_from_its_record() {
         use std::os::unix::ffi::OsStrExt as _;
         let record = |version: &[u8], name: &[u8]| {
             let mut record = version.to_vec();
@@ -418,9 +413,8 @@ mod stage_owner_tests {
         for name in [b"note-\xff.md".as_slice(), b"note-\xfe.md", "note-\u{FFFD}.md".as_bytes()] {
             assert_eq!(stage_record_target(&record(STAGE_RECORD, name), dir, 0), native(name));
         }
-        // an earlier version wrote text: bytes are not its record, and U+FFFD names no one file
-        assert_eq!(stage_record_target(&record(STAGE_RECORD_TEXT, b"note-\xff.md"), dir, 0), None);
-        assert_eq!(stage_record_target(&record(STAGE_RECORD_TEXT, "note-\u{FFFD}.md".as_bytes()), dir, 0), Some((false, None)));
+        // (a record of another kind is not ours)
+        assert_eq!(stage_record_target(&record(b"notesvault stage 1\n", b"note-\xff.md"), dir, 0), None);
         // the folder must still be the one of that file, and the name one name
         assert_eq!(stage_record_target(&record(STAGE_RECORD, b"other-\xff.md"), dir, 0), None);
         assert_eq!(stage_record_target(&record(STAGE_RECORD, b"\xff/note.md"), ".\u{FFFD}/note.md.saving", 0), None);

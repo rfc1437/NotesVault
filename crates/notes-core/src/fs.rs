@@ -292,7 +292,9 @@ fn write_whole(to: &Path, bytes: &[u8], permissions: Option<fs::Permissions>, pl
         }
         file.write_all(bytes)
     }
-    let written = all(&mut file, bytes);
+    // (on the disk before it gets the name: after a power cut the name holds all of it or
+    // what stood there before, never an empty file)
+    let written = all(&mut file, bytes).and_then(|_| file.sync_all());
     drop(file);
     #[cfg(any(test, feature = "test-hooks"))]
     if let Some(hook) = crate::test_hooks::BEFORE_NEW_FILE.get() {

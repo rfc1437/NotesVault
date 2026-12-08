@@ -285,6 +285,8 @@ print("before")
 fn a_script_is_confined_to_the_vault() {
     let mut app = App::new("sandbox", NOTES);
     fs::write(app.root.join("outside.txt"), "secret").unwrap();
+    fs::create_dir_all(app.root.join("V/.git")).unwrap();
+    fs::write(app.root.join("V/.git/config"), "secret").unwrap();
     let (out, state) = app.script(
         "Scripts/escape.py",
         r#"from pathlib import Path
@@ -296,6 +298,11 @@ tries = [
     lambda: Path("../outside.txt").read_text(),
     lambda: open("/etc/passwd").read(),
     lambda: open("C:/Windows/win.ini").read(),
+    lambda: Path("/vault/.git/config").read_text(),
+    lambda: open(".git/config").read(),
+    lambda: open("/vault/Daily/../.git/config").read(),
+    lambda: os.listdir("/vault/.git"),
+    lambda: Path("/vault/.git/config").exists() or 1 / 0,
     lambda: Path("/vault/Ideas.md").write_text("mine now"),
     lambda: Path("/vault/Ideas.md").unlink(),
     lambda: os.environ["PATH"],
@@ -309,7 +316,7 @@ for t in tries:
 import socket
 "#,
     );
-    assert!(out.starts_with("An idea about the plan.\n/vault ['Daily', 'Ideas.md', 'Plan.md', 'Scripts', 'pic.png']\n"), "{out}");
+    assert!(out.starts_with("An idea about the plan.\n/vault ['.git', 'Daily', 'Ideas.md', 'Plan.md', 'Scripts', 'pic.png']\n"), "{out}");
     assert!(!out.contains("LEAK") && !out.contains("secret"), "{out}");
     assert!(out.contains("ModuleNotFoundError: No module named 'socket'"), "{out}");
     assert_eq!(state, State::Failed(String::new()));

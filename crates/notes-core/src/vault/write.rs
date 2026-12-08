@@ -305,12 +305,6 @@ impl Vault {
         self.dirty.insert(rel.to_path_buf(), Instant::now());
     }
 
-    /// The edit of `rel` is pending no more: it is kept elsewhere (a draft), or nothing of
-    /// it is held any more.
-    pub fn forget_edit(&mut self, rel: &Path) {
-        self.dirty.remove(rel);
-    }
-
     /// An edit not held back by a conflict is old enough at `now` to be saved (`flush`).
     pub fn save_due(&self, now: Instant) -> bool {
         self.dirty.iter().filter(|(r, _)| !self.conflicts.contains(r)).map(|(_, t)| now.saturating_duration_since(*t)).max().is_some_and(|t| t > AUTOSAVE)
@@ -795,12 +789,6 @@ impl Vault {
 
     /// Take the new text of a note, `text` as its file holds it (`Note::take_file`: its line
     /// ends say its style from now on), keeping the editor as it is (`Effect::NoteReloaded`).
-    pub fn reload_note(&mut self, rel: &Path, text: String) -> Vec<Effect> {
-        let mut fx = vec![];
-        self.reload_note_into(rel, text, &mut fx);
-        fx
-    }
-
     pub(super) fn reload_note_into(&mut self, rel: &Path, text: String, fx: &mut Vec<Effect>) {
         fx.push(Effect::NoteReloaded(rel.to_path_buf()));
         if let Some(n) = self.note_mut(rel) {

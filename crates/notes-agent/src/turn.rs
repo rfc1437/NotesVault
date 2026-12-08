@@ -27,7 +27,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 pub const MAX_ROUNDS: usize = 50;
 
 /// What the agent is told before everything else. (`AGENTS.md` of the vault and its skills
-/// are added to this once they are read: AIPLAN.md, phase 3.)
+/// are added to this once they are read.)
 const PREAMBLE: &str = "You are the assistant built into Notes Vault, a local Markdown notes app whose vaults are compatible with Obsidian. You work on the vault the user has open, with the tools you are given.
 
 - `glob` lists notes and files, `search` finds lines in notes, `read` gives the text of a note or file. Look things up in the vault rather than guess, and say so when the vault does not hold what was asked for.

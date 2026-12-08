@@ -155,23 +155,30 @@ pub fn committed(raw: &str, flush: bool) -> usize {
 /// every note, at the top as well), everything else itself. Upper and lower case are the
 /// same, as the file systems the vault is shared over take them.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    fn name(p: &[char], s: &[char]) -> bool {
-        match p.split_first() {
-            None => s.is_empty(),
-            Some(('*', rest)) => (0..=s.len()).any(|i| name(rest, &s[i..])),
-            Some(('?', rest)) => !s.is_empty() && name(rest, &s[1..]),
-            Some((c, rest)) => s.first().is_some_and(|x| x == c) && name(rest, &s[1..]),
+    // Each star takes as little as it can, and only the last one is ever given more: the
+    // time is the pattern times the path at most, whatever the pattern (a model writes them).
+    fn wild<P, S>(p: &[P], s: &[S], star: impl Fn(&P) -> bool, same: impl Fn(&P, &S) -> bool) -> bool {
+        let (mut pi, mut si, mut back) = (0, 0, None);
+        while si < s.len() {
+            if pi < p.len() && star(&p[pi]) {
+                back = Some((pi, si));
+                pi += 1;
+            } else if pi < p.len() && same(&p[pi], &s[si]) {
+                pi += 1;
+                si += 1;
+            } else if let Some((star_at, took)) = back {
+                back = Some((star_at, took + 1));
+                pi = star_at + 1;
+                si = took + 1;
+            } else {
+                return false;
+            }
         }
+        p[pi..].iter().all(star)
     }
-    fn parts(p: &[Vec<char>], s: &[Vec<char>]) -> bool {
-        match p.split_first() {
-            None => s.is_empty(),
-            Some((first, rest)) if first.iter().collect::<String>() == "**" => (0..=s.len()).any(|i| parts(rest, &s[i..])),
-            Some((first, rest)) => s.first().is_some_and(|x| name(first, x)) && parts(rest, &s[1..]),
-        }
-    }
+    let name = |p: &Vec<char>, s: &Vec<char>| wild(p, s, |c| *c == '*', |c, x| *c == '?' || c == x);
     let split = |t: &str| t.to_lowercase().split('/').filter(|p| !p.is_empty()).map(|p| p.chars().collect()).collect::<Vec<Vec<char>>>();
-    parts(&split(pattern), &split(path))
+    wild(&split(pattern), &split(path), |part| part.as_slice() == ['*', '*'], name)
 }
 
 #[cfg(test)]
@@ -224,8 +231,14 @@ mod tests {
             ("**/Plan*", "Work/Plans/Plan 2027.md", true),
             ("**", "anything/at/all", true),
             ("", "x", false),
+            ("a*b*c", "aXbXbXc", true),
+            ("**/a/**/b", "x/a/y/a/z/b", true),
+            ("**/a/**/b", "x/a/y/b/z", false),
         ] {
             assert_eq!(glob_match(pattern, path), want, "{pattern} on {path}");
         }
+        // many stars that match nothing in the end: answered at once, not after every way
+        // of dividing the name among them was tried
+        assert!(!glob_match(&format!("{}b", "*a".repeat(40)), &"a".repeat(400)));
     }
 }

@@ -1,7 +1,7 @@
 //! Where secrets are kept: in the system's own password store — Keychain on macOS,
 //! Credential Manager on Windows, the Secret Service on Linux (GNOME Keyring, KWallet).
 //! Never in a vault, and never in a session. Each is kept under an account of its own: the
-//! agent's API key (`AGENT_KEY`, AIPLAN.md T13), and what signs in at a git remote
+//! agent's API key (`AGENT_KEY`), and what signs in at a git remote
 //! (`git:<host>`).
 //!
 //! On Linux there may be no such store (the terminal app over SSH, a bare window manager).

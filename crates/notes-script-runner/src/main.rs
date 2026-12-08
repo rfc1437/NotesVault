@@ -1,6 +1,7 @@
 //! The program that runs one script of a vault for Notes Vault: a sandboxed Python (Monty)
 //! that sees the vault folder, read-only, under `/vault`, and nothing else of the machine: no
-//! other file, no network, no other program. What the script prints, and what it asks of the
+//! other file, no network, no other program. Of the vault it reads what the app itself hands
+//! out: nothing in a folder whose name starts with a dot (`.git`, `.obsidian`, `.trash`). What the script prints, and what it asks of the
 //! app through its `vault` module, goes to the app over this program's output; the app's
 //! answers come in over its input (`notes_script::proto`, one JSON value per line).
 //!
@@ -154,8 +155,15 @@ struct Host {
     here: String,
 }
 
+/// Whether `path` (as a script names it, with `.` and `..` taken out of it already) leads
+/// into a folder whose name starts with a dot: what the `vault` module and the tools of the
+/// agent do not hand out either (`.git` with its sign-ins, `.obsidian`, `.trash`).
+fn hidden(path: &str) -> bool {
+    path.split('/').any(|part| part.starts_with('.') && part != "." && part != "..")
+}
+
 impl Host {
-    fn os_call(&mut self, call: OsFunctionCall) -> ExtFunctionResult {
+    fn os_call(&mut self, mut call: OsFunctionCall) -> ExtFunctionResult {
         if let OsFunctionCall::SystemSleep(delay) | OsFunctionCall::AsyncSystemSleep(delay) = call {
             std::thread::sleep(delay.min(MAX_SLEEP));
             return MontyObject::none().into();
@@ -170,8 +178,12 @@ impl Host {
             if !args.module.contains('.') && !wide.search_path.contains(&self.here) {
                 wide.search_path.insert(0, self.here.clone());
             }
+            wide.search_path.retain(|folder| !hidden(folder));
             let mounts = &mut self.mounts;
             return find_module_file(&wide, |path| mounts.read_module(path)).unwrap_or_else(|| call.no_handler_result());
+        }
+        if let Some(path) = call.fs_paths_mut().map(|p| monty_types::normalize_virtual_path(p).into_owned()).find(|p| hidden(p)) {
+            return ExtFunctionResult::Error(MontyException::new(ExcType::PermissionError, Some(format!("'{path}' is in a folder that starts with a dot: those are not read"))));
         }
         match self.mounts.handle_os_call(call) {
             MountCallOutcome::Handled(Ok(value)) => value.into(),

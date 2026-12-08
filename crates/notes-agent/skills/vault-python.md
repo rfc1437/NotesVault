@@ -24,7 +24,8 @@ it fails. Print what you want to know: nothing else comes back.
 - The vault can also be read with `open()` and `pathlib` under `/vault` (read-only). Changes
   go through the `vault` module only.
 - Paths are relative to the vault, with `/` between folders: `Projects/Plan.md`. Folders
-  whose name starts with a dot (`.obsidian`, `.trash`) cannot be named.
+  whose name starts with a dot (`.git`, `.obsidian`, `.trash`) cannot be named, nor read with
+  `open()` or `pathlib`.
 - Lines are counted from 0 in the `vault` module (`insert`, `toggle_task`, `headings`, the
   `line` of `search`). The `read` tool numbers lines from 1.
 

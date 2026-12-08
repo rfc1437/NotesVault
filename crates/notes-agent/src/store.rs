@@ -1,5 +1,5 @@
-//! The sessions of the agent, kept: one JSON file each, in the app's data folder, by vault
-//! (AIPLAN.md, T16). Not in the vault: a vault that is synced or shared carries no
+//! The sessions of the agent, kept: one JSON file each, in the app's data folder, by vault.
+//! Not in the vault: a vault that is synced or shared carries no
 //! conversations unasked. A session goes into the vault only when the user saves it as a
 //! note. The key of the endpoint is no part of a session.
 use crate::{Item, Usage};

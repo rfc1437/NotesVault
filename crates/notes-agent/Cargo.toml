@@ -10,10 +10,6 @@ publish = false
 name = "notes_agent"
 
 [features]
-# The tests that depend on real time (they wait, measure how long something took, or run
-# against another process that holds a lock) are run only with this: `cargo test` alone runs
-# none of them, so that it never fails for a machine that is busy.
-timing-tests = []
 # For the tests of the frontends: an endpoint on this machine that answers what a test wrote
 # for it (`stub`). Never enabled in a release build.
 test-hooks = []
@@ -33,11 +29,11 @@ serde.workspace = true
 serde_json.workspace = true
 # The model, message and streaming contracts and the two wire formats (OpenAI's chat
 # completions, Anthropic's messages). Pinned exactly: its API moves with every release
-# (AIPLAN.md, T2). Without its defaults: no derive macros, and above all no transport of its
+# Without its defaults: no derive macros, and above all no transport of its
 # own (`rig-reqwest`: tokio, reqwest, hyper, a second TLS stack) — `http` sends for it.
 rig-core = { version = "=0.47.1", default-features = false }
 # The HTTP client the build has already (`egui_extras` loads images with it), which sends
-# for rig (`http::Ureq`, AIPLAN.md T17). Blocking, on a thread per request.
+# for rig (`http::Ureq`). Blocking, on a thread per request.
 ureq = "3.5"
 # What rig's futures are run and fed with on the worker thread: an executor that is no
 # runtime, and channels a thread can fill. rig brings the crate anyway.

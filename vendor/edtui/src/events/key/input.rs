@@ -138,6 +138,9 @@ pub enum KeyCode {
     End,
     PageUp,
     PageDown,
+    /// NotesVault: a key the editor has no meaning for (an F key, Shift-Tab…). Nothing is
+    /// bound to it, so it does nothing; upstream panicked on it (`unimplemented!`).
+    Other,
 }
 
 impl From<char> for KeyCode {
@@ -164,7 +167,7 @@ impl From<crossterm::event::KeyCode> for KeyCode {
             CTKeyCode::End => KeyCode::End,
             CTKeyCode::PageUp => KeyCode::PageUp,
             CTKeyCode::PageDown => KeyCode::PageDown,
-            _ => unimplemented!(),
+            _ => KeyCode::Other,
         }
     }
 }

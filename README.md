@@ -278,10 +278,10 @@ You need a recent Rust toolchain (edition 2024; the script runner's interpreter 
 - `crates/notes-agent`: the [agent](docs/features/agent.md) of a vault: its sessions, its
   tools, and the endpoint it talks to (through `rig-core`, over the HTTP client the build
   has). On the public interface of `notes-core`, like the scripts
-  (`notes_core::agent::Host`); its plan is `AIPLAN.md`.
+  (`notes_core::agent::Host`).
   Its tests talk to a stub endpoint on the machine. Tests against a real model are built
   only with the feature `live-tests` and run by name; they read the endpoint from the
-  settings of opencode on the machine (`AIPLAN.md`, section 8).
+  settings of opencode on the machine.
 - `crates/notes-script-runner`: the `notes-vault-script` program, which runs one script in
   the sandbox (Monty is linked into this program alone). The frontends start it from the
   folder their own program is in, so the three programs are shipped together.

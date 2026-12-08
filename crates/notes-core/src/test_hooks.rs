@@ -238,10 +238,8 @@ impl Drop for Peer {
     }
 }
 
-/// The record in a stage folder that says it is ours (`stage::Stage`), and the first line of
-/// the record an earlier version wrote: tests lay out folders as that version left them.
+/// The record in a stage folder that says it is ours (`stage::Stage`).
 pub const OWNER: &str = crate::stage::OWNER;
-pub const STAGE_RECORD_TEXT: &[u8] = crate::stage::STAGE_RECORD_TEXT;
 
 pub fn remove_move_source(path: &Path) -> std::io::Result<()> {
     UNLINK_ACTION.take().unwrap_or(|p| fs::remove_file(p))(path)

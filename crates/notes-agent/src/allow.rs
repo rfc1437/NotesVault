@@ -1,4 +1,4 @@
-//! What the agent may change without asking (AIPLAN.md, T14). Changes come in kinds, each
+//! What the agent may change without asking. Changes come in kinds, each
 //! asked for and allowed on its own — never per file, and never per piece of code. An
 //! `edit` is one kind for notes and other files, and one for scripts. What Python does
 //! (`run_python`) is told apart by what it changes: notes, other files, scripts, where files

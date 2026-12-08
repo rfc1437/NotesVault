@@ -70,7 +70,7 @@ A run is also ended when the script prints more than about one megabyte, takes m
 
 - **Read.** The whole vault, through the `vault` module or with Python's own `open()` and
   `pathlib` under the folder `/vault` (read-only). Folders whose name starts with a dot
-  (`.obsidian`, `.trash`) cannot be named through the `vault` module.
+  (`.git`, `.obsidian`, `.trash`) cannot be read either way.
 - **Change notes.** Creating files and folders, writing and adding to notes, setting
   properties, checking tasks and bookmarking is done by the app, as if you had done it: the
   change is saved at once, open tabs follow, and a note that is overwritten has its

@@ -1030,7 +1030,7 @@ mod tests {
                 let text = format!("remote: {open}{first}{close}{joint}{open}{second}{close}{joint}{third} end");
                 let told = unsigned(&text);
                 assert!(!told.contains("T0K3N") && !told.contains("s3ntinel"), "{text:?} -> {told:?}");
-                assert!(told.starts_with("remote: ") && told.contains("h.example") || told.contains("[::1]"), "{told:?}");
+                assert!(told.starts_with("remote: ") && (told.contains("h.example") || told.contains("[::1]")), "{told:?}");
                 texts += 1;
             }
         }

@@ -82,6 +82,9 @@ and CI files, none of which the build needs.
      `CharacterClass` (insert mode's `Ctrl-w`, `Ctrl-←/→`), which took only ASCII and stopped
      at every other letter; `normalize_shift` takes Shift from the char (`$` with Shift, `G`
      without).
+   - *Keys without a meaning* (`events/key/input.rs`): a key edtui does not know (an F key,
+     Shift-Tab…) is `KeyCode::Other`, bound to nothing; upstream's conversion panicked on it
+     (`unimplemented!`).
    - *Features removed*: `arboard`, `syntax-highlighting`, `system-editor` and `arbitrary`, with
      their code (`clipboard/arboard.rs`, `view/syntax_higlighting.rs`,
      `actions/system_editor.rs`): no system clipboard, no syntect. `mouse-support` stays (on in

@@ -1,5 +1,5 @@
-//! How rig's requests travel: over `ureq`, the blocking HTTP client the build has already
-//! (AIPLAN.md, T17). rig sends through a trait of three methods (`HttpClientExt`); this is
+//! How rig's requests travel: over `ureq`, the blocking HTTP client the build has already.
+//! rig sends through a trait of three methods (`HttpClientExt`); this is
 //! our implementation of it, and the only file that knows `ureq`.
 //!
 //! `ureq` blocks, rig's futures must not: each request runs on a thread of its own, which

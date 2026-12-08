@@ -54,11 +54,6 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// Whether its files are shown as a table.
-    pub fn is_table(self) -> bool {
-        matches!(self, Lang::Csv | Lang::Tsv)
-    }
-
     /// Its name, as a frame around its text is headed.
     pub fn name(self) -> &'static str {
         match self {

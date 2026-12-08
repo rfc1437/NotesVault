@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 #[cfg(not(any(test, feature = "test-hooks")))]
 static LANG: AtomicU8 = AtomicU8::new(0);
 // In tests each test has its own: one that starts the app takes the language of its settings
-// (`crate::app::Core::open_store`). That holds for the tests of the frontends too (the
+// (`crate::app::Core::load_store`). That holds for the tests of the frontends too (the
 // feature): one process-wide language let a test that switches to German turn the texts of
 // the tests running beside it German halfway.
 #[cfg(any(test, feature = "test-hooks"))]

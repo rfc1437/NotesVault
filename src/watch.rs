@@ -1242,9 +1242,7 @@ mod recovery_regressions {
 mod native_stage_name_tests {
     use super::*;
     use crate::extras::review_tests::Vault;
-    use notes_core::fs::stage_name;
-    use notes_core::stage::put_field;
-    use notes_core::test_hooks::{OWNER, STAGE_RECORD_TEXT};
+    use notes_core::test_hooks::OWNER;
     use std::os::unix::ffi::OsStrExt as _;
 
     fn abandon(mut stage: Stage) -> PathBuf {
@@ -1275,33 +1273,6 @@ mod native_stage_name_tests {
         assert_eq!(fs::read(v.0.join(other)).unwrap(), b"two");
         assert_eq!(fs::read(v.0.join(text)).unwrap(), b"three");
         assert_eq!(fs::read(v.0.join("note-\u{FFFD} (unsaved draft).md")).unwrap(), b"draft");
-    }
-
-    #[test]
-    fn a_record_of_an_earlier_version_is_recovered_unless_its_name_is_unclear() {
-        let (v, mut app) = Vault::open("legacy-stage", &[("Plan.md", b"old"), ("note-\u{FFFD}.md", b"kept")]);
-        let legacy = |name: &str, draft: &str| {
-            let dir = v.0.join(stage_name(name, 0));
-            fs::create_dir(&dir).unwrap();
-            let mut record = STAGE_RECORD_TEXT.to_vec();
-            put_field(&mut record, b"save");
-            put_field(&mut record, name.as_bytes());
-            fs::write(dir.join(OWNER), record).unwrap();
-            fs::write(dir.join("new"), draft).unwrap();
-            dir
-        };
-        let (clear, unclear) = (legacy("Plan.md", "draft"), legacy("note-\u{FFFD}.md", "whose?"));
-        assert!(matches!(claim(&unclear), Claim::Unsure));
-        app.rescan();
-        app.recover();
-        assert!(!clear.exists());
-        assert_eq!(fs::read(v.0.join("Plan (unsaved draft).md")).unwrap(), b"draft");
-        // the unclear one: nothing moved, nothing made, and the user is told where it is
-        assert_eq!(fs::read(unclear.join("new")).unwrap(), b"whose?");
-        assert!(unclear.join(OWNER).exists());
-        assert_eq!(fs::read(v.0.join("note-\u{FFFD}.md")).unwrap(), b"kept");
-        assert!(!v.0.join("note-\u{FFFD} (unsaved draft).md").exists());
-        assert!(app.error.as_ref().is_some_and(|(e, _)| e.contains(".note-\u{FFFD}.md.saving")), "{:?}", app.error);
     }
 
     #[test]

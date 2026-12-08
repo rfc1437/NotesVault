@@ -182,19 +182,9 @@ impl Core {
         }
     }
 
-    /// The settings of the last run and where they are kept: a warning about a damaged file
-    /// printed, and the language they name made the one of the interface.
-    pub fn open_store() -> (Option<Store>, Settings) {
-        let (store, stored, warning) = Core::load_store();
-        if let Some(w) = warning {
-            eprintln!("{w}");
-        }
-        (store, stored)
-    }
-
-    /// `open_store`, the warning about a damaged file handed back in place of printed: for
-    /// a frontend whose screen is not the one such a line can be read on (a terminal that
-    /// draws on it), to show or print when it can be read.
+    /// The settings of the last run and where they are kept, and the language they name
+    /// made the one of the interface. The warning about a damaged file is handed back, for
+    /// the frontend to show or print where it can be read.
     pub fn load_store() -> (Option<Store>, Settings, Option<String>) {
         let (store, stored, warning) = match Store::app() {
             Some(mut store) => {
@@ -207,7 +197,7 @@ impl Core {
         (store, stored, warning)
     }
 
-    /// Start: the settings of the last run (`adopt_old_name`, `open_store`), and the vault
+    /// Start: the settings of the last run (`adopt_old_name`, `load_store`), and the vault
     /// open then with its tabs.
     pub fn start(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
         let (warning, fx) = self.start_on(None, docs);
