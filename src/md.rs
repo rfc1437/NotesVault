@@ -207,6 +207,13 @@ pub fn file_uri(path: &Path) -> String {
     }
 }
 
+/// A picture inside a note, `w` wide at most and as tall as that makes it. Its size follows
+/// from the width alone, not from the height left: a scroll area leaves none below its first
+/// screenful, and an SVG drawn into no height fails to load.
+fn picture(ui: &egui::Ui, uri: String, w: f32) -> egui::Image<'static> {
+    egui::Image::new(uri).fit_to_exact_size(Vec2::new(w.min(ui.available_width()), f32::INFINITY))
+}
+
 /// Where a picture that is no file of the vault is loaded from, by the name an embed gives
 /// it (`Rx::pictures`).
 pub type Pictures<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -305,7 +312,7 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
         return;
     };
     if is_image(&rel.to_string_lossy()) {
-        ui.add(egui::Image::new(file_uri(&rx.vault.join(&rel))).max_width(380.0));
+        ui.add(picture(ui, file_uri(&rx.vault.join(&rel)), 380.0));
         return;
     }
     let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
@@ -674,16 +681,13 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 continue;
             }
             if let Some(uri) = rx.pictures.and_then(|f| f(&file_part)) {
-                let w = w.unwrap_or(f32::INFINITY).min(ui.available_width());
-                ui.add(egui::Image::new(uri).max_width(w).corner_radius(4.0));
+                ui.add(picture(ui, uri, w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
                 i += 1;
                 continue;
             }
             match (rx.resolve)(&file_part) {
                 Some(rel) if is_image(&rel.to_string_lossy()) => {
-                    let w = w.unwrap_or(f32::INFINITY).min(ui.available_width());
-                    let uri = file_uri(&rx.vault.join(&rel));
-                    ui.add(egui::Image::new(uri).max_width(w).corner_radius(4.0));
+                    ui.add(picture(ui, file_uri(&rx.vault.join(&rel)), w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
                 }
                 Some(rel) if is_media(&rel.to_string_lossy()) => {
                     crate::media::embed(ui, &rx.vault.join(&rel), p);
@@ -866,6 +870,32 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An SVG picture far down a note is drawn as one near its top is: its size follows from
+    /// the width of the page, not from the height a scroll area has left there (none).
+    #[test]
+    fn a_picture_far_down_a_note_is_drawn() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let uri = "bytes://far.svg";
+        ctx.include_bytes(uri, &br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"/>"#[..]);
+        let mut seen = None;
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400.0, 300.0))), ..Default::default() };
+        ctx.run_ui(input, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_space(1000.0);
+                let left = ui.available_size();
+                let image = picture(ui, uri.to_string(), f32::INFINITY);
+                let size = image.load_and_calc_size(ui, left);
+                seen = Some((left.y <= 0.0,size.map(|s| s.x / s.y), size.is_some_and(|s| (s.x - left.x).abs() < 0.5)));
+                ui.add(image);
+            });
+        })
+        .textures_delta
+        .clear();
+        // (no height is left there; the picture is loaded, in its proportions, as wide as the page)
+        assert_eq!(seen, Some((true, Some(2.0), true)));
+    }
 
     /// The colours of git's changes can be read as text in every theme, light and dark: on
     /// the page, on the sidebars, and on a row that is selected or pointed at (WCAG: 4.5 to 1
