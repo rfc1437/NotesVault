@@ -88,7 +88,7 @@ pub const TOOLS: [Tool; 15] = [
     },
     Tool {
         name: "run_python",
-        description: "Run Python code in a sandbox with the module `vault`, and get back what it printed. For everything the other tools cannot do, and for work over many files: properties, tags, backlinks, tasks, bases, canvases, renaming and moving. No packages, no network. Read the skill `skill:vault-python` before the first use. Before it runs, the app works out what the code would change, and asks the user where that is not allowed yet.",
+        description: "Run Python code in a sandbox with the module `vault`, and get back what it printed. For everything the other tools cannot do, and for work over many files: properties, tags, backlinks, tasks, bases, canvases, renaming and moving. No packages, no network. Read the skill `skill:vault-python` before the first use. It reads without asking; at the first change of a kind the user has not allowed yet, it waits while they are asked.",
         parameters: || {
             json!({
                 "type": "object",

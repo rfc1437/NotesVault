@@ -944,12 +944,12 @@ mod tests {
         let mut app = App::new();
         configured(&mut app);
         let decided = |acts: Vec<Act>| acts.into_iter().find_map(|a| if let Act::Cmd(Command::AgentDecide(answer)) = a { Some(answer) } else { None });
-        agent(&mut app).session.asking = Some(Asking { kinds: vec![Change::PythonNotes], what: "Run Python that will: create or change notes".into(), detail: "import vault\n".into(), most: Answer::AllowAlways });
+        agent(&mut app).session.asking = Some(Asking { kinds: vec![Change::PythonNotes], what: "Change the note Ideas.md".into(), detail: "import vault\n".into(), most: Answer::AllowAlways });
         for (label, answer) in [("Reject", Answer::Reject), ("Allow", Answer::Allow), ("Allow for session", Answer::AllowSession), ("Always allow", Answer::AllowAlways)] {
             let (found, acts) = click(&mut app, label);
             assert_eq!((found, decided(acts)), (true, Some(answer)), "{label}");
         }
-        assert!(click(&mut app, "Run Python that will: create or change notes").1.is_empty(), "the question is no button");
+        assert!(click(&mut app, "Change the note Ideas.md").1.is_empty(), "the question is no button");
 
         agent(&mut app).session.asking = None;
         agent(&mut app).session.input = Some(notes_agent::Question { text: "Which colour?".into(), options: vec!["Red".into(), "Blue".into()], default: String::new() });

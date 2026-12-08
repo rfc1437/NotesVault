@@ -31,10 +31,11 @@ it fails. Print what you want to know: nothing else comes back.
 
 ## What the user is asked
 
-Before your code runs, the app works out what kinds of change it would make: to notes, to
-scripts (`.py` files), to other files (bases, canvases, folders), renaming or moving, and
-trashing or merging. Code that only reads runs without a question. For each kind that the
-user has not allowed yet, they are asked first, with your code shown. So:
+Your code starts at once, and reads without a question. Changes are of five kinds: to notes,
+to scripts (`.py` files), to other files (bases, canvases, folders), renaming or moving, and
+trashing or merging. At the first change of a kind the user has not allowed yet, the code
+waits and they are asked, with your code shown. If they say no, that call raises
+`PermissionError`; what the code changed before that stays changed. So:
 
 - Keep code that reads and code that changes apart where you can: look things up first,
   then change in a second, short piece of code. The user is then asked about code they can

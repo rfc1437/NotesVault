@@ -845,7 +845,6 @@ static DE: &[(&str, &str)] = &[
     ("Right Sidebar", "Rechte Seitenleiste"),
     ("Right sidebar", "Rechte Seitenleiste"),
     ("Row height", "Zeilenhöhe"),
-    ("Run Python that will: {}", "Python ausführen, das Folgendes tut: {}"),
     ("Run again", "Erneut ausführen"),
     ("Run the script", "Skript ausführen"),
     ("Running…", "Läuft…"),

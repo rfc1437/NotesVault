@@ -226,14 +226,12 @@ allowed, and the question says what is lost: the files the merge changed go back
 commit, with what was edited in them since. For these the answers that do not apply are
 not offered.
 
-**How Python is judged.** Before code runs, the app asks the model in a separate request,
-which holds only the code and nothing of the conversation, which of these kinds the code
-makes. Code that only reads runs at once. For the kinds you have not allowed, you are asked
-before it runs. The sandbox then holds the code to that: if it tries a change of another
-kind, it stops there and you are asked for that kind. A wrong judgement costs you a question,
-never a change you did not allow. Your yes covers the kinds the question names, and with
-them the code may do what is allowed at the moment it starts: a kind you took back while the
-question stood is asked for like any other.
+**How Python is asked for.** Code starts at once in the sandbox, and reads without a
+question. At the first change of a kind you have not allowed, it waits there and you are
+asked for that kind, with the code shown. If you say no, that change is not made, and the
+code hears of it; what it changed before, of kinds you had allowed, stays changed. The code
+may do what is allowed at the moment it starts: a kind you take back while it runs is asked
+for again by the next code.
 
 **An edit is made of the text you were shown.** If the file changes between the question and
 your answer (you typed into it, or another program such as Obsidian saved it), the edit is

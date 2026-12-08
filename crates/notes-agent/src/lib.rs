@@ -24,7 +24,7 @@
 use notes_core::app::Core;
 use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
-use notes_script::{Ask, Gate, Scripts, Verdict};
+use notes_script::{Gate, Scripts, Verdict};
 use std::path::Path;
 use rig_core::completion::Message;
 use serde_json::{Map, Value};
@@ -392,11 +392,6 @@ const TITLE: usize = 60;
 enum Pending {
     /// the user's word on this edit
     Edit(tools::Edit),
-    /// the answer to what kinds of change this code makes (`provider::classify`)
-    Classify { code: String, asked: Asked<Result<Vec<Ask>, provider::Failure>> },
-    /// the user's word on this code, which they are asked about for these kinds of change:
-    /// those it was found to make that were not allowed then. Their word is for these alone.
-    Code { code: String, asked: Vec<Ask> },
     /// the end of this code, which runs under the name `key` (`notes_script::run_of`)
     Python { key: PathBuf, code: String },
     /// git's word on whether this edit's file is one a tool may settle, where a merge
@@ -1087,17 +1082,12 @@ impl Agent {
                 self.unread.extend(plan);
                 self.answer_tool(rejected());
             }
-            Some(Pending::Edit(_) | Pending::EditUnsure(_) | Pending::Code { .. }) if answer == Answer::Reject => self.answer_tool(rejected()),
+            Some(Pending::Edit(_) | Pending::EditUnsure(_)) if answer == Answer::Reject => self.answer_tool(rejected()),
             // (it may be a file in conflict: what it holds is kept first, as of one)
             Some(Pending::EditUnsure(edit)) => self.write(core, &edit, true, docs, out),
             Some(Pending::Edit(edit)) => self.apply(core, &edit, true, docs, out),
             Some(Pending::GitAsk { change, plan, bound, .. }) => self.run_git(&change, plan, bound, core, docs, out),
             Some(waiting @ (Pending::GitRead { .. } | Pending::GitPlan { .. } | Pending::EditCheck { .. } | Pending::Git { .. })) => self.pending = Some(waiting),
-            // (the code may make the kinds of change the user just allowed, and those that
-            // are allowed now: what was allowed when they were asked and was taken back
-            // since, here or in another running app, it asks for like any other)
-            Some(Pending::Code { code, asked }) => self.start(code, asked, core),
-            Some(waiting @ Pending::Classify { .. }) => self.pending = Some(waiting),
             Some(Pending::Python { key, code }) => {
                 let verdict = match answer {
                     Answer::Reject => Verdict::Reject,
@@ -1465,40 +1455,10 @@ impl Agent {
         self.allowed.has(kind)
     }
 
-    /// The model wants to run `code`. What kinds of change it makes is asked first, in a
-    /// request of its own — unless every kind is allowed anyway.
+    /// The model wants to run `code`: it is started in the sandbox the scripts of the vault
+    /// run in. It reads without asking, and may make the changes of the kinds that are
+    /// allowed at this moment; before any other the sandbox asks (`watch`).
     fn run_python(&mut self, code: String, core: &mut Core) {
-        self.allowed.follow(core.vault.folder());
-        if Change::PYTHON.iter().all(|(_, change)| self.allowed.has(*change)) {
-            return self.start(code, vec![], core);
-        }
-        let (endpoint, key, asked) = (self.endpoint.clone(), self.key.clone(), code.clone());
-        let asked = Asked::ask(move |http| async move { provider::classify(&endpoint, &key, http, &asked).await }, core.wake);
-        self.pending = Some(Pending::Classify { code, asked });
-    }
-
-    /// The code that waits to be classified was found to make the changes `kinds`; none
-    /// where that could not be found out. What of it is not allowed yet, the user is asked
-    /// for before the code runs; where nothing is, or nothing is known, it runs — held by
-    /// the sandbox to what is allowed, which asks before any other change.
-    fn classified(&mut self, code: String, kinds: Option<Vec<Ask>>, core: &mut Core) {
-        self.allowed.follow(core.vault.folder());
-        let asked: Vec<Ask> = kinds.unwrap_or_default().into_iter().filter(|k| !self.allowed.has(Change::of(*k))).collect();
-        if asked.is_empty() {
-            return self.start(code, vec![], core);
-        }
-        let needed: Vec<Change> = asked.iter().map(|k| Change::of(*k)).collect();
-        let what = tr("Run Python that will: {}").replace("{}", &needed.iter().map(Change::label).collect::<Vec<_>>().join("; "));
-        self.session.asking = Some(Asking::of(needed, what, code.clone(), Answer::AllowAlways));
-        self.session.rev += 1;
-        self.pending = Some(Pending::Code { code, asked });
-    }
-
-    /// Start `code` in the sandbox the scripts of the vault run in. It reads without
-    /// asking, and may make the changes of the kinds `agreed` (what the user was asked about
-    /// for this code, and said yes to) and of those that are allowed at this moment; before
-    /// any other it asks.
-    fn start(&mut self, code: String, agreed: Vec<Ask>, core: &mut Core) {
         let Some(vault) = core.vault.folder().map(Path::to_path_buf) else {
             return self.answer_tool(Err("No vault is open.".into()));
         };
@@ -1506,7 +1466,7 @@ impl Agent {
         // (a name no file of a vault has: folders that start with a dot are not listed)
         let key = PathBuf::from(".agent").join(format!("python-{}.py", self.codes));
         self.allowed.follow(core.vault.folder());
-        let may = Change::PYTHON.iter().filter(|(kind, change)| agreed.contains(kind) || self.allowed.has(*change)).map(|(kind, _)| *kind).collect();
+        let may = Change::PYTHON.iter().filter(|(_, change)| self.allowed.has(*change)).map(|(kind, _)| *kind).collect();
         let wake = core.wake;
         let started = notes_script::scripts_mut(core).map(|scripts| scripts.run_code(key.clone(), code.clone(), &vault, None, Gate::Agent { may }, wake));
         match started {
@@ -1518,13 +1478,6 @@ impl Agent {
     /// Look at the code that runs for the turn: it is over (the model gets what it
     /// printed), or it waits for the user (the session asks them), or it runs on.
     fn watch(&mut self, core: &mut Core) {
-        if let Some(Pending::Classify { asked, .. }) = &self.pending
-            && let Some(answer) = asked.taken()
-            && let Some(Pending::Classify { code, .. }) = self.pending.take()
-        {
-            // (an answer that is none, or cannot be read: nothing is known of the code)
-            return self.classified(code, answer.and_then(Result::ok), core);
-        }
         match &self.pending {
             Some(Pending::GitRead { ticket }) => {
                 if let Some(read) = core.git_take_read(*ticket) {
@@ -1564,7 +1517,6 @@ impl Agent {
             }
             notes_script::State::Asking(what) => {
                 if s.asking.is_none() {
-                    // (a change the code was not found to make, or one the user allowed once already)
                     let kinds = run.asking.map(Change::of).into_iter().collect();
                     s.asking = Some(Asking::of(kinds, what.clone(), code.clone(), Answer::AllowAlways));
                     s.rev += 1;
@@ -1600,7 +1552,7 @@ impl Agent {
     fn take_in(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         // (no file is read for this while the vault stays the same: what another running
         // app changed is read before anything is decided by it — `call`, `run_python`,
-        // `classified`, `start`, `decide` — and, every `LOOK`, while the settings show it)
+        // `run_python`, `decide` — and, every `LOOK`, while the settings show it)
         self.allowed.at(core.vault.folder());
         if self.allowed.shown() && self.allowed_at.is_none_or(|at| now >= at) {
             self.allowed.follow(core.vault.folder());

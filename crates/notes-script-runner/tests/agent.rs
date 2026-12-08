@@ -20,16 +20,6 @@ static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// A bound for a test that would hang otherwise: no test depends on how long anything takes.
 const PATIENCE: Duration = Duration::from_secs(120);
 
-/// What the model that classifies answers for a piece of code.
-enum Class {
-    /// these kinds of change
-    Is(&'static [&'static str]),
-    /// something that is no classification
-    Unreadable,
-    /// it is not asked: every kind is allowed already
-    NotAsked,
-}
-
 /// A vault for one test with the app, its scripts and its agent on it, gone again at its end.
 struct App {
     root: PathBuf,
@@ -41,8 +31,8 @@ struct App {
 impl App {
     /// The app on a vault with two notes and a script, its agent talking to a model that
     /// runs each of `codes` with `run_python` in a turn of its own and answers "Done."
-    /// after each; asked what a code changes, it answers the class given with it.
-    fn new(name: &str, codes: &[(&str, Class)]) -> App {
+    /// after each.
+    fn new(name: &str, codes: &[&str]) -> App {
         let serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = notes_core::test_hooks::temp_dir().join(format!("nv-agent-python-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -60,13 +50,8 @@ impl App {
         *core.vault.watch_mut() = None; // (only the test and its code change the vault)
 
         let mut replies = vec![];
-        for (code, class) in codes {
+        for code in codes {
             replies.push(Reply::stream(openai::open() + &openai::call(0, "call_1", "run_python", &json!({"code": code})) + &openai::close("tool_calls", 50, 5)));
-            match class {
-                Class::Is(kinds) => replies.push(Reply::Json(200, openai::whole(&json!({"changes": kinds}).to_string()))),
-                Class::Unreadable => replies.push(Reply::Json(200, openai::whole("I would rather not say."))),
-                Class::NotAsked => {}
-            }
             replies.push(Reply::stream(openai::open() + &openai::text("Done.") + &openai::close("stop", 60, 2)));
         }
         let stub = Stub::start(replies);
@@ -136,26 +121,17 @@ impl Drop for App {
     }
 }
 
-/// Before code runs, the model is asked in a request of its own what the code changes: it
-/// is sent the code and nothing of the conversation. Code found to only read runs without
-/// a question; code that fails gives its traceback, as an error the model goes on from.
+/// Code that only reads runs without a question, and nothing but the turn itself is asked
+/// of the model; code that fails gives its traceback, as an error the model goes on from.
 #[test]
-fn python_is_classified_and_runs_without_asking_where_it_only_reads() {
+fn python_runs_without_asking_where_it_only_reads() {
     let reads = "import vault\nprint(vault.notes())\nprint(len(vault.read('Plan.md')))\n";
-    let mut app = App::new("reads", &[(reads, Class::Is(&[])), ("import vault\nprint('before')\nprint(1 / 0)\n", Class::Is(&[])), ("x = 1\n", Class::Is(&[]))]);
+    let mut app = App::new("reads", &[reads, "import vault\nprint('before')\nprint(1 / 0)\n", "x = 1\n"]);
     app.go();
     assert_eq!(app.last(), Ok("['Ideas.md', 'Plan.md']\n18\n".to_string()));
     assert_eq!((app.agent().session.state.clone(), app.agent().session.items.last()), (State::Idle, Some(&Item::Text("Done.".into()))));
     assert!(app.nothing_runs());
-
-    // the classification was asked for between the two requests of the turn, on its own
-    let asked = app.stub.asked();
-    assert_eq!(asked.len(), 3);
-    let classify = &asked[1].body;
-    assert!(classify.get("tools").is_none() && classify.get("stream").is_none_or(|s| s == false), "{classify}");
-    let sent = classify["messages"].to_string();
-    assert!(sent.contains("You classify Python code") && sent.contains("print(vault.notes())"), "{sent}");
-    assert!(!sent.contains("Go on.") && !sent.contains("You are the assistant"), "nothing of the conversation is sent with it: {sent}");
+    assert_eq!(app.stub.asked().len(), 2, "the call, and what it gave");
 
     app.go();
     let failed = app.last().unwrap_err();
@@ -167,24 +143,27 @@ fn python_is_classified_and_runs_without_asking_where_it_only_reads() {
     assert!(app.nothing_runs());
 }
 
-/// Code found to change the vault is asked for before it runs, by the kinds of change it
-/// makes, with the code shown. Rejected, it does not run; allowed, it runs without another
-/// question; and what is allowed for the session is allowed by kind, not for all code.
+/// Code is stopped by the sandbox at the first change of a kind that is not allowed, and
+/// the user is asked for that kind, with the code shown. Rejected, the call fails; allowed,
+/// the code runs on; and what is allowed for the session is allowed by kind, not for all
+/// code.
 #[test]
 fn python_is_asked_for_by_the_kinds_of_change_it_makes() {
     let note = "import vault\nvault.append('Ideas.md', 'more\\n')\nprint(vault.read('Ideas.md'))\n";
     let both = "import vault\nvault.append('Ideas.md', 'again\\n')\nvault.trash('Plan.md')\nprint(vault.notes())\n";
-    let mut app = App::new("kinds", &[(note, Class::Is(&["notes"])), (note, Class::Is(&["notes"])), (note, Class::Is(&["notes"])), (both, Class::Is(&["notes", "delete"])), (both, Class::Is(&["delete", "notes"]))]);
+    let mut app = App::new("kinds", &[note, note, note, both, both]);
 
-    // asked before anything runs; rejected: it never runs, and the model is told
+    // asked at the call; rejected: the change is not made, and the model is told
     app.go();
     let asking = app.agent().session.asking.clone().expect("the change is asked for");
-    assert_eq!((asking.kinds.as_slice(), asking.what.as_str(), asking.detail.as_str()), ([Change::PythonNotes].as_slice(), "Run Python that will: create or change notes", note));
-    assert!(app.agent().running() && app.nothing_runs());
+    assert_eq!((asking.kinds.as_slice(), asking.detail.as_str()), ([Change::PythonNotes].as_slice(), note));
+    assert!(asking.what.contains("Ideas.md"), "{}", asking.what);
+    assert!(app.agent().running() && !app.nothing_runs());
     app.decide(Answer::Reject);
-    assert!(app.last().unwrap_err().contains("did not allow"));
+    assert!(app.last().unwrap_err().contains("PermissionError"), "{:?}", app.last());
     assert_eq!(app.disk("Ideas.md").as_deref(), Some("An idea.\n"));
     assert_eq!(app.agent().session.state, State::Idle);
+    assert!(app.nothing_runs());
 
     // allowed once: it runs through, and the next code of the kind is asked for again
     app.go();
@@ -197,58 +176,58 @@ fn python_is_asked_for_by_the_kinds_of_change_it_makes() {
 
     // notes are allowed for the session now: code that also trashes is asked for that alone
     app.go();
-    let asking = app.agent().session.asking.clone().expect("the trash is asked for");
-    assert_eq!((asking.kinds.as_slice(), asking.what.as_str()), ([Change::PythonDelete].as_slice(), "Run Python that will: trash or merge files"));
+    assert_eq!(app.asked_for(), [Change::PythonDelete]);
     app.decide(Answer::Reject);
-    assert!(app.disk("Plan.md").is_some() && app.disk("Ideas.md").as_deref() == Some("An idea.\nmore\nmore\n"), "rejected: nothing of it ran");
+    assert!(app.last().unwrap_err().contains("PermissionError"), "{:?}", app.last());
+    assert!(app.disk("Plan.md").is_some() && app.disk("Ideas.md").as_deref() == Some("An idea.\nmore\nmore\nagain\n"), "the note was allowed, the trash was not");
     app.go();
     app.decide(Answer::Allow);
     assert_eq!(app.last(), Ok("['Ideas.md']\n".to_string()));
     assert!(app.disk("Plan.md").is_none() && app.nothing_runs());
 }
 
-/// Code runs with the kinds of change the user was asked about for it and said yes to, and
-/// with what is allowed at the moment it starts: a kind that was allowed when they were
-/// asked (so the question did not name it) and was taken back since, in another running
-/// app, is asked for at the call like any other.
+/// Code runs with what is allowed at the moment it starts: a kind that is always allowed is
+/// not asked for, and one that was taken back since, in another running app, is asked for
+/// like any other. Code that catches the refusal goes on without the change.
 #[test]
-fn python_runs_with_what_was_said_yes_to_and_what_is_still_allowed() {
+fn python_runs_with_what_is_allowed_when_it_starts() {
     let code = "import vault\nvault.rename('Plan.md', 'Later')\nvault.append('Ideas.md', 'x\\n')\nprint('done')\n";
-    let mut app = App::new("still-allowed", &[(code, Class::Is(&["notes", "move"])), (code, Class::Is(&["notes", "move"]))]);
+    let quiet = "import vault\ntry:\n    vault.trash('Ideas.md')\nexcept PermissionError as e:\n    print('refused:', e)\n";
+    let mut app = App::new("still-allowed", &[code, code, quiet]);
     with_agent(&mut app.core, |agent, core| agent.set_always(core, Change::PythonNotes, true)).unwrap().unwrap();
 
     // notes are always allowed: the question is about the move alone
     app.go();
     assert_eq!(app.asked_for(), [Change::PythonMove]);
-    // taken back elsewhere while the question stands (the other app writes the file)
-    fs::write(app.root.join("data/agent-allowed.json"), "{}\n").unwrap();
     app.decide(Answer::Allow);
-    assert_eq!(app.asked_for(), [Change::PythonNotes], "the note is asked for on its own: {:?}", app.agent().session.items.last());
-    assert_eq!((app.disk("Later.md").is_some(), app.disk("Ideas.md").as_deref()), (true, Some("An idea.\n")), "the move was allowed, the note waits");
-    app.decide(Answer::Reject);
-    assert!(app.last().unwrap_err().contains("PermissionError"), "{:?}", app.last());
-    assert_eq!(app.disk("Ideas.md").as_deref(), Some("An idea.\n"));
+    assert_eq!((app.last(), app.disk("Ideas.md").as_deref()), (Ok("done\n".to_string()), Some("An idea.\nx\n")));
 
-    // and where nothing was taken back, the yes to the move is all it needs
+    // taken back elsewhere (the other app writes the file): the note is asked for too
     fs::rename(app.root.join("V/Later.md"), app.root.join("V/Plan.md")).unwrap();
     app.core.rescan(&mut ());
-    with_agent(&mut app.core, |agent, core| agent.set_always(core, Change::PythonNotes, true)).unwrap().unwrap();
+    fs::write(app.root.join("data/agent-allowed.json"), "{}\n").unwrap();
     app.go();
     assert_eq!(app.asked_for(), [Change::PythonMove]);
     app.decide(Answer::Allow);
-    assert_eq!((app.last(), app.disk("Ideas.md").as_deref()), (Ok("done\n".to_string()), Some("An idea.\nx\n")));
+    assert_eq!(app.asked_for(), [Change::PythonNotes], "the note is asked for on its own: {:?}", app.agent().session.items.last());
+    assert_eq!((app.disk("Later.md").is_some(), app.disk("Ideas.md").as_deref()), (true, Some("An idea.\nx\n")), "the move was allowed, the note waits");
+    app.decide(Answer::Reject);
+    assert!(app.last().unwrap_err().contains("PermissionError"), "{:?}", app.last());
+    assert_eq!(app.disk("Ideas.md").as_deref(), Some("An idea.\nx\n"));
+
+    // a refusal the code catches is no failure of the call
+    app.go();
+    assert_eq!(app.asked_for(), [Change::PythonDelete]);
+    app.decide(Answer::Reject);
+    assert_eq!(app.last(), Ok("refused: the user did not allow trash()\n".to_string()));
+    assert!(app.disk("Ideas.md").is_some());
 }
 
-/// The classification is a help to ask well, not what the vault's safety rests on: code
-/// that changes what it was not found to change is stopped at that call by the sandbox, and
-/// the user is asked for that kind of change. So is code whose classification failed.
+/// A script is a kind of its own: code that may change notes is asked before it writes one.
 #[test]
-fn python_is_held_to_what_it_was_found_to_change() {
+fn python_is_asked_before_it_writes_a_script() {
     let script = "import vault\nvault.append('Ideas.md', 'x\\n')\nvault.write('Scripts/tidy.py', 'import vault\\nvault.trash(\"Plan.md\")\\n')\nprint('written')\n";
-    let quiet = "import vault\ntry:\n    vault.trash('Ideas.md')\nexcept PermissionError as e:\n    print('refused:', e)\n";
-    let mut app = App::new("held", &[(script, Class::Is(&["notes"])), (quiet, Class::Is(&[])), (quiet, Class::Unreadable)]);
-
-    // found to change notes; it also writes a script: asked for at that call, as that kind
+    let mut app = App::new("held", &[script]);
     app.go();
     assert_eq!(app.asked_for(), [Change::PythonNotes]);
     app.decide(Answer::AllowSession);
@@ -259,29 +238,14 @@ fn python_is_held_to_what_it_was_found_to_change() {
     app.decide(Answer::Reject);
     assert!(app.last().unwrap_err().contains("PermissionError"), "{:?}", app.last());
     assert_eq!(app.disk("Scripts/tidy.py").as_deref(), Some("print('tidy')\n"));
-
-    // found to only read, and it trashes: asked at the call, and refused there
-    app.go();
-    assert_eq!(app.asked_for(), [Change::PythonDelete]);
-    assert!(app.disk("Ideas.md").is_some());
-    app.decide(Answer::Reject);
-    assert_eq!(app.last(), Ok("refused: the user did not allow trash()\n".to_string()));
-
-    // no classification to be had: nothing is assumed of the code, and it is asked at the call
-    app.go();
-    assert_eq!(app.asked_for(), [Change::PythonDelete]);
-    app.decide(Answer::Allow);
-    assert!(app.disk("Ideas.md").is_none());
-    assert_eq!(app.last(), Ok("(The code ran, and printed nothing.)\n".to_string()));
 }
 
-/// Where every kind of change is allowed already, nothing is classified; what the code asks
-/// the user is asked in the session, and answered there; and a turn that is stopped ends
-/// the code it ran.
+/// What the code asks the user is asked in the session, and answered there; and a turn that
+/// is stopped ends the code it ran.
 #[test]
 fn python_asks_the_user_and_ends_with_its_turn() {
     let ask = "import vault\ncolour = vault.pick('Which colour?', ['Red', 'Blue'])\nvault.create('Colour.md', colour)\nprint('picked', colour)\n";
-    let mut app = App::new("asks", &[(ask, Class::NotAsked), (ask, Class::NotAsked)]);
+    let mut app = App::new("asks", &[ask, ask]);
     for kind in [Change::PythonNotes, Change::PythonFiles, Change::PythonScripts, Change::PythonMove, Change::PythonDelete] {
         with_agent(&mut app.core, |agent, core| agent.set_always(core, kind, true)).unwrap().unwrap();
     }
@@ -293,7 +257,6 @@ fn python_asks_the_user_and_ends_with_its_turn() {
     app.settle();
     assert_eq!((app.last(), app.disk("Colour.md").as_deref()), (Ok("picked Blue\n".to_string()), Some("Blue")));
     assert!(app.agent().session.input.is_none() && app.agent().session.asking.is_none());
-    assert_eq!(app.stub.asked().len(), 2, "nothing was classified");
 
     app.go();
     assert!(app.agent().session.input.is_some() && !app.nothing_runs());
