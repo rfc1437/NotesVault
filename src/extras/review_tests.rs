@@ -1,10 +1,10 @@
 use super::*;
 // the hooks of the core's file operations and parsers, where the tests set them
-pub(crate) use notes_core::test_hooks::{AFTER_MOVE_UNLINK, AFTER_PUBLICATION, AT_PUBLICATION, BASE_INDEX_ROWS, BEFORE_MOVE_UNLINK, BEFORE_NEW_FILE, BEFORE_VAULT_WRITE, COPY_BYTES, DENY_DRAFT_MOVE, DENY_STAGE, DENY_WATCH, MAX_COPY_READ, MOVE_BACKEND, NODE_VISITS, NOTE_VISITS, SANDBOX_DIR, SHORT_COPY, SNAP_SECOND, UNLINK_ACTION, YAML_PARSES};
-pub(crate) use notes_core::test_hooks::{AFTER_RENAME, AFTER_TRASH_MOVE, BEFORE_MERGE_REPLACE, BEFORE_RENAME, BEFORE_TRASH_MOVE, OBSERVE_CLAIM};
+pub(crate) use notes_core::test_hooks::{AFTER_MOVE_UNLINK, BASE_INDEX_ROWS, BEFORE_MOVE_UNLINK, BEFORE_NEW_FILE, BEFORE_VAULT_WRITE, COPY_BYTES, DENY_SAVE, DENY_WATCH, MAX_COPY_READ, MOVE_BACKEND, NODE_VISITS, NOTE_VISITS, SANDBOX_DIR, SHORT_COPY, SNAP_SECOND, UNLINK_ACTION, YAML_PARSES};
+pub(crate) use notes_core::test_hooks::{AFTER_RENAME, AFTER_TRASH_MOVE, BEFORE_MERGE_REPLACE, BEFORE_RENAME, BEFORE_TRASH_MOVE};
 // (set by Unix tests alone: on Windows they would be imported for nothing)
 #[cfg(unix)]
-pub(crate) use notes_core::test_hooks::{AFTER_COPY_PLACED, COPY_ATTEMPT, DENY_COPY_MODE, DENY_READ};
+pub(crate) use notes_core::test_hooks::{AFTER_COPY_PLACED, COPY_ATTEMPT, DENY_COPY_MODE};
 
 thread_local! {
     pub(crate) static AUTOSAVE_NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
@@ -325,7 +325,7 @@ mod workflows;
 
 mod merge_and_move;
 
-mod stage_recovery;
+mod merge_and_trash;
 
 mod settings_paths;
 

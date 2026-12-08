@@ -774,26 +774,17 @@ fn uses_lfs(at: &Path) -> bool {
 
 /// Whether the commit of all of the vault leaves `path` of the worktree in `root` alone,
 /// and the status tells nothing of it, so that the two agree — as far as the folders say:
-/// - what is in a folder the app made beside a file while saving it (a stage folder, told
-///   by its name and the record in it: `notes_core::stage::is_ours`), which is taken away
-///   again and is no file of the vault. A file or folder a user gave such a name is theirs.
-/// - a repository of its own inside this one (a folder with a `.git`), and what is in it:
-///   that is committed there (submodules are not for this version).
+/// a repository of its own inside this one (a folder with a `.git`), and what is in it,
+/// which is committed there (submodules are not for this version).
 ///
 /// The vault's `.trash` and `.obsidian` are files like any other: whether they are committed
 /// is said by the `.gitignore` of the vault.
 fn left_alone(root: &Path, path: &Path) -> bool {
     let mut at = root.to_path_buf();
-    let mut parts = path.components().peekable();
-    while let Some(part) = parts.next() {
+    path.components().any(|part| {
         at.push(part);
-        // (a file is no folder of the app's, whatever it is called)
-        let stage = parts.peek().is_some() && part.as_os_str().to_str().is_some_and(notes_core::fs::is_stage_name) && notes_core::stage::is_ours(&at);
-        if stage || at.join(".git").exists() {
-            return true;
-        }
-    }
-    false
+        at.join(".git").exists()
+    })
 }
 
 /// A failure of git as it is told: another program holding the index as that, what else it

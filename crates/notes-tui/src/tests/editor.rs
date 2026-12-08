@@ -228,9 +228,9 @@ fn an_unreadable_note_cannot_be_edited() {
 fn a_failed_save_keeps_the_edit() {
     let (d, mut app) = app("ed-fail", NOTES, 80, 12);
     typ(&mut app, "eAx<Esc>");
-    notes_core::test_hooks::DENY_STAGE.set(true);
+    notes_core::test_hooks::DENY_SAVE.set(true);
     typ(&mut app, "<C-s>");
-    notes_core::test_hooks::DENY_STAGE.set(false);
+    notes_core::test_hooks::DENY_SAVE.set(false);
     let m = app.msg.clone().expect("the error");
     assert!(m.error && m.file.as_deref() == Some(Path::new("Welcome.md")), "{m:?}");
     assert!(screen(&app).lines().last().unwrap().starts_with(" NORMAL  ● unsaved"));

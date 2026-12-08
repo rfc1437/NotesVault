@@ -3,7 +3,6 @@
 //! and unique notes and templates, snapshots, recovery, attachments.
 use super::*;
 use crate::clock::TEST_NOW;
-use crate::stage::Stage;
 use crate::test_hooks::SNAP_SECOND;
 
 fn disk(dir: &Dir, rel: &str) -> String {
@@ -130,7 +129,7 @@ fn trash_takes_a_free_name_there_and_waits_for_a_pending_edit() {
     // an edit that waits is not in the file: the file stays
     v.set_text(Path::new("M.md"), "typed".into());
     v.conflicts_mut().push("M.md".into());
-    let (at, fx) = v.to_trash(Path::new("M.md"), None, &mut ());
+    let (at, fx) = v.to_trash(Path::new("M.md"), &mut ());
     assert!(at.is_none() && errors(&fx).len() == 1);
     assert_eq!(disk(&dir, "M.md"), "m");
     forget_snapshots(&v);
@@ -251,23 +250,6 @@ fn a_saved_note_is_snapshotted_listed_and_restored() {
     let _ = v.flush(&mut ());
     assert_eq!(v.snapshots(n).len(), 2);
     SNAP_SECOND.set(None);
-    forget_snapshots(&v);
-}
-
-#[test]
-fn a_save_cut_short_is_recovered_as_a_draft_when_the_vault_is_opened() {
-    let dir = Dir::new("c-recover", &[("N.md", "on disk")]);
-    let mut stage = Stage::new(&dir.0.join("N.md"), "staged").unwrap();
-    drop(stage.lock_mut().take());
-    let staged = stage.dir().to_path_buf();
-    std::mem::forget(stage); // as a program that ended leaves it
-    let mut v = Vault::default();
-    let (opened, fx) = v.open_folder(dir.0.clone(), || {}, &mut ());
-    assert!(opened && errors(&fx).is_empty(), "{fx:?}");
-    assert!(matches!(fx.last(), Some(Effect::Opened { first: Some(_) })));
-    assert!(!staged.exists());
-    assert_eq!(disk(&dir, "N.md"), "on disk");
-    assert_eq!(disk(&dir, "N (unsaved draft).md"), "staged");
     forget_snapshots(&v);
 }
 
@@ -473,65 +455,6 @@ fn a_long_path_is_snapshotted_only_into_a_folder_that_says_it_is_its_own() {
     forget_snapshots(&v);
 }
 
-/// A save that was cut short, whose text can get no draft next to its file (the folder
-/// takes no new file): it goes to the snapshots of the file, and leaves the folder of the
-/// save only for a copy there that the file recovery finds for the file and reads. Where
-/// the folder of the snapshots takes files and cannot be listed, nothing is written into it
-/// and the text stays where it is, however often the vault is looked at; where it can be
-/// listed there is one snapshot of the text, also after the vault was looked at again
-/// while the text could still not leave.
-#[cfg(unix)]
-#[test]
-fn a_save_cut_short_goes_to_the_snapshots_only_where_the_file_recovery_finds_it() {
-    use crate::snapshots::read_snap;
-    use std::os::unix::fs::PermissionsExt;
-    let dir = Dir::new("c-recover-snap", &[("Sub/N.md", "on disk")]);
-    let n = Path::new("Sub/N.md");
-    let mut stage = Stage::new(&dir.0.join(n), "staged").unwrap();
-    drop(stage.lock_mut().take());
-    let staged = stage.dir().join("new");
-    std::mem::forget(stage); // as a program that ended leaves it
-    let mut v = opened(&dir);
-    let (sub, folder) = (dir.0.join("Sub"), v.snap_dir(n).unwrap());
-    fs::create_dir_all(&folder).unwrap();
-    let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
-    mode(&sub, 0o555);
-    mode(&folder, 0o300);
-    // (a user no permission stops writes the draft and lists the folder: what is asserted
-    // is what goes with what such a user can do, seen here)
-    let (drafts, listed) = (fs::write(sub.join("probe"), "").is_ok(), fs::read_dir(&folder).is_ok());
-    let _ = fs::remove_file(sub.join("probe"));
-    let snaps = |folder: &Path| -> Vec<String> { held_in(folder).into_iter().map(|(name, _)| name).collect() };
-    for round in 0..2 {
-        v.rescan();
-        v.recover(&mut ());
-        mode(&folder, 0o755);
-        if drafts {
-            assert_eq!((disk(&dir, "Sub/N (unsaved draft).md").as_str(), staged.exists()), ("staged", false), "{round}");
-        } else if listed {
-            assert_eq!(snaps(&folder).len(), 1, "{round}");
-        } else {
-            assert_eq!((snaps(&folder), fs::read_to_string(&staged).unwrap().as_str()), (vec![], "staged"), "written where no one would find it ({round})");
-        }
-        mode(&folder, 0o300);
-    }
-    mode(&folder, 0o755);
-    if !drafts {
-        // it can be listed: one snapshot, found for the file and read, however often asked
-        for round in 0..2 {
-            v.rescan();
-            v.recover(&mut ());
-            let files = v.snapshot_files();
-            assert!(matches!(&files[..], [e] if e.dests == [n] && !e.legacy && e.dirs == [folder.clone()]), "{round}: {files:?}");
-            let kept = v.snapshots(n);
-            assert_eq!((kept.len(), read_snap(&kept[0].path).unwrap().as_str()), (1, "staged"), "{round}");
-        }
-    }
-    mode(&sub, 0o755);
-    assert_eq!(disk(&dir, "Sub/N.md"), "on disk");
-    forget_snapshots(&v);
-}
-
 /// The one who writes a snapshot and the one who lists them need not agree whose folder it
 /// is: an edit's only copy is kept (`snap_kept`) under the names the list reads back as its
 /// file, and nowhere else. A name of the usual kind and a shortened one that says its note
@@ -568,110 +491,6 @@ fn a_copy_is_kept_with_the_snapshots_only_under_a_name_the_file_recovery_reads_b
         assert_eq!(v.snap_kept(rel, b"typed"), None, "{rel:?}");
         assert_eq!(held_in(&folder).len(), 1, "{rel:?}");
     }
-    forget_snapshots(&v);
-}
-
-/// A save that was cut short leaves its text as a draft only where the file tree shows the
-/// draft: into a folder that takes files and cannot be listed none is moved (it would stand
-/// there unseen, and the staged text would be gone from where it is found again). The text
-/// goes to the snapshots, which the file recovery lists for the file; where those cannot be
-/// listed either, it stays where it is, however often the vault is looked at.
-#[cfg(unix)]
-#[test]
-fn a_save_cut_short_leaves_no_draft_in_a_folder_that_is_not_listed() {
-    use crate::snapshots::read_snap;
-    use std::os::unix::fs::PermissionsExt;
-    let dir = Dir::new("c-recover-unlisted", &[("Sub/N.md", "on disk")]);
-    let n = Path::new("Sub/N.md");
-    let mut stage = Stage::new(&dir.0.join(n), "staged").unwrap();
-    drop(stage.lock_mut().take());
-    let staged = stage.dir().join("new");
-    std::mem::forget(stage); // as a program that ended leaves it
-    let mut v = opened(&dir); // (the scan found the stage: the folder could be listed then)
-    let (sub, folder) = (dir.0.join("Sub"), v.snap_dir(n).unwrap());
-    fs::create_dir_all(&folder).unwrap();
-    let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
-    let names = |p: &Path| -> Vec<String> { held_in(p).into_iter().map(|(name, _)| name).filter(|name| !name.starts_with('.')).collect() };
-    mode(&sub, 0o300);
-    mode(&folder, 0o300);
-    // (a user who may read every folder lists both: then the draft is found, and is kept)
-    if fs::read_dir(&sub).is_err() && fs::read_dir(&folder).is_err() {
-        for round in 0..2 {
-            v.recover(&mut ());
-            mode(&sub, 0o755);
-            mode(&folder, 0o755);
-            assert_eq!(names(&sub), ["N.md"], "a draft where no one would find it ({round})");
-            assert_eq!((names(&folder), fs::read_to_string(&staged).unwrap().as_str()), (vec![], "staged"), "{round}");
-            v.rescan();
-            mode(&sub, 0o300);
-            mode(&folder, 0o300);
-        }
-        // the snapshots can be listed: the text is kept there, found for the file and read
-        mode(&folder, 0o755);
-        v.recover(&mut ());
-        mode(&sub, 0o755);
-        assert_eq!(names(&sub), ["N.md"]);
-        assert!(!staged.exists());
-        let files = v.snapshot_files();
-        assert!(matches!(&files[..], [e] if e.dests == [n] && !e.legacy && e.dirs == [folder.clone()]), "{files:?}");
-        let kept = v.snapshots(n);
-        assert_eq!((kept.len(), read_snap(&kept[0].path).unwrap().as_str()), (1, "staged"));
-    }
-    mode(&sub, 0o755);
-    mode(&folder, 0o755);
-    assert_eq!(disk(&dir, "Sub/N.md"), "on disk");
-    forget_snapshots(&v);
-}
-
-/// The staged text of a save that was cut short is the only copy there is of it, and stays
-/// where it is until a copy of it stands where it is found: it is not moved out to become
-/// the draft. A draft can be written and then be one no one finds (its folder is listed
-/// when the draft is asked for, and not any more once the draft stands in it), and the
-/// snapshots may take no copy that is found either: then nothing has a place yet, the
-/// staged text is still there, and the next look at the vault starts from it. The draft
-/// written before stands for the text once it is found, and no second one is made.
-#[cfg(unix)]
-#[test]
-fn a_save_cut_short_keeps_its_staged_text_until_a_copy_of_it_is_found() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = Dir::new("c-recover-retry", &[("Sub/N.md", "on disk")]);
-    let n = Path::new("Sub/N.md");
-    let mut stage = Stage::new(&dir.0.join(n), "staged").unwrap();
-    drop(stage.lock_mut().take());
-    let staged = stage.dir().join("new");
-    std::mem::forget(stage); // as a program that ended leaves it
-    let mut v = opened(&dir);
-    let (sub, folder) = (dir.0.join("Sub"), v.snap_dir(n).unwrap());
-    fs::create_dir_all(&folder).unwrap();
-    let mode = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
-    let names = |p: &Path| -> Vec<String> { held_in(p).into_iter().map(|(name, _)| name).filter(|name| !name.starts_with('.')).collect() };
-    mode(&folder, 0o300);
-    // (a user who may read every folder lists both whatever their mode: nothing to see here)
-    if fs::read_dir(&folder).is_err() {
-        // the folder of the file stops being listed at the moment the draft gets its name
-        crate::test_hooks::BEFORE_NEW_FILE.set(Some(|to: &Path| {
-            if to.to_string_lossy().contains("unsaved draft") {
-                fs::set_permissions(to.parent().unwrap(), fs::Permissions::from_mode(0o300)).unwrap();
-            }
-        }));
-        let fx = v.recover(&mut ());
-        crate::test_hooks::BEFORE_NEW_FILE.set(None);
-        assert!(fs::read_dir(&sub).is_err(), "the draft was not written as a copy");
-        mode(&sub, 0o755);
-        assert_eq!(fs::read_to_string(&staged).unwrap(), "staged", "the staged text left for a draft that did not count");
-        assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("An interrupted save was left as it is"))), "{fx:?}");
-        mode(&folder, 0o755);
-        assert_eq!((names(&sub), names(&folder)), (vec!["N (unsaved draft).md".to_string(), "N.md".to_string()], vec![]));
-        mode(&folder, 0o300);
-        // looked at again: the draft is found by now, stands for the text, and the staged text goes
-        v.rescan();
-        let fx = v.recover(&mut ());
-        assert!(errors(&fx).is_empty(), "{fx:?}");
-        assert!(!staged.exists());
-        assert_eq!((names(&sub), disk(&dir, "Sub/N (unsaved draft).md").as_str()), (vec!["N (unsaved draft).md".to_string(), "N.md".to_string()], "staged"));
-    }
-    mode(&folder, 0o755);
-    assert_eq!(disk(&dir, "Sub/N.md"), "on disk");
     forget_snapshots(&v);
 }
 

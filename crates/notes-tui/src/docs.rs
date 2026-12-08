@@ -3,8 +3,7 @@
 //! a canvas and the links in its text cards follow a file that is renamed, moved or merged
 //! into another note (`Vault::recard`). Such a change is made in the document held here and saved from it like
 //! any edit: tried again when the write fails, asked about when another program changed the
-//! file meanwhile, kept as a draft when the app is left before it is on disk, and made again
-//! from the record of a merge that was cut short. A frontend that holds nothing (`()`) would
+//! file meanwhile, and kept as a draft when the app is left before it is on disk. A frontend that holds nothing (`()`) would
 //! lose it.
 //!
 //! Bases are not held: the terminal shows them from their file and nothing changes them here.

@@ -224,7 +224,7 @@ fn snapshot_swapped_while_listed_is_not_followed() {
 
     // a pipe no one writes to: the page is drawn, not waited for
     fs::remove_file(&snap).unwrap();
-    assert!(notes_core::test_hooks::output(std::process::Command::new("mkfifo").arg(&snap)).unwrap().status.success());
+    assert!(std::process::Command::new("mkfifo").arg(&snap).output().unwrap().status.success());
     assert!(!click_label(&ctx, i18n::tr("Restore"), |ui| app.recovery_ui(ui, &md::pal(false))));
     assert!(read_snap(&snap).is_err());
     // nor is it what the next snapshot is compared with, or a snapshot to remove

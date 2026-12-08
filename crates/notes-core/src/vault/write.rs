@@ -8,7 +8,6 @@ use super::*;
 use crate::canvas::file_reads;
 use crate::fs::read_text;
 use crate::md::{line_ending, unify};
-use crate::stage::{Published, put_back};
 use crate::watch::{Changes, SETTLE};
 
 /// An edit is saved once it is this old (see `Vault::save_due`).
@@ -228,10 +227,21 @@ fn failed(msg: &str, rel: &Path, why: impl std::fmt::Display) -> Effect {
 /// in one step (`fs::write_over`): at no moment is the name free or half a file under it,
 /// whatever ends the program. What the file holds is read right before; a change another
 /// program makes after that look is found by the watcher, as any other.
-fn publish(at: &Path, text: &str, expect: Option<&dyn Fn(&str) -> bool>, must_exist: bool) -> Published {
+/// What became of a save (`publish`).
+pub(super) enum Published {
+    /// the new text is in place
+    Done,
+    /// nothing was written: the file held something else than expected, or is gone, or
+    /// another program put one there at that moment. What is there is left as it was found.
+    Changed,
+    /// it could not be done; the file is as it was
+    Failed(String),
+}
+
+pub(super) fn publish(at: &Path, text: &str, expect: Option<&dyn Fn(&str) -> bool>, must_exist: bool) -> Published {
     use std::io::ErrorKind::{AlreadyExists, InvalidData, NotFound};
     #[cfg(any(test, feature = "test-hooks"))]
-    if crate::test_hooks::DENY_STAGE.get() {
+    if crate::test_hooks::DENY_SAVE.get() {
         return Published::Failed(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string());
     }
     match read_text(at) {
@@ -609,20 +619,6 @@ impl Vault {
         if self.known.contains_key(rel) {
             self.reload_doc(rel, text.to_string(), docs, fx); // an open canvas or base shows it
         }
-    }
-
-    /// Give a version that must not be lost a place where it is seen: next to the file at
-    /// `rel`, under a name of its own. Where it is now, relative to the vault.
-    pub fn keep_version(&self, rel: &Path, kept: &Path) -> PathBuf {
-        let v = self.dir().unwrap_or_default();
-        let folder = rel.parent().unwrap_or(Path::new(""));
-        let dest = self.spare(rel, "other version");
-        if put_back(kept, &v.join(&dest)).is_none() {
-            return dest;
-        }
-        // it stays in the stage folder
-        let inside = |p: &Path| p.file_name().map(PathBuf::from).unwrap_or_default();
-        folder.join(kept.parent().map(inside).unwrap_or_default()).join(inside(kept))
     }
 
     /// A free name next to the file at `rel` for another file of it: "Note (label).md". A

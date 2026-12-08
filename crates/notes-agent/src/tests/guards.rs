@@ -5,7 +5,7 @@
 use super::*;
 #[cfg(unix)]
 use notes_core::command::Command;
-use notes_core::test_hooks::{BEFORE_VAULT_WRITE, DENY_STAGE};
+use notes_core::test_hooks::{BEFORE_VAULT_WRITE, DENY_SAVE};
 use std::path::Path;
 
 fn disk(app: &App, file: &str) -> String {
@@ -91,9 +91,9 @@ fn a_note_that_is_not_on_disk_is_not_said_to_be_written() {
 
     // the file cannot be written: told, the text waits, and is saved once it can be
     let mut app = App::new("unsaved-failed");
-    DENY_STAGE.set(true);
+    DENY_SAVE.set(true);
     let (done, out) = write(&mut app, "new\n", FRUIT);
-    DENY_STAGE.set(false);
+    DENY_SAVE.set(false);
     assert!(done.unwrap_err().contains("not saved"));
     assert!(out.iter().any(|e| matches!(e, Effect::Error { file: Some(f), .. } if f == fruit)), "the frontend hears of it too: {out:?}");
     assert!(held(&app, "Fruit.md") == "new\n" && disk(&app, "Fruit.md") == FRUIT && app.core.vault.dirty().contains_key(fruit));
@@ -211,9 +211,9 @@ fn a_note_moved_away_after_the_edit_was_checked_is_not_made_anew() {
     // the save failed, the edit waits; the note is moved before the next try
     let mut app = App::new("note-moved-later");
     propose(&mut app, better.clone());
-    DENY_STAGE.set(true);
+    DENY_SAVE.set(true);
     let told = allow(&mut app);
-    DENY_STAGE.set(false);
+    DENY_SAVE.set(false);
     assert!(told.unwrap_err().contains("not saved") && app.core.vault.dirty().contains_key(fruit));
     std::fs::rename(app.root.join("V/Fruit.md"), app.root.join("V/Moved.md")).unwrap();
     let fx = app.core.flush(&mut ());
@@ -225,9 +225,9 @@ fn a_note_moved_away_after_the_edit_was_checked_is_not_made_anew() {
     // the user typed into it meanwhile: their text is not given up, and saved as ever
     let mut app = App::new("note-moved-typed");
     propose(&mut app, better);
-    DENY_STAGE.set(true);
+    DENY_SAVE.set(true);
     let _ = allow(&mut app);
-    DENY_STAGE.set(false);
+    DENY_SAVE.set(false);
     let typed = format!("{}\nTyped.\n", FRUIT.replace("fine too", "better"));
     app.core.vault.set_text(fruit, typed.clone());
     std::fs::rename(app.root.join("V/Fruit.md"), app.root.join("V/Moved.md")).unwrap();

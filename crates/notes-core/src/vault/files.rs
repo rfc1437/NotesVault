@@ -593,7 +593,7 @@ impl Vault {
     /// of its own there.
     pub fn trash(&mut self, rel: &Path, docs: &mut dyn Docs) -> Vec<Effect> {
         let mut fx = vec![];
-        if self.to_trash_into(rel, None, docs, &mut fx).is_some() {
+        if self.to_trash_into(rel, docs, &mut fx).is_some() {
             fx.push(Effect::StopEditing);
             // the rescan also drops what was held of an open canvas or base that went along
             self.refresh_into(docs, &mut fx);
@@ -603,17 +603,15 @@ impl Vault {
 
     /// The move to the trash itself: where the file is now, or `None` when it stays (the
     /// user is told). What is held of it in memory is still here; a rescan drops that.
-    /// `note` is told where the file goes before it goes there, and can still stop the move;
-    /// it is told again when that name was taken at the last moment and another one is tried.
-    pub fn to_trash(&mut self, rel: &Path, note: TrashNote<'_>, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
+    pub fn to_trash(&mut self, rel: &Path, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
         let mut fx = vec![];
-        let at = self.to_trash_into(rel, note, docs, &mut fx);
+        let at = self.to_trash_into(rel, docs, &mut fx);
         (at, fx)
     }
 
     // (named after `to_trash`, which it is the work of)
     #[allow(clippy::wrong_self_convention)]
-    pub(super) fn to_trash_into(&mut self, rel: &Path, note: TrashNote<'_>, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> Option<PathBuf> {
+    pub(super) fn to_trash_into(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> Option<PathBuf> {
         let rel = rel.to_path_buf();
         let v = self.dir()?;
         self.flush_into(docs, fx);
@@ -637,10 +635,6 @@ impl Vault {
             i += 1;
             if fs::symlink_metadata(&dest).is_ok() {
                 continue;
-            }
-            if let Some(Err(e)) = note.map(|note| note(&dest)) {
-                fx.push(failed("“{}” could not be moved to the trash.", &rel, e));
-                return None;
             }
             // a file that stays where it is keeps its unsaved edit and its conflict
             #[cfg(any(test, feature = "test-hooks"))]

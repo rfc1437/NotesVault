@@ -28,7 +28,6 @@ pub mod script;
 pub mod secrets;
 pub mod settings;
 pub mod snapshots;
-pub mod stage;
 pub mod sys;
 #[cfg(any(test, feature = "test-hooks"))]
 #[doc(hidden)]

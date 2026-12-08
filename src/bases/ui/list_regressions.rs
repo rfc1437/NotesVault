@@ -797,10 +797,10 @@ fn a_name_with_a_backslash_and_a_nested_note_are_two_notes_to_a_base() {
         app_frame(&mut app, &ctx, undo());
         assert_eq!([bytes(mine), bytes(other)], [was.clone(), untouched.clone()], "{mine:?}: undo");
         // a redo whose save fails is kept for this note and written when it can be
-        crate::extras::review_tests::DENY_STAGE.set(true);
+        crate::extras::review_tests::DENY_SAVE.set(true);
         app_frame(&mut app, &ctx, redo());
         assert_eq!([bytes(mine), bytes(other)], [was.clone(), untouched.clone()], "{mine:?}: the failed save");
-        crate::extras::review_tests::DENY_STAGE.set(false);
+        crate::extras::review_tests::DENY_SAVE.set(false);
         app.flush();
         assert_eq!([bytes(mine), bytes(other)], [edited, untouched.clone()], "{mine:?}: redo, saved again");
         app_frame(&mut app, &ctx, undo());
@@ -907,9 +907,9 @@ fn base_undo_and_redo_follow_a_renamed_note_and_a_moved_folder() {
     assert_eq!(history(&mut app), (1, 0));
     app_frame(&mut app, &ctx, undo());
     assert_eq!(all(), [was_old.clone(), was_in.clone(), other_old.clone(), other_in.clone()], "undo goes to the notes where they are now");
-    crate::extras::review_tests::DENY_STAGE.set(true);
+    crate::extras::review_tests::DENY_SAVE.set(true);
     app_frame(&mut app, &ctx, redo());
-    crate::extras::review_tests::DENY_STAGE.set(false);
+    crate::extras::review_tests::DENY_SAVE.set(false);
     assert_eq!(all(), [was_old.clone(), was_in.clone(), other_old.clone(), other_in.clone()]);
     app.flush();
     assert_eq!(all(), [set_old, set_in, other_old.clone(), other_in.clone()], "redo, saved at the second try");

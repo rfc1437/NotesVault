@@ -35,10 +35,6 @@ pub const LINKS: usize = 2;
 /// What a cache made from the notes and files was made from (see `Vault::made_from`).
 pub type Made = (u64, usize, usize);
 
-/// Told where a file goes before it is moved to the trash, and can still stop the move
-/// (`Vault::to_trash`).
-pub type TrashNote<'a> = Option<&'a dyn Fn(&Path) -> std::io::Result<()>>;
-
 /// How a link is written once files have moved, `None` for one that stays as it is
 /// (`Vault::retargeter`).
 type Retarget<'a> = Box<dyn Fn(&str) -> Option<String> + 'a>;
@@ -246,8 +242,6 @@ pub struct Vault {
     snapped: RefCell<HashMap<PathBuf, i64>>,
     /// counts the snapshots kept: what is shown of them is listed anew (`snaps_made`)
     snaps_made: std::cell::Cell<u64>,
-    /// stage folders the last scan found: of a save or merge that was cut short (see `recover`)
-    stages: Vec<PathBuf>,
     /// canvases held without a tab, for an edit made from outside them (their cards followed
     /// a move): they go again once that edit is on disk
     held: HashSet<PathBuf>,
@@ -313,7 +307,6 @@ impl Default for Vault {
             blind_due: Instant::now(),
             snapped: Default::default(),
             snaps_made: Default::default(),
-            stages: vec![],
             held: HashSet::new(),
             spares: vec![],
             aliases: vec![],
@@ -436,9 +429,8 @@ impl Vault {
         let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));
         let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.unreadable).into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
         self.unreadable = other;
-        self.stages.clear();
         let mut blind = vec![];
-        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut self.stages, &mut blind, &mut had);
+        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut blind, &mut had);
         // What could not be listed this time stays as it was last seen: its notes with their
         // text, its files and folders, and so their tabs and what is held of them.
         // The user is told once, and the folder is read again shortly (`retry_blind`).

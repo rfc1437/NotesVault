@@ -53,7 +53,7 @@ fn open_lists_notes_files_and_folders_in_order() {
     assert_eq!(v.note_at(Path::new("Sub/A.md")), Some(1));
     assert_eq!(v.note(Path::new("Sub/A.md")).map(|n| n.text.as_str()), Some("a"));
     assert!(v.note(Path::new("Gone.md")).is_none() && v.note(Path::new(".trash/Gone.md")).is_none());
-    assert!(v.unreadable.is_empty() && v.blind.is_empty() && v.stages.is_empty());
+    assert!(v.unreadable.is_empty() && v.blind.is_empty());
 }
 
 #[test]

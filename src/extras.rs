@@ -550,14 +550,6 @@ impl App {
         self.run_cmd(Command::MergeInto(target));
     }
 
-    /// Finish or undo what was cut short when the app last ran in this vault (`Vault::recover`).
-    #[cfg(test)]
-    // (the tests that use it are Unix ones)
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn recover(&mut self) {
-        self.run(|v, d| v.recover(d));
-    }
-
     /// Move the selected text of the open editor into a new note and link to it (`Command::Extract`).
     pub(crate) fn extract_selection(&mut self, ctx: &egui::Context) {
         let Some(rel) = self.current() else { return };

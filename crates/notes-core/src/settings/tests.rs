@@ -354,7 +354,7 @@ fn the_data_folder_is_the_shells_roaming_folder_whatever_appdata_says() {
             Some(dir) => cmd.env("APPDATA", dir),
             None => cmd.env_remove("APPDATA"),
         };
-        let out = crate::test_hooks::output(&mut cmd).unwrap();
+        let out = cmd.output().unwrap();
         assert!(out.status.success(), "{appdata:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{}", String::from_utf8_lossy(&out.stdout));
     }
@@ -550,7 +550,7 @@ fn programs_at_the_same_time_lose_no_change() {
     let held = lock(&d.0).unwrap();
     let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", "settings::tests::a_second_process_saves", "--test-threads=1"]).env(CHILD, &d.0).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    let mut child = crate::test_hooks::spawn(&mut cmd).unwrap();
+    let mut child = cmd.spawn().unwrap();
     let start = std::time::Instant::now();
     while !d.0.join("ready").exists() {
         assert!(start.elapsed() < std::time::Duration::from_secs(60) && child.try_wait().unwrap().is_none(), "the other process did not start");

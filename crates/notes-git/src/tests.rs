@@ -1326,7 +1326,7 @@ fn a_new_link_is_told_as_a_link() {
     std::os::unix::fs::symlink("Nowhere.md", dir.join("Broken.md")).unwrap();
     // (to a file of the same folder that git has, and that is as committed)
     std::os::unix::fs::symlink("Note.md", dir.join("Beside.md")).unwrap();
-    let pipe = notes_core::test_hooks::output(std::process::Command::new("mkfifo").arg(dir.join("Pipe.md"))).unwrap();
+    let pipe = std::process::Command::new("mkfifo").arg(dir.join("Pipe.md")).output().unwrap();
     assert!(pipe.status.success(), "{pipe:?}");
     app.read(&dir);
     assert_eq!(rows(&app.diff("Link.md", None)), ["@@ -0,0 +1 @@", "+-/1 ../Outside.md", "\\ No newline at end of file"]);
@@ -1428,25 +1428,12 @@ fn a_commit_holds_the_vault_as_it_is() {
     write(&dir, "Folder/New.md", "# New\n");
     write(&dir, "Ignored.md", "# Ignored\n");
     write(&dir, ".trash/Trashed.md", "# Trashed\n");
-    // a folder of the app's while it saves a file (kept here as a save that was cut short
-    // leaves it), and a repository of its own inside the vault
-    // (Not on Windows: the record of a save that is going on is locked, and there a
-    // locked file is read by nobody else — git cannot read the folder, and the repository
-    // is read again once the save is over, which is a moment. Kept open as it is here, it
-    // would never be read.)
-    let saving = cfg!(not(windows));
-    if saving {
-        std::mem::forget(notes_core::stage::Stage::new(&dir.join("Changed.md"), "being saved\n").unwrap());
-        assert!(dir.join(".Changed.md.saving/owner").is_file());
-    }
-    // what a user called so is theirs: a file, and a folder that is none of the app's
-    write(&dir, ".budget.saving", "a file of the user's\n");
-    write(&dir, ".plan.saving/Notes.md", "# In a folder of the user's\n");
+    // a repository of its own inside the vault
     Repository::init(dir.join("Inner")).unwrap();
     write(&dir, "Inner/Theirs.md", "# Theirs\n");
     notes_core::test_hooks::SNAP_SECOND.set(Some(1_700_000_000));
     let status = app.read(&dir);
-    let told = [(".budget.saving", Kind::Added), (".plan.saving/Notes.md", Kind::Added), (".trash/Trashed.md", Kind::Added), ("Changed.md", Kind::Modified), ("Folder/New.md", Kind::Added), ("Gone.md", Kind::Deleted), ("New name.md", Kind::Renamed)];
+    let told = [(".trash/Trashed.md", Kind::Added), ("Changed.md", Kind::Modified), ("Folder/New.md", Kind::Added), ("Gone.md", Kind::Deleted), ("New name.md", Kind::Renamed)];
     assert_eq!(changes(&status), told.map(|(rel, kind)| (rel.to_string(), kind)));
     assert_eq!(app.history("Changed.md").len(), 1);
 
@@ -1459,8 +1446,8 @@ fn a_commit_holds_the_vault_as_it_is() {
     assert_eq!((made.parent_count(), made.parent_id(0).unwrap(), repo.head().unwrap().target()), (1, first, Some(made.id())));
     assert_eq!(repo.head().unwrap().shorthand(), Ok("trunk"));
     // the commit is the vault as it is on disk, but for what is left alone
-    assert_eq!(committed_files(&repo, &id, ""), on_disk(&dir, &[".git", "Ignored.md", ".Changed.md.saving", "Inner"]));
-    assert!(dir.join("Ignored.md").exists() && dir.join("Inner/Theirs.md").exists() && dir.join(".Changed.md.saving/owner").exists() == saving);
+    assert_eq!(committed_files(&repo, &id, ""), on_disk(&dir, &[".git", "Ignored.md", "Inner"]));
+    assert!(dir.join("Ignored.md").exists() && dir.join("Inner/Theirs.md").exists());
     notes_core::test_hooks::SNAP_SECOND.set(None);
 }
 
@@ -1662,9 +1649,9 @@ fn a_commit_waits_for_who_makes_it() {
     assert!(matches!(app.outcome(), Outcome::NeedsIdentity { .. }));
     app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\nnot to be saved\n".into() });
     app.run(Command::GitIdentity { name: "Ann".into(), email: "ann@example.invalid".into() });
-    notes_core::test_hooks::DENY_STAGE.set(true);
+    notes_core::test_hooks::DENY_SAVE.set(true);
     let said = app.said();
-    notes_core::test_hooks::DENY_STAGE.set(false);
+    notes_core::test_hooks::DENY_SAVE.set(false);
     assert!(said.iter().any(|msg| msg.contains("could be saved")) && matches!(app.outcome(), Outcome::Failed(Doing::Commit, _)) && app.core.git_doing().is_none(), "{said:?} {:?}", app.outcome());
     assert_eq!(repo.head().unwrap().target().map(|id| id.to_string()), Some(id));
     // and an identity that is given with no commit waiting is written down, or refused
@@ -1687,9 +1674,9 @@ fn a_commit_saves_what_was_typed_first() {
     assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped\n".into() }), [""; 0]);
     assert!(app.core.vault.dirty().contains_key(Path::new("Note.md")) && std::fs::read_to_string(dir.join("Note.md")).unwrap() == "# Note\n");
     // it cannot be saved: no commit, and the user is told
-    notes_core::test_hooks::DENY_STAGE.set(true);
+    notes_core::test_hooks::DENY_SAVE.set(true);
     let said = app.commit("typed");
-    notes_core::test_hooks::DENY_STAGE.set(false);
+    notes_core::test_hooks::DENY_SAVE.set(false);
     assert!(said.iter().any(|msg| msg.contains("could be saved")) && app.core.git_doing().is_none(), "{said:?}");
     assert_eq!(repo.head().unwrap().target(), Some(first));
     // it can: saved, and committed
@@ -3638,13 +3625,13 @@ fn a_pull_does_not_merge_over_what_is_typed_while_it_fetches() {
     assert_eq!(app.run(Command::GitPull), [""; 0]);
     reached.recv().unwrap();
     assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped meanwhile\n".into() }), [""; 0]);
-    notes_core::test_hooks::DENY_STAGE.set(true);
+    notes_core::test_hooks::DENY_SAVE.set(true);
     go.send(()).unwrap();
     let mut said = vec![];
     while app.core.git_doing().is_some() {
         said.extend(app.said());
     }
-    notes_core::test_hooks::DENY_STAGE.set(false);
+    notes_core::test_hooks::DENY_SAVE.set(false);
     assert!(said.iter().any(|msg| msg.contains("could be saved")) && matches!(app.outcome(), Outcome::Failed(Doing::Pull, _)), "{said:?} {:?}", app.outcome());
     assert_eq!((repo.head().unwrap().target(), repo.refname_to_id("refs/remotes/origin/trunk").unwrap()), (Some(first), their), "fetched, and not merged");
     assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n");

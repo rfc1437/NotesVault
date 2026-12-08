@@ -11,9 +11,8 @@ Notes Vault adds only this:
 | In the vault | What it is |
 | --- | --- |
 | `.trash/` | Deleted files. See [Manage notes](manage-notes.md#delete). |
-| `Name (unsaved draft).md`, `Name (other version).md` | Text that could not be saved to its note, kept next to it. See [Saving](saving.md). |
+| `Name (unsaved draft).md` | Text that could not be saved to its note, kept next to it. See [Saving](saving.md). |
 | `.nv-….tmp` | A hidden file that exists only while a file is being saved. |
-| `.Name.saving` | A hidden folder that exists only while a note is merged into another one. |
 
 There is no settings folder in the vault. Notes Vault neither reads nor writes `.obsidian`.
 

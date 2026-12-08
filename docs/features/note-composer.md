@@ -19,8 +19,11 @@ What happens:
 - The open note moves to the [trash](../files/manage-notes.md#delete) of the vault.
 - The chosen note opens.
 
-A merge happens completely or not at all. It is refused while one of the two notes has unsaved
-changes or a [conflict](../files/saving.md#conflicts).
+A merge is refused while one of the two notes has unsaved changes or a
+[conflict](../files/saving.md#conflicts), or was changed by another program meanwhile. The
+chosen note is written first, and only then the open note goes to the trash and the links are
+changed. If the app or the machine stops in between, nothing is lost: at worst both notes
+are still there, or some links still point to the note in the trash.
 
 ## Extract a selection
 

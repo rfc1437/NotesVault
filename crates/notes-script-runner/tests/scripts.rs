@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// One test at a time: each starts a program of its own, which holds a copy of what the
-/// others have open for a moment (`notes_core::test_hooks::FORKS`).
+/// others have open for a moment.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What a frontend holds of the open scripts, and nothing else.
@@ -601,7 +601,7 @@ for bad in [lambda: vault.canvas_add("Out/Map.canvas"), lambda: vault.canvas_add
 /// file that is no note is left as it is, also where another program wrote it meanwhile.
 #[test]
 fn a_script_is_told_what_was_not_saved() {
-    use notes_core::test_hooks::DENY_STAGE;
+    use notes_core::test_hooks::DENY_SAVE;
     const CHANGES: &str = r#"import vault
 for change in [lambda: vault.write("Books/Dune.md", "new\n"), lambda: vault.append("Books/Emma.md", "more"), lambda: vault.set_property("Books/Ulysses.md", "status", "read"), lambda: vault.insert("Books/Emma.md", 0, "top"), lambda: vault.canvas_add("Board.canvas", text="second"), lambda: vault.add_view("Library.base", "Mine")]:
     try:
@@ -613,7 +613,7 @@ for change in [lambda: vault.write("Books/Dune.md", "new\n"), lambda: vault.appe
     // nothing can be written
     let mut app = App::new("unsaved", BOOKS);
     let before: Vec<String> = ["Books/Dune.md", "Books/Emma.md", "Books/Ulysses.md", "Board.canvas", "Library.base"].map(|f| app.disk(f)).into();
-    DENY_STAGE.set(true);
+    DENY_SAVE.set(true);
     let (out, state) = app.script("Scripts/changes.py", CHANGES);
     assert_eq!(state, State::Done, "{out}");
     let told: Vec<&str> = out.lines().collect();
@@ -623,7 +623,7 @@ for change in [lambda: vault.write("Books/Dune.md", "new\n"), lambda: vault.appe
     assert_eq!(told.len(), 6, "{out}");
     assert_eq!(Vec::from(["Books/Dune.md", "Books/Emma.md", "Books/Ulysses.md", "Board.canvas", "Library.base"].map(|f| app.disk(f))), before);
     // what was changed in the notes waits, and is saved once it can be; the other files are as they were
-    DENY_STAGE.set(false);
+    DENY_SAVE.set(false);
     let fx = app.core.flush(&mut app.docs);
     assert!(!fx.iter().any(|e| matches!(e, Effect::Error { .. })), "{fx:?}");
     assert!(app.disk("Books/Dune.md") == "new\n" && app.disk("Books/Emma.md").ends_with("more") && app.disk("Books/Ulysses.md").contains("status: read"));

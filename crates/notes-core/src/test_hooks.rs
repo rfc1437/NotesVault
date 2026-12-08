@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 
 /// What removes a file in place of `fs::remove_file` (`UNLINK_ACTION`).
 pub type Unlink = fn(&Path) -> std::io::Result<()>;
-/// What is shown each stage folder recovery claims (`OBSERVE_CLAIM`).
-pub type ClaimSeen = fn(&Path, &crate::stage::Claim);
 
 thread_local! {
     pub static MOVE_BACKEND: std::cell::Cell<Option<std::io::ErrorKind>> = const { std::cell::Cell::new(None) };
@@ -22,7 +20,6 @@ thread_local! {
     // A file system that refuses to set the permissions of a copy.
     pub static DENY_COPY_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub static SHORT_COPY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-    pub static DENY_DRAFT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // How often the front matter of a text was read (`props::parse`).
     pub static YAML_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static NOTE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -50,15 +47,9 @@ thread_local! {
     pub static SNAP_SECOND: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
     // A system that refuses to watch a folder.
     pub static DENY_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub static DENY_STAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    // One-shot external action after the last comparison, at the save or merge publication boundary.
-    pub static AFTER_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-    pub static AT_PUBLICATION: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-    // Called with each stage folder recovery claims, and what came of it (`Vault::recover`).
-    pub static OBSERVE_CLAIM: std::cell::Cell<Option<ClaimSeen>> = const { std::cell::Cell::new(None) };
-    // Files that recovery cannot read, as with a disk that does not answer.
-    pub static DENY_READ: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
-    // Called with the target of a merge just before its staged result takes its place.
+    // A disk that takes no save (`vault::write`).
+    pub static DENY_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Called with the target of a merge just before the merged text takes its place.
     pub static BEFORE_MERGE_REPLACE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // Called with the trash entry a file is about to be moved to, and once it is there.
     pub static BEFORE_TRASH_MOVE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
@@ -90,49 +81,6 @@ pub fn still() -> std::time::Instant {
 pub fn temp_dir() -> PathBuf {
     let temp = std::env::temp_dir();
     crate::vaults::real(&temp).unwrap_or(temp)
-}
-
-/// Held exclusively while a child process of a test lives (`spawn`, `output`), shared while
-/// the lock of a stage folder is tried (`stage::claim`): one for the whole process, not per
-/// thread. A child holds a copy of every file the process has open from its fork until its
-/// exec has closed them, so a lock one test let go meanwhile still looks held
-/// (`Claim::Live`) to that test's next claim, as if another program were running. Waiting
-/// for the spawn is not enough: it returns once the child has begun its exec, and the copies
-/// go a little later (measured: up to 9 ms for the test binary). When the child has ended,
-/// they are gone.
-pub static FORKS: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-/// A child of a test, and the gate (`FORKS`) it holds until it is dropped.
-pub struct Gated {
-    pub child: std::process::Child,
-    _gate: std::sync::RwLockWriteGuard<'static, ()>,
-}
-
-impl std::ops::Deref for Gated {
-    type Target = std::process::Child;
-    fn deref(&self) -> &std::process::Child {
-        &self.child
-    }
-}
-
-impl std::ops::DerefMut for Gated {
-    fn deref_mut(&mut self) -> &mut std::process::Child {
-        &mut self.child
-    }
-}
-
-/// `cmd` started under the gate (`FORKS`), which stays shut until the `Gated` is dropped
-/// (after `wait`): a test that starts a child does it through this or `output`.
-pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<Gated> {
-    let gate = FORKS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-    Ok(Gated { child: cmd.spawn()?, _gate: gate })
-}
-
-/// `cmd` run to its end under the gate, its output kept (as `Command::output`).
-pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
-    use std::process::Stdio;
-    let Gated { child, _gate } = spawn(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
-    child.wait_with_output()
 }
 
 /// Names the data folder for a test binary run as the other program of `Peer` (`settings_peer`).
@@ -187,9 +135,6 @@ impl Peer {
         }
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args(["--exact", test, "--test-threads=1"]).env(SETTINGS_PEER, dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        // under the gate of the forks until its exec is through (it is, once it has the lock):
-        // not for as long as it lives, which is while this program saves beside it
-        let gate = FORKS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut child = cmd.spawn().unwrap();
         let start = std::time::Instant::now();
         while !dir.join(PEER_READY).exists() {
@@ -197,7 +142,6 @@ impl Peer {
             assert!(start.elapsed() < std::time::Duration::from_secs(60), "the other program did not get the lock");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        drop(gate);
         Peer { child: Some(child), dir: dir.to_path_buf() }
     }
 
@@ -237,9 +181,6 @@ impl Drop for Peer {
         self.end();
     }
 }
-
-/// The record in a stage folder that says it is ours (`stage::Stage`).
-pub const OWNER: &str = crate::stage::OWNER;
 
 pub fn remove_move_source(path: &Path) -> std::io::Result<()> {
     UNLINK_ACTION.take().unwrap_or(|p| fs::remove_file(p))(path)

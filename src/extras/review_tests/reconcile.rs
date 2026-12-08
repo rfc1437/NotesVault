@@ -1,7 +1,7 @@
 //! Audit 6, 7: links and cards never pass over a note or canvas that cannot be read just
 //! now; a vault that cannot be read is not switched to; a folder that cannot be listed for a
 //! moment keeps what was seen of it.
-use super::stage_recovery::reopen;
+use super::merge_and_trash::reopen;
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
@@ -65,36 +65,10 @@ fn merge_waits_for_a_canvas_that_cannot_be_read() {
     assert_eq!(fs::read(v.0.join("Old.md")).unwrap(), b"source");
     assert_eq!(fs::read(v.0.join("T.md")).unwrap(), b"target");
     assert!(told(&mut app, "Board.canvas"));
-    assert!(!v.0.join(".T.md.saving").exists());
     mode(&board, 0o600);
     app.merge_into("T.md".into());
     assert!(!v.0.join("Old.md").exists() && app.error.is_none(), "{:?}", app.error);
     assert!(fs::read_to_string(&board).unwrap().contains("\"T.md\""));
-}
-
-#[test]
-fn an_interrupted_merge_keeps_its_record_until_every_card_and_link_is_made() {
-    for (file, old, new) in [("Board.canvas", "\"Old.md\"", "\"T.md\""), ("Ref.md", "[[Old]]", "[[T]]")] {
-        let (v, mut app) = Vault::open(&format!("unread-merge-recovery-{file}"), &[("Old.md", b"source"), ("T.md", b"target"), ("Ref.md", b"[[Old]]"), ("Board.canvas", CARD)]);
-        AFTER_PUBLICATION.set(Some(Box::new(|| std::panic::resume_unwind(Box::new(())))));
-        app.open("Old.md".into(), false);
-        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.merge_into("T.md".into()))).is_err());
-        let (unread, record) = (v.0.join(file), v.0.join(".T.md.saving"));
-        mode(&unread, 0o000);
-        // opened twice: what waits is not given up the second time either
-        for _ in 0..2 {
-            let mut app = reopen(&v.0);
-            assert!(told(&mut app, ".T.md.saving"), "{file}");
-            assert!(record.join("journal").is_file(), "{file}");
-        }
-        mode(&unread, 0o600);
-        assert!(fs::read_to_string(&unread).unwrap().contains(old), "{file}");
-        let app = reopen(&v.0);
-        assert!(app.error.is_none() && !record.exists(), "{file}: {:?}", app.error);
-        assert!(fs::read_to_string(&unread).unwrap().contains(new), "{file}");
-        assert!(fs::read_to_string(v.0.join("Board.canvas")).unwrap().contains("\"T.md\""));
-        assert_eq!(fs::read_to_string(v.0.join("Ref.md")).unwrap(), "[[T]]");
-    }
 }
 
 #[test]

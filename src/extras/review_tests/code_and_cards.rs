@@ -1,5 +1,5 @@
 use super::merge_and_move::{BOARD, assert_canvas_eq, board};
-use super::stage_recovery::reopen;
+use super::merge_and_trash::reopen;
 use super::*;
 
 /// A note as people write them: real links of every kind, and the same links spelled out as
@@ -111,10 +111,10 @@ fn merge_leaves_code_examples_and_retargets_cards_in_open_and_closed_canvases() 
     }
     assert_canvas_eq(&serde_json::to_value(&app.canvases[Path::new("Open.canvas")].doc).unwrap(), &expected);
     assert!(!app.canvases.contains_key(Path::new("Closed.canvas")), "a board without a tab is let go once its cards are saved");
-    assert!(app.core.vault.dirty().is_empty() && !vault.0.join(".Other.md.saving").exists(), "a whole merge leaves nothing behind");
+    assert!(app.core.vault.dirty().is_empty(), "a whole merge leaves nothing behind");
 }
 
-/// Whatever cut the merge short, opening the vault again finishes it, once.
+/// The merge is whole on disk, also for the vault opened again.
 fn assert_finished(vault: &Vault, mut expected: serde_json::Value) {
     for i in [0, 1] {
         expected["nodes"][i]["file"] = "Other.md".into();
@@ -125,7 +125,6 @@ fn assert_finished(vault: &Vault, mut expected: serde_json::Value) {
         assert_eq!(read(vault, "Other.md"), "other\n\nsource");
         assert_eq!(read(vault, "Refs.md"), "[[Other]] `[[Old]]`");
         assert!(!vault.0.join("Old.md").exists() && vault.0.join(".trash/Old.md").is_file());
-        assert!(!vault.0.join(".Other.md.saving").exists(), "the record goes once links and cards are on disk");
         assert!(app.core.vault.dirty().is_empty() && app.core.vault.conflicts().is_empty() && app.error.is_none(), "{:?}", app.error);
     }
 }
@@ -151,7 +150,7 @@ fn merge_with_blocked_board(name: &str, sync: bool) {
     assert!(path.is_dir(), "the board write was not reached");
     assert_eq!(read(&vault, "Other.md"), "other\n\nsource");
     assert_eq!(read(&vault, "Refs.md"), "[[Other]] `[[Old]]`");
-    assert!(vault.0.join(".Other.md.saving/journal").is_file(), "the record stays while a card is not on disk");
+    assert!(app.core.vault.dirty().contains_key(Path::new("Closed.canvas")), "the card is an edit that waits");
     fs::remove_dir(&path).unwrap();
     fs::rename(path.with_extension("backup"), &path).unwrap();
     let mut expected = board(BOARD);
@@ -159,49 +158,25 @@ fn merge_with_blocked_board(name: &str, sync: bool) {
         expected["sync"] = "keep this edit".into();
         expected["nodes"].as_array_mut().unwrap().push(serde_json::json!({"id":"9","type":"text","text":"added elsewhere","x":1,"y":1,"width":10,"height":10}));
         fs::write(&path, serde_json::to_vec(&expected).unwrap()).unwrap();
-        // the retry meets the other version: that one is not written over
+        // the retry meets the other version: that one is not written over, and the card
+        // waits for the user's answer
         app.flush();
-        if app.core.vault.conflicts().iter().any(|p| p == Path::new("Closed.canvas")) {
-            assert_eq!(board(&fs::read(&path).unwrap()), expected);
-            assert!(vault.0.join(".Other.md.saving/journal").is_file(), "the record stays while the conflict is open");
-        }
+        assert_eq!(board(&fs::read(&path).unwrap()), expected);
+        assert!(app.core.vault.dirty().contains_key(Path::new("Closed.canvas")));
+        return;
     }
-    // the app goes down with the card still pending
+    // the next save writes the card
+    app.flush();
     drop(app);
     assert_finished(&vault, expected);
 }
 
 #[test]
-fn merge_finishes_a_card_update_that_failed_after_a_restart() {
+fn merge_finishes_a_card_update_that_failed_with_the_next_save() {
     merge_with_blocked_board("merge-card-retry", false);
 }
 
 #[test]
-fn merge_finishes_a_conflicted_card_update_and_keeps_the_outside_edit() {
+fn merge_keeps_the_outside_edit_of_a_board_whose_card_update_failed() {
     merge_with_blocked_board("merge-card-sync", true);
-}
-
-#[test]
-fn merge_interrupted_at_the_card_write_is_finished_on_restart() {
-    const PARENT: &str = "NOTESVAULT_CARD_MERGE_TEST_PARENT_PID";
-    let test = "merge_interrupted_at_the_card_write_is_finished_on_restart";
-    if let Ok(pid) = std::env::var(PARENT) {
-        let mut app = reopen(&std::env::temp_dir().join(format!("nv-review-{test}-{pid}")));
-        app.open("Old.md".into(), false);
-        BEFORE_VAULT_WRITE.set(Some(|p| {
-            if p.ends_with("Closed.canvas") {
-                std::process::exit(73);
-            }
-        }));
-        app.merge_into("Other.md".into());
-        panic!("child did not reach the card write");
-    }
-    let (vault, app) = Vault::open(test, &MERGE_FILES);
-    drop(app);
-    let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
-    // (under the gate of the claims: `notes_core::test_hooks::FORKS`)
-    let output = notes_core::test_hooks::output(std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(PARENT, std::process::id().to_string())).unwrap();
-    assert_eq!(output.status.code(), Some(73), "child output: {output:?}");
-    assert_canvas_eq(&board(&fs::read(vault.0.join("Closed.canvas")).unwrap()), &board(BOARD));
-    assert_finished(&vault, board(BOARD));
 }

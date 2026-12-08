@@ -69,7 +69,7 @@ impl Watch {
     /// (`Vault::folder`, the one that is watched), which is shown as `named` (`Vault::root`:
     /// a system may report a file by the path it was asked with): the paths that have
     /// settled, or that the whole vault is to be looked at again. Hidden files and folders
-    /// (a name with a leading dot: the trash, stage folders) are left out. Nothing here
+    /// (a name with a leading dot: the trash, a file being saved) are left out. Nothing here
     /// touches the disk.
     pub fn take(&mut self, vault: &Path, named: &Path) -> Changes {
         let now = Instant::now();

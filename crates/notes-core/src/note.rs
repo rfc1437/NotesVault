@@ -169,7 +169,7 @@ impl Note {
 /// answer) is not an empty one: it is put into `blind`, and nothing of it into the lists. One
 /// that is gone is gone.
 #[allow(clippy::too_many_arguments)]
-pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, stages: &mut Vec<PathBuf>, blind: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
+pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, blind: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
     let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
         Ok(entries) => entries,
         Err(e) => {
@@ -189,10 +189,7 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<N
         let kind = if linked { fs::metadata(&p).map(|m| m.file_type()) } else { e.file_type() };
         let is_dir = kind.as_ref().is_ok_and(|t| t.is_dir());
         if name.starts_with('.') {
-            // .trash, .git, app settings; and what a save left behind that was cut short
-            if is_dir && crate::fs::stage_number(&name).is_some() {
-                stages.push(p);
-            }
+            // .trash, .git, app settings
             continue;
         }
         let rel = p.strip_prefix(root).unwrap().to_path_buf();
@@ -202,7 +199,7 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<N
             let Some(real) = real.filter(|r| !above.contains(r)) else { continue };
             folders.push(rel);
             above.push(real);
-            scan(root, &p, above, notes, files, folders, unreadable, stages, blind, had);
+            scan(root, &p, above, notes, files, folders, unreadable, blind, had);
             above.pop();
         } else if kind.is_ok_and(|t| !t.is_file()) {
             // A named pipe, a socket, a device, also at the end of a link: no note and no

@@ -1,8 +1,8 @@
 //! The file cards of the canvases follow a file that is renamed, moved or merged, in the
 //! terminal as in the window: the change is held (`crate::docs`) until it is on disk, through
-//! a write that fails, a conflict, leaving the app and a merge that was cut short. Each test
+//! a write that fails, a conflict and leaving the app. Each test
 //! reads the card's target back from the canvas file.
-use super::{Dir, app, reopen, screen, typ};
+use super::{Dir, app, screen, typ};
 use crate::app::App;
 use notes_core::command::Command;
 use notes_core::test_hooks::BEFORE_VAULT_WRITE;
@@ -166,39 +166,6 @@ fn a_merge_is_followed_by_the_cards_of_open_and_closed_canvases() {
         assert_eq!(targets(&d, name), ["Other.md", "Keep.md"], "{name}");
     }
     assert!(held(&app, "Open.canvas") && !held(&app, "Closed.canvas"));
-    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole");
-}
-
-/// A merge whose card could not be written, and the app gone before it could: the next start
-/// makes the card from the record of the merge. With `outside`, another program changed the
-/// canvas meanwhile: its change stays, and the card is made in what the file holds by then.
-fn merge_cut_short(name: &str, outside: bool) {
-    let (d, mut app) = app(name, FILES, 100, 30);
-    app.run(Command::Open { rel: "Old.md".into(), new_tab: false });
-    block();
-    app.run(Command::MergeInto("Other.md".into()));
-    assert_eq!(fs::read_to_string(d.vault().join("Other.md")).unwrap(), "other\n\nsource");
-    assert!(d.vault().join(".Other.md.saving/journal").is_file(), "the record stays while a card is not on disk");
-    assert!(held(&app, "Closed.canvas"));
-    let theirs = BOARD.replace("Keep.md", "Theirs.md");
-    unblock(&d, outside.then_some(theirs.as_str()));
-    // (no quit: nothing is saved or put into a draft on the way out)
-    drop(app);
-    assert_eq!(targets(&d, "Closed.canvas")[0], "Old.md");
-    let app = reopen(&d, 100, 30);
-    assert_eq!(targets(&d, "Closed.canvas"), ["Other.md", if outside { "Theirs.md" } else { "Keep.md" }]);
-    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole: {:?}", app.msg.as_ref().map(|m| &m.text));
-    assert!(!held(&app, "Closed.canvas") && app.core.vault.dirty().is_empty());
-}
-
-#[test]
-fn a_merge_cut_short_at_a_card_is_finished_at_the_next_start() {
-    merge_cut_short("cards-recover", false);
-}
-
-#[test]
-fn a_merge_cut_short_at_a_card_is_finished_in_what_the_canvas_holds_by_then() {
-    merge_cut_short("cards-recover-sync", true);
 }
 
 /// A canvas whose card waits for its write (the write failed) is one document wherever it is
@@ -412,24 +379,4 @@ fn a_merge_is_followed_by_the_links_of_text_cards() {
         assert_links(&d, name, "Other.md", &links("Other", "Other.md"));
         assert_eq!(opens(&d, &app, name), Some("Other.md".into()), "{name}");
     }
-    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole");
-}
-
-/// A merge cut short before the canvas could be written: the next start makes the links of
-/// its text cards from the record of the merge, as the file card.
-#[test]
-fn a_merge_cut_short_at_a_text_card_is_finished_at_the_next_start() {
-    let (d, mut app) = links_app("cards-links-recover", &["Closed.canvas"]);
-    app.run(Command::Open { rel: "Plan.md".into(), new_tab: false });
-    block();
-    app.run(Command::MergeInto("Other.md".into()));
-    assert!(d.vault().join(".Other.md.saving/journal").is_file(), "the record stays while a card is not on disk");
-    unblock(&d, None);
-    drop(app);
-    assert_links(&d, "Closed.canvas", "Plan.md", &links("Plan", "Plan.md"));
-    let app = reopen(&d, 100, 30);
-    assert_links(&d, "Closed.canvas", "Other.md", &links("Other", "Other.md"));
-    assert_eq!(opens(&d, &app, "Closed.canvas"), Some("Other.md".into()));
-    assert!(!d.vault().join(".Other.md.saving").exists(), "the merge is whole: {:?}", app.msg.as_ref().map(|m| &m.text));
-    assert!(!held(&app, "Closed.canvas") && app.core.vault.dirty().is_empty());
 }

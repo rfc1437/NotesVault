@@ -240,7 +240,7 @@ fn pct_decoded(s: &str, plus: bool) -> String {
 
 /// Whether a file of the vault stands in the vault for the file system as well: the folder
 /// it is in, with every link on the way followed, is the vault or a folder in it. Asked by
-/// a merge before it changes anything, and of what an interrupted one wrote down (`recover`).
+/// a merge before it changes anything.
 pub fn within(v: &Path, rel: &Path) -> bool {
     fs::canonicalize(v).is_ok_and(|real| fs::canonicalize(v.join(rel).parent().unwrap_or(v)).is_ok_and(|p| p.starts_with(real)))
 }

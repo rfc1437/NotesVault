@@ -1,67 +1,5 @@
 use super::*;
 
-fn merge_with_sync_change(hook: fn(&Path), source: &str, target: &str, name: &str) {
-    let (vault, mut app) = Vault::open(name, &[("S.md", b"source"), ("T.md", b"target"), ("Refs.md", b"[[S]]")]);
-    let read = |name: &str| fs::read_to_string(vault.0.join(name)).unwrap();
-    app.open("S.md".into(), false);
-    BEFORE_TRASH_MOVE.set(Some(hook));
-    app.merge_into("T.md".into());
-    assert_eq!(read("T.md"), target);
-    assert_eq!(read("S.md"), source);
-    assert_eq!(read("Refs.md"), "[[S]]");
-    assert!(app.error.is_some(), "the interrupted merge must surface the conflict");
-
-    app.rescan();
-    app.open("S.md".into(), false);
-    app.merge_into("T.md".into());
-    assert_eq!(read("T.md"), format!("{target}\n\n{source}"));
-    assert!(!vault.0.join("S.md").exists());
-    assert_eq!(app.core.vault.resolve(&md::wikilinks(&read("Refs.md"))[0].0), Some("T.md".into()));
-}
-
-#[test]
-fn merge_detects_target_edit_during_trash_move() {
-    merge_with_sync_change(
-        |bin| fs::write(bin.parent().unwrap().parent().unwrap().join("T.md"), "synced target").unwrap(),
-        "source",
-        "synced target",
-        "merge-target-race",
-    );
-}
-
-#[test]
-fn merge_detects_source_edit_during_trash_move() {
-    merge_with_sync_change(
-        |bin| fs::write(bin.parent().unwrap().parent().unwrap().join("S.md"), "synced source").unwrap(),
-        "synced source",
-        "target",
-        "merge-source-race",
-    );
-}
-
-#[test]
-fn failed_merge_rollback_preserves_a_recreated_source_and_recovery_copy() {
-    let (vault, mut app) = Vault::open("merge-rollback", &[("S.md", b"source"), ("T.md", b"target"), ("Refs.md", b"[[S]]")]);
-    app.open("S.md".into(), false);
-    AFTER_TRASH_MOVE.set(Some(|bin| {
-        let root = bin.parent().unwrap().parent().unwrap();
-        fs::write(root.join("S.md"), "new source from sync").unwrap();
-        fs::rename(root.join("T.md"), root.join("saved-target")).unwrap();
-        fs::create_dir(root.join("T.md")).unwrap();
-    }));
-    app.merge_into("T.md".into());
-    assert_eq!(fs::read(vault.0.join("S.md")).unwrap(), b"new source from sync");
-    assert_eq!(fs::read(vault.0.join(".trash/S.md")).unwrap(), b"source");
-    assert_eq!(fs::read(vault.0.join("saved-target")).unwrap(), b"target");
-    assert_eq!(fs::read(vault.0.join("Refs.md")).unwrap(), b"[[S]]");
-    let (message, path) = app.error.as_ref().expect("report the recoverable source");
-    let recovery = Path::new(".trash").join("S.md");
-    assert!(
-        message.contains(&rel_str(&recovery)) || path.as_ref().is_some_and(|p| p.ends_with(&recovery)),
-        "the error should identify the recovery copy: {message}"
-    );
-}
-
 pub(super) const BOARD: &[u8] = br#"{
     "nodes":[
         {"type":"file","id":"1","file":"Old.md","x":2.4,"y":-4.25,"width":70.5,"height":83.3,"plugin":{"pin":true}},
@@ -243,42 +181,8 @@ fn folder_move_destination_checks_scale_with_notes_and_moved_paths() {
     );
 }
 
-fn check_staging_ownership(name: &str, abort: bool) {
-    let draft = b"\x00unrelated draft\xff";
-    let (vault, mut app) = Vault::open(
-        name,
-        &[("S.md", b"source"), ("T.md", b"target"), ("Refs.md", b"[[S]]"), (".T.md.merging", draft)],
-    );
-    app.open("S.md".into(), false);
-    if abort {
-        BEFORE_TRASH_MOVE.set(Some(|bin| fs::write(bin.parent().unwrap().parent().unwrap().join("T.md"), "sync").unwrap()));
-    }
-    app.merge_into("T.md".into());
-    assert_eq!(fs::read(vault.0.join(".T.md.merging")).ok().as_deref(), Some(draft.as_slice()));
-    if abort {
-        assert_eq!(fs::read(vault.0.join("T.md")).unwrap(), b"sync");
-        assert_eq!(fs::read(vault.0.join("S.md")).unwrap(), b"source");
-        assert_eq!(fs::read(vault.0.join("Refs.md")).unwrap(), b"[[S]]");
-    } else {
-        assert_eq!(fs::read(vault.0.join("T.md")).unwrap(), b"target\n\nsource");
-        assert_eq!(fs::read(vault.0.join(".trash/S.md")).unwrap(), b"source");
-        let refs = fs::read_to_string(vault.0.join("Refs.md")).unwrap();
-        assert_eq!(app.core.vault.resolve(&md::wikilinks(&refs)[0].0), Some("T.md".into()));
-    }
-}
-
 #[test]
-fn successful_merge_preserves_preexisting_staging_file() {
-    check_staging_ownership("stage-success", false);
-}
-
-#[test]
-fn aborted_merge_preserves_preexisting_staging_file() {
-    check_staging_ownership("stage-abort", true);
-}
-
-#[test]
-fn merge_preserves_target_replaced_after_staging() {
+fn merge_preserves_a_target_replaced_just_before_it_is_written() {
     let (vault, mut app) = Vault::open("stage-replace", &[("S.md", b"source"), ("T.md", b"before"), ("Refs.md", b"[[S]]")]);
     app.open("S.md".into(), false);
     BEFORE_MERGE_REPLACE.set(Some(|target| {
@@ -289,38 +193,14 @@ fn merge_preserves_target_replaced_after_staging() {
     }));
     app.merge_into("T.md".into());
     assert!(BEFORE_MERGE_REPLACE.take().is_none(), "the replacement boundary must have been reached");
-    check_concurrent_merge(&vault, &mut app);
-}
-
-#[test]
-fn merge_preserves_write_through_an_already_open_target_handle() {
-    use std::io::Write;
-    let (vault, mut app) = Vault::open("held-target", &[("S.md", b"source"), ("T.md", b"before"), ("Refs.md", b"[[S]]")]);
-    app.open("S.md".into(), false);
-    let mut handle = fs::OpenOptions::new().write(true).open(vault.0.join("T.md")).unwrap();
-    AT_PUBLICATION.set(Some(Box::new(move || handle.write_all(b"latest").unwrap())));
-    app.merge_into("T.md".into());
-    assert!(AT_PUBLICATION.take().is_none());
-    check_concurrent_merge(&vault, &mut app);
-}
-
-fn check_concurrent_merge(vault: &Vault, app: &mut App) {
     let read = |name: &str| fs::read_to_string(vault.0.join(name)).unwrap();
-    let committed = read("T.md");
-    if committed == "before\n\nsource" {
-        // Atomic replacement may detect the conflict by inspecting the displaced file.
-        // A completed merge is safe only if that exact version is recoverable by the user.
-        assert_reported_copy(vault, app, Path::new("T.md"), b"latest");
-    } else if committed != "latest\n\nsource" {
-        assert_eq!(read("T.md"), "latest", "preserve the concurrent edit on conflict");
-        assert_eq!(read("S.md"), "source");
-        assert_eq!(read("Refs.md"), "[[S]]");
-        assert!(app.error.is_some());
-        app.rescan();
-        app.open("S.md".into(), false);
-        app.merge_into("T.md".into());
-        assert_eq!(read("T.md"), "latest\n\nsource");
-    }
+    assert_eq!((read("T.md"), read("S.md"), read("Refs.md")), ("latest".into(), "source".into(), "[[S]]".into()));
+    assert!(app.error.is_some());
+    app.open("S.md".into(), false);
+    app.merge_into("T.md".into());
+    assert_eq!(read("T.md"), "latest
+
+source");
     assert!(!vault.0.join("S.md").exists());
     assert_eq!(app.core.vault.resolve(&md::wikilinks(&read("Refs.md"))[0].0), Some("T.md".into()));
 }
@@ -396,7 +276,7 @@ fn leave_with_blocked_board(name: &str, switch: bool) {
     fs::remove_dir(&path).unwrap();
     fs::rename(path.with_extension("backup"), &path).unwrap();
     if left {
-        // Drop all process-local state. A repair journal must replay when the original vault reopens.
+        // Drop all process-local state, and open the vault anew.
         drop(app);
         app = App::new();
         assert!(app.open_vault(vault.0.clone()));
@@ -463,27 +343,6 @@ fn idle_autosave_retries_card_repair_without_an_unrelated_dirty_note() {
     assert_canvas_eq(&board(&fs::read(path).unwrap()), &expected);
 }
 
-fn assert_reported_copy(vault: &Vault, app: &App, rel: &Path, bytes: &[u8]) {
-    let (message, reported) = app.error.as_ref().expect("the save silently displaced a concurrent version");
-    let mut dirs = vec![vault.0.clone()];
-    if let Some(dir) = app.core.vault.snap_dir(rel) {
-        dirs.push(dir);
-    }
-    let mut found = false;
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if entry.file_type().unwrap().is_dir() {
-                dirs.push(path);
-            } else if fs::read(&path).ok().as_deref() == Some(bytes) {
-                let relative = path.strip_prefix(&vault.0).unwrap_or(&path);
-                found |= message.contains(&rel_str(relative)) || reported.as_ref().is_some_and(|p| p == &path || p == relative);
-            }
-        }
-    }
-    assert!(found, "the reported recovery file must contain the exact displaced edit");
-}
-
 #[test]
 fn directory_replacing_merge_target_keeps_its_path_and_children() {
     let (vault, mut app) = Vault::open("merge-directory", &[("S.md", b"source"), ("T.md", b"target"), ("Refs.md", b"[[S]]")]);
@@ -500,108 +359,6 @@ fn directory_replacing_merge_target_keeps_its_path_and_children() {
     assert_eq!(fs::read(vault.0.join("S.md")).unwrap(), b"source");
     assert_eq!(fs::read(vault.0.join("Refs.md")).unwrap(), b"[[S]]");
     assert!(app.error.is_some());
-}
-
-const REF_FILES: [&str; 2] = ["Refs-A.md", "Refs-B.md"];
-const ORIGINAL_REFS: &str = "prefix [[S#section|source label]] / [[Other|keep]] suffix";
-
-fn assert_merge_state(root: &Path, app: &App, committed: bool) {
-    let read = |file: &str| fs::read_to_string(root.join(file)).unwrap();
-    let target = if committed { "T.md" } else { "S.md" };
-    if committed {
-        assert_eq!(read("T.md"), "target\n\nsource", "the merge appends exactly once");
-        assert!(
-            matches!(fs::symlink_metadata(root.join("S.md")), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-            "a committed merge retires the source"
-        );
-    } else {
-        assert_eq!(read("T.md"), "target");
-        assert_eq!(read("S.md"), "source");
-    }
-    assert_eq!(read("Other.md"), "unrelated");
-    for file in REF_FILES {
-        let text = read(file);
-        if !committed {
-            assert_eq!(text, ORIGINAL_REFS, "rollback must preserve the original {file}");
-        }
-        let links = md::wikilinks(&text);
-        assert_eq!(links.len(), 2, "{file}: {text}");
-        assert_eq!(app.core.vault.resolve(&links[0].0).as_deref(), Some(Path::new(target)), "{file}: {text}");
-        assert_eq!(app.core.vault.resolve(&links[1].0).as_deref(), Some(Path::new("Other.md")), "{file}: {text}");
-        assert_eq!(text, ORIGINAL_REFS.replacen("[[S#", &format!("[[{}#", links[0].0), 1));
-    }
-}
-
-#[test]
-fn interrupted_merge_reopens_with_a_complete_target_and_recoverable_source() {
-    interrupt_merge("interrupted_merge_reopens_with_a_complete_target_and_recoverable_source", false);
-}
-
-#[test]
-fn interruption_during_backlink_writes_recovers_the_entire_merge() {
-    interrupt_merge("interruption_during_backlink_writes_recovers_the_entire_merge", true);
-}
-
-fn interrupt_merge(test: &str, during_backlinks: bool) {
-    const PARENT_PID: &str = "NOTESVAULT_INTERRUPTED_MERGE_TEST_PARENT_PID";
-    if let Ok(pid) = std::env::var(PARENT_PID) {
-        let pid: u32 = pid.parse().unwrap();
-        let root = std::env::temp_dir().join(format!("nv-review-{test}-{pid}"));
-        let mut app = App::new();
-        assert!(app.open_vault(root.clone()));
-        assert_merge_state(&root, &app, false);
-        app.open("S.md".into(), false);
-        if during_backlinks {
-            // Let one reference save and interrupt the next, regardless of their write order.
-            BEFORE_VAULT_WRITE.set(Some(|path| {
-                if REF_FILES.iter().any(|name| path.ends_with(name)) {
-                    BEFORE_VAULT_WRITE.set(Some(|next| {
-                        if REF_FILES.iter().any(|name| next.ends_with(name)) {
-                            std::process::exit(73);
-                        }
-                    }));
-                }
-            }));
-        } else {
-            AT_PUBLICATION.set(Some(Box::new(|| std::process::exit(73))));
-        }
-        app.merge_into("T.md".into());
-        panic!("child did not reach the requested interruption point");
-    }
-    let (vault, app) = Vault::open(
-        test,
-        &[
-            ("S.md", b"source"),
-            ("T.md", b"target"),
-            ("Other.md", b"unrelated"),
-            (REF_FILES[0], ORIGINAL_REFS.as_bytes()),
-            (REF_FILES[1], ORIGINAL_REFS.as_bytes()),
-        ],
-    );
-    drop(app);
-    let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
-    // (under the gate of the claims: `notes_core::test_hooks::FORKS`)
-    let output = notes_core::test_hooks::output(
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &name])
-            .env(PARENT_PID, std::process::id().to_string()),
-    )
-    .unwrap();
-    assert_eq!(output.status.code(), Some(73), "child output: {output:?}");
-
-    for restart in 0..2 {
-        let mut app = App::new();
-        assert!(app.open_vault(vault.0.clone()));
-        let dest = fs::read_to_string(vault.0.join("T.md")).expect("recovery must restore the destination path");
-        let committed = dest == "target\n\nsource";
-        assert_merge_state(&vault.0, &app, committed);
-        if !committed {
-            assert_eq!(restart, 0, "the second restart must preserve the successful retry");
-            app.open("S.md".into(), false);
-            app.merge_into("T.md".into());
-            assert_merge_state(&vault.0, &app, true);
-        }
-    }
 }
 
 #[test]

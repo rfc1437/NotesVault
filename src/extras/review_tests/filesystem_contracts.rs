@@ -196,7 +196,7 @@ fn fallback_move(name: &str, backend: Kind, denied: bool, merge: bool, identical
         app.merge_into("T.md".into());
         fs::read(v.0.join("T.md")).unwrap() == b"target\n\noriginal"
     } else {
-        app.to_trash(Path::new("S.md"), None).is_some()
+        app.to_trash(Path::new("S.md")).is_some()
     };
     if !moved {
         assert!(app.error.is_some(), "an incomplete move must be reported");
@@ -261,7 +261,7 @@ fn fallback_move(name: &str, backend: Kind, denied: bool, merge: bool, identical
             assert_eq!(fs::read(v.0.join("R.md")).unwrap(), b"[[T]]");
         } else {
             let bin = app
-                .to_trash(Path::new("S.md"), None)
+                .to_trash(Path::new("S.md"))
                 .expect("retry after lifting the failure");
             assert_eq!(fs::read(bin).unwrap(), original);
         }
@@ -615,7 +615,7 @@ fn undone_copied_move_keeps_another_writers_destination() {
         assert_eq!(leftovers(&v.0), leftovers(&v.0.join(".trash")), "{name}");
         // asked again, and after a restart: the note goes to a name of its own
         drop(app);
-        let mut app = super::stage_recovery::reopen(&v.0);
+        let mut app = super::merge_and_trash::reopen(&v.0);
         assert!(app.error.is_none(), "{name}: {:?}", app.error);
         app.trash("S.md".into());
         assert!(app.error.is_none() && !source.exists(), "{name}: {:?}", app.error);
@@ -774,7 +774,7 @@ fn copied_moves_keep_restrictive_permissions() {
     assert_eq!(fs::read(at(".trash/Open.md")).unwrap(), b"open");
 
     // What is staged is its owner's alone from the step that makes it, before any
-    // permissions are given to it: the file of a copy or a save, and the folder of a merge.
+    // permissions are given to it: the file of a copy or a save.
     // What is published has the permissions it is meant to have.
     let (staged, file) = temp_beside(&at("staged"), true).unwrap();
     assert_eq!(mode(&staged) & 0o077, 0);
@@ -787,22 +787,20 @@ fn copied_moves_keep_restrictive_permissions() {
     chmod(&at("Into.md"), 0o640);
     let usual = mode(&at("Plain.md"));
     app.rescan();
-    let closed = |dir: PathBuf| AT_PUBLICATION.set(Some(Box::new(move || assert_eq!(mode(&dir), 0o700, "{dir:?}"))));
     for (name, kept) in [("Diary.md", 0o600), ("Plain.md", usual)] {
         assert!(app.write_vault(Path::new(name), "edited"), "{:?}", app.error);
         assert_eq!((fs::read(at(name)).unwrap(), mode(&at(name))), (b"edited".to_vec(), kept), "{name}");
     }
     app.rescan();
-    closed(at(".Into.md.saving"));
     app.open("Diary.md".into(), false);
     app.merge_into("Into.md".into());
-    assert!(AT_PUBLICATION.take().is_none() && app.error.is_none(), "{:?}", app.error);
+    assert!(app.error.is_none(), "{:?}", app.error);
     assert_eq!((fs::read(at("Into.md")).unwrap(), mode(&at("Into.md"))), (b"into\n\nedited".to_vec(), 0o640));
     assert_eq!(mode(&at(".trash/Diary.md")), 0o600);
 
     // after a restart, and asked again where permissions can be set
     drop(app);
-    let mut app = super::stage_recovery::reopen(&v.0);
+    let mut app = super::merge_and_trash::reopen(&v.0);
     assert!(app.error.is_none(), "{:?}", app.error);
     MOVE_BACKEND.set(Some(Kind::CrossesDevices));
     app.trash("Secret.md".into());

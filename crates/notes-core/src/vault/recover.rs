@@ -1,16 +1,14 @@
 //! What keeps a note from being lost: snapshots of it while it is edited, drafts of edits that
-//! cannot be saved, the merge of one note into another (staged, so that it is whole or not
-//! done at all), and the recovery of what was cut short when the app last ran in this vault.
-//! Opening a vault is here as well: the one that is left is put into drafts first, and the new
-//! one is recovered when it is read.
+//! cannot be saved, and the merge of one note into another. Opening a vault is here as well:
+//! the one that is left is put into drafts first.
 use super::files::{failed, links_unread};
 use super::*;
 use crate::clock::unix_now;
-use crate::fs::{copy_in, move_new, read_text, same_file, write_new};
+use crate::fs::{read_text, write_new};
 use crate::i18n::tr;
 use crate::paths::{bytes_path, inside, path_bytes, shown, within};
 use crate::snapshots::{SNAP_PATH, Snap, SnapEntry, legacy_name, legacy_unclear, own_dir, read_snap, short_key, snap_holds, snap_key, snap_rel, snap_said, snapshot_meta, snaps_in};
-use crate::stage::{Claim, Published, Stage, claim, decode_merge_record, merge_record, put_back, release};
+use super::write::{Published, publish};
 
 /// A copy of a pending edit, kept where it outlasts the program (`Vault::copy_pending`).
 /// It is never removed by the app: it stays until the user takes it away (a draft is a file
@@ -167,8 +165,7 @@ impl Vault {
     }
 
     /// Keep `text` with the snapshots of the note as the only copy there is of it (an edit
-    /// that can be saved nowhere else, `copy_pending`; a save that was cut short,
-    /// `recover_into`): where it is, and only where the file recovery finds exactly that
+    /// that can be saved nowhere else, `copy_pending`): where it is, and only where the file recovery finds exactly that
     /// file for this note and reads `text` from it (`snap_found`). A snapshot can be written
     /// where it is never found again: into a folder that takes files and does not list them,
     /// or under a list of the vault's folders that cannot be read. Such a copy is none: the
@@ -442,21 +439,6 @@ impl Vault {
         if self.draft_found(&draft, text) { Ok(draft) } else { Err(unseen()) }
     }
 
-    /// The text of a save that was cut short (`recover_into`) has a copy that is found: a
-    /// draft next to its file at `rel`, written as a copy of `text` and counted only once
-    /// it is listed there and read back as `text` (`draft_kept`); else a snapshot the file
-    /// recovery finds for the file and reads `text` from (`snap_kept`). False where neither
-    /// can be had: nothing was taken from where the text is staged, which is asked again
-    /// the next time.
-    fn staged_kept(&self, rel: &Path, text: &[u8]) -> bool {
-        // (a test's folder that takes no draft: as `fs::move_new` refuses one there)
-        #[cfg(any(test, feature = "test-hooks"))]
-        if crate::test_hooks::DENY_DRAFT_MOVE.get() {
-            return self.snap_kept(rel, text).is_some();
-        }
-        self.draft_kept(rel, text).is_ok() || self.snap_kept(rel, text).is_some()
-    }
-
     /// Last resort for the edits that cannot be saved before their vault is left (the save
     /// fails, or a conflict was left unanswered): each is kept next to its file, else with
     /// the snapshots (`keep_copies`). That goes for notes, canvases and bases alike.
@@ -574,8 +556,7 @@ impl Vault {
 
     /// Leave the open vault (its edits saved, else put into drafts: `stash_draft`) for the
     /// folder `dir`, watched from now on (`wake`: see `watch_folder`). An empty folder gets a
-    /// note to start with. What was cut short when the app last ran there is finished or
-    /// undone (`recover`), and the note to show first is told (`Effect::Opened`).
+    /// note to start with. The note to show first is told (`Effect::Opened`).
     /// False when the open vault still holds changes that could be saved nowhere: it stays
     /// open. Also when `dir` cannot be read (it is gone, or may not be listed): nothing is left
     /// for a vault that cannot be shown.
@@ -610,7 +591,6 @@ impl Vault {
         // by relative path: another vault's "List.base" is another file
         docs.clear();
         self.refresh_into(docs, &mut fx);
-        self.recover_into(docs, &mut fx);
         let first = self.resolve("Welcome").or_else(|| self.notes.first().map(|n| n.rel.clone()));
         fx.push(Effect::Opened { first });
         (true, fx)
@@ -630,10 +610,8 @@ impl Vault {
         }
         let fail = |why: &dyn std::fmt::Display| failed("“{}” could not be written, so nothing was changed.", &target, why);
         // Source, target and trash must stand in the vault for the file system as well, not
-        // only by their paths: a folder on the way that is a link may lead out of it. What
-        // is cut short out there is not finished when the vault is opened again (`recover`
-        // asks the same of all three, and leaves alone what does not pass), so it is not
-        // begun. The trash folder is made in the vault where there is none yet.
+        // only by their paths: a folder on the way that is a link may lead out of it. A
+        // merge writes and moves nothing out there, so it is not begun. The trash folder is made in the vault where there is none yet.
         let bin = Path::new(".trash");
         let trash_within = match fs::symlink_metadata(v.join(bin)) {
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
@@ -661,7 +639,6 @@ impl Vault {
             return fx;
         }
         let src = self.note(&cur).map(|n| n.text.clone()).unwrap_or_default();
-        let src_file = self.note(&cur).map(|n| n.file_text().into_owned()).unwrap_or_default();
         let body = &src[crate::props::parse(&src).map_or(0, |(_, s)| src.split('\n').take(s).map(|l| l.len() + 1).sum::<usize>().min(src.len()))..];
         let mut t = self.note(&target).map(|n| n.text.clone()).unwrap_or_default();
         if !t.is_empty() && !t.ends_with('\n') {
@@ -672,8 +649,7 @@ impl Vault {
         t.push_str(body.trim_start_matches('\n'));
         // The links that open the source open the target from now on, and only those: also
         // the ones in the merged text itself, in what the target held and in what the source
-        // brings. They are rewritten before the result is written down and published, so
-        // that the text recorded as the result is the text the target ends up with.
+        // brings.
         let remap = |p: &Path| (p == cur).then(|| target.clone());
         let relink = self.retargeter(&remap);
         // (the Markdown links the source brings are read from its folder, and written from the target's)
@@ -694,359 +670,72 @@ impl Vault {
             fx.push(fail(&links_unread(&unread)));
             return fx;
         }
-        // The whole result is staged before anything moves, and what the merge is about is
-        // written down next to it. A merge that is cut short (the app is quit, the machine
-        // goes down) is finished or undone from that when the vault is opened again: see
-        // `recover`.
+        // The target is written first, whole and in one step (`publish`), and only over the
+        // text that was read: another program may have written it meanwhile, and one that
+        // was moved away is not made anew. Only then the source goes to the trash. A merge
+        // that is cut short between the two leaves the merged target and the source next to
+        // it, which is seen and loses nothing.
+        // ponytail: no record of the merge is kept, so one cut short by the end of the
+        // program is not finished at the next start (the links may still name the source)
         let at = v.join(&target);
         let old_target = self.note(&target).map(|n| n.file_text().into_owned());
-        let changed = |rel: &Path| tr("“{}” was changed by another program").replace("{}", &rel_str(rel));
-        let kept_in = |rel: &Path| tr("a version is kept in “{}”").replace("{}", &rel_str(rel));
-        // A target that is a link is merged into the file the link leads to, and the links
-        // of other notes are pointed at the link, as they would open it. That file must be in
-        // the vault: what is staged next to it is looked for there when the vault is opened.
+        // A target that is a link is merged into the file the link leads to, which must be
+        // in the vault.
         let linked_target = fs::symlink_metadata(&at).is_ok_and(|m| m.is_symlink());
-        let outside = linked_target && !fs::canonicalize(&at).is_ok_and(|real| fs::canonicalize(&v).is_ok_and(|root| real.starts_with(root)));
-        let stage = match if outside { Err(std::io::Error::other(tr("it is a link that leads out of the vault"))) } else { Stage::for_merge(&at, &t) } {
-            Ok(stage) => stage,
-            Err(e) => {
+        if linked_target && !fs::canonicalize(&at).is_ok_and(|real| fs::canonicalize(&v).is_ok_and(|root| real.starts_with(root))) {
+            fx.push(fail(&tr("it is a link that leads out of the vault")));
+            return fx;
+        }
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(sync) = crate::test_hooks::BEFORE_MERGE_REPLACE.take() {
+            sync(&at);
+        }
+        match publish(&at, &t, Some(&|disk: &str| Some(disk) == old_target.as_deref()), true) {
+            Published::Done => {}
+            Published::Changed => {
+                let why = tr("“{}” was changed by another program").replace("{}", &rel_str(&target));
+                self.refresh_into(docs, &mut fx);
+                fx.push(fail(&why));
+                return fx;
+            }
+            Published::Failed(e) => {
                 fx.push(fail(&e));
                 return fx;
             }
-        };
-        let [journal, journal_new, base, held, result, logical] = ["journal", "journal.new", "base", "source", "result", "logical"].map(|f| stage.dir().join(f));
-        let clear = || [&journal, &journal_new, &base, &held, &result, &logical].into_iter().for_each(|f| drop(fs::remove_file(f)));
-        // What must be known exactly afterwards: the text that is merged into, the text that
-        // comes out (a file standing at the target later proves nothing; this very text
-        // does), and the source itself, under a second name of the same file (a copy of it
-        // where the file system has no second names). Whatever happens, the source is found
-        // again there.
-        // Of a target that is a link, also the name of the link: the stage stands next to
-        // the file the link leads to, and while that file is out of its place the link leads
-        // nowhere and could not be asked.
-        let named = if linked_target { fs::write(&logical, path_bytes(&target)) } else { Ok(()) };
-        let prepared = named
-            .and_then(|_| fs::write(&base, old_target.as_deref().unwrap_or_default()))
-            .and_then(|_| fs::write(&result, &t))
-            .and_then(|_| fs::hard_link(v.join(&cur), &held).or_else(|_| copy_in(&v.join(&cur), &held)));
-        if let Err(e) = prepared {
-            clear();
-            fx.push(fail(&e));
-            return fx;
         }
-        // The record is there, whole, before the source moves, and names the trash entry the
-        // move is about to make: told again when that name was taken in between.
-        let noted = |bin: &Path| {
-            fs::write(&journal_new, merge_record(&cur, &target, bin.strip_prefix(&v).unwrap_or(bin)))?;
-            fs::rename(&journal_new, &journal)
-        };
-        // The source goes to the trash first: where that fails nothing has changed yet, and
-        // the merge can be asked for again. Where its text then cannot arrive, it comes back.
-        let Some(binned) = self.to_trash_into(&cur, Some(&noted), docs, &mut fx) else {
-            clear();
-            return fx;
-        };
-        // Both notes must still be what was read: another program may have written either
-        // one meanwhile (see `Stage::publish_with` for the target, which must also still be
-        // there: one that was moved away is not made anew).
-        let (published, kept) = if read_text(&binned).ok().as_deref() != Some(src_file.as_str()) {
-            (Published::Failed(changed(&cur)), None)
-        } else {
-            #[cfg(any(test, feature = "test-hooks"))]
-            if let Some(sync) = crate::test_hooks::BEFORE_MERGE_REPLACE.take() {
-                sync(&at);
-            }
-            stage.publish_with(Some(&|disk: &str| Some(disk) == old_target.as_deref()), true)
-        };
-        // a version of the target that must not be lost goes where it is seen
-        let kept = kept.map(|k| kept_in(&self.keep_version(&target, &k)));
-        let undone = match published {
-            Published::Done => None,
-            Published::Changed => Some(changed(&target)),
-            Published::Failed(e) => Some(e),
-        };
-        if let Some(mut why) = undone {
-            if let Some(kept) = &kept {
-                why = format!("{why}; {kept}");
-            }
-            // The source comes back, but never over a file that took its place meanwhile:
-            // then it stays in the trash, and the user is told where.
-            if let Some(still) = put_back(&binned, &v.join(&cur)) {
-                why = format!("{why}; {}", kept_in(still.strip_prefix(&v).unwrap_or(&still)));
-            }
-            clear();
-            drop(stage);
+        self.reload_note_into(&target, t.clone(), &mut fx);
+        // The source that cannot go to the trash (the user is told why) stays a note of its
+        // own, and the links to it stay its links. The target gets its text back, where it
+        // still holds the merged one: a merge asked for again would bring the source twice.
+        if self.to_trash_into(&cur, docs, &mut fx).is_none() {
+            if let Some(old) = old_target
+                && matches!(publish(&at, &old, Some(&|disk: &str| disk == t), true), Published::Done) {
+                    self.reload_note_into(&target, old, &mut fx);
+                }
             self.refresh_into(docs, &mut fx);
-            fx.push(fail(&why));
             return fx;
         }
-        self.reload_note_into(&target, t, &mut fx);
         // the same for the links in the other notes
         // (and in the text cards of the canvases, below: asked now, while the source is still listed)
         let relink = self.retargeter(&remap);
         let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| n.rel != cur).filter_map(|n| Some((n.rel.clone(), relink.text(&n.rel, &n.text)?))).collect();
         // the new links are edits like any other: a note waiting in a conflict is not written
         // over, and a write that fails is kept and tried again (the rescan saves them)
-        let linked: Vec<PathBuf> = edits.iter().map(|(rel, _)| rel.clone()).collect();
         for (rel, x) in edits {
             self.set_text(&rel, x);
         }
         fx.push(Effect::StopEditing);
         self.refresh_into(docs, &mut fx);
         // the cards of the source in the canvases show the target from now on, as after a rename
-        let (cards, mut unread) = self.recard(&relink, &Path::to_path_buf, docs);
+        let (_, mut unread) = self.recard(&relink, &Path::to_path_buf, docs);
         drop(relink);
         unread.extend(self.unread_referrer(None, &*docs));
+        // (the links and the cards that could not be written yet are edits that wait, as any)
         self.flush_into(docs, &mut fx);
-        // The merge is whole once the links and the cards are on disk. Until then what was
-        // written down stays (the stage folder with it), and they are made again from it:
-        // also for a canvas that could not be read just now.
-        if unread.is_empty() && !linked.iter().chain(&cards).any(|rel| self.dirty.contains_key(rel)) {
-            clear();
-        }
-        drop(stage);
         if let Some(unread) = unread.first() {
             fx.push(Effect::Error { msg: links_unread(unread), file: None });
         }
-        if let Some(kept) = kept {
-            // merged, and what another program wrote into the target at that moment is not lost
-            fx.push(Effect::Error { msg: format!("{}; {kept}", changed(&target)), file: None });
-        }
         fx.push(Effect::Open { rel: target, new_tab: false });
         fx
-    }
-
-    /// Finish or undo what was cut short when the app last ran in this vault: a save or a
-    /// merge whose stage folder (`Stage`) the scan found. Nothing is lost on either
-    /// way: a file that was moved out of its place goes back, a text that did not arrive
-    /// becomes a draft, and a merge is either whole (target, source in the trash, links) or
-    /// as if it had not been asked for.
-    ///
-    /// Only a folder that is provably ours and provably left behind is touched (`claim`),
-    /// and it is emptied only as far as each file in it has got a safe place. Whatever is
-    /// unclear stays exactly as it is, and the user is told where: a record that is cut off
-    /// or does not fit, paths that lead out of the vault through a link, a draft that could
-    /// be put nowhere.
-    pub fn recover(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
-        let mut fx = vec![];
-        self.recover_into(docs, &mut fx);
-        fx
-    }
-
-    fn recover_into(&mut self, docs: &mut dyn Docs, fx: &mut Vec<Effect>) {
-        let Some(v) = self.dir() else { return };
-        let stages = std::mem::take(&mut self.stages);
-        if stages.is_empty() {
-            return;
-        }
-        let inside = |rel: &Path| within(&v, rel); // as a merge asks before it begins
-        // What a file holds, and whether anything stands at a path. `Err` where that cannot
-        // be told (no permission, a disk that does not answer): a file that could not be read
-        // is not an empty one, and two that could not be read are not the same. Only what is
-        // surely not there counts as gone, and what surely is no file as holding nothing.
-        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
-        let bytes = |p: &Path| -> Result<Option<Vec<u8>>, ()> {
-            #[cfg(any(test, feature = "test-hooks"))]
-            if crate::test_hooks::DENY_READ.with_borrow(|denied| denied.iter().any(|d| d == p)) {
-                return Err(());
-            }
-            match fs::read(p) {
-                Ok(b) => Ok(Some(b)),
-                Err(e) if missing(&e) => Ok(None),
-                Err(_) if fs::metadata(p).is_ok_and(|m| !m.is_file()) => Ok(None),
-                Err(_) => Err(()),
-            }
-        };
-        let gone = |p: &Path| -> Result<bool, ()> {
-            match fs::symlink_metadata(p) {
-                Ok(_) => Ok(false),
-                Err(e) if missing(&e) => Ok(true),
-                Err(_) => Err(()),
-            }
-        };
-        let mut left: Vec<PathBuf> = vec![]; // folders that stay as they are
-        let mut merged = vec![]; // merges whose result is in place: their links are made below
-        let mut touched = false;
-        for dir in stages {
-            let claim = claim(&dir);
-            #[cfg(any(test, feature = "test-hooks"))]
-            if let Some(observe) = crate::test_hooks::OBSERVE_CLAIM.take() { observe(&dir, &claim); }
-            let (lock, merge, name) = match claim {
-                Claim::NotOurs | Claim::Live => continue,
-                Claim::Unsure => {
-                    left.push(dir);
-                    continue;
-                }
-                Claim::Ours(lock, merge, name) => (lock, merge, name),
-            };
-            // the file the stage is for (its record says which), where it really stands
-            let at = dir.with_file_name(&name);
-            let rel = at.strip_prefix(&v).unwrap_or(&at).to_path_buf();
-            let [new, old, journal, journal_new, base, held, result] = ["new", "old", "journal", "journal.new", "base", "source", "result"].map(|f| dir.join(f));
-            // What a merge wrote down. All of it must be right; a save has none. The note it
-            // merges into is this file, under its own name or under the name of a link in
-            // the vault that leads to it: the links of other notes go to that name.
-            let record: Result<Option<(PathBuf, PathBuf, PathBuf)>, ()> = match fs::read(&journal) {
-                Ok(j) => {
-                    // (the name of the link was written into the stage before anything moved)
-                    let target = match fs::read(dir.join("logical")) {
-                        Ok(b) => bytes_path(&b).filter(|to| *to != rel),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(rel.clone()),
-                        Err(_) => None,
-                    };
-                    let read = target.and_then(|to| decode_merge_record(&j, &to));
-                    // (the result must be written down, too: without it nothing shows whether the merge arrived)
-                    read.filter(|(source, to, bin)| merge && inside(source) && inside(to) && inside(bin) && gone(&result) == Ok(false)).map(Some).ok_or(())
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(_) => Err(()),
-            };
-            let Ok(record) = record else {
-                left.push(dir);
-                continue;
-            };
-            // Everything the decision rests on is looked at before anything is changed. Where
-            // one of it cannot be told, the folder stays as it is, record and all, and is
-            // looked at again the next time the vault is opened.
-            let seen = (|| {
-                let (new_gone, old_gone, at_gone) = (gone(&new)?, gone(&old)?, gone(&at)?);
-                // (the file itself is read only where something is to be compared with it)
-                let at_now = if record.is_some() || !new_gone { bytes(&at)? } else { None };
-                let new_now = if new_gone { None } else { bytes(&new)? };
-                let (result_now, base_now, old_now) = match &record {
-                    Some(_) => (bytes(&result)?, bytes(&base)?, if old_gone { None } else { bytes(&old)? }),
-                    None => (None, None, None),
-                };
-                let source_gone = match &record {
-                    Some((source, _, _)) => gone(&v.join(source))?,
-                    None => false,
-                };
-                Ok::<_, ()>((new_gone, old_gone, at_gone, at_now, new_now, result_now, base_now, old_now, source_gone, gone(&held)?))
-            })();
-            let Ok((new_gone, old_gone, at_gone, at_now, new_now, result_now, base_now, old_now, source_gone, held_gone)) = seen else {
-                left.push(dir);
-                continue;
-            };
-            touched = true;
-            if merge && record.is_none() {
-                // a merge that had moved nothing yet: what it had prepared goes
-                [&new, &journal_new, &base, &held, &result, &dir.join("logical")].into_iter().for_each(|f| drop(fs::remove_file(f)));
-                if !release(&dir, Some(lock)) {
-                    left.push(dir);
-                }
-                continue;
-            }
-            // Is the new text in its place? Of a merge only if the target holds, byte for
-            // byte, the result that was written down: a file that merely stands there may be
-            // one a sync put back, or another one of the same length, and then the merge did
-            // not last. Of a save, the staged text was moved there out of the folder.
-            let placed = match &record {
-                Some(_) => at_now.is_some() && at_now == result_now,
-                None => new_gone || (at_now.is_some() && new_now == at_now),
-            };
-            let mut safe = true; // every file of the folder has a place by now
-            if !old_gone {
-                // What stood there before goes back where the place is empty. Where
-                // something stands there, it is done with only if it is, byte for byte, the
-                // text the merge started from; anything else may be what another program
-                // wrote at that moment, and is kept where it is seen.
-                let back = if at_gone { put_back(&old, &at) } else { Some(old.clone()) };
-                if let Some(still) = back {
-                    if record.is_some() && old_now.is_some() && old_now == base_now {
-                        let _ = fs::remove_file(&still);
-                    } else {
-                        self.keep_version(&rel, &still);
-                        safe &= gone(&still) == Ok(true);
-                    }
-                }
-            }
-            match record {
-                Some((source, target, _)) if placed => {
-                    if safe {
-                        merged.push((source, target, dir, lock));
-                    } else {
-                        left.push(dir);
-                    }
-                    continue;
-                }
-                Some((source, _, bin)) => {
-                    // Undone: the source returns from its second name, where its place is
-                    // free. The trash entry goes only if it is that very file.
-                    let (source, bin) = (v.join(source), v.join(bin));
-                    if source_gone {
-                        safe &= !held_gone && move_new(&held, &source).is_ok();
-                    }
-                    if safe {
-                        if same_file(&bin, &source) {
-                            let _ = fs::remove_file(&bin);
-                        }
-                        [&held, &journal, &journal_new, &base, &result, &dir.join("logical")].into_iter().for_each(|f| drop(fs::remove_file(f)));
-                    }
-                }
-                // a save: the text that did not arrive is kept as a draft next to the file,
-                // else with the snapshots, and leaves the folder only then (`staged_kept`).
-                // The staged file is the only copy there is of that text, and what the next
-                // look at the vault starts from: it is never moved out of the folder to
-                // become the draft, since the draft may turn out to be one no one finds, and
-                // the snapshots may take no copy either. It stays where it is until a copy
-                // of its text stands where it is found, and goes only then (below).
-                // (What stands there and is no file that can be read has no text to keep:
-                // it stays as it is, and the user is told where.)
-                None if !placed => safe &= new_now.as_ref().is_some_and(|text| self.staged_kept(&rel, text)),
-                None => {}
-            }
-            if safe {
-                let _ = fs::remove_file(&new);
-            }
-            if !safe || !release(&dir, Some(lock)) {
-                left.push(dir);
-            }
-        }
-        if touched {
-            self.refresh_into(docs, fx);
-        }
-        for (source, target, dir, lock) in merged {
-            // The links that opened the source are found as they were before the merge: with
-            // the source in the list of notes for a moment, where it stood. (A note that has
-            // its name by now has those links.)
-            let held = dir.join("source");
-            let mut linked = vec![];
-            if self.note(&source).is_none() {
-                let key = |rel: &Path| rel_str(rel).to_lowercase();
-                let i = self.notes.partition_point(|n| key(&n.rel) < key(&source));
-                self.notes.insert(i, Note::new(source.clone(), fs::read_to_string(&held).unwrap_or_default()));
-                self.changed_all();
-                let remap = |p: &Path| (p == source).then(|| target.clone());
-                let relink = self.retargeter(&remap);
-                let edits: Vec<(PathBuf, String)> = self.notes.iter().filter(|n| n.rel != source).filter_map(|n| Some((n.rel.clone(), relink.text(&n.rel, &n.text)?))).collect();
-                self.notes.remove(i);
-                self.changed_all();
-                for (rel, text) in edits {
-                    self.set_text(&rel, text);
-                    linked.push(rel);
-                }
-                // the cards of the canvases as well, in what those hold by now
-                let (cards, unread) = self.recard(&relink, &Path::to_path_buf, docs);
-                linked.extend(cards);
-                self.flush_into(docs, fx);
-                // A note or canvas that cannot be read now may hold such a link or card: the
-                // folder waits for it, and all of this is done again the next time.
-                if !unread.is_empty() || self.unread_referrer(None, &*docs).is_some() {
-                    left.push(dir);
-                    continue;
-                }
-            }
-            // whole once the links and the cards are on disk; until then the folder waits for the next time
-            if !linked.iter().any(|rel| self.dirty.contains_key(rel)) {
-                ["source", "journal", "journal.new", "base", "result", "logical"].into_iter().for_each(|f| drop(fs::remove_file(dir.join(f))));
-                if !release(&dir, Some(lock)) {
-                    left.push(dir);
-                }
-            }
-        }
-        if !left.is_empty() {
-            let places: Vec<String> = left.iter().map(|d| rel_str(d.strip_prefix(&v).unwrap_or(d))).collect();
-            fx.push(Effect::Error { msg: tr("An interrupted save was left as it is in “{}”.").replace("{}", &places.join("”, “")), file: None });
-        }
     }
 }

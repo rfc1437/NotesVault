@@ -35,8 +35,7 @@ A file is saved whole: the new text is written to a hidden file next to it, put 
 and takes the file's name in one step. Whatever ends the app or the machine, the file holds
 all of the old text or all of the new one. What the file holds is looked at right before; a
 change another program makes in the instant after that look is written over, and is found in
-that program's own history or in the [snapshots](../features/file-recovery.md). Only where a
-note is merged into another one is the other version kept, as `Name (other version).md`.
+that program's own history or in the [snapshots](../features/file-recovery.md).
 
 ## Quitting
 

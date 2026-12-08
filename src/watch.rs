@@ -17,11 +17,6 @@
 //! every call of the core), then the window's (`App::take_in`).
 use super::*;
 use notes_core::paths::rekey;
-#[cfg(test)]
-pub(crate) use notes_core::stage::{Claim, Published, Stage};
-// (the tests that use it are Unix ones)
-#[cfg(all(test, unix))]
-pub(crate) use notes_core::stage::claim;
 pub(crate) use notes_core::vault::{Docs, Effect};
 #[cfg(test)]
 pub(crate) use notes_core::watch::{SETTLE, Watch};
@@ -1238,112 +1233,6 @@ mod recovery_regressions {
     }
 }
 
-#[cfg(all(test, unix))]
-mod native_stage_name_tests {
-    use super::*;
-    use crate::extras::review_tests::Vault;
-    use notes_core::test_hooks::OWNER;
-    use std::os::unix::ffi::OsStrExt as _;
-
-    fn abandon(mut stage: Stage) -> PathBuf {
-        drop(stage.lock_mut().take());
-        let dir = stage.dir().to_path_buf();
-        std::mem::forget(stage);
-        dir
-    }
-
-    #[test]
-    fn an_interrupted_save_of_a_name_that_is_no_text_recovers_beside_that_very_file() {
-        let (v, mut app) = Vault::open("native-stage", &[]);
-        // two files whose names are the same text, and a third that has that text as its name
-        let (raw, other, text) = (std::ffi::OsStr::from_bytes(b"note-\xff.md"), std::ffi::OsStr::from_bytes(b"note-\xfe.md"), "note-\u{FFFD}.md");
-        if fs::write(v.0.join(raw), "one").is_err() {
-            return; // a file system that takes only UTF-8 names
-        }
-        fs::write(v.0.join(other), "two").unwrap();
-        fs::write(v.0.join(text), "three").unwrap();
-        let dir = abandon(Stage::new(&v.0.join(raw), "draft").unwrap());
-        let Claim::Ours(lock, false, name) = claim(&dir) else { panic!("no claim") };
-        assert_eq!(name, raw);
-        drop(lock);
-        app.rescan();
-        app.recover();
-        assert!(!dir.exists(), "{:?}", app.error);
-        assert_eq!(fs::read(v.0.join(raw)).unwrap(), b"one");
-        assert_eq!(fs::read(v.0.join(other)).unwrap(), b"two");
-        assert_eq!(fs::read(v.0.join(text)).unwrap(), b"three");
-        assert_eq!(fs::read(v.0.join("note-\u{FFFD} (unsaved draft).md")).unwrap(), b"draft");
-    }
-
-    #[test]
-    fn unreadable_staged_text_and_target_stay_until_they_can_be_read() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let (v, mut app) = Vault::open("unread-stage", &[("Plan.md", b"original")]);
-        let at = v.0.join("Plan.md");
-        let dir = abandon(Stage::new(&at, "unpublished draft").unwrap());
-        let new = dir.join("new");
-        let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
-        let draft = v.0.join("Plan (unsaved draft).md");
-        // neither can be read, then only the staged text, then only the file: never is the
-        // staged text taken for what the file holds
-        for (deny_new, deny_at) in [(true, true), (true, false), (false, true)] {
-            mode(&new, if deny_new { 0 } else { 0o600 });
-            mode(&at, if deny_at { 0 } else { 0o600 });
-            if deny_new && fs::read(&new).is_ok() {
-                return; // (run by a user no permission stops)
-            }
-            app.rescan();
-            app.recover();
-            assert!(new.exists() && dir.join(OWNER).exists() && !draft.exists(), "new={deny_new} at={deny_at}");
-            assert!(app.error.as_ref().is_some_and(|(e, _)| e.contains(".Plan.md.saving")), "{:?}", app.error);
-        }
-        // readable again: the next time the vault is looked at the draft gets its place
-        mode(&new, 0o600);
-        mode(&at, 0o600);
-        app.error = None;
-        app.rescan();
-        app.recover();
-        assert_eq!(fs::read(&draft).unwrap(), b"unpublished draft");
-        assert_eq!(fs::read(&at).unwrap(), b"original");
-        assert!(!dir.exists() && app.error.is_none(), "{:?}", app.error);
-    }
-
-    #[test]
-    fn a_merge_whose_files_cannot_be_read_is_neither_finished_nor_undone() {
-        use crate::extras::review_tests::DENY_READ;
-        let (v, mut app) = Vault::open("unread-merge", &[("Source.md", b"source"), ("Target.md", b"target"), ("Links.md", b"[[Source]]")]);
-        // a merge that was cut short after its result arrived
-        crate::extras::review_tests::AFTER_PUBLICATION.set(Some(Box::new(|| std::panic::resume_unwind(Box::new(())))));
-        app.open("Source.md".into(), false);
-        let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.merge_into("Target.md".into())));
-        assert!(cut.is_err());
-        let dir = v.0.join(".Target.md.saving");
-        let before = |p: &Path| fs::read_dir(p).unwrap().count();
-        let held = before(&dir);
-        // (opening the vault is the first time it is looked at)
-        DENY_READ.set(vec![dir.join("result")]);
-        let mut app = App::new();
-        app.open_vault(v.0.clone());
-        *app.core.vault.watch_mut() = None;
-        for unread in ["result", "base", "old"] {
-            DENY_READ.set(vec![dir.join(unread)]);
-            app.rescan();
-            app.recover();
-            assert_eq!(before(&dir), held, "{unread}");
-            assert_eq!(fs::read(v.0.join("Links.md")).unwrap(), b"[[Source]]");
-            assert!(app.error.as_ref().is_some_and(|(e, _)| e.contains(".Target.md.saving")), "{:?}", app.error);
-        }
-        DENY_READ.set(vec![]);
-        app.error = None;
-        app.rescan();
-        app.recover();
-        assert!(!dir.exists(), "{:?}", app.error);
-        assert_eq!(fs::read(v.0.join("Target.md")).unwrap(), b"target\n\nsource");
-        assert_eq!(fs::read(v.0.join("Links.md")).unwrap(), b"[[Target]]");
-        assert!(!v.0.join("Source.md").exists() && v.0.join(".trash/Source.md").exists());
-    }
-}
-
 /// Audit 12: what the watcher reports is brought in line with the disk, whatever it reports.
 #[cfg(test)]
 mod reconcile_tests {
@@ -1449,8 +1338,7 @@ mod special_files_and_lapses {
 
     #[cfg(unix)]
     fn pipe(at: &Path) {
-        // (run under the gate of the claims: `notes_core::test_hooks::FORKS`)
-        assert!(notes_core::test_hooks::output(std::process::Command::new("mkfifo").arg(at)).unwrap().status.success());
+        assert!(std::process::Command::new("mkfifo").arg(at).output().unwrap().status.success());
         assert!(std::os::unix::fs::FileTypeExt::is_fifo(&fs::metadata(at).unwrap().file_type()));
     }
 

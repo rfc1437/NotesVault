@@ -1284,8 +1284,8 @@ impl App {
     #[cfg(test)]
     // (the name of what it calls)
     #[allow(clippy::wrong_self_convention)]
-    fn to_trash(&mut self, rel: &Path, note: notes_core::vault::TrashNote<'_>) -> Option<PathBuf> {
-        let (at, fx) = self.with_docs(|v, d| v.to_trash(rel, note, d));
+    fn to_trash(&mut self, rel: &Path) -> Option<PathBuf> {
+        let (at, fx) = self.with_docs(|v, d| v.to_trash(rel, d));
         self.apply_effects(fx, None);
         at
     }

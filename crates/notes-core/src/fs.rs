@@ -74,10 +74,6 @@ pub fn read_start(path: &Path, max: usize) -> std::io::Result<(Vec<u8>, bool)> {
 /// (`copy_new`), which is a write and a removal with something that can fail in between.
 pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(any(test, feature = "test-hooks"))]
-    if crate::test_hooks::DENY_DRAFT_MOVE.get() && from.parent().and_then(Path::parent) == to.parent() {
-        return Err(std::io::ErrorKind::PermissionDenied.into());
-    }
-    #[cfg(any(test, feature = "test-hooks"))]
     if crate::test_hooks::SHORT_COPY.get().is_some() {
         return copy_new(from, to); // as on a file system that can only copy
     }
@@ -500,32 +496,6 @@ pub fn trash_name(name: &str, i: usize) -> String {
         end -= 1;
     }
     format!("{front}{}{ext}", &stem[..end])
-}
-
-/// The stage folder of the file `name`: `.name.saving`, or `.name.saving-1` and so on. Only
-/// the beginning of a long name goes into it, so that it is a name the file system takes
-/// whatever the file is called; which file a folder is for stands in its record.
-pub fn stage_name(name: &str, i: usize) -> String {
-    let mut end = name.len().min(200);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    if i == 0 { format!(".{}.saving", &name[..end]) } else { format!(".{}.saving-{i}", &name[..end]) }
-}
-
-/// Whether `dir_name` is the name of a stage folder: one the app makes beside a file while
-/// it saves it, and takes away again. What is in one is no file of the vault.
-pub fn is_stage_name(dir_name: &str) -> bool {
-    stage_number(dir_name).is_some()
-}
-
-/// The number of a stage folder of that name, when it has the name of one.
-pub(crate) fn stage_number(dir_name: &str) -> Option<usize> {
-    let (name, n) = dir_name.strip_prefix('.')?.rsplit_once(".saving")?;
-    if name.is_empty() {
-        return None;
-    }
-    if n.is_empty() { Some(0) } else { n.strip_prefix('-').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))?.parse().ok().filter(|i| *i > 0) }
 }
 
 /// What the system says an open file is: its volume and its file index.
