@@ -91,9 +91,7 @@ pub fn share_services() -> Vec<String> {
 
 /// Run `ask` with a new empty Markdown file in `dir` that this call alone made, and take that
 /// file away again. A file already there is never opened, emptied or handed out, and two calls
-/// (threads, processes) never get the same one. The file stays open meanwhile, and afterwards
-/// only the file that was made is removed (`retire`): one that another program put under its
-/// name while `ask` ran stays where it is, also one with the same (empty) content.
+/// (threads, processes) never get the same one.
 #[cfg(any(target_os = "macos", test))]
 fn with_share_probe<T>(dir: &Path, ask: impl FnOnce(&Path) -> T) -> std::io::Result<T> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -107,7 +105,8 @@ fn with_share_probe<T>(dir: &Path, ask: impl FnOnce(&Path) -> T) -> std::io::Res
         }
     };
     let answer = ask(&probe);
-    let _ = notes_core::fs::retire(&probe, |held| Ok(notes_core::fs::is_open_file(&made, held) == Some(true)));
+    drop(made);
+    let _ = std::fs::remove_file(&probe);
     Ok(answer)
 }
 
@@ -316,52 +315,6 @@ mod tests {
         for t in &theirs {
             assert_eq!(std::fs::read_to_string(t).unwrap(), "someone's work", "{t:?}");
         }
-    }
-
-    #[test]
-    fn share_probe_cleanup_keeps_a_file_that_replaced_the_probe() {
-        // another program removes the probe and puts a file of its own there while the system
-        // is asked: one with the same (empty) content, one with content, one moved onto it
-        type Replace = fn(&std::path::Path);
-        let cases: [(Replace, &str); 3] = [
-            (
-                |p| {
-                    std::fs::remove_file(p).unwrap();
-                    std::fs::write(p, "").unwrap();
-                },
-                "",
-            ),
-            (
-                |p| {
-                    std::fs::remove_file(p).unwrap();
-                    std::fs::write(p, "theirs").unwrap();
-                },
-                "theirs",
-            ),
-            (
-                |p| {
-                    let other = p.with_file_name("other");
-                    std::fs::write(&other, "moved here").unwrap();
-                    std::fs::rename(other, p).unwrap();
-                },
-                "moved here",
-            ),
-        ];
-        for (replace, content) in cases {
-            let dir = Own::new("share-replaced");
-            let probe = super::with_share_probe(&dir.0, |p| {
-                replace(p);
-                p.to_path_buf()
-            })
-            .unwrap();
-            assert_eq!(std::fs::read_to_string(&probe).unwrap(), content, "the replacement stays");
-            assert_eq!(dir.names(), [probe.file_name().unwrap().to_str().unwrap()], "and nothing else is left");
-        }
-        // a probe that is gone already is nobody's to remove, and one left alone is removed
-        let dir = Own::new("share-gone");
-        super::with_share_probe(&dir.0, |p| std::fs::remove_file(p).unwrap()).unwrap();
-        super::with_share_probe(&dir.0, |_| ()).unwrap();
-        assert!(dir.names().is_empty(), "{:?}", dir.names());
     }
 
     #[test]

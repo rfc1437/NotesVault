@@ -71,7 +71,7 @@ pub fn read_start(path: &Path, max: usize) -> std::io::Result<(Vec<u8>, bool)> {
 ///
 /// Within one file system that is one step (`rename_new`). Where there is no such step,
 /// `place_new` does the next best thing; across file systems the bytes are copied
-/// (`copy_new`), which is a write and a removal with something that can fail in between.
+/// (`copy_new`). Both are two steps, a write and a removal.
 pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(any(test, feature = "test-hooks"))]
     if crate::test_hooks::SHORT_COPY.get().is_some() {
@@ -82,15 +82,6 @@ pub fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
         done => done,
     }
 }
-
-/// (a function of its own: `fs::remove_file` itself, handed on as it is, is one for the
-/// one lifetime of its path, and `withdraw` takes what removes a path of any)
-#[cfg(not(any(test, feature = "test-hooks")))]
-fn remove_move_source(path: &Path) -> std::io::Result<()> {
-    fs::remove_file(path)
-}
-#[cfg(any(test, feature = "test-hooks"))]
-use crate::test_hooks::remove_move_source;
 
 /// `move_new` within one file system.
 pub fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -104,104 +95,19 @@ pub fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
         Err(e) if matches!(e.kind(), AlreadyExists | CrossesDevices) => return Err(e),
         Err(_) => {} // no such step here; or a failure the next try will report as well
     }
-    // A second name for the same file, which fails where that name is taken. Then the first
-    // name goes: taken out of its place first (`retire`), so that what is removed is this
-    // file, and not one that another program put under the name meanwhile.
-    //
-    // Both names can become another program's while this goes on. A regular file is
-    // therefore held open from before it gets its second name: whatever the names lead to
-    // later, the open file is the one that was asked for, and each name is asked whether it
-    // still is that file (`is`: `None` where there is nothing to ask, as for a link, which is
-    // moved as it always was).
-    let pin = fs::symlink_metadata(from).is_ok_and(|m| m.is_file()).then(|| fs::File::open(from).ok()).flatten();
-    let is = |p: &Path| pin.as_ref().and_then(|file| is_open_file(file, p));
+    // A second name for the same file, which fails where that name is taken; then the first
+    // name goes.
+    // ponytail: two steps. A file another program puts under the old name between them is
+    // removed in place of ours; hold the file open and ask each name what it is if that shows.
     match fs::hard_link(from, to) {
-        Ok(()) => {
-            #[cfg(any(test, feature = "test-hooks"))]
-            if let Some(sync) = crate::test_hooks::BEFORE_MOVE_UNLINK.take() {
-                sync(from);
-            }
-            // (the file is out of its place, and the new name is not a name of it: another
-            // program put a file of its own there)
-            let displaced = std::cell::Cell::new(false);
-            let retired = retire(from, |held| {
-                let moved = same_file(held, to);
-                displaced.set(!moved && is(held) == Some(true));
-                Ok(moved)
-            });
-            #[cfg(any(test, feature = "test-hooks"))]
-            if let Some(sync) = crate::test_hooks::AFTER_MOVE_UNLINK.take() {
-                sync(from);
-            }
-            match retired {
-                // The file is back where it stood, and the new name is another program's:
-                // nothing moved, and that name is taken.
-                Ok(false) if displaced.get() => Err(AlreadyExists.into()),
-                // gone from its place; or another file stood there by then, which is back:
-                // the one that was asked for is at its new place either way
-                Ok(_) => Ok(()),
-                // It could not be taken out of its place. Where another file stands there by
-                // now and the new name is the one that was asked for, that is its only name:
-                // it stays, moved.
-                Err(_) if is(from) == Some(false) && is(to) == Some(true) => Ok(()),
-                // Else the second name is given up, nothing moved. Given up as the first
-                // name would be (`withdraw`): what goes is a second name of the file that
-                // still stands at the first, and is the one held open; a file another
-                // program put under the new name meanwhile stays.
-                Err(e) => {
-                    let _ = withdraw(to, |held| Ok(same_file(held, from) && is(held) != Some(false)), |held| fs::remove_file(held));
-                    Err(e)
-                }
-            }
-        }
+        // (the old name could not go: the new one is given up, nothing moved)
+        Ok(()) => fs::remove_file(from).inspect_err(|_| drop(fs::remove_file(to))),
         Err(e) if matches!(e.kind(), AlreadyExists | CrossesDevices) => Err(e),
         // ponytail: no second names either (or a folder): a look and a plain move, which are
         // two steps; a file put there between them would be replaced
         Err(_) if fs::symlink_metadata(to).is_ok() => Err(AlreadyExists.into()),
         Err(_) => fs::rename(from, to),
     }
-}
-
-/// Take the file at `from` out of its place for good, after it got its new place by other
-/// means. It is moved into a folder of our own first, in one step: from then on its old name
-/// is free, and whatever appears under that name is another file. Only then `ours` looks at
-/// what was taken out. If it is the file that was moved, it is removed (`true`). If it is
-/// another one, which a program put there in the meantime, it goes back to its place and
-/// stays (`false`). Looking first and removing by name afterwards could remove the wrong
-/// file, however short the time between the two.
-// ponytail: a crash between the two steps leaves the file in the hidden folder next to its
-// place; give that folder an ownership record like a stage's if this ever has to be recovered
-pub fn retire(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>) -> std::io::Result<bool> {
-    withdraw(from, ours, remove_move_source)
-}
-
-/// `retire`, with the step that removes the file once it is known to be ours. Also for a
-/// move that is undone: the name it gave is taken back the same way, so that what is removed
-/// is the file that was put there, and never one that another program put there since.
-pub fn withdraw(from: &Path, ours: impl FnOnce(&Path) -> std::io::Result<bool>, remove: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<bool> {
-    let (dir, held) = loop {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = from.with_file_name(format!(".nv-{}-{n}.out", std::process::id()));
-        match fs::create_dir(&dir) {
-            Ok(()) => break (dir.clone(), dir.join("retired")),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
-    let out = fs::rename(from, &held).and_then(|_| match ours(&held) {
-        Ok(true) => {
-            // It has left its place and stands at its new one. If this last name of it
-            // cannot be removed, that is a spare name left in a hidden folder, not a move
-            // that failed.
-            let _ = remove(&held);
-            Ok(true)
-        }
-        // another file, or one that could not be looked at: back where it stood
-        other => place_new(&held, from).and(other),
-    });
-    let _ = fs::remove_dir(&dir);
-    out
 }
 
 /// A new, empty file of our own next to `beside`, under a name no one else has. A `private`
@@ -330,15 +236,6 @@ fn stream(from: &fs::File, to: &mut fs::File) -> std::io::Result<u64> {
     }
 }
 
-/// Copy the open file `source` to the first of the places `names` gives that is free: whole
-/// and without replacing anything, as `write_new` writes a file. The copy is made once, out
-/// of sight; where a name is taken at the moment the copy is to get it, the same copy gets
-/// the next one. A name counts as taken whatever stands under it, also a link that leads
-/// nowhere. Where the copy is; `AlreadyExists` when no name was free.
-pub fn copy_to_free(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
-    copy_held(source, names).map(|(to, _)| to)
-}
-
 /// Give the open file `to` the permissions of the open file `from`: a copy lets no one read
 /// or write whom the file it is a copy of does not. An error where that cannot be had.
 fn keep_permissions(from: &fs::File, to: &fs::File) -> std::io::Result<()> {
@@ -366,14 +263,17 @@ fn keep_permissions(from: &fs::File, to: &fs::File) -> std::io::Result<()> {
     set
 }
 
-/// `copy_to_free`; also the copy itself, still open: by that it is told later whether the
-/// file under the name is still this one (`copy_new`).
+/// Copy the open file `source` to the first of the places `names` gives that is free: whole
+/// and without replacing anything, as `write_new` writes a file. The copy is made once, out
+/// of sight; where a name is taken at the moment the copy is to get it, the same copy gets
+/// the next one. A name counts as taken whatever stands under it, also a link that leads
+/// nowhere. Where the copy is; `AlreadyExists` when no name was free.
 ///
 /// The copy is made for its owner alone (`temp_beside`), has the permissions of the source
 /// from before the first byte is in it, and gets them once more when all bytes are there (the source may have been closed to others
 /// meanwhile). Where it cannot have them nothing is copied, or the copy is given up: what
 /// only its owner may read never stands anywhere for others to read.
-fn copy_held(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<(PathBuf, fs::File)> {
+pub fn copy_to_free(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io::Result<PathBuf> {
     let mut names = names.filter(|to| fs::symlink_metadata(to).is_err());
     let Some(first) = names.next() else { return Err(std::io::ErrorKind::AlreadyExists.into()) };
     let (tmp, mut file) = temp_beside(&first, true)?;
@@ -390,7 +290,7 @@ fn copy_held(source: &fs::File, names: impl Iterator<Item = PathBuf>) -> std::io
     let placed = copied.and_then(|_| {
         for to in std::iter::once(first).chain(names) {
             match place_new(&tmp, &to) {
-                Ok(()) => return Ok((to, file)),
+                Ok(()) => return Ok(to),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -408,69 +308,28 @@ pub fn copy_in(src: &Path, to: &Path) -> std::io::Result<()> {
     copy_to_free(&fs::File::open(src)?, std::iter::once(to.to_path_buf())).map(|_| ())
 }
 
-/// True when two files hold the same bytes, read a piece at a time. The first one is the
-/// source of a copy, as in `stream`.
-fn same_bytes(source: &Path, copy: &Path) -> std::io::Result<bool> {
-    let (a, mut b) = (fs::File::open(source)?, fs::File::open(copy)?);
-    #[cfg(any(test, feature = "test-hooks"))]
-    let mut a = crate::test_hooks::MeasuredRead(a);
-    #[cfg(not(any(test, feature = "test-hooks")))]
-    let mut a = a;
-    // one piece of each: filled as far as the file goes, then compared
-    fn fill(from: &mut impl std::io::Read, piece: &mut [u8]) -> std::io::Result<usize> {
-        let mut got = 0;
-        while got < piece.len() {
-            match from.read(&mut piece[got..])? {
-                0 => break,
-                n => got += n,
-            }
-        }
-        Ok(got)
-    }
-    let (mut pa, mut pb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
-    loop {
-        let (na, nb) = (fill(&mut a, &mut pa)?, fill(&mut b, &mut pb)?);
-        if na != nb || pa[..na] != pb[..nb] {
-            return Ok(false);
-        }
-        if na == 0 {
-            return Ok(true);
-        }
-    }
-}
-
 /// `move_new` where the bytes must be copied (another file system). The copy is finished
-/// out of sight before it takes the name. Then the source is taken out of its place
-/// (`retire`) and goes if it is, byte for byte, what was copied. A file that another program
-/// put there meanwhile goes back and stays: the one that was asked for has been moved. A
-/// source that was written to while it was copied goes back as well, and the copy, which is
-/// not what the file holds any more, is given up: that move did not happen.
-///
-/// The new name may be another program's by then as well (it moved the copy away, or
-/// replaced it). Then the source stays, too: it is not removed for a file that is not its
-/// copy. And giving the copy up never removes by name: the file under the name is taken out
-/// of its place and goes only if it is the very file that was written here (`withdraw`);
-/// any other one is back in its place and stays. Where that cannot be told, it stays.
+/// out of sight before it takes the name; then the source is removed. A source that was
+/// written to while it was copied (its length or the time of its last write is another)
+/// stays, and the copy, which is not what the file holds any more, is given up: that move
+/// did not happen. So is the copy where the source cannot be removed.
+// ponytail: both names are gone by, not the files under them: another program that puts a
+// file of its own under one of them between the steps has that one removed.
 fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let source = fs::File::open(from)?;
-    let (_, copy) = copy_held(&source, std::iter::once(to.to_path_buf()))?;
-    #[cfg(any(test, feature = "test-hooks"))]
-    if let Some(sync) = crate::test_hooks::AFTER_COPY_PLACED.take() {
-        sync(to);
+    let stamp = |m: &fs::Metadata| (m.len(), m.modified().ok());
+    let before = stamp(&source.metadata()?);
+    copy_to_free(&source, std::iter::once(to.to_path_buf()))?;
+    drop(source);
+    let moved = match fs::metadata(from) {
+        Ok(now) if stamp(&now) == before => fs::remove_file(from),
+        Ok(_) => Err(std::io::Error::other(i18n::tr("it was changed while it was being moved"))),
+        Err(e) => Err(e),
+    };
+    if moved.is_err() {
+        let _ = fs::remove_file(to);
     }
-    let another = std::cell::Cell::new(false);
-    let retired = retire(from, |held| {
-        another.set(is_open_file(&source, held) == Some(false));
-        Ok(!another.get() && is_open_file(&copy, to) != Some(false) && same_bytes(held, to)?)
-    });
-    match retired {
-        Ok(true) => Ok(()),
-        Ok(false) if another.get() => Ok(()),
-        gone => {
-            let _ = withdraw(to, |held| Ok(is_open_file(&copy, held) == Some(true)), |held| fs::remove_file(held));
-            gone.and(Err(std::io::Error::other(i18n::tr("it was changed while it was being moved"))))
-        }
-    }
+    moved
 }
 
 /// The name a file gets in the trash: its own, or with a number in front where that is
@@ -524,30 +383,6 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     {
         let _ = (a, b);
         false
-    }
-}
-
-/// Whether `path` names the file that is open as `file`: the very file, as `same_file` tells
-/// it. `None` where that cannot be asked.
-pub fn is_open_file(file: &std::fs::File, path: &Path) -> Option<bool> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        let (open, there) = (file.metadata().ok()?, std::fs::symlink_metadata(path).ok()?);
-        Some(open.dev() == there.dev() && open.ino() == there.ino())
-    }
-    #[cfg(windows)]
-    {
-        // (a link is not followed: it is another file than the one it leads to)
-        if std::fs::symlink_metadata(path).ok()?.is_symlink() {
-            return Some(false);
-        }
-        Some(file_id(file)? == file_id(&std::fs::File::open(path).ok()?)?)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (file, path);
-        None
     }
 }
 

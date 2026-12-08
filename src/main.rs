@@ -52,8 +52,6 @@ use notes_core::app::Quit;
 use notes_core::command::{Command, key_hint};
 use notes_core::workspace::{Mode, Tab, TabS};
 use notes_core::{demo, export, i18n, mathtext, settings};
-#[cfg(test)]
-use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -6,28 +6,6 @@ pub(super) fn reopen(root: &Path) -> App {
     app
 }
 
-// Compare actual bytes recursively, including hidden files. Do not follow directory links.
-fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        for entry in fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let kind = entry.file_type().unwrap();
-            if kind.is_dir() {
-                walk(root, &path, out);
-            } else if kind.is_file() {
-                out.insert(
-                    path.strip_prefix(root).unwrap().into(),
-                    fs::read(path).unwrap(),
-                );
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
-    out
-}
-
 #[test]
 fn merge_does_not_recreate_a_target_moved_during_publication() {
     let (v, mut app) = Vault::open(
@@ -80,90 +58,6 @@ fn ordinary_trash_preserves_a_file_created_at_its_selected_destination() {
         b"other deletion"
     );
     assert!(!v.0.join(source).exists());
-}
-
-fn replace_source(path: &Path) {
-    let incoming = path.with_extension("incoming");
-    fs::write(&incoming, b"new generation").unwrap();
-    fs::rename(incoming, path).unwrap();
-}
-
-fn trash_source_race(name: &str, before: bool, merge: bool) {
-    let (v, mut app) = Vault::open(
-        name,
-        &[
-            ("S.md", b"original generation"),
-            ("T.md", b"target"),
-            ("R.md", b"[[S|source]]"),
-        ],
-    );
-    let hook = if before {
-        &BEFORE_MOVE_UNLINK
-    } else {
-        &AFTER_MOVE_UNLINK
-    };
-    app.open("S.md".into(), false);
-    hook.set(Some(replace_source));
-    let result = if merge {
-        app.merge_into("T.md".into());
-        None
-    } else {
-        app.to_trash(Path::new("S.md"))
-    };
-    let source = v.0.join("S.md");
-    // An atomic move has no intermediate unlink. The next possible writer runs after it.
-    if let Some(sync) = hook.take() {
-        sync(&source);
-    }
-    for _ in 0..2 {
-        assert_eq!(
-            fs::read(&source).ok().as_deref(),
-            Some(b"new generation".as_slice())
-        );
-        let trash = files(&v.0.join(".trash"));
-        assert_eq!(
-            trash
-                .values()
-                .filter(|b| b.as_slice() == b"original generation")
-                .count(),
-            1
-        );
-        if merge {
-            let target = fs::read(v.0.join("T.md")).unwrap();
-            let refs = fs::read_to_string(v.0.join("R.md")).unwrap();
-            if target == b"target" {
-                assert_eq!(refs, "[[S|source]]");
-            } else {
-                assert_eq!(target, b"target\n\noriginal generation");
-                assert!(refs.ends_with("|source]]"));
-            }
-        }
-        if let Some(ref path) = result {
-            assert_eq!(fs::read(path).unwrap(), b"original generation");
-        }
-        drop(app);
-        app = reopen(&v.0);
-    }
-}
-
-#[test]
-fn trash_preserves_source_replaced_before_unlink() {
-    trash_source_race("source-replaced-before", true, false);
-}
-
-#[test]
-fn trash_preserves_both_generations_when_source_reappears_after_unlink() {
-    trash_source_race("source-recreated-after", false, false);
-}
-
-#[test]
-fn merge_preserves_source_replaced_before_trash_unlink() {
-    trash_source_race("merge-source-before", true, true);
-}
-
-#[test]
-fn merge_preserves_source_recreated_after_trash_unlink() {
-    trash_source_race("merge-source-after", false, true);
 }
 
 #[test]

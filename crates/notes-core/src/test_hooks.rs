@@ -4,19 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// What removes a file in place of `fs::remove_file` (`UNLINK_ACTION`).
-pub type Unlink = fn(&Path) -> std::io::Result<()>;
-
 thread_local! {
     pub static MOVE_BACKEND: std::cell::Cell<Option<std::io::ErrorKind>> = const { std::cell::Cell::new(None) };
-    pub static UNLINK_ACTION: std::cell::Cell<Option<Unlink>> = const { std::cell::Cell::new(None) };
     pub static COPY_ATTEMPT: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     pub static MAX_COPY_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static COPY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub static BEFORE_MOVE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    pub static AFTER_MOVE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-    // Called with the new name once the copy of a copied move stands there, before the source goes.
-    pub static AFTER_COPY_PLACED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
     // A file system that refuses to set the permissions of a copy.
     pub static DENY_COPY_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub static SHORT_COPY: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
@@ -180,10 +172,6 @@ impl Drop for Peer {
     fn drop(&mut self) {
         self.end();
     }
-}
-
-pub fn remove_move_source(path: &Path) -> std::io::Result<()> {
-    UNLINK_ACTION.take().unwrap_or(|p| fs::remove_file(p))(path)
 }
 
 pub fn observe_copy_read(bytes: usize) {
