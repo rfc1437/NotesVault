@@ -43,9 +43,6 @@ pub struct Core {
     fresh: bool,
     /// why the last save could not write the settings and the tabs (`settings_error`)
     settings_error: Option<String>,
-    /// a save found the settings locked by another program, and is tried again (`tick`):
-    /// since when, and whether its failure is told at each try (`store_into`)
-    settings_wait: Option<(Instant, bool)>,
     /// what runs the scripts of the vault (`crate::script::Host`), installed by the frontend;
     /// none: the commands that run a script do nothing
     pub scripts: Option<Box<dyn crate::script::Host>>,
@@ -87,9 +84,6 @@ struct Shown {
     own: Option<PathBuf>,
 }
 
-/// How long until a save that found the settings locked is tried again (`Core::tick`).
-pub const SETTINGS_RETRY: Duration = Duration::from_millis(20);
-
 /// What came of quitting (`Core::shutdown`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quit {
@@ -99,11 +93,6 @@ pub enum Quit {
     Edits,
     /// the edits are safe, but the settings and the tabs could not be written (`Core::settings_error`)
     Settings,
-    /// the edits are safe, and another program is writing the settings just now: the save is
-    /// tried again shortly (`Core::tick`, without waiting in it), and the frontend stays
-    /// meanwhile, taking input. Once that is over (`Core::settings_waiting`) the settings
-    /// are written, or could not be (`Core::settings_error`).
-    Waiting,
     /// all else is safe, but what was said to the agent could not be kept (`agent::Host::keep`)
     Sessions,
 }
@@ -162,7 +151,7 @@ pub struct Ended {
 
 impl Default for Core {
     fn default() -> Self {
-        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, fresh: false, settings_error: None, settings_wait: None, scripts: None, agent: None, git: None, shown: None }
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, fresh: false, settings_error: None, scripts: None, agent: None, git: None, shown: None }
     }
 }
 
@@ -340,9 +329,8 @@ impl Core {
     ///
     /// The user is told where the settings could not be written (and `settings_error` says
     /// so until a save writes them): the edits are saved all the same, and the next save
-    /// tries again. Where another program is writing the settings just now, nothing waits
-    /// here for it: the save of the settings is tried again shortly (`settings_waiting`,
-    /// `tick`), and only told as failed once that went on for too long.
+    /// tries again. Another program that is writing the settings just now is waited for
+    /// for a moment (`settings::LOCK_MOMENT`).
     pub fn save(&mut self, docs: &mut dyn Docs) -> Vec<Effect> {
         self.save_telling(docs, true, None)
     }
@@ -365,12 +353,6 @@ impl Core {
         self.settings_error.as_deref()
     }
 
-    /// A save found the settings locked by another program and is tried again (`tick`):
-    /// neither written nor failed yet.
-    pub fn settings_waiting(&self) -> bool {
-        self.settings_wait.is_some()
-    }
-
     fn save_telling(&mut self, docs: &mut dyn Docs, again: bool, wait: Option<Duration>) -> Vec<Effect> {
         let mut out = self.flush(docs);
         self.settings_into(again, wait, &mut out);
@@ -381,7 +363,7 @@ impl Core {
     /// and the settings (`store_into`).
     fn settings_into(&mut self, again: bool, wait: Option<Duration>, out: &mut Vec<Effect>) {
         self.keep_session();
-        self.store_into(again, wait, Instant::now(), out);
+        self.store_into(again, wait, out);
     }
 
     /// What the core holds put into the settings (`keep`) and those written (the store).
@@ -389,38 +371,12 @@ impl Core {
     /// user is told (`Effect::SettingsError`): at each try (`again`), or when the failure is
     /// a new one.
     ///
-    /// A lock another program holds is waited for here only by a caller that cannot look
-    /// again (`wait`: for as long at most, and the save has failed where it is held for all
-    /// of that). For any other it is waited for no longer than two saves that meet need
-    /// (`settings::LOCK_MOMENT`, once: not again while it is known to be held), and
-    /// nothing is told yet: `settings_wait` says since when (`now`) the save waits, the
-    /// frontend is asked to look again shortly, and the try made then (`tick`) is this one
-    /// again. Once that went on for `settings::LOCK_WAIT`, the save has failed as one that
-    /// waited here for as long. No try writes without the lock.
-    fn store_into(&mut self, again: bool, wait: Option<Duration>, now: Instant, out: &mut Vec<Effect>) {
+    /// A lock another program holds on them is waited for for `wait` (none: a moment,
+    /// `settings::LOCK_MOMENT`); one held for longer is a failure like any, and the next
+    /// save tries again.
+    fn store_into(&mut self, again: bool, wait: Option<Duration>, out: &mut Vec<Effect>) {
         self.keep();
-        let again = again || self.settings_wait.is_some_and(|(_, again)| again);
-        // (a moment, as two saves that meet need; none once the lock is known to be held)
-        let within = wait.unwrap_or(if self.settings_wait.is_some() { Duration::ZERO } else { settings::LOCK_MOMENT });
-        let tried = match self.store.as_mut() {
-            Some(store) => store.save_within(&self.stored, within),
-            None => Ok(Some(false)),
-        };
-        let failed = match tried {
-            Ok(Some(_)) => None,
-            Ok(None) if wait.is_none() => {
-                let since = self.settings_wait.map_or(now, |(since, _)| since);
-                if now.saturating_duration_since(since) < settings::LOCK_WAIT {
-                    self.settings_wait = Some((since, again));
-                    out.push(Effect::WakeAfter(SETTINGS_RETRY));
-                    return;
-                }
-                Some(settings::BUSY.to_string())
-            }
-            Ok(None) => Some(settings::BUSY.to_string()),
-            Err(e) => Some(e.to_string()),
-        };
-        self.settings_wait = None;
+        let failed = self.store.as_mut().and_then(|store| store.save_within(&self.stored, wait.unwrap_or(settings::LOCK_MOMENT)).err()).map(|e| e.to_string());
         if let Some(e) = failed.as_ref().filter(|e| again || self.settings_error.as_ref() != Some(*e)) {
             out.push(Effect::SettingsError(format!("{} ({e})", tr("The settings could not be saved."))));
         }
@@ -434,8 +390,7 @@ impl Core {
     /// conflict about the file waits for its answer) is kept in a copy that outlasts the
     /// program (`keep_pending`). Anything but `Quit::Saved` is told to the user, and the
     /// frontend stays: an edit could be kept nowhere (the settings are not written then), or
-    /// the settings and the tabs could not be written, or another program is writing them
-    /// just now (`Quit::Waiting`: nothing waits here, the frontend looks again). Nothing is
+    /// the settings and the tabs could not be written. Nothing is
     /// given up by a quit that is held back: every edit is pending as it was, with its
     /// conflict, its canvas and its text, also one whose copy was written, until the
     /// frontend ends for good. Quitting again tries all of it again; a copy made before
@@ -452,9 +407,7 @@ impl Core {
             return (Quit::Edits, out);
         }
         out.extend(self.save(docs));
-        let quit = if self.settings_wait.is_some() {
-            Quit::Waiting
-        } else if self.settings_error.is_some() {
+        let quit = if self.settings_error.is_some() {
             Quit::Settings
         } else if sessions.is_some() {
             Quit::Sessions
@@ -474,7 +427,7 @@ impl Core {
     /// What failed of any is said (`Ended`), all where all did.
     ///
     /// `wait`: how long a lock another program holds on the settings is waited for here, at
-    /// most. Nothing looks again after this (`settings_waiting` is over): where the lock is
+    /// most. Where the lock is
     /// held for all of that, the settings are not written, and that is said. The caller
     /// names what it can wait: the time it has left to end in, or as good as none where the
     /// user said to quit all the same.
@@ -497,11 +450,10 @@ impl Core {
     /// What ending the frontend now would lose, from what the core holds (the disk is not
     /// read, as for `quit_held`): the files whose pending edit has no copy that outlasts the
     /// program, as the last try to keep them left it (`shutdown`, `end`, `keep_pending`),
-    /// whether the settings and the tabs are unwritten (their last save failed, or still
-    /// waits for another program), and whether what was said to the agent is not kept (its
+    /// whether the settings and the tabs are unwritten (their last save failed), and whether what was said to the agent is not kept (its
     /// last try failed). What a frontend shows with the question about a quit held back.
     pub fn at_stake(&self, docs: &dyn Docs) -> Loss {
-        Loss { edits: self.vault.uncopied_files(docs), settings: self.settings_error.is_some() || self.settings_wait.is_some(), sessions: self.sessions_unkept() }
+        Loss { edits: self.vault.uncopied_files(docs), settings: self.settings_error.is_some(), sessions: self.sessions_unkept() }
     }
 
     fn sessions_unkept(&self) -> bool {
@@ -538,18 +490,15 @@ impl Core {
 
     /// A quit that was held back is still held for its reason: a pending edit has no copy
     /// that outlasts the program (`Quit::Edits`: `Vault::uncopied`, from what is held here,
-    /// without reading the disk), the settings are not written (`Quit::Settings`), or the
-    /// save of the settings still waits for another program (`Quit::Waiting`), or what was
+    /// without reading the disk), the settings are not written (`Quit::Settings`), or what was
     /// said to the agent is not kept (`Quit::Sessions`). False once
     /// that is over (the save went through meanwhile, the edit was saved or answered):
-    /// there is nothing left to ask about. (After `Quit::Waiting` the settings are written,
-    /// or could not be: `settings_error`.)
+    /// there is nothing left to ask about.
     pub fn quit_held(&self, quit: Quit, docs: &dyn Docs) -> bool {
         match quit {
             Quit::Saved => false,
             Quit::Edits => self.vault.uncopied(docs),
             Quit::Settings => self.settings_error.is_some(),
-            Quit::Waiting => self.settings_wait.is_some(),
             Quit::Sessions => self.sessions_unkept(),
         }
     }
@@ -557,14 +506,10 @@ impl Core {
     /// Once a frame: what other programs changed in the vault (once a burst has settled), a
     /// folder that could not be listed read again when that is due, and the edits saved that
     /// are due by `now` (autosave shortly after the last keystroke; an edit whose conflict
-    /// waits for a choice is held back, the others are saved meanwhile). A save of the
-    /// settings that found them locked by another program is tried again (`store_into`).
+    /// waits for a choice is held back, the others are saved meanwhile).
     /// `WakeAfter` says when to look again.
     pub fn tick(&mut self, now: Instant, docs: &mut dyn Docs) -> Vec<Effect> {
         self.call(|c, out| {
-            if c.settings_wait.is_some() {
-                c.store_into(false, None, now, out);
-            }
             let fx = c.vault.take_changes(docs);
             c.settle_into(fx, docs, out);
             c.blind_into(docs, out);
@@ -967,7 +912,7 @@ impl Core {
                 } else {
                     self.stored.set_vault_folder(&vault, which, folder);
                 }
-                self.store_into(true, None, Instant::now(), out);
+                self.store_into(true, None, out);
             }
             Command::GitSetRemote { url } => self.with_git(|host, c| host.set_remote(c, url)),
             Command::AgentSaveNote => self.save_agent_session(docs, out),
@@ -1011,7 +956,7 @@ impl Core {
                 crate::content::set_limits(self.stored.limits);
             }
         }
-        self.store_into(true, None, Instant::now(), out);
+        self.store_into(true, None, out);
     }
 
     /// A new folder in `parent` (`Command::NewFolder`): the folder made, if one was.

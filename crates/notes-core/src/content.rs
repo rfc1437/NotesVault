@@ -6,7 +6,8 @@ use std::path::Path;
 /// How much of a file that is no note is read: numbers the user sets (`Limit`), each with 0
 /// for no limit. What a view shows has its own, and so has what the agent and the scripts
 /// read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Limits {
     /// megabytes of a text file a view shows
     pub view_text_mb: u32,

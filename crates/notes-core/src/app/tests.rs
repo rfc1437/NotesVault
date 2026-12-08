@@ -597,37 +597,6 @@ fn a_quit_held_back_gives_up_no_edit_and_no_conflict() {
     assert!(!core.quit_held(Quit::Edits, docs) && !core.quit_held(Quit::Settings, docs));
 }
 
-/// The settings of a later version are used as far as they can be read, said at the start,
-/// and never written: a quit with changes to save holds for it and says why, and the file
-/// is as the other version left it.
-#[test]
-fn settings_of_a_later_version_hold_the_quit_and_stay_as_they_are() {
-    let dir = Dir::new("newer-settings");
-    let docs = &mut ();
-    let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
-    fs::create_dir_all(&v).unwrap();
-    fs::create_dir_all(&data).unwrap();
-    fs::write(v.join("Welcome.md"), "w").unwrap();
-    fs::write(v.join("Other.md"), "o").unwrap();
-    let theirs = serde_json::json!({"version": 3, "vault": crate::paths::path_text(&v), "vaults": [crate::paths::path_text(&v)], "panels": {"left": 3}}).to_string();
-    fs::write(data.join("settings.json"), &theirs).unwrap();
-    let mut core = Core::default();
-    let (warning, _) = core.start_on(None, docs);
-    *core.vault.watch_mut() = None;
-    assert!(warning.is_some_and(|w| w.contains("newer version") && w.contains("format 3")));
-    assert_eq!(core.vault.root.as_deref(), Some(v.as_path()), "the vault it names is opened");
-    // an edit and another tab: the edit is saved, the tabs are not, and that is said
-    core.run(Command::Open { rel: "Other.md".into(), new_tab: true }, docs);
-    core.run(Command::SetText { rel: "Other.md".into(), text: "typed".into() }, docs);
-    let (quit, fx) = core.shutdown(docs);
-    assert_eq!(quit, Quit::Settings, "{fx:?}");
-    assert!(core.settings_error().is_some_and(|e| e.contains("newer version of Notes Vault (format 3")), "{:?}", core.settings_error());
-    assert_eq!(read(&v, "Other.md"), "typed");
-    assert_eq!(fs::read_to_string(data.join("settings.json")).unwrap(), theirs);
-    // (the snapshot of the note saved, the lock a save takes: nothing kept aside)
-    assert_eq!(names(&data), ["recovery", "settings.json", "settings.json.lock"]);
-}
-
 /// No save can write the settings in `data`: a folder has the lock file's name.
 fn block(data: &Path) {
     let lock = data.join("settings.json.lock");
@@ -785,7 +754,7 @@ fn what_a_start_does_not_show_is_no_change_to_save() {
             assert_eq!((&core.ws.recent, &core.vaults), (&recent, &vaults), "{i}");
             assert_eq!(told(&fx), 0);
             for fx in [core.save_in_background(docs), core.save(docs), core.tick(Instant::now(), docs)] {
-                assert!(fx.is_empty() && core.settings_error().is_none() && !core.settings_waiting(), "a save by itself had something to write ({i}): {fx:?}");
+                assert!(fx.is_empty() && core.settings_error().is_none(), "a save by itself had something to write ({i}): {fx:?}");
             }
             let (quit, fx) = core.shutdown(docs);
             assert_eq!((quit, told(&fx), core.settings_error()), (Quit::Saved, 0, None), "a start with nothing done had something to save ({i}, the lock {}): {fx:?}", if blocked { "cannot be had" } else { "is free" });
@@ -1132,14 +1101,14 @@ fn an_end_waits_for_the_lock_as_long_as_it_is_given() {
     let given = Duration::from_millis(300);
 
     let peer = Peer::hold(&data, PEER);
-    // (a save by a frontend that takes input found it held, and waits to look again)
-    assert_eq!(core.run(Command::SetPref(settings::Pref::SmartDashes(true)), docs), [Effect::WakeAfter(SETTINGS_RETRY)]);
+    // (a save while the user works found it held, and said so)
+    assert_eq!(told(&core.run(Command::SetPref(settings::Pref::SmartDashes(true)), docs)), 1);
     let from = Instant::now();
     let (ended, fx) = core.end(given, docs);
     let took = from.elapsed();
     assert!(took >= given && took < given + settings::LOCK_WAIT / 10, "{took:?}");
     assert_eq!((ended, told(&fx)), (Ended { kept: true, lost: vec![], settings: Some(settings::BUSY.to_string()), sessions: None }, 1), "{fx:?}");
-    assert!(!core.settings_waiting() && core.settings_error() == Some(settings::BUSY) && !fx.iter().any(|e| matches!(e, Effect::WakeAfter(_))), "{fx:?}");
+    assert!(core.settings_error() == Some(settings::BUSY) && !fx.iter().any(|e| matches!(e, Effect::WakeAfter(_))), "{fx:?}");
     assert_eq!(core.tick(Instant::now(), docs), []);
     assert_eq!(fs::read(&file).unwrap(), before, "written without the lock");
 
@@ -1191,113 +1160,6 @@ fn another_program_holds_the_settings() {
 }
 
 const PEER: &str = "app::tests::another_program_holds_the_settings";
-
-/// Another program holds the lock of the settings (a real lock on the lock file, held by
-/// another process) while this one quits. No try to quit waits for it: each comes back at
-/// once and says that the save waits (`Quit::Waiting`), however many are made, and a change
-/// of a preference does not wait either. Nothing is written without the lock. The core looks
-/// again by itself (`tick`); once the other program has let go, the save is made, into the
-/// file as that program left it: what it wrote under its lock is kept, and so is ours.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_quit_does_not_wait_for_a_lock_another_program_holds() {
-    use crate::test_hooks::Peer;
-    let dir = Dir::new("lock-held");
-    let docs = &mut ();
-    let mut core = Core::default();
-    core.start(docs);
-    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
-    *core.vault.watch_mut() = None;
-    let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
-    assert_eq!(core.shutdown(docs).0, Quit::Saved);
-    let file = data.join("settings.json");
-    let before = fs::read(&file).unwrap();
-    core.run(Command::NewNote(PathBuf::new()), docs);
-    core.run(Command::SetText { rel: "Untitled.md".into(), text: "typed".into() }, docs);
-    let soon = settings::LOCK_WAIT / 5;
-
-    let peer = Peer::hold(&data, PEER);
-    let from = Instant::now();
-    let (quit, fx) = core.shutdown(docs);
-    assert!(from.elapsed() < soon, "the quit waited for the lock: {:?}", from.elapsed());
-    assert_eq!((quit, told(&fx), core.settings_error()), (Quit::Waiting, 0, None), "{fx:?}");
-    assert!(fx.contains(&Effect::WakeAfter(SETTINGS_RETRY)) && core.settings_waiting() && core.quit_held(Quit::Waiting, docs));
-    assert_eq!(read(&v, "Untitled.md"), "typed", "the edit is saved without the settings");
-    // a burst of tries, as a key held down sends them, and a preference changed meanwhile
-    let from = Instant::now();
-    for _ in 0..40 {
-        assert_eq!(core.shutdown(docs).0, Quit::Waiting);
-    }
-    let fx = core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs);
-    assert_eq!(fx, [Effect::WakeAfter(SETTINGS_RETRY)]);
-    for _ in 0..5 {
-        let fx = core.tick(Instant::now(), docs);
-        assert!(fx.contains(&Effect::WakeAfter(SETTINGS_RETRY)) && core.settings_waiting(), "{fx:?}");
-    }
-    assert!(from.elapsed() < soon, "a try waited for the lock: {:?}", from.elapsed());
-    assert_eq!(fs::read(&file).unwrap(), before, "written without the lock");
-
-    // the other program saves (a layout, a preference) and lets go: the next look saves ours
-    peer.release(r#"{"workspaces": {"Theirs": "true\tfalse\n0"}, "smart_dashes": true}"#);
-    let fx = core.tick(Instant::now(), docs);
-    assert!(!core.settings_waiting() && core.settings_error().is_none() && told(&fx) == 0, "{fx:?}");
-    assert!(!core.quit_held(Quit::Waiting, docs));
-    assert_eq!(core.shutdown(docs).0, Quit::Saved);
-    let (s, _) = Store::at(&data).load();
-    assert_eq!(s.sessions.get(&v).map(String::as_str), Some("1\nlive\tWelcome.md\nlive\tUntitled.md"));
-    assert!(s.smart_quotes, "our preference");
-    assert!(s.smart_dashes && s.workspaces.contains_key("Theirs"), "what the other program saved meanwhile is lost: {s:?}");
-}
-
-/// A lock another program never lets go of is not waited for for ever, and not at all by a
-/// caller that takes input: after `settings::LOCK_WAIT` of looking again the save has
-/// failed, is told so once and holds the quit as any failure does; the next try starts
-/// anew, and writes once the lock is free. A frontend that cannot look again (it is being
-/// stopped, or ends) does wait for the lock, and has it when the other program lets go.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_lock_held_for_too_long_fails_the_save_and_a_stop_waits_for_it() {
-    use crate::test_hooks::Peer;
-    let dir = Dir::new("lock-long");
-    let docs = &mut ();
-    let mut core = Core::default();
-    core.start(docs);
-    let data = dir.0.join("data");
-    let file = data.join("settings.json");
-    assert!(core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs).is_empty());
-    let before = fs::read(&file).unwrap();
-
-    let peer = Peer::hold(&data, PEER);
-    let asked = Instant::now();
-    assert_eq!(core.run(Command::SetPref(settings::Pref::SmartDashes(true)), docs), [Effect::WakeAfter(SETTINGS_RETRY)]);
-    // looked at again for as long as a save would wait, and not told meanwhile
-    let fx = core.tick(asked + settings::LOCK_WAIT / 2, docs);
-    assert!(told(&fx) == 0 && core.settings_waiting() && core.settings_error().is_none(), "{fx:?}");
-    let fx = core.tick(asked + settings::LOCK_WAIT + Duration::from_secs(1), docs);
-    assert!(matches!(&fx[..], [Effect::SettingsError(m)] if m.contains(settings::BUSY)), "{fx:?}");
-    assert!(!core.settings_waiting() && core.settings_error() == Some(settings::BUSY));
-    assert_eq!(core.tick(Instant::now(), docs), [], "(nothing is tried again by itself after that)");
-    // a quit is held for it as for any failure; the try it makes starts to wait anew
-    assert!(core.quit_held(Quit::Settings, docs));
-    let (quit, fx) = core.shutdown(docs);
-    assert_eq!((quit, told(&fx)), (Quit::Waiting, 0), "{fx:?}");
-    assert_eq!(fs::read(&file).unwrap(), before, "written without the lock");
-
-    // a stop cannot look again: it waits here, until the other program lets go
-    let held_for = Duration::from_millis(400);
-    let from = Instant::now();
-    let fx = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(held_for);
-            peer.release("");
-        });
-        core.save_at_once(&mut ())
-    });
-    assert!(from.elapsed() >= held_for, "saved while the other program held the lock: {:?}", from.elapsed());
-    assert!(fx.contains(&Effect::SettingsWritten) && !core.settings_waiting() && core.settings_error().is_none(), "{fx:?}");
-    let (s, _) = Store::at(&data).load();
-    assert!(s.smart_quotes && s.smart_dashes);
-}
 
 /// An edit that only the snapshots can take is kept there only where the file recovery will
 /// find it at the next start. A folder can take files and not list them (write and search,
@@ -2672,4 +2534,58 @@ fn supervisor_replacement_keeps_each_navigation_owner() {
     c.switch_vault(two,&mut ());
     let actual=c.recent_place(&new_recent).unwrap().0;
     assert_eq!((actual,new_url==old_url),(link.clone(),false),"new navigation collides with old vault {}",one.display());
+}
+
+/// Another program holds the lock of the settings (a real lock on the lock file, held by
+/// another process) while this one saves and quits. Each try waits for a moment only, fails
+/// and is told, and the quit is held for it (`Quit::Settings`); the edits are saved all the
+/// same, and nothing is written without the lock. Once the other program has let go, the
+/// next save is made into the file as that program left it: what it wrote is kept, and so
+/// is ours. A frontend that is being stopped waits for the lock (`save_at_once`).
+#[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+fn a_save_fails_while_another_program_holds_the_lock_and_the_next_one_writes() {
+    use crate::test_hooks::Peer;
+    let dir = Dir::new("lock-held");
+    let docs = &mut ();
+    let mut core = Core::default();
+    core.start(docs);
+    core.run(Command::CreateVault { parent: dir.0.clone(), name: "Notes".into() }, docs);
+    *core.vault.watch_mut() = None;
+    let (v, data) = (dir.0.join("Notes"), dir.0.join("data"));
+    assert_eq!(core.shutdown(docs).0, Quit::Saved);
+    let file = data.join("settings.json");
+    let before = fs::read(&file).unwrap();
+    core.run(Command::NewNote(PathBuf::new()), docs);
+    core.run(Command::SetText { rel: "Untitled.md".into(), text: "typed".into() }, docs);
+
+    let peer = Peer::hold(&data, PEER);
+    let from = Instant::now();
+    let (quit, fx) = core.shutdown(docs);
+    assert!(from.elapsed() < settings::LOCK_WAIT / 5, "the quit waited for the lock: {:?}", from.elapsed());
+    assert_eq!((quit, told(&fx), core.settings_error()), (Quit::Settings, 1, Some(settings::BUSY)), "{fx:?}");
+    assert!(core.quit_held(Quit::Settings, docs));
+    assert_eq!(read(&v, "Untitled.md"), "typed", "the edit is saved without the settings");
+    core.run(Command::SetPref(settings::Pref::SmartQuotes(true)), docs);
+    assert_eq!(core.tick(Instant::now(), docs), [], "(nothing is tried again by itself)");
+    assert_eq!(fs::read(&file).unwrap(), before, "written without the lock");
+
+    // a stop waits here, until the other program has saved (a layout, a preference) and lets go
+    let held_for = Duration::from_millis(400);
+    let from = Instant::now();
+    let fx = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(held_for);
+            peer.release(r#"{"workspaces": {"Theirs": "true\tfalse\n0"}, "smart_dashes": true}"#);
+        });
+        core.save_at_once(&mut ())
+    });
+    assert!(from.elapsed() >= held_for, "saved while the other program held the lock: {:?}", from.elapsed());
+    assert!(fx.contains(&Effect::SettingsWritten) && core.settings_error().is_none(), "{fx:?}");
+    assert!(!core.quit_held(Quit::Settings, docs));
+    assert_eq!(core.shutdown(docs).0, Quit::Saved);
+    let (s, _) = Store::at(&data).load();
+    assert_eq!(s.sessions.get(&v).map(String::as_str), Some("1\nlive\tWelcome.md\nlive\tUntitled.md"));
+    assert!(s.smart_quotes, "our preference");
+    assert!(s.smart_dashes && s.workspaces.contains_key("Theirs"), "what the other program saved meanwhile is lost: {s:?}");
 }

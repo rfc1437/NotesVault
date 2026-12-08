@@ -42,12 +42,6 @@ impl eframe::App for App {
         self.git_wish();
         self.core_call(|c, d| ((), c.tick(now, d)), Some(&ctx));
         self.release_diffs(&ctx);
-        // a save that found the settings locked by another program is tried again by the
-        // core (above), whoever asked for it: each try that finds them locked still asks
-        // for the next one here (the first was asked for by the save itself)
-        if self.core.settings_waiting() {
-            ctx.request_repaint_after(notes_core::app::SETTINGS_RETRY);
-        }
 
         // quitting (the window's close button, the system's, Quit in the menu, "Try again"):
         // all is saved, and an edit that cannot be saved is kept in a draft; when even that
@@ -670,9 +664,7 @@ impl App {
     /// when it is quit (`Core::shutdown`: the edits, a copy of each that cannot be saved, the
     /// window's settings, the core's and the tabs). Anything but `Quit::Saved`: the user is
     /// told why, and the window stays for a choice (`quit_ui`, which asks about what this
-    /// try left: `quit_ask`, `quit_settings`), with all it held. Where another program is
-    /// writing the settings just now (`Quit::Waiting`), nothing waits for it here: the
-    /// window stays, and `quit_ui` closes it once they are written (`quit_wait`).
+    /// try left: `quit_ask`, `quit_settings`), with all it held.
     pub(crate) fn try_quit(&mut self) -> Quit {
         let quit = if self.shot.is_some() {
             // (a screenshot run writes no settings: those are the user's, and it changed
@@ -683,7 +675,6 @@ impl App {
             self.core_call(|c, d| c.shutdown(d), None)
         };
         self.quit_ask = quit != Quit::Saved;
-        self.quit_wait = quit == Quit::Waiting;
         let loss = self.at_stake();
         self.ask_about(loss);
         quit
@@ -700,8 +691,7 @@ impl App {
     /// The question before quitting is about `loss` from here on (`quit_ui`): it is drawn
     /// with that, and no click answers it that began before it was (`quit_armed`).
     fn ask_about(&mut self, loss: notes_core::app::Loss) {
-        // (a close that waits for another program asks about no failure yet: `quit_wait`)
-        self.quit_settings = (loss.settings && !self.quit_wait).then(|| self.core.settings_error().unwrap_or_default().to_string());
+        self.quit_settings = loss.settings.then(|| self.core.settings_error().unwrap_or_default().to_string());
         (self.quit_loss, self.quit_armed) = (loss, false);
     }
 
@@ -722,10 +712,7 @@ impl App {
         };
         match left {
             Ok(()) => self.quit_anyway = true,
-            Err(now) => {
-                self.quit_wait = false;
-                self.ask_about(now);
-            }
+            Err(now) => self.ask_about(now),
         }
         self.quit_anyway
     }

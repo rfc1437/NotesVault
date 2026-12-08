@@ -648,267 +648,6 @@ fn both_saved(vault: &Vault, data: &Path) -> bool {
     s.sessions.get(&vault.0).is_some_and(|t| t.contains("Other.md")) && s.font_size == 21.0 && s.smart_dashes && s.workspaces.contains_key("Theirs")
 }
 
-/// The buttons of the notice shown while a close waits for another program, from the left:
-/// "Stay" and "Quit anyway". Click the one asked for (found by clicking along their row).
-fn choose_while_waiting(win: &mut Win, app: &mut App, anyway: bool) -> Vec<Cmd> {
-    assert!(app.quit_ask && app.quit_wait, "the window does not wait");
-    win.run(app, vec![], false);
-    let row = win.row("quit");
-    for pos in if anyway { row.into_iter().rev().collect::<Vec<_>>() } else { row } {
-        let cmds = win.click(app, pos);
-        let (stays, quits) = (!app.quit_ask, app.quit_anyway);
-        assert!(!(stays && anyway) && !(quits && !anyway), "the other button was clicked first");
-        if stays || quits {
-            return cmds;
-        }
-    }
-    panic!("the button cannot be clicked");
-}
-
-/// The window is closed while another program holds the lock of the settings (a real lock,
-/// in another process): the close does not wait for it. The window stays and says that the
-/// settings are being saved; frames come and go, further closes and the saves eframe makes
-/// by itself wait for nothing either, and nothing is written without the lock. "Stay" gives
-/// the close up: the window is used as before. The settings are saved by themselves once
-/// the other program lets go, nothing of either program lost, and the window is still
-/// open; the next close closes it.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_close_does_not_wait_for_another_program_and_can_be_given_up() {
-    let (vault, data, mut app) = with_a_change_to_save("quit-lock-stay");
-    let before = fs::read(data.join("settings.json")).unwrap();
-    let mut win = Win::new();
-    let mut peer = notes_core::test_hooks::Peer::hold(&data, PEER);
-    let from = Instant::now();
-    assert!(!win.close(&mut app), "closed with the settings not saved");
-    assert!(from.elapsed() < SOON, "the close waited for the lock: {:?}", from.elapsed());
-    assert!(app.quit_ask && app.quit_wait && app.quit_settings.is_none() && app.shown_error().is_none(), "{:?}", app.shown_error());
-    let from = Instant::now();
-    for _ in 0..20 {
-        win.idle(&mut app, 1);
-        assert!(!win.close(&mut app));
-        eframe_saves(&mut app);
-        assert!(app.quit_wait && app.core.settings_waiting() && app.shown_error().is_none());
-    }
-    assert!(from.elapsed() < SOON, "a frame, a close or a save waited for the lock: {:?}", from.elapsed());
-    assert!(peer.holds());
-    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-    // the notice is the one that is shown: no question, nothing failed
-    win.run(&mut app, vec![], false);
-    assert!(win.ctx.memory(|m| m.area_rect(Id::new("quit"))).is_some(), "the notice is not shown");
-    // "Stay": the window is used as before
-    let cmds = choose_while_waiting(&mut win, &mut app, false);
-    assert!(!app.quit_ask && !app.quit_wait && !app.quit_anyway && !cmds.contains(&Cmd::Close), "{cmds:?}");
-    app.set_text(Path::new("N.md"), "typed".into());
-    app.flush();
-    assert_eq!(fs::read_to_string(vault.0.join("N.md")).unwrap(), "typed");
-    win.idle(&mut app, 3);
-    assert!(app.core.settings_waiting() && !app.quit_ask);
-    // the other program saves and lets go: ours is saved with the next frame, nothing closes
-    peer.release(THEIRS);
-    win.idle(&mut app, 3);
-    assert!(!app.core.settings_waiting() && !app.quit_ask && app.shown_error().is_none(), "{:?}", app.shown_error());
-    assert!(both_saved(&vault, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
-    assert!(win.close(&mut app));
-}
-
-/// eframe's own save in a window nobody touches, while another program holds the lock of
-/// the settings (a real lock, in another process). eframe makes that save after a frame,
-/// and draws the next one only when it is asked to: here the frames are drawn as its loop
-/// draws them, one for each the window asked for (`Context::request_repaint…`, recorded),
-/// after the time it asked for, with no input at all. The save finds the lock held and
-/// asks for the frame that tries again; each such frame asks for the next while the lock
-/// is held; once the other program has saved and let go, the settings are written (ours,
-/// and theirs kept), and the window asks for nothing more. A window at rest asks for no
-/// frame, nor does a save that has nothing to wait for.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn eframes_save_wakes_the_window_until_the_settings_another_program_holds_are_written() {
-    use std::sync::{Arc, Mutex};
-    let (vault, data, mut app) = with_a_change_to_save("save-lock-wake");
-    let before = fs::read(data.join("settings.json")).unwrap();
-    let mut win = Win::new();
-    let asked: Arc<Mutex<Vec<std::time::Duration>>> = Arc::default();
-    win.ctx.set_request_repaint_callback({
-        let asked = asked.clone();
-        move |info| asked.lock().unwrap().push(info.delay)
-    });
-    // (the soonest frame asked for since the last look, if any was)
-    let next = || std::mem::take(&mut *asked.lock().unwrap()).into_iter().min();
-    // the window comes to rest: frames while it asks for them, then none
-    let mut frames = 0;
-    win.idle(&mut app, 1);
-    while next().is_some() {
-        frames += 1;
-        assert!(frames < 50, "the window asks for a frame after every frame");
-        win.idle(&mut app, 1);
-    }
-    // a save with the lock free: written, and no frame asked for
-    eframe_saves(&mut app);
-    assert!(!app.core.settings_waiting() && fs::read(data.join("settings.json")).unwrap() != before);
-    assert_eq!(next(), None, "a save that waits for nothing asked for a frame");
-    app.font_size = 22.0;
-    let before = fs::read(data.join("settings.json")).unwrap();
-
-    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
-    assert_eq!(next(), None);
-    let from = Instant::now();
-    eframe_saves(&mut app);
-    assert!(from.elapsed() < SOON, "the save waited for the lock: {:?}", from.elapsed());
-    assert!(app.core.settings_waiting() && app.shown_error().is_none());
-    let mut wake = next().expect("the save found the settings locked, and no frame was asked for to try again");
-    assert!(wake <= notes_core::app::SETTINGS_RETRY, "{wake:?}");
-    // the loop: a frame when one was asked for, and only then
-    let (mut frames, mut peer_holds) = (0, Some(peer));
-    loop {
-        std::thread::sleep(wake);
-        win.idle(&mut app, 1);
-        frames += 1;
-        if frames == 5 {
-            let mut peer = peer_holds.take().unwrap();
-            assert!(peer.holds() && app.core.settings_waiting());
-            assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-            peer.release(THEIRS);
-        }
-        match next() {
-            Some(after) => wake = after,
-            None => break,
-        }
-        assert!(frames < 10 || !app.core.settings_waiting(), "the settings are not written though the lock is free");
-        assert!(frames < 60, "the window asks for frames for ever");
-    }
-    assert!(frames >= 5, "no frame was asked for while the settings waited (after {frames})");
-    assert!(!app.core.settings_waiting() && app.core.settings_error().is_none() && app.shown_error().is_none(), "{:?}", app.shown_error());
-    let (s, _) = settings::Store::at(&data).load();
-    assert!(s.font_size == 22.0 && s.sessions.get(&vault.0).is_some_and(|t| t.contains("Other.md")) && s.smart_dashes && s.workspaces.contains_key("Theirs"), "{s:?}");
-    assert!(!app.quit_ask);
-}
-
-/// A close that waits for another program closes the window by itself once the settings
-/// are written: with what that program saved meanwhile kept, and ours with it.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_close_that_waited_closes_once_the_other_program_is_done() {
-    let (vault, data, mut app) = with_a_change_to_save("quit-lock-through");
-    let mut win = Win::new();
-    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
-    assert!(!win.close(&mut app));
-    win.idle(&mut app, 3);
-    assert!(app.quit_ask && app.quit_wait);
-    peer.release(THEIRS);
-    // the frame that finds them written asks the window to close; that close closes
-    let cmds = win.run(&mut app, vec![], false);
-    assert!(cmds.contains(&Cmd::Close) && !cmds.contains(&Cmd::CancelClose), "{cmds:?}");
-    assert!(!app.quit_ask && !app.quit_wait && !app.quit_anyway);
-    assert!(win.close(&mut app));
-    assert_eq!(app.shown_error(), None);
-    assert!(both_saved(&vault, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
-}
-
-/// "Quit anyway" while the close waits is the user's word: the window closes with the next
-/// frame, and eframe's last save does not wait for the lock either; nothing is written over
-/// the lock the other program holds.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn quit_anyway_closes_at_once_while_another_program_holds_the_settings() {
-    let (_vault, data, mut app) = with_a_change_to_save("quit-lock-anyway");
-    let before = fs::read(data.join("settings.json")).unwrap();
-    let mut win = Win::new();
-    let mut peer = notes_core::test_hooks::Peer::hold(&data, PEER);
-    assert!(!win.close(&mut app));
-    let from = Instant::now();
-    let cmds = choose_while_waiting(&mut win, &mut app, true);
-    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
-    assert!(win.close(&mut app), "the window stays after “Quit anyway”");
-    eframe_saves(&mut app);
-    eframe::App::on_exit(&mut app);
-    assert!(from.elapsed() < SOON, "the end waited for the lock: {:?}", from.elapsed());
-    assert!(peer.holds());
-    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-    peer.release("");
-}
-
-/// While a close waits for another program, "Quit anyway" is the word for all that quitting
-/// then loses, so all of it is said: also what was said to the agent and could not be kept.
-#[cfg(unix)]
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_close_that_waits_says_what_else_quitting_loses() {
-    use notes_agent::stub::{Reply, Stub, openai};
-    use std::os::unix::fs::PermissionsExt as _;
-    let (_vault, data, mut app) = with_a_change_to_save("quit-lock-session");
-    let _data = DataIn::new(&data);
-    let answer = |text: &str| Reply::stream(openai::open() + &openai::text(text) + &openai::close("stop", 40, 6));
-    let stub = Stub::start(vec![answer("One."), answer("Two.")]);
-    notes_agent::agent_mut(&mut app.core).unwrap().configure(notes_agent::Endpoint { base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..notes_agent::Endpoint::default() }, "sk-test".into());
-    let ask = |app: &mut App, text: &str| {
-        app.run_cmd(Command::AgentSend { text: text.into(), note: None, line: None, selection: String::new() });
-        let give_up = Instant::now() + std::time::Duration::from_secs(60);
-        while notes_agent::agent(&app.core).unwrap().running() {
-            app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
-            assert!(Instant::now() < give_up, "the turn did not end");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
-    };
-    ask(&mut app, "First");
-    // the session is kept; its next turn cannot be
-    let sessions = fs::read_dir(data.join("agent-sessions")).unwrap().flatten().next().expect("the session was kept").path();
-    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o555)).unwrap();
-    ask(&mut app, "Second");
-
-    let mut win = Win::new();
-    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
-    assert!(!win.close(&mut app));
-    assert!(app.quit_ask && app.quit_wait && app.quit_loss.sessions && app.quit_loss.settings, "{:?}", app.quit_loss);
-    win.run(&mut app, vec![], false);
-    assert!(win.says("Another program is writing the settings just now."), "{:?}", win.texts);
-    assert!(win.says("What was said to the agent since its session was last kept could not be saved. Quitting now loses it."), "the notice does not say what its button loses: {:?}", win.texts);
-    // said, and so agreed to: the window closes
-    let cmds = choose_while_waiting(&mut win, &mut app, true);
-    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
-    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o755)).unwrap();
-    peer.release("");
-}
-
-/// A lock that is not let go of: after the time a save waits for one, the close is asked
-/// about as any save that failed, with why; "Try again" waits anew, and closes once the
-/// lock is free.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_lock_never_let_go_is_asked_about_and_try_again_waits_anew() {
-    let (vault, data, mut app) = with_a_change_to_save("quit-lock-long");
-    let mut win = Win::new();
-    let peer = notes_core::test_hooks::Peer::hold(&data, PEER);
-    assert!(!win.close(&mut app));
-    assert!(app.quit_wait);
-    // (the clock of the frames, as the autosave reads it: past the time a save waits)
-    AUTOSAVE_NOW.set(Some(Instant::now() + settings::LOCK_WAIT + std::time::Duration::from_secs(1)));
-    win.idle(&mut app, 2);
-    AUTOSAVE_NOW.set(None);
-    assert!(app.quit_ask && !app.quit_wait, "the window waits for ever");
-    assert_eq!(app.quit_settings.as_deref(), Some(settings::BUSY));
-    assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.") && e.contains(settings::BUSY)), "{:?}", app.shown_error());
-    // (where the buttons of the question are: found on another window that asks the same,
-    // since every close of this one waits anew)
-    let at = {
-        let (_vault, _data, mut other) = blocked_settings("quit-lock-long-buttons");
-        let mut win = Win::new();
-        assert!(!win.close(&mut other));
-        win.quit_buttons(&mut other)
-    };
-    let cmds = win.choose(&mut app, at, Choice::TryAgain);
-    assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
-    assert!(!win.close(&mut app));
-    assert!(app.quit_ask && app.quit_wait && app.quit_settings.is_none());
-    peer.release(THEIRS);
-    let cmds = win.run(&mut app, vec![], false);
-    assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
-    assert!(win.close(&mut app));
-    assert_eq!(app.shown_error(), None, "the message of the failure stays though the settings are saved");
-    assert!(both_saved(&vault, &data));
-}
-
 /// A vault with `A.md` changed here and by another program (a conflict: it gets a draft at
 /// a close) and `Sub/N.md` changed here where it can be kept nowhere (its folder is gone,
 /// and a file stands where its snapshots would go).
@@ -1481,3 +1220,26 @@ fn audit_recent_after_alias_moves(){supervisor_alias_navigation("sup-recent-alia
 #[test]
 #[cfg(unix)]
 fn audit_uri_after_alias_moves(){supervisor_alias_navigation("sup-url-alias",true);}
+
+/// The window is closed while another program holds the lock of the settings (a real lock,
+/// in another process): the close waits for a moment only, and is asked about as any save
+/// that failed, with why. Nothing is written without the lock. Once the other program has
+/// saved and let go, the next close closes the window, nothing of either program lost.
+#[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+fn a_close_while_another_program_holds_the_settings_is_asked_about() {
+    let (vault, data, mut app) = with_a_change_to_save("quit-lock");
+    let before = fs::read(data.join("settings.json")).unwrap();
+    let mut win = Win::new();
+    let mut peer = notes_core::test_hooks::Peer::hold(&data, PEER);
+    let from = Instant::now();
+    assert!(!win.close(&mut app), "closed with the settings not saved");
+    assert!(from.elapsed() < SOON, "the close waited for the lock: {:?}", from.elapsed());
+    assert!(app.quit_ask && app.quit_settings.as_deref() == Some(settings::BUSY), "{:?}", app.quit_settings);
+    assert!(peer.holds());
+    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
+    peer.release(THEIRS);
+    assert!(win.close(&mut app));
+    assert_eq!(app.shown_error(), None, "the message of the failure stays though the settings are saved");
+    assert!(both_saved(&vault, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
+}

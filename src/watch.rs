@@ -482,34 +482,11 @@ impl App {
     /// The question says what is lost (`quit_loss`): the files whose changes could be kept
     /// nowhere by their names, and the settings with the tabs. "Quit anyway" is the answer
     /// to that as it was drawn, and to nothing else (`answers`, `App::quit_anyway`).
-    ///
-    /// A close held back while another program writes the settings (`quit_wait`) asks
-    /// nothing yet: the window says that it waits, with the choice to stay or to quit all the
-    /// same, and every frame is drawn and answers as ever (the core looks again by itself,
-    /// `Core::tick`). Once the settings are written the window closes, as it was
-    /// asked to; where they could not be after all, that is asked about as above.
     pub(crate) fn quit_ui(&mut self, ctx: &egui::Context, p: &Pal) {
         // (what the frame before this one showed: over with this one, which says its own)
         let seen = self.quit_shown.take();
         if !self.quit_ask {
             return;
-        }
-        if self.quit_wait {
-            if self.core.settings_waiting() {
-                return self.quit_wait_ui(ctx, p, seen);
-            }
-            self.quit_wait = false;
-            match self.core.settings_error() {
-                // written: the window closes (which saves once more, and finds nothing to do)
-                None => {
-                    self.quit_ask = false;
-                    return ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                Some(e) => {
-                    self.quit_settings = Some(e.to_string());
-                    self.quit_armed = false;
-                }
-            }
         }
         let held = self.quit_loss.held_as();
         if !self.with_core(|c, d| c.quit_held(held, d)) {
@@ -589,44 +566,6 @@ impl App {
         shown && (self.quit_armed || !released)
     }
 
-    /// The window is to close, and waits for another program to be done with the settings
-    /// (`quit_ui`): stay (the save goes on by itself, and the window stays open), or quit
-    /// without them (`seen`: what the frame before showed, as for the question). What else
-    /// quitting now loses is said with it — what was said to the agent and could not be
-    /// kept, an edit that could be kept nowhere: "Quit anyway" is the word for all of it.
-    fn quit_wait_ui(&mut self, ctx: &egui::Context, p: &Pal, seen: Option<notes_core::app::Loss>) {
-        let tr = crate::i18n::tr;
-        let loss = self.quit_loss.clone();
-        let armed = self.answers(ctx, &seen, &loss);
-        egui::Modal::new(Id::new("quit")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.label(bold(RichText::new(tr("Saving the settings")).size(17.0)));
-            ui.add_space(8.0);
-            ui.label(tr("Another program is writing the settings just now. Notes Vault quits as soon as they are saved."));
-            // (all that "Quit anyway" is the word for: also what failed beside the wait)
-            if !loss.edits.is_empty() {
-                ui.add_space(8.0);
-                ui.label(tr("Some changes could not be saved, neither in the vault nor as a draft. Quitting now loses them."));
-                for rel in &loss.edits {
-                    ui.label(bold(RichText::new(tr("“{}”").replacen("{}", &rel_str(rel), 1))));
-                }
-            }
-            if loss.sessions {
-                ui.add_space(8.0);
-                ui.label(said_lost());
-            }
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new(tr("Stay")).color(Color32::WHITE)).fill(p.accent)).clicked() {
-                    (self.quit_ask, self.quit_wait) = (false, false);
-                }
-                if ui.button(tr("Quit anyway")).clicked() && armed && self.quit_anyway(&loss) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-        });
-        self.quit_shown = Some(loss);
-    }
 }
 
 /// What the question before quitting says of a session of the agent that could not be kept.

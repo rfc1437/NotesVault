@@ -3,8 +3,8 @@
 //! saved, the terminal is given back, and the program ends well. Where not all could be
 //! saved (the settings cannot be written; an edit can be kept nowhere), it says what was
 //! left on the screen of the shell, after the terminal was given back, and ends as a
-//! program that failed. While another program holds the lock of the settings, `q` waits
-//! for nothing: the program takes its keys, and leaves once the settings are written.
+//! program that failed. While another program holds the lock of the settings, `q` does
+//! not hang: the quit is asked about, and goes through once the settings can be written.
 #![cfg(target_os = "linux")]
 mod common;
 use common::{ENTER, LEAVE, find, modes, pty, wait};
@@ -378,10 +378,10 @@ fn another_program_holds_the_settings() {
 }
 
 /// `q` on a real terminal while another program (another process) holds the lock of the
-/// settings: the program does not hang on it. It says that the settings are being saved, a
-/// burst of `q` (a key held down) and an Esc later it is back where it was, and takes what
-/// is typed. `q` again waits again, and when the other program has saved and let go, the
-/// program ends well by itself: the edit saved, and the settings holding what both wrote.
+/// settings: the program does not hang on it. It says that not all could be saved, an Esc
+/// later it is back where it was, and takes what is typed. Once the other program has saved
+/// and let go, `q` ends the program well: the edit saved, and the settings holding what
+/// both wrote.
 #[test]
 #[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
 fn a_quit_takes_keys_while_another_program_holds_the_settings() {
@@ -395,27 +395,20 @@ fn a_quit_takes_keys_while_another_program_holds_the_settings() {
         run.keys(key);
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    // (the title, which is drawn in one piece: of plain text only what changed on the
-    // screen is sent, word by word)
-    run.shows("that it waits for the other program", "Saving the settings");
-    run.shows("why", "Another");
-    assert!(find(&run.out(), b"Not quit").is_none(), "nothing has failed");
-    // forty more, then Esc: each would wait ten seconds for the lock if any did
-    run.keys(&[b'q'; 40]);
+    run.shows("that the quit is held back", "Not quit");
     run.keys(b"\x1b");
     std::thread::sleep(std::time::Duration::from_millis(300));
     run.keys(b"eA again");
     run.shows("what is typed after the quit was given up", "again");
     assert!(run.child.try_wait().unwrap().is_none(), "the program ended while the settings were not saved");
     assert!(!run.data.iter().any(|d| d.join("settings.json").exists()), "written without the lock");
-    for key in [b"\x1b", b"\x1b", b"q"] {
-        run.keys(key);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
-    assert!(run.child.try_wait().unwrap().is_none(), "the program ended while the settings were not saved");
     // the other program saves a layout of its own, and lets go
     for peer in peers {
         peer.release(r#"{"workspaces": {"Theirs": "true\tfalse\n0"}}"#);
+    }
+    for key in [b"\x1b", b"\x1b", b"q"] {
+        run.keys(key);
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
     let (status, after) = run.ended();
     assert_eq!((status.code(), status.signal()), (Some(0), None), "{status:?} {after:?}");

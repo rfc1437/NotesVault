@@ -105,7 +105,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         // (a quit held back is said, as far as there is room; its question is not shown,
         // and so not answered, until the terminal can show it: `App::quit_key`)
         let mut msg = format!("{} ({MIN_W}×{MIN_H})", tr("Terminal too small"));
-        if app.quit_ask.is_some_and(|q| q != notes_core::app::Quit::Waiting) {
+        if app.quit_ask.is_some() {
             msg = format!("{msg}. {}", tr("Not quit: not all could be saved"));
         }
         f.render_widget(Paragraph::new(msg).wrap(ratatui::widgets::Wrap { trim: true }), area);
@@ -134,8 +134,8 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(rel) = app.core.vault.conflicts().first() {
         conflict(f, app, area, rel);
     }
-    if let Some(q) = app.quit_ask {
-        quit_ask(f, app, area, q);
+    if app.quit_ask.is_some() {
+        quit_ask(f, app, area);
     }
 }
 
@@ -928,30 +928,18 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
 /// (`App::quit_loss`: the files by their names, the settings and the tabs), and its keys
 /// (`Ctx::QuitAsk`). Over all else, a conflict too: its keys come first.
 ///
-/// While the save of the settings waits for another program (`Quit::Waiting`), that is said
-/// in its place: nothing failed, the app leaves by itself once they are written, and the
-/// same keys answer meanwhile.
-///
 /// What is lost and the keys are on the screen whatever else is (`quit_rows`), down to the
 /// smallest terminal anything is drawn on (`MIN_W`, `MIN_H`): on a small one the question
 /// has the whole screen, without a frame around it. The frame that shows them says so
 /// (`App::quit_presented`): only then is `y` an answer.
-fn quit_ask(f: &mut Frame, app: &App, area: Rect, q: notes_core::app::Quit) {
-    use notes_core::app::Quit;
+fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
     let th = app.theme;
     let boxed = area.width >= QUIT_BOX.0 && area.height >= QUIT_BOX.1;
     let (w, h) = if boxed { (area.width.saturating_sub(4).min(68), area.height.saturating_sub(2)) } else { (area.width, area.height) };
     let inner = if boxed { w.saturating_sub(4) } else { w }.max(1) as usize;
-    let (title, border) = if q == Quit::Waiting { (tr("Saving the settings"), th.accent()) } else { (tr("Not quit: not all could be saved"), th.error()) };
-    let mut why = app.quit_why.clone();
-    if q == Quit::Waiting {
-        why.push(tr("Another program is writing the settings just now. Notes Vault quits as soon as they are saved.").to_string());
-    }
-    let mut keys = vec![("y", tr("Quit anyway"))];
-    if q != Quit::Waiting {
-        keys.push(("q", tr("Try again")));
-    }
-    keys.push(("Esc", tr("Stay")));
+    let (title, border) = (tr("Not quit: not all could be saved"), th.error());
+    let why = app.quit_why.clone();
+    let keys = [("y", tr("Quit anyway")), ("q", tr("Try again")), ("Esc", tr("Stay"))];
     let rows = quit_rows(&QuitText { title: (!boxed).then_some(title), why: &why, loss: [quit_loss(&app.quit_loss, false), quit_loss(&app.quit_loss, true)], keys: &keys }, inner, h as usize);
     // (so it is wherever anything is drawn at all: every key, and what is lost)
     let shown = rows.len() <= h as usize && rows.iter().any(|r| matches!(r, QuitRow::Loss(_)));

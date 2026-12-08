@@ -113,48 +113,6 @@ fn unknown_keys_are_kept_and_missing_ones_are_defaults() {
     assert_eq!(v["dark"], false);
 }
 
-#[test]
-fn a_value_that_cannot_be_read_keeps_the_rest_and_the_file() {
-    let d = Dir::new("badkey");
-    let text = r#"{"vaults": ["/a", 7, "/b"], "dark": "yes", "font_size": 18, "bookmarks": [["/a", "n.md"], ["/a"]]}"#;
-    fs::write(d.0.join(FILE), text).unwrap();
-    let (s, origin) = Store::at(&d.0).load();
-    // what can be read is used: no vault of the list is lost
-    assert_eq!(s.vaults, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
-    assert_eq!(s.bookmarks, vec![(PathBuf::from("/a"), PathBuf::from("n.md"))]);
-    assert_eq!(s.font_size, 18.0);
-    assert!(s.dark);
-    let Origin::Damaged { kept: Some(kept), mut keys } = origin else { panic!("{origin:?}") };
-    keys.sort();
-    assert_eq!(keys, ["bookmarks", "dark", "vaults"]);
-    // the file as it was stays, beside the one the next save writes
-    assert_eq!(fs::read_to_string(kept).unwrap(), text);
-}
-
-#[test]
-fn a_damaged_file_is_kept_and_the_old_settings_are_taken() {
-    let d = Dir::new("torn");
-    let good = sample().to_json();
-    let torn = &good[..good.len() / 2];
-    fs::write(d.0.join(FILE), torn).unwrap();
-    // without app.ron: the defaults, and the file is kept aside
-    let (s, origin) = Store::at(&d.0).load();
-    assert_eq!(s, Settings::default());
-    assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)), keys: vec![] });
-    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
-    // with the app.ron of an earlier version: its settings, better than none
-    fs::write(d.0.join(LEGACY), "{\n    \"vaults\": \"/old\",\n}").unwrap();
-    let (s, _) = Store::at(&d.0).load();
-    assert_eq!(s.vaults, vec![PathBuf::from("/old")]);
-    // the damaged file is not replaced until a save
-    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), torn);
-    // nor is a file that is no text; it is kept beside the one kept before, not in its place
-    fs::write(d.0.join(FILE), b"\xff\xfe{}").unwrap();
-    let Origin::Damaged { kept: Some(kept), .. } = Store::at(&d.0).load().1 else { panic!() };
-    assert_eq!(fs::read(kept).unwrap(), b"\xff\xfe{}");
-    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
-}
-
 #[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_read_is_never_written() {
@@ -481,35 +439,6 @@ fn a_save_waits_for_the_lock() {
     assert!(!Store::at(&d.0).load().0.smart_quotes);
 }
 
-/// A save that does not wait for the lock (`save_within`), while another program holds it (a
-/// real lock, held by another process): it comes back at once, and has done nothing. The
-/// file is as it was, also one that program left damaged meanwhile, which is not kept aside
-/// either. Once the lock is free the same save keeps the damaged file aside and writes.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_save_that_does_not_wait_does_nothing_without_the_lock() {
-    use crate::test_hooks::Peer;
-    let d = Dir::new("lock-no-wait");
-    Store::at(&d.0).save(&sample()).unwrap();
-    let mut store = Store::at(&d.0);
-    let (mut s, origin) = store.load();
-    assert_eq!(origin, Origin::File);
-    let peer = Peer::hold(&d.0, "app::tests::another_program_holds_the_settings");
-    fs::write(d.0.join(FILE), "{ not json").unwrap();
-    s.smart_quotes = !s.smart_quotes;
-    let from = std::time::Instant::now();
-    for wait in [std::time::Duration::ZERO, LOCK_MOMENT] {
-        assert_eq!(store.save_within(&s, wait).unwrap(), None);
-    }
-    assert!(from.elapsed() < LOCK_WAIT / 5, "{:?}", from.elapsed());
-    assert!(!d.0.join(DAMAGED).exists(), "kept aside without the lock");
-    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), "{ not json", "written without the lock");
-    peer.release("");
-    assert_eq!(store.save_within(&s, std::time::Duration::ZERO).unwrap(), Some(true));
-    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), "{ not json");
-    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
-}
-
 const CHILD: &str = "NV_SETTINGS_CHILD";
 const ROUNDS: usize = 25;
 
@@ -581,78 +510,6 @@ fn programs_at_the_same_time_lose_no_change() {
     assert_eq!((s.vaults, s.hotkeys, s.unknown), (first.vaults, first.hotkeys, first.unknown));
 }
 
-/// Every name a damaged file could be kept under is taken by something that is no file.
-fn block_kept_names(dir: &Path) {
-    for name in kept_names(dir) {
-        fs::create_dir(name).unwrap();
-    }
-}
-
-#[test]
-fn a_damaged_file_that_cannot_be_kept_is_not_replaced() {
-    for text in [r#"{"vaults": ["/a", 7], "dark": "yes", "later": 1}"#, "{\"vaults\": [\"/a\""] {
-        let d = Dir::new("unkept");
-        fs::write(d.0.join(FILE), text).unwrap();
-        block_kept_names(&d.0);
-        let mut store = Store::at(&d.0);
-        let (mut s, origin) = store.load();
-        let Origin::Damaged { kept: None, .. } = &origin else { panic!("{origin:?}") };
-        assert!(origin.warning().unwrap().contains("could not be kept aside"));
-        // no save replaces it, changed settings or not, however often it is tried
-        for _ in 0..2 {
-            let e = store.save(&s).unwrap_err();
-            assert!(e.to_string().contains("not replaced"), "{e}");
-            s.dark = !s.dark;
-        }
-        assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), text);
-        let names: Vec<_> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().ends_with(".tmp")).collect();
-        assert_eq!(names, [] as [std::ffi::OsString; 0]);
-        // once there is room for it, it is kept as it was and the save goes through
-        fs::remove_dir(d.0.join(DAMAGED)).unwrap();
-        assert!(store.save(&s).unwrap());
-        assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), text);
-        let (back, origin) = Store::at(&d.0).load();
-        assert_eq!((back, origin), (s, Origin::File));
-    }
-}
-
-#[test]
-fn a_file_damaged_after_the_load_is_kept_or_not_replaced() {
-    let d = Dir::new("late-damage");
-    Store::at(&d.0).save(&sample()).unwrap();
-    let mut store = Store::at(&d.0);
-    let (mut s, origin) = store.load();
-    assert_eq!(origin, Origin::File);
-    // another program leaves half a file, and it cannot be kept: the save refuses
-    let torn = "{\"vaults\": [\"/x\"], \"dark\": tr";
-    fs::write(d.0.join(FILE), torn).unwrap();
-    block_kept_names(&d.0);
-    s.font_size = 21.0;
-    assert!(store.save(&s).is_err());
-    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), torn);
-    // it can be kept: it is, and then replaced
-    fs::remove_dir(d.0.join(DAMAGED)).unwrap();
-    assert!(store.save(&s).unwrap());
-    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
-    assert_eq!(Store::at(&d.0).load(), (s.clone(), Origin::File));
-    // a file damaged at the load and damaged otherwise by the save: both are kept
-    let d = Dir::new("late-damage-twice");
-    let (one, two) = ("{\"dark\": 1}", "{\"dark\": 2, \"later\": true}");
-    fs::write(d.0.join(FILE), one).unwrap();
-    let mut store = Store::at(&d.0);
-    let (mut s, origin) = store.load();
-    assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)), keys: vec!["dark".into()] });
-    fs::write(d.0.join(FILE), two).unwrap();
-    s.reading = true;
-    assert!(store.save(&s).unwrap());
-    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), one);
-    assert_eq!(fs::read_to_string(d.0.join(format!("{DAMAGED}.1"))).unwrap(), two);
-    // what could be read of the second is in the file that replaced it
-    let (back, origin) = Store::at(&d.0).load();
-    assert_eq!(origin, Origin::File);
-    assert_eq!((back.reading, back.dark, &back.unknown["later"]), (true, true, &Value::Bool(true)));
-}
-
 /// Without the lock no file is replaced: the save fails, and goes through once it can be had.
 #[test]
 fn a_save_without_the_lock_replaces_nothing() {
@@ -678,91 +535,6 @@ fn a_save_without_the_lock_replaces_nothing() {
     fs::remove_dir(d.0.join(LOCK)).unwrap();
     assert!(store.save(&s).unwrap());
     assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
-}
-
-/// A named pipe under the lock file's name is not waited for: opening it for the lock would
-/// wait for a reader for ever, before the wait for the lock itself (which ends) begins. The
-/// save fails at once, replaces nothing, and goes through once a regular file can be there.
-#[cfg(unix)]
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_pipe_as_the_lock_file_is_not_waited_for() {
-    let d = Dir::new("lock-pipe");
-    // a lock file that is not there yet is made, as a regular file
-    assert!(!d.0.join(LOCK).exists());
-    Store::at(&d.0).save(&sample()).unwrap();
-    assert!(fs::symlink_metadata(d.0.join(LOCK)).unwrap().is_file());
-    let before = fs::read(d.0.join(FILE)).unwrap();
-    fs::remove_file(d.0.join(LOCK)).unwrap();
-    assert!(std::process::Command::new("mkfifo").arg(d.0.join(LOCK)).status().unwrap().success());
-    // (another thread: a regression waits for ever, and the test says so in place of hanging)
-    let (dir, (tx, rx)) = (d.0.clone(), std::sync::mpsc::channel());
-    std::thread::spawn(move || {
-        let start = std::time::Instant::now();
-        let mut store = Store::at(&dir);
-        let (mut s, origin) = store.load();
-        s.smart_quotes = false;
-        let _ = tx.send((origin, store.save(&s).map_err(|e| e.to_string()), lock(&dir).is_err(), start.elapsed()));
-    });
-    let (origin, saved, no_lock, took) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the lock waits for a reader of the pipe");
-    assert_eq!(origin, Origin::File);
-    assert!(saved.as_ref().is_err_and(|e| e.contains("lock file")) && no_lock, "{saved:?}");
-    assert!(took < LOCK_WAIT, "{took:?}: not even the wait for a held lock is due");
-    assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before);
-    // a link to the pipe is no way around it
-    let pipe = d.0.join("pipe");
-    fs::rename(d.0.join(LOCK), &pipe).unwrap();
-    std::os::unix::fs::symlink(&pipe, d.0.join(LOCK)).unwrap();
-    assert!(lock(&d.0).is_err());
-    fs::remove_file(d.0.join(LOCK)).unwrap();
-    // an existing regular lock file is opened as before, and held against the others
-    let mut store = Store::at(&d.0);
-    let (mut s, _) = store.load();
-    s.smart_quotes = false;
-    assert!(store.save(&s).unwrap());
-    let held = lock(&d.0).unwrap();
-    let other = fs::OpenOptions::new().write(true).open(d.0.join(LOCK)).unwrap();
-    assert!(matches!(other.try_lock(), Err(fs::TryLockError::WouldBlock)));
-    drop(held);
-    other.try_lock().unwrap();
-}
-
-/// A link under the name of the kept file is no copy: it may lead to `settings.json` itself.
-#[cfg(unix)]
-#[test]
-fn a_link_is_not_taken_for_the_kept_file() {
-    let d = Dir::new("kept-link");
-    let text = r#"{"vaults": ["/a", 7], "dark": "yes"}"#;
-    fs::write(d.0.join(FILE), text).unwrap();
-    std::os::unix::fs::symlink(d.0.join(FILE), d.0.join(DAMAGED)).unwrap();
-    let mut store = Store::at(&d.0);
-    let (s, origin) = store.load();
-    let next = d.0.join(format!("{DAMAGED}.1"));
-    assert_eq!(origin, Origin::Damaged { kept: Some(next.clone()), keys: vec!["dark".into(), "vaults".into()] });
-    assert!(store.save(&s).unwrap());
-    assert!(fs::symlink_metadata(&next).unwrap().is_file());
-    assert_eq!(fs::read_to_string(&next).unwrap(), text);
-    assert!(fs::symlink_metadata(d.0.join(DAMAGED)).unwrap().is_symlink());
-    // with a link under every name there is no copy, and the file is not replaced: also
-    // links in a chain, a relative one and one that leads nowhere
-    let d = Dir::new("kept-links");
-    fs::write(d.0.join(FILE), text).unwrap();
-    for (i, name) in kept_names(&d.0).enumerate() {
-        let to = match i {
-            0 => d.0.join(FILE),
-            1 => PathBuf::from(FILE),
-            2 => d.0.join("nowhere"),
-            _ => d.0.join(DAMAGED),
-        };
-        std::os::unix::fs::symlink(to, name).unwrap();
-    }
-    let mut store = Store::at(&d.0);
-    let (mut s, origin) = store.load();
-    assert!(matches!(origin, Origin::Damaged { kept: None, .. }), "{origin:?}");
-    s.dark = false;
-    assert!(store.save(&s).is_err());
-    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), text);
-    assert!(!d.0.join("nowhere").exists());
 }
 
 #[test]
@@ -876,80 +648,6 @@ fn a_file_that_cannot_be_read_at_a_save_is_left_and_said() {
     assert_eq!(Store::at(&d.0).load().0.theme, 1);
 }
 
-/// A `settings.json` of a later format is another version's file: read as far as it can be,
-/// with nothing of it called damaged or kept aside, and never written by this version. Its
-/// bytes stay as they are, its format number with them, and a change made here is told as
-/// not saved.
-#[test]
-fn settings_of_a_later_format_are_read_and_never_written() {
-    let d = Dir::new("newer");
-    let file = d.0.join(FILE);
-    // (a value this version cannot read is no damage in a later format)
-    let theirs = r#"{"version": 2, "future": {"kept": true}, "dark": false, "theme": "solarized", "vaults": ["/home/me/Notes"]}"#;
-    fs::write(&file, theirs).unwrap();
-    let mut store = Store::at(&d.0);
-    let (mut s, origin) = store.load();
-    assert_eq!(origin, Origin::Newer(2));
-    let w = origin.warning().expect("told at the start");
-    assert!(w.contains("newer version") && w.contains("format 2"), "{w}");
-    assert!(!s.dark && s.vaults == [PathBuf::from("/home/me/Notes")] && s.theme == 0, "{s:?}");
-    assert_eq!(names(&d.0), [FILE], "nothing is kept aside or locked for a file that is only read");
-    // nothing changed: nothing to say
-    assert!(!store.save(&s).unwrap());
-    s.dark = true;
-    for _ in 0..2 {
-        let e = store.save(&s).expect_err("a later format was written by this version");
-        assert!(e.to_string().contains("newer version of Notes Vault (format 2") && e.to_string().contains("left as it is"), "{e}");
-        assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
-    }
-    assert_eq!(names(&d.0), [FILE, LOCK]);
-    // a store that knows nothing of the file (no load) does not replace it either
-    assert!(Store::at(&d.0).save(&sample()).is_err());
-    assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
-}
-
-/// Another program, of a later version, writes its format into the file while this one
-/// runs: the next save here leaves that file as it is, and says so. Once the file is of
-/// this format again, the save goes through, into what the file holds then.
-#[test]
-fn a_later_format_written_meanwhile_is_not_replaced() {
-    let d = Dir::new("newer-meanwhile");
-    let file = d.0.join(FILE);
-    let mut store = Store::at(&d.0);
-    store.save(&sample()).unwrap();
-    let (mut s, origin) = store.load();
-    assert_eq!(origin, Origin::File);
-    let mut theirs = object(&fs::read(&file).unwrap()).unwrap();
-    theirs.insert("version".into(), 7.into());
-    theirs.insert("layout".into(), serde_json::json!({"panes": [1, 2]}));
-    let theirs = serde_json::to_string(&Value::Object(theirs)).unwrap();
-    fs::write(&file, &theirs).unwrap();
-    s.font_size = 20.0;
-    let e = store.save(&s).expect_err("a later format was written over");
-    assert!(e.to_string().contains("format 7"), "{e}");
-    assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
-    assert_eq!(names(&d.0), [FILE, LOCK], "nothing was kept aside");
-    // the same settings again are still not saved
-    assert!(store.save(&s).is_err());
-    // back in this format (the other program is of this version again)
-    let mut back = sample();
-    back.theme = 2;
-    fs::write(&file, back.to_json()).unwrap();
-    assert!(store.save(&s).unwrap());
-    let (now, _) = Store::at(&d.0).load();
-    assert_eq!((now.font_size, now.theme), (20.0, 2));
-    let m = object(&fs::read(&file).unwrap()).unwrap();
-    assert_eq!(m["version"], 1);
-}
-
-/// A file system without locks is one the settings are saved on all the same; any other
-/// failure to lock is an error.
-#[test]
-fn a_file_system_without_locks_is_told_from_a_lock_that_failed() {
-    assert!(lockless(&std::io::ErrorKind::Unsupported.into()));
-    assert!(!lockless(&std::io::ErrorKind::PermissionDenied.into()));
-}
-
 /// Settings that hold the agent's key (a system without a password store) are their owner's
 /// alone to read: the file is made that way, or made so before the key is written into it,
 /// and stays so when it is written again.
@@ -1017,4 +715,124 @@ fn secrets_in_the_settings_are_read_by_nobody_else() {
     let (read, origin) = store.load();
     assert_eq!((read.agent_key.expose(), read.git_secrets.get("git:example.invalid").map(|kept| kept.expose()), read.git_signins.get("example.invalid")), ("sk-s3ntinel", Some("ann\ns3ntinel-t0ken"), Some(&false)), "{origin:?}");
     assert!(read == s && !format!("{store:?} {read:?}").contains("s3ntinel"), "{store:?}");
+}
+
+/// One value of another kind than it is written as, and the file is no settings: it is kept
+/// aside as it was, and the defaults are used.
+#[test]
+fn a_value_that_cannot_be_read_makes_the_file_damaged() {
+    for text in [r#"{"vaults": ["/a", 7, "/b"], "font_size": 18}"#, r#"{"dark": "yes"}"#, r#"{"bookmarks": [["/a"]]}"#] {
+        let d = Dir::new("badkey");
+        fs::write(d.0.join(FILE), text).unwrap();
+        let (s, origin) = Store::at(&d.0).load();
+        assert_eq!(s, Settings::default(), "{text}");
+        assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)) });
+        assert!(origin.warning().unwrap().contains("it is kept as"));
+        assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), text);
+        assert!(!d.0.join(FILE).exists());
+    }
+}
+
+#[test]
+fn a_damaged_file_is_kept_and_the_old_settings_are_taken() {
+    let d = Dir::new("torn");
+    let good = sample().to_json();
+    let torn = &good[..good.len() / 2];
+    fs::write(d.0.join(FILE), torn).unwrap();
+    // without app.ron: the defaults, and the file is kept aside
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(s, Settings::default());
+    assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)) });
+    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
+    // the next save writes a new file
+    s.dark = false;
+    assert!(store.save(&s).unwrap());
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    // with the app.ron of an earlier version: its settings, better than none. A file that
+    // is no text is kept in the place of the one kept before.
+    fs::write(d.0.join(FILE), b"\xff\xfe{}").unwrap();
+    fs::write(d.0.join(LEGACY), "{\n    \"vaults\": \"/old\",\n}").unwrap();
+    let (s, origin) = Store::at(&d.0).load();
+    assert_eq!(s.vaults, vec![PathBuf::from("/old")]);
+    assert_eq!(origin, Origin::Damaged { kept: Some(d.0.join(DAMAGED)) });
+    assert_eq!(fs::read(d.0.join(DAMAGED)).unwrap(), b"\xff\xfe{}");
+}
+
+/// A damaged file that cannot be kept aside (something that is no file has the name) is
+/// said so, and replaced by the next save.
+#[test]
+fn a_damaged_file_that_cannot_be_kept_is_replaced() {
+    let d = Dir::new("unkept");
+    fs::write(d.0.join(FILE), "{\"vaults\": [\"/a\"").unwrap();
+    fs::create_dir(d.0.join(DAMAGED)).unwrap();
+    fs::write(d.0.join(DAMAGED).join("theirs"), "kept").unwrap();
+    let mut store = Store::at(&d.0);
+    let (s, origin) = store.load();
+    assert_eq!(origin, Origin::Damaged { kept: None });
+    assert!(origin.warning().unwrap().contains("could not be kept aside"));
+    assert!(store.save(&s).unwrap());
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+    assert_eq!(fs::read_to_string(d.0.join(DAMAGED).join("theirs")).unwrap(), "kept");
+}
+
+/// Another program leaves half a file after the load: the next save keeps it aside and
+/// writes the settings of this one.
+#[test]
+fn a_file_damaged_after_the_load_is_kept_and_replaced() {
+    let d = Dir::new("late-damage");
+    Store::at(&d.0).save(&sample()).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    let torn = "{\"vaults\": [\"/x\"], \"dark\": tr";
+    fs::write(d.0.join(FILE), torn).unwrap();
+    s.font_size = 21.0;
+    assert!(store.save(&s).unwrap());
+    assert_eq!(fs::read_to_string(d.0.join(DAMAGED)).unwrap(), torn);
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+}
+
+/// A save while another program holds the lock (a real lock, held by another process) for
+/// longer than it waits: it fails, and has done nothing. Once the lock is free the same
+/// save writes.
+#[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+fn a_save_does_nothing_without_the_lock() {
+    use crate::test_hooks::Peer;
+    let d = Dir::new("lock-no-wait");
+    Store::at(&d.0).save(&sample()).unwrap();
+    let before = fs::read(d.0.join(FILE)).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    let peer = Peer::hold(&d.0, "app::tests::another_program_holds_the_settings");
+    s.smart_quotes = !s.smart_quotes;
+    let from = std::time::Instant::now();
+    for wait in [std::time::Duration::ZERO, LOCK_MOMENT] {
+        let e = store.save_within(&s, wait).unwrap_err();
+        assert!(e.kind() == std::io::ErrorKind::TimedOut && e.to_string() == BUSY, "{e}");
+    }
+    assert!(from.elapsed() < LOCK_WAIT / 5, "{:?}", from.elapsed());
+    assert_eq!(fs::read(d.0.join(FILE)).unwrap(), before, "written without the lock");
+    peer.release("");
+    assert!(store.save_within(&s, std::time::Duration::ZERO).unwrap());
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+}
+
+/// A `settings.json` of a later format that this version can read: its number and the keys
+/// this version does not know stay when it is written.
+#[test]
+fn a_later_format_keeps_its_number_and_its_keys() {
+    let d = Dir::new("newer");
+    let file = d.0.join(FILE);
+    fs::write(&file, r#"{"version": 2, "future": {"kept": true}, "dark": false, "vaults": ["/home/me/Notes"]}"#).unwrap();
+    let mut store = Store::at(&d.0);
+    let (mut s, origin) = store.load();
+    assert_eq!(origin, Origin::File);
+    assert!(!s.dark && s.vaults == [PathBuf::from("/home/me/Notes")], "{s:?}");
+    s.theme = 1;
+    assert!(store.save(&s).unwrap());
+    let m = object(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!((&m["version"], &m["future"]["kept"], &m["theme"]), (&Value::from(2), &Value::Bool(true), &Value::from(1)));
 }

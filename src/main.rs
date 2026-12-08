@@ -397,10 +397,6 @@ struct App {
     /// what `quit_ask` asks about is the settings and the tabs, which could not be written
     /// for this reason; none: edits that could be saved nowhere
     quit_settings: Option<String>,
-    /// the close was held back while another program writes the settings (`Quit::Waiting`):
-    /// the window says so, is drawn and answers as ever meanwhile (stay, or quit all the
-    /// same), and closes once they are written (`quit_ui`)
-    quit_wait: bool,
     quit_anyway: bool,
     /// what closing now would lose, as the try that held the close back left it
     /// (`Core::at_stake`): the files the question names, and whether the settings and the
@@ -588,7 +584,6 @@ impl App {
             },
             quit_ask: false,
             quit_settings: None,
-            quit_wait: false,
             quit_anyway: false,
             quit_loss: Default::default(),
             quit_shown: None,

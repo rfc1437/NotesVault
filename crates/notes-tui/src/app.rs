@@ -1768,13 +1768,11 @@ impl App {
     /// was opened or set since the last save is in the settings once this says so. Where
     /// they hold nothing new, nothing is written and no lock asked for (a start with
     /// nothing done has nothing to save here either); a failure to write them is told, at
-    /// each such save while it lasts; and a lock another program holds on them is not
-    /// waited for: that save goes on by itself (`Core::tick`).
+    /// each such save while it lasts.
     ///
     /// “All saved.” is said only where that is so: no edit is left pending, none waits for
     /// the answer to a conflict (its question is the one shown then), and the settings are
-    /// neither unwritten nor still waiting for another program that writes them (said in
-    /// its place: that save goes on by itself, `Core::tick`).
+    /// written.
     fn save_now(&mut self) {
         let fx = self.core.save(&mut self.docs);
         self.take_in(fx);
@@ -1782,7 +1780,7 @@ impl App {
         if self.msg.is_some() || vault.saves_waiting() || !vault.conflicts().is_empty() || self.core.settings_error().is_some() {
             return;
         }
-        self.note(tr(if self.core.settings_waiting() { "Saving the settings" } else { "All saved." }).to_string());
+        self.note(tr("All saved.").to_string());
     }
 
     /// The program is about to be stopped for the shell (Ctrl-z, SIGTSTP), and may never be
@@ -2489,9 +2487,7 @@ impl App {
             self.quit = true;
             return;
         }
-        if quit == Quit::Waiting {
-            why.clear();
-        } else if why.is_empty() {
+        if why.is_empty() {
             why.extend(self.settings_why());
         }
         self.hold_quit(quit, why);
@@ -2628,15 +2624,6 @@ impl App {
             self.run(Command::GitLog(rel));
         }
         self.core.release(&mut self.docs);
-        // a quit that waited for another program to be done with the settings: they are
-        // written now, and the app leaves as it was asked to (all is saved once more, which
-        // finds nothing to do); or they could not be, and that is asked about
-        if self.quit_ask == Some(Quit::Waiting) && !self.core.settings_waiting() {
-            match self.settings_why() {
-                None => self.quit_app(),
-                Some(why) => self.hold_quit(Quit::Settings, vec![why]),
-            }
-        }
         // a quit held back for what is over now (saved meanwhile, answered, a copy made):
         // nothing is left to ask about (from what the core holds, the disk is not read)
         if self.quit_ask.is_some_and(|q| !self.core.quit_held(q, &self.docs)) {

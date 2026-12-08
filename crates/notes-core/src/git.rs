@@ -1335,7 +1335,8 @@ impl Core {
     /// The sign-in the listed vault `vault` has of its own: the host it is kept for, and
     /// whether the remote refused it when it was last offered. Never what signs in.
     pub fn vault_signin(&self, vault: &Path) -> Option<(String, bool)> {
-        self.stored.vault_prefs.get(&self.vault_key(vault))?.signin.clone()
+        let prefs = self.stored.vault_prefs.get(&self.vault_key(vault))?;
+        Some((prefs.signin.clone()?, prefs.signin_refused))
     }
 
     /// Keep `user` and `secret` as the sign-in of the listed vault `vault` alone

@@ -990,12 +990,11 @@ mod tests {
     }
 
     /// The loop itself while another program holds the lock of the settings (a real lock,
-    /// in another process): a held `q` that the terminal sent as forty keys, then Esc and
-    /// more keys, all waiting in the queue, are taken in one turn that waits for no lock.
-    /// The quit was given up by the Esc, and the keys after it were typed. A `q` after
-    /// that leaves the loop turning by itself (it is woken to look again, with no input),
-    /// and it ends once the other program has saved and let go, nothing of either lost.
-    /// A signal to end meanwhile cannot look again: it waits for the lock, and saves.
+    /// in another process): `q`, an Esc and more keys, all waiting in the queue, are taken
+    /// in one turn that waits for the lock for a moment only. The quit was held back and
+    /// given up by the Esc, and the keys after it were typed. A `q` once the other program
+    /// has saved and let go ends the loop, nothing of either lost.
+    /// A signal to end meanwhile waits for the lock, and saves.
     #[test]
     #[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
     fn the_loop_takes_input_while_another_program_holds_the_settings() {
@@ -1017,32 +1016,23 @@ mod tests {
             }
         };
         let peer = Peer::hold(&data, PEER);
-        // (Esc: out of the editor, where q is typed; then the burst, the Esc that gives the
+        // (Esc: out of the editor, where q is typed; then the q, the Esc that gives the
         // quit up, and an edit)
-        keys(&format!("\x1b{}\x1beA world", "q".repeat(40)));
+        keys("\x1bq\x1beA world");
         let from = Instant::now();
         turn(&mut app, &rx).unwrap();
         assert!(from.elapsed() < LOCK_WAIT / 5, "the turn waited for the lock: {:?}", from.elapsed());
         assert!(!app.quit && app.quit_ask.is_none());
         assert_eq!(app.core.vault.note(Path::new("Welcome.md")).unwrap().text, "hello world", "the keys after the Esc were not taken");
-        // q: the loop turns by itself until the settings are written, and then ends
+        // q: held back for the settings, and asked about
         keys("\x1b\x1bq");
         turn(&mut app, &rx).unwrap();
-        assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Waiting) && screen(&app).contains("Saving the settings"), "{}", screen(&app));
-        let from = Instant::now();
-        for _ in 0..3 {
-            turn(&mut app, &rx).unwrap();
-        }
-        assert!(!app.quit && from.elapsed() < LOCK_WAIT / 5, "the loop is not woken to look again: {:?}", from.elapsed());
-        let letting_go = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            peer.release(r#"{"smart_dashes": true}"#);
-        });
-        while !app.quit {
-            assert!(from.elapsed() < LOCK_WAIT, "the loop did not end when the lock was free");
-            turn(&mut app, &rx).unwrap();
-        }
-        letting_go.join().unwrap();
+        assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Settings) && screen(&app).contains("Not quit"), "{}", screen(&app));
+        // the other program saves and lets go: q tries again, and the loop ends
+        peer.release(r#"{"smart_dashes": true}"#);
+        keys("q");
+        turn(&mut app, &rx).unwrap();
+        assert!(app.quit);
         assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "hello world");
         let (s, _) = Store::at(&data).load();
         assert!(s.smart_quotes && s.smart_dashes && s.sessions.get(&d.vault()).is_some_and(|t| t.contains("Welcome.md")), "{s:?}");
@@ -1056,7 +1046,7 @@ mod tests {
         assert!(app.msg.is_none());
         let peer = Peer::hold(&data, PEER);
         app.run(Command::SetPref(Pref::SmartQuotes(true)));
-        assert!(app.core.settings_waiting());
+        assert!(app.core.settings_error().is_some());
         let held_for = std::time::Duration::from_millis(300);
         let letting_go = std::thread::spawn(move || {
             std::thread::sleep(held_for);

@@ -219,8 +219,7 @@ pub fn quit_text(app: &App) -> String {
     let s = screen(app);
     let rows: Vec<Vec<char>> = s.lines().map(|l| l.chars().collect()).collect();
     let title = notes_core::i18n::tr("Not quit: not all could be saved");
-    let waits = notes_core::i18n::tr("Saving the settings");
-    let top = s.lines().position(|l| l.contains('┌') && l.contains('┐') && (l.contains(&title[..12]) || l.contains(waits)));
+    let top = s.lines().position(|l| l.contains('┌') && l.contains('┐') && l.contains(&title[..12]));
     let Some(y) = top else { return s.lines().map(str::trim).collect::<Vec<_>>().join(" ") };
     let (a, b) = (rows[y].iter().position(|c| *c == '┌').unwrap(), rows[y].iter().rposition(|c| *c == '┐').unwrap());
     let inside = rows[y + 1..].iter().take_while(|r| r.get(a) == Some(&'│'));

@@ -234,15 +234,6 @@ pub fn write_new(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_whole(to, bytes, None, place_new)
 }
 
-/// `write_new`, for a file that is its owner's alone to read, from before the first byte is
-/// in it (where the system has such a thing).
-pub fn write_new_private(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(unix)]
-    return write_whole(to, bytes, Some(std::os::unix::fs::PermissionsExt::from_mode(0o600)), place_new);
-    #[cfg(not(unix))]
-    write_new(to, bytes)
-}
-
 /// Write a file the user chose to replace (an export), whole: as `write_new`, but the
 /// finished file takes the name over from what stands there. Whatever fails, what stood
 /// there stays as it was. As a plain write would: a link is written through (it stays, the

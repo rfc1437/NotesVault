@@ -1,9 +1,10 @@
 //! Starting and leaving, as far as the settings go: a start that changes nothing has nothing
 //! to save, the message about settings that could not be written is over when they are
-//! (whatever the language is by then), and a quit never waits for another program that is
-//! writing the settings, while that program holds the real lock (`test_hooks::Peer`).
+//! (whatever the language is by then), and a quit waits no longer than a moment for another
+//! program that is writing the settings, while that program holds the real lock
+//! (`test_hooks::Peer`).
 use super::*;
-use notes_core::app::{Quit, SETTINGS_RETRY};
+use notes_core::app::Quit;
 use notes_core::command::Command;
 use notes_core::settings::{self, Pref, Settings, Store};
 use notes_core::test_hooks::Peer;
@@ -229,17 +230,14 @@ fn save_now_says_all_saved_only_where_all_is() {
     assert!(app.core.settings_error().is_none() && Store::at(&data).load().0.smart_quotes);
     assert_eq!(said(&app), "All saved.");
 
-    // their save waits for another program: said, and saved by itself once that lets go
+    // another program is writing them: the save fails after a moment, and the next writes
     let peer = Peer::hold(&data, PEER);
     app.run(Command::SetPref(Pref::SmartDashes(true)));
-    assert!(app.core.settings_waiting());
     let from = Instant::now();
     typ(&mut app, "<C-s>");
     assert!(from.elapsed() < SOON, "the save waited for the lock: {:?}", from.elapsed());
-    assert_eq!(said(&app), "Saving the settings");
-    assert!(app.msg.as_ref().is_some_and(|m| !m.error) && app.core.settings_waiting());
+    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.settings) && app.core.settings_error() == Some(settings::BUSY), "{:?}", app.msg);
     peer.release("");
-    app.tick(Instant::now());
     typ(&mut app, "<C-s>");
     assert_eq!(said(&app), "All saved.");
     assert!(Store::at(&data).load().0.smart_dashes);
@@ -370,120 +368,6 @@ fn both_saved(d: &Dir, data: &Path) -> bool {
 /// What a quit may take while another program holds the lock: far less than a save that
 /// waits for the lock does (`settings::LOCK_WAIT`).
 const SOON: Duration = Duration::from_secs(2);
-
-/// `q` while another program holds the lock of the settings: the app does not wait for it.
-/// It says that the settings are being saved and stays as it was, a burst of `q` (a key
-/// held down) is over as fast as it came, and Esc gives the quit up: the app is used as
-/// before, with the edit made then saved. The settings are saved by themselves once the
-/// other program lets go (nothing of either program is lost), and the app has not quit:
-/// that was given up. The next `q` leaves.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_quit_does_not_wait_for_another_program_and_can_be_given_up() {
-    let (d, mut app, data) = with_a_change_to_save("quit-lock-esc");
-    let before = fs::read(data.join("settings.json")).unwrap();
-    let mut peer = Peer::hold(&data, PEER);
-    let from = Instant::now();
-    typ(&mut app, "q");
-    assert!(from.elapsed() < SOON, "q waited for the lock: {:?}", from.elapsed());
-    assert!(!app.quit && app.quit_ask == Some(Quit::Waiting) && app.msg.is_none(), "{:?} {:?}", app.quit_ask, app.msg);
-    let s = screen(&app);
-    assert!(s.contains("Saving the settings") && s.contains("Another program is writing the settings just now.") && s.contains("y Quit anyway") && s.contains("Esc Stay"), "{s}");
-    assert!(!s.contains("Not quit") && !s.contains("could not be saved"), "nothing has failed: {s}");
-    // the loop is woken to look again, and looking again waits for nothing either
-    assert!(app.deadline().is_some_and(|at| at <= Instant::now() + SETTINGS_RETRY));
-    let from = Instant::now();
-    typ(&mut app, &"q".repeat(40));
-    for _ in 0..40 {
-        app.key(KeyEvent { kind: KeyEventKind::Repeat, ..key(KeyCode::Char('q'), KeyModifiers::NONE) });
-        app.tick(Instant::now());
-    }
-    assert!(from.elapsed() < SOON, "a burst of q waited for the lock: {:?}", from.elapsed());
-    assert!(!app.quit && app.quit_ask == Some(Quit::Waiting) && peer.holds());
-    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-    // given up: the app is as before, and takes an edit
-    typ(&mut app, "<Esc>");
-    assert!(app.quit_ask.is_none() && !app.quit && !screen(&app).contains("Saving the settings"));
-    app.run(Command::SelectTab(0));
-    typ(&mut app, "eA world<Esc><C-s>");
-    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "hello world");
-    app.tick(Instant::now());
-    assert!(app.core.settings_waiting() && !app.quit);
-    // the other program saves and lets go: ours is saved at the next look, and nothing quits
-    peer.release(THEIRS);
-    app.tick(Instant::now());
-    assert!(!app.core.settings_waiting() && !app.quit && app.quit_ask.is_none() && app.msg.as_ref().is_none_or(|m| !m.error), "{:?}", app.msg);
-    assert!(both_saved(&d, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
-    typ(&mut app, "<Esc>q");
-    assert!(app.quit && app.left_unsaved.is_none());
-}
-
-/// A quit that waits for another program leaves by itself once the settings are written:
-/// with what that program saved meanwhile kept, and ours with it.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_quit_that_waited_leaves_once_the_other_program_is_done() {
-    let (d, mut app, data) = with_a_change_to_save("quit-lock-through");
-    let peer = Peer::hold(&data, PEER);
-    typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask == Some(Quit::Waiting));
-    for _ in 0..3 {
-        app.tick(Instant::now());
-        assert!(!app.quit && app.quit_ask == Some(Quit::Waiting));
-    }
-    peer.release(THEIRS);
-    app.tick(Instant::now());
-    assert!(app.quit && app.quit_ask.is_none() && app.left_unsaved.is_none() && app.msg.as_ref().is_none_or(|m| !m.error), "{:?}", app.msg);
-    assert!(both_saved(&d, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
-}
-
-/// `y` while the quit waits is the user's word: the app leaves at once, without the
-/// settings, and writes nothing over the lock the other program holds.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn y_leaves_at_once_while_another_program_holds_the_settings() {
-    let (_d, mut app, data) = with_a_change_to_save("quit-lock-y");
-    let before = fs::read(data.join("settings.json")).unwrap();
-    let mut peer = Peer::hold(&data, PEER);
-    typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask == Some(Quit::Waiting));
-    assert!(screen(&app).contains("y Quit anyway") && screen(&app).contains("the notes are saved."), "{}", screen(&app));
-    let from = Instant::now();
-    typ(&mut app, "y");
-    assert!(from.elapsed() < SOON, "y waited for the lock: {:?}", from.elapsed());
-    assert!(app.quit && app.left_unsaved.is_none() && peer.holds());
-    // (as `run` does after the loop: an app left by the user's word is not ended again)
-    app.hangup();
-    assert_eq!(app.left_unsaved, None);
-    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-    peer.release("");
-}
-
-/// A lock that is not let go of: after the time a save waits for one, the quit is asked
-/// about as any save that failed (with why), and `q` tries again, which waits anew and goes
-/// through once the lock is free.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_lock_never_let_go_is_asked_about_and_q_tries_again() {
-    let (d, mut app, data) = with_a_change_to_save("quit-lock-long");
-    let peer = Peer::hold(&data, PEER);
-    let asked = Instant::now();
-    typ(&mut app, "q");
-    app.tick(asked + settings::LOCK_WAIT / 2);
-    assert!(!app.quit && app.quit_ask == Some(Quit::Waiting));
-    app.tick(asked + settings::LOCK_WAIT + Duration::from_secs(1));
-    assert!(!app.quit && app.quit_ask == Some(Quit::Settings), "{:?}", app.quit_ask);
-    assert!(app.quit_why.iter().any(|w| w.contains(settings::BUSY)), "{:?}", app.quit_why);
-    let s = screen(&app);
-    assert!(s.contains("Not quit: not all could be saved") && s.contains(settings::BUSY) && s.contains("q Try again"), "{s}");
-    assert!(app.msg.as_ref().is_some_and(|m| m.error && m.settings), "{:?}", app.msg);
-    typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask == Some(Quit::Waiting));
-    peer.release(THEIRS);
-    app.tick(Instant::now());
-    assert!(app.quit && app.msg.is_none(), "{:?}", app.msg);
-    assert!(both_saved(&d, &data));
-}
 
 /// The folder at `dir` moved aside and a plain file put where it was: nothing can be written
 /// into it by its path, whoever runs the tests. `back` puts it back as it was.
@@ -639,16 +523,16 @@ fn save_now_writes_the_tabs_and_the_settings() {
     typ(&mut app, "<C-s>");
     assert_eq!((said(&app).as_str(), fs::metadata(&file).unwrap().modified().unwrap()), ("All saved.", written));
     unblock(&data);
-    // another program holds the lock: the save does not wait, and goes through by itself
+    // another program holds the lock: the save fails after a moment, and the next one writes
     let peer = Peer::hold(&data, PEER);
     app.run(Command::Open { rel: "Welcome.md".into(), new_tab: true });
     let from = Instant::now();
     typ(&mut app, "<C-s>");
     assert!(from.elapsed() < SOON, "the save waited for the lock: {:?}", from.elapsed());
-    assert_eq!(said(&app), "Saving the settings");
+    assert_eq!(app.core.settings_error(), Some(settings::BUSY));
     assert_eq!(tabs(&d), "2\nlive\tA.md\nlive\tB.md\nlive\tC.md", "written without the lock");
     peer.release(THEIRS);
-    app.tick(Instant::now());
+    typ(&mut app, "<C-s>");
     assert_eq!(tabs(&d), "3\nlive\tA.md\nlive\tB.md\nlive\tC.md\nlive\tWelcome.md");
     assert!(Store::at(&data).load().0.workspaces.contains_key("Theirs"), "what the other program saved is gone");
     // the next start shows them, and has nothing to save
@@ -980,4 +864,37 @@ fn what_is_typed_in_a_vault_opened_through_a_link_is_saved_into_its_folder() {
     let snaps = app.core.vault.snapshots(w);
     assert!(!snaps.is_empty() && snaps.iter().all(|s| s.path.parent() == kept.parent()), "{:?}", snaps.iter().map(|s| &s.path).collect::<Vec<_>>());
     assert!(screen(&app).contains("base typed"), "{}", screen(&app));
+}
+
+/// Another program holds the lock of the settings while this one quits: the quit waits for
+/// a moment only and is asked about as any save that failed (with why). Nothing is written
+/// without the lock. `q` tries again, and quits once the other program has let go, with
+/// what that program saved kept; `y` leaves at once, without the settings.
+#[test]
+#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
+fn a_quit_while_another_program_holds_the_settings_is_asked_about() {
+    for anyway in [false, true] {
+        let (d, mut app, data) = with_a_change_to_save(if anyway { "quit-lock-y" } else { "quit-lock-q" });
+        let before = fs::read(data.join("settings.json")).unwrap();
+        let mut peer = Peer::hold(&data, PEER);
+        let from = Instant::now();
+        typ(&mut app, "q");
+        assert!(from.elapsed() < SOON, "q waited for the lock: {:?}", from.elapsed());
+        assert!(!app.quit && app.quit_ask == Some(Quit::Settings), "{:?}", app.quit_ask);
+        assert!(app.quit_why.iter().any(|w| w.contains(settings::BUSY)), "{:?}", app.quit_why);
+        let s = screen(&app);
+        assert!(s.contains("Not quit: not all could be saved") && s.contains("q Try again") && s.contains("y Quit anyway") && s.contains("Esc Stay"), "{s}");
+        assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
+        if anyway {
+            typ(&mut app, "y");
+            assert!(app.quit && peer.holds());
+            assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
+            peer.release("");
+        } else {
+            peer.release(THEIRS);
+            typ(&mut app, "q");
+            assert!(app.quit && app.left_unsaved.is_none(), "{:?}", app.msg);
+            assert!(both_saved(&d, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
+        }
+    }
 }

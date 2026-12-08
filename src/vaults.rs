@@ -40,7 +40,7 @@ impl App {
     /// one, as they are with a remote at `host` and a sign-in of its own kept for it. No
     /// folder is read and nothing is kept for it.
     pub(crate) fn shot_vault_prefs(&mut self, vault: PathBuf, host: &str) {
-        self.core.stored.vault_prefs.entry(vault.clone()).or_default().signin = Some((host.to_string(), false));
+        self.core.stored.vault_prefs.entry(vault.clone()).or_default().set_signin(Some(host.to_string()));
         self.ask_vault_prefs(Some(vault));
         if let Some(form) = &mut self.vault_prefs {
             form.host = Some(host.to_string());

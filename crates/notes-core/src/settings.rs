@@ -7,6 +7,7 @@
 //! changed into the file as it is then (`Store::save`), so two that run at once keep each
 //! other's changes.
 use crate::paths::{bookmarks_from, path_text, rel_text, text_path};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -16,30 +17,25 @@ pub const APP_ID: &str = "NotesVault";
 /// The name the app had before: its settings are taken over once (`adopt_old_name`).
 pub const OLD_APP_ID: &str = "Notizen";
 const FILE: &str = "settings.json";
-/// The format of `settings.json` this version reads and writes (its `version`). A file of a
-/// later one is not this version's to write: what a known key means there is not known
-/// (`newer`). A later version that only adds keys needs no new number: those are kept.
+/// The format of `settings.json` this version writes (its `version`). A file that names
+/// another keeps its number; keys this version does not know are kept as they are.
 const VERSION: u64 = 1;
-/// What a damaged `settings.json` is kept as before the next save replaces it.
+/// What a `settings.json` that cannot be read as settings is kept as (`set_aside`).
 const DAMAGED: &str = "settings.json.damaged";
 /// The file of eframe's own storage, which held these settings before.
 const LEGACY: &str = "app.ron";
-/// How many damaged files are kept at most (`kept_names`); with all of them taken by other
-/// bytes, a damaged file is not replaced.
-const KEPT: usize = 10;
 /// How many recently opened files are kept (`Settings::recent`).
 pub const RECENT_MAX: usize = 10;
 /// The file the programs that save settings lock meanwhile (`lock`).
 const LOCK: &str = "settings.json.lock";
-/// How long a save waits for another program's save to end: here, where the caller cannot
-/// look again (`Store::save`), or by looking again and again (`Store::save_within`, as
-/// `crate::app::Core` does for a frontend that takes input meanwhile).
+/// How long a save waits for another program's save to end where it may keep its caller
+/// (`Store::save`, and `lock`).
 pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-/// How long a save that is to keep its caller no longer still waits for the lock: about what
-/// another program's save takes, so that two saves that meet are both made at once. A lock
-/// held for longer is looked at again later, not waited for.
+/// How long a save waits that is made while the user works (`crate::app::Core`): about what
+/// another program's save takes, so that two saves that meet are both made. One that finds
+/// the lock held for longer has failed, and the next save tries again.
 pub const LOCK_MOMENT: std::time::Duration = std::time::Duration::from_millis(100);
-/// Why a save gave up that found the lock held by another program for all of `LOCK_WAIT`.
+/// Why a save gave up that found the lock held by another program for all of its wait.
 pub const BUSY: &str = "another program is writing the settings";
 
 /// The folder eframe keeps the state of the app `app_id` in, worked out exactly as
@@ -119,53 +115,33 @@ pub fn adopt_old_name(old: &Path, new: &Path) {
 /// What is set for one vault alone (`Settings::vault_prefs`). A folder that is not set is
 /// the one the settings name for every vault (`Settings::template_folder` and the like:
 /// what was set before each vault had its own).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct VaultPrefs {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub template_folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub attachment_folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unique_folder: Option<String>,
     /// the host of the git remote the vault has a sign-in of its own kept for (as
-    /// `Settings::git_signins` names hosts), and whether the remote refused it when it was
-    /// last offered. Never what signs in. That sign-in is offered to this host alone, and
-    /// before the one that is kept for the host (`git_signins`).
-    pub signin: Option<(String, bool)>,
+    /// `Settings::git_signins` names hosts). Never what signs in. That sign-in is offered
+    /// to this host alone, and before the one that is kept for the host (`git_signins`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signin: Option<String>,
+    /// the remote refused that sign-in when it was last offered
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub signin_refused: bool,
     /// what a later version keeps here
+    #[serde(flatten)]
     unknown: Map<String, Value>,
 }
 
 impl VaultPrefs {
-    fn to_value(&self) -> Value {
-        let mut m = self.unknown.clone();
-        for (key, folder) in [("template_folder", &self.template_folder), ("attachment_folder", &self.attachment_folder), ("unique_folder", &self.unique_folder)] {
-            if let Some(folder) = folder {
-                m.insert(key.into(), folder.as_str().into());
-            }
-        }
-        if let Some((host, refused)) = &self.signin {
-            m.insert("signin".into(), host.as_str().into());
-            m.insert("signin_refused".into(), (*refused).into());
-        }
-        Value::Object(m)
-    }
-
-    /// None: it is no object, or one of its values is of another kind than it is written as.
-    fn from_value(v: &Value) -> Option<VaultPrefs> {
-        let mut prefs = VaultPrefs::default();
-        let mut refused = false;
-        for (k, v) in v.as_object()? {
-            match k.as_str() {
-                "template_folder" => prefs.template_folder = Some(v.as_str()?.to_string()),
-                "attachment_folder" => prefs.attachment_folder = Some(v.as_str()?.to_string()),
-                "unique_folder" => prefs.unique_folder = Some(v.as_str()?.to_string()),
-                "signin" => prefs.signin = Some((v.as_str()?.to_string(), false)),
-                "signin_refused" => refused = v.as_bool()?,
-                _ => drop(prefs.unknown.insert(k.clone(), v.clone())),
-            }
-        }
-        if let Some(signin) = &mut prefs.signin {
-            signin.1 = refused;
-        }
-        Some(prefs)
+    /// The sign-in of its own is kept for `host` from now on (none: there is none any
+    /// more), and was not refused yet.
+    pub fn set_signin(&mut self, host: Option<String>) {
+        (self.signin, self.signin_refused) = (host, false);
     }
 }
 
@@ -201,23 +177,32 @@ impl VaultFolder {
 
 /// The shared settings, as plain values. What a frontend does not know (written by a later
 /// version) is kept and written back as it was.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
+    version: u64,
     /// the vaults the app knows, and the one open last
+    #[serde(with = "kept")]
     pub vaults: Vec<PathBuf>,
+    #[serde(with = "kept")]
     pub vault: Option<PathBuf>,
     /// the open tabs of each vault (`Workspace::session` text); kept for vaults out of the list too
+    #[serde(with = "kept")]
     pub sessions: BTreeMap<PathBuf, String>,
     /// recently opened files (absolute paths), the newest first
+    #[serde(with = "kept")]
     pub recent: Vec<PathBuf>,
     /// (vault, file of the vault)
+    #[serde(with = "kept")]
     pub bookmarks: Vec<(PathBuf, PathBuf)>,
     /// saved layouts by name
     pub workspaces: BTreeMap<String, String>,
     pub dark: bool,
     /// a theme of the list `md::THEMES`, and its accent colour (sRGB with alpha, not premultiplied)
     pub theme: usize,
+    #[serde(with = "kept")]
     pub accent: Option<[u8; 4]>,
+    #[serde(serialize_with = "short")]
     pub font_size: f32,
     pub readable: bool,
     /// the changes of a file (`workspace::Tab::Diff`) are shown side by side: what was
@@ -250,6 +235,7 @@ pub struct Settings {
     pub agent: Value,
     /// the agent's API key, on a system without a password store alone (Linux without a
     /// Secret Service): everywhere else it is empty, and the key is in that store
+    #[serde(with = "kept")]
     pub agent_key: crate::secrets::Secret,
     /// the git remotes there is a sign-in kept for, by their hosts (with the port, where
     /// their address names one), each with whether the remote refused it when it was last
@@ -258,18 +244,23 @@ pub struct Settings {
     pub git_signins: BTreeMap<String, bool>,
     /// what signs in at git remotes, on a system without a password store alone (as
     /// `agent_key`): by the account it would be kept under there
+    #[serde(with = "kept")]
     pub git_secrets: BTreeMap<String, crate::secrets::Secret>,
     /// what is set for one vault alone, by the path its tabs are kept under (`sessions`);
     /// kept for vaults out of the list too
+    #[serde(with = "kept")]
     pub vault_prefs: BTreeMap<PathBuf, VaultPrefs>,
     /// how much of a file that is no note is shown, and read by the agent and the scripts
     pub limits: crate::content::Limits,
+    /// what a later version keeps here
+    #[serde(flatten)]
     unknown: Map<String, Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            version: VERSION,
             vaults: vec![],
             vault: None,
             sessions: BTreeMap::new(),
@@ -348,31 +339,24 @@ pub enum Origin {
     Legacy,
     /// neither is there: the defaults
     Fresh,
-    /// `settings.json` was damaged: it is kept as `kept`, and what of it could be read is
-    /// used (`keys` names what could not; empty when none of it could, and then the values
-    /// come from `app.ron` where there is one, else the defaults)
-    Damaged { kept: Option<PathBuf>, keys: Vec<String> },
-    /// `settings.json` could not be read at all: the defaults. What is in it is not replaced
-    /// unseen: a save writes only once the file can be read (and then into what it holds),
-    /// and says so until then (`Store::save`)
+    /// `settings.json` could not be read as settings: it is kept as `kept` (none: it could
+    /// not be, and the next save replaces it), and the values come from `app.ron` where
+    /// there is one, else the defaults
+    Damaged { kept: Option<PathBuf> },
+    /// `settings.json` could not be read at all: the defaults. A save says so for as long
+    /// as that goes on, and writes nothing (`Store::save`)
     Unreadable(String),
-    /// `settings.json` is of a later format than this version's (its `version`): what of it
-    /// can be read is used, nothing of it counts as damaged, and it is never written by this
-    /// version (`Store::save` says so where there is something to save)
-    Newer(u64),
 }
 
 impl Origin {
     /// What a person should be told about the settings at the start, if anything.
     pub fn warning(&self) -> Option<String> {
         match self {
-            Origin::Damaged { kept, keys } => {
-                let what = if keys.is_empty() { "could not be read; the settings of before or the defaults are used".to_string() } else { format!("has values that could not be read ({}); the defaults stand in for them", keys.join(", ")) };
+            Origin::Damaged { kept } => {
                 let kept = kept.as_ref().map_or("it could not be kept aside".to_string(), |k| format!("it is kept as {}", k.display()));
-                Some(format!("Notes Vault: {FILE} {what}; {kept}."))
+                Some(format!("Notes Vault: {FILE} could not be read; the settings of before or the defaults are used; {kept}."))
             }
             Origin::Unreadable(e) => Some(format!("Notes Vault: {FILE} could not be read ({e}); the defaults are used, and it is not written while it cannot be read.")),
-            Origin::Newer(v) => Some(format!("Notes Vault: {FILE} was written by a newer version of Notes Vault (format {v}, this one reads {VERSION}); it is used as far as it can be read, and changes to the settings are not saved.")),
             _ => None,
         }
     }
@@ -391,25 +375,22 @@ pub struct Store {
     /// save is compared with to find what its frontend changed. `None` before the first of
     /// either: such a store's save replaces the file whole.
     view: Option<String>,
-    /// the file held `view` when this store last looked: a save of the same writes nothing
+    /// nothing is to be written for `view`: the file held it when this store last looked,
+    /// or could not be read then
     synced: bool,
-    /// the file was not this store's to write when it last looked (it could not be read, or
-    /// is of a later format): nothing was written, and `view` is what this store's frontend
-    /// started from. A save of the same has nothing to say; any other looks again.
-    held: bool,
 }
 
 /// (Without what it read of the file: that may hold a secret, on a system without a
 /// password store, and is printed with nothing.)
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("dir", &self.dir).field("read", &self.view.is_some()).field("synced", &self.synced).field("held", &self.held).finish()
+        f.debug_struct("Store").field("dir", &self.dir).field("read", &self.view.is_some()).field("synced", &self.synced).finish()
     }
 }
 
 impl Store {
     pub fn at(dir: impl Into<PathBuf>) -> Store {
-        Store { dir: dir.into(), view: None, synced: false, held: false }
+        Store { dir: dir.into(), view: None, synced: false }
     }
 
     /// The store in the app's data folder (`data_dir`).
@@ -419,49 +400,41 @@ impl Store {
 
     /// The settings of this folder: `settings.json`, or where it is not there yet, the
     /// settings eframe's `app.ron` holds (written to `settings.json` at once), or the
-    /// defaults. Unknown and missing keys are no error. A damaged file is never silently
-    /// replaced: it is kept aside first (`Origin::Damaged`), and where that fails, no save
-    /// of this store replaces it until it could be (`save`). A file that cannot be read
-    /// (`Origin::Unreadable`) or is of a later format (`Origin::Newer`) is left as it is.
+    /// defaults. Unknown and missing keys are no error. A file that is no settings (no
+    /// JSON object, or a value of another kind than it is written as) is kept aside
+    /// (`Origin::Damaged`); one that cannot be read at all is left as it is
+    /// (`Origin::Unreadable`).
     pub fn load(&mut self) -> (Settings, Origin) {
         let path = self.dir.join(FILE);
-        let bytes = match read_bytes(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let Some(map) = read_legacy(&self.dir.join(LEGACY)) else {
-                    self.view = Some(Settings::default().to_json());
-                    return (Settings::default(), Origin::Fresh);
-                };
-                let s = Settings::from_legacy(&map);
-                self.view = Some(s.to_json());
-                let _ = self.save(&s);
-                return (s, Origin::Legacy);
-            }
+        let legacy = |dir: &Path| read_legacy(&dir.join(LEGACY)).map(|m| Settings::from_legacy(&m));
+        let (s, origin) = match read_bytes(&path) {
+            Ok(bytes) => match Settings::from_json(&bytes) {
+                Some(s) => {
+                    self.synced = true;
+                    (s, Origin::File)
+                }
+                None => (legacy(&self.dir).unwrap_or_default(), Origin::Damaged { kept: set_aside(&path) }),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match legacy(&self.dir) {
+                Some(s) => {
+                    self.view = Some(s.to_json());
+                    let _ = self.save(&s);
+                    return (s, Origin::Legacy);
+                }
+                None => (Settings::default(), Origin::Fresh),
+            },
             Err(e) => {
-                // what a later save changes of the defaults goes into the file as it is
-                // then, once it can be read: never over what it holds unseen
-                (self.view, self.held) = (Some(Settings::default().to_json()), true);
-                return (Settings::default(), Origin::Unreadable(e.to_string()));
+                self.synced = true;
+                (Settings::default(), Origin::Unreadable(e.to_string()))
             }
-        };
-        let map = object(&bytes);
-        if let Some((v, map)) = map.as_ref().and_then(|m| Some((newer(m)?, m))) {
-            let (s, _) = Settings::from_json(map);
-            (self.view, self.held) = (Some(s.to_json()), true);
-            return (s, Origin::Newer(v));
-        }
-        let (s, keys) = match &map {
-            Some(map) => Settings::from_json(map),
-            None => (read_legacy(&self.dir.join(LEGACY)).map(|m| Settings::from_legacy(&m)).unwrap_or_default(), vec![]),
         };
         self.view = Some(s.to_json());
-        if map.is_some() && keys.is_empty() {
-            self.synced = true;
-            return (s, Origin::File);
-        }
-        // (without the lock nothing is kept now: the save that would replace the file tries again)
-        let kept = lock(&self.dir).and_then(|_lock| self.keep_aside(&bytes)).ok();
-        (s, Origin::Damaged { kept, keys })
+        (s, origin)
+    }
+
+    /// Save `s`, waiting for another program's save for `LOCK_WAIT` at most (`save_within`).
+    pub fn save(&mut self, s: &Settings) -> std::io::Result<bool> {
+        self.save_within(s, LOCK_WAIT)
     }
 
     /// Save `s`: what it changes of the settings this store last loaded or saved is put
@@ -472,53 +445,28 @@ impl Store {
     /// that no save is lost between two programs and a reader sees one whole file.
     ///
     /// `false` where nothing was written: the same settings as last time, or a file that
-    /// holds the result already. An error, and nothing written (the next save tries again,
-    /// and writes once it can): the file cannot be read now (as at the load,
-    /// `Origin::Unreadable`, or since), it is of a later format (`Origin::Newer`; also where
-    /// another program wrote such a file meanwhile), the lock cannot be had (another program
-    /// holds it for too long, or the system refuses it: no file is replaced without it), or
-    /// the file is damaged (as it was at the load, or since) and its bytes could not be kept
-    /// aside: they stay where they are. So what was changed here and is not in the file is
-    /// never told as saved.
-    pub fn save(&mut self, s: &Settings) -> std::io::Result<bool> {
-        self.save_within(s, LOCK_WAIT)?.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
-    }
-
-    /// `save`, waiting for the lock for `wait` at most (not at all: it is tried once):
-    /// `None`, and nothing read or written, where another program held it for all of that.
-    /// For a caller that takes input meanwhile and looks again shortly
-    /// (`crate::app::Core`): the save itself is the same one, under the same lock, and is
-    /// never made without it.
-    pub fn save_within(&mut self, s: &Settings, wait: std::time::Duration) -> std::io::Result<Option<bool>> {
+    /// holds the result already. An error, and nothing written (the next save tries again):
+    /// the file cannot be read now, or another program held the lock for all of `wait`
+    /// (`BUSY`). A file that is no settings is kept aside and replaced.
+    pub fn save_within(&mut self, s: &Settings, wait: std::time::Duration) -> std::io::Result<bool> {
         let text = s.to_json();
-        if (self.synced || self.held) && self.view.as_ref() == Some(&text) {
-            return Ok(Some(false));
+        if self.synced && self.view.as_ref() == Some(&text) {
+            return Ok(false);
         }
         std::fs::create_dir_all(&self.dir)?;
         let path = self.dir.join(FILE);
-        let Some(_lock) = lock_within(&self.dir, wait)? else { return Ok(None) };
+        let Some(_lock) = lock_or_none(&self.dir, wait)? else { return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY)) };
         let disk = match read_bytes(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                self.held = true;
-                return Err(std::io::Error::new(e.kind(), format!("{FILE} could not be read ({e}); it is left as it is")));
-            }
+            Err(e) => return Err(std::io::Error::new(e.kind(), format!("{FILE} could not be read ({e}); it is left as it is"))),
         };
         let mut result = text.clone();
         if let Some(bytes) = &disk {
-            let map = object(bytes);
-            if let Some(v) = map.as_ref().and_then(newer) {
-                self.held = true;
-                return Err(std::io::Error::other(format!("{FILE} was written by a newer version of Notes Vault (format {v}, this one writes {VERSION}); it is left as it is")));
-            }
-            let theirs = map.map(|map| Settings::from_json(&map));
-            if theirs.as_ref().is_none_or(|(_, bad)| !bad.is_empty()) {
-                self.keep_aside(bytes)?;
-            }
-            // (a file of which nothing can be read has nothing to keep but its bytes)
-            if let (Some(base), Some((theirs, _))) = (&self.view, theirs) {
-                result = merged(base, &text, &theirs.to_json());
+            match (&self.view, Settings::from_json(bytes)) {
+                (Some(base), Some(theirs)) => result = merged(base, &text, &theirs.to_json()),
+                (_, Some(_)) => {}
+                (_, None) => drop(set_aside(&path)),
             }
         }
         let wrote = disk.as_deref() != Some(result.as_bytes());
@@ -530,59 +478,26 @@ impl Store {
         if wrote {
             crate::fs::write_replacing(&path, result.as_bytes())?;
         }
-        self.view = Some(text);
-        (self.synced, self.held) = (true, false);
-        Ok(Some(wrote))
-    }
-
-    /// Keep the bytes of a damaged `settings.json` beside it, under a name of `kept_names`
-    /// that is free or holds these bytes already: nothing kept before is replaced. Only a
-    /// regular file of that very name counts as holding them: a link there may lead to
-    /// `settings.json` itself, whose bytes go with the save.
-    fn keep_aside(&self, bytes: &[u8]) -> std::io::Result<PathBuf> {
-        let mut last = None;
-        for aside in kept_names(&self.dir) {
-            let found = match read_own(&aside) {
-                // (one that is there with the same in it: its owner's alone from now on, as
-                // one that is made here is — it was kept before secrets were kept so)
-                Ok(there) if there == bytes => owner_alone(&aside).map(|()| true),
-                Ok(_) => Ok(false),
-                // (for its owner alone, from before the first byte is in it: what is kept
-                // aside may hold a secret, as the file it is of may)
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::fs::write_new_private(&aside, bytes).map(|_| true),
-                Err(e) => Err(e),
-            };
-            match found {
-                Ok(true) => return Ok(aside),
-                Ok(false) => {}
-                Err(e) => last = Some(e),
-            }
-        }
-        let why = last.map_or("every name for it is taken".to_string(), |e| e.to_string());
-        Err(std::io::Error::other(format!("{FILE} is damaged and could not be kept aside ({why}); it is not replaced")))
+        (self.view, self.synced) = (Some(text), true);
+        Ok(wrote)
     }
 }
 
-/// The names a damaged file is kept under: `settings.json.damaged`, then numbered ones.
-fn kept_names(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    (0..KEPT).map(move |i| dir.join(if i == 0 { DAMAGED.to_string() } else { format!("{DAMAGED}.{i}") }))
+/// Take a `settings.json` that is no settings out of the way: it is kept as
+/// `settings.json.damaged` beside it, in the place of one kept there before. Where it is
+/// now; none where it could not be moved.
+fn set_aside(path: &Path) -> Option<PathBuf> {
+    let to = path.with_file_name(DAMAGED);
+    std::fs::rename(path, &to).ok().map(|()| to)
 }
 
-/// The lock of the settings in `dir`, held until it is dropped: a file of its own beside
-/// `settings.json` (which is replaced at each save, and so cannot carry a lock), locked as
-/// the system locks files for programs that ask (`File::try_lock`: `flock`, `LockFileEx`).
-/// It is never removed. Waited for for `wait` at most (not at all: tried once): `None`
-/// where another program held it for all of that. An error where the lock file cannot be
-/// opened or locked: either way, what needs the lock is not done. On a file system that has
-/// no such locks at all (`lockless`) the file is handed back unlocked, and the save goes on.
-fn lock_within(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<std::fs::File>> {
-    Ok(lock_or_none(dir, wait)?.map(|(file, _)| file))
-}
-
-/// `lock_within`, and whether the lock is really held: not on a file system that has none
-/// to give, where the file comes back unlocked.
+/// The lock of the settings in `dir`, held until it is dropped, and whether it is really
+/// held: a file of its own beside `settings.json` (which is replaced at each save, and so
+/// cannot carry a lock), locked as the system locks files for programs that ask
+/// (`File::try_lock`: `flock`, `LockFileEx`). It is never removed. Waited for for `wait` at
+/// most (not at all: tried once): `None` where another program held it for all of that.
 fn lock_or_none(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option<(std::fs::File, bool)>> {
-    let file = open_lock(&dir.join(LOCK)).map_err(|e| std::io::Error::new(e.kind(), format!("the lock file of the settings could not be opened ({e})")))?;
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(LOCK)).map_err(|e| std::io::Error::new(e.kind(), format!("the lock file of the settings could not be opened ({e})")))?;
     let start = std::time::Instant::now();
     loop {
         #[cfg(any(test, feature = "test-hooks"))]
@@ -593,35 +508,20 @@ fn lock_or_none(dir: &Path, wait: std::time::Duration) -> std::io::Result<Option
             Ok(()) => return Ok(Some((file, true))),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(2)),
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-            // ponytail: saved without the lock there, as before there was one. The file is
-            // still replaced whole; only two programs that save in the same moment may lose
-            // one's change. A lock of another kind (a lock file with an owner) if that matters.
-            Err(std::fs::TryLockError::Error(e)) if lockless(&e) => return Ok(Some((file, false))),
-            Err(std::fs::TryLockError::Error(e)) => return Err(std::io::Error::new(e.kind(), format!("the settings could not be locked ({e})"))),
+            // ponytail: a file system that gives no locks (some network and FUSE mounts) is
+            // saved to without one. The file is still replaced whole; only two programs
+            // that save in the same moment may lose one's change.
+            Err(std::fs::TryLockError::Error(_)) => return Ok(Some((file, false))),
         }
     }
 }
 
-/// The file system has no locks to give (some network and FUSE mounts): `ENOTSUP`, `ENOSYS`
-/// and their like, `ENOLCK`, and what Windows says for a volume without `LockFileEx`.
-fn lockless(e: &std::io::Error) -> bool {
-    let no_locks: &[i32] = if cfg!(windows) {
-        &[1, 50] // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
-    } else if cfg!(target_os = "linux") {
-        &[37] // ENOLCK
-    } else {
-        &[77] // ENOLCK (macOS, the BSDs)
-    };
-    e.kind() == std::io::ErrorKind::Unsupported || e.raw_os_error().is_some_and(|n| no_locks.contains(&n))
-}
-
-/// `lock_within`, waiting as a save does that cannot look again (`Store::save`): an error
-/// where another program held the lock for all of `LOCK_WAIT`. Also taken by what else is
-/// kept in the data folder and changed by reading it first (the sessions of the agent):
-/// the running apps change such a file one after the other. As for the settings, a file
-/// system without locks gives the file unlocked.
+/// The lock of the settings, waited for for `LOCK_WAIT`: an error where another program held
+/// it for all of that. Also taken by what else is kept in the data folder and changed by
+/// reading it first (the sessions of the agent): the running apps change such a file one
+/// after the other. A file system without locks gives the file unlocked.
 pub fn lock(dir: &Path) -> std::io::Result<std::fs::File> {
-    lock_within(dir, LOCK_WAIT)?.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
+    lock_or_none(dir, LOCK_WAIT)?.map(|(file, _)| file).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, BUSY))
 }
 
 /// `lock`, for what must not be written at all unless no other running app writes it
@@ -636,37 +536,6 @@ pub fn lock_held(dir: &Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-/// Open the lock file, never waiting for it: a new one is made as a regular file (and only
-/// where the name is free: nothing is followed or opened by the making), one that is there
-/// is opened only if it is a regular file (`fs::open_regular`). A named pipe under the name
-/// would let a plain open wait for a reader for ever, before the wait for the lock, which
-/// has an end, has even begun; such a name is an error at once. The name can change hands
-/// between the two tries, so they are made again a few times.
-fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::ErrorKind::{AlreadyExists, NotFound};
-    let mut last = None;
-    for _ in 0..8 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-            Err(e) if e.kind() == AlreadyExists => {}
-            done => return done,
-        }
-        match crate::fs::open_regular(path, std::fs::OpenOptions::new().write(true), true) {
-            Err(e) if e.kind() == NotFound => last = Some(e),
-            done => return done,
-        }
-    }
-    Err(last.unwrap_or_else(|| NotFound.into()))
-}
-
-/// The bytes of the regular file of this very name: no link is followed.
-fn read_own(path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut bytes = vec![];
-    crate::fs::open_regular(path, std::fs::OpenOptions::new().read(true), false)?.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// The JSON object these bytes are, if they are one.
 /// The file at `path` is its owner's alone to read and write from now on; where there is
 /// none yet, an empty one is made that way, for what is written into it to take its place
 /// with those permissions (`fs::write_replacing` keeps them). Where the system has no such
@@ -687,16 +556,12 @@ fn owner_alone(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The JSON object these bytes are, if they are one.
 fn object(bytes: &[u8]) -> Option<Map<String, Value>> {
     match serde_json::from_str(std::str::from_utf8(bytes).ok()?).ok()? {
         Value::Object(map) => Some(map),
         _ => None,
     }
-}
-
-/// The format of the settings in `map`, where it is a later one than this version's.
-fn newer(map: &Map<String, Value>) -> Option<u64> {
-    map.get("version").and_then(Value::as_u64).filter(|v| *v > VERSION)
 }
 
 /// `theirs` (the settings in the file now) with what `ours` changed of `base`, each the
@@ -808,7 +673,6 @@ impl Settings {
             font_size: get("font").and_then(|v| v.parse().ok()).unwrap_or(16.0),
             readable: not_off("readable"),
             diff_split: on("diff_split"),
-            git_suggest: false,
             source_mode: on("source"),
             reading: on("reading"),
             ribbon: not_off("ribbon"),
@@ -824,13 +688,7 @@ impl Settings {
             doc_backlinks: on("doc_backlinks"),
             language: get("lang").and_then(|v| v.parse().ok()).unwrap_or(0),
             hotkeys: get("hotkeys").unwrap_or_default(),
-            agent: Value::Null,
-            agent_key: Default::default(),
-            git_signins: BTreeMap::new(),
-            git_secrets: BTreeMap::new(),
-            vault_prefs: BTreeMap::new(),
-            limits: crate::content::Limits::DEFAULT,
-            unknown: Map::new(),
+            ..Settings::default()
         }
     }
 
@@ -861,152 +719,137 @@ impl Settings {
         *slot = Some(folder.to_string());
     }
 
-    /// The settings as `settings.json` holds them. Paths are written as the settings always
-    /// wrote them (`path_text`): as they are, and exactly where their text would not give them back.
+    /// The settings as `settings.json` holds them, the keys in their order. Paths are
+    /// written as the settings always wrote them (`path_text`): as they are, and exactly
+    /// where their text would not give them back.
     pub fn to_json(&self) -> String {
-        let paths = |ps: &[PathBuf]| Value::from(ps.iter().map(|p| path_text(p)).collect::<Vec<_>>());
-        let mut m = self.unknown.clone();
-        let mut put = |k: &str, v: Value| {
-            m.insert(k.into(), v);
-        };
-        put("version", VERSION.into());
-        put("vaults", paths(&self.vaults));
-        put("vault", self.vault.as_deref().map_or(Value::Null, |v| path_text(v).into()));
-        put("sessions", Value::Object(self.sessions.iter().map(|(k, v)| (path_text(k), Value::from(v.as_str()))).collect()));
-        put("recent", paths(&self.recent));
-        put("bookmarks", Value::from(self.bookmarks.iter().map(|(v, r)| Value::from(vec![path_text(v), rel_text(r)])).collect::<Vec<_>>()));
-        put("workspaces", Value::Object(self.workspaces.iter().map(|(k, v)| (k.clone(), Value::from(v.as_str()))).collect()));
-        put("dark", self.dark.into());
-        put("theme", self.theme.into());
-        put("accent", self.accent.map_or(Value::Null, |c| hex_text(c).into()));
-        // (as the shortest text that gives back this f32, not its value as an f64)
-        put("font_size", self.font_size.to_string().parse::<f64>().map_or(Value::Null, Value::from));
-        put("readable", self.readable.into());
-        put("diff_split", self.diff_split.into());
-        put("git_suggest", self.git_suggest.into());
-        put("source_mode", self.source_mode.into());
-        put("reading", self.reading.into());
-        put("ribbon", self.ribbon.into());
-        put("template_folder", self.template_folder.as_str().into());
-        put("attachment_folder", self.attachment_folder.as_str().into());
-        put("unique_folder", self.unique_folder.as_str().into());
-        put("snapshot_minutes", self.snapshot_minutes.into());
-        put("snapshot_days", self.snapshot_days.into());
-        put("smart_quotes", self.smart_quotes.into());
-        put("smart_dashes", self.smart_dashes.into());
-        put("text_replace", self.text_replace.into());
-        put("web_links", self.web_links.into());
-        put("doc_backlinks", self.doc_backlinks.into());
-        put("language", self.language.into());
-        put("hotkeys", self.hotkeys.as_str().into());
-        put("agent", self.agent.clone());
-        put("agent_key", self.agent_key.expose().into());
-        put("git_signins", Value::Object(self.git_signins.iter().map(|(host, refused)| (host.clone(), Value::from(*refused))).collect()));
-        put("git_secrets", Value::Object(self.git_secrets.iter().map(|(account, secret)| (account.clone(), Value::from(secret.expose()))).collect()));
-        put("vault_prefs", Value::Object(self.vault_prefs.iter().filter(|(_, prefs)| **prefs != VaultPrefs::default()).map(|(vault, prefs)| (path_text(vault), prefs.to_value())).collect()));
-        put("limits", Value::Object(crate::content::Limit::ALL.iter().map(|l| (l.key().to_string(), Value::from(self.limits.get(*l)))).collect()));
-        let mut text = serde_json::to_string_pretty(&Value::Object(m)).unwrap_or_default();
+        let mut s = self.clone();
+        s.vault_prefs.retain(|_, prefs| *prefs != VaultPrefs::default());
+        // (by way of a `Value`, whose keys are in one order whatever wrote them)
+        let mut text = serde_json::to_value(&s).and_then(|v| serde_json::to_string_pretty(&v)).unwrap_or_default();
         text.push('\n');
         text
     }
 
-    /// The settings `to_json` wrote, and the keys whose values could not be read (those
-    /// keep what could be read of them, else their defaults). Keys it does not know are kept.
-    fn from_json(map: &Map<String, Value>) -> (Settings, Vec<String>) {
-        let mut s = Settings::default();
-        let mut bad = vec![];
-        for (k, v) in map {
-            let ok = match k.as_str() {
-                "version" => v.is_u64(),
-                "vaults" => list(v, &mut s.vaults, |e| text_path(e.as_str()?)),
-                "recent" => list(v, &mut s.recent, |e| text_path(e.as_str()?)),
-                "bookmarks" => list(v, &mut s.bookmarks, |e| match e.as_array()?.as_slice() {
-                    [a, b] => Some((text_path(a.as_str()?)?, text_path(b.as_str()?)?)),
-                    _ => None,
-                }),
-                "vault" => v.is_null() || set(&mut s.vault, v.as_str().and_then(text_path).map(Some)),
-                "sessions" => entries(v, &mut s.sessions, |k, v| Some((text_path(k)?, v.as_str()?.to_string()))),
-                "workspaces" => entries(v, &mut s.workspaces, |k, v| Some((k.to_string(), v.as_str()?.to_string()))),
-                "accent" => v.is_null() || set(&mut s.accent, v.as_str().and_then(hex_color).map(Some)),
-                "font_size" => set(&mut s.font_size, v.as_number().and_then(|n| n.to_string().parse().ok())),
-                "theme" => set(&mut s.theme, v.as_u64().and_then(|n| n.try_into().ok())),
-                "language" => set(&mut s.language, v.as_u64().and_then(|n| n.try_into().ok())),
-                "snapshot_minutes" => set(&mut s.snapshot_minutes, v.as_u64().and_then(|n| n.try_into().ok())),
-                "snapshot_days" => set(&mut s.snapshot_days, v.as_u64().and_then(|n| n.try_into().ok())),
-                "template_folder" => set(&mut s.template_folder, v.as_str().map(str::to_string)),
-                "attachment_folder" => set(&mut s.attachment_folder, v.as_str().map(str::to_string)),
-                "unique_folder" => set(&mut s.unique_folder, v.as_str().map(str::to_string)),
-                "hotkeys" => set(&mut s.hotkeys, v.as_str().map(str::to_string)),
-                "agent" => set(&mut s.agent, (v.is_null() || v.is_object()).then(|| v.clone())),
-                "agent_key" => set(&mut s.agent_key, v.as_str().map(crate::secrets::Secret::new)),
-                "git_signins" => entries(v, &mut s.git_signins, |host, refused| Some((host.to_string(), refused.as_bool()?))),
-                "git_secrets" => entries(v, &mut s.git_secrets, |account, secret| Some((account.to_string(), crate::secrets::Secret::new(secret.as_str()?)))),
-                "vault_prefs" => entries(v, &mut s.vault_prefs, |vault, prefs| Some((text_path(vault)?, VaultPrefs::from_value(prefs)?))),
-                // (each that is there and a number; the others keep their defaults)
-                "limits" => v.as_object().is_some_and(|o| {
-                    let mut all = true;
-                    for l in crate::content::Limit::ALL {
-                        if let Some(n) = o.get(l.key()) {
-                            match n.as_u64().and_then(|n| u32::try_from(n).ok()) {
-                                Some(n) => s.limits.set(l, n),
-                                None => all = false,
-                            }
-                        }
-                    }
-                    all
-                }),
-                "dark" => set(&mut s.dark, v.as_bool()),
-                "readable" => set(&mut s.readable, v.as_bool()),
-                "diff_split" => set(&mut s.diff_split, v.as_bool()),
-                "git_suggest" => set(&mut s.git_suggest, v.as_bool()),
-                "source_mode" => set(&mut s.source_mode, v.as_bool()),
-                "reading" => set(&mut s.reading, v.as_bool()),
-                "ribbon" => set(&mut s.ribbon, v.as_bool()),
-                "smart_quotes" => set(&mut s.smart_quotes, v.as_bool()),
-                "smart_dashes" => set(&mut s.smart_dashes, v.as_bool()),
-                "text_replace" => set(&mut s.text_replace, v.as_bool()),
-                "web_links" => set(&mut s.web_links, v.as_bool()),
-                "doc_backlinks" => set(&mut s.doc_backlinks, v.as_bool()),
-                _ => {
-                    s.unknown.insert(k.clone(), v.clone());
-                    true
-                }
-            };
-            if !ok {
-                bad.push(k.clone());
+    /// The settings `to_json` wrote. Keys it does not know are kept, missing ones have
+    /// their defaults. None: no JSON object, or a value of another kind than it is written as.
+    fn from_json(bytes: &[u8]) -> Option<Settings> {
+        serde_json::from_value(Value::Object(object(bytes)?)).ok()
+    }
+}
+
+/// How a value is written into `settings.json` where that is not how serde writes it: a
+/// path as its text (`path_text`), a colour as hex, a secret as what it is.
+trait Kept: Sized {
+    type As: Serialize + serde::de::DeserializeOwned;
+    fn keep(&self) -> Self::As;
+    fn read(kept: Self::As) -> Option<Self>;
+}
+
+/// `#[serde(with = "kept")]`
+mod kept {
+    use super::Kept;
+    use serde::{Deserialize as _, Serialize as _};
+
+    pub fn serialize<T: Kept, S: serde::Serializer>(v: &T, s: S) -> Result<S::Ok, S::Error> {
+        v.keep().serialize(s)
+    }
+
+    pub fn deserialize<'de, T: Kept, D: serde::Deserializer<'de>>(d: D) -> Result<T, D::Error> {
+        T::read(T::As::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("a value that cannot be read"))
+    }
+}
+
+impl Kept for PathBuf {
+    type As = String;
+    fn keep(&self) -> String {
+        path_text(self)
+    }
+    fn read(kept: String) -> Option<PathBuf> {
+        text_path(&kept)
+    }
+}
+
+/// A bookmark: the vault, and the file of the vault.
+impl Kept for (PathBuf, PathBuf) {
+    type As = (String, String);
+    fn keep(&self) -> (String, String) {
+        (path_text(&self.0), rel_text(&self.1))
+    }
+    fn read((vault, rel): (String, String)) -> Option<Self> {
+        Some((text_path(&vault)?, text_path(&rel)?))
+    }
+}
+
+impl Kept for [u8; 4] {
+    type As = String;
+    fn keep(&self) -> String {
+        hex_text(*self)
+    }
+    fn read(kept: String) -> Option<Self> {
+        hex_color(&kept)
+    }
+}
+
+impl Kept for crate::secrets::Secret {
+    type As = String;
+    fn keep(&self) -> String {
+        self.expose().to_string()
+    }
+    fn read(kept: String) -> Option<Self> {
+        Some(crate::secrets::Secret::new(kept))
+    }
+}
+
+/// (as serde writes them)
+macro_rules! kept_as_is {
+    ($($t:ty),*) => {$(
+        impl Kept for $t {
+            type As = $t;
+            fn keep(&self) -> $t {
+                self.clone()
+            }
+            fn read(kept: $t) -> Option<$t> {
+                Some(kept)
             }
         }
-        (s, bad)
+    )*};
+}
+kept_as_is!(String, VaultPrefs);
+
+impl<T: Kept> Kept for Option<T> {
+    type As = Option<T::As>;
+    fn keep(&self) -> Self::As {
+        self.as_ref().map(T::keep)
+    }
+    fn read(kept: Self::As) -> Option<Self> {
+        kept.map(T::read).map_or(Some(None), |v| v.map(Some))
     }
 }
 
-/// `v` in place of `to`; whether there was one.
-fn set<T>(to: &mut T, v: Option<T>) -> bool {
-    let some = v.is_some();
-    if let Some(v) = v {
-        *to = v;
+impl<T: Kept> Kept for Vec<T> {
+    type As = Vec<T::As>;
+    fn keep(&self) -> Self::As {
+        self.iter().map(T::keep).collect()
     }
-    some
+    fn read(kept: Self::As) -> Option<Self> {
+        kept.into_iter().map(T::read).collect()
+    }
 }
 
-/// The entries of the object `v` that `read` can read, into `to`; whether all of them could be.
-fn entries<K: Ord, V>(v: &Value, to: &mut BTreeMap<K, V>, read: impl Fn(&str, &Value) -> Option<(K, V)>) -> bool {
-    let Some(items) = v.as_object() else { return false };
-    items.iter().fold(true, |all, (k, v)| match read(k, v) {
-        Some((k, v)) => {
-            to.insert(k, v);
-            all
-        }
-        None => false,
-    })
+impl<K: Kept<As = String> + Ord, V: Kept> Kept for BTreeMap<K, V> {
+    type As = BTreeMap<String, V::As>;
+    fn keep(&self) -> Self::As {
+        self.iter().map(|(k, v)| (k.keep(), v.keep())).collect()
+    }
+    fn read(kept: Self::As) -> Option<Self> {
+        kept.into_iter().map(|(k, v)| Some((K::read(k)?, V::read(v)?))).collect()
+    }
 }
 
-/// The entries of the array `v` that `read` can read, into `to`; whether all of them could be.
-fn list<T>(v: &Value, to: &mut Vec<T>, read: impl Fn(&Value) -> Option<T>) -> bool {
-    let Some(items) = v.as_array() else { return false };
-    let before = to.len();
-    to.extend(items.iter().filter_map(read));
-    to.len() - before == items.len()
+/// The size of the font as the shortest text that gives back this f32, not its value as an f64.
+fn short<S: serde::Serializer>(size: &f32, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_f64(size.to_string().parse().unwrap_or(f64::from(*size)))
 }
 
 /// The recent files (the newest first) of two programs that both changed the list `base`:

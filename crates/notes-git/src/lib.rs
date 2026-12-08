@@ -280,7 +280,7 @@ enum Noted {
 fn own_signin(core: &Core) -> Option<(PathBuf, String)> {
     core.vault.root.as_ref()?;
     let key = core.vault.key();
-    let host = core.stored.vault_prefs.get(&key)?.signin.as_ref()?.0.clone();
+    let host = core.stored.vault_prefs.get(&key)?.signin.clone()?;
     Some((key, host))
 }
 
@@ -1043,7 +1043,7 @@ impl Host for Git {
                         None => drop(core.stored.git_secrets.remove(&account)),
                     }
                     match vault {
-                        Some(vault) => core.stored.vault_prefs.entry(vault).or_default().signin = Some((host, false)),
+                        Some(vault) => core.stored.vault_prefs.entry(vault).or_default().set_signin(Some(host)),
                         None => drop(core.stored.git_signins.insert(host, false)),
                     }
                 }
@@ -1052,7 +1052,7 @@ impl Host for Git {
                     match vault {
                         Some(vault) => {
                             if let Some(prefs) = core.stored.vault_prefs.get_mut(&vault) {
-                                prefs.signin = None;
+                                prefs.set_signin(None);
                             }
                         }
                         None => drop(core.stored.git_signins.remove(&host)),
@@ -1060,10 +1060,8 @@ impl Host for Git {
                 }
                 Noted::Uncopied(host, vault) => drop(core.stored.git_secrets.remove(&repo::account_for(&host, vault.as_deref()))),
                 Noted::Refused(host, Some(vault)) => {
-                    if let Some((at, refused)) = core.stored.vault_prefs.get_mut(&vault).and_then(|prefs| prefs.signin.as_mut())
-                        && *at == host
-                    {
-                        *refused = true;
+                    if let Some(prefs) = core.stored.vault_prefs.get_mut(&vault).filter(|prefs| prefs.signin.as_ref() == Some(&host)) {
+                        prefs.signin_refused = true;
                     }
                 }
                 Noted::Refused(host, None) => {
