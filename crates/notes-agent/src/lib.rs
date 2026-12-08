@@ -51,10 +51,10 @@ pub mod tools;
 mod turn;
 
 pub use allow::{Answer, Change};
-pub use config::{DEFAULT_CONTEXT, Effort, Endpoint, Kind};
+pub use config::{COMPACT_AT, DEFAULT_CONTEXT, Effort, Endpoint, Kind};
 pub use notes_script::Question;
 pub use provider::ModelInfo;
-pub use turn::{FULL_AT, MAX_ROUNDS, Usage};
+pub use turn::{MAX_ROUNDS, Usage};
 
 /// The note at the top of a vault that holds the user's instructions for the agent: what it
 /// says is told to the model at the start of every turn.
@@ -186,9 +186,6 @@ pub struct Session {
     /// what the model answered in the request that runs, which `history` holds only once
     /// that is answered whole
     partial: String,
-    /// the version of its file this app last read or wrote: the one it is written over
-    /// (`store::save`); none before it is kept
-    seen: Option<store::Version>,
 }
 
 impl Session {
@@ -266,31 +263,6 @@ pub const RETRY: Duration = Duration::from_secs(15);
 
 /// How often what is always allowed is read again while the settings show it.
 const LOOK: Duration = Duration::from_secs(1);
-
-/// A session that could not be kept when its vault was left: held here until it can be.
-struct Parked {
-    vault: PathBuf,
-    saved: store::Saved,
-    /// the version of its file it is to be written over (`store::save`)
-    seen: Option<store::Version>,
-}
-
-/// Keep `saved` in its file, which this app last saw as `seen`. Where the file is another
-/// one by now (another running app added to the session or renamed it, or deleted it), that
-/// is neither written over nor brought back: what is held here is kept apart, as a session
-/// of its own, and the user is told (`told`).
-fn keep_one(vault: &Path, saved: &mut store::Saved, seen: &mut Option<store::Version>, told: &mut Vec<String>) -> std::io::Result<()> {
-    if let Some(version) = store::save(vault, saved, *seen)? {
-        *seen = Some(version);
-        return Ok(());
-    }
-    let was = std::mem::take(&mut saved.title);
-    (saved.id, saved.title, *seen) = (store::new_id(), tr("{} (copy)").replace("{}", &was), None);
-    // (each name put in once: a title may hold `{}` itself)
-    told.push(notes_core::i18n::fill(tr("Another running app changed or deleted the session “{}” of the agent meanwhile. What was said here is kept as a session of its own, “{}”."), &[&was, &saved.title]));
-    *seen = Some(store::save(vault, saved, None)?.ok_or_else(|| std::io::Error::other("no free name to keep the session under"))?);
-    Ok(())
-}
 
 /// Something asked of the endpoint beside a turn: its answer, and the connections it is
 /// asked over, which are closed where nobody waits for it any more.
@@ -377,14 +349,6 @@ struct Compacting {
     at: usize,
 }
 
-/// What the model is sent to go on from, where a turn was cut for a summary of its
-/// conversation (`turn::Up::Full`).
-const GO_ON: &str = "[The conversation above was summarised to make room. Go on with what you were doing for the user.]";
-
-/// How full the model's context may be, in hundredths, before the older turns of a session
-/// are summarised ahead of the next message.
-pub const COMPACT_AT: u64 = 80;
-
 /// How long the title a session is given from its first message is at most.
 const TITLE: usize = 60;
 
@@ -454,17 +418,9 @@ pub struct Agent {
     /// the messages that wait for the turn that runs to end, as the model is sent them
     /// (`Session::queued` shows them)
     queue: Vec<String>,
-    /// the message of the user the turn that runs began with, as the model was sent it:
-    /// what is sent again where the endpoint found the conversation too long
-    last_sent: String,
-    /// the turn that runs was sent again after such a refusal: not a second time
-    recovered: bool,
     /// the session has changes its file does not hold yet (`persist`)
     unsaved: bool,
-    /// the sessions of vaults that were left before they could be kept, each with its vault:
-    /// kept as soon as they can be (`keep`)
-    parked: Vec<Parked>,
-    /// what is to be told to the user with the next frame (`keep_one`)
+    /// what is to be told to the user with the next frame (`lost`)
     told: Vec<String>,
     /// something could not be kept, which the user was told: when it is tried again
     keep_at: Option<Instant>,
@@ -552,9 +508,9 @@ impl Agent {
     }
 
     /// With `more` tokens added, the conversation fills so much of the model's context that
-    /// its older turns are summarised first (`COMPACT_AT`).
+    /// its older turns are summarised first (`Endpoint::compact_at`).
     fn full_with(&self, more: u64) -> bool {
-        (self.session.context + more) * 100 >= u64::from(self.endpoint.context()) * COMPACT_AT
+        self.session.context + more >= self.endpoint.compact_at()
     }
 
     /// The conversation fills so much of the model's context that its older turns are
@@ -626,8 +582,7 @@ impl Agent {
         let item = s.items.iter().rposition(|i| matches!(i, Item::User(_))).unwrap_or(0);
         s.marks.push((item, s.history.len()));
         s.context += provider::tokens(&composed);
-        s.history.push(Message::user(composed.clone()));
-        self.last_sent = composed;
+        s.history.push(Message::user(composed));
         s.state = State::Running;
         let history = s.history.clone();
         self.turn = Some(turn::Turn::start(&self.asked_endpoint(), &self.key, history, turn::preamble(core), turn::in_repository(core), core.wake));
@@ -713,26 +668,6 @@ impl Agent {
         }
     }
 
-    /// The endpoint refused the turn that runs because the conversation is too long for the
-    /// model: its older turns are summarised, and the message the turn began with is sent
-    /// again. Once for a turn. False where that cannot be done: there is nothing older to
-    /// summarise, or it was tried already.
-    fn recover_full(&mut self, core: &Core) -> bool {
-        let Some((item, before)) = self.session.marks.last().copied().filter(|_| !self.recovered) else { return false };
-        let (history, marks) = (self.session.history.clone(), self.session.marks.clone());
-        // (what the refused request added is taken back: it goes out again after the summary)
-        self.session.history.truncate(before);
-        self.session.marks.pop();
-        let composed = self.last_sent.clone();
-        if !self.summarise(Some(composed), item, core.wake) {
-            (self.session.history, self.session.marks) = (history, marks);
-            return false;
-        }
-        (self.recovered, self.turn) = (true, None);
-        self.session.partial.clear();
-        true
-    }
-
     /// The session as its file holds it, and the vault it is of; none before its first
     /// message. While a turn runs, that is the session as it would be were the turn ended
     /// now (`Session::end`): what was shown of an answer that is still coming is in the
@@ -750,38 +685,24 @@ impl Agent {
                 *result = Some(Err(tr("Not done: the turn ended first.").to_string()));
             }
         }
-        Some((vault, store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items, history, marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone(), context: s.context, ..store::Saved::default() }))
+        Some((vault, store::Saved { id: s.id.clone(), title: s.title.clone(), updated: rig_core::now_ms(), model: self.model.clone(), items, history, marks: s.marks.clone(), usage: s.usage, summary: s.summary.clone(), context: s.context }))
     }
 
     /// Keep the session in its file, where it has changes that are not in it yet: they count
-    /// as kept only once they are. (Kept apart, under another name, where another running
-    /// app changed its file meanwhile: `keep_one`. It is that session from then on.)
+    /// as kept only once they are.
     fn persist(&mut self) -> std::io::Result<()> {
         if self.unsaved
-            && let Some((vault, mut saved)) = self.saved()
+            && let Some((vault, saved)) = self.saved()
         {
-            let kept = keep_one(&vault, &mut saved, &mut self.session.seen, &mut self.told);
-            if saved.id != self.session.id {
-                (self.session.id, self.session.title, self.session.rev) = (saved.id, saved.title, self.session.rev + 1);
-            }
-            kept?;
+            store::save(&vault, &saved)?;
         }
         self.unsaved = false;
         Ok(())
     }
 
-    /// Keep now all that is not kept yet: the session as it is (a turn that runs goes on),
-    /// and those of vaults that were left before they could be. Why not, where one could
-    /// not be: it stays held here.
-    fn keep_all(&mut self) -> std::io::Result<()> {
-        let mut done = self.persist();
-        for mut held in std::mem::take(&mut self.parked) {
-            if let Err(e) = keep_one(&held.vault, &mut held.saved, &mut held.seen, &mut self.told) {
-                done = Err(e);
-                self.parked.push(held);
-            }
-        }
-        done
+    /// The session is left although it could not be kept (`e`): the user is told what is lost.
+    fn lost_unkept(&mut self, e: &std::io::Error) {
+        self.told.push(tr("The session of the agent could not be kept ({}). What was said in it since it was last kept is lost.").replace("{}", &e.to_string()));
     }
 
     /// The session there is is left for another (`new_session`, `resume`): its turn is
@@ -792,30 +713,21 @@ impl Agent {
         self.unsaved |= self.running() || !self.queue.is_empty();
         self.persist()?;
         self.stop();
-        // (its end could not be written right after the session itself was: it is held as
-        // its vault's, and kept as soon as it can be, as one of a vault that was left)
-        if self.persist().is_err() {
-            self.park();
+        // (its end could not be written right after the session itself was)
+        if let Err(e) = self.persist() {
+            self.lost_unkept(&e);
         }
         self.fresh();
         Ok(())
     }
 
-    /// The session there is could not be kept: it is held as its vault's until it can be.
-    fn park(&mut self) {
-        if let Some((vault, saved)) = self.saved() {
-            self.parked.push(Parked { vault, saved, seen: self.session.seen });
-        }
-    }
-
-    /// Once a frame: keep what is not kept yet — the session, and those of vaults that were
-    /// left before they could be. What cannot be kept is told once, and tried again every
-    /// `RETRY` until it is.
+    /// Once a frame: keep what of the session is not kept yet. What cannot be kept is told
+    /// once, and tried again every `RETRY` until it is.
     fn keep(&mut self, now: Instant, out: &mut Vec<Effect>) {
-        if (!self.unsaved && self.parked.is_empty()) || self.keep_at.is_some_and(|at| now < at) {
+        if !self.unsaved || self.keep_at.is_some_and(|at| now < at) {
             return;
         }
-        let Err(e) = self.keep_all() else { return self.keep_at = None };
+        let Err(e) = self.persist() else { return self.keep_at = None };
         if self.keep_at.is_none() {
             out.push(Effect::Error { msg: tr("The session of the agent could not be kept ({}). It is tried again every few seconds.").replace("{}", &e.to_string()), file: None });
         }
@@ -843,15 +755,8 @@ impl Agent {
         if !id.is_empty() && id == self.session.id {
             return Ok(true);
         }
-        // (one of this vault that could not be kept when the vault was left: as it was then)
-        let parked = self.parked.iter().find(|p| p.vault == vault && p.saved.id == id).map(|p| (p.saved.clone(), p.seen));
-        let held = parked.is_some();
-        // (as its file holds it: that version is the one it is written over from here on)
-        let Some((saved, seen)) = parked.or_else(|| store::load(&vault, id).map(|s| (Some(s.version()), s)).map(|(seen, s)| (s, seen))) else { return Ok(false) };
+        let Some(saved) = store::load(&vault, id) else { return Ok(false) };
         self.leave()?;
-        // (by its name, not its place: leaving may have held another one)
-        self.parked.retain(|p| !(p.vault == vault && p.saved.id == id));
-        self.unsaved = held;
         let summarised = saved.items.iter().rposition(|i| matches!(i, Item::Note(_))).map_or(0, |i| i + 1);
         self.model = saved.model;
         self.session = Session {
@@ -866,7 +771,6 @@ impl Agent {
             summarised: if saved.summary.is_some() { summarised } else { 0 },
             summary: saved.summary,
             rev: self.session.rev + 1,
-            seen,
             ..Session::default()
         };
         Ok(true)
@@ -880,10 +784,6 @@ impl Agent {
             return self.persist();
         }
         let Some(vault) = core.vault.folder() else { return Ok(()) };
-        // (one that is held here until it can be kept is kept under its new name then)
-        for held in self.parked.iter_mut().filter(|p| p.vault == vault && p.saved.id == id) {
-            held.saved.title = title.trim().to_string();
-        }
         store::rename(vault, id, title)
     }
 
@@ -895,7 +795,6 @@ impl Agent {
     pub fn delete(&mut self, id: &str, core: &Core) -> std::io::Result<()> {
         let Some(vault) = core.vault.folder() else { return Ok(()) };
         store::delete(vault, id)?;
-        self.parked.retain(|p| !(p.vault == vault && p.saved.id == id));
         if !id.is_empty() && id == self.session.id {
             self.stop();
             self.fresh();
@@ -1613,10 +1512,8 @@ impl Agent {
         if self.restore {
             // the session a vault opens with: the one that was added to last
             self.restore = false;
-            // (one that could not be kept when this vault was left is the newest there is of it)
-            let parked = self.parked.iter().rev().find(|p| Some(p.vault.as_path()) == core.vault.folder()).map(|p| p.saved.id.clone());
             if self.session.items.is_empty()
-                && let Some(last) = parked.or_else(|| self.sessions(core).first().map(|l| l.id.clone()))
+                && let Some(last) = self.sessions(core).first().map(|l| l.id.clone())
             {
                 // (nothing is left for it: the session there is is empty)
                 let _ = self.resume(&last, core);
@@ -1678,7 +1575,7 @@ impl Agent {
                     Some(counted) => counted + size(&messages.iter().filter(|m| matches!(m, Message::User { .. })).collect::<Vec<_>>()),
                     None => s.context + size(&messages.iter().collect::<Vec<_>>()),
                 };
-                (s.waiting, self.recovered) = (None, false);
+                s.waiting = None;
                 s.history.extend(messages);
                 s.partial.clear();
                 s.usage = usage;
@@ -1693,16 +1590,6 @@ impl Agent {
                     self.next_message(&text, composed, core);
                 }
             }
-            turn::Up::Full => {
-                // (its worker is done; the turn goes on once room is made)
-                self.turn = None;
-                let at = self.session.items.len();
-                if !self.summarise(Some(GO_ON.to_string()), at, core.wake) {
-                    self.end_turn(State::Failed(tr("The conversation fills the model's context, and there is nothing older to summarise. Start a new session.").to_string()));
-                }
-            }
-            // (too long for the model after all: summarised, and sent again, once)
-            turn::Up::Failed(f) if f.too_long && self.recover_full(core) => {}
             turn::Up::Failed(f) => {
                 let why = if f.why.is_empty() { tr("The endpoint did not answer.").to_string() } else { f.why };
                 self.end_turn(State::Failed(why.clone()));
@@ -1721,11 +1608,10 @@ impl notes_core::agent::Host for Agent {
 
     fn clear(&mut self) {
         // (the session of the last vault stays kept, and the one of this vault is brought
-        // back. Where it cannot be kept now it is held as that vault's, and kept as soon as
-        // it can be: `keep`, which tells the user)
+        // back. Where it cannot be kept now, the user is told what is lost)
         self.stop();
-        if self.persist().is_err() {
-            self.park();
+        if let Err(e) = self.persist() {
+            self.lost_unkept(&e);
         }
         self.fresh();
         self.close_models();
@@ -1782,7 +1668,7 @@ impl notes_core::agent::Host for Agent {
         // (also what is shown of an answer that is still coming: no step of the turn has
         // marked that as unkept, and none may come any more)
         self.unsaved |= self.running();
-        let kept = self.keep_all();
+        let kept = self.persist();
         // (what failed is told by who asked, and tried again as ever: `Agent::keep`)
         self.keep_at = kept.as_ref().err().map(|_| self.keep_at.unwrap_or_else(Instant::now));
         kept.map_err(|e| e.to_string())

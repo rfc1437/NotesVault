@@ -48,6 +48,7 @@ pub enum AgentField {
     Key,
     Model,
     Context,
+    CompactAt,
 }
 
 impl AgentField {
@@ -58,6 +59,7 @@ impl AgentField {
             AgentField::Key => "Agent: API key",
             AgentField::Model => "Agent: Model",
             AgentField::Context => "Agent: Context size",
+            AgentField::CompactAt => "Agent: Summarise after",
         }
     }
 
@@ -67,6 +69,7 @@ impl AgentField {
             AgentField::Key => "Kept in the system's password store, never in the vault.",
             AgentField::Model => "The name the endpoint knows it by.",
             AgentField::Context => "Tokens the model's context holds. Older turns are summarised when the conversation nears it. Never sent.",
+            AgentField::CompactAt => "Tokens a conversation may fill before its older turns are summarised. Empty: four fifths of the context size.",
         }
     }
 }
@@ -116,6 +119,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         (AgentField::Model.name(), e.model.clone(), act(AgentAct::Ask(AgentField::Model))),
         ("Agent: List models", tr("Ask the endpoint now for the models it offers").to_string(), Act::Palette(PKind::AgentModels)),
         (AgentField::Context.name(), e.context().to_string(), act(AgentAct::Ask(AgentField::Context))),
+        (AgentField::CompactAt.name(), e.compact_at().to_string(), act(AgentAct::Ask(AgentField::CompactAt))),
         ("Agent: Reasoning effort", effort_name(e.effort).to_string(), act(AgentAct::Effort)),
         ("Agent: Test connection", tested, act(AgentAct::Test)),
     ];
@@ -314,6 +318,7 @@ impl App {
                     AgentField::BaseUrl => e.base_url,
                     AgentField::Model => e.model,
                     AgentField::Context => e.context_size.map(|n| n.to_string()).unwrap_or_default(),
+                    AgentField::CompactAt => e.compact_at.map(|n| n.to_string()).unwrap_or_default(),
                     // (the key is typed anew: what is kept of it is not shown)
                     AgentField::Key => String::new(),
                 };
@@ -391,14 +396,13 @@ impl App {
     pub(crate) fn agent_set(&mut self, field: AgentField, text: &str) -> Result<Vec<Effect>, String> {
         let e = endpoint(self);
         let text = text.trim();
+        let tokens = || if text.is_empty() { Ok(None) } else { text.parse::<u32>().ok().filter(|n| *n > 0).map(Some).ok_or_else(|| tr("Type a number of tokens, or nothing.").to_string()) };
         match field {
             AgentField::BaseUrl => self.agent_save(Endpoint { base_url: text.to_string(), ..e }, None),
             AgentField::Model => self.agent_save(Endpoint { model: text.to_string(), ..e }, None),
             AgentField::Key => self.agent_save(e, Some(text.to_string())),
-            AgentField::Context => {
-                let size = if text.is_empty() { None } else { Some(text.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| tr("Type a number of tokens, or nothing.").to_string())?) };
-                self.agent_save(Endpoint { context_size: size, ..e }, None);
-            }
+            AgentField::Context => self.agent_save(Endpoint { context_size: tokens()?, ..e }, None),
+            AgentField::CompactAt => self.agent_save(Endpoint { compact_at: tokens()?, ..e }, None),
         }
         Ok(vec![])
     }

@@ -142,7 +142,7 @@ fn taken(config: &Value, auth: Option<&str>, provider: &str, model: &str) -> Opt
     let context_size = set_up["limit"]["context"].as_u64().and_then(|n| u32::try_from(n).ok());
     // (`model` of the settings is "provider/model", and a model's own name may hold more slashes)
     let default = config["model"].as_str().and_then(|m| m.split_once('/')) == Some((provider, model));
-    Some(Imported { endpoint: Endpoint { kind, base_url, model: model.to_string(), context_size, effort: Effort::Default }, key, provider: provider.to_string(), name: set_up["name"].as_str().unwrap_or_default().to_string(), default })
+    Some(Imported { endpoint: Endpoint { kind, base_url, model: model.to_string(), context_size, effort: Effort::Default, compact_at: None }, key, provider: provider.to_string(), name: set_up["name"].as_str().unwrap_or_default().to_string(), default })
 }
 
 /// The endpoint the settings `text` (opencode's, as JSONC) name as its default, with the key
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn the_default_model_of_opencode_is_taken_over() {
         let found = parse(SETTINGS, None).unwrap();
-        assert_eq!(found, Imported { endpoint: Endpoint { kind: Kind::OpenAi, base_url: "http://example.invalid:4000/v1".into(), model: "big/model-a".into(), context_size: Some(262144), effort: Effort::Default }, key: "sk-local".into(), provider: "local".into(), name: String::new(), default: true });
+        assert_eq!(found, Imported { endpoint: Endpoint { kind: Kind::OpenAi, base_url: "http://example.invalid:4000/v1".into(), model: "big/model-a".into(), context_size: Some(262144), effort: Effort::Default, compact_at: None }, key: "sk-local".into(), provider: "local".into(), name: String::new(), default: true });
 
         let claude = parse(&SETTINGS.replace("local/big/model-a", "claude/opus"), Some(r#"{"claude": {"type": "api", "key": "sk-kept"}, "openai": {"type": "oauth", "access": "x"}}"#)).unwrap();
         assert_eq!((claude.endpoint.kind, claude.endpoint.model.as_str(), claude.endpoint.context_size, claude.key.as_str()), (Kind::Anthropic, "opus", None, "sk-kept"));

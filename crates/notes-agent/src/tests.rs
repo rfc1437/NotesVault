@@ -52,7 +52,7 @@ impl App {
     fn talk_to(&mut self, stub: &Stub, kind: Kind, effort: Effort) {
         // (an OpenAI-compatible address names its version, an Anthropic one does not)
         let base_url = if kind == Kind::OpenAi { format!("{}/v1", stub.url) } else { stub.url.clone() };
-        self.agent_mut().configure(Endpoint { kind, base_url, model: "stub-model".into(), context_size: None, effort }, "sk-test".into());
+        self.agent_mut().configure(Endpoint { kind, base_url, model: "stub-model".into(), context_size: None, effort, compact_at: None }, "sk-test".into());
     }
 
     /// The user sends `text`: whether it was taken.
@@ -686,7 +686,7 @@ fn the_endpoint_is_kept_in_the_settings() {
     let mut app = App::new("settings");
     assert!(app.core.stored.agent.is_null() && !app.agent().configured());
     app.core.stored.agent = json!({"kind": "anthropic", "base_url": "https://example.invalid", "model": "m", "context_size": 64000, "effort": "low"});
-    let endpoint = Endpoint { kind: Kind::Anthropic, base_url: "https://example.invalid".into(), model: "m".into(), context_size: Some(64000), effort: Effort::Low };
+    let endpoint = Endpoint { kind: Kind::Anthropic, base_url: "https://example.invalid".into(), model: "m".into(), context_size: Some(64000), effort: Effort::Low, compact_at: None };
     // (taken without its key, which is the password store's to give: no test asks that)
     let taken: Endpoint = serde_json::from_value(app.core.stored.agent.clone()).unwrap();
     assert_eq!(taken, endpoint);
@@ -891,39 +891,26 @@ fn a_busy_endpoint_is_asked_again() {
     assert!(app.agent().available(), "busy is not out of reach");
 }
 
-/// The context is kept track of also where the endpoint counts nothing, and within a turn:
-/// a turn whose tools fill it is cut for a summary and goes on from that; and a request the
-/// endpoint refuses as too long is sent again after one.
+/// Where the endpoint counts nothing, the conversation is counted here. The number of tokens
+/// that is set (`Endpoint::compact_at`) is where it is summarised, in place of four fifths
+/// of the context. And a request the endpoint refuses as too long fails with what it said.
 #[test]
-fn a_context_that_fills_up_is_made_room_in() {
+fn a_context_is_summarised_at_what_is_set() {
     let says = |text: &str, input: u64| Reply::stream(openai::open() + &openai::text(text) + &openai::close("stop", input, 10));
     let uncounted = |text: &str| Reply::stream(openai::open() + &openai::text(text) + &format!("data: {}\n\ndata: [DONE]\n\n", json!({"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "stub", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})));
-    let too_long = || Reply::Json(400, json!({"error": {"message": "This model's maximum context length is 1000 tokens. However, your messages resulted in 1400 tokens.", "code": "context_length_exceeded"}}));
-    let reads = Reply::stream(openai::open() + &openai::call(0, "call_1", "read", &json!({"path": "Big.md"})) + &openai::close("tool_calls", 300, 20));
     let stub = Stub::start(vec![
         // an endpoint that counts nothing: the conversation is counted here
         uncounted(&"word ".repeat(520)),
         Reply::Json(200, openai::whole("SUMMARY A")),
         says("Short.", 30),
-        // a turn whose tool gives much: cut, summarised, and gone on with
-        reads,
         Reply::Json(200, openai::whole("SUMMARY B")),
-        says("It is a long note.", 60),
-        // too long for the model after all: summarised, and the message sent again
-        too_long(),
-        Reply::Json(200, openai::whole("SUMMARY C")),
-        says("Now it fits.", 40),
-        // and where that does not help either, it is told
-        too_long(),
-        Reply::Json(200, openai::whole("SUMMARY D")),
-        too_long(),
+        says("Brief.", 30),
+        Reply::Json(400, json!({"error": {"message": "This model's maximum context length is 1000 tokens.", "code": "context_length_exceeded"}})),
     ]);
     let mut app = App::new("room");
-    std::fs::write(app.root.join("V").join("Big.md"), "many words in a line\n".repeat(110)).unwrap();
-    app.core.rescan(&mut ());
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
     let endpoint = Endpoint { context_size: Some(1000), ..app.agent().endpoint().clone() };
-    app.agent_mut().configure(endpoint, "sk-test".into());
+    app.agent_mut().configure(endpoint.clone(), "sk-test".into());
 
     app.ask("Say a lot.");
     assert_eq!(app.agent().session.usage.context, None, "the endpoint told nothing");
@@ -931,29 +918,20 @@ fn a_context_that_fills_up_is_made_room_in() {
     app.ask("And briefly?");
     assert!(stub.asked()[2].body["messages"].to_string().contains("SUMMARY A"));
     assert_eq!(app.agent().context_used(), 40, "what the endpoint counted");
+    assert!(!app.agent().full(), "40 of 800 tokens");
 
-    // within a turn: 320 tokens, and a tool that gives some 770 more
-    app.ask("Read the big note.");
-    let asked = stub.asked();
-    assert_eq!(asked.len(), 6);
-    assert!(asked[4].body["messages"].to_string().contains("It has grown too long"), "summarised in the middle of the turn");
-    let went_on = asked[5].body["messages"].to_string();
-    assert!(went_on.contains("SUMMARY B") && went_on.contains("Go on with what you were doing") && !went_on.contains("many words in a line"), "{went_on}");
-    assert_eq!((app.agent().session.items.last(), &app.agent().session.state), (Some(&Item::Text("It is a long note.".into())), &State::Idle));
+    // a number of tokens is set: summarised from there on
+    app.agent_mut().configure(Endpoint { compact_at: Some(30), ..endpoint.clone() }, "sk-test".into());
+    assert!(app.agent().full());
+    app.ask("Again?");
+    assert!(stub.asked()[4].body["messages"].to_string().contains("SUMMARY B"));
 
-    // refused as too long: summarised, sent again, answered; the user sees one message
-    app.ask("One more thing.");
-    let asked = stub.asked();
-    assert_eq!(asked.len(), 9);
-    assert!(asked[8].body["messages"].to_string().contains("SUMMARY C") && asked[8].body["messages"].to_string().contains("One more thing."));
-    assert_eq!((app.agent().session.items.last(), &app.agent().session.state), (Some(&Item::Text("Now it fits.".into())), &State::Idle));
-    assert_eq!(app.agent().session.items.iter().filter(|i| matches!(i, Item::User(t) if t == "One more thing.")).count(), 1);
-
-    // refused again after the summary: told, not tried for ever
+    // refused as too long: told in the endpoint's words, and nothing is sent again
+    app.agent_mut().configure(endpoint, "sk-test".into());
     app.ask("And another.");
     let State::Failed(why) = &app.agent().session.state else { panic!("{:?}", app.agent().session.state) };
     assert!(why.contains("maximum context length"), "{why}");
-    assert_eq!(stub.asked().len(), 12);
+    assert_eq!(stub.asked().len(), 6);
 }
 
 /// A mention is completed from the notes, by their name, and from the scripts, by their

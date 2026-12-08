@@ -43,7 +43,7 @@ fn the_agent_is_set_up_in_the_settings_list() {
     assert!(app.overlay.is_none(), "not set up: there is nothing to type into");
 
     let names: Vec<&str> = crate::pick::settings(&app).iter().map(|(n, ..)| *n).collect();
-    for name in ["Agent: Import from opencode", "Agent: Endpoint", "Agent: Base URL", "Agent: API key", "Agent: Model", "Agent: List models", "Agent: Context size", "Agent: Reasoning effort", "Agent: Test connection"] {
+    for name in ["Agent: Import from opencode", "Agent: Endpoint", "Agent: Base URL", "Agent: API key", "Agent: Model", "Agent: List models", "Agent: Context size", "Agent: Summarise after", "Agent: Reasoning effort", "Agent: Test connection"] {
         assert!(names.contains(&name), "{name} is not in the settings: {names:?}");
     }
     // typed settings come back to the list, on their entry; a switch is turned over at once
@@ -59,7 +59,7 @@ fn the_agent_is_set_up_in_the_settings_list() {
     typ(&mut app, "<C-u>64000<Enter><Esc>");
     app.apply(Act::Agent(AgentAct::Kind));
     app.apply(Act::Agent(AgentAct::Effort));
-    let want = Endpoint { kind: Kind::Anthropic, base_url: "http://127.0.0.1:9/v1".into(), model: "a-model".into(), context_size: Some(64000), effort: Effort::Low };
+    let want = Endpoint { kind: Kind::Anthropic, base_url: "http://127.0.0.1:9/v1".into(), model: "a-model".into(), context_size: Some(64000), effort: Effort::Low, compact_at: None };
     assert_eq!(agent(&app.core).unwrap().endpoint(), &want);
     assert_eq!(app.core.stored.agent, json!({"kind": "anthropic", "base_url": "http://127.0.0.1:9/v1", "model": "a-model", "context_size": 64000, "effort": "low"}));
     let s = screen(&app);

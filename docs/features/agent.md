@@ -27,6 +27,7 @@ Open **Settings → AI agent** (or run **Agent: Settings**).
 | API key | The key the endpoint asks for; leave it empty for a local server that takes none |
 | Model | The name the endpoint knows the model by. **List models** asks the endpoint now for the models it offers and lets you pick one; a name can always be typed |
 | Context size | How many tokens the model's context holds (32 000 where empty). The app goes by it for what the panel shows as used. It is never sent. Picking a model from the list fills it in where the endpoint tells it |
+| Summarise after | How many tokens a conversation may fill before its older turns are [summarised](#long-conversations). Four fifths of the context size where empty |
 | Reasoning effort | **Default** sends nothing about it. **Low**, **Medium**, **High** and **Extra high** ask the model to reason that much, in the way the kind of endpoint takes it. Which levels a server knows is the server's: one it does not know it refuses, and the session says so (some know *Extra high* and no *High*) |
 | Suggest commit messages | Off unless you turn it on. On: whenever the Git panel shows changes and no message is typed, the changed files and their diffs are sent to the endpoint for a one-line [commit message](git.md#a-suggested-message). Off: only when you run **Git: Suggest commit message** |
 | Test connection | Asks the model to call a tool, with the settings as they stand: it tells whether the address answers, the key and the model are accepted, and the model can call tools, which the agent needs |
@@ -85,19 +86,16 @@ come back to, and in the one that takes the place of a session you delete.
 A session that cannot be kept (its file cannot be written) is not given up: you are told
 once, it is tried again every few seconds, and **New session** or another session does not
 take its place before it is kept: the turn that runs goes on, and a message that waits for
-its end is still sent. If you open another vault meanwhile, the session stays the one of the
-vault it was held in, and is kept there as soon as that works.
+its end is still sent. If you open another vault meanwhile, you are told that what was said
+since the session was last kept is lost.
 
-Quitting keeps what is not kept yet at once, also the session of a vault you left and what
-is on screen of an answer that is still coming. If that cannot be done, the app does not
+Quitting keeps what is not kept yet at once, also what is on screen of an answer that is
+still coming. If that cannot be done, the app does not
 quit: it says that what was said since the session was last kept would be lost, and you
-choose to stay, to try again, or to quit all the same. The same is said while the quit waits
-for another program that is writing the settings.
+choose to stay, to try again, or to quit all the same.
 
-If the app runs twice (the window and the terminal) and both hold the same session, neither
-writes over what the other kept: where the other one went on with the session, renamed it or
-deleted it meanwhile, what was said here is kept as a session of its own, "… (copy)", and
-you are told.
+If the app runs twice (the window and the terminal) and both hold the same session, each
+writes the session whole: the one that saves last wins, and what the other added is lost.
 
 Sessions are kept in the app's data folder, not in the vault: a vault you sync or share
 carries no conversations unless you save one as a note.
@@ -109,13 +107,15 @@ count of how full it is: by what the endpoint reports, and by its own estimate o
 added since (and of all of it, for an endpoint that reports nothing). The foot of the panel
 shows it.
 
-- Before a message that would fill four fifths of the context, the app asks the model for a
-  summary of the older turns, and the model goes on from that summary.
-- A turn in which the agent's tools bring in so much that the context is nearly full is
-  paused for such a summary too, and then goes on.
-- If the endpoint refuses a request as too long all the same (the context size in the
-  settings is larger than what the model really holds), the app summarises and sends the
-  message again, once. Lower the context size in the settings if you see that happen.
+Before a message with which the conversation would reach the number of tokens set as
+**Summarise after** (four fifths of the context size unless you set another), the app asks
+the model for a summary of the older turns, and the model goes on from that summary.
+
+That is the only time it does so by itself. A turn in which the agent's tools bring in more
+than the context holds is not paused for a summary: the endpoint refuses the request, and
+the turn fails with what the endpoint said. Run `/compact` and `/retry` then, and set
+**Summarise after** lower (or the context size, if it is larger than what the model really
+holds) so that there is room for such turns.
 
 The panel says when it summarised, and still shows everything that was said. `/compact`
 (**Agent: Summarise older turns**) does it at once. A message from before a summary cannot be

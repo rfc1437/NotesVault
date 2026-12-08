@@ -81,9 +81,6 @@ pub(crate) enum Up {
     Waiting(std::time::Duration),
     /// the turn is over: the model answered and called nothing
     Done,
-    /// the turn cannot go on as it is: with what its tools gave, the conversation fills the
-    /// model's context. Its older turns are summarised, and it goes on from there.
-    Full,
     /// the turn is over: why it could not go on
     Failed(Failure),
 }
@@ -110,12 +107,11 @@ impl Turn {
     /// thread with everything it tells.
     /// `git`: the tools of git are offered too (the vault is in a repository).
     pub(crate) fn start(endpoint: &Endpoint, key: &str, history: Vec<Message>, preamble: String, git: bool, wake: fn()) -> Turn {
-        let limit = u64::from(endpoint.context());
         let (tx, rx) = channel();
         let (answers, asked) = channel();
         let http = Ureq::new();
         let model = provider::model(endpoint, key, http.clone());
-        let worker = Worker { model, endpoint: endpoint.clone(), limit, history, preamble, git, tx: tx.clone(), asked, wake };
+        let worker = Worker { model, endpoint: endpoint.clone(), history, preamble, git, tx: tx.clone(), asked, wake };
         let started = std::thread::Builder::new().name("notes-agent-turn".into()).spawn(move || worker.run());
         if let Err(e) = started {
             let _ = tx.send(Up::Failed(Failure::ours(e.to_string())));
@@ -150,8 +146,6 @@ impl Drop for Turn {
 struct Worker {
     model: rig_core::DynModel<rig_core::operation::Completion>,
     endpoint: Endpoint,
-    /// how many tokens the model's context holds, as the settings say
-    limit: u64,
     history: Vec<Message>,
     preamble: String,
     git: bool,
@@ -163,18 +157,6 @@ struct Worker {
 /// The turn was let go (`Turn::drop`): there is nobody to tell anything.
 struct Dropped;
 
-/// How a turn ended that did not fail.
-enum End {
-    /// the model answered
-    Done,
-    /// room must be made in the model's context before it can go on
-    Full,
-}
-
-/// How full the model's context may be, in hundredths, for a turn to ask again after its
-/// tools answered: beyond that, room is made first.
-pub const FULL_AT: u64 = 90;
-
 impl Worker {
     fn tell(&self, up: Up) -> Result<(), Dropped> {
         let sent = self.tx.send(up).map_err(|_| Dropped);
@@ -184,8 +166,7 @@ impl Worker {
 
     fn run(mut self) {
         let end = match futures::executor::block_on(self.rounds()) {
-            Ok(Ok(End::Done)) => Up::Done,
-            Ok(Ok(End::Full)) => Up::Full,
+            Ok(Ok(())) => Up::Done,
             Ok(Err(why)) => Up::Failed(why),
             Err(Dropped) => return,
         };
@@ -219,7 +200,7 @@ impl Worker {
 
     /// Ask, answer the calls, ask again. The inner error is one of the endpoint's, told to
     /// the user; the outer one ends the worker without a word.
-    async fn rounds(&mut self) -> Result<Result<End, Failure>, Dropped> {
+    async fn rounds(&mut self) -> Result<Result<(), Failure>, Dropped> {
         let tools: Vec<Arc<ToolDefinition>> = TOOLS.iter().filter(|t| self.git || !crate::tools::is_git(t.name)).filter_map(|t| Some(Arc::new(ToolDefinition::new(ToolName::new(t.name).ok()?, t.description, (t.parameters)())))).collect();
         for _ in 0..MAX_ROUNDS {
             let request = provider::with_effort(CompletionRequest::from(self.history.clone()).preamble(self.preamble.clone()).tools(tools.iter().cloned()), &self.endpoint);
@@ -242,8 +223,6 @@ impl Worker {
             let usage = Usage { input: response.usage.input_tokens, output: response.usage.output_tokens, context: response.usage.context_tokens() };
             let calls: Vec<ToolCall> = response.tool_calls().cloned().collect();
             let mut messages: Vec<Message> = response.message().into_iter().collect();
-            // what the next request holds on top of this one: what the tools give
-            let mut added = 0;
             if !calls.is_empty() {
                 let mut results = vec![];
                 for call in &calls {
@@ -251,7 +230,6 @@ impl Worker {
                     let given = self.asked.recv().map_err(|_| Dropped)?;
                     let failed = given.is_err();
                     let given = given.unwrap_or_else(|e| e);
-                    added += provider::tokens(&given);
                     let mut result = call.result(vec![ToolResultContent::text(given)]);
                     result.is_error = failed;
                     results.push(result);
@@ -261,12 +239,7 @@ impl Worker {
             self.history.extend(messages.iter().cloned());
             self.tell(Up::Step { messages, usage })?;
             if calls.is_empty() {
-                return Ok(Ok(End::Done));
-            }
-            // the conversation would nearly fill the context with the next request: room is
-            // made first, by whoever holds the session
-            if usage.context.is_some_and(|used| (used + added) * 100 >= self.limit * FULL_AT) {
-                return Ok(Ok(End::Full));
+                return Ok(Ok(()));
             }
         }
         Ok(Err(Failure::ours(notes_core::i18n::tr("Stopped: the model called tools {} times in a row without answering.").replace("{}", &MAX_ROUNDS.to_string()))))

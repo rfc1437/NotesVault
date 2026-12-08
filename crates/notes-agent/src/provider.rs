@@ -97,15 +97,12 @@ pub(crate) struct Failure {
     /// went silent): the endpoint is not there just now. An answer that is an error (a key
     /// it refuses, a model it does not know) is none of this: the endpoint is there.
     pub unreachable: bool,
-    /// the endpoint refused the request because the conversation is longer than the model's
-    /// context holds: what a summary of its older turns helps (`crate::Agent::compact`)
-    pub too_long: bool,
 }
 
 impl Failure {
     /// A failure that is none of the endpoint's.
     pub(crate) fn ours(why: String) -> Failure {
-        Failure { why, unreachable: false, too_long: false }
+        Failure { why, unreachable: false }
     }
 }
 
@@ -130,29 +127,6 @@ pub(crate) fn retry_wait(e: &ProviderError, tries: u32) -> Option<Duration> {
     Some(report.retry_after(std::time::SystemTime::now()).unwrap_or(BACKOFF * 2u32.pow(tries)).min(MAX_WAIT))
 }
 
-/// Whether what an endpoint answered a request with (`status`, and `said`: its message)
-/// tells that the conversation is longer than the model's context holds. Each server words
-/// it its own way; these are the ways of the ones known (OpenAI and what speaks like it,
-/// Anthropic, llama.cpp, Ollama, vLLM, LiteLLM, OpenRouter).
-pub(crate) fn too_long(status: Option<u16>, said: &str) -> bool {
-    const WORDS: [&str; 12] = [
-        "context length",
-        "context_length",
-        "context window",
-        "contextwindow",
-        "context size",
-        "maximum context",
-        "prompt is too long",
-        "input is too long",
-        "too many tokens",
-        "too many input tokens",
-        "exceeds the available context",
-        "reduce the length",
-    ];
-    let said = said.to_lowercase();
-    matches!(status, None | Some(400 | 413 | 422)) && WORDS.iter().any(|w| said.contains(w))
-}
-
 /// About how many tokens `text` is: three characters to a token, which is on the careful
 /// side for prose and about right for code and JSON. For what the endpoint does not count
 /// for us: what was added since it last did.
@@ -163,18 +137,17 @@ pub(crate) fn tokens(text: &str) -> u64 {
 pub(crate) fn failure(e: &ProviderError) -> Failure {
     // an answer that is an error: its status, and what it says went wrong, in its own words
     let report = e.report();
-    let (why, too_long) = match report.provider_response {
+    let why = match report.provider_response {
         Some(answer) => {
             let said = said_in(&answer.body);
-            let long = too_long(answer.status.map(|s| s.as_u16()), &format!("{said} {}", report.code.unwrap_or_default()));
             match answer.status {
-                Some(status) => (format!("{status}: {said}"), long),
-                None => (said, long),
+                Some(status) => format!("{status}: {said}"),
+                None => said,
             }
         }
-        None => (e.to_string(), false),
+        None => e.to_string(),
     };
-    Failure { why, unreachable: matches!(e, ProviderError::Http(_) | ProviderError::Stalled(_)), too_long }
+    Failure { why, unreachable: matches!(e, ProviderError::Http(_) | ProviderError::Stalled(_)) }
 }
 
 /// How much of an answer that says nothing readable is shown.
@@ -250,29 +223,11 @@ mod tests {
         assert_eq!(said_in(" Bad Gateway \n"), "Bad Gateway");
         assert_eq!(said_in(&"x".repeat(1000)).chars().count(), SAID + 1);
         let e = ProviderError::from_http_response(rig_core::http_client::StatusCode::BAD_REQUEST, gateway);
-        assert_eq!(failure(&e), Failure { why: "400 Bad Request: Unexpected reasoning effort high.".into(), unreachable: false, too_long: false });
+        assert_eq!(failure(&e), Failure { why: "400 Bad Request: Unexpected reasoning effort high.".into(), unreachable: false });
     }
 
-    /// A request refused for a conversation that is too long is told from other refusals,
-    /// in the words the servers known use for it.
     #[test]
-    fn a_context_that_is_too_long_is_told_from_other_errors() {
-        for said in [
-            "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.",
-            "prompt is too long: 213462 tokens > 200000 maximum",
-            "the request exceeds the available context size, try increasing it",
-            "Input is too long for requested model.",
-            "litellm.ContextWindowExceededError: this request is too large",
-            "Please reduce the length of the messages.",
-        ] {
-            assert!(too_long(Some(400), said), "{said}");
-        }
-        assert!(too_long(Some(413), "context window exceeded") && too_long(None, "context_length_exceeded"));
-        for (status, said) in [(Some(400), "Unexpected reasoning effort high."), (Some(401), "context length"), (Some(429), "too many tokens per minute"), (Some(500), "maximum context")] {
-            assert!(!too_long(status, said), "{status:?} {said}");
-        }
-        let e = ProviderError::from_http_response(rig_core::http_client::StatusCode::BAD_REQUEST, r#"{"error":{"message":"This model's maximum context length is 4096 tokens.","code":"context_length_exceeded"}}"#);
-        assert!(failure(&e).too_long);
+    fn tokens_are_estimated_by_length() {
         assert_eq!((tokens(""), tokens("abc"), tokens("abcd")), (0, 1, 2));
     }
 

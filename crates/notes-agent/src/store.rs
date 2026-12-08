@@ -31,31 +31,6 @@ pub(crate) struct Saved {
     pub summary: Option<String>,
     /// about how many tokens of the model's context it fills
     pub context: u64,
-    /// when this file was written, and by which running app: what tells one version of
-    /// the file from another (`Version`; said by `save`)
-    pub written: u64,
-    pub writer: u32,
-}
-
-/// What tells one version of a session's file from another: when it was written (a number
-/// that grows with every write of one running app) and by which app. Two apps run on the
-/// same data folder (the window and the terminal), and each writes the file whole: one
-/// that holds a session writes it only over the version it last saw (`save`).
-pub(crate) type Version = (u64, u32);
-
-impl Saved {
-    pub(crate) fn version(&self) -> Version {
-        (self.written, self.writer)
-    }
-}
-
-/// A version of this app's own, later than every one it gave before.
-fn next_version() -> Version {
-    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let now = rig_core::now_ms();
-    let last = LAST.try_update(SeqCst, SeqCst, |last| Some(now.max(last + 1))).unwrap_or(now);
-    (now.max(last + 1), std::process::id())
 }
 
 /// A session as a list of them names it.
@@ -96,21 +71,6 @@ pub(crate) fn new_id() -> String {
 struct Head {
     title: String,
     updated: u64,
-    written: u64,
-    writer: u32,
-}
-
-/// The version of the file at `path`; none where there is no file. (A file of an earlier
-/// version of the app, and one that cannot be read through, is the version of no write.)
-fn on_disk(path: &Path) -> std::io::Result<Option<Version>> {
-    match std::fs::File::open(path) {
-        Ok(file) => {
-            let head: Head = serde_json::from_reader(std::io::BufReader::new(file)).unwrap_or_default();
-            Ok(Some((head.written, head.writer)))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 // How often the sessions of a vault were listed, on this thread: for tests.
@@ -123,25 +83,13 @@ pub(crate) fn load(vault: &Path, id: &str) -> Option<Saved> {
     serde_json::from_str(&std::fs::read_to_string(file(vault, id)?).ok()?).ok()
 }
 
-/// Keep `session` in its file, over the version `seen` of it and no other (none: where no
-/// file is yet): the version it is now. None, and nothing written, where the file is
-/// another one by now — another running app added to the session, renamed it or deleted
-/// it since `seen` (or made one where none was): that is not written over, nor brought back.
-// ponytail: the file is read once more for its version at every save (it is ours, and was
-// just written); and on a file system without locks another app's write can still fall
-// between that look and the write. A version in the file's name if either ever shows.
-pub(crate) fn save(vault: &Path, session: &mut Saved, seen: Option<Version>) -> std::io::Result<Option<Version>> {
+/// Keep `session` in its file, whole. Two apps that run on the same data folder (the window
+/// and the terminal) and hold the same session write over each other: the last one wins.
+pub(crate) fn save(vault: &Path, session: &Saved) -> std::io::Result<()> {
     let path = file(vault, &session.id).ok_or_else(|| std::io::Error::other("the session has no name to keep it by"))?;
-    let dir = path.parent().unwrap_or(Path::new(""));
-    std::fs::create_dir_all(dir)?;
-    let _lock = notes_core::settings::lock(dir)?;
-    if on_disk(&path)? != seen {
-        return Ok(None);
-    }
-    (session.written, session.writer) = next_version();
+    std::fs::create_dir_all(path.parent().unwrap_or(Path::new("")))?;
     let text = serde_json::to_string(session).map_err(std::io::Error::other)?;
-    notes_core::fs::write_replacing(&path, text.as_bytes())?;
-    Ok(Some(session.version()))
+    notes_core::fs::write_replacing(&path, text.as_bytes())
 }
 
 /// The session `id` is kept no longer.
@@ -156,12 +104,8 @@ pub fn delete(vault: &Path, id: &str) -> std::io::Result<()> {
 /// The session `id` is called `title` from now on.
 pub fn rename(vault: &Path, id: &str, title: &str) -> std::io::Result<()> {
     let Some(mut session) = load(vault, id) else { return Ok(()) };
-    let seen = session.version();
     session.title = title.trim().to_string();
-    match save(vault, &mut session, Some(seen))? {
-        Some(_) => Ok(()),
-        None => Err(std::io::Error::other("another running app changed it at the same moment")),
-    }
+    save(vault, &session)
 }
 
 /// The sessions kept for the vault at `vault`, the one added to last first.
@@ -173,7 +117,6 @@ pub fn list(vault: &Path) -> Vec<Listed> {
     let mut found: Vec<Listed> = entries
         .flatten()
         .filter_map(|e| {
-            // (the sessions: not the lock that is taken to write them)
             let id = e.path().extension().is_some_and(|x| x == "json").then(|| e.path().file_stem().map(|s| s.to_string_lossy().into_owned()))??;
             let s: Head = serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(file(vault, &id)?).ok()?)).ok()?;
             Some(Listed { id, title: s.title, updated: s.updated })

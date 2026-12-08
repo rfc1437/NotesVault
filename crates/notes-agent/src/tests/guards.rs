@@ -349,30 +349,6 @@ fn a_session_that_cannot_be_kept_is_kept_once_it_can_be() {
     assert_eq!(store::list(&vault).iter().filter(|s| s.id == second).count(), 1);
 }
 
-/// A session that could not be kept when its vault was left is the one that vault opens with
-/// when it is opened again before that could be made up for: nothing older is taken for it.
-#[cfg(unix)]
-#[test]
-fn a_vault_opened_again_has_the_session_it_was_left_with() {
-    let stub = Stub::start((1..=2).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
-    let mut app = App::new("unkept-back");
-    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
-    app.ask("First");
-    let (id, vault, dir) = (app.agent().session.id.clone(), app.root.join("V"), sessions_dir(&app));
-    writable(&dir, false);
-    app.ask("Second");
-    let other = app.root.join("W");
-    std::fs::create_dir_all(&other).unwrap();
-    app.core.open_vault(other, &mut ());
-    app.frame(Instant::now());
-    app.core.open_vault(vault.clone(), &mut ());
-    app.frame(Instant::now());
-    assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len()), (id.as_str(), 4));
-    writable(&dir, true);
-    app.frame(Instant::now() + RETRY * 2);
-    assert_eq!(store::load(&vault, &id).unwrap().items.len(), 4);
-}
-
 /// A file read from disk is read as far as it is asked for, and no further: a long log
 /// costs its first line, a line longer than a tool may give is given cut and not held, and
 /// the lines keep their numbers.
@@ -526,8 +502,8 @@ fn a_switch_that_fails_ends_nothing_of_the_session() {
     assert_eq!(store::load(&vault, &second).unwrap().items.len(), 6);
 }
 
-/// Quitting keeps what was said and is not in a file yet, without waiting for the next try:
-/// the session there is, and one of a vault that was left. Where that cannot be done the
+/// Quitting keeps what was said and is not in a file yet, without waiting for the next try.
+/// Where that cannot be done the
 /// quit is held back for it, the user is told what is lost, and only their word for that
 /// loss ends the app.
 #[cfg(unix)]
@@ -568,22 +544,6 @@ fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
     assert_eq!(app.core.leave(&Loss::default(), &mut ()).0, Err(loss.clone()));
     assert_eq!(app.core.leave(&loss, &mut ()).0, Ok(()));
     kept(4);
-
-    // its vault is left with it unkept, the folder comes back, and the app is quit at once:
-    // it is kept as that vault's, and is what the vault opens with again
-    let other = app.root.join("W");
-    std::fs::create_dir_all(&other).unwrap();
-    app.core.open_vault(other.clone(), &mut ());
-    app.frame(Instant::now());
-    assert!(app.core.at_stake(&()).sessions, "still held here");
-    writable(&dir, true);
-    let (quit, fx) = app.core.shutdown(&mut ());
-    assert_eq!(quit, Quit::Saved, "{fx:?}");
-    kept(6);
-    assert!(!app.core.quit_held(Quit::Sessions, &()) && store::list(&other).is_empty());
-    app.core.open_vault(vault.clone(), &mut ());
-    app.frame(Instant::now());
-    assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len()), (id.as_str(), 6));
 }
 
 /// What is shown of an answer that is still coming is kept when the app is quit, though no
@@ -623,75 +583,6 @@ fn quitting_while_an_answer_comes_keeps_what_was_shown_of_it() {
     app.agent_mut().new_session().unwrap();
     assert!(with_agent(&mut app.core, |agent, core| agent.resume(&id, core)).unwrap().unwrap());
     assert_eq!((app.agent().session.items.len(), said(&app.agent().session.history)), (2, 1));
-}
-
-/// A session held here is written only over the version of its file that was last seen
-/// here. Where another running app has gone on with the session meanwhile, or deleted it,
-/// its file is not written over and not brought back: what was said here is kept as a
-/// session of its own, and the user is told — for a session that waits to be kept
-/// (its vault was left), and for the one there is.
-#[cfg(unix)]
-#[test]
-fn a_session_is_not_written_over_what_another_app_made_of_it() {
-    let apart = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("kept as a session of its own"))).count();
-    for deleted in [false, true] {
-        let stub = Stub::start((1..=2).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
-        let mut app = App::new(if deleted { "apart-deleted" } else { "apart-newer" });
-        app.talk_to(&stub, Kind::OpenAi, Effort::Default);
-        app.ask("First");
-        let (id, vault, dir) = (app.agent().session.id.clone(), app.root.join("V"), sessions_dir(&app));
-        // not kept, and its vault is left: it waits here
-        writable(&dir, false);
-        app.ask("Second");
-        let other = app.root.join("W");
-        std::fs::create_dir_all(&other).unwrap();
-        app.core.open_vault(other, &mut ());
-        app.frame(Instant::now());
-        writable(&dir, true);
-        // the other app, on the same data folder: it goes on with the session, or deletes it
-        if deleted {
-            store::delete(&vault, &id).unwrap();
-        } else {
-            let mut theirs = store::load(&vault, &id).unwrap();
-            let seen = theirs.version();
-            theirs.items.push(Item::User("Theirs".into()));
-            assert!(store::save(&vault, &mut theirs, Some(seen)).unwrap().is_some());
-        }
-        // the next try here
-        let later = Instant::now() + RETRY * 2;
-        assert_eq!(apart(&app.frame(later)), 1, "{deleted}: told");
-        let theirs = store::load(&vault, &id);
-        if deleted {
-            assert!(theirs.is_none(), "what was deleted is not brought back");
-        } else {
-            assert_eq!(theirs.unwrap().items.last(), Some(&Item::User("Theirs".into())), "their turn is not written over");
-        }
-        let listed = store::list(&vault);
-        let copy = listed.iter().find(|s| s.id != id).expect("kept apart");
-        assert_eq!((listed.len(), copy.title.as_str()), (if deleted { 1 } else { 2 }, "First (copy)"));
-        assert_eq!(store::load(&vault, &copy.id).unwrap().items.len(), 4, "with all that was said here");
-        // once: nothing is kept apart again, or told again
-        assert_eq!((0..5).map(|_| apart(&app.frame(later + RETRY * 2))).sum::<usize>(), 0);
-        assert_eq!(store::list(&vault).len(), listed.len());
-    }
-
-    // the session there is, deleted in the other app while it is gone on with here
-    let stub = Stub::start((1..=2).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
-    let mut app = App::new("apart-active");
-    app.talk_to(&stub, Kind::OpenAi, Effort::Default);
-    app.ask("First");
-    let (id, vault) = (app.agent().session.id.clone(), app.root.join("V"));
-    store::delete(&vault, &id).unwrap();
-    assert!(app.send("Second"));
-    let mut told = 0;
-    while app.agent().running() || app.agent().unsaved {
-        told += apart(&app.frame(Instant::now()));
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let now = app.agent().session.id.clone();
-    assert!(told == 1 && now != id && app.agent().session.title == "First (copy)", "{told} {now}");
-    assert!(store::load(&vault, &id).is_none());
-    assert_eq!((store::list(&vault).len(), store::load(&vault, &now).unwrap().items.len()), (1, 4));
 }
 
 /// What is always allowed is not read from its file with every frame: only where the vault

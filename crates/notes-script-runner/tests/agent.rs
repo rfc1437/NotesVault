@@ -55,7 +55,7 @@ impl App {
             replies.push(Reply::stream(openai::open() + &openai::text("Done.") + &openai::close("stop", 60, 2)));
         }
         let stub = Stub::start(replies);
-        let endpoint = Endpoint { kind: Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), context_size: None, effort: Effort::Default };
+        let endpoint = Endpoint { kind: Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), context_size: None, effort: Effort::Default, compact_at: None };
         agent_mut(&mut core).unwrap().configure(endpoint, "sk-test".into());
         App { root, core, stub, _serial: serial }
     }

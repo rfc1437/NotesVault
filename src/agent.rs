@@ -22,6 +22,7 @@ struct Form {
     key: String,
     key_typed: bool,
     context: String,
+    compact_at: String,
     /// the list of models is shown under the model field, narrowed by this
     listing: bool,
     filter: String,
@@ -613,7 +614,7 @@ impl App {
         let Some(agent) = notes_agent::agent(&self.core) else { return };
         let mut form = self.agent_ui.form.take().filter(|f| &f.saved == agent.endpoint()).unwrap_or_else(|| {
             let endpoint = agent.endpoint().clone();
-            Form { context: endpoint.context_size.map(|n| n.to_string()).unwrap_or_default(), saved: endpoint.clone(), endpoint, key: String::new(), key_typed: false, listing: false, filter: String::new(), key_error: None, imported: self.agent_ui.imported.take(), offered: None }
+            Form { context: endpoint.context_size.map(|n| n.to_string()).unwrap_or_default(), compact_at: endpoint.compact_at.map(|n| n.to_string()).unwrap_or_default(), saved: endpoint.clone(), endpoint, key: String::new(), key_typed: false, listing: false, filter: String::new(), key_error: None, imported: self.agent_ui.imported.take(), offered: None }
         });
         // what is done once the page is drawn: the agent is asked, or told
         enum Do {
@@ -756,6 +757,12 @@ impl App {
                     form.endpoint.context_size = form.context.trim().parse().ok().filter(|n| *n > 0);
                 }
             });
+            row(ui, tr("Summarise after"), tr("Tokens a conversation may fill before its older turns are summarised. Empty: four fifths of the context size."), &mut |ui| {
+                let usual = Endpoint { compact_at: None, ..form.endpoint.clone() }.compact_at();
+                if ui.add(egui::TextEdit::singleline(&mut form.compact_at).hint_text(usual.to_string()).desired_width(100.0)).changed() {
+                    form.endpoint.compact_at = form.compact_at.trim().parse().ok().filter(|n| *n > 0);
+                }
+            });
             row(ui, tr("Reasoning effort"), tr("Default sends nothing about it."), &mut |ui| {
                 let name = |e: Effort| tr(match e {
                     Effort::Default => "Default",
@@ -826,6 +833,7 @@ impl App {
                         form.key_error = notes_agent::save_settings(core, found.endpoint.clone(), key).err();
                         form.imported = Some(tr("Taken from opencode: the model “{}” of its provider “{}”.").replacen("{}", &found.endpoint.model, 1).replacen("{}", &found.provider, 1));
                         form.context = found.endpoint.context_size.map(|n| n.to_string()).unwrap_or_default();
+                        form.compact_at = String::new();
                         (form.saved, form.endpoint) = (found.endpoint.clone(), found.endpoint);
                         (form.key, form.key_typed) = (String::new(), false);
                     }
