@@ -6,6 +6,27 @@ use super::{ALIASES, LINKS, NAMES, Vault};
 /// The notes a search finds (where they stand in `notes`), each with its matching lines: the
 /// line of the note, and the line as it is shown (`Vault::search_lines`).
 pub type SearchLines = Vec<(usize, Vec<(usize, String)>)>;
+
+/// What a link of a note means (`Vault::outgoing`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTo {
+    /// this note or file (for a link to a folder: its `README.md`)
+    File(PathBuf),
+    /// this folder, which has no `README.md`: nothing to open, and nothing to make
+    Folder(PathBuf),
+    /// nothing yet: following it makes the note
+    Missing,
+}
+
+impl LinkTo {
+    /// The file it means, if any.
+    pub fn file(self) -> Option<PathBuf> {
+        match self {
+            LinkTo::File(rel) => Some(rel),
+            _ => None,
+        }
+    }
+}
 use crate::index::LinkIndex;
 use crate::note::{Folder, Note};
 use crate::paths::{exact_link, link_plain, rel_str};
@@ -111,20 +132,26 @@ impl Vault {
         self.back_index().get(rel).map(|from| from.iter().map(|i| &self.notes[*i]).collect()).unwrap_or_default()
     }
     /// The links of the note at `rel` as it writes them, each once and in its order, with the
-    /// file each means (none: not created yet): the wiki links, then the Markdown links
-    /// `[label](path)`. One of those that means no file stands as the path it names in the
-    /// vault, which is what following it makes (`open_link`); one that leads out of the
+    /// each means (`LinkTo`): the wiki links, then the Markdown links `[label](path)`. One of
+    /// those that means no file stands as the path it names in the vault, which is what
+    /// following it makes (`open_link`), unless that is a folder: a link to a folder means
+    /// its `README.md`, and the folder itself where it has none. One that leads out of the
     /// vault is left out.
-    pub fn outgoing(&self, rel: &Path) -> Vec<(String, Option<PathBuf>)> {
-        let mut seen: Vec<(String, Option<PathBuf>)> = vec![];
+    pub fn outgoing(&self, rel: &Path) -> Vec<(String, LinkTo)> {
+        let mut seen: Vec<(String, LinkTo)> = vec![];
         let Some(n) = self.note(rel) else { return seen };
         let ix = self.link_index();
         let dir = |u: &str| if u.starts_with('/') { Path::new("") } else { rel.parent().unwrap_or(Path::new("")) };
+        let folder = |p: &Path| {
+            let k = rel_str(p).to_lowercase();
+            self.folders.iter().find(|f| rel_str(f).to_lowercase() == k).cloned()
+        };
         let urls = n.urls.iter().filter_map(|u| match ix.resolve_url(rel, u) {
-            Some(to) => Some((u.clone(), Some(to))),
-            None => crate::paths::joined(dir(u), u).map(|p| (rel_str(&p), None)),
+            Some(to) => Some((u.clone(), LinkTo::File(to))),
+            None => crate::paths::joined(dir(u), u).map(|p| (rel_str(&p), folder(&p).map_or(LinkTo::Missing, LinkTo::Folder))),
         });
-        for (l, to) in n.links.iter().map(|l| (l.clone(), ix.resolve(l))).chain(urls) {
+        let wiki = n.links.iter().map(|l| (l.clone(), ix.resolve(l).map_or(LinkTo::Missing, LinkTo::File)));
+        for (l, to) in wiki.chain(urls) {
             if !seen.iter().any(|(s, _)| *s == l) {
                 seen.push((l, to));
             }

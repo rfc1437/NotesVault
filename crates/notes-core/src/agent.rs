@@ -90,7 +90,7 @@ pub trait Host: std::any::Any {
     /// is what it is given. Nothing of it is part of the session — no message, no title,
     /// nothing counted to its context, nothing kept — and it does not wait for a turn that
     /// runs: it is a request of its own, on a thread of its own. Asked by parts of the app
-    /// that want a few words of the model (a commit message, G14).
+    /// that want a few words of the model (a commit message).
     ///
     /// What comes back is the ticket the answer is taken with (`take_once`), by whoever
     /// asked, in a frame after the frontend was woken. Or why nothing was sent (`Unasked`).

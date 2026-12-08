@@ -24,7 +24,7 @@ mod tests;
 mod write;
 
 pub use write::{AUTOSAVE, Docs, Effect, JUST_SAVED};
-pub use read::SearchLines;
+pub use read::{LinkTo, SearchLines};
 pub use recover::{Keeping, Spare};
 
 /// For `Vault::made_of`.
@@ -83,13 +83,14 @@ impl Relink<'_> {
     /// vault, else by its name or its path in the vault as a wiki link is. It names the
     /// same file afterwards, from where the note is then, and keeps its kind: a path from
     /// the note's folder stays one, a bare name stays one where it still means the file.
+    /// A link to a folder (shown as its `README.md`) names no file and stays as it is.
     fn url(&self, from: &Path, written: &str) -> Option<String> {
         let to = (self.remap)(from).unwrap_or_else(|| from.to_path_buf());
         let top = Path::new("");
         let dir_then = to.parent().unwrap_or(top);
         let root = written.starts_with('/');
         let near = self.now.near(from, written);
-        let old = self.now.resolve_url(from, written)?;
+        let old = self.now.file_url(from, written)?;
         let new = (self.remap)(&old).unwrap_or_else(|| old.clone());
         if new == old && to == from {
             return None;

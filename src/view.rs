@@ -342,13 +342,13 @@ impl eframe::App for App {
                             let found = self.core.vault.search_hits(&q);
                             for (i, hits) in found.iter() {
                                 let n = &self.core.vault.notes()[*i];
-                                if ui.add(egui::Label::new(bold(RichText::new(&n.name).size(14.0))).sense(Sense::click())).clicked() {
+                                if link_label(ui, bold(RichText::new(&n.name).size(14.0))).clicked() {
                                     acts.push(Act::Open(n.rel.clone(), false));
                                 }
                                 for h in hits {
                                     egui::Frame::new().fill(p.bg).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        if ui.add(egui::Label::new(RichText::new(h).size(12.5).color(p.muted)).sense(Sense::click())).clicked() {
+                                        if link_label(ui, RichText::new(h).size(12.5).color(p.muted)).clicked() {
                                             acts.push(Act::Open(n.rel.clone(), false));
                                         }
                                     });
@@ -401,7 +401,7 @@ impl eframe::App for App {
                         ui.label(bold(RichText::new(format!("Linked mentions  {}", back.len()))));
                         ui.add_space(4.0);
                         for n in &back {
-                            if ui.add(egui::Label::new(RichText::new(&n.name).color(p.accent)).sense(Sense::click())).clicked() {
+                            if link_label(ui, RichText::new(&n.name).color(p.accent)).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
                             }
                             for l in self.core.vault.link_lines(n, &cur.rel).into_iter().take(2) {
@@ -413,7 +413,7 @@ impl eframe::App for App {
                         let unl = self.core.vault.unlinked_mentions(&cur.rel, &cur.name);
                         ui.label(bold(RichText::new(format!("Unlinked mentions  {}", unl.len()))));
                         for n in unl.iter().map(|i| &self.core.vault.notes()[*i]) {
-                            if ui.add(egui::Label::new(RichText::new(&n.name)).sense(Sense::click())).clicked() {
+                            if link_label(ui, RichText::new(&n.name)).clicked() {
                                 acts.push(Act::Open(n.rel.clone(), false));
                             }
                         }
@@ -423,11 +423,20 @@ impl eframe::App for App {
                         ui.label(bold(RichText::new(crate::i18n::tr("Outgoing links"))));
                         ui.add_space(4.0);
                         for (l, to) in self.core.vault.outgoing(&cur.rel) {
-                            let exists = to.is_some();
-                            let txt = RichText::new(if exists { l.clone() } else { format!("{l}  (not created yet)") }).color(if exists { p.accent } else { p.muted });
-                            if ui.add(egui::Label::new(txt).sense(Sense::click())).clicked() {
-                                // (the file it means, as its note reads it; one that means none is made)
-                                acts.push(to.map_or_else(|| Act::OpenLink(l.clone()), |rel| Act::Open(rel, false)));
+                            let tr = crate::i18n::tr;
+                            let txt = match &to {
+                                LinkTo::File(_) => RichText::new(&l).color(p.accent),
+                                LinkTo::Folder(_) => RichText::new(format!("{l}  ({})", tr("is a folder"))).color(p.muted),
+                                LinkTo::Missing => RichText::new(format!("{l}  ({})", tr("not created yet"))).color(p.muted),
+                            };
+                            if link_label(ui, txt).clicked() {
+                                // (the file it means, as its note reads it; one that means none is
+                                // made, but for a folder: that is shown in the file list)
+                                acts.push(match to {
+                                    LinkTo::File(rel) => Act::Open(rel, false),
+                                    LinkTo::Folder(rel) => Act::Reveal(rel),
+                                    LinkTo::Missing => Act::OpenLink(l.clone()),
+                                });
                             }
                         }
                     }
@@ -439,7 +448,7 @@ impl eframe::App for App {
                         for (lvl, h, line) in &cur.headings {
                             ui.horizontal(|ui| {
                                 ui.add_space((*lvl as f32 - 1.0) * 14.0);
-                                if ui.add(egui::Label::new(RichText::new(h)).sense(Sense::click())).clicked() {
+                                if link_label(ui, RichText::new(h)).clicked() {
                                     acts.push(Act::ScrollTo(*line));
                                 }
                             });
@@ -452,7 +461,7 @@ impl eframe::App for App {
                         }
                         for (t, c) in counts {
                             ui.horizontal(|ui| {
-                                if ui.add(egui::Label::new(RichText::new(&t).color(p.accent)).sense(Sense::click())).clicked() {
+                                if link_label(ui, RichText::new(&t).color(p.accent)).clicked() {
                                     acts.push(Act::Search(t.clone()));
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(c.to_string()).color(p.muted)));
@@ -486,7 +495,7 @@ impl eframe::App for App {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
-                            if ui.add(egui::Label::new(s(format!("{back} backlinks"))).sense(Sense::click())).clicked() {
+                            if link_label(ui, s(format!("{back} backlinks"))).clicked() {
                                 acts.push(Act::ToggleRight);
                             }
                             ui.add_space(8.0);

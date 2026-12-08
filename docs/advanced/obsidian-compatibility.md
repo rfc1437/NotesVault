@@ -59,6 +59,8 @@ See [Basic](../editing/basic-formatting-syntax.md) and
 - Markdown links to files of the vault count as links of their note, as in Obsidian: they are
   in the backlinks, the outgoing links, the graph and `file.links`, and a click on one opens
   the file. One to a file that is not there makes no note when it is clicked in the text.
+  Unlike Obsidian, one to a folder means the `README.md` of that folder (as git hosting shows
+  it); the file itself is never changed for that.
 - A fenced code block is fenced by backticks or tildes, and closed only by a line of at
   least as many of the same sign, as in Obsidian: nothing in it is a heading, a tag or a link.
 

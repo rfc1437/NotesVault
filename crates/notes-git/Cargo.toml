@@ -25,7 +25,7 @@ workspace = true
 # (with the system's password store behind `notes_core::secrets`: a sign-in is kept there)
 notes-core = { workspace = true, features = ["system-secrets"] }
 # libgit2, linked into the app: no `git` program is asked for on the machine. Pinned exactly:
-# its API moves with every release (GITPLAN.md, G1). Without its defaults: no SSH
+# its API moves with every release. Without its defaults: no SSH
 # (`libssh2`), HTTPS remotes alone (Linux links the system's OpenSSL for them).
 git2 = { version = "=0.21.0", default-features = false, features = ["https"] }
 

@@ -3,8 +3,7 @@
 //! and as the plain data of that module.
 //!
 //! Nothing of git runs on the thread the core lives on: every job goes to a thread of its
-//! own (`work`), and what came of it is taken in once a frame (`Git::pump`). The tasks named
-//! in comments (`G1`…) are those of GITPLAN.md.
+//! own (`work`), and what came of it is taken in once a frame (`Git::pump`).
 mod net;
 mod query;
 mod repo;

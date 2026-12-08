@@ -5,7 +5,7 @@
 //! (`notes-git`, which works on the public interface of the core alone, as `notes-agent`
 //! does for the agent). Nothing of git is done on the thread the core lives on: the host
 //! asks a thread of its own, and the core lets it take in what that read once a frame
-//! (`Core::tick`). The tasks named in comments (`G1`…) are those of GITPLAN.md.
+//! (`Core::tick`).
 use crate::app::Core;
 use crate::vault::{Docs, Effect};
 use std::path::{Path, PathBuf};
@@ -220,7 +220,7 @@ pub struct Upstream {
 }
 
 /// How a file differs from what the commit checked out holds of it. One per file: the app
-/// commits all of the vault at once (G8), so what is staged and what is not are told as
+/// commits all of the vault at once, so what is staged and what is not are told as
 /// one, as the next commit would record them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {

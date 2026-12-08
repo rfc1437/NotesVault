@@ -30,6 +30,10 @@ wiki links, then its Markdown links to files of the vault.
 A link to a note that does not exist is marked *(not created yet)*. Clicking it creates the
 note.
 
+A Markdown link to a folder, `[text](Projects/)`, is listed as the `README.md` of that folder
+and opens it. A folder without a `README.md` is marked *(is a folder)*: clicking it shows the
+folder in the file explorer and creates nothing.
+
 ## Open a linked view from the note
 
 **More options (⋯) → Open linked view** opens Backlinks, Outgoing links or the

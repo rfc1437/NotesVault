@@ -274,7 +274,7 @@ You need a recent Rust toolchain (edition 2024; the script runner's interpreter 
   the core hands the script commands to it (`notes_core::script::Host`).
 - `crates/notes-git`: [git](docs/features/git.md) for a vault, in-process with libgit2
   (`git2`), on a thread of its own. On the public interface of `notes-core`
-  (`notes_core::git::Host`); its plan is `GITPLAN.md`.
+  (`notes_core::git::Host`).
 - `crates/notes-agent`: the [agent](docs/features/agent.md) of a vault: its sessions, its
   tools, and the endpoint it talks to (through `rig-core`, over the HTTP client the build
   has). On the public interface of `notes-core`, like the scripts

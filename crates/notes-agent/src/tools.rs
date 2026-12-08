@@ -8,7 +8,7 @@
 //! the scripts of a vault run in. What a tool gives back is text, cut to a bound with a
 //! line that says so: one call cannot fill the context.
 //!
-//! Where the vault is in a git repository there are the tools of git too (GITPLAN.md, G15):
+//! Where the vault is in a git repository there are the tools of git too:
 //! four that read (`git_status`, `git_diff`, `git_log`, `git_show`: answered by git's
 //! worker, in a later frame) and six that do what the user's own commands do, each asked
 //! for first (`GitChange`). None of them takes a path that is not a file of the vault, signs

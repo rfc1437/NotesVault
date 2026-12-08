@@ -1,4 +1,4 @@
-//! A commit message the agent suggests (GITPLAN.md, G14): what the model is told of the
+//! A commit message the agent suggests: what the model is told of the
 //! changes — made here, on the worker's thread, from what the status lists and nothing
 //! else — and what is kept of its answer.
 //!

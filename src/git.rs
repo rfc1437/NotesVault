@@ -544,7 +544,7 @@ impl App {
         ui.label(bold(RichText::new(rel.file_name().unwrap_or_default().to_string_lossy())));
         ui.add_space(6.0);
         if let Some(kind) = repo.changes.kind(&rel) {
-            let r = ui.add(egui::Label::new(RichText::new(format!("{}  {}", kind.letter(), tr("Uncommitted changes"))).color(p.git(kind))).sense(Sense::click()));
+            let r = ui.add(egui::Label::new(RichText::new(format!("{}  {}", kind.letter(), tr("Uncommitted changes"))).color(p.git(kind))).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.clicked()
                 && let Some(act) = open_uncommitted(&rel, ui.input(|i| i.modifiers.command))
             {
@@ -590,7 +590,7 @@ impl App {
         });
     }
 
-    /// Whether a message for the next commit is wanted of the agent unasked (G14), said to
+    /// Whether a message for the next commit is wanted of the agent unasked, said to
     /// the core before each of its turns — so that the first turn after the wish is over
     /// knows it, and sends nothing for it. Wanted while the panel is in sight and nothing
     /// of the user's is in the field: it is empty and they typed nothing, or it holds the
@@ -844,7 +844,7 @@ impl App {
         }
         // The message of the next commit, and the commit of all that is listed below. What
         // is typed stays, whatever is read of the repository meanwhile and whatever the
-        // sidebar shows, until a commit took it. (G14: where the field is empty, a
+        // sidebar shows, until a commit took it. (Where the field is empty, a
         // message the agent suggests is put into it here.)
         ui.add_space(6.0);
         let field = ui.add(egui::TextEdit::multiline(&mut form.message).id(Id::new(("git message", form.field))).hint_text(tr("Commit message")).desired_rows(3).desired_width(f32::INFINITY));

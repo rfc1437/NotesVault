@@ -99,12 +99,26 @@ impl LinkIndex {
         let dir = if written.starts_with('/') { top } else { from.parent().unwrap_or(top) };
         crate::paths::joined(dir, written).and_then(|p| self.at(&p))
     }
-    /// The note or file the path `written` in a Markdown link of the note at `from` means,
+    /// The note or file the path `written` in a Markdown link of the note at `from` names,
     /// as Obsidian reads it: from the folder of the note first (`near`; `/`, `./` and `../`
     /// only so), else by its name or its path in the vault as a wiki link is.
-    pub fn resolve_url(&self, from: &Path, written: &str) -> Option<PathBuf> {
+    pub fn file_url(&self, from: &Path, written: &str) -> Option<PathBuf> {
         let only_near = written.starts_with('/') || written.starts_with("./") || written.starts_with("../");
         self.near(from, written).or_else(|| if only_near { None } else { self.resolve(written) })
+    }
+    /// The `README.md` of the folder the path `written` in a Markdown link of the note at
+    /// `from` names (read as `near` reads it), upper and lower case the same: what a link to
+    /// a folder shows where git hosts the vault.
+    pub fn readme(&self, from: &Path, written: &str) -> Option<PathBuf> {
+        let top = Path::new("");
+        let dir = if written.starts_with('/') { top } else { from.parent().unwrap_or(top) };
+        crate::paths::joined(dir, written).and_then(|p| self.at(&p.join("README.md")))
+    }
+    /// The note or file the path `written` in a Markdown link of the note at `from` means:
+    /// the file it names (`file_url`), else the `README.md` of the folder it names
+    /// (`readme`).
+    pub fn resolve_url(&self, from: &Path, written: &str) -> Option<PathBuf> {
+        self.file_url(from, written).or_else(|| self.readme(from, written))
     }
     /// The wiki link that means what the Markdown link `[label](place)` of the note at `from`
     /// means: the exact target of the file (`exact_link`) and the `#section`, to be followed

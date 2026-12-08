@@ -26,7 +26,7 @@ use notes_core::command::Command;
 use notes_core::edit::{self, Offer};
 use notes_core::i18n::tr;
 use notes_core::paths::{moved, rel_str};
-use notes_core::vault::{Effect, Made};
+use notes_core::vault::{Effect, LinkTo, Made};
 use notes_core::workspace::{Mode, Tab};
 use ratatui::layout::{Position, Rect};
 use std::cell::{Cell, RefCell};
@@ -109,6 +109,8 @@ pub enum Go {
     Line(usize),
     /// a link of the note shown, followed (made where it means no note)
     Link(String),
+    /// a folder a link of the note shown names, shown in the file list
+    Folder(PathBuf),
     /// a tag, searched for
     Tag(String),
     /// a commit of the history of this file, by its name (`crate::git`)
@@ -134,7 +136,7 @@ pub enum Look {
     Sub,
     /// a line found by the search: what was searched for marked in it
     Hit,
-    /// a link to a note not made yet
+    /// a link to a note not made yet, or to a folder
     Missing,
     /// a file to open that git has a change for, in the colour of its kind (`Theme::git`)
     Changed(notes_core::git::Kind),
@@ -748,9 +750,13 @@ impl App {
                     out.push(side(tr("No links in this note."), Look::Note, None));
                 }
                 for (l, to) in links {
-                    let row = if to.is_some() { side(l.clone(), Look::Item, None) } else { side(format!("{l}  ({})", tr("not created yet")), Look::Missing, None) };
-                    // (the file it means, as its note reads it; one that means none is made)
-                    out.push(SideRow { go: Some(to.map_or_else(|| Go::Link(l), Go::Open)), ..row });
+                    // (the file it means, as its note reads it; one that means none is made,
+                    // but for a folder: that is shown in the file list)
+                    out.push(match to {
+                        LinkTo::File(rel) => side(l, Look::Item, Some(Go::Open(rel))),
+                        LinkTo::Folder(rel) => side(format!("{l}  ({})", tr("is a folder")), Look::Missing, Some(Go::Folder(rel))),
+                        LinkTo::Missing => side(format!("{l}  ({})", tr("not created yet")), Look::Missing, Some(Go::Link(l))),
+                    });
                 }
             }
             (RightView::Outline, Some(_)) => {
@@ -1482,7 +1488,7 @@ impl App {
             Act::FindNext | Act::FindPrev => self.find_act(a),
             Act::Fold => self.fold_here(),
             Act::FoldAll(on) => self.fold_all(on),
-            // (G14: where no message is kept, one the agent suggests is put into the prompt here)
+            // (where no message is kept, one the agent suggests is put into the prompt here)
             Act::GitCommit => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, field: Field::new(&self.git_message), error: None })),
             Act::GitRemote => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitRemote, field: Field::default(), error: None })),
             // (the file selected in the git panel; the palette's entry is for the file shown)
@@ -2065,6 +2071,7 @@ impl App {
             Go::At(rel, line) => self.run(Command::OpenAt { rel, line, new_tab }),
             Go::Line(line) => self.show_line(line),
             Go::Link(t) => self.run(Command::OpenLink(t)),
+            Go::Folder(rel) => self.reveal_at(rel),
             Go::Commit(rel, id) => self.open_commit(rel, id, new_tab),
             Go::Uncommitted(rel) => self.open_uncommitted(rel, new_tab),
             Go::MoreHistory => self.run(Command::GitLogMore),
@@ -2516,7 +2523,7 @@ impl App {
         if self.clock_seen().is_some_and(|s| s.due()) {
             self.dirty = true;
         }
-        // A message for the next commit, as the agent suggests it (G14): wanted while the
+        // A message for the next commit, as the agent suggests it: wanted while the
         // Git panel is in sight with no message kept (and the user set it up so: the core
         // looks at that), and not while the prompt for the message is open, where they
         // may be typing. Said before the core's turn, so that the first turn after the

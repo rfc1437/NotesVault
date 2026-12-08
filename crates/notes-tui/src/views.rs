@@ -769,6 +769,11 @@ impl App {
     /// The file shown, selected in the tree: its folders opened, the tree shown and focused.
     pub(crate) fn reveal(&mut self) {
         let Some(rel) = self.core.ws.current() else { return self.note(tr("No file is shown.").to_string()) };
+        self.reveal_at(rel);
+    }
+
+    /// Show the file or folder at `rel` in the file list, selected there.
+    pub(crate) fn reveal_at(&mut self, rel: PathBuf) {
         for a in rel.ancestors().skip(1) {
             self.core.ws.collapsed.remove(a);
         }

@@ -72,6 +72,14 @@ from the folder of the note first (`./` and `../` only so), with a `/` in front 
 of the vault, and else as a wiki link is, by name or by path in the vault. A blank in it is
 written `%20`. A click on one opens the file, at its `#section` where one is named.
 
+### Links to folders
+
+`[text](Projects/)` names a folder. It means the `README.md` of that folder, as it does where
+git hosts the vault: a click opens that note, and the link counts as a link to it. A folder
+without a `README.md` is listed under the [outgoing links](backlinks.md#outgoing-links) as
+*(is a folder)*; a click there shows it in the file explorer, and no note is created. Renaming
+or moving files leaves a link to a folder as it is written.
+
 ## Web links
 
 `[text](https://example.com)` is a link to a web page. See

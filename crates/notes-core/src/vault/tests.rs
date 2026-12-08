@@ -79,10 +79,33 @@ fn links_resolve_and_backlinks_and_outgoing_follow_them() {
     assert_eq!(rels(&v.backlinks(Path::new("A.md"))), ["C.md", "Sub/B.md"]);
     assert!(v.backlinks(Path::new("C.md")).is_empty());
     assert_eq!(rels(&v.backlinks(Path::new("pic.png"))), ["Sub/B.md"]);
-    assert_eq!(v.outgoing(Path::new("A.md")), [("B".to_string(), Some(PathBuf::from("Sub/B.md"))), ("Nowhere".to_string(), None)]);
+    assert_eq!(v.outgoing(Path::new("A.md")), [("B".to_string(), LinkTo::File(PathBuf::from("Sub/B.md"))), ("Nowhere".to_string(), LinkTo::Missing)]);
     assert_eq!(v.note_link(Path::new("Sub/B.md")), "B");
     assert_eq!(v.link_to(Path::new("pic.png")), "pic.png");
     assert!(v.reads_as("Alpha", Path::new("A.md")) && !v.reads_as("Alpha", Path::new("C.md")));
+}
+
+/// A Markdown link to a folder means the `README.md` of that folder, as where git hosts the
+/// vault; a folder without one is told as a folder, not as a note to make. Moving files
+/// leaves such a link as it is written.
+#[test]
+fn a_markdown_link_to_a_folder_means_its_readme() {
+    let text = "[one](01-team/) [two](02-context) [three](./03-empty/) [top](/) [gone](04-none/)";
+    let dir = Dir::new("folderlinks", &[("README.md", text), ("01-team/README.md", "team"), ("02-context/readme.md", "[up](../) [side](../01-team)"), ("03-empty/Other.md", "")]);
+    let mut v = dir.open();
+    let (top, file) = (Path::new("README.md"), |p: &str| LinkTo::File(PathBuf::from(p)));
+    let folder = LinkTo::Folder(PathBuf::from("03-empty"));
+    assert_eq!(v.outgoing(top), [("01-team/".to_string(), file("01-team/README.md")), ("02-context".to_string(), file("02-context/readme.md")), ("03-empty".to_string(), folder), ("/".to_string(), file("README.md")), ("04-none".to_string(), LinkTo::Missing)]);
+    assert_eq!(v.outgoing(Path::new("02-context/readme.md")), [("../".to_string(), file("README.md")), ("../01-team".to_string(), file("01-team/README.md"))]);
+    assert_eq!(rels(&v.backlinks(Path::new("01-team/README.md"))), ["02-context/readme.md", "README.md"]);
+    // a click on one follows it to that file
+    assert_eq!(v.url_link(top, "01-team/#people").as_deref(), Some("/01-team/README.md#people"));
+    assert_eq!((v.url_link(top, "03-empty/"), v.url_link(top, "04-none/")), (None, None));
+    // a note of that name next to the linking note comes first
+    assert_eq!(v.link_index().resolve_url(Path::new("03-empty/Other.md"), "../01-team"), Some("01-team/README.md".into()));
+    // the folder is renamed: the link names a folder, not the file, and is not rewritten
+    v.rename(Path::new("01-team"), "01-people", &mut ());
+    assert!(v.note(top).unwrap().text.starts_with("[one](01-team/) "), "{}", v.note(top).unwrap().text);
 }
 
 #[test]
@@ -93,7 +116,8 @@ fn markdown_links_count_as_links_read_from_the_folder_of_their_note() {
     let a = Path::new("Sub/A.md");
     let to = |p: &str| Some(PathBuf::from(p));
     assert_eq!(v.targets(v.note(a).unwrap()), ["B.md", "Sub/My Note.md", "pic.png", "C.md"].map(PathBuf::from));
-    assert_eq!(v.outgoing(a), [("../B.md".to_string(), to("B.md")), ("My Note.md".to_string(), to("Sub/My Note.md")), ("/pic.png".to_string(), to("pic.png")), ("C".to_string(), to("C.md")), ("Sub/New.md".to_string(), None)]);
+    let file = |p: &str| LinkTo::File(PathBuf::from(p));
+    assert_eq!(v.outgoing(a), [("../B.md".to_string(), file("B.md")), ("My Note.md".to_string(), file("Sub/My Note.md")), ("/pic.png".to_string(), file("pic.png")), ("C".to_string(), file("C.md")), ("Sub/New.md".to_string(), LinkTo::Missing)]);
     for linked in ["B.md", "Sub/My Note.md", "pic.png", "C.md"] {
         assert_eq!(rels(&v.backlinks(Path::new(linked))), ["Sub/A.md"], "{linked}");
     }

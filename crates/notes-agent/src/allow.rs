@@ -30,7 +30,7 @@ pub enum Change {
     /// Python that trashes files, or merges notes
     PythonDelete,
     /// the tools of git that change the repository in the computer: a commit, a file marked
-    /// as resolved (GITPLAN.md, G15). Not the giving up of a merge: that is asked for every
+    /// as resolved. Not the giving up of a merge: that is asked for every
     /// time, and is of no kind.
     Git,
     /// the tools of git that talk to the remote: fetch, pull, push

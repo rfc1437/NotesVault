@@ -1,5 +1,5 @@
-//! The tools of the agent on a repository (GITPLAN.md, G15), and the chat about a problem
-//! (G16): the agent of `notes-agent` on the git of this crate, asked by a stub endpoint
+//! The tools of the agent on a repository, and the chat about a problem:
+//! the agent of `notes-agent` on the git of this crate, asked by a stub endpoint
 //! that plays the model. No real model, no network beyond this machine.
 use super::*;
 use notes_agent::stub::{Reply, Stub, openai};

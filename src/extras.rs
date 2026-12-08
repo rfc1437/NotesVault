@@ -506,7 +506,8 @@ impl App {
         ui.add(egui::TextEdit::singleline(&mut self.hotkey_filter).hint_text(crate::i18n::tr("Filter commands…")).desired_width(f32::INFINITY));
         ui.add_space(6.0);
         let q = self.hotkey_filter.clone();
-        egui::ScrollArea::vertical().id_salt("hotkeys").max_height(330.0).show(ui, |ui| {
+        // (down to the bottom of the settings, whatever their height is)
+        egui::ScrollArea::vertical().id_salt("hotkeys").max_height(ui.available_height()).show(ui, |ui| {
             for (name, default, _) in commands() {
                 if md::fuzzy(&q, name).is_none() {
                     continue;

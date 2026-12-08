@@ -1,4 +1,4 @@
-//! What the tools of the agent read of the repository (GITPLAN.md, G15): each answered here,
+//! What the tools of the agent read of the repository: each answered here,
 //! on the worker's thread, as text for a model — in English, bounded, and of the vault
 //! alone. Nothing here changes anything.
 //!

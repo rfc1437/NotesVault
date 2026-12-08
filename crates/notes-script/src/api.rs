@@ -499,7 +499,7 @@ fn serve(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect
         "links" => {
             let rel = Args::new(call, &["path"])?.path("path")?;
             note_arg(core, &rel)?;
-            Ok(Value::Array(core.vault.outgoing(&rel).into_iter().map(|(target, to)| json!({"target": target, "path": to.map(|p| rel_str(&p))})).collect()))
+            Ok(Value::Array(core.vault.outgoing(&rel).into_iter().map(|(target, to)| json!({"target": target, "path": to.file().map(|p| rel_str(&p))})).collect()))
         }
         "tags" => {
             Args::new(call, &[])?;

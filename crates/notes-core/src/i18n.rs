@@ -1283,6 +1283,7 @@ static DE: &[(&str, &str)] = &[
     ("i writes a message", "i schreibt eine Nachricht"),
     ("i writes a message; r asks again for the last answer", "i schreibt eine Nachricht; r fordert die letzte Antwort erneut an"),
     ("image", "Bild"),
+    ("is a folder", "ist ein Ordner"),
     ("it could not be read, so it is left untouched", "sie konnte nicht gelesen werden und bleibt deshalb unverändert"),
     ("it holds another text by now", "sie enthält inzwischen einen anderen Text"),
     ("it is a link that leads out of the vault", "sie ist eine Verknüpfung, die aus dem Vault hinausführt"),

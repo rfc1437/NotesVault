@@ -47,7 +47,7 @@ use notes_core::paths::rel_text;
 use notes_core::canvas::canvas_doc;
 #[cfg(test)]
 use notes_core::canvas::file_reads;
-use notes_core::vault::{LINKS, Made};
+use notes_core::vault::{LINKS, LinkTo, Made};
 use notes_core::app::Quit;
 use notes_core::command::{Command, key_hint};
 use notes_core::workspace::{Mode, Tab, TabS};
@@ -1678,6 +1678,11 @@ fn install_fonts(ctx: &egui::Context) {
 
 // ---------- small widgets ----------
 
+/// Text that is clicked (an entry of a sidebar list): the pointer shows that over it.
+fn link_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn icon_btn(ui: &mut egui::Ui, icon: &str, tip: &str, on: bool, p: &Pal) -> bool {
     icon_resp(ui, icon, tip, on, p).clicked()
 }
@@ -1767,6 +1772,9 @@ impl App {
             // a folder with changes below it, open or not: as a changed file
             let git = changes.filter(|c| c.within(f)).map(|_| p.modified);
             let r = tree_row(ui, &TreeRow { depth, label: &name, badge: "", folder: Some(open), selected: false, git }, p);
+            if self.reveal.as_ref() == Some(f) {
+                r.scroll_to_me(Some(Align::Center));
+            }
             if r.clicked() {
                 acts.push(Act::ToggleFolder(f.clone()));
             }

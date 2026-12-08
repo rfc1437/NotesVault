@@ -124,7 +124,7 @@ A function that changes a file returns only when the file is on disk. If it is n
 | `vault.resolve(link)` | The path a link target leads to (`"Plan"`, `"[[Plan]]"`, an alias), or `None`. |
 | `vault.link(path)` | A wiki link to the file as the app would write it, for example `[[Plan]]`. |
 | `vault.backlinks(path)` | The paths of the notes that link to the file. |
-| `vault.links(path)` | The links of a note: a list of `{"target", "path"}`; `path` is `None` for a note that does not exist yet. |
+| `vault.links(path)` | The links of a note: a list of `{"target", "path"}`; `path` is `None` for a note that does not exist yet, and for a folder without a `README.md`. |
 | `vault.tags()` | Every tag of the vault with the number of notes that carry it: `{"#work": 3}`. |
 | `vault.properties(path)` | The [properties](../editing/properties.md) of a note: text values as `str`, lists as `list`. |
 | `vault.active()` | The path of the file that was shown when the script was run, or `None`: the file of the tab you ran it from, or, where that was the script itself or its output, the file shown before. |

@@ -61,6 +61,22 @@ fn the_search_finds_marks_and_opens_at_the_line() {
 /// when followed), every tag with its count (Enter searches for it), the notes that name
 /// the note without a link under its backlinks; as the core tells them.
 #[test]
+fn a_link_to_a_folder_is_listed_as_its_readme_or_as_a_folder() {
+    let files = [("Welcome.md", "[a](Docs/) [b](Bare/) [c](Gone/)
+"), ("Docs/README.md", "docs"), ("Bare/Note.md", "")];
+    let (d, mut app) = app("folderlinks", &files, 120, 16);
+    typ(&mut app, "Bl");
+    assert_eq!(app.right_view, RightView::Outgoing);
+    let texts: Vec<String> = app.right_rows().into_iter().map(|r| r.text).collect();
+    assert_eq!(texts, ["Outgoing links", "Docs/", "Bare  (is a folder)", "Gone  (not created yet)"]);
+    // the folder without a README is shown in the file list: no note is made for it
+    typ(&mut app, "j<Enter>");
+    assert_eq!((app.focus, app.tree_sel.clone()), (Focus::Tree, Some(PathBuf::from("Bare"))));
+    assert!(!d.vault().join("Bare.md").exists());
+    assert_eq!(app.core.ws.tab(), note("Welcome.md"));
+}
+
+#[test]
 fn the_right_sidebar_lists_links_tags_and_mentions() {
     let files = [("Welcome.md", "See [[Other]] and [[Nowhere]]. #Work\n"), ("Other.md", "Welcome back #work #home"), ("Third.md", "a welcome word")];
     let (d, mut app) = app("rightviews", &files, 120, 16);

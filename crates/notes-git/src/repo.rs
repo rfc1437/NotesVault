@@ -225,7 +225,7 @@ fn upstream(repo: &Repository, local: &[u8]) -> Option<Upstream> {
 
 /// The files below `prefix` of the worktree in `root` that are not as the commit checked
 /// out holds them, by their paths below it, each as the one change the next commit records,
-/// which takes all there is (G8): the file as it is now against that commit. Ignored files
+/// which takes all there is: the file as it is now against that commit. Ignored files
 /// are none of them; a folder git knows nothing of is told file by file.
 ///
 /// Git tells this in two steps: the commit against the index (what is staged), and the index
@@ -239,8 +239,8 @@ fn upstream(repo: &Repository, local: &[u8]) -> Option<Upstream> {
 pub(crate) fn changes(repo: &Repository, root: &Path, prefix: &Path) -> Result<Changes, git2::Error> {
     let mut options = StatusOptions::new();
     // (the index is read and never written: a reading changes nothing below `.git`, so it
-    // is no change that asks for another reading. Submodules are left out, G2: the commit
-    // of all of the vault, G8, must leave them alone as well, so that the two agree)
+    // is no change that asks for another reading. Submodules are left out: the commit
+    // of all of the vault must leave them alone as well, so that the two agree)
     options.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false).exclude_submodules(true).renames_index_to_workdir(true).update_index(false);
     // Git is asked for the vault's folder alone where its name is spelled in one way but
     // for large and small letters, which git tells apart as the file system does (the
@@ -778,7 +778,7 @@ fn uses_lfs(at: &Path) -> bool {
 ///   by its name and the record in it: `notes_core::stage::is_ours`), which is taken away
 ///   again and is no file of the vault. A file or folder a user gave such a name is theirs.
 /// - a repository of its own inside this one (a folder with a `.git`), and what is in it:
-///   that is committed there (G2: submodules are not for this version).
+///   that is committed there (submodules are not for this version).
 ///
 /// The vault's `.trash` and `.obsidian` are files like any other: whether they are committed
 /// is said by the `.gitignore` of the vault.

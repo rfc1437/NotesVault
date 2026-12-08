@@ -2,7 +2,7 @@
 //! thread of its own (`crate::work::Worker::remote`), with a look of its own at the
 //! repository: a transfer may take minutes, and the repository is read on meanwhile.
 //!
-//! Nothing here signs in (G11, G12): a remote that asks who is there ends what was asked
+//! Nothing here signs in: a remote that asks who is there ends what was asked
 //! with `Problem::NeedsAuth`, at once. A certificate is checked as libgit2 checks it, and
 //! one that does not hold is never taken. The proxy is the one git or the system is set up
 //! with.
