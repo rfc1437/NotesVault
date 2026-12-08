@@ -774,7 +774,7 @@ fn copied_moves_keep_restrictive_permissions() {
     assert_eq!(fs::read(at(".trash/Open.md")).unwrap(), b"open");
 
     // What is staged is its owner's alone from the step that makes it, before any
-    // permissions are given to it: the file of a copy, and the folder of a save or a merge.
+    // permissions are given to it: the file of a copy or a save, and the folder of a merge.
     // What is published has the permissions it is meant to have.
     let (staged, file) = temp_beside(&at("staged"), true).unwrap();
     assert_eq!(mode(&staged) & 0o077, 0);
@@ -789,9 +789,7 @@ fn copied_moves_keep_restrictive_permissions() {
     app.rescan();
     let closed = |dir: PathBuf| AT_PUBLICATION.set(Some(Box::new(move || assert_eq!(mode(&dir), 0o700, "{dir:?}"))));
     for (name, kept) in [("Diary.md", 0o600), ("Plain.md", usual)] {
-        closed(at(&format!(".{name}.saving")));
         assert!(app.write_vault(Path::new(name), "edited"), "{:?}", app.error);
-        assert!(AT_PUBLICATION.take().is_none(), "{name} was not staged");
         assert_eq!((fs::read(at(name)).unwrap(), mode(&at(name))), (b"edited".to_vec(), kept), "{name}");
     }
     app.rescan();

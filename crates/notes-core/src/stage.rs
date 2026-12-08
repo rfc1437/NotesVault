@@ -1,9 +1,13 @@
-//! Saving by staging: the complete new text of a file is written into a folder of its own
-//! next to it first and only then takes the file's place, so that nothing half-written ever
-//! stands under its name and no change another program made at that moment is lost. A stage
-//! folder that a program left behind (it was ended, the system went down) says whose it is
-//! and which file it is for; what a merge writes down before it moves anything is read back
-//! from the same kind of record.
+//! Staging, for a merge of two notes: the complete new text of a file is written into a
+//! folder of its own next to it first and only then takes the file's place, so that nothing
+//! half-written ever stands under its name and no change another program made at that moment
+//! is lost. A stage folder that a program left behind (it was ended, the system went down)
+//! says whose it is and which file it is for; what a merge writes down before it moves
+//! anything is read back from the same kind of record.
+//!
+//! An ordinary save does without (`vault::write`: one file beside the note, which takes its
+//! name in one step). Up to version 0.4.1 a save was staged too, so a folder of the kind
+//! `save` can still be found, and is recovered as before.
 use crate::fs::{move_new, open_regular, read_text, stage_name, stage_number, trash_name};
 use crate::paths::{bytes_path, native_bytes_path, native_path_bytes, path_bytes};
 use crate::sys::keep_meta;

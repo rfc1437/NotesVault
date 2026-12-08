@@ -8,7 +8,7 @@ use super::*;
 use crate::canvas::file_reads;
 use crate::fs::read_text;
 use crate::md::{line_ending, unify};
-use crate::stage::{Published, Stage, put_back};
+use crate::stage::{Published, put_back};
 use crate::watch::{Changes, SETTLE};
 
 /// An edit is saved once it is this old (see `Vault::save_due`).
@@ -210,13 +210,51 @@ struct Over<'a> {
     /// place, the way out when a file went bad (`Vault::restore`)
     unread: bool,
     /// only a file that is there: one that is gone was moved away by another program, and
-    /// writing it would bring it back under its old name (`Stage::publish_with`)
+    /// writing it would bring it back under its old name (`publish`)
     must_exist: bool,
 }
 
 /// `msg` with “{}” for the file, and the system's reason.
 fn failed(msg: &str, rel: &Path, why: impl std::fmt::Display) -> Effect {
     Effect::Error { msg: format!("{} ({why})", crate::i18n::tr(msg).replace("{}", &rel_str(rel))), file: None }
+}
+
+/// Put `text` in the place of the file at `at` (a link: of the file it leads to), which must
+/// hold a text that `expect` accepts (`None`: whatever it holds, as the user decided). A file
+/// that is not there is written anew, unless it `must_exist`: then another program moved it
+/// away, and putting a file there would undo that.
+///
+/// The whole text goes into a file of our own next to it, onto the disk, and takes the name
+/// in one step (`fs::write_over`): at no moment is the name free or half a file under it,
+/// whatever ends the program. What the file holds is read right before; a change another
+/// program makes after that look is found by the watcher, as any other.
+fn publish(at: &Path, text: &str, expect: Option<&dyn Fn(&str) -> bool>, must_exist: bool) -> Published {
+    use std::io::ErrorKind::{AlreadyExists, InvalidData, NotFound};
+    #[cfg(any(test, feature = "test-hooks"))]
+    if crate::test_hooks::DENY_STAGE.get() {
+        return Published::Failed(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string());
+    }
+    match read_text(at) {
+        Err(e) if e.kind() == NotFound && must_exist => return Published::Changed,
+        Err(e) if e.kind() == NotFound => {
+            return match crate::fs::write_new(at, text.as_bytes()) {
+                Ok(()) => Published::Done,
+                // (another program put a file there at this very moment: that one stays)
+                Err(e) if e.kind() == AlreadyExists => Published::Changed,
+                Err(e) => Published::Failed(e.to_string()),
+            };
+        }
+        Ok(disk) if expect.is_some_and(|accepts| !accepts(&disk)) => return Published::Changed,
+        Ok(_) => {}
+        // (what is no text is no version of ours)
+        Err(e) if e.kind() == InvalidData && expect.is_some() => return Published::Changed,
+        Err(e) if e.kind() == InvalidData => {}
+        Err(e) => return Published::Failed(e.to_string()),
+    }
+    match crate::fs::write_over(at, text.as_bytes()) {
+        Ok(()) => Published::Done,
+        Err(e) => Published::Failed(e.to_string()),
+    }
 }
 
 impl Vault {
@@ -444,14 +482,14 @@ impl Vault {
     /// False when it could not be written: the user is told, and nothing counts as saved.
     /// With `guard` only where the file still holds what was last seen of it; a file changed
     /// by another program is a conflict then, and not written. Without it the user has
-    /// decided that this text replaces what is there. See `Stage::publish` for how.
+    /// decided that this text replaces what is there. See `publish` for how.
     pub fn write_checked(&mut self, rel: &Path, text: &str, guard: bool) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
         let written = self.write(rel, text, Over { guard, ..Over::default() }, &mut fx);
         (written, fx)
     }
 
-    /// `write_checked`, over what stands at the file as `over` says.
+    /// `write_checked`, over what stands at the file as `over` says (`publish`).
     fn write(&mut self, rel: &Path, text: &str, over: Over<'_>, fx: &mut Vec<Effect>) -> bool {
         let Over { guard, base, unread, must_exist } = over;
         let Some(v) = self.dir() else { return false };
@@ -459,53 +497,34 @@ impl Vault {
         if let Some(hook) = crate::test_hooks::BEFORE_VAULT_WRITE.get() {
             hook(&v.join(rel));
         }
-        let (published, kept) = if !unread && self.unreadable.iter().any(|p| p == rel) {
-            (Published::Failed(crate::i18n::tr("it could not be read, so it is left untouched").to_string()), None)
+        let published = if !unread && self.unreadable.iter().any(|p| p == rel) {
+            Published::Failed(crate::i18n::tr("it could not be read, so it is left untouched").to_string())
         } else {
-            match Stage::new(&v.join(rel), text) {
-                Ok(stage) => {
-                    let ours = |disk: &str| disk == text || base.map_or_else(|| self.is_ours(rel, disk), |base| disk == base);
-                    let (published, kept) = stage.publish_with(guard.then_some(&ours as &dyn Fn(&str) -> bool), must_exist);
-                    (published, kept.map(|k| self.keep_version(rel, &k))) // before the stage folder goes
-                }
-                // No stage folder can be made (the directory does not let us): then nothing
-                // can be moved out of the way either, and writing over the file where it
-                // stands could not keep what another program writes at that moment. The
-                // edit stays pending, and the save is tried again.
-                Err(e) => (Published::Failed(e.to_string()), None),
-            }
+            let ours = |disk: &str| disk == text || base.map_or_else(|| self.is_ours(rel, disk), |base| disk == base);
+            publish(&v.join(rel), text, guard.then_some(&ours as &dyn Fn(&str) -> bool), must_exist)
         };
         let tr = crate::i18n::tr;
-        let there = v.join(rel).is_file();
-        let changed = || tr(if there { "“{}” was changed by another program" } else { "“{}” was moved away or deleted by another program, so it was not written" }).replace("{}", &rel_str(rel));
-        let kept = kept.map(|k| tr("a version is kept in “{}”").replace("{}", &rel_str(&k)));
         match published {
             Published::Done => {}
             Published::Changed => {
                 // both versions stay, and the user is asked; where no version is held here
                 // (a file no tab shows), or none is on disk any more (the file was moved
                 // away: the vault is read again), there is nothing to ask about: the caller is told
+                let there = v.join(rel).is_file();
                 let held = (self.note(rel).is_some() || self.known.contains_key(rel)) && there;
                 if held {
                     self.conflict(rel, fx);
-                }
-                match kept {
-                    Some(kept) => fx.push(Effect::Error { msg: format!("{}; {kept}", changed()), file: None }),
-                    None if !held => fx.push(Effect::Error { msg: changed(), file: None }),
-                    None => {}
+                } else {
+                    let msg = tr(if there { "“{}” was changed by another program" } else { "“{}” was moved away or deleted by another program, so it was not written" }).replace("{}", &rel_str(rel));
+                    fx.push(Effect::Error { msg, file: None });
                 }
                 return false;
             }
             Published::Failed(e) => {
                 let msg = tr("“{}” could not be saved. The changes are kept here and saving is tried again.").replace("{}", &rel_str(rel));
-                let why = kept.map_or(e.clone(), |k| format!("{e}; {k}"));
-                fx.push(Effect::Error { msg: format!("{msg} ({why})"), file: Some(rel.to_path_buf()) });
+                fx.push(Effect::Error { msg: format!("{msg} ({e})"), file: Some(rel.to_path_buf()) });
                 return false;
             }
-        }
-        if let Some(kept) = kept {
-            // saved, and the version that was written at the same moment is not lost
-            fx.push(Effect::Error { msg: format!("{}; {kept}", changed()), file: None });
         }
         fx.push(Effect::Written(rel.to_path_buf())); // the save that failed went through now
         if let Some(k) = self.known.get_mut(rel) {

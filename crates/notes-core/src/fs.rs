@@ -255,6 +255,17 @@ pub fn write_new_private(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 // ponytail: owner, ACLs, extended attributes and other hard links of the old file do not
 // carry over; that would take writing in place, which cannot be whole-or-nothing
 pub fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replacing(to, bytes, false)
+}
+
+/// `write_replacing`, for a save of a file of the vault: the new file also takes over what
+/// the old one has besides its bytes (`sys::keep_meta`: when it was made, its tags), so that
+/// it stays the same note to the eye.
+pub fn write_over(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replacing(to, bytes, true)
+}
+
+fn replacing(to: &Path, bytes: &[u8], meta: bool) -> std::io::Result<()> {
     let mut to = to.to_path_buf();
     for hops in 0.. {
         let Ok(target) = fs::read_link(&to) else { break };
@@ -271,7 +282,12 @@ pub fn write_replacing(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    write_whole(&to, bytes, old, |tmp, to| fs::rename(tmp, to))
+    write_whole(&to, bytes, old, |tmp, to| {
+        if meta {
+            crate::sys::keep_meta(to, tmp);
+        }
+        fs::rename(tmp, to)
+    })
 }
 
 /// The bytes go into a file of our own next to `to`, which gets `permissions` while it is

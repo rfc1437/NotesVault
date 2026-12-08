@@ -256,9 +256,9 @@ fn extracting_keeps_the_source_when_the_new_file_changes_during_rescan() {
     let mut state = egui::text_edit::TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(5))));
     state.store(&ctx, app.editor_id(&ctx, "src", rel));
-    let dest = v.0.join("hello.md");
-    AT_PUBLICATION.set(Some(Box::new(move || fs::write(dest, "outside edit").unwrap())));
+    BEFORE_VAULT_WRITE.set(Some(|at| fs::write(at.with_file_name("hello.md"), "outside edit").unwrap()));
     app.extract_selection(&ctx);
+    BEFORE_VAULT_WRITE.set(None);
     assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "hello world");
     assert_eq!(fs::read_to_string(v.0.join("hello.md")).unwrap(), "outside edit");
     assert!(app.error.is_some());

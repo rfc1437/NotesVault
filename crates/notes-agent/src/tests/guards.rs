@@ -5,7 +5,7 @@
 use super::*;
 #[cfg(unix)]
 use notes_core::command::Command;
-use notes_core::test_hooks::{AT_PUBLICATION, BEFORE_VAULT_WRITE, DENY_STAGE};
+use notes_core::test_hooks::{BEFORE_VAULT_WRITE, DENY_STAGE};
 use std::path::Path;
 
 fn disk(app: &App, file: &str) -> String {
@@ -100,11 +100,11 @@ fn a_note_that_is_not_on_disk_is_not_said_to_be_written() {
     app.core.flush(&mut ());
     assert_eq!(disk(&app, "Fruit.md"), "new\n");
 
-    // another program writes at that very moment: a conflict, both versions kept, and told
+    // another program wrote right before: a conflict, both versions kept, and told
     let mut app = App::new("unsaved-conflict");
-    let at = app.root.join("V/Fruit.md");
-    AT_PUBLICATION.set(Some(Box::new(move || std::fs::write(&at, "theirs\n").unwrap())));
+    BEFORE_VAULT_WRITE.set(Some(|at| std::fs::write(at, "theirs\n").unwrap()));
     let (done, out) = write(&mut app, "ours\n", FRUIT);
+    BEFORE_VAULT_WRITE.set(None);
     assert!(done.unwrap_err().contains("not saved"));
     assert!(out.contains(&Effect::Conflict(fruit.into())), "{out:?}");
     assert!(held(&app, "Fruit.md") == "ours\n" && disk(&app, "Fruit.md") == "theirs\n" && app.core.vault.conflicts() == [fruit.to_path_buf()]);

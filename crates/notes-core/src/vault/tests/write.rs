@@ -411,12 +411,6 @@ fn a_command_writes_a_canvas_or_base_only_over_what_it_read() {
     dir.write("B.base", "views: [theirs]\n");
     let (written, fx) = v.replace(b, "views: [mine]\n", &read, &mut ());
     assert!(!written && told(&fx) && disk(&dir, b) == "views: [theirs]\n" && v.conflicts().is_empty() && v.dirty().is_empty(), "{fx:?}");
-    // changed at the very moment of the write: the same
-    let read = disk(&dir, b);
-    let at = dir.0.join(b);
-    crate::test_hooks::AT_PUBLICATION.set(Some(Box::new(move || fs::write(&at, "views: [late]\n").unwrap())));
-    let (written, fx) = v.replace(b, "views: [mine]\n", &read, &mut ());
-    assert!(!written && told(&fx) && disk(&dir, b) == "views: [late]\n" && v.conflicts().is_empty() && v.dirty().is_empty(), "{fx:?}");
     // as it was read: written
     let read = disk(&dir, b);
     let (written, fx) = v.replace(b, "views: [mine]\n", &read, &mut ());

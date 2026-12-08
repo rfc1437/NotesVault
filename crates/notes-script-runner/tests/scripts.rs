@@ -601,7 +601,7 @@ for bad in [lambda: vault.canvas_add("Out/Map.canvas"), lambda: vault.canvas_add
 /// file that is no note is left as it is, also where another program wrote it meanwhile.
 #[test]
 fn a_script_is_told_what_was_not_saved() {
-    use notes_core::test_hooks::{AT_PUBLICATION, DENY_STAGE};
+    use notes_core::test_hooks::DENY_STAGE;
     const CHANGES: &str = r#"import vault
 for change in [lambda: vault.write("Books/Dune.md", "new\n"), lambda: vault.append("Books/Emma.md", "more"), lambda: vault.set_property("Books/Ulysses.md", "status", "read"), lambda: vault.insert("Books/Emma.md", 0, "top"), lambda: vault.canvas_add("Board.canvas", text="second"), lambda: vault.add_view("Library.base", "Mine")]:
     try:
@@ -629,10 +629,10 @@ for change in [lambda: vault.write("Books/Dune.md", "new\n"), lambda: vault.appe
     assert!(app.disk("Books/Dune.md") == "new\n" && app.disk("Books/Emma.md").ends_with("more") && app.disk("Books/Ulysses.md").contains("status: read"));
     assert_eq!((app.disk("Board.canvas"), app.disk("Library.base")), (before[3].clone(), before[4].clone()));
 
-    // another program writes the canvas at the moment the script's card is to be written
-    let at = app.root.join("V/Board.canvas");
-    AT_PUBLICATION.set(Some(Box::new(move || fs::write(&at, "{\"nodes\":[],\"edges\":[],\"theirs\":1}").unwrap())));
+    // another program writes the canvas right before the script's card is to be written
+    notes_core::test_hooks::BEFORE_VAULT_WRITE.set(Some(|at| fs::write(at, "{\"nodes\":[],\"edges\":[],\"theirs\":1}").unwrap()));
     let (out, _) = app.script("Scripts/card.py", "import vault\ntry:\n    vault.canvas_add(\"Board.canvas\", text=\"second\")\nexcept OSError as e:\n    print(\"no:\", e)\n");
+    notes_core::test_hooks::BEFORE_VAULT_WRITE.set(None);
     assert!(out.starts_with("no: ") && out.contains("Board.canvas"), "{out}");
     assert!(app.disk("Board.canvas").contains("theirs") && !app.disk("Board.canvas").contains("second"));
     assert!(app.core.vault.conflicts().is_empty(), "nothing is held of it to ask about");
