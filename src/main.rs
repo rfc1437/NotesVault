@@ -26,6 +26,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextFormat, Vec2,
     text::LayoutJob,
 };
+use md::live::Edit;
 use md::{Click, Pal, Rx, bold, pal};
 #[cfg(test)]
 use notes_core::clock::TEST_NOW;
@@ -1082,15 +1083,12 @@ impl App {
         let doc = *self.doc_ids.get(&rel)?;
         let id = |kind: &str| Id::unique((kind, doc, self.view_key(ctx)));
         let text = &self.core.vault.note(&rel)?.text;
-        let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
+        let byte = md::live::byte_at;
         let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
         let sel = match (&self.live_edit, self.mode()) {
             // the block that is edited is this view's: the editor another pane or window had
             // open earlier holds a selection of another block
-            (Some((r, s, _)), Mode::Live) if *r == rel && self.live_view == self.view_key(ctx) => range(id("live")).map(|(a, b)| {
-                let off: usize = text.split('\n').take(*s).map(|l| l.len() + 1).sum();
-                (off + byte(&self.edit_buf, a), off + byte(&self.edit_buf, b))
-            }),
+            (Some((r, s, c)), Mode::Live) if *r == rel && self.live_view == self.view_key(ctx) => range(id("live")).map(|(a, b)| Edit::new(*s, *c).bytes(text, &self.edit_buf, a, b)),
             (_, Mode::Source) => range(id("src")).map(|(a, b)| (byte(text, a), byte(text, b))),
             _ => None,
         };
@@ -1389,7 +1387,7 @@ impl App {
             Act::StartEdit(rel, s, c) => {
                 if let Some(n) = self.core.vault.note(&rel) {
                     let lines: Vec<&str> = n.text.split('\n').collect();
-                    self.edit_buf = lines[s.min(lines.len())..(s + c).min(lines.len())].join("\n");
+                    self.edit_buf = Edit::new(s, c).text(&lines);
                     // the undo history of the block edited before must not be replayed into this one
                     let id = self.editor_id(ctx, "live", &rel);
                     if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
@@ -1805,7 +1803,7 @@ impl App {
         let hidden = |s: usize| folded.iter().any(|&f| s > f && s < md::fold_end(&lines, f));
         // the block is edited in the pane or window that opened it only
         let here = self.live_view == self.view_key(ui.ctx());
-        let editing = self.live_edit.as_ref().filter(|(r, _, _)| r == rel && here).map(|(_, s, c)| (*s, *c));
+        let editing = self.live_edit.as_ref().filter(|(r, _, _)| r == rel && here).map(|(_, s, c)| Edit::new(*s, *c));
         let mut buf = std::mem::take(&mut self.edit_buf);
         let mut changed = false;
         let mut placed = false;
@@ -1832,21 +1830,20 @@ impl App {
         let drag_y = ui.input(|i| i.pointer.latest_pos()).filter(|_| ui.ctx().dragged_id() == Some(live_id)).map(|p| p.y);
         let (mut grow_up, mut grow_down, mut grow_all) = (false, false, false);
         if let Some(c) = cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))) {
-            let (top, end) = (!buf.chars().take(c).any(|ch| ch == '\n'), buf.chars().count());
-            let bottom = !buf.chars().skip(c).any(|ch| ch == '\n');
+            let at = md::live::edge(&buf, c);
             ui.input(|i| {
                 // the modifiers of the event itself: a menu command sends the key without holding them
                 let hit = |k: Key, shift: bool, cmd: bool| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.shift == shift && modifiers.command == cmd));
-                grow_up = (top && hit(Key::ArrowUp, true, false)) || (c == 0 && hit(Key::ArrowLeft, true, false));
-                grow_down = (bottom && hit(Key::ArrowDown, true, false)) || (c == end && hit(Key::ArrowRight, true, false));
+                grow_up = (at.top && hit(Key::ArrowUp, true, false)) || (at.start && hit(Key::ArrowLeft, true, false));
+                grow_down = (at.bottom && hit(Key::ArrowDown, true, false)) || (at.end && hit(Key::ArrowRight, true, false));
                 grow_all = hit(Key::A, false, true);
             });
         }
-        let mut grow = editing.map(|(s, c)| (s, s + c));
+        // (what a drag out of the editor reaches over)
+        let mut grow = editing.map(|e| (e.start, e.end()));
         // Page Up / Down left the editor: the block at that position opens
         let page_to = ac.page_to.take();
         let mut page_blk = None;
-        let (mut prev_blk, mut next_blk) = (None, None);
         let mut editor = |ui: &mut egui::Ui, buf: &mut String, acts: &mut Vec<Act>, s: usize, ac: &mut complete::Ac| {
             let (r, ch) = complete::editor(ui, live_id, buf, 1, size, p, &names, ac, focus, edit_click, &mut op);
             // opened by a drag: the editor takes the drag over, so it goes on selecting
@@ -1864,49 +1861,48 @@ impl App {
         let blocks = md::blocks(&lines);
         // cursor keys leave the editor at its edges: the neighbouring line opens for editing
         // (as in Obsidian, where the whole note is one text the cursor walks through)
-        if let (Some((es, ec)), Some(c), false) = (editing, cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))), ac.active) {
-            let visible = |l: &usize| !hidden(*l);
-            let above = (body_start..es.min(lines.len())).rev().find(visible);
-            let below = (es + ec..lines.len()).find(visible);
-            let (first, last) = ((body_start..lines.len()).find(visible), (body_start..lines.len()).rev().find(visible));
-            let (inf, end) = (f32::INFINITY, buf.chars().count());
+        if let (Some(ed), Some(c), false) = (editing, cursor.filter(|_| ui.memory(|m| m.has_focus(live_id))), ac.active) {
+            use md::live::To;
+            let (inf, edge) = (f32::INFINITY, md::live::edge(&buf, c));
             let nav = ui.input(|i| {
                 let key = |k: Key, cmd: bool| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if *key == k && modifiers.command == cmd && !modifiers.shift && !modifiers.alt));
                 if key(Key::ArrowUp, true) || key(Key::Home, true) {
-                    first.map(|l| (l, Pos2::new(-inf, -inf)))
+                    Some((To::First, Pos2::new(-inf, -inf)))
                 } else if key(Key::ArrowDown, true) || key(Key::End, true) {
-                    last.map(|l| (l, Pos2::new(inf, inf)))
+                    Some((To::Last, Pos2::new(inf, inf)))
                 } else if key(Key::ArrowUp, false) && ac.top_row {
-                    above.map(|l| (l, Pos2::new(ac.cursor_x, inf)))
+                    Some((To::Above, Pos2::new(ac.cursor_x, inf)))
                 } else if key(Key::ArrowDown, false) && ac.bottom_row {
-                    below.map(|l| (l, Pos2::new(ac.cursor_x, -inf)))
-                } else if key(Key::ArrowLeft, false) && c == 0 {
-                    above.map(|l| (l, Pos2::new(inf, inf)))
-                } else if key(Key::ArrowRight, false) && c == end {
-                    below.map(|l| (l, Pos2::new(-inf, -inf)))
+                    Some((To::Below, Pos2::new(ac.cursor_x, -inf)))
+                } else if key(Key::ArrowLeft, false) && edge.start {
+                    Some((To::Above, Pos2::new(inf, inf)))
+                } else if key(Key::ArrowRight, false) && edge.end {
+                    Some((To::Below, Pos2::new(-inf, -inf)))
                 } else {
                     None
                 }
             });
-            if let Some((l, at)) = nav.filter(|(l, _)| *l < es || *l >= es + ec) {
-                // a blank line between blocks is a line of its own
-                let (s, e) = blocks.iter().copied().find(|(s, e)| l >= *s && l < *e).unwrap_or((l, l + 1));
-                acts.push(Act::StartEdit(rel.to_path_buf(), s, e - s));
+            if let Some((to, at)) = nav
+                && let Some(next) = ed.step(to, &blocks, lines.len(), body_start, hidden)
+            {
+                acts.push(Act::StartEdit(rel.to_path_buf(), next.start, next.count));
                 self.edit_click = Some(complete::At::Pos(at));
             }
         }
-        for (s, e) in blocks.into_iter().filter(|(s, _)| *s >= body_start && !hidden(*s)) {
-            if let Some((es, ec)) = editing {
-                if s < es + ec && e > es {
+        let shown: Vec<(usize, usize)> = blocks.into_iter().filter(|(s, _)| *s >= body_start && !hidden(*s)).collect();
+        let starts = md::live::line_starts(&lines);
+        for &(s, e) in &shown {
+            if let Some(ed) = editing {
+                if ed.covers((s, e)) {
                     if !placed {
-                        changed |= editor(ui, &mut buf, acts, es, &mut ac);
+                        changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
                         placed = true;
                     }
                     prev_end = e;
                     continue;
                 }
-                if s >= es + ec && !placed {
-                    changed |= editor(ui, &mut buf, acts, es, &mut ac);
+                if s >= ed.end() && !placed {
+                    changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
                     placed = true;
                 }
             }
@@ -1920,25 +1916,20 @@ impl App {
             md::record_hits(click || right || drag_from.is_some());
             let r = ui.scope(|ui| md::render(ui, &lines[s..e], s, rx, clicks)).response;
             let hits = md::record_hits(false);
-            let from = lines[s].as_ptr() as usize - text.as_ptr() as usize;
-            let block = &text[from..from + lines[s..e].iter().map(|l| l.len() + 1).sum::<usize>() - 1];
+            let block = &text[md::live::span(&starts, (s, e))];
             let at = |o: Pos2| md::hit_at(&hits, o, block).map_or(complete::At::Pos(o), complete::At::Char);
-            if let (Some(g), Some((es, ec))) = (&mut grow, editing) {
+            if let (Some(g), Some(ed)) = (&mut grow, editing) {
                 if let Some(pg) = page_to
-                    && ((e <= es && page_blk.is_none() && pg.y <= r.rect.bottom()) || (s >= es + ec && pg.y >= r.rect.top()))
+                    && ((e <= ed.start && page_blk.is_none() && pg.y <= r.rect.bottom()) || (s >= ed.end() && pg.y >= r.rect.top()))
                 {
                     page_blk = Some((s, e));
                 }
-                if e <= es {
-                    prev_blk = Some(s);
+                if e <= ed.start {
                     if drag_y.is_some_and(|y| y < r.rect.bottom()) {
                         g.0 = g.0.min(s);
                     }
-                } else if s >= es + ec {
-                    next_blk = next_blk.or(Some(e));
-                    if drag_y.is_some_and(|y| y > r.rect.top()) {
-                        g.1 = g.1.max(e);
-                    }
+                } else if s >= ed.end() && drag_y.is_some_and(|y| y > r.rect.top()) {
+                    g.1 = g.1.max(e);
                 }
             }
             // an embedded base is interactive: its source opens on double-click only
@@ -1959,19 +1950,18 @@ impl App {
             }
             prev_end = e;
         }
-        if let Some((es, _)) = editing
+        if let Some(ed) = editing
             && !placed {
-                changed |= editor(ui, &mut buf, acts, es, &mut ac);
+                changed |= editor(ui, &mut buf, acts, ed.start, &mut ac);
             }
         // click below the text: continue writing at the end of the note
         // (shorter when the backlinks follow the note)
         let rest_h = if self.doc_backlinks { 60.0 } else { ui.available_height().max(160.0) };
         let rest = ui.allocate_response(Vec2::new(ui.available_width(), rest_h), Sense::click());
         if rest.clicked() {
-            if lines.last().is_some_and(|l| l.trim().is_empty()) {
-                acts.push(Act::StartEdit(rel.to_path_buf(), lines.len() - 1, 1));
-            } else {
-                acts.push(Act::AppendLine);
+            match Edit::below(&lines) {
+                Some(last) => acts.push(Act::StartEdit(rel.to_path_buf(), last.start, last.count)),
+                None => acts.push(Act::AppendLine),
             }
         }
         if let (Some((s, e)), Some(pg)) = (page_blk, page_to) {
@@ -1979,35 +1969,25 @@ impl App {
             self.edit_click = Some(complete::At::Pos(pg));
         }
         if changed
-            && let Some((es, ec)) = editing {
-                let mut all: Vec<&str> = lines.clone();
+            && let Some(ed) = editing {
                 // delete line / cut line took the whole editor: its lines go, the next line opens
-                let gone = ac.gone && all.len() > ec;
-                let new: Vec<&str> = if gone { vec![] } else { buf.split('\n').collect() };
-                let nc = new.len();
-                all.splice(es.min(all.len())..(es + ec).min(all.len()), new);
-                self.set_text(rel, all.join("\n"));
-                self.live_edit = Some((rel.to_path_buf(), es, nc));
-                if gone {
-                    acts.push(Act::StartEdit(rel.to_path_buf(), es.min(all.len() - 1), 1));
+                let typed = ed.typed(&lines, &buf, ac.gone);
+                self.set_text(rel, typed.text);
+                self.live_edit = Some((rel.to_path_buf(), typed.edit.start, typed.edit.count));
+                if let Some(next) = typed.next {
+                    acts.push(Act::StartEdit(rel.to_path_buf(), next.start, next.count));
                     self.edit_click = Some(complete::At::Pos(Pos2::new(f32::NEG_INFINITY, f32::NEG_INFINITY)));
                 }
             }
-        if let (Some((mut ns, mut ne)), Some((es, ec)), false) = (grow, editing, changed) {
-            if grow_up {
-                ns = prev_blk.unwrap_or(ns).min(ns);
-            }
-            if grow_down {
-                ne = next_blk.unwrap_or(ne).max(ne);
-            }
+        if let (Some((ds, de)), Some(ed), false) = (grow, editing, changed) {
+            let (ks, ke) = ed.reach(&shown, grow_up, grow_down);
+            let (mut ns, mut ne) = (ds.min(ks), de.max(ke));
             if grow_all {
                 (ns, ne) = (body_start.min(ns), lines.len());
             }
-            let (es, ne) = (es.min(lines.len()), ne.min(lines.len()));
-            if ns < es || ne > es + ec {
-                let shift: usize = lines[ns..es].iter().map(|l| l.chars().count() + 1).sum();
-                buf = lines[ns..ne].join("\n");
-                self.live_edit = Some((rel.to_path_buf(), ns, ne - ns));
+            if let Some(md::live::Grown { edit, text, shift }) = ed.grown(&lines, (ns, ne)) {
+                buf = text;
+                self.live_edit = Some((rel.to_path_buf(), edit.start, edit.count));
                 let mut st = egui::TextEdit::load_state(ui.ctx(), live_id).unwrap_or_default();
                 let range = if grow_all {
                     Some(chars(buf.chars().count()))

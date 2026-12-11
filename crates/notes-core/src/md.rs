@@ -2,6 +2,7 @@
 //! read from the lines of a note (blocks, sections, folds, footnotes, inline spans).
 
 pub mod doc;
+pub mod live;
 
 use std::borrow::Cow;
 
@@ -675,6 +676,25 @@ pub fn find_ranges(t: &str, q: &str) -> Vec<(usize, usize)> {
         from.resize(lt.len(), (i, i + c.len_utf8()));
     }
     lt.match_indices(&q).map(|(i, m)| (from[i].0, from[i + m.len() - 1].1)).collect()
+}
+
+/// The match the find is at after a step from match `cur` of `n` (`n` > 0): forwards or
+/// back, around the ends; a step of 0 stays, at the last match where there are fewer now.
+pub fn find_step(cur: usize, n: usize, step: isize) -> usize {
+    (cur.min(n - 1) as isize + step).rem_euclid(n as isize) as usize
+}
+
+/// `text` with `repl` in place of each of `ranges` (bytes, in order, as `find_ranges` gives).
+pub fn find_replace(text: &str, ranges: &[(usize, usize)], repl: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (a, b) in ranges {
+        out.push_str(&text[at..*a]);
+        out.push_str(repl);
+        at = *b;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// Whether `name` is a PDF or a sound file, shown in a media view.
@@ -1434,6 +1454,13 @@ mod tests {
         assert_eq!(footnote_num(&f, "y"), 3);
         assert_eq!(footnote_def(&f, "x"), Some("first"));
         assert_eq!(find_ranges("Hello hello", "hello"), vec![(0, 5), (6, 11)]);
+        // stepping goes around the ends; a match that is no more is the last one
+        assert_eq!([find_step(0, 3, 1), find_step(2, 3, 1), find_step(0, 3, -1), find_step(7, 3, 0), find_step(7, 3, 1)], [1, 0, 2, 2, 0]);
+        let t = "Über über ÜBER";
+        let r = find_ranges(t, "über");
+        assert_eq!(find_replace(t, &r, "on"), "on on on");
+        assert_eq!(find_replace(t, &r[1..2], "étage"), "Über étage ÜBER");
+        assert_eq!(find_replace(t, &[], "x"), t);
         assert_eq!([list_level("- a"), list_level("\t- a"), list_level("  - a"), list_level("    - a"), list_level("\t\t- a"), list_level("        - a")], [0, 1, 1, 1, 2, 2]);
     }
 

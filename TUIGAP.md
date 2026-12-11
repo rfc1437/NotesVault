@@ -65,7 +65,9 @@ whether that is a limit of a terminal or something not built yet.
   code and tags coloured. Long lines wrap at words (a word wider than the column at its
   characters); the text itself is not changed. There is
   no Live Preview and no Source mode of its own: the window's two editing modes are both this
-  editor here, and the setting "Default editing mode" only affects the window. `Esc` in normal
+  editor here, and the setting "Default editing mode" only affects the window. What Live
+  Preview decides without drawing (the lines a block is, how the edited ones follow typing and a
+  reload) is in the core now (`notes_core::md::live`); the terminal does not use it. `Esc` in normal
   mode goes back to the reading view. In insert mode `Enter` continues a list, task or quote and
   `Tab`/`Shift-Tab` indent and outdent a list item, as in the window (and `>>`/`<<` in normal
   mode shift a line the same way). Smart quotes, smart dashes and text replacement apply as

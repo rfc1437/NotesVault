@@ -83,7 +83,8 @@ pub fn bold(r: RichText) -> RichText {
 
 // ---------- parsing ----------
 
-pub use notes_core::md::{blocks, find_ranges, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, section, unfold_over};
+pub use notes_core::md::live;
+pub use notes_core::md::{blocks, find_ranges, find_replace, find_step, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, section, unfold_over};
 #[cfg(test)]
 pub use notes_core::md::toggle_task;
 use notes_core::md::{Span, footnote_def, footnote_num, inline_note_index, spans, strip_block_id};
@@ -329,13 +330,11 @@ fn preview(ui: &mut egui::Ui, target: &str, rx: &Rx) {
 
 // ---------- where a click on drawn text is in its Markdown ----------
 
-/// A piece of text as it was drawn and the Markdown it shows: `len` bytes that begin at the
-/// address `src`, inside the text of the note.
+/// A piece of text as it was drawn and the Markdown it shows (`live::Piece`).
 pub struct Hit {
     pos: egui::Pos2,
     galley: std::sync::Arc<egui::Galley>,
-    src: usize,
-    len: usize,
+    piece: live::Piece,
 }
 
 thread_local! {
@@ -354,18 +353,12 @@ fn hit_count() -> usize {
 /// The pieces noted since there were `from` of them were drawn from `copy`, a copy of the
 /// Markdown at `src`: they show that Markdown.
 fn rebase_hits(from: usize, copy: &str, src: &str) {
-    let (a, to) = (copy.as_ptr() as usize, src.as_ptr() as usize);
-    HITS.with(|h| {
-        for hit in h.borrow_mut().iter_mut().flatten().skip(from).filter(|hit| (a..=a + copy.len()).contains(&hit.src)) {
-            hit.src = to + (hit.src - a);
-        }
-    });
+    HITS.with(|h| h.borrow_mut().iter_mut().flatten().skip(from).for_each(|hit| hit.piece.rebase(copy, src)));
 }
 
 /// The character of `block` (a piece of the note's text) that the drawn text nearest to
 /// `at` shows; none where nothing that was drawn shows text of the block.
 pub fn hit_at(hits: &[Hit], at: egui::Pos2, block: &str) -> Option<usize> {
-    let base = block.as_ptr() as usize;
     // the row first (pieces of one row differ a little in height), then the place along it
     let dist = |h: &Hit| {
         let rows = h.galley.rows.iter().map(|r| {
@@ -375,20 +368,16 @@ pub fn hit_at(hits: &[Hit], at: egui::Pos2, block: &str) -> Option<usize> {
         });
         rows.fold((f32::INFINITY, f32::INFINITY), |a, b| if b < a { b } else { a })
     };
-    let h = hits.iter().filter(|h| (base..=base + block.len()).contains(&h.src)).min_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal))?;
-    let off = h.src - base;
-    let shown = block.get(off..off + h.len)?;
-    let chars = h.galley.cursor_from_pos(at - h.pos).index.0;
-    let bytes = shown.char_indices().nth(chars).map_or(shown.len(), |(i, _)| i);
-    Some(block[..off + bytes].chars().count())
+    let h = hits.iter().filter(|h| h.piece.offset(block).is_some()).min_by(|a, b| dist(a).partial_cmp(&dist(b)).unwrap_or(std::cmp::Ordering::Equal))?;
+    h.piece.cursor(block, h.galley.cursor_from_pos(at - h.pos).index.0)
 }
 
 /// A label that shows the Markdown `src`, noted as such while hits are recorded.
 fn lbl(ui: &mut egui::Ui, label: egui::Label, src: &str) -> egui::Response {
-    lbl_at(ui, label, src.as_ptr() as usize, src.len())
+    lbl_at(ui, label, live::Piece::of(src))
 }
 
-fn lbl_at(ui: &mut egui::Ui, label: egui::Label, src: usize, len: usize) -> egui::Response {
+fn lbl_at(ui: &mut egui::Ui, label: egui::Label, piece: live::Piece) -> egui::Response {
     if HITS.with(|h| h.borrow().is_none()) {
         return ui.add(label);
     }
@@ -400,7 +389,7 @@ fn lbl_at(ui: &mut egui::Ui, label: egui::Label, src: usize, len: usize) -> egui
     }
     HITS.with(|h| {
         if let Some(h) = h.borrow_mut().as_mut() {
-            h.push(Hit { pos, galley, src, len });
+            h.push(Hit { pos, galley, piece });
         }
     });
     r
@@ -567,7 +556,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             }
     };
     // code in its box; `src`: where it is written in the note (none: not as it is shown)
-    let code_box = |ui: &mut egui::Ui, lang: &str, code: String, src: Option<(usize, usize)>| {
+    let code_box = |ui: &mut egui::Ui, lang: &str, code: String, src: Option<live::Piece>| {
         egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if !lang.is_empty() {
@@ -575,7 +564,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             }
             let label = egui::Label::new(RichText::new(code).monospace().size(size * 0.88));
             match src {
-                Some((src, len)) => drop(lbl_at(ui, label, src, len)),
+                Some(piece) => drop(lbl_at(ui, label, piece)),
                 None => drop(ui.add(label)),
             }
         });
@@ -633,7 +622,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
             }
             Kind::Code { lang, lines: code } => {
                 // (the lines of a note follow each other in its text, a line break between them)
-                let src = (code.first().map_or(0, |l| l.as_ptr() as usize), code.iter().map(|l| l.len() + 1).sum::<usize>().saturating_sub(1));
+                let src = live::Piece { src: code.first().map_or(0, |l| l.as_ptr() as usize), len: code.iter().map(|l| l.len() + 1).sum::<usize>().saturating_sub(1) };
                 code_box(ui, lang, code.join("\n"), Some(src));
             }
             Kind::Math(src) => {

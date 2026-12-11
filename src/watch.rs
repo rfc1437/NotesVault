@@ -392,13 +392,10 @@ impl App {
     /// the note at `rel`: to the lines it moved to, else it shows what stands in its place.
     pub(crate) fn follow_edit(&mut self, rel: &Path, text: &str) {
         let Some((r, s, c)) = self.live_edit.clone().filter(|(r, ..)| r == rel) else { return };
-        let new: Vec<&str> = text.split('\n').collect();
-        let block: Vec<&str> = self.edit_buf.split('\n').collect();
-        let at = if new.get(s..s + c) == Some(&block[..]) { Some(s) } else { (0..new.len()).find(|&i| new.get(i..i + c) == Some(&block[..])) };
-        match at {
-            Some(i) => self.live_edit = Some((r, i, c)),
-            None if s < new.len() => self.edit_buf = new[s..(s + c).min(new.len())].join("\n"),
-            None => self.live_edit = None,
+        match md::live::Edit::new(s, c).follow(&self.edit_buf, text) {
+            md::live::Follow::Moved(e) => self.live_edit = Some((r, e.start, e.count)),
+            md::live::Follow::Shows(buf) => self.edit_buf = buf,
+            md::live::Follow::Gone => self.live_edit = None,
         }
     }
 

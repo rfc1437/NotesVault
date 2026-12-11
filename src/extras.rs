@@ -109,22 +109,12 @@ impl App {
                     let fw = (ui.available_width() - 190.0).clamp(100.0, 260.0);
                     ui.add(egui::TextEdit::singleline(&mut fb.repl).hint_text(crate::i18n::tr("Replace with…")).desired_width(fw));
                     if ui.add_enabled(!ranges.is_empty(), egui::Button::new(crate::i18n::tr("Replace"))).clicked() {
-                        let (a, b) = ranges[fb.cur.min(ranges.len() - 1)];
-                        let mut t = text.clone();
-                        t.replace_range(a..b, &fb.repl);
-                        new_text = Some(t);
+                        let at = fb.cur.min(ranges.len() - 1);
+                        new_text = Some(md::find_replace(&text, &ranges[at..=at], &fb.repl));
                         go = Some(0);
                     }
                     if ui.add_enabled(!ranges.is_empty(), egui::Button::new(crate::i18n::tr("Replace all"))).clicked() {
-                        let mut t = String::new();
-                        let mut at = 0;
-                        for (a, b) in &ranges {
-                            t.push_str(&text[at..*a]);
-                            t.push_str(&fb.repl);
-                            at = *b;
-                        }
-                        t.push_str(&text[at..]);
-                        new_text = Some(t);
+                        new_text = Some(md::find_replace(&text, &ranges, &fb.repl));
                     }
                 });
             }
@@ -135,8 +125,7 @@ impl App {
             self.set_text(rel, t);
         }
         if let (Some(step), false) = (go, ranges.is_empty()) {
-            let n = ranges.len() as isize;
-            fb.cur = ((fb.cur.min(ranges.len() - 1) as isize + step).rem_euclid(n)) as usize;
+            fb.cur = md::find_step(fb.cur, ranges.len(), step);
             let (a, b) = ranges[fb.cur];
             self.scroll_to = Some(text[..a].matches('\n').count());
             if mode == Mode::Source {
