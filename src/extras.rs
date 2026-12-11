@@ -167,7 +167,7 @@ impl App {
             self.devtools = open;
         }
         if self.release_notes {
-            let m = egui::Modal::new(Id::new("release_notes")).show(ctx, |ui| {
+            let m = egui::Modal::new(Id::unique("release_notes")).show(ctx, |ui| {
                 ui.set_width(480.0);
                 ui.label(bold(RichText::new(crate::i18n::tr("Release Notes")).size(18.0)));
                 ui.add_space(8.0);
@@ -197,7 +197,7 @@ impl App {
                 md::THEMES[self.theme],
                 if self.dark { "dark" } else { "light" },
             );
-            let m = egui::Modal::new(Id::new("debug_info")).show(ctx, |ui| {
+            let m = egui::Modal::new(Id::unique("debug_info")).show(ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(bold(RichText::new(crate::i18n::tr("Debug info")).size(18.0)));
                 ui.add_space(8.0);
@@ -240,7 +240,7 @@ impl App {
         k = k.min(slides.len() - 1);
         let screen = ctx.content_rect();
         let vault = self.core.vault.folder().map(Path::to_path_buf).unwrap_or_default();
-        egui::Area::new(Id::new("slides")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+        egui::Area::new(Id::unique("slides")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(rect, 0.0, p.bg);
             let inner = rect.shrink2(Vec2::new(rect.width() * 0.1, rect.height() * 0.09));
@@ -253,7 +253,7 @@ impl App {
             md::render(&mut cui, &ls, 1, &rx, &mut vec![]);
             ui.painter().text(rect.right_bottom() - Vec2::new(24.0, 20.0), Align2::RIGHT_BOTTOM, format!("{} / {}", k + 1, slides.len()), FontId::proportional(14.0), p.muted);
             let xr = Rect::from_min_size(rect.right_top() + Vec2::new(-44.0, 16.0), Vec2::splat(28.0));
-            let x = ui.interact(xr, Id::new("slides-x"), Sense::click());
+            let x = ui.interact(xr, Id::unique("slides-x"), Sense::click());
             icons::draw(ui.painter(), xr.shrink(6.0), "close", if x.hovered() { p.text } else { p.muted });
             if x.on_hover_text(crate::i18n::tr("End presentation (Esc)")).clicked() {
                 close = true;
@@ -683,7 +683,7 @@ impl App {
     pub(crate) fn link_choice_ui(&mut self, ctx: &egui::Context, p: &Pal) {
         let Some((uri, dirs)) = self.link_choices.first().cloned() else { return };
         let mut picked = None;
-        egui::Area::new(Id::new("linkchoice")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new(Id::unique("linkchoice")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.accent)).corner_radius(8.0).inner_margin(12.0).show(ui, |ui| {
                 ui.set_max_width(520.0);
                 ui.label(crate::i18n::tr("Several vaults have the name this link gives. Which one is meant?"));
@@ -1013,7 +1013,7 @@ mod tests {
         assert!(cmds.contains(&egui::ViewportCommand::CancelClose));
         assert!(app.quit_ask && app.manage);
         run(&mut app, vec![], false);
-        let area = |id: &str| ctx.memory(|m| m.area_rect(Id::new(id)));
+        let area = |id: &str| ctx.memory(|m| m.area_rect(Id::unique(id)));
         assert!(area("error").is_some(), "the reason is not shown");
         let quit = area("quit").expect("the question is not shown");
 
@@ -1081,7 +1081,7 @@ mod tests {
             assert!(app.quit_ask && app.quit_settings.is_some() && !app.quit_anyway);
             assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")), "{:?}", app.shown_error());
             run(&mut app, false);
-            assert!(ctx.memory(|m| m.area_rect(Id::new("quit"))).is_some(), "the question is not shown");
+            assert!(ctx.memory(|m| m.area_rect(Id::unique("quit"))).is_some(), "the question is not shown");
             // the edit is saved all the same
             assert_eq!(fs::read_to_string(vault.join("N.md")).unwrap(), "typed");
             assert!(!data.join("settings.json").exists());

@@ -236,7 +236,7 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
     let hovered = resp.hover_pos().and_then(|m| hit(&spots, m - rect.left_top())).map(|(i, head)| (pins[i].0, rect.left_top() + head));
     if let Some((row, at)) = hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        egui::Area::new(egui::Id::new(("pin", row))).order(egui::Order::Tooltip).fixed_pos(at + Vec2::new(12.0, -10.0)).show(ui.ctx(), |ui| {
+        egui::Area::new(egui::Id::unique(("pin", row))).order(egui::Order::Tooltip).fixed_pos(at + Vec2::new(12.0, -10.0)).show(ui.ctx(), |ui| {
             egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
                 ui.label(bold(RichText::new(&ix.rows[row].basename).size(14.0)));
                 for c in view.order.iter().filter(|c| *c != "file.name" && **c != cprop) {
@@ -260,11 +260,11 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
     let zout = zin.translate(Vec2::new(0.0, 30.0));
     btn(&painter, zin, "+");
     btn(&painter, zout, "−");
-    if ui.interact(zin, ui.id().with("zin"), Sense::click()).clicked() {
+    if ui.interact(zin, ui.scope_id().with("zin"), Sense::click()).clicked() {
         st.zoom = (st.zoom + 1.0).min(max_z);
         st.auto = None;
     }
-    if ui.interact(zout, ui.id().with("zout"), Sense::click()).clicked() {
+    if ui.interact(zout, ui.scope_id().with("zout"), Sense::click()).clicked() {
         st.zoom = (st.zoom - 1.0).max(min_z);
         st.auto = None;
     }

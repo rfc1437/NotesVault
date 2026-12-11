@@ -394,7 +394,7 @@ fn lbl_at(ui: &mut egui::Ui, label: egui::Label, src: usize, len: usize) -> egui
     }
     // (as `Label::ui` draws one that is not selectable, which no text is while a block opens)
     let (pos, galley, r) = label.layout_in_ui(ui);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), galley.text()));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text()));
     if ui.is_rect_visible(r.rect) {
         ui.painter().add(egui::epaint::TextShape::new(pos, galley.clone(), ui.visuals().text_color()));
     }
@@ -529,7 +529,7 @@ pub fn inline_styled(ui: &mut egui::Ui, s: &str, size: f32, strong: bool, done: 
 fn fold_arrow(ui: &mut egui::Ui, row: egui::Rect, line: usize, folded: bool, rx: &Rx, out: &mut Vec<Click>) {
     let first_line_h = if heading(rx.lines.get(line).unwrap_or(&"")).is_some() { row.height().min(rx.size * 2.6) } else { rx.size * 1.5 };
     let r = egui::Rect::from_center_size(egui::pos2(row.left() - 14.0, row.top() + first_line_h / 2.0), Vec2::splat(16.0));
-    let resp = ui.interact(r, ui.id().with(("fold", line, rx.depth)), Sense::click());
+    let resp = ui.interact(r, ui.scope_id().with(("fold", line, rx.depth)), Sense::click());
     let zone = egui::Rect::from_min_max(egui::pos2(row.left() - 26.0, row.top()), row.max);
     if folded || resp.hovered() || ui.rect_contains_pointer(zone) {
         crate::icons::draw(ui.painter(), r, if folded { "chev-right" } else { "chev-down" }, if resp.hovered() { rx.p.text } else { rx.p.faint });
@@ -784,7 +784,7 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 let r = ui.label(bold(RichText::new(title).size(size).color(p.accent)));
                 if !body.is_empty() && rx.depth == 0 {
                     let ar = egui::Rect::from_min_size(egui::pos2(r.rect.right() + 6.0, r.rect.center().y - 8.0), Vec2::splat(16.0));
-                    let resp = ui.interact(ar, ui.id().with(("callout", li)), Sense::click());
+                    let resp = ui.interact(ar, ui.scope_id().with(("callout", li)), Sense::click());
                     crate::icons::draw(ui.painter(), ar, if closed { "chev-right" } else { "chev-down" }, p.accent);
                     if resp.clicked() {
                         out.push(Click::Fold(li));

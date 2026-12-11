@@ -21,7 +21,7 @@ pub(crate) struct VaultPrefsForm {
 
 /// The name egui knows the password field of the vault preferences by, at their opening `n`.
 fn own_secret_field(n: u64) -> Id {
-    Id::new(("vault prefs secret", n))
+    Id::unique(("vault prefs secret", n))
 }
 
 impl App {
@@ -58,7 +58,7 @@ impl App {
         let host = if self.core.vault.root.as_ref() == Some(&form.vault) { self.core.git_remote_host() } else { form.host.clone() };
         let own = self.core.vault_signin(&form.vault);
         let (mut sign_in, mut forget, mut close) = (false, false, false);
-        let modal = egui::Modal::new(Id::new("vault prefs")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("vault prefs")).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.label(bold(RichText::new(tr("Preferences of “{}”").replace("{}", &vault_name(&form.vault))).size(17.0)));
             ui.label(RichText::new(form.vault.display().to_string()).size(12.5).color(p.muted));
@@ -96,7 +96,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.add(egui::Label::new(RichText::new(tr(notes_core::git::sign_in_hint(host))).size(12.5).color(p.muted)).wrap());
                 ui.add_space(4.0);
-                ui.add(egui::TextEdit::singleline(&mut form.user).id(Id::new(("vault prefs name", form.opening))).hint_text(tr("User name (may stay empty with a token)")).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut form.user).id(Id::unique(("vault prefs name", form.opening))).hint_text(tr("User name (may stay empty with a token)")).desired_width(f32::INFINITY));
                 ui.add(egui::TextEdit::singleline(&mut form.secret).id(own_secret_field(form.opening)).password(true).hint_text(tr("Password or token")).desired_width(f32::INFINITY));
                 ui.add_space(4.0);
                 sign_in = ui.add_enabled(!busy && !form.secret.is_empty(), egui::Button::new(tr("Sign in for this vault"))).clicked();
@@ -222,7 +222,7 @@ impl App {
                     if let Some(menu) = menu_at {
                         beside.max.x = beside.max.x.min(menu.left());
                     }
-                    let resp = ui.interact(beside, Id::new(("vaultrow", &v)), Sense::click());
+                    let resp = ui.interact(beside, Id::unique(("vaultrow", &v)), Sense::click());
                     if resp.hovered() && !current {
                         ui.painter().rect_stroke(row.response.rect, 6.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                     }
@@ -238,7 +238,7 @@ impl App {
                 // close button in the top-right corner
                 let full = ui.max_rect();
                 let r = Rect::from_min_size(Pos2::new(full.right() - 44.0, full.top() + 12.0), Vec2::splat(28.0));
-                let resp = ui.interact(r, Id::new("closemanager"), Sense::click()).on_hover_text(crate::i18n::tr("Back to vault"));
+                let resp = ui.interact(r, Id::unique("closemanager"), Sense::click()).on_hover_text(crate::i18n::tr("Back to vault"));
                 if resp.hovered() {
                     ui.painter().rect_filled(r, 5.0, p.hover);
                 }

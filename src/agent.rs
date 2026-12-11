@@ -302,7 +302,7 @@ impl App {
                     }
                 });
             }
-            let id = Id::new(("agent field", wide));
+            let id = Id::unique(("agent field", wide));
             let focused = ui.memory(|m| m.has_focus(id));
             // what the end of the field completes: commands after `/`, notes after `@`
             let names: Vec<(String, String)> = match completing(&st.input) {
@@ -497,7 +497,7 @@ impl App {
                                 ui.label(bold(RichText::new(&q.text).size(size)));
                                 ui.horizontal_wrapped(|ui| {
                                     if q.options.is_empty() {
-                                        let id = ui.id().with(("agent answer", &q.text));
+                                        let id = ui.scope_id().with(("agent answer", &q.text));
                                         let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| q.default.clone());
                                         let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
                                         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

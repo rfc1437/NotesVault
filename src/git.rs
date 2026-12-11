@@ -155,7 +155,7 @@ impl GitUi {
 
 /// The name egui knows the password field of the sign-in dialog by, at its opening `n`.
 fn secret_field(n: u64) -> Id {
-    Id::new(("git sign in secret", n))
+    Id::unique(("git sign in secret", n))
 }
 
 /// How high a row of the list of changed files is.
@@ -231,7 +231,7 @@ impl App {
         let doing = self.core.git_doing();
         let Some(form) = &mut self.git_ui.sign_in else { return };
         let (mut go, mut leave) = (false, false);
-        let modal = egui::Modal::new(Id::new("git sign in")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("git sign in")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(bold(RichText::new(tr("Sign in to {}").replace("{}", &form.host)).size(17.0)));
             ui.add_space(8.0);
@@ -241,7 +241,7 @@ impl App {
             }
             ui.label(tr(notes_core::git::sign_in_hint(&form.host)));
             ui.add_space(8.0);
-            let user = ui.add(egui::TextEdit::singleline(&mut form.user).id(Id::new(("git sign in name", form.opening))).hint_text(tr("User name (may stay empty with a token)")).desired_width(f32::INFINITY));
+            let user = ui.add(egui::TextEdit::singleline(&mut form.user).id(Id::unique(("git sign in name", form.opening))).hint_text(tr("User name (may stay empty with a token)")).desired_width(f32::INFINITY));
             let secret = ui.add(egui::TextEdit::singleline(&mut form.secret).id(secret_field(form.opening)).password(true).hint_text(tr("Password or token")).desired_width(f32::INFINITY));
             if std::mem::take(&mut form.focus) {
                 user.request_focus();
@@ -277,7 +277,7 @@ impl App {
         let Some((title, detail)) = self.git_ui.problem.clone() else { return };
         let ready = self.core.agent.as_ref().is_some_and(|agent| agent.ready());
         let mut over = false;
-        let modal = egui::Modal::new(Id::new("git problem")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("git problem")).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.label(bold(RichText::new(&title).size(17.0)));
             ui.add_space(8.0);
@@ -334,7 +334,7 @@ impl App {
         let ready = help == notes_core::git::Help::Ready;
         let can = ready && !conflicts.files.is_empty();
         let (mut over, mut abort) = (false, false);
-        let modal = egui::Modal::new(Id::new("git conflicts")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("git conflicts")).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.label(bold(RichText::new(tr("Merge conflicts")).size(17.0)));
             ui.add_space(8.0);
@@ -382,7 +382,7 @@ impl App {
             (self.git_ui.abort, self.git_ui.abort_of) = (false, None);
             return;
         }
-        let modal = egui::Modal::new(Id::new("abort merge")).show(ctx, |ui| {
+        let modal = egui::Modal::new(Id::unique("abort merge")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(bold(RichText::new(tr("Abort the merge?")).size(17.0)));
             ui.add_space(8.0);
@@ -477,7 +477,7 @@ impl App {
         // Every line is one row, and only the rows in sight are laid out. A long line is
         // scrolled to, as in a text file: as far as the widest line that was laid out
         // reaches, by its real width (kept from frame to frame for this comparison).
-        let id = ui.id().with(("diff", rel, rev, split, held.stamp));
+        let id = ui.scope_id().with(("diff", rel, rev, split, held.stamp));
         if !split {
             let wide: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(0.0);
             let mut widest = wide;
@@ -512,8 +512,8 @@ impl App {
                         widest = widest.max(split_row(&painter, r, diff, diff.split()[k], removed, &look));
                     }
                 });
-                if (scrolled.state.offset().y - down).abs() > 0.5 {
-                    moved = Some(scrolled.state.offset().y);
+                if (scrolled.state.clamped_offset().y - down).abs() > 0.5 {
+                    moved = Some(scrolled.state.clamped_offset().y);
                 }
                 if widest > wide {
                     half.data_mut(|d| d.insert_temp(side, widest));
@@ -847,7 +847,7 @@ impl App {
         // sidebar shows, until a commit took it. (Where the field is empty, a
         // message the agent suggests is put into it here.)
         ui.add_space(6.0);
-        let field = ui.add(egui::TextEdit::multiline(&mut form.message).id(Id::new(("git message", form.field))).hint_text(tr("Commit message")).desired_rows(3).desired_width(f32::INFINITY));
+        let field = ui.add(egui::TextEdit::multiline(&mut form.message).id(Id::unique(("git message", form.field))).hint_text(tr("Commit message")).desired_rows(3).desired_width(f32::INFINITY));
         if std::mem::take(&mut form.focus) && form.remote.is_none() {
             field.request_focus();
         }
@@ -956,7 +956,7 @@ fn change_row(ui: &mut egui::Ui, change: &FileChange, p: &Pal) -> egui::Response
 fn resolve_button(ui: &mut egui::Ui, row: Rect, change: &FileChange, ready: bool, p: &Pal) -> bool {
     let text = ui.painter().layout_no_wrap(crate::i18n::tr("Mark resolved").to_string(), FontId::proportional(12.0), if ready { p.text } else { p.faint });
     let r = Rect::from_min_max(Pos2::new(row.right() - text.size().x - 14.0, row.top() + 3.0), Pos2::new(row.right() - 2.0, row.bottom() - 3.0));
-    let resp = ui.interact(r, ui.id().with(("resolve", &change.rel)), Sense::click());
+    let resp = ui.interact(r, ui.scope_id().with(("resolve", &change.rel)), Sense::click());
     ui.painter().rect(r, 5.0, if resp.hovered() && ready { p.hover } else { p.side }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     ui.painter().galley(r.center() - text.size() / 2.0, text, p.text);
     resp.clicked() && ready

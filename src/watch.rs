@@ -349,7 +349,7 @@ impl App {
     /// in its turn, that the vault is not watched: no other message takes its place.
     pub(crate) fn error_ui(&mut self, ctx: &egui::Context, p: &Pal) {
         let Some(msg) = self.shown_error() else { return };
-        egui::Area::new(Id::new("error")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+        egui::Area::new(Id::unique("error")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.accent)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
                 ui.set_max_width(380.0);
                 ui.label(msg);
@@ -436,7 +436,7 @@ impl App {
         let Some(rel) = self.core.vault.conflicts().first().cloned() else { return };
         let tr = crate::i18n::tr;
         let mut choice = None;
-        egui::Modal::new(Id::new("conflict")).show(ctx, |ui| {
+        egui::Modal::new(Id::unique("conflict")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(bold(RichText::new(tr("File changed on disk")).size(17.0)));
             ui.add_space(8.0);
@@ -509,7 +509,7 @@ impl App {
         let said = loss.sessions.then(said_lost);
         let settings = self.quit_settings.as_ref().map(|e| format!("{} ({e})", tr("The settings and the open tabs could not be saved. Quitting now loses the changes to them.")));
         let armed = self.answers(ctx, &seen, &loss);
-        egui::Modal::new(Id::new("quit")).show(ctx, |ui| {
+        egui::Modal::new(Id::unique("quit")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(bold(RichText::new(title).size(17.0)));
             ui.add_space(8.0);

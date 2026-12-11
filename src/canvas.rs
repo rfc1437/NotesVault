@@ -270,7 +270,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
         }
 
         // interaction (registered after the background, so cards win)
-        let resp = ui.interact(if n.kind == "group" { Rect::from_min_size(r.min, Vec2::new(r.width(), 28.0 * z)) } else { r }, Id::new(("cnode", &n.id)), Sense::click_and_drag());
+        let resp = ui.interact(if n.kind == "group" { Rect::from_min_size(r.min, Vec2::new(r.width(), 28.0 * z)) } else { r }, Id::unique(("cnode", &n.id)), Sense::click_and_drag());
         if resp.clicked() || resp.drag_started() {
             v.sel = Some(n.id.clone());
             if v.editing.as_ref() != Some(&n.id) {
@@ -337,7 +337,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                 job.wrap.max_width = wrap;
                 ui.fonts_mut(|f| f.layout_job(job))
             };
-            let te = cui.add(egui::TextEdit::multiline(&mut t).id(Id::new(("cedit", &n.id))).frame(egui::Frame::NONE).desired_width(inner.width()).layouter(&mut lay));
+            let te = cui.add(egui::TextEdit::multiline(&mut t).id(Id::unique(("cedit", &n.id))).frame(egui::Frame::NONE).desired_width(inner.width()).layouter(&mut lay));
             if !te.has_focus() && !te.lost_focus() {
                 te.request_focus();
             }
@@ -359,7 +359,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
         // resize handle
         if selected {
             let hr = Rect::from_center_size(r.right_bottom() - Vec2::splat(4.0), Vec2::splat(14.0));
-            let h = ui.interact(hr, Id::new(("cresize", &n.id)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+            let h = ui.interact(hr, Id::unique(("cresize", &n.id)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
             painter.line_segment([hr.center() + Vec2::new(-5.0, 3.0), hr.center() + Vec2::new(3.0, -5.0)], Stroke::new(1.5, p.muted));
             if h.dragged() {
                 let d = h.drag_delta() / z;
@@ -375,7 +375,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
             for s in SIDES {
                 let c = side_pt(r, s);
                 let hr = Rect::from_center_size(c, Vec2::splat(14.0));
-                let h = ui.interact(hr, Id::new(("clink", &n.id, s)), Sense::drag());
+                let h = ui.interact(hr, Id::unique(("clink", &n.id, s)), Sense::drag());
                 painter.circle(c, if h.hovered() { 6.0 } else { 4.5 }, p.bg, Stroke::new(1.5, p.accent));
                 if h.drag_started() {
                     v.linking = Some((n.id.clone(), s));

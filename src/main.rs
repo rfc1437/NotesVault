@@ -1,5 +1,4 @@
 // A fast, local-first Markdown notes app: a vault is a plain folder of .md files.
-#![allow(deprecated)]
 // A GUI program on Windows: no console window next to the app window. Debug builds keep the
 // console so panics and prints stay visible while developing.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -1204,7 +1203,7 @@ impl App {
                 self.doc_n
             }
         };
-        Id::new((kind, doc, self.view_key(ctx)))
+        Id::unique((kind, doc, self.view_key(ctx)))
     }
 
     /// The selected text of the open editor, as a byte range of the note.
@@ -1212,7 +1211,7 @@ impl App {
         let rel = self.current()?;
         // (a note without a number had no editor yet)
         let doc = *self.doc_ids.get(&rel)?;
-        let id = |kind: &str| Id::new((kind, doc, self.view_key(ctx)));
+        let id = |kind: &str| Id::unique((kind, doc, self.view_key(ctx)));
         let text = &self.core.vault.note(&rel)?.text;
         let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
         let range = |id: Id| egui::TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range()).map(|r| (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0)));
@@ -2196,7 +2195,7 @@ impl App {
 
     fn settings_ui(&mut self, ctx: &egui::Context, p: &Pal, acts: &mut Vec<Act>) {
         const PAGES: [&str; 9] = ["Editor", "Appearance", "Files & links", "Templates", "Vault", "Hotkeys", "File recovery", "AI agent", "Git"];
-        let m = egui::Modal::new(Id::new("settings")).show(ctx, |ui| {
+        let m = egui::Modal::new(Id::unique("settings")).show(ctx, |ui| {
             // (as large as its fullest page needs, the agent's, and no larger than the window)
             let room = ctx.content_rect().size();
             ui.set_width(SETTINGS_SIZE.x.min(room.x - 60.0).max(480.0));

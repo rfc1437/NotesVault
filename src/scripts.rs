@@ -119,7 +119,7 @@ impl App {
                     let answer = |acts: &mut Vec<Act>, answer: String| cmd(acts, Command::AnswerScript { rel: rel.to_path_buf(), answer });
                     if q.options.is_empty() {
                         // (the text typed so far is this question's: another one starts with its own default)
-                        let id = ui.id().with(("script answer", rel, &q.text, self.core.ws.active));
+                        let id = ui.scope_id().with(("script answer", rel, &q.text, self.core.ws.active));
                         let typed = ui.data_mut(|d| d.get_temp::<String>(id));
                         // (the field has the keys when the question comes up, and is left like any other)
                         let fresh = typed.is_none();

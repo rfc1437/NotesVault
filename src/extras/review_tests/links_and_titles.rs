@@ -40,7 +40,7 @@ impl Window {
         self.run(app, vec![]);
         let found = self.run(app, vec![]);
         // the question about a link lies over the window: what it offers is what is clicked
-        let over = self.ctx.memory(|m| m.area_rect(Id::new("linkchoice"))).filter(|r| found.iter().any(|(t, at)| t == label && r.contains_rect(*at)));
+        let over = self.ctx.memory(|m| m.area_rect(Id::unique("linkchoice"))).filter(|r| found.iter().any(|(t, at)| t == label && r.contains_rect(*at)));
         let largest = found.iter().filter(|(t, at)| t == label && over.is_none_or(|r| r.contains_rect(*at))).max_by(|a, b| a.1.area().total_cmp(&b.1.area()));
         let pos = largest.unwrap_or_else(|| panic!("“{label}” is not shown")).1.center();
         self.click(app, pos);
@@ -63,7 +63,7 @@ impl Window {
     }
 
     pub(super) fn shows(&self, area: &str) -> bool {
-        self.ctx.memory(|m| m.area_rect(Id::new(area))).is_some()
+        self.ctx.memory(|m| m.area_rect(Id::unique(area))).is_some()
     }
 }
 

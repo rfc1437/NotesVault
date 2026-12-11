@@ -386,7 +386,7 @@ mod tests {
                 input.events.push(egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
             }
             let mut out = ctx.run_ui(input, |ui| {
-                editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &names, &mut ac, frame == 0, None, &mut None);
+                editor(ui, Id::unique("t"), &mut text, 1, 14.0, &p, &names, &mut ac, frame == 0, None, &mut None);
             });
             out.textures_delta.clear();
         }
@@ -403,7 +403,7 @@ mod tests {
                 input.events.push(egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
             }
             let mut out = ctx.run_ui(input, |ui| {
-                editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, names, &mut ac, frame == 0, None, &mut None);
+                editor(ui, Id::unique("t"), &mut text, 1, 14.0, &p, names, &mut ac, frame == 0, None, &mut None);
             });
             out.textures_delta.clear();
         }
@@ -431,7 +431,7 @@ mod tests {
             // a menu entry was picked: it applies to the text selected before the right-click
             let mut op = (frame == 6).then_some(EditOp::Wrap("**", "**"));
             let mut out = ctx.run_ui(input, |ui| {
-                let (r, _) = editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut op);
+                let (r, _) = editor(ui, Id::unique("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut op);
                 open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
                 focused = r.has_focus();
             });
@@ -461,7 +461,7 @@ mod tests {
             }
             let mut op = (frame == 5).then_some(EditOp::Wrap("**", "**"));
             let mut out = ctx.run_ui(input, |ui| {
-                let (r, _) = editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut op);
+                let (r, _) = editor(ui, Id::unique("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut op);
                 assert!(!r.lost_focus(), "frame {frame}");
             });
             out.textures_delta.clear();
@@ -485,7 +485,7 @@ mod tests {
                     input.events.push(ev.clone());
                 }
                 let mut out = ctx.run_ui(input, |ui| {
-                    editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
+                    editor(ui, Id::unique("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
                 });
                 out.textures_delta.clear();
             }
@@ -513,7 +513,7 @@ mod tests {
                     input.events.push(evs[(frame - 4) / 2].clone());
                 }
                 let mut out = ctx.run_ui(input, |ui| {
-                    editor(ui, Id::new("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
+                    editor(ui, Id::unique("t"), &mut text, 1, 14.0, &p, &[], &mut ac, frame == 0, None, &mut None);
                 });
                 for c in &out.platform_output.commands {
                     if let egui::OutputCommand::CopyText(t) = c {

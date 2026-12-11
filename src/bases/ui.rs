@@ -438,7 +438,7 @@ fn grouped(ui: &mut egui::Ui, res: &Results, st: &mut BaseUi, p: &Pal, mut each:
                     ui.label(RichText::new(s).size(12.5).color(p.muted));
                 }
             });
-            if ui.interact(r.response.rect, Id::new(("grp", gi, &g.label)), Sense::click()).clicked()
+            if ui.interact(r.response.rect, Id::unique(("grp", gi, &g.label)), Sense::click()).clicked()
                 && !st.collapsed.remove(&g.label) {
                     st.collapsed.insert(g.label.clone());
                 }
@@ -949,7 +949,7 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                         // cell selection: click, shift-click extends
                         ui.style_mut().interaction.selectable_labels = false;
                         let cell_rect = ui.max_rect();
-                        let hit = ui.interact(cell_rect, ui.id().with(("cell", orow.row, ci)), Sense::click());
+                        let hit = ui.interact(cell_rect, ui.scope_id().with(("cell", orow.row, ci)), Sense::click());
                         if let Some(((r0, c0), (r1, c1), cur)) = sel {
                             if (r0..=r1).contains(&ri) && (c0..=c1).contains(&ci) {
                                 ui.painter().rect_filled(cell_rect, 0.0, p.accent.gamma_multiply(0.16));
@@ -980,7 +980,7 @@ fn table(ui: &mut egui::Ui, base: &mut Base, vi: usize, gi: usize, g: &Group, re
                             && !editor_shown && *ep == row.rel && ek == k && st.edit_group == g.label {
                                 editor_shown = true;
                                 // its own id: the focus stays with it when the row moves
-                                let te = ui.add(egui::TextEdit::singleline(buf).id(Id::new(("base-cell-edit", &g.label, &row.rel, k))).desired_width(f32::INFINITY));
+                                let te = ui.add(egui::TextEdit::singleline(buf).id(Id::unique(("base-cell-edit", &g.label, &row.rel, k))).desired_width(f32::INFINITY));
                                 if !te.has_focus() && !te.lost_focus() {
                                     te.request_focus();
                                 }
@@ -1393,7 +1393,7 @@ fn card(ui: &mut egui::Ui, base: &Base, view: &View, cols: &[String], orow: &Out
             });
         }))
         .response;
-    if ui.interact(r.rect, Id::new(("card", orow.row)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if ui.interact(r.rect, Id::unique(("card", orow.row)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         out.push(Out::Open(row.rel.clone(), false));
     }
 }
@@ -1504,7 +1504,7 @@ fn kanban(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index
                             if embedded {
                                 card(ui, base, view, &cols, orow, ix, 250.0, p, out);
                             } else {
-                                ui.dnd_drag_source(Id::new(("kcard", gi, orow.row)), orow.row, |ui| card(ui, base, view, &cols, orow, ix, 250.0, p, out));
+                                ui.dnd_drag_source(Id::unique(("kcard", gi, orow.row)), orow.row, |ui| card(ui, base, view, &cols, orow, ix, 250.0, p, out));
                             }
                         });
                         ui.add_space(6.0);

@@ -485,7 +485,7 @@ impl eframe::App for App {
             && let Some(n) = self.core.vault.note(rel) {
                 let (words, chars) = notes_core::md::counts(&n.text);
                 let back = self.core.vault.backlinks(rel).len();
-                egui::Area::new(Id::new("status")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom()).order(egui::Order::Foreground).show(&ctx, |ui| {
+                egui::Area::new(Id::unique("status")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom()).order(egui::Order::Foreground).show(&ctx, |ui| {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
@@ -521,7 +521,7 @@ impl eframe::App for App {
         if !busy.is_empty() && !self.settings {
             // above the status bar of a note
             let up = if matches!(&tab, Tab::Note(rel) if self.core.vault.note(rel).is_some()) { 30.0 } else { 0.0 };
-            egui::Area::new(Id::new("scripts running")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom() - Vec2::new(0.0, up)).order(egui::Order::Foreground).show(&ctx, |ui| {
+            egui::Area::new(Id::unique("scripts running")).pivot(Align2::RIGHT_BOTTOM).fixed_pos(main.right_bottom() - Vec2::new(0.0, up)).order(egui::Order::Foreground).show(&ctx, |ui| {
                 egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                     for (rel, waits) in busy {
                         ui.horizontal(|ui| {
@@ -543,7 +543,7 @@ impl eframe::App for App {
 
         // the file being dragged in the tree follows the pointer
         if let (Some(src), Some(pos)) = (egui::DragAndDrop::payload::<PathBuf>(&ctx), ctx.pointer_hover_pos()) {
-            egui::Area::new(Id::new("dragging")).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(&ctx, |ui| {
+            egui::Area::new(Id::unique("dragging")).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(&ctx, |ui| {
                 egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     ui.label(src.file_name().unwrap_or_default().to_string_lossy());
                 });
@@ -555,7 +555,7 @@ impl eframe::App for App {
         // ---- delete confirmation ----
         if let Some(rel) = self.confirm_delete.clone() {
             let mut go = false;
-            let m = egui::Modal::new(Id::new("delete")).show(&ctx, |ui| {
+            let m = egui::Modal::new(Id::unique("delete")).show(&ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(bold(RichText::new(crate::i18n::tr("Delete file")).size(17.0)));
                 ui.add_space(8.0);
@@ -604,7 +604,7 @@ impl eframe::App for App {
             }
         self.info_windows(&ctx, &p);
         if self.help {
-            let m = egui::Modal::new(Id::new("help")).show(&ctx, |ui| {
+            let m = egui::Modal::new(Id::unique("help")).show(&ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(bold(RichText::new(crate::i18n::tr("Keyboard shortcuts")).size(18.0)));
                 ui.add_space(8.0);

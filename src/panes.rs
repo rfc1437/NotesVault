@@ -225,7 +225,7 @@ impl App {
             let g = ui.painter().layout_job(job);
             ui.painter().galley(Pos2::new(tr.left() + 14.0, tr.center().y - g.size().y / 2.0), g, p.text);
             let xr = Rect::from_center_size(Pos2::new(tr.right() - 16.0, tr.center().y), Vec2::splat(18.0));
-            let xresp = ui.interact(xr, Id::new(("tabclose", salt, i)), Sense::click());
+            let xresp = ui.interact(xr, Id::unique(("tabclose", salt, i)), Sense::click());
             if on || resp.hovered() || xresp.hovered() {
                 if xresp.hovered() {
                     ui.painter().rect_filled(xr, 4.0, p.hover);
@@ -273,7 +273,7 @@ impl App {
             }
             if !dropped {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                egui::Area::new(Id::new(("tabdrag", salt))).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(ui.ctx(), |ui| {
+                egui::Area::new(Id::unique(("tabdrag", salt))).order(egui::Order::Tooltip).fixed_pos(pos + Vec2::new(12.0, 6.0)).interactable(false).show(ui.ctx(), |ui| {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                         ui.label(tab_title(&self.core.ws.tabs[from].tab));
                     });
@@ -681,7 +681,7 @@ impl App {
             icons::draw(ui.painter(), Rect::from_min_size(ui.cursor().min, Vec2::splat(24.0)), "globe", p.muted);
             ui.add_space(28.0);
             // the field is the tab's as well: its cursor and undo are not those of the tab shown here before
-            let r = ui.add(egui::TextEdit::singleline(buf).id(Id::new(("webaddr", key))).hint_text(crate::i18n::tr("Search or enter a web address")).desired_width(ui.available_width() - 120.0).margin(Vec2::new(8.0, 5.0)));
+            let r = ui.add(egui::TextEdit::singleline(buf).id(Id::unique(("webaddr", key))).hint_text(crate::i18n::tr("Search or enter a web address")).desired_width(ui.available_width() - 120.0).margin(Vec2::new(8.0, 5.0)));
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 go = Some(buf.clone());
             }
@@ -1438,7 +1438,7 @@ mod tests {
     fn type_address(app: &mut App, ctx: &egui::Context, text: &str) {
         frame(app, ctx, vec![]);
         let id = app.core.ws.tabs[app.core.ws.active].id;
-        let pos = ctx.read_response(Id::new(("webaddr", id))).expect("the address field of the tab").rect.center();
+        let pos = ctx.read_response(Id::unique(("webaddr", id))).expect("the address field of the tab").rect.center();
         let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
         frame(app, ctx, vec![click(false)]);
@@ -1453,7 +1453,7 @@ mod tests {
     /// Click "Open in browser" of the shown web tab; what the system was asked to open.
     fn open_in_browser(app: &mut App, ctx: &egui::Context) -> Vec<String> {
         frame(app, ctx, vec![]);
-        let field = ctx.read_response(Id::new(("webaddr", app.core.ws.tabs[app.core.ws.active].id))).unwrap().rect;
+        let field = ctx.read_response(Id::unique(("webaddr", app.core.ws.tabs[app.core.ws.active].id))).unwrap().rect;
         let pos = Pos2::new(field.right() + 40.0, field.center().y);
         let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         frame(app, ctx, vec![egui::Event::PointerMoved(pos), click(true)]);
@@ -1601,7 +1601,7 @@ mod tests {
         app.quit_ask = false;
         // an open menu
         frame(&mut app, &ctx, vec![]);
-        egui::Popup::open_id(&ctx, Id::new("some menu"));
+        egui::Popup::open_id(&ctx, Id::unique("some menu"));
         assert!(app.web_covered(&ctx));
         egui::Popup::close_all(&ctx);
         assert!(!app.web_covered(&ctx));

@@ -89,7 +89,7 @@ impl Win {
 
     /// The row of buttons of the dialog `id`, as it is drawn now: points along it from the left.
     fn row(&self, id: &str) -> Vec<Pos2> {
-        let area = self.ctx.memory(|m| m.area_rect(Id::new(id))).unwrap_or_else(|| panic!("the dialog “{id}” is not shown"));
+        let area = self.ctx.memory(|m| m.area_rect(Id::unique(id))).unwrap_or_else(|| panic!("the dialog “{id}” is not shown"));
         (0..40).map(|i| Pos2::new(area.left() + 8.0 + i as f32 * 8.0, area.bottom() - 20.0)).collect()
     }
 

@@ -33,6 +33,9 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `f27767e` | Agent: no extra model request to classify `run_python` code |
 | `ac80335` | Agent: one automatic summary at a threshold that can be set; no session file versions |
 | `5310670` | `fs.rs`: plain two-step fallbacks for move and copy |
+| `2373cbd` | Unix-only tests compile and pass again; a damaged settings file is kept private |
+| `cdd101b` | Small items: dead code in `opencode.rs`, the key table in `TUIGAP.md`, seven `#[allow]`, `edtui` named a fork |
+| the one after | The window code uses egui's new names; `#![allow(deprecated)]` is gone |
 
 ## Simplifications that trade a guarantee for less code
 
@@ -110,15 +113,11 @@ These do not trade a guarantee. They are larger refactorings.
 
 ## Smaller items
 
-- **`#[allow]` attributes:** 13 are left. `AGENTS.md` wants the owner's consent for each.
-  - `#![allow(deprecated)]` in `src/main.rs` covers 67 uses of egui names that were renamed
-    (`Id::new` 55, `Ui::id` 9, `scroll_area::State::offset` 2, `WidgetType` 1). Removing it
-    is a migration of the window code to the new names, to be checked in the running app.
-  - 12 times `clippy::too_many_arguments`: nine drawing functions in `src/bases/ui.rs`, one
-    in `src/bases/map.rs`, two in `src/complete.rs`, and `scan` in
-    `crates/notes-core/src/note.rs`. A context struct brings most of the drawing functions
-    under the limit but not `table`, `card` and `opt_combo`. Ask the owner: keep them, or
-    refactor.
+- **`#[allow]` attributes:** 12 are left, all `clippy::too_many_arguments`: nine drawing
+  functions in `src/bases/ui.rs`, one in `src/bases/map.rs`, two in `src/complete.rs`, and
+  `scan` in `crates/notes-core/src/note.rs`. `AGENTS.md` wants the owner's consent for each.
+  A context struct brings most of the drawing functions under the limit but not `table`,
+  `card` and `opt_combo`. Ask the owner: keep them, or refactor.
 - **Vendored `libgit2-sys`** (`vendor/libgit2-sys`, 683 files): two one-line changes. Cargo
   cannot patch a crate by a diff, so the copy stays until `libgit2-sys` offers a switch for
   Schannel. Look for one at each version bump (`vendor/libgit2-sys/VENDORED.md`).
