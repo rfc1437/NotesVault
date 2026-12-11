@@ -157,7 +157,18 @@ impl Note {
     }
 }
 
-/// Read the folder `dir` of the vault at `root` into the lists. `had` holds the notes as they
+/// What a scan found of a vault (`scan`): its notes, its other files, its folders, the notes
+/// that cannot be read, and the folders that could not be listed.
+#[derive(Default)]
+pub struct Found {
+    pub notes: Vec<Note>,
+    pub files: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+    pub unreadable: Vec<PathBuf>,
+    pub blind: Vec<PathBuf>,
+}
+
+/// Read the folder `dir` of the vault at `root` into `found`. `had` holds the notes as they
 /// were read before: one whose file has the same time and length as then is taken from
 /// there, not read and worked through again. That is most of a large vault on most scans.
 ///
@@ -166,15 +177,14 @@ impl Note {
 /// link is asked where it leads; an ordinary folder is its parent's place and its name.
 ///
 /// A folder that cannot be listed whole at this moment (no permission, a disk that does not
-/// answer) is not an empty one: it is put into `blind`, and nothing of it into the lists. One
-/// that is gone is gone.
-#[allow(clippy::too_many_arguments)]
-pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<Note>, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>, unreadable: &mut Vec<PathBuf>, blind: &mut Vec<PathBuf>, had: &mut HashMap<PathBuf, Note>) {
+/// answer) is not an empty one: it is put into `found.blind`, and nothing of it into the
+/// lists. One that is gone is gone.
+pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, found: &mut Found, had: &mut HashMap<PathBuf, Note>) {
     let entries: Vec<fs::DirEntry> = match fs::read_dir(dir).and_then(|rd| rd.collect()) {
         Ok(entries) => entries,
         Err(e) => {
             if dir == root || e.kind() != std::io::ErrorKind::NotFound {
-                blind.push(dir.strip_prefix(root).unwrap().to_path_buf());
+                found.blind.push(dir.strip_prefix(root).unwrap().to_path_buf());
             }
             return;
         }
@@ -197,9 +207,9 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<N
             let real = if linked { fs::canonicalize(&p).ok() } else { above.last().map(|a| a.join(e.file_name())) };
             // ponytail: a folder linked into a loop is not shown at all; list it empty if it should be seen
             let Some(real) = real.filter(|r| !above.contains(r)) else { continue };
-            folders.push(rel);
+            found.folders.push(rel);
             above.push(real);
-            scan(root, &p, above, notes, files, folders, unreadable, blind, had);
+            scan(root, &p, above, found, had);
             above.pop();
         } else if kind.is_ok_and(|t| !t.is_file()) {
             // A named pipe, a socket, a device, also at the end of a link: no note and no
@@ -209,24 +219,24 @@ pub fn scan(root: &Path, dir: &Path, above: &mut Vec<PathBuf>, notes: &mut Vec<N
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
             let stamp = if linked { fs::metadata(&p) } else { e.metadata() }.ok().and_then(|m| Some((m.modified().ok()?, m.len())));
             match had.remove(&rel) {
-                Some(n) if n.stamp.is_some() && n.stamp == stamp => notes.push(n),
+                Some(n) if n.stamp.is_some() && n.stamp == stamp => found.notes.push(n),
                 before => {
                     // a note that cannot be read (not UTF-8, no permission) is listed, but never written
                     let text = read_text(&p);
                     let readable = text.is_ok();
                     if !readable {
-                        unreadable.push(rel.clone());
+                        found.unreadable.push(rel.clone());
                     }
                     let mut n = Note::with_eol(rel, text.unwrap_or_default(), before.map_or(Eol::Lf, |b| b.eol));
                     // Remembered only for a file that had been at rest for a while: one
                     // written this very moment can be written again without its time
                     // changing, where the file system keeps time in whole seconds.
                     n.stamp = stamp.filter(|(at, _)| readable && at.elapsed().is_ok_and(|age| age > Duration::from_secs(2)));
-                    notes.push(n);
+                    found.notes.push(n);
                 }
             }
         } else {
-            files.push(rel);
+            found.files.push(rel);
         }
     }
 }

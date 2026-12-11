@@ -409,8 +409,11 @@ impl Vault {
         let (old_files, old_folders) = (std::mem::take(&mut self.files), std::mem::take(&mut self.folders));
         let (old_unread, other): (Vec<PathBuf>, Vec<PathBuf>) = std::mem::take(&mut self.unreadable).into_iter().partition(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")));
         self.unreadable = other;
-        let mut blind = vec![];
-        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut self.notes, &mut self.files, &mut self.folders, &mut self.unreadable, &mut blind, &mut had);
+        let mut found = crate::note::Found::default();
+        scan(&v, &v, &mut vec![fs::canonicalize(&v).unwrap_or_else(|_| v.clone())], &mut found, &mut had);
+        let blind = found.blind;
+        (self.notes, self.files, self.folders) = (found.notes, found.files, found.folders);
+        self.unreadable.extend(found.unreadable);
         // What could not be listed this time stays as it was last seen: its notes with their
         // text, its files and folders, and so their tabs and what is held of them.
         // The user is told once, and the folder is read again shortly (`retry_blind`).

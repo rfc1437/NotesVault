@@ -72,11 +72,9 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 
 ## Smaller items
 
-- **`#[allow]` attributes:** 12 are left, all `clippy::too_many_arguments`: nine drawing
-  functions in `src/bases/ui.rs`, one in `src/bases/map.rs`, two in `src/complete.rs`, and
-  `scan` in `crates/notes-core/src/note.rs`. `AGENTS.md` wants the owner's consent for each.
-  A context struct brings most of the drawing functions under the limit but not `table`,
-  `card` and `opt_combo`. Ask the owner: keep them, or refactor.
+- **`#[allow]` attributes:** 12 are left, all `clippy::too_many_arguments`, and stay by
+  the owner's word: nine drawing functions in `src/bases/ui.rs`, one in `src/bases/map.rs`,
+  two in `src/complete.rs`. A context struct would only move their names elsewhere.
 - **Vendored `libgit2-sys`** (`vendor/libgit2-sys`, 683 files): two one-line changes. Cargo
   cannot patch a crate by a diff, so the copy stays until `libgit2-sys` offers a switch for
   Schannel. Look for one at each version bump (`vendor/libgit2-sys/VENDORED.md`).
