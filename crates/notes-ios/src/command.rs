@@ -3,9 +3,12 @@
 //! `notes_core::vault::Effect`) with paths as text and places in UTF-16 units.
 //!
 //! Not every command of the core is one here. The agent's and the scripts' are none, and
-//! never will be: there is no way to say them from Swift. Those of git come with git (N4 of
-//! IPHONEPLAN.md). What is done to an open canvas or base is no command: `crate::canvas`,
-//! `crate::base`.
+//! never will be: there is no way to say them from Swift, also not its help in git (a
+//! commit message, a chat about a problem or a conflict). What is done to an open canvas or
+//! base is no command: `crate::canvas`, `crate::base`. Nor is what git is asked to read
+//! for a view: the history of a file and what changed in it are read when they are asked
+//! for (`NotesApp::git_log`, `NotesApp::git_diff`).
+use crate::git::{GitOutcome, GitStanding, Password};
 use crate::offsets::byte_of;
 use crate::thread::Host;
 use notes_core::command::Command as CoreCommand;
@@ -99,6 +102,8 @@ pub enum Pref {
     SourceMode { on: bool },
     /// the note is shown in a column of a readable width
     Readable { on: bool },
+    /// the changes of a file are shown side by side (else in one column)
+    DiffSplit { on: bool },
     SmartQuotes { on: bool },
     SmartDashes { on: bool },
     TextReplace { on: bool },
@@ -119,6 +124,7 @@ impl From<Pref> for CorePref {
             Pref::Reading { on } => CorePref::Reading(on),
             Pref::SourceMode { on } => CorePref::SourceMode(on),
             Pref::Readable { on } => CorePref::Readable(on),
+            Pref::DiffSplit { on } => CorePref::DiffSplit(on),
             Pref::SmartQuotes { on } => CorePref::SmartQuotes(on),
             Pref::SmartDashes { on } => CorePref::SmartDashes(on),
             Pref::TextReplace { on } => CorePref::TextReplace(on),
@@ -214,6 +220,60 @@ pub enum Command {
     RestoreSnapshot { rel: String, text: String },
     /// Change a preference, and save the settings.
     SetPref { pref: Pref },
+
+    // ---------- git ----------
+    //
+    // Each begins something and returns: how it ended is told (`Effect::GitOutcome`), and
+    // what could not be begun or done as well (`Effect::Error`, `Effect::GitProblem`).
+    /// Make the vault's folder a git repository.
+    GitInit,
+    /// Commit all of the vault as it is, with this message, after all that was typed is
+    /// saved. A merge that is going on is concluded by it (also without a message).
+    GitCommit { message: String },
+    /// Who makes the commits of this repository (`GitOutcome::NeedsIdentity`): written to
+    /// its settings, and the commit that waited for it goes on.
+    GitIdentity { name: String, email: String },
+    /// Where the remote `origin` of the repository is: an `https://` address.
+    GitSetRemote { url: String },
+    /// Clone the repository at `url` into a new folder `name` of Documents (empty: the
+    /// name the address ends in), and open it as a vault. Needs no vault to be open.
+    GitClone { url: String, name: String },
+    GitFetch,
+    /// Fetch, and merge the upstream.
+    GitPull,
+    GitPush,
+    /// Give up what is being fetched, sent or cloned; also a clone that waits for a sign-in.
+    GitCancel,
+    /// Merge the branch that the branch checked out follows into it.
+    GitMerge,
+    /// The file (none: the one shown), which a merge left in conflict, is settled as it is
+    /// saved. `anyway`: also where it still holds the marks of the two sides.
+    GitResolve { rel: Option<String>, anyway: bool },
+    /// Give up the merge that is going on: the files it changed are as the last commit has
+    /// them again. Asked of the user first. `expect`: where the repository stood when they
+    /// were asked (`GitConflicts::standing`, as it was then): the merge is given up only
+    /// where it stands so still; none: whichever merge is going on.
+    GitAbortMerge { expect: Option<GitStanding> },
+    /// Keep `user` and `secret` in the Keychain as what signs in at the git remote at `host`
+    /// (`GitOutcome::NeedsSignIn`; none: the host of the repository's remote), and do
+    /// again what failed for the want of it.
+    GitSignIn { host: Option<String>, user: String, secret: Password },
+    /// Forget what signs in at `host` (none: the host of the repository's remote).
+    GitSignOut { host: Option<String> },
+    /// Keep `user` and `secret` as the sign-in of the vault `dir` alone (`VaultRow::dir`),
+    /// for the host of its remote: offered there before the one kept for the host.
+    VaultSignIn { dir: String, user: String, secret: Password },
+    /// Forget the sign-in the vault `dir` has of its own.
+    VaultSignOut { dir: String },
+    /// Read the next page of the history that is shown (`GitLog::more`).
+    GitLogMore,
+    /// Show the changes of this file that are not committed, in a tab (`TabKind::Diff`);
+    /// none: of the file the active tab shows. An error where it has none.
+    GitChanges { rel: Option<String> },
+    /// Show what changed in the file in a tab (`NotesApp::git_diff`): in the commit `rev`
+    /// (`GitCommit::id`) against the one before it, or (none) in the vault against the
+    /// last commit.
+    ShowDiff { rel: String, rev: Option<String>, new_tab: bool },
 }
 
 /// A file of the vault as Swift names it (`paths::rel_str` gives that name).
@@ -279,11 +339,34 @@ impl Command {
             Command::RetypeProperty { rel: r, key, to } => CoreCommand::RetypeProperty { rel: rel(&r), key, to: to.into() },
             Command::RestoreSnapshot { rel: r, text } => CoreCommand::RestoreSnapshot { rel: rel(&r), text },
             Command::SetPref { pref } => CoreCommand::SetPref(pref.into()),
+            Command::GitInit => CoreCommand::GitInit,
+            Command::GitCommit { message } => CoreCommand::GitCommit { message },
+            Command::GitIdentity { name, email } => CoreCommand::GitIdentity { name, email },
+            Command::GitSetRemote { url } => CoreCommand::GitSetRemote { url },
+            // (into Documents, wherever else is named: every vault of the app is there)
+            Command::GitClone { url, name } => CoreCommand::GitClone { url, parent: host.documents.clone(), name },
+            Command::GitFetch => CoreCommand::GitFetch,
+            Command::GitPull => CoreCommand::GitPull,
+            Command::GitPush => CoreCommand::GitPush,
+            Command::GitCancel => CoreCommand::GitCancel,
+            Command::GitMerge => CoreCommand::GitMerge,
+            Command::GitResolve { rel: r, anyway } => CoreCommand::GitResolve { rel: r.as_deref().map(rel), anyway },
+            // (as it stood when the user was asked: git's worker gives up nothing where it
+            // finds the repository otherwise, and says so)
+            Command::GitAbortMerge { expect } => CoreCommand::GitAbortMerge { expect: expect.map(Into::into) },
+            Command::GitSignIn { host: at, user, secret } => CoreCommand::GitSignIn { host: at, user, secret: secret.0 },
+            Command::GitSignOut { host: at } => CoreCommand::GitSignOut { host: at },
+            Command::VaultSignIn { dir, user, secret } => CoreCommand::VaultSignIn { vault: host.vault_folder(&dir), user, secret: secret.0 },
+            Command::VaultSignOut { dir } => CoreCommand::VaultSignOut { vault: host.vault_folder(&dir) },
+            Command::GitLogMore => CoreCommand::GitLogMore,
+            Command::GitChanges { rel: r } => CoreCommand::GitChanges(r.as_deref().map(rel)),
+            Command::ShowDiff { rel: r, rev, new_tab } => CoreCommand::Show { tab: notes_core::workspace::Tab::Diff { rel: rel(&r), rev }, new_tab },
         })
     }
 
     /// A command of the core's catalogue (`notes_core::command::catalogue`) as the app can
-    /// say it; none for one it cannot (the agent's, the scripts', and for now those of git).
+    /// say it; none for one it cannot (the agent's, also where it helps with git, and the
+    /// scripts').
     pub(crate) fn listed(cmd: &CoreCommand) -> Option<Command> {
         Some(match cmd {
             CoreCommand::NewNote(folder) => Command::NewNote { folder: rel_str(folder) },
@@ -301,6 +384,19 @@ impl Command {
             CoreCommand::ToggleBookmark(r) => Command::ToggleBookmark { rel: r.as_deref().map(rel_str) },
             CoreCommand::RandomNote => Command::RandomNote,
             CoreCommand::UniqueNote => Command::UniqueNote,
+            CoreCommand::GitChanges(r) => Command::GitChanges { rel: r.as_deref().map(rel_str) },
+            CoreCommand::GitInit => Command::GitInit,
+            CoreCommand::GitFetch => Command::GitFetch,
+            CoreCommand::GitPull => Command::GitPull,
+            CoreCommand::GitPush => Command::GitPush,
+            CoreCommand::GitCancel => Command::GitCancel,
+            CoreCommand::GitSignOut { host } => Command::GitSignOut { host: host.clone() },
+            CoreCommand::GitMerge => Command::GitMerge,
+            CoreCommand::GitResolve { rel: r, anyway } => Command::GitResolve { rel: r.as_deref().map(rel_str), anyway: *anyway },
+            // what the palette lists while a history or a diff tab is shown (`command::git`)
+            CoreCommand::GitLogMore => Command::GitLogMore,
+            CoreCommand::Open { rel: r, new_tab } => Command::Open { rel: rel_str(r), new_tab: *new_tab },
+            CoreCommand::SetPref(CorePref::DiffSplit(on)) => Command::SetPref { pref: Pref::DiffSplit { on: *on } },
             _ => return None,
         })
     }
@@ -347,7 +443,11 @@ pub enum Effect {
     /// A file that is no note, canvas or base changed on disk: what is shown of it is read
     /// anew.
     FileChanged { rel: String },
-    /// The vault was read again: what is shown of notes and files that are gone goes.
+    /// The vault was read again (`Command::Reload`, and after git wrote files: a pull, a
+    /// merge, a merge given up): what is shown of notes and files that are gone goes, and
+    /// every note may hold another text now — an editor asks for the one it shows again
+    /// (`NotesApp::note`), as it does for `NoteReloaded`. An open canvas or base that is
+    /// another on disk is told by itself (`DocReloaded`).
     Rescanned,
     /// The file or folder `from`, and all inside it, is at `to` now.
     Moved { from: String, to: String },
@@ -362,6 +462,20 @@ pub enum Effect {
     /// The note `rel`, shown now, is to be scrolled to its line `line`; what was folded
     /// over it is open (`Note::folds`).
     ShowLine { rel: String, line: u32 },
+    /// Git could not do what it was asked: what was being done, and why not.
+    GitProblem { title: String, detail: String },
+    /// A merge stopped at files both sides changed, and the repository is read with them:
+    /// `NotesApp::git_conflicts` tells which, and what to say.
+    GitConflicts,
+    /// What is known of the repository is another now, or the history or a comparison that
+    /// was asked for: what is shown of them is asked for again (`NotesApp::git`, the
+    /// colours of `NotesApp::tree`, `NotesApp::git_log`, `NotesApp::git_diff`).
+    GitChanged,
+    /// What git is doing is another thing now, or further, or over (`NotesApp::git_progress`).
+    GitProgress,
+    /// How the last thing ended that git did to the repository, and what is said of it in
+    /// the language of the interface (empty: nothing, or it was said as a problem).
+    GitOutcome { outcome: GitOutcome, text: String },
 }
 
 impl Effect {
@@ -394,8 +508,9 @@ impl Effect {
             // a canvas no tab shows, held for an edit made from outside it and let go of
             // now: the app showed nothing of it
             CoreEffect::Released(_) => return None,
-            // no git host is installed yet (N4)
-            CoreEffect::GitProblem { .. } | CoreEffect::GitConflicts => return None,
+            CoreEffect::GitProblem { title, detail } => Effect::GitProblem { title, detail },
+            // told once the repository is read with the merge in it (`crate::git::look`)
+            CoreEffect::GitConflicts => return None,
         })
     }
 }

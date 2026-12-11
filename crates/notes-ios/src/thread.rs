@@ -64,8 +64,10 @@ pub(crate) struct Host {
     listener: Rc<dyn Listener>,
     /// when the core wants to look again (`Effect::WakeAfter`)
     wake_at: Option<Instant>,
+    /// what of git the app was told last (`crate::git::look`)
+    pub git: crate::git::Seen,
     /// what came of this turn, not told yet
-    out: Vec<CoreEffect>,
+    out: Vec<Effect>,
     /// how often the thread took a turn
     #[cfg(test)]
     pub turns: u64,
@@ -112,6 +114,7 @@ impl Host {
                     self.folds.clear();
                     self.graph = None;
                 }
+                CoreEffect::GitConflicts => self.git.conflicts_due = true,
                 CoreEffect::ShowLine { rel, line } => {
                     // what is folded over the line opens
                     if let (Some(folds), Some(n)) = (self.folds.get_mut(rel), self.core.vault.note(rel)) {
@@ -122,7 +125,7 @@ impl Host {
                 _ => {}
             }
         }
-        self.out.extend(fx);
+        self.out.extend(fx.into_iter().filter_map(Effect::of));
     }
 
     /// The folder of the vault the app names `dir` (`VaultRow::dir`): a folder in Documents,
@@ -154,6 +157,11 @@ impl Host {
         }
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
+        // what the window sees of git with every frame, the app is told (`crate::git`)
+        let mut fx = vec![];
+        let told = crate::git::look(self, &mut fx);
+        self.take_in(fx);
+        self.out.extend(told);
         // what no tab shows any more and nothing waits for is let go, as once a frame elsewhere
         self.core.release(&mut self.docs);
         #[cfg(test)]
@@ -164,7 +172,7 @@ impl Host {
 
     /// What came of this turn, as the app is told it.
     fn told(&mut self) -> Vec<Effect> {
-        self.out.drain(..).filter_map(Effect::of).collect()
+        std::mem::take(&mut self.out)
     }
 }
 
@@ -236,10 +244,12 @@ pub(crate) fn run(data: PathBuf, documents: PathBuf, listener: Box<dyn Listener>
     notes_core::settings::name_data_dir(data);
     notes_core::settings::name_base(documents.clone());
     // nothing but the app writes its vaults (D4): none is watched, and neither an agent nor
-    // a scripts host is installed
+    // a scripts host is installed. Git is: its workers wake this thread as every worker
+    // does (`wake`), and what they read is taken in with the look that ends each turn.
     let mut core = Core::default();
     core.wake = wake;
     core.watch = false;
+    notes_git::install(&mut core);
     let mut docs = Docs::default();
     let (warning, fx) = core.start_on(None, &mut docs);
     let mut host = Host {
@@ -248,6 +258,7 @@ pub(crate) fn run(data: PathBuf, documents: PathBuf, listener: Box<dyn Listener>
         graph: None,
         documents,
         folds: HashMap::new(),
+        git: crate::git::Seen::default(),
         listener: Rc::from(listener),
         wake_at: None,
         out: vec![],

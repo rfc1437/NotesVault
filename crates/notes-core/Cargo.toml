@@ -20,7 +20,7 @@ test-hooks = ["notes-content/test-hooks"]
 # The system's password store behind `secrets::store` (Keychain, Credential Manager, Secret
 # Service). For the programs that keep a secret — the agent's key, a git sign-in: the crates
 # that do ask for it. The program that runs scripts is built without, and links none of it.
-system-secrets = ["dep:keyring", "dep:apple-native-keyring-store"]
+system-secrets = ["dep:keyring", "dep:apple-native-keyring-store", "dep:keyring-core"]
 
 [lints]
 workspace = true
@@ -41,6 +41,10 @@ keyring = { version = "4.2", optional = true }
 # The Keychain behind `keyring` there: the store asks for its `protected` feature on iOS,
 # which `keyring` does not turn on. Only with `system-secrets`, as `keyring` itself.
 apple-native-keyring-store = { version = "1", features = ["protected"], optional = true }
+# What that store builds an entry through (`secrets::System::entry`): `keyring` itself sets
+# up no store on iOS, and its `Entry::new` answers `NoDefaultStore` there (seen in the
+# simulator). In the build through `keyring` already; named here to be called.
+keyring-core = { version = "1.1", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # where the shell has the roaming application data folder (`settings::storage_dir`); the

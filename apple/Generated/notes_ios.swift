@@ -761,6 +761,47 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func format(text: String, start: UInt32, end: UInt32, op: EditOp)  -> Edited
     
     /**
+     * The repository the vault is in: its branch and remote, and its changed files. Asked
+     * again after `Effect::GitChanged`.
+     */
+    func git()  -> GitView
+    
+    /**
+     * The files the merge that is going on left in conflict; none: no merge is going on.
+     */
+    func gitConflicts()  -> GitConflicts?
+    
+    /**
+     * What changed in the file at `rel`, for the tab that shows it (`TabKind::Diff`:
+     * `Command::ShowDiff`, `Command::GitChanges`): read where it was not yet, or before
+     * the file or the repository changed (`GitDiff::reading`, then `Effect::GitChanged`).
+     * Asked again after each `Effect::GitChanged` for as long as the tab is shown. None:
+     * the vault is in no repository that was read.
+     */
+    func gitDiff(rel: String, rev: String?)  -> GitDiff?
+    
+    /**
+     * The history of the file at `rel`, for a view that shows it: read where git holds
+     * another file's or the repository has changed since (`GitLog::reading`, then
+     * `Effect::GitChanged`), a page at a time (`Command::GitLogMore`). Asked again after
+     * each `Effect::GitChanged` for as long as it is shown. None: the vault is in no
+     * repository that was read.
+     */
+    func gitLog(rel: String)  -> GitLog?
+    
+    /**
+     * What git is doing now, and how far a transfer is; none: nothing. Asked again after
+     * `Effect::GitProgress`.
+     */
+    func gitProgress()  -> GitProgress?
+    
+    /**
+     * The sign-ins that are kept for git remotes, by their hosts: never what signs in
+     * (`Command::GitSignOut`, `Command::VaultSignOut`).
+     */
+    func gitSignins()  -> [GitSignIn]
+    
+    /**
      * The graph of the notes (`Command::ShowGraph`) after `steps` more steps of its
      * forces (0: as it stands; one call makes 64 at most). Called once a frame while it
      * is shown and not settled. Its dots stay where they stand from call to call, also
@@ -1194,6 +1235,92 @@ open func format(text: String, start: UInt32, end: UInt32, op: EditOp) -> Edited
         FfiConverterUInt32.lower(start),
         FfiConverterUInt32.lower(end),
         FfiConverterTypeEditOp_lower(op),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The repository the vault is in: its branch and remote, and its changed files. Asked
+     * again after `Effect::GitChanged`.
+     */
+open func git() -> GitView  {
+    return try!  FfiConverterTypeGitView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_git(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The files the merge that is going on left in conflict; none: no merge is going on.
+     */
+open func gitConflicts() -> GitConflicts?  {
+    return try!  FfiConverterOptionTypeGitConflicts.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_git_conflicts(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What changed in the file at `rel`, for the tab that shows it (`TabKind::Diff`:
+     * `Command::ShowDiff`, `Command::GitChanges`): read where it was not yet, or before
+     * the file or the repository changed (`GitDiff::reading`, then `Effect::GitChanged`).
+     * Asked again after each `Effect::GitChanged` for as long as the tab is shown. None:
+     * the vault is in no repository that was read.
+     */
+open func gitDiff(rel: String, rev: String?) -> GitDiff?  {
+    return try!  FfiConverterOptionTypeGitDiff.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_git_diff(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterOptionString.lower(rev),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The history of the file at `rel`, for a view that shows it: read where git holds
+     * another file's or the repository has changed since (`GitLog::reading`, then
+     * `Effect::GitChanged`), a page at a time (`Command::GitLogMore`). Asked again after
+     * each `Effect::GitChanged` for as long as it is shown. None: the vault is in no
+     * repository that was read.
+     */
+open func gitLog(rel: String) -> GitLog?  {
+    return try!  FfiConverterOptionTypeGitLog.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_git_log(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What git is doing now, and how far a transfer is; none: nothing. Asked again after
+     * `Effect::GitProgress`.
+     */
+open func gitProgress() -> GitProgress?  {
+    return try!  FfiConverterOptionTypeGitProgress.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_git_progress(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The sign-ins that are kept for git remotes, by their hosts: never what signs in
+     * (`Command::GitSignOut`, `Command::VaultSignOut`).
+     */
+open func gitSignins() -> [GitSignIn]  {
+    return try!  FfiConverterSequenceTypeGitSignIn.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_git_signins(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -3747,6 +3874,1223 @@ public func FfiConverterTypeFrontRow_lower(_ value: FrontRow) -> RustBuffer {
 
 
 /**
+ * A file of the vault that is not as the last commit has it.
+ */
+public struct GitChange: Equatable, Hashable {
+    public var rel: String
+    public var kind: GitKind
+    /**
+     * the letter git's own lists mark such a change with
+     */
+    public var letter: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, kind: GitKind, 
+        /**
+         * the letter git's own lists mark such a change with
+         */letter: String) {
+        self.rel = rel
+        self.kind = kind
+        self.letter = letter
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitChange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitChange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitChange {
+        return
+            try GitChange(
+                rel: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeGitKind.read(from: &buf), 
+                letter: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitChange, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterTypeGitKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.letter, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitChange_lift(_ buf: RustBuffer) throws -> GitChange {
+    return try FfiConverterTypeGitChange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitChange_lower(_ value: GitChange) -> RustBuffer {
+    return FfiConverterTypeGitChange.lower(value)
+}
+
+
+/**
+ * A commit, as the history of a file lists it.
+ */
+public struct GitCommit: Equatable, Hashable {
+    /**
+     * its name in full (`Command::ShowDiff` shows what it changed), and cut short
+     */
+    public var id: String
+    public var short: String
+    public var author: String
+    /**
+     * when it was made, where the user is, as the app shows every date
+     */
+    public var date: String
+    /**
+     * the first line of its message
+     */
+    public var summary: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * its name in full (`Command::ShowDiff` shows what it changed), and cut short
+         */id: String, short: String, author: String, 
+        /**
+         * when it was made, where the user is, as the app shows every date
+         */date: String, 
+        /**
+         * the first line of its message
+         */summary: String) {
+        self.id = id
+        self.short = short
+        self.author = author
+        self.date = date
+        self.summary = summary
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitCommit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitCommit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitCommit {
+        return
+            try GitCommit(
+                id: FfiConverterString.read(from: &buf), 
+                short: FfiConverterString.read(from: &buf), 
+                author: FfiConverterString.read(from: &buf), 
+                date: FfiConverterString.read(from: &buf), 
+                summary: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitCommit, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.short, into: &buf)
+        FfiConverterString.write(value.author, into: &buf)
+        FfiConverterString.write(value.date, into: &buf)
+        FfiConverterString.write(value.summary, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitCommit_lift(_ buf: RustBuffer) throws -> GitCommit {
+    return try FfiConverterTypeGitCommit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitCommit_lower(_ value: GitCommit) -> RustBuffer {
+    return FfiConverterTypeGitCommit.lower(value)
+}
+
+
+/**
+ * The files a merge that is going on left in conflict (`NotesApp::git_conflicts`). Each is
+ * settled by editing it until no conflict markers are left and marking it as resolved
+ * (`Command::GitResolve`); the merge is concluded by a commit, or given up
+ * (`Command::GitAbortMerge`).
+ */
+public struct GitConflicts: Equatable, Hashable {
+    /**
+     * which merge it is: the commit that is merged in, by its name
+     */
+    public var merge: String
+    /**
+     * where the repository stands with it, as it was read: kept when the user is asked
+     * whether to give the merge up, and handed to `Command::GitAbortMerge`
+     */
+    public var standing: GitStanding
+    /**
+     * the branch that is merged into, where one is checked out, and what is merged in
+     */
+    public var branch: String?
+    public var incoming: String
+    /**
+     * the files of the vault in conflict that are text
+     */
+    public var files: [String]
+    /**
+     * those that are not, are too large to compare, or are hidden: settled as a whole
+     */
+    public var yours: [String]
+    /**
+     * how many files beside the vault are in conflict: the merge cannot be concluded here
+     */
+    public var outside: UInt32
+    /**
+     * what the user is told when the merge stops, in the language of the interface
+     */
+    public var said: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * which merge it is: the commit that is merged in, by its name
+         */merge: String, 
+        /**
+         * where the repository stands with it, as it was read: kept when the user is asked
+         * whether to give the merge up, and handed to `Command::GitAbortMerge`
+         */standing: GitStanding, 
+        /**
+         * the branch that is merged into, where one is checked out, and what is merged in
+         */branch: String?, incoming: String, 
+        /**
+         * the files of the vault in conflict that are text
+         */files: [String], 
+        /**
+         * those that are not, are too large to compare, or are hidden: settled as a whole
+         */yours: [String], 
+        /**
+         * how many files beside the vault are in conflict: the merge cannot be concluded here
+         */outside: UInt32, 
+        /**
+         * what the user is told when the merge stops, in the language of the interface
+         */said: String) {
+        self.merge = merge
+        self.standing = standing
+        self.branch = branch
+        self.incoming = incoming
+        self.files = files
+        self.yours = yours
+        self.outside = outside
+        self.said = said
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitConflicts: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitConflicts: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitConflicts {
+        return
+            try GitConflicts(
+                merge: FfiConverterString.read(from: &buf), 
+                standing: FfiConverterTypeGitStanding.read(from: &buf), 
+                branch: FfiConverterOptionString.read(from: &buf), 
+                incoming: FfiConverterString.read(from: &buf), 
+                files: FfiConverterSequenceString.read(from: &buf), 
+                yours: FfiConverterSequenceString.read(from: &buf), 
+                outside: FfiConverterUInt32.read(from: &buf), 
+                said: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitConflicts, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.merge, into: &buf)
+        FfiConverterTypeGitStanding.write(value.standing, into: &buf)
+        FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterString.write(value.incoming, into: &buf)
+        FfiConverterSequenceString.write(value.files, into: &buf)
+        FfiConverterSequenceString.write(value.yours, into: &buf)
+        FfiConverterUInt32.write(value.outside, into: &buf)
+        FfiConverterString.write(value.said, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitConflicts_lift(_ buf: RustBuffer) throws -> GitConflicts {
+    return try FfiConverterTypeGitConflicts.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitConflicts_lower(_ value: GitConflicts) -> RustBuffer {
+    return FfiConverterTypeGitConflicts.lower(value)
+}
+
+
+/**
+ * What changed in a file (`NotesApp::git_diff`): its changed lines in stretches, each with
+ * a few lines around it, laid out in one column (`unified`) and side by side (`split`).
+ * Which of the two is drawn is the app's (`Prefs::diff_split`, the width there is).
+ */
+public struct GitDiff: Equatable, Hashable {
+    public var rel: String
+    /**
+     * none: the file as it is in the vault against the last commit; else the commit that
+     * is compared with the one before it
+     */
+    public var rev: String?
+    /**
+     * it is being read: `Effect::GitChanged` tells when it is there. What was read before
+     * stays in sight meanwhile.
+     */
+    public var reading: Bool
+    /**
+     * why it could not be read
+     */
+    public var problem: String?
+    /**
+     * what is said in place of lines, where there are none to show: the file is no text,
+     * too large, empty, or unchanged
+     */
+    public var note: String?
+    /**
+     * what became of the file as a whole
+     */
+    public var kind: GitKind?
+    /**
+     * the headers of its stretches, as git writes them: `@@ -3,7 +3,8 @@`
+     */
+    public var headers: [String]
+    public var lines: [GitDiffLine]
+    public var unified: [GitDiffRow]
+    public var split: [GitDiffPair]
+    /**
+     * the largest line number it shows: how wide the numbers stand
+     */
+    public var numbers: UInt32
+    /**
+     * how many characters its longest line has
+     */
+    public var longest: UInt32
+    /**
+     * the remark under a line that ends its file without a line end
+     */
+    public var noNewline: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, 
+        /**
+         * none: the file as it is in the vault against the last commit; else the commit that
+         * is compared with the one before it
+         */rev: String?, 
+        /**
+         * it is being read: `Effect::GitChanged` tells when it is there. What was read before
+         * stays in sight meanwhile.
+         */reading: Bool, 
+        /**
+         * why it could not be read
+         */problem: String?, 
+        /**
+         * what is said in place of lines, where there are none to show: the file is no text,
+         * too large, empty, or unchanged
+         */note: String?, 
+        /**
+         * what became of the file as a whole
+         */kind: GitKind?, 
+        /**
+         * the headers of its stretches, as git writes them: `@@ -3,7 +3,8 @@`
+         */headers: [String], lines: [GitDiffLine], unified: [GitDiffRow], split: [GitDiffPair], 
+        /**
+         * the largest line number it shows: how wide the numbers stand
+         */numbers: UInt32, 
+        /**
+         * how many characters its longest line has
+         */longest: UInt32, 
+        /**
+         * the remark under a line that ends its file without a line end
+         */noNewline: String) {
+        self.rel = rel
+        self.rev = rev
+        self.reading = reading
+        self.problem = problem
+        self.note = note
+        self.kind = kind
+        self.headers = headers
+        self.lines = lines
+        self.unified = unified
+        self.split = split
+        self.numbers = numbers
+        self.longest = longest
+        self.noNewline = noNewline
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitDiff: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitDiff: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitDiff {
+        return
+            try GitDiff(
+                rel: FfiConverterString.read(from: &buf), 
+                rev: FfiConverterOptionString.read(from: &buf), 
+                reading: FfiConverterBool.read(from: &buf), 
+                problem: FfiConverterOptionString.read(from: &buf), 
+                note: FfiConverterOptionString.read(from: &buf), 
+                kind: FfiConverterOptionTypeGitKind.read(from: &buf), 
+                headers: FfiConverterSequenceString.read(from: &buf), 
+                lines: FfiConverterSequenceTypeGitDiffLine.read(from: &buf), 
+                unified: FfiConverterSequenceTypeGitDiffRow.read(from: &buf), 
+                split: FfiConverterSequenceTypeGitDiffPair.read(from: &buf), 
+                numbers: FfiConverterUInt32.read(from: &buf), 
+                longest: FfiConverterUInt32.read(from: &buf), 
+                noNewline: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitDiff, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterOptionString.write(value.rev, into: &buf)
+        FfiConverterBool.write(value.reading, into: &buf)
+        FfiConverterOptionString.write(value.problem, into: &buf)
+        FfiConverterOptionString.write(value.note, into: &buf)
+        FfiConverterOptionTypeGitKind.write(value.kind, into: &buf)
+        FfiConverterSequenceString.write(value.headers, into: &buf)
+        FfiConverterSequenceTypeGitDiffLine.write(value.lines, into: &buf)
+        FfiConverterSequenceTypeGitDiffRow.write(value.unified, into: &buf)
+        FfiConverterSequenceTypeGitDiffPair.write(value.split, into: &buf)
+        FfiConverterUInt32.write(value.numbers, into: &buf)
+        FfiConverterUInt32.write(value.longest, into: &buf)
+        FfiConverterString.write(value.noNewline, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiff_lift(_ buf: RustBuffer) throws -> GitDiff {
+    return try FfiConverterTypeGitDiff.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiff_lower(_ value: GitDiff) -> RustBuffer {
+    return FfiConverterTypeGitDiff.lower(value)
+}
+
+
+/**
+ * A line of a comparison, with its number in the file as it was and as it is.
+ */
+public struct GitDiffLine: Equatable, Hashable {
+    public var side: GitSide
+    public var old: UInt32?
+    public var new: UInt32?
+    /**
+     * without the end of its line
+     */
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(side: GitSide, old: UInt32?, new: UInt32?, 
+        /**
+         * without the end of its line
+         */text: String) {
+        self.side = side
+        self.old = old
+        self.new = new
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitDiffLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitDiffLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitDiffLine {
+        return
+            try GitDiffLine(
+                side: FfiConverterTypeGitSide.read(from: &buf), 
+                old: FfiConverterOptionUInt32.read(from: &buf), 
+                new: FfiConverterOptionUInt32.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitDiffLine, into buf: inout [UInt8]) {
+        FfiConverterTypeGitSide.write(value.side, into: &buf)
+        FfiConverterOptionUInt32.write(value.old, into: &buf)
+        FfiConverterOptionUInt32.write(value.new, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiffLine_lift(_ buf: RustBuffer) throws -> GitDiffLine {
+    return try FfiConverterTypeGitDiffLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiffLine_lower(_ value: GitDiffLine) -> RustBuffer {
+    return FfiConverterTypeGitDiffLine.lower(value)
+}
+
+
+/**
+ * The changed files of one kind, as the panel lists them under a title.
+ */
+public struct GitGroup: Equatable, Hashable {
+    /**
+     * in the language of the interface: Conflicts, Changes, Added, Deleted
+     */
+    public var title: String
+    public var changes: [GitChange]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * in the language of the interface: Conflicts, Changes, Added, Deleted
+         */title: String, changes: [GitChange]) {
+        self.title = title
+        self.changes = changes
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitGroup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitGroup {
+        return
+            try GitGroup(
+                title: FfiConverterString.read(from: &buf), 
+                changes: FfiConverterSequenceTypeGitChange.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitGroup, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceTypeGitChange.write(value.changes, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitGroup_lift(_ buf: RustBuffer) throws -> GitGroup {
+    return try FfiConverterTypeGitGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitGroup_lower(_ value: GitGroup) -> RustBuffer {
+    return FfiConverterTypeGitGroup.lower(value)
+}
+
+
+/**
+ * A line of what the panel says of the repository, in the language of the interface.
+ */
+public struct GitLine: Equatable, Hashable {
+    public var tone: GitTone
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tone: GitTone, text: String) {
+        self.tone = tone
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitLine {
+        return
+            try GitLine(
+                tone: FfiConverterTypeGitTone.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitLine, into buf: inout [UInt8]) {
+        FfiConverterTypeGitTone.write(value.tone, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitLine_lift(_ buf: RustBuffer) throws -> GitLine {
+    return try FfiConverterTypeGitLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitLine_lower(_ value: GitLine) -> RustBuffer {
+    return FfiConverterTypeGitLine.lower(value)
+}
+
+
+/**
+ * The history of a file, as far as it was read (`NotesApp::git_log`).
+ */
+public struct GitLog: Equatable, Hashable {
+    public var rel: String
+    /**
+     * the commits that changed the file, the newest first
+     */
+    public var commits: [GitCommit]
+    /**
+     * older commits were not looked at yet (`Command::GitLogMore`)
+     */
+    public var more: Bool
+    /**
+     * a page is being read: `Effect::GitChanged` tells when it is there
+     */
+    public var reading: Bool
+    /**
+     * why it could not be read
+     */
+    public var problem: String?
+    /**
+     * the file has changes that are not committed (`Command::GitChanges` shows them)
+     */
+    public var uncommitted: GitKind?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, 
+        /**
+         * the commits that changed the file, the newest first
+         */commits: [GitCommit], 
+        /**
+         * older commits were not looked at yet (`Command::GitLogMore`)
+         */more: Bool, 
+        /**
+         * a page is being read: `Effect::GitChanged` tells when it is there
+         */reading: Bool, 
+        /**
+         * why it could not be read
+         */problem: String?, 
+        /**
+         * the file has changes that are not committed (`Command::GitChanges` shows them)
+         */uncommitted: GitKind?) {
+        self.rel = rel
+        self.commits = commits
+        self.more = more
+        self.reading = reading
+        self.problem = problem
+        self.uncommitted = uncommitted
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitLog: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitLog: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitLog {
+        return
+            try GitLog(
+                rel: FfiConverterString.read(from: &buf), 
+                commits: FfiConverterSequenceTypeGitCommit.read(from: &buf), 
+                more: FfiConverterBool.read(from: &buf), 
+                reading: FfiConverterBool.read(from: &buf), 
+                problem: FfiConverterOptionString.read(from: &buf), 
+                uncommitted: FfiConverterOptionTypeGitKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitLog, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterSequenceTypeGitCommit.write(value.commits, into: &buf)
+        FfiConverterBool.write(value.more, into: &buf)
+        FfiConverterBool.write(value.reading, into: &buf)
+        FfiConverterOptionString.write(value.problem, into: &buf)
+        FfiConverterOptionTypeGitKind.write(value.uncommitted, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitLog_lift(_ buf: RustBuffer) throws -> GitLog {
+    return try FfiConverterTypeGitLog.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitLog_lower(_ value: GitLog) -> RustBuffer {
+    return FfiConverterTypeGitLog.lower(value)
+}
+
+
+/**
+ * What git is doing that changes the repository, one thing at a time, and how far a
+ * transfer to or from the remote is (`NotesApp::git_progress`).
+ */
+public struct GitProgress: Equatable, Hashable {
+    public var doing: GitDoing
+    /**
+     * it talks to a remote, and can be given up (`Command::GitCancel`)
+     */
+    public var remote: Bool
+    /**
+     * it in a line, in the language of the interface; empty for what tells nothing of
+     * how far it is
+     */
+    public var text: String
+    /**
+     * the objects received or sent, and how many there are in all (0: not known yet)
+     */
+    public var objects: UInt32
+    public var total: UInt32
+    /**
+     * the user asked for it to be given up, and git has not stopped yet
+     */
+    public var cancelling: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(doing: GitDoing, 
+        /**
+         * it talks to a remote, and can be given up (`Command::GitCancel`)
+         */remote: Bool, 
+        /**
+         * it in a line, in the language of the interface; empty for what tells nothing of
+         * how far it is
+         */text: String, 
+        /**
+         * the objects received or sent, and how many there are in all (0: not known yet)
+         */objects: UInt32, total: UInt32, 
+        /**
+         * the user asked for it to be given up, and git has not stopped yet
+         */cancelling: Bool) {
+        self.doing = doing
+        self.remote = remote
+        self.text = text
+        self.objects = objects
+        self.total = total
+        self.cancelling = cancelling
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitProgress: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitProgress: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitProgress {
+        return
+            try GitProgress(
+                doing: FfiConverterTypeGitDoing.read(from: &buf), 
+                remote: FfiConverterBool.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                objects: FfiConverterUInt32.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                cancelling: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitProgress, into buf: inout [UInt8]) {
+        FfiConverterTypeGitDoing.write(value.doing, into: &buf)
+        FfiConverterBool.write(value.remote, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterUInt32.write(value.objects, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterBool.write(value.cancelling, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitProgress_lift(_ buf: RustBuffer) throws -> GitProgress {
+    return try FfiConverterTypeGitProgress.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitProgress_lower(_ value: GitProgress) -> RustBuffer {
+    return FfiConverterTypeGitProgress.lower(value)
+}
+
+
+/**
+ * A sign-in that is kept (`NotesApp::git_signins`): never what signs in.
+ */
+public struct GitSignIn: Equatable, Hashable {
+    public var host: String
+    /**
+     * the remote did not take it when it was last offered
+     */
+    public var refused: Bool
+    /**
+     * the vault that has it for itself alone (`VaultRow::dir`, `Command::VaultSignIn`);
+     * none: it is the one of the host, for every vault (`Command::GitSignIn`)
+     */
+    public var vault: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(host: String, 
+        /**
+         * the remote did not take it when it was last offered
+         */refused: Bool, 
+        /**
+         * the vault that has it for itself alone (`VaultRow::dir`, `Command::VaultSignIn`);
+         * none: it is the one of the host, for every vault (`Command::GitSignIn`)
+         */vault: String?) {
+        self.host = host
+        self.refused = refused
+        self.vault = vault
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitSignIn: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitSignIn: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitSignIn {
+        return
+            try GitSignIn(
+                host: FfiConverterString.read(from: &buf), 
+                refused: FfiConverterBool.read(from: &buf), 
+                vault: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitSignIn, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterBool.write(value.refused, into: &buf)
+        FfiConverterOptionString.write(value.vault, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitSignIn_lift(_ buf: RustBuffer) throws -> GitSignIn {
+    return try FfiConverterTypeGitSignIn.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitSignIn_lower(_ value: GitSignIn) -> RustBuffer {
+    return FfiConverterTypeGitSignIn.lower(value)
+}
+
+
+/**
+ * Where the repository stood when the user was asked whether to give a merge up
+ * (`GitConflicts::standing`): handed back as it was with their yes
+ * (`Command::GitAbortMerge`), so that the merge they were asked about is given up and
+ * nothing else — not where another branch or commit is checked out by then, or another
+ * merge goes on. Not to be made up or changed by the app.
+ */
+public struct GitStanding: Equatable, Hashable {
+    public var branch: String?
+    public var head: String?
+    public var merge: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(branch: String?, head: String?, merge: String?) {
+        self.branch = branch
+        self.head = head
+        self.merge = merge
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitStanding: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitStanding: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitStanding {
+        return
+            try GitStanding(
+                branch: FfiConverterOptionString.read(from: &buf), 
+                head: FfiConverterOptionString.read(from: &buf), 
+                merge: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitStanding, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterOptionString.write(value.head, into: &buf)
+        FfiConverterOptionString.write(value.merge, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitStanding_lift(_ buf: RustBuffer) throws -> GitStanding {
+    return try FfiConverterTypeGitStanding.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitStanding_lower(_ value: GitStanding) -> RustBuffer {
+    return FfiConverterTypeGitStanding.lower(value)
+}
+
+
+/**
+ * The branch of the remote that the branch checked out follows.
+ */
+public struct GitUpstream: Equatable, Hashable {
+    /**
+     * as git names it: `origin/main`
+     */
+    public var name: String
+    /**
+     * commits here that it has not (a push sends them), and commits it has that are not
+     * here (a pull brings them)
+     */
+    public var ahead: UInt32
+    public var behind: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * as git names it: `origin/main`
+         */name: String, 
+        /**
+         * commits here that it has not (a push sends them), and commits it has that are not
+         * here (a pull brings them)
+         */ahead: UInt32, behind: UInt32) {
+        self.name = name
+        self.ahead = ahead
+        self.behind = behind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitUpstream: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitUpstream: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitUpstream {
+        return
+            try GitUpstream(
+                name: FfiConverterString.read(from: &buf), 
+                ahead: FfiConverterUInt32.read(from: &buf), 
+                behind: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitUpstream, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterUInt32.write(value.ahead, into: &buf)
+        FfiConverterUInt32.write(value.behind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitUpstream_lift(_ buf: RustBuffer) throws -> GitUpstream {
+    return try FfiConverterTypeGitUpstream.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitUpstream_lower(_ value: GitUpstream) -> RustBuffer {
+    return FfiConverterTypeGitUpstream.lower(value)
+}
+
+
+/**
+ * The repository the vault is in, as the Git panel shows it (`NotesApp::git`).
+ */
+public struct GitView: Equatable, Hashable {
+    public var status: GitStatus
+    /**
+     * what the panel says above the list of changed files: the branch, how far it is from
+     * the branch it follows, a merge that is going on, or why there is no list
+     */
+    public var summary: [GitLine]
+    /**
+     * the branch checked out; none: no repository, or a commit is checked out by itself
+     */
+    public var branch: String?
+    public var upstream: GitUpstream?
+    /**
+     * where the remote `origin` is (`Command::GitSetRemote`), as it is shown: never with
+     * what signs in
+     */
+    public var remote: String?
+    /**
+     * the host of that remote as a sign-in is kept for it; none: it is none that is
+     * signed in at
+     */
+    public var remoteHost: String?
+    /**
+     * a merge was begun and is not concluded (`NotesApp::git_conflicts`): the next commit
+     * concludes it, `Command::GitAbortMerge` gives it up
+     */
+    public var merging: Bool
+    /**
+     * there is something to push, and a pull can be begun
+     */
+    public var canPush: Bool
+    public var canPull: Bool
+    /**
+     * what the panel says under what can be asked of the remote: why there is nothing to
+     * push, what a pull waits for
+     */
+    public var hints: [String]
+    /**
+     * the remote did not take the last push, because it has commits the branch has not:
+     * what is said of it, where a pull is offered
+     */
+    public var pushRejected: String?
+    /**
+     * the changed files of the vault, by their groups
+     */
+    public var groups: [GitGroup]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(status: GitStatus, 
+        /**
+         * what the panel says above the list of changed files: the branch, how far it is from
+         * the branch it follows, a merge that is going on, or why there is no list
+         */summary: [GitLine], 
+        /**
+         * the branch checked out; none: no repository, or a commit is checked out by itself
+         */branch: String?, upstream: GitUpstream?, 
+        /**
+         * where the remote `origin` is (`Command::GitSetRemote`), as it is shown: never with
+         * what signs in
+         */remote: String?, 
+        /**
+         * the host of that remote as a sign-in is kept for it; none: it is none that is
+         * signed in at
+         */remoteHost: String?, 
+        /**
+         * a merge was begun and is not concluded (`NotesApp::git_conflicts`): the next commit
+         * concludes it, `Command::GitAbortMerge` gives it up
+         */merging: Bool, 
+        /**
+         * there is something to push, and a pull can be begun
+         */canPush: Bool, canPull: Bool, 
+        /**
+         * what the panel says under what can be asked of the remote: why there is nothing to
+         * push, what a pull waits for
+         */hints: [String], 
+        /**
+         * the remote did not take the last push, because it has commits the branch has not:
+         * what is said of it, where a pull is offered
+         */pushRejected: String?, 
+        /**
+         * the changed files of the vault, by their groups
+         */groups: [GitGroup]) {
+        self.status = status
+        self.summary = summary
+        self.branch = branch
+        self.upstream = upstream
+        self.remote = remote
+        self.remoteHost = remoteHost
+        self.merging = merging
+        self.canPush = canPush
+        self.canPull = canPull
+        self.hints = hints
+        self.pushRejected = pushRejected
+        self.groups = groups
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitView {
+        return
+            try GitView(
+                status: FfiConverterTypeGitStatus.read(from: &buf), 
+                summary: FfiConverterSequenceTypeGitLine.read(from: &buf), 
+                branch: FfiConverterOptionString.read(from: &buf), 
+                upstream: FfiConverterOptionTypeGitUpstream.read(from: &buf), 
+                remote: FfiConverterOptionString.read(from: &buf), 
+                remoteHost: FfiConverterOptionString.read(from: &buf), 
+                merging: FfiConverterBool.read(from: &buf), 
+                canPush: FfiConverterBool.read(from: &buf), 
+                canPull: FfiConverterBool.read(from: &buf), 
+                hints: FfiConverterSequenceString.read(from: &buf), 
+                pushRejected: FfiConverterOptionString.read(from: &buf), 
+                groups: FfiConverterSequenceTypeGitGroup.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitView, into buf: inout [UInt8]) {
+        FfiConverterTypeGitStatus.write(value.status, into: &buf)
+        FfiConverterSequenceTypeGitLine.write(value.summary, into: &buf)
+        FfiConverterOptionString.write(value.branch, into: &buf)
+        FfiConverterOptionTypeGitUpstream.write(value.upstream, into: &buf)
+        FfiConverterOptionString.write(value.remote, into: &buf)
+        FfiConverterOptionString.write(value.remoteHost, into: &buf)
+        FfiConverterBool.write(value.merging, into: &buf)
+        FfiConverterBool.write(value.canPush, into: &buf)
+        FfiConverterBool.write(value.canPull, into: &buf)
+        FfiConverterSequenceString.write(value.hints, into: &buf)
+        FfiConverterOptionString.write(value.pushRejected, into: &buf)
+        FfiConverterSequenceTypeGitGroup.write(value.groups, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitView_lift(_ buf: RustBuffer) throws -> GitView {
+    return try FfiConverterTypeGitView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitView_lower(_ value: GitView) -> RustBuffer {
+    return FfiConverterTypeGitView.lower(value)
+}
+
+
+/**
  * The graph of the notes of the open vault.
  */
 public struct Graph: Equatable, Hashable {
@@ -5219,6 +6563,10 @@ public struct Prefs: Equatable, Hashable {
      * the note is shown in a column of a readable width
      */
     public var readable: Bool
+    /**
+     * the changes of a file are shown side by side (else in one column)
+     */
+    public var diffSplit: Bool
     public var smartQuotes: Bool
     public var smartDashes: Bool
     public var textReplace: Bool
@@ -5247,7 +6595,10 @@ public struct Prefs: Equatable, Hashable {
          */sourceMode: Bool, 
         /**
          * the note is shown in a column of a readable width
-         */readable: Bool, smartQuotes: Bool, smartDashes: Bool, textReplace: Bool, 
+         */readable: Bool, 
+        /**
+         * the changes of a file are shown side by side (else in one column)
+         */diffSplit: Bool, smartQuotes: Bool, smartDashes: Bool, textReplace: Bool, 
         /**
          * the language of the interface, among `languages`
          */language: UInt32, languages: [String], 
@@ -5257,6 +6608,7 @@ public struct Prefs: Equatable, Hashable {
         self.reading = reading
         self.sourceMode = sourceMode
         self.readable = readable
+        self.diffSplit = diffSplit
         self.smartQuotes = smartQuotes
         self.smartDashes = smartDashes
         self.textReplace = textReplace
@@ -5288,6 +6640,7 @@ public struct FfiConverterTypePrefs: FfiConverterRustBuffer {
                 reading: FfiConverterBool.read(from: &buf), 
                 sourceMode: FfiConverterBool.read(from: &buf), 
                 readable: FfiConverterBool.read(from: &buf), 
+                diffSplit: FfiConverterBool.read(from: &buf), 
                 smartQuotes: FfiConverterBool.read(from: &buf), 
                 smartDashes: FfiConverterBool.read(from: &buf), 
                 textReplace: FfiConverterBool.read(from: &buf), 
@@ -5305,6 +6658,7 @@ public struct FfiConverterTypePrefs: FfiConverterRustBuffer {
         FfiConverterBool.write(value.reading, into: &buf)
         FfiConverterBool.write(value.sourceMode, into: &buf)
         FfiConverterBool.write(value.readable, into: &buf)
+        FfiConverterBool.write(value.diffSplit, into: &buf)
         FfiConverterBool.write(value.smartQuotes, into: &buf)
         FfiConverterBool.write(value.smartDashes, into: &buf)
         FfiConverterBool.write(value.textReplace, into: &buf)
@@ -5802,9 +7156,13 @@ public struct TabRow: Equatable, Hashable {
     public var title: String
     public var kind: TabKind
     /**
-     * the file it shows
+     * the file it shows, or whose changes it shows
      */
     public var rel: String?
+    /**
+     * of a diff tab: the commit whose changes it shows; none: those that are not committed
+     */
+    public var rev: String?
     public var mode: Mode
 
     // Default memberwise initializers are never public by default, so we
@@ -5814,12 +7172,16 @@ public struct TabRow: Equatable, Hashable {
          * which tab this is, whatever it shows and wherever it stands
          */id: UInt64, title: String, kind: TabKind, 
         /**
-         * the file it shows
-         */rel: String?, mode: Mode) {
+         * the file it shows, or whose changes it shows
+         */rel: String?, 
+        /**
+         * of a diff tab: the commit whose changes it shows; none: those that are not committed
+         */rev: String?, mode: Mode) {
         self.id = id
         self.title = title
         self.kind = kind
         self.rel = rel
+        self.rev = rev
         self.mode = mode
     }
 
@@ -5843,6 +7205,7 @@ public struct FfiConverterTypeTabRow: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 kind: FfiConverterTypeTabKind.read(from: &buf), 
                 rel: FfiConverterOptionString.read(from: &buf), 
+                rev: FfiConverterOptionString.read(from: &buf), 
                 mode: FfiConverterTypeMode.read(from: &buf)
         )
     }
@@ -5852,6 +7215,7 @@ public struct FfiConverterTypeTabRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterTypeTabKind.write(value.kind, into: &buf)
         FfiConverterOptionString.write(value.rel, into: &buf)
+        FfiConverterOptionString.write(value.rev, into: &buf)
         FfiConverterTypeMode.write(value.mode, into: &buf)
     }
 }
@@ -6028,6 +7392,15 @@ public struct TreeRow: Equatable, Hashable {
      * a folder whose rows are shown (`NotesApp::toggle_folder`)
      */
     public var `open`: Bool
+    /**
+     * how the file differs from the last commit of the repository the vault is in; none:
+     * not at all, or there is none
+     */
+    public var change: GitKind?
+    /**
+     * a folder with a changed file below it
+     */
+    public var changed: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6043,13 +7416,22 @@ public struct TreeRow: Equatable, Hashable {
          */depth: UInt32, folder: Bool, 
         /**
          * a folder whose rows are shown (`NotesApp::toggle_folder`)
-         */`open`: Bool) {
+         */`open`: Bool, 
+        /**
+         * how the file differs from the last commit of the repository the vault is in; none:
+         * not at all, or there is none
+         */change: GitKind?, 
+        /**
+         * a folder with a changed file below it
+         */changed: Bool) {
         self.rel = rel
         self.name = name
         self.badge = badge
         self.depth = depth
         self.folder = folder
         self.`open` = `open`
+        self.change = change
+        self.changed = changed
     }
 
     
@@ -6073,7 +7455,9 @@ public struct FfiConverterTypeTreeRow: FfiConverterRustBuffer {
                 badge: FfiConverterString.read(from: &buf), 
                 depth: FfiConverterUInt32.read(from: &buf), 
                 folder: FfiConverterBool.read(from: &buf), 
-                open: FfiConverterBool.read(from: &buf)
+                open: FfiConverterBool.read(from: &buf), 
+                change: FfiConverterOptionTypeGitKind.read(from: &buf), 
+                changed: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -6084,6 +7468,8 @@ public struct FfiConverterTypeTreeRow: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.depth, into: &buf)
         FfiConverterBool.write(value.folder, into: &buf)
         FfiConverterBool.write(value.`open`, into: &buf)
+        FfiConverterOptionTypeGitKind.write(value.change, into: &buf)
+        FfiConverterBool.write(value.changed, into: &buf)
     }
 }
 
@@ -8309,6 +9695,101 @@ public enum Command: Equatable, Hashable {
      */
     case setPref(pref: Pref
     )
+    /**
+     * Make the vault's folder a git repository.
+     */
+    case gitInit
+    /**
+     * Commit all of the vault as it is, with this message, after all that was typed is
+     * saved. A merge that is going on is concluded by it (also without a message).
+     */
+    case gitCommit(message: String
+    )
+    /**
+     * Who makes the commits of this repository (`GitOutcome::NeedsIdentity`): written to
+     * its settings, and the commit that waited for it goes on.
+     */
+    case gitIdentity(name: String, email: String
+    )
+    /**
+     * Where the remote `origin` of the repository is: an `https://` address.
+     */
+    case gitSetRemote(url: String
+    )
+    /**
+     * Clone the repository at `url` into a new folder `name` of Documents (empty: the
+     * name the address ends in), and open it as a vault. Needs no vault to be open.
+     */
+    case gitClone(url: String, name: String
+    )
+    case gitFetch
+    /**
+     * Fetch, and merge the upstream.
+     */
+    case gitPull
+    case gitPush
+    /**
+     * Give up what is being fetched, sent or cloned; also a clone that waits for a sign-in.
+     */
+    case gitCancel
+    /**
+     * Merge the branch that the branch checked out follows into it.
+     */
+    case gitMerge
+    /**
+     * The file (none: the one shown), which a merge left in conflict, is settled as it is
+     * saved. `anyway`: also where it still holds the marks of the two sides.
+     */
+    case gitResolve(rel: String?, anyway: Bool
+    )
+    /**
+     * Give up the merge that is going on: the files it changed are as the last commit has
+     * them again. Asked of the user first. `expect`: where the repository stood when they
+     * were asked (`GitConflicts::standing`, as it was then): the merge is given up only
+     * where it stands so still; none: whichever merge is going on.
+     */
+    case gitAbortMerge(expect: GitStanding?
+    )
+    /**
+     * Keep `user` and `secret` in the Keychain as what signs in at the git remote at `host`
+     * (`GitOutcome::NeedsSignIn`; none: the host of the repository's remote), and do
+     * again what failed for the want of it.
+     */
+    case gitSignIn(host: String?, user: String, secret: Password
+    )
+    /**
+     * Forget what signs in at `host` (none: the host of the repository's remote).
+     */
+    case gitSignOut(host: String?
+    )
+    /**
+     * Keep `user` and `secret` as the sign-in of the vault `dir` alone (`VaultRow::dir`),
+     * for the host of its remote: offered there before the one kept for the host.
+     */
+    case vaultSignIn(dir: String, user: String, secret: Password
+    )
+    /**
+     * Forget the sign-in the vault `dir` has of its own.
+     */
+    case vaultSignOut(dir: String
+    )
+    /**
+     * Read the next page of the history that is shown (`GitLog::more`).
+     */
+    case gitLogMore
+    /**
+     * Show the changes of this file that are not committed, in a tab (`TabKind::Diff`);
+     * none: of the file the active tab shows. An error where it has none.
+     */
+    case gitChanges(rel: String?
+    )
+    /**
+     * Show what changed in the file in a tab (`NotesApp::git_diff`): in the commit `rev`
+     * (`GitCommit::id`) against the one before it, or (none) in the vault against the
+     * last commit.
+     */
+    case showDiff(rel: String, rev: String?, newTab: Bool
+    )
 
 
 
@@ -8438,6 +9919,56 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         )
         
         case 40: return .setPref(pref: try FfiConverterTypePref.read(from: &buf)
+        )
+        
+        case 41: return .gitInit
+        
+        case 42: return .gitCommit(message: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 43: return .gitIdentity(name: try FfiConverterString.read(from: &buf), email: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 44: return .gitSetRemote(url: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 45: return .gitClone(url: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 46: return .gitFetch
+        
+        case 47: return .gitPull
+        
+        case 48: return .gitPush
+        
+        case 49: return .gitCancel
+        
+        case 50: return .gitMerge
+        
+        case 51: return .gitResolve(rel: try FfiConverterOptionString.read(from: &buf), anyway: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 52: return .gitAbortMerge(expect: try FfiConverterOptionTypeGitStanding.read(from: &buf)
+        )
+        
+        case 53: return .gitSignIn(host: try FfiConverterOptionString.read(from: &buf), user: try FfiConverterString.read(from: &buf), secret: try FfiConverterTypePassword.read(from: &buf)
+        )
+        
+        case 54: return .gitSignOut(host: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 55: return .vaultSignIn(dir: try FfiConverterString.read(from: &buf), user: try FfiConverterString.read(from: &buf), secret: try FfiConverterTypePassword.read(from: &buf)
+        )
+        
+        case 56: return .vaultSignOut(dir: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 57: return .gitLogMore
+        
+        case 58: return .gitChanges(rel: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 59: return .showDiff(rel: try FfiConverterString.read(from: &buf), rev: try FfiConverterOptionString.read(from: &buf), newTab: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -8655,6 +10186,103 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         case let .setPref(pref):
             writeInt(&buf, Int32(40))
             FfiConverterTypePref.write(pref, into: &buf)
+            
+        
+        case .gitInit:
+            writeInt(&buf, Int32(41))
+        
+        
+        case let .gitCommit(message):
+            writeInt(&buf, Int32(42))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .gitIdentity(name,email):
+            writeInt(&buf, Int32(43))
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterString.write(email, into: &buf)
+            
+        
+        case let .gitSetRemote(url):
+            writeInt(&buf, Int32(44))
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case let .gitClone(url,name):
+            writeInt(&buf, Int32(45))
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case .gitFetch:
+            writeInt(&buf, Int32(46))
+        
+        
+        case .gitPull:
+            writeInt(&buf, Int32(47))
+        
+        
+        case .gitPush:
+            writeInt(&buf, Int32(48))
+        
+        
+        case .gitCancel:
+            writeInt(&buf, Int32(49))
+        
+        
+        case .gitMerge:
+            writeInt(&buf, Int32(50))
+        
+        
+        case let .gitResolve(rel,anyway):
+            writeInt(&buf, Int32(51))
+            FfiConverterOptionString.write(rel, into: &buf)
+            FfiConverterBool.write(anyway, into: &buf)
+            
+        
+        case let .gitAbortMerge(expect):
+            writeInt(&buf, Int32(52))
+            FfiConverterOptionTypeGitStanding.write(expect, into: &buf)
+            
+        
+        case let .gitSignIn(host,user,secret):
+            writeInt(&buf, Int32(53))
+            FfiConverterOptionString.write(host, into: &buf)
+            FfiConverterString.write(user, into: &buf)
+            FfiConverterTypePassword.write(secret, into: &buf)
+            
+        
+        case let .gitSignOut(host):
+            writeInt(&buf, Int32(54))
+            FfiConverterOptionString.write(host, into: &buf)
+            
+        
+        case let .vaultSignIn(dir,user,secret):
+            writeInt(&buf, Int32(55))
+            FfiConverterString.write(dir, into: &buf)
+            FfiConverterString.write(user, into: &buf)
+            FfiConverterTypePassword.write(secret, into: &buf)
+            
+        
+        case let .vaultSignOut(dir):
+            writeInt(&buf, Int32(56))
+            FfiConverterString.write(dir, into: &buf)
+            
+        
+        case .gitLogMore:
+            writeInt(&buf, Int32(57))
+        
+        
+        case let .gitChanges(rel):
+            writeInt(&buf, Int32(58))
+            FfiConverterOptionString.write(rel, into: &buf)
+            
+        
+        case let .showDiff(rel,rev,newTab):
+            writeInt(&buf, Int32(59))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterOptionString.write(rev, into: &buf)
+            FfiConverterBool.write(newTab, into: &buf)
             
         }
     }
@@ -8901,7 +10529,11 @@ public enum Effect: Equatable, Hashable {
     case fileChanged(rel: String
     )
     /**
-     * The vault was read again: what is shown of notes and files that are gone goes.
+     * The vault was read again (`Command::Reload`, and after git wrote files: a pull, a
+     * merge, a merge given up): what is shown of notes and files that are gone goes, and
+     * every note may hold another text now — an editor asks for the one it shows again
+     * (`NotesApp::note`), as it does for `NoteReloaded`. An open canvas or base that is
+     * another on disk is told by itself (`DocReloaded`).
      */
     case rescanned
     /**
@@ -8930,6 +10562,32 @@ public enum Effect: Equatable, Hashable {
      * over it is open (`Note::folds`).
      */
     case showLine(rel: String, line: UInt32
+    )
+    /**
+     * Git could not do what it was asked: what was being done, and why not.
+     */
+    case gitProblem(title: String, detail: String
+    )
+    /**
+     * A merge stopped at files both sides changed, and the repository is read with them:
+     * `NotesApp::git_conflicts` tells which, and what to say.
+     */
+    case gitConflicts
+    /**
+     * What is known of the repository is another now, or the history or a comparison that
+     * was asked for: what is shown of them is asked for again (`NotesApp::git`, the
+     * colours of `NotesApp::tree`, `NotesApp::git_log`, `NotesApp::git_diff`).
+     */
+    case gitChanged
+    /**
+     * What git is doing is another thing now, or further, or over (`NotesApp::git_progress`).
+     */
+    case gitProgress
+    /**
+     * How the last thing ended that git did to the repository, and what is said of it in
+     * the language of the interface (empty: nothing, or it was said as a problem).
+     */
+    case gitOutcome(outcome: GitOutcome, text: String
     )
 
 
@@ -8995,6 +10653,18 @@ public struct FfiConverterTypeEffect: FfiConverterRustBuffer {
         )
         
         case 16: return .showLine(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 17: return .gitProblem(title: try FfiConverterString.read(from: &buf), detail: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 18: return .gitConflicts
+        
+        case 19: return .gitChanged
+        
+        case 20: return .gitProgress
+        
+        case 21: return .gitOutcome(outcome: try FfiConverterTypeGitOutcome.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -9083,6 +10753,30 @@ public struct FfiConverterTypeEffect: FfiConverterRustBuffer {
             writeInt(&buf, Int32(16))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterUInt32.write(line, into: &buf)
+            
+        
+        case let .gitProblem(title,detail):
+            writeInt(&buf, Int32(17))
+            FfiConverterString.write(title, into: &buf)
+            FfiConverterString.write(detail, into: &buf)
+            
+        
+        case .gitConflicts:
+            writeInt(&buf, Int32(18))
+        
+        
+        case .gitChanged:
+            writeInt(&buf, Int32(19))
+        
+        
+        case .gitProgress:
+            writeInt(&buf, Int32(20))
+        
+        
+        case let .gitOutcome(outcome,text):
+            writeInt(&buf, Int32(21))
+            FfiConverterTypeGitOutcome.write(outcome, into: &buf)
+            FfiConverterString.write(text, into: &buf)
             
         }
     }
@@ -9251,6 +10945,955 @@ public func FfiConverterTypeEmbedded_lift(_ buf: RustBuffer) throws -> Embedded 
 #endif
 public func FfiConverterTypeEmbedded_lower(_ value: Embedded) -> RustBuffer {
     return FfiConverterTypeEmbedded.lower(value)
+}
+
+
+
+/**
+ * A row of a comparison shown side by side: the line as it was and the line as it is
+ * (entries of `GitDiff::lines`), one of which may be missing.
+ */
+
+public enum GitDiffPair: Equatable, Hashable {
+    
+    case hunk(header: UInt32
+    )
+    case lines(was: UInt32?, `is`: UInt32?
+    )
+    /**
+     * on which side the remark stands that the file ends without a line end
+     */
+    case noNewline(was: Bool, `is`: Bool
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitDiffPair: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitDiffPair: FfiConverterRustBuffer {
+    typealias SwiftType = GitDiffPair
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitDiffPair {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .hunk(header: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 2: return .lines(was: try FfiConverterOptionUInt32.read(from: &buf), is: try FfiConverterOptionUInt32.read(from: &buf)
+        )
+        
+        case 3: return .noNewline(was: try FfiConverterBool.read(from: &buf), is: try FfiConverterBool.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitDiffPair, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .hunk(header):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt32.write(header, into: &buf)
+            
+        
+        case let .lines(was,`is`):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionUInt32.write(was, into: &buf)
+            FfiConverterOptionUInt32.write(`is`, into: &buf)
+            
+        
+        case let .noNewline(was,`is`):
+            writeInt(&buf, Int32(3))
+            FfiConverterBool.write(was, into: &buf)
+            FfiConverterBool.write(`is`, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiffPair_lift(_ buf: RustBuffer) throws -> GitDiffPair {
+    return try FfiConverterTypeGitDiffPair.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiffPair_lower(_ value: GitDiffPair) -> RustBuffer {
+    return FfiConverterTypeGitDiffPair.lower(value)
+}
+
+
+
+/**
+ * A row of a comparison shown in one column.
+ */
+
+public enum GitDiffRow: Equatable, Hashable {
+    
+    /**
+     * the header of a stretch of changes: an entry of `GitDiff::headers`
+     */
+    case hunk(header: UInt32
+    )
+    /**
+     * an entry of `GitDiff::lines`
+     */
+    case line(line: UInt32
+    )
+    /**
+     * under a line that ends its file without a line end: the remark that says so
+     * (`GitDiff::no_newline`)
+     */
+    case noNewline
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitDiffRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitDiffRow: FfiConverterRustBuffer {
+    typealias SwiftType = GitDiffRow
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitDiffRow {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .hunk(header: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 2: return .line(line: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 3: return .noNewline
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitDiffRow, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .hunk(header):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt32.write(header, into: &buf)
+            
+        
+        case let .line(line):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt32.write(line, into: &buf)
+            
+        
+        case .noNewline:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiffRow_lift(_ buf: RustBuffer) throws -> GitDiffRow {
+    return try FfiConverterTypeGitDiffRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDiffRow_lower(_ value: GitDiffRow) -> RustBuffer {
+    return FfiConverterTypeGitDiffRow.lower(value)
+}
+
+
+
+/**
+ * What git is doing, or was (`notes_core::git::Doing`).
+ */
+
+public enum GitDoing: Equatable, Hashable {
+    
+    case commit
+    case identity
+    case `init`
+    case remote
+    case merge
+    case resolve
+    case abort
+    case fetch
+    case push
+    case pull
+    case signIn
+    case signOut
+    case clone
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitDoing: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitDoing: FfiConverterRustBuffer {
+    typealias SwiftType = GitDoing
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitDoing {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .commit
+        
+        case 2: return .identity
+        
+        case 3: return .`init`
+        
+        case 4: return .remote
+        
+        case 5: return .merge
+        
+        case 6: return .resolve
+        
+        case 7: return .abort
+        
+        case 8: return .fetch
+        
+        case 9: return .push
+        
+        case 10: return .pull
+        
+        case 11: return .signIn
+        
+        case 12: return .signOut
+        
+        case 13: return .clone
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitDoing, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .commit:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .identity:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .`init`:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .remote:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .merge:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .resolve:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .abort:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .fetch:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .push:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .pull:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .signIn:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .signOut:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .clone:
+            writeInt(&buf, Int32(13))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDoing_lift(_ buf: RustBuffer) throws -> GitDoing {
+    return try FfiConverterTypeGitDoing.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitDoing_lower(_ value: GitDoing) -> RustBuffer {
+    return FfiConverterTypeGitDoing.lower(value)
+}
+
+
+
+/**
+ * How a file differs from the last commit (`notes_core::git::Kind`): what a row of the
+ * file tree and of the Git panel is coloured by.
+ */
+
+public enum GitKind: Equatable, Hashable {
+    
+    case added
+    case modified
+    case deleted
+    case renamed
+    /**
+     * both sides of a merge changed it, and which change stands is not said yet
+     */
+    case conflicted
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitKind: FfiConverterRustBuffer {
+    typealias SwiftType = GitKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .added
+        
+        case 2: return .modified
+        
+        case 3: return .deleted
+        
+        case 4: return .renamed
+        
+        case 5: return .conflicted
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .added:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .modified:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .deleted:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .renamed:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .conflicted:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitKind_lift(_ buf: RustBuffer) throws -> GitKind {
+    return try FfiConverterTypeGitKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitKind_lower(_ value: GitKind) -> RustBuffer {
+    return FfiConverterTypeGitKind.lower(value)
+}
+
+
+
+/**
+ * How the last thing ended that git did to the repository (`Effect::GitOutcome`).
+ */
+
+public enum GitOutcome: Equatable, Hashable {
+    
+    /**
+     * a commit was made: the message that was typed for it is used up
+     */
+    case committed(id: String, short: String
+    )
+    /**
+     * the commit waits for the user's name and e-mail address (`Command::GitIdentity`),
+     * with its message kept; where git knows one of the two, that one
+     */
+    case needsIdentity(name: String, email: String
+    )
+    /**
+     * the name and address were written down, and no commit waited for them
+     */
+    case identified
+    case initialised
+    case remoteSet
+    /**
+     * nothing to merge
+     */
+    case upToDate
+    case fastForwarded
+    case merged
+    /**
+     * the merge stopped at this many files both sides changed (`NotesApp::git_conflicts`)
+     */
+    case conflicts(files: UInt32
+    )
+    case resolved(rel: String
+    )
+    case aborted
+    case fetched
+    case pushed
+    case nothingToPush
+    /**
+     * the remote has commits the branch has not: they are to be pulled first
+     */
+    case pushRejected
+    /**
+     * the repository was cloned into this folder of Documents, which is a known vault
+     * now; `opened`: and the open one (`Effect::Opened` told so)
+     */
+    case cloned(dir: String, opened: Bool
+    )
+    case cancelled
+    /**
+     * the sign-in is kept in the Keychain; what failed for the want of it is done again
+     */
+    case signedIn(host: String
+    )
+    case signedOut(host: String
+    )
+    /**
+     * the remote at `host` asks who is there (`Command::GitSignIn` with this host):
+     * what was asked of it is done again once the user signed in. `rejected`: a sign-in
+     * that is kept was offered and not taken. `hint`: what to sign in with there.
+     */
+    case needsSignIn(doing: GitDoing, host: String, rejected: Bool, hint: String
+    )
+    /**
+     * it could not be done, and nothing was changed: said already (`Effect::GitProblem`,
+     * `Effect::Error`)
+     */
+    case failed(doing: GitDoing
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = GitOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .committed(id: try FfiConverterString.read(from: &buf), short: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .needsIdentity(name: try FfiConverterString.read(from: &buf), email: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .identified
+        
+        case 4: return .initialised
+        
+        case 5: return .remoteSet
+        
+        case 6: return .upToDate
+        
+        case 7: return .fastForwarded
+        
+        case 8: return .merged
+        
+        case 9: return .conflicts(files: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 10: return .resolved(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .aborted
+        
+        case 12: return .fetched
+        
+        case 13: return .pushed
+        
+        case 14: return .nothingToPush
+        
+        case 15: return .pushRejected
+        
+        case 16: return .cloned(dir: try FfiConverterString.read(from: &buf), opened: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 17: return .cancelled
+        
+        case 18: return .signedIn(host: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 19: return .signedOut(host: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 20: return .needsSignIn(doing: try FfiConverterTypeGitDoing.read(from: &buf), host: try FfiConverterString.read(from: &buf), rejected: try FfiConverterBool.read(from: &buf), hint: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 21: return .failed(doing: try FfiConverterTypeGitDoing.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .committed(id,short):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterString.write(short, into: &buf)
+            
+        
+        case let .needsIdentity(name,email):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterString.write(email, into: &buf)
+            
+        
+        case .identified:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .initialised:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .remoteSet:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .upToDate:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .fastForwarded:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .merged:
+            writeInt(&buf, Int32(8))
+        
+        
+        case let .conflicts(files):
+            writeInt(&buf, Int32(9))
+            FfiConverterUInt32.write(files, into: &buf)
+            
+        
+        case let .resolved(rel):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case .aborted:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .fetched:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .pushed:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .nothingToPush:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .pushRejected:
+            writeInt(&buf, Int32(15))
+        
+        
+        case let .cloned(dir,opened):
+            writeInt(&buf, Int32(16))
+            FfiConverterString.write(dir, into: &buf)
+            FfiConverterBool.write(opened, into: &buf)
+            
+        
+        case .cancelled:
+            writeInt(&buf, Int32(17))
+        
+        
+        case let .signedIn(host):
+            writeInt(&buf, Int32(18))
+            FfiConverterString.write(host, into: &buf)
+            
+        
+        case let .signedOut(host):
+            writeInt(&buf, Int32(19))
+            FfiConverterString.write(host, into: &buf)
+            
+        
+        case let .needsSignIn(doing,host,rejected,hint):
+            writeInt(&buf, Int32(20))
+            FfiConverterTypeGitDoing.write(doing, into: &buf)
+            FfiConverterString.write(host, into: &buf)
+            FfiConverterBool.write(rejected, into: &buf)
+            FfiConverterString.write(hint, into: &buf)
+            
+        
+        case let .failed(doing):
+            writeInt(&buf, Int32(21))
+            FfiConverterTypeGitDoing.write(doing, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitOutcome_lift(_ buf: RustBuffer) throws -> GitOutcome {
+    return try FfiConverterTypeGitOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitOutcome_lower(_ value: GitOutcome) -> RustBuffer {
+    return FfiConverterTypeGitOutcome.lower(value)
+}
+
+
+
+/**
+ * Which side of a comparison a line is of.
+ */
+
+public enum GitSide: Equatable, Hashable {
+    
+    /**
+     * in both: shown around what changed
+     */
+    case context
+    case added
+    case removed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitSide: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitSide: FfiConverterRustBuffer {
+    typealias SwiftType = GitSide
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitSide {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .context
+        
+        case 2: return .added
+        
+        case 3: return .removed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitSide, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .context:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .added:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .removed:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitSide_lift(_ buf: RustBuffer) throws -> GitSide {
+    return try FfiConverterTypeGitSide.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitSide_lower(_ value: GitSide) -> RustBuffer {
+    return FfiConverterTypeGitSide.lower(value)
+}
+
+
+
+/**
+ * What is known of the repository the vault is in.
+ */
+
+public enum GitStatus: Equatable, Hashable {
+    
+    /**
+     * no vault is open, or its folder is still being looked at
+     */
+    case unknown
+    /**
+     * the vault is in no repository (`Command::GitInit` makes it one)
+     */
+    case noRepo
+    case repo
+    /**
+     * there is a repository, and it could not be read: `GitView::summary` says why
+     */
+    case failed
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitStatus: FfiConverterRustBuffer {
+    typealias SwiftType = GitStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .unknown
+        
+        case 2: return .noRepo
+        
+        case 3: return .repo
+        
+        case 4: return .failed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .noRepo:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .repo:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitStatus_lift(_ buf: RustBuffer) throws -> GitStatus {
+    return try FfiConverterTypeGitStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitStatus_lower(_ value: GitStatus) -> RustBuffer {
+    return FfiConverterTypeGitStatus.lower(value)
+}
+
+
+
+/**
+ * How a line of what the panel says is meant.
+ */
+
+public enum GitTone: Equatable, Hashable {
+    
+    /**
+     * where the vault stands: its branch
+     */
+    case title
+    /**
+     * a remark
+     */
+    case muted
+    /**
+     * what asks for the user's eye
+     */
+    case warn
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension GitTone: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitTone: FfiConverterRustBuffer {
+    typealias SwiftType = GitTone
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitTone {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .title
+        
+        case 2: return .muted
+        
+        case 3: return .warn
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: GitTone, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .title:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .muted:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .warn:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitTone_lift(_ buf: RustBuffer) throws -> GitTone {
+    return try FfiConverterTypeGitTone.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitTone_lower(_ value: GitTone) -> RustBuffer {
+    return FfiConverterTypeGitTone.lower(value)
 }
 
 
@@ -10082,6 +12725,11 @@ public enum Pref: Equatable, Hashable {
      */
     case readable(on: Bool
     )
+    /**
+     * the changes of a file are shown side by side (else in one column)
+     */
+    case diffSplit(on: Bool
+    )
     case smartQuotes(on: Bool
     )
     case smartDashes(on: Bool
@@ -10139,31 +12787,34 @@ public struct FfiConverterTypePref: FfiConverterRustBuffer {
         case 3: return .readable(on: try FfiConverterBool.read(from: &buf)
         )
         
-        case 4: return .smartQuotes(on: try FfiConverterBool.read(from: &buf)
+        case 4: return .diffSplit(on: try FfiConverterBool.read(from: &buf)
         )
         
-        case 5: return .smartDashes(on: try FfiConverterBool.read(from: &buf)
+        case 5: return .smartQuotes(on: try FfiConverterBool.read(from: &buf)
         )
         
-        case 6: return .textReplace(on: try FfiConverterBool.read(from: &buf)
+        case 6: return .smartDashes(on: try FfiConverterBool.read(from: &buf)
         )
         
-        case 7: return .language(index: try FfiConverterUInt32.read(from: &buf)
+        case 7: return .textReplace(on: try FfiConverterBool.read(from: &buf)
         )
         
-        case 8: return .templateFolder(folder: try FfiConverterString.read(from: &buf)
+        case 8: return .language(index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 9: return .attachmentFolder(folder: try FfiConverterString.read(from: &buf)
+        case 9: return .templateFolder(folder: try FfiConverterString.read(from: &buf)
         )
         
-        case 10: return .uniqueFolder(folder: try FfiConverterString.read(from: &buf)
+        case 10: return .attachmentFolder(folder: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .snapshotMinutes(minutes: try FfiConverterUInt32.read(from: &buf)
+        case 11: return .uniqueFolder(folder: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .snapshotDays(days: try FfiConverterUInt32.read(from: &buf)
+        case 12: return .snapshotMinutes(minutes: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 13: return .snapshotDays(days: try FfiConverterUInt32.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -10189,48 +12840,53 @@ public struct FfiConverterTypePref: FfiConverterRustBuffer {
             FfiConverterBool.write(on, into: &buf)
             
         
-        case let .smartQuotes(on):
+        case let .diffSplit(on):
             writeInt(&buf, Int32(4))
             FfiConverterBool.write(on, into: &buf)
             
         
-        case let .smartDashes(on):
+        case let .smartQuotes(on):
             writeInt(&buf, Int32(5))
             FfiConverterBool.write(on, into: &buf)
             
         
-        case let .textReplace(on):
+        case let .smartDashes(on):
             writeInt(&buf, Int32(6))
             FfiConverterBool.write(on, into: &buf)
             
         
-        case let .language(index):
+        case let .textReplace(on):
             writeInt(&buf, Int32(7))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .language(index):
+            writeInt(&buf, Int32(8))
             FfiConverterUInt32.write(index, into: &buf)
             
         
         case let .templateFolder(folder):
-            writeInt(&buf, Int32(8))
-            FfiConverterString.write(folder, into: &buf)
-            
-        
-        case let .attachmentFolder(folder):
             writeInt(&buf, Int32(9))
             FfiConverterString.write(folder, into: &buf)
             
         
-        case let .uniqueFolder(folder):
+        case let .attachmentFolder(folder):
             writeInt(&buf, Int32(10))
             FfiConverterString.write(folder, into: &buf)
             
         
-        case let .snapshotMinutes(minutes):
+        case let .uniqueFolder(folder):
             writeInt(&buf, Int32(11))
+            FfiConverterString.write(folder, into: &buf)
+            
+        
+        case let .snapshotMinutes(minutes):
+            writeInt(&buf, Int32(12))
             FfiConverterUInt32.write(minutes, into: &buf)
             
         
         case let .snapshotDays(days):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
             FfiConverterUInt32.write(days, into: &buf)
             
         }
@@ -10667,6 +13323,10 @@ public enum TabKind: Equatable, Hashable {
      */
     case file
     /**
+     * what changed in the file `TabRow::rel` (`NotesApp::git_diff` with `TabRow::rev`)
+     */
+    case diff
+    /**
      * what the app has no view of
      */
     case other
@@ -10703,7 +13363,9 @@ public struct FfiConverterTypeTabKind: FfiConverterRustBuffer {
         
         case 6: return .file
         
-        case 7: return .other
+        case 7: return .diff
+        
+        case 8: return .other
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10737,8 +13399,12 @@ public struct FfiConverterTypeTabKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(6))
         
         
-        case .other:
+        case .diff:
             writeInt(&buf, Int32(7))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(8))
         
         }
     }
@@ -11240,6 +13906,150 @@ fileprivate struct FfiConverterOptionTypeFrame: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeGitConflicts: FfiConverterRustBuffer {
+    typealias SwiftType = GitConflicts?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGitConflicts.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGitConflicts.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeGitDiff: FfiConverterRustBuffer {
+    typealias SwiftType = GitDiff?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGitDiff.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGitDiff.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeGitLog: FfiConverterRustBuffer {
+    typealias SwiftType = GitLog?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGitLog.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGitLog.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeGitProgress: FfiConverterRustBuffer {
+    typealias SwiftType = GitProgress?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGitProgress.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGitProgress.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeGitStanding: FfiConverterRustBuffer {
+    typealias SwiftType = GitStanding?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGitStanding.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGitStanding.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeGitUpstream: FfiConverterRustBuffer {
+    typealias SwiftType = GitUpstream?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGitUpstream.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGitUpstream.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeLatLon: FfiConverterRustBuffer {
     typealias SwiftType = LatLon?
 
@@ -11496,6 +14306,30 @@ fileprivate struct FfiConverterOptionTypeBaseCover: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeBaseCover.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeGitKind: FfiConverterRustBuffer {
+    typealias SwiftType = GitKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeGitKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeGitKind.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -12028,6 +14862,156 @@ fileprivate struct FfiConverterSequenceTypeFrontRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeGitChange: FfiConverterRustBuffer {
+    typealias SwiftType = [GitChange]
+
+    public static func write(_ value: [GitChange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitChange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitChange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitChange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitChange.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGitCommit: FfiConverterRustBuffer {
+    typealias SwiftType = [GitCommit]
+
+    public static func write(_ value: [GitCommit], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitCommit.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitCommit] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitCommit]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitCommit.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGitDiffLine: FfiConverterRustBuffer {
+    typealias SwiftType = [GitDiffLine]
+
+    public static func write(_ value: [GitDiffLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitDiffLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitDiffLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitDiffLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitDiffLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGitGroup: FfiConverterRustBuffer {
+    typealias SwiftType = [GitGroup]
+
+    public static func write(_ value: [GitGroup], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitGroup.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitGroup] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitGroup]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitGroup.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGitLine: FfiConverterRustBuffer {
+    typealias SwiftType = [GitLine]
+
+    public static func write(_ value: [GitLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGitSignIn: FfiConverterRustBuffer {
+    typealias SwiftType = [GitSignIn]
+
+    public static func write(_ value: [GitSignIn], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitSignIn.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitSignIn] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitSignIn]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitSignIn.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeGraphEdge: FfiConverterRustBuffer {
     typealias SwiftType = [GraphEdge]
 
@@ -12528,6 +15512,56 @@ fileprivate struct FfiConverterSequenceTypeEffect: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeGitDiffPair: FfiConverterRustBuffer {
+    typealias SwiftType = [GitDiffPair]
+
+    public static func write(_ value: [GitDiffPair], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitDiffPair.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitDiffPair] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitDiffPair]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitDiffPair.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGitDiffRow: FfiConverterRustBuffer {
+    typealias SwiftType = [GitDiffRow]
+
+    public static func write(_ value: [GitDiffRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGitDiffRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GitDiffRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GitDiffRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGitDiffRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSpan: FfiConverterRustBuffer {
     typealias SwiftType = [Span]
 
@@ -12649,10 +15683,56 @@ fileprivate struct FfiConverterSequenceSequenceSequenceTypeSpan: FfiConverterRus
         return seq
     }
 }
+
+
+public typealias Password = String
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePassword: FfiConverter {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Password {
+        return try FfiConverterString.read(from: &buf)
+    }
+
+    public static func write(_ value: Password, into buf: inout [UInt8]) {
+        return FfiConverterString.write(value, into: &buf)
+    }
+
+    public static func lift(_ value: RustBuffer) throws -> Password {
+        return try FfiConverterString.lift(value)
+    }
+
+    public static func lower(_ value: Password) -> RustBuffer {
+        return FfiConverterString.lower(value)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePassword_lift(_ value: RustBuffer) throws -> Password {
+    return try FfiConverterTypePassword.lift(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePassword_lower(_ value: Password) -> RustBuffer {
+    return FfiConverterTypePassword.lower(value)
+}
+
 /**
- * Git is set up for the program (`notes_git::init`): the app calls this first thing, before
- * it calls anything else of this crate. What could not be set, if something could not; the
- * app works all the same. A second call sets nothing and answers as the first did.
+ * Git is set up for the program (`notes_git::init`: how long a remote may take; no SSH is
+ * registered on iOS). What could not be set, if something could not; the app works all
+ * the same. Done once: a second call sets nothing and answers as the first did.
+ *
+ * libgit2 takes these settings only while nothing else uses it. Nothing of this crate
+ * uses it before there is a `NotesApp` (the git workers are begun on the core's thread,
+ * which the app starts), and `NotesApp::new` calls this before it starts that thread: so
+ * it holds whatever the Swift side calls first. The app may call it before that, to show
+ * what it answers.
  */
 public func start() -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
@@ -12678,6 +15758,23 @@ public func baseFilterOps() -> [BaseFilterOp]  {
     return try!  FfiConverterSequenceTypeBaseFilterOp.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_notes_ios_fn_func_base_filter_ops(uniffiCallStatus
+    )
+})
+}
+/**
+ * The Keychain keeps a secret and gives it back: `secret` is written under an account
+ * of the test's own (`test:` and `name`, which no sign-in is kept under), read back and
+ * removed, through the store the sign-in at a remote uses (`notes_core::secrets`). None:
+ * all three went as they should; else what did not. For the app's tests in the simulator
+ * and on a device: elsewhere it asks nothing and says so (the tests of this crate never
+ * touch the password store of the machine they run on).
+ */
+public func keychainCheck(name: String, secret: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_keychain_check(
+        FfiConverterString.lower(name),
+        FfiConverterString.lower(secret),uniffiCallStatus
     )
 })
 }
@@ -12867,13 +15964,16 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_notes_ios_checksum_func_start() != 12310) {
+    if (uniffi_notes_ios_checksum_func_start() != 44104) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_welcome() != 487) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_base_filter_ops() != 8143) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_keychain_check() != 15570) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_find() != 24594) {
@@ -12961,6 +16061,24 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_format() != 7858) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_git() != 9186) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_git_conflicts() != 27951) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_git_diff() != 1501) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_git_log() != 3268) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_git_progress() != 37237) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_git_signins() != 49891) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_graph_step() != 49983) {

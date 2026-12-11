@@ -5,9 +5,10 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
 > **Status: the build stands and the core runs behind it; the app does not yet.** The app
-> that is built (N3 of the plan) starts the core on its thread, makes a vault in its
-> Documents folder, shows the vault's name and the tab the core opened, and makes a canvas
-> with one card, in the iPhone and iPad simulator (`apple/sim.bash`); nothing else of a vault. Every row under *Planned* is
+> that is built (N4 of the plan) starts the core on its thread, makes a vault in its
+> Documents folder, shows the vault's name and the tab the core opened, makes a canvas
+> with one card, makes the vault a git repository, commits it and reads the history back,
+> in the iPhone and iPad simulator (`apple/sim.bash`); nothing else of a vault. Every row under *Planned* is
 > what the plan decides, not what an app was seen to do. Each phase of the plan replaces the
 > rows it touches with what the app does, checked by running it, and moves the area from
 > *Planned* to *Built*.
@@ -31,11 +32,22 @@ documents: a canvas with every operation of the window's and what a touch hits, 
 its five layouts with views, options, filters, summaries, cells, undo and redo and its rows
 as CSV or Markdown, a base inside a note, the graph, a Mermaid chart laid out from sizes
 the app measures, and Live Preview (the lines a tap opens, typing, stepping, growing, find
-and replace). Where this differs from the window already:
+and replace); git: the repository's branch, remote and changed files (for the Git panel and
+the colours of the tree), init, commit and who commits, set remote, clone into Documents,
+fetch, pull and push with their progress and cancel, sign-in for a host or for one vault
+and sign-out, merge, conflicts with resolve and abort, the history of a file, and what
+changed in it in one column or side by side. Where this differs from the window already:
 
 | Area | Window | iOS |
 | --- | --- | --- |
-| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts, and until its phase none of git (N4); no keys are listed yet (A11) |
+| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts; of git those of the catalogue without the agent's help (commit message, chat), and what asks for something first (commit, clone, set remote, sign in, abort merge) gets its row with its sheet (A6); no keys are listed yet (A11) |
+| After git wrote files (pull, merge, abort) | each changed file is taken in as the watcher tells it | the vault is read again as a whole; an open note shows what its file holds now |
+| A merge that stops at conflicts | a dialog that offers the agent's help | the files and how to settle them by hand; nothing of the agent |
+| Aborting a merge | asked first; given up only where the repository stands as it did when asked | the same |
+| Cloning | into any folder | into Documents, under a name (no path) |
+| History and changes of a file | read while their panel or tab is in sight | read when the app asks for them, and again after the repository changed |
+| Git settings | sign-ins by host and by vault, side by side or one column | the same two; who commits is asked when a commit needs it, as in the window |
+| Git over SSH | `ssh://`, `user@host:path` | refused in the core's words (read in the simulator): "Only https:// addresses can be used as a remote here…" |
 | Vault list | known vaults, and any folder can be opened | the vaults the app made or opened; a folder copied into Documents is opened by its name and listed from then on, the app does not look for such folders by itself yet (A1) |
 | Saving the tabs and the settings | every half minute, and on quitting | when the app leaves the foreground, and when a preference is changed; notes are saved shortly after the last keystroke as in the window |
 | Saving a canvas | when the pointer is let go | shortly after the last change, as a note is, and when the app leaves the foreground |
@@ -75,7 +87,7 @@ and replace). Where this differs from the window already:
 | Other files | **Open in default app** | Quick Look and the share sheet | |
 | Map layout of a base | web map tiles | MapKit | Apple's map in place of the tiles; no tile server setting |
 | Strings | `i18n` | `i18n` | none |
-| Secrets | the system's store | the Keychain of the device | not shared with the desktop |
+| Secrets | the system's store | the Keychain of the device | not shared with the desktop; the app's own items, not synchronised with iCloud, readable while the device is unlocked. Written, read back and removed in the simulator |
 
 ### Different, because of the device
 
@@ -87,7 +99,7 @@ and replace). Where this differs from the window already:
 | Keys | the window's hotkeys work with a hardware keyboard; custom hotkeys: not supported |
 | Hover previews | iPad with a pointer only; a long press elsewhere |
 | Git transfers | a fetch, pull or push that is running when the app is left goes on for as long as the system allows (about half a minute), then ends as cancelled |
-| Proxy | the system's; no setting of the app's own |
+| Proxy | none: git goes to the remote directly. A proxy set for the network in the system's settings is not used by git (libgit2 speaks HTTP itself), and the app has no setting of its own. Certificates are checked against the system's |
 
 ### Not supported, left for later
 

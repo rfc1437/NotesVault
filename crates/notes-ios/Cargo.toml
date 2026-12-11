@@ -21,7 +21,8 @@ bindgen = ["uniffi/cli", "dep:uniffi_bindgen"]
 workspace = true
 
 [dependencies]
-notes-core.workspace = true
+# (with the Keychain behind `notes_core::secrets`: what signs in at a git remote is kept there)
+notes-core = { workspace = true, features = ["system-secrets"] }
 # git for the vault, linked into the app as on the desktop
 notes-git.workspace = true
 # a canvas is written out as the window and the terminal write it
@@ -35,6 +36,8 @@ uniffi_bindgen = { version = "=0.32.2", optional = true }
 [dev-dependencies]
 # vaults and a data folder of a test's own, and a password store that is none
 notes-core = { workspace = true, features = ["test-hooks"] }
+# repositories and remotes of a test's own
+notes-git = { workspace = true, features = ["test-hooks"] }
 
 [[bin]]
 name = "uniffi-bindgen"

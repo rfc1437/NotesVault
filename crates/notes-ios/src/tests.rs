@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 mod docs;
+mod git;
 
 /// How long a test waits for what the core's thread does by itself (a save that is due):
 /// far longer than it takes, so that a busy machine fails no test.
@@ -64,9 +65,11 @@ impl Run {
         run
     }
 
-    /// What the listener heard since it was last asked.
+    /// What the listener heard since it was last asked: what came of the commands. Not
+    /// what git tells at a time of its own (the folder of the vault looked at, a moment
+    /// after it was opened or written to): `tests::git` waits for those.
     fn heard(&self) -> Vec<Effect> {
-        self.heard.try_iter().collect()
+        self.heard.try_iter().filter(|e| !matches!(e, Effect::GitChanged | Effect::GitProgress)).collect()
     }
 
     /// Wait until the listener hears `wanted`.
@@ -270,12 +273,18 @@ fn a_panic_on_the_cores_thread_fails_the_calls() {
 #[test]
 fn a_wake_makes_the_thread_look() {
     let run = Run::start("wake", &[("Note.md", "n\n")]);
+    // (git has looked at the folder: its worker wakes the thread no more)
+    run.until("the folder is looked at", |run| run.app.git().status == GitStatus::NoRepo);
     let turns = |run: &Run| run.app.call(|host| host.turns);
-    // (asking is a turn itself)
+    // (asking is a turn itself; a wake wakes every core's thread of the program, so the
+    // git workers of the tests that run beside this one may add turns of their own: no
+    // fewer than these are taken. That a worker's wake alone brings what it has is what
+    // every test of `tests::git` waits for.)
     let before = turns(&run);
-    assert_eq!(turns(&run), before + 1);
+    assert!(turns(&run) > before);
+    let before = turns(&run);
     run.app.call(|host| (host.core.wake)());
-    assert_eq!(turns(&run), before + 4);
+    assert!(turns(&run) >= before + 3);
     run.end();
 }
 
@@ -333,19 +342,18 @@ fn preferences_are_set_and_read() {
 }
 
 /// The palette offers what the app can say, and no command of the agent or the scripts:
-/// the exported `Command` has no such variant (`Command::listed` names what is left out
-/// for now, by the catalogue's own names).
+/// the exported `Command` has no such variant (`Command::listed` names what is left out,
+/// by the catalogue's own names). Those of git are listed, but for the agent's help in it.
 #[test]
 fn the_palette_has_no_agent_and_no_script_commands() {
     let left_out: Vec<&str> = notes_core::command::catalogue().into_iter().filter(|e| Command::listed(&e.command).is_none()).map(|e| e.name).collect();
     let (never, later): (Vec<&str>, Vec<&str>) = left_out.into_iter().partition(|name| name.starts_with("Scripts: ") || name.starts_with("Agent: ") || name.contains("agent") || *name == "Git: Suggest commit message");
     assert_eq!(never.len(), 12, "{never:?}");
-    // git (N4)
-    assert_eq!(later, ["Git: Show changes of current file", "Git: Initialise repository", "Git: Fetch", "Git: Pull", "Git: Push", "Git: Cancel", "Git: Sign out", "Git: Merge upstream", "Git: Mark file resolved", "Git: Mark file resolved (keep conflict markers)"]);
+    assert_eq!(later, [""; 0]);
     let run = Run::start("palette", &[("Note.md", "n\n")]);
     let names: Vec<String> = run.app.palette(String::new()).into_iter().map(|row| row.name).collect();
-    assert_eq!(names.len(), 15);
-    assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.contains("Agent") && !n.contains("Script") && !n.contains("Git")), "{names:?}");
+    assert_eq!(names.len(), 25);
+    assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
         assert!(run.app.palette(name.into()).iter().any(|row| row.name == name && row.command == command), "{name}");

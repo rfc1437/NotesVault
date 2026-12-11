@@ -5,7 +5,9 @@
 use crate::base::{self, BaseOp, BaseView};
 use crate::canvas::{self, CanvasView, CanvasOp, Point};
 use crate::command::{Command, rel as path};
+use crate::git::{self, GitConflicts, GitDiff, GitLog, GitProgress, GitSignIn, GitView};
 use crate::graph::{self, Graph};
+use notes_core::command::Command as CoreCommand;
 use crate::data::{self, Candidate, Note, PaletteRow, Pool, SearchHit, Prefs, Snapshot, SourceMark, Tabs, TreeRow, VaultRow};
 use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::thread::{self, Host, Listener, Msg, turn};
@@ -69,6 +71,8 @@ impl NotesApp {
     /// One app per program: the folders are named once (`settings::name_data_dir`).
     #[uniffi::constructor]
     pub fn new(data_dir: String, documents_dir: String, listener: Box<dyn Listener>) -> Arc<NotesApp> {
+        // (before the core's thread, and with it the first that could use libgit2)
+        crate::start();
         let (tx, rx) = mpsc::channel();
         let (started, start) = mpsc::channel();
         let wakes = tx.clone();
@@ -136,7 +140,7 @@ impl NotesApp {
 
     /// The command palette's list for what was typed, the best match first.
     pub fn palette(&self, query: String) -> Vec<PaletteRow> {
-        self.call(move |_| data::palette(&query))
+        self.call(move |host| data::palette(host, &query))
     }
 
     /// What a picker lists for what was typed, the best match first, at most 60.
@@ -300,6 +304,66 @@ impl NotesApp {
     /// when notes come, go or are renamed.
     pub fn graph_step(&self, steps: u32) -> Graph {
         self.call(move |host| graph::step(host, steps))
+    }
+
+    // ---------- git ----------
+    //
+    // What git does is begun by a command and told through the listener; these say where
+    // it stands. None of them waits for git.
+
+    /// The repository the vault is in: its branch and remote, and its changed files. Asked
+    /// again after `Effect::GitChanged`.
+    pub fn git(&self) -> GitView {
+        self.call(|host| git::view(host))
+    }
+
+    /// What git is doing now, and how far a transfer is; none: nothing. Asked again after
+    /// `Effect::GitProgress`.
+    pub fn git_progress(&self) -> Option<GitProgress> {
+        self.call(|host| git::progress(host))
+    }
+
+    /// The files the merge that is going on left in conflict; none: no merge is going on.
+    pub fn git_conflicts(&self) -> Option<GitConflicts> {
+        self.call(|host| git::conflicts(host))
+    }
+
+    /// The history of the file at `rel`, for a view that shows it: read where git holds
+    /// another file's or the repository has changed since (`GitLog::reading`, then
+    /// `Effect::GitChanged`), a page at a time (`Command::GitLogMore`). Asked again after
+    /// each `Effect::GitChanged` for as long as it is shown. None: the vault is in no
+    /// repository that was read.
+    pub fn git_log(&self, rel: String) -> Option<GitLog> {
+        self.call(move |host| {
+            let rel = path(&rel);
+            if host.core.git_log_due(&rel) {
+                let fx = host.core.run(CoreCommand::GitLog(rel.clone()), &mut host.docs);
+                host.take_in(fx);
+            }
+            git::log(host, &rel)
+        })
+    }
+
+    /// What changed in the file at `rel`, for the tab that shows it (`TabKind::Diff`:
+    /// `Command::ShowDiff`, `Command::GitChanges`): read where it was not yet, or before
+    /// the file or the repository changed (`GitDiff::reading`, then `Effect::GitChanged`).
+    /// Asked again after each `Effect::GitChanged` for as long as the tab is shown. None:
+    /// the vault is in no repository that was read.
+    pub fn git_diff(&self, rel: String, rev: Option<String>) -> Option<GitDiff> {
+        self.call(move |host| {
+            let rel = path(&rel);
+            if host.core.git_diff_due(&rel, rev.as_deref()) {
+                let fx = host.core.run(CoreCommand::GitDiff { rel: rel.clone(), rev: rev.clone() }, &mut host.docs);
+                host.take_in(fx);
+            }
+            git::diff(host, &rel, rev.as_deref())
+        })
+    }
+
+    /// The sign-ins that are kept for git remotes, by their hosts: never what signs in
+    /// (`Command::GitSignOut`, `Command::VaultSignOut`).
+    pub fn git_signins(&self) -> Vec<GitSignIn> {
+        self.call(|host| git::signins(host))
     }
 
     // ---------- settings ----------

@@ -359,6 +359,36 @@ void uniffi_notes_ios_fn_method_notesapp_foreground(uint64_t ptr, RustCallStatus
 RustBuffer uniffi_notes_ios_fn_method_notesapp_format(uint64_t ptr, RustBuffer text, uint32_t start, uint32_t end, RustBuffer op, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT
+RustBuffer uniffi_notes_ios_fn_method_notesapp_git(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_CONFLICTS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_CONFLICTS
+RustBuffer uniffi_notes_ios_fn_method_notesapp_git_conflicts(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_DIFF
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_DIFF
+RustBuffer uniffi_notes_ios_fn_method_notesapp_git_diff(uint64_t ptr, RustBuffer rel, RustBuffer rev, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_LOG
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_LOG
+RustBuffer uniffi_notes_ios_fn_method_notesapp_git_log(uint64_t ptr, RustBuffer rel, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_PROGRESS
+RustBuffer uniffi_notes_ios_fn_method_notesapp_git_progress(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_SIGNINS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GIT_SIGNINS
+RustBuffer uniffi_notes_ios_fn_method_notesapp_git_signins(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GRAPH_STEP
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_GRAPH_STEP
 RustBuffer uniffi_notes_ios_fn_method_notesapp_graph_step(uint64_t ptr, uint32_t steps, RustCallStatus *_Nonnull out_status
@@ -470,6 +500,11 @@ RustBuffer uniffi_notes_ios_fn_func_welcome(RustCallStatus *_Nonnull out_status
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_BASE_FILTER_OPS
 RustBuffer uniffi_notes_ios_fn_func_base_filter_ops(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_KEYCHAIN_CHECK
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_KEYCHAIN_CHECK
+RustBuffer uniffi_notes_ios_fn_func_keychain_check(RustBuffer name, RustBuffer secret, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_FIND
@@ -810,6 +845,12 @@ uint16_t uniffi_notes_ios_checksum_func_base_filter_ops(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_KEYCHAIN_CHECK
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_KEYCHAIN_CHECK
+uint16_t uniffi_notes_ios_checksum_func_keychain_check(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_FIND
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_FIND
 uint16_t uniffi_notes_ios_checksum_func_find(void
@@ -981,6 +1022,42 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_foreground(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_FORMAT
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_FORMAT
 uint16_t uniffi_notes_ios_checksum_method_notesapp_format(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT
+uint16_t uniffi_notes_ios_checksum_method_notesapp_git(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_CONFLICTS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_CONFLICTS
+uint16_t uniffi_notes_ios_checksum_method_notesapp_git_conflicts(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_DIFF
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_DIFF
+uint16_t uniffi_notes_ios_checksum_method_notesapp_git_diff(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_LOG
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_LOG
+uint16_t uniffi_notes_ios_checksum_method_notesapp_git_log(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_PROGRESS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_PROGRESS
+uint16_t uniffi_notes_ios_checksum_method_notesapp_git_progress(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_SIGNINS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_GIT_SIGNINS
+uint16_t uniffi_notes_ios_checksum_method_notesapp_git_signins(void
     
 );
 #endif

@@ -173,11 +173,27 @@ app.palette(query) / app.candidates(pool, query) / app.search(query)
 app.note(rel) -> Note { text, mode, blocks, properties, foldable, folds, outline, tags, backlinks }
 app.source_marks(text) / app.toggle_fold(rel, line) / app.fold_all(rel, folded)
 app.conflicts() / app.answer_conflict(rel, reload) / app.snapshots(rel) / app.snapshot_text(rel, id)
-app.prefs() -> Prefs
+app.prefs() -> Prefs                        // with `diff_split` (`Pref::DiffSplit`)
 app.typed(text, cursor) / app.key(text, cursor, Key) -> Edited { text, start, end }?        // notes_core::edit;
 app.offer(text, cursor) -> Offer? / app.take(text, cursor, index) / app.format(text, start, end, EditOp)
                                             // on the text the text view holds (a note or a block's lines), UTF-16
-app.git()                                                                                   // N4
+start() -> problem?                         // `notes_git::init`, once; `NotesApp` calls it before its thread starts
+app.git() -> GitView { status, summary, branch, upstream, remote, remote_host, merging,     // N4: asked again after
+                       can_push, can_pull, hints, push_rejected, groups of changes }        // `Effect::GitChanged`
+app.tree() rows carry `change` (a file) and `changed` (a folder); a diff tab is `TabKind::Diff` with `rel`, `rev`
+app.git_progress() -> GitProgress?          // after `Effect::GitProgress`: what is being done, how far, cancelling
+app.git_conflicts() -> GitConflicts?        // after `Effect::GitConflicts`: the files, what to say, the standing
+app.git_log(rel) -> GitLog?                 // read where it is due, a page at a time (`Command::GitLogMore`)
+app.git_diff(rel, rev?) -> GitDiff?         // of a diff tab, read where it is due: lines, and their rows in one
+                                            // column (`unified`) and side by side (`split`)
+app.git_signins()                           // hosts, and vaults with a sign-in of their own; never what signs in
+Command::GitInit / GitCommit / GitIdentity / GitSetRemote / GitClone { url, name } / GitFetch / GitPull / GitPush /
+         GitCancel / GitMerge / GitResolve / GitAbortMerge { expect? } / GitSignIn / GitSignOut / VaultSignIn /
+         VaultSignOut / GitLogMore / GitChanges / ShowDiff { rel, rev?, new_tab }
+Effect::GitChanged / GitProgress / GitOutcome { outcome, text } / GitProblem { title, detail } / GitConflicts
+                                            // `GitAbortMerge` takes back `GitConflicts.standing` as it was when
+                                            // the user was asked: the core refuses a yes that went stale
+keychain_check(name, secret) -> problem?    // D14, R7d: on iOS alone, an entry of a test's own name
 app.canvas(rel, zoom) -> CanvasView? ; app.canvas_do(rel, CanvasOp) -> id?                  // R1; `Canvas` is SwiftUI's
 app.canvas_card_at(rel, at) / app.canvas_arrow_at(rel, at, zoom, within)                    // own name; the zoom bends the arrows
 app.base(rel) -> BaseView? ; app.base_do(rel, BaseOp) -> copied?                            // R2; the view and the search are
@@ -311,7 +327,13 @@ that they did nothing, so a frontend can do it its own way; no `Command::new` is
 for iOS. (d) `secrets`: the iOS branch of the dependency (`protected`). Done, R7. Whether
 `keyring::Entry` reads back what it wrote is checked automatically in the simulator in N4
 (D14), and on a device in A12; if it does not, a `Store` on `security-framework` directly,
-in `notes-core`, for iOS only.
+in `notes-core`, for iOS only. Checked in N4: `keyring::Entry::new` cannot be made on iOS at
+all (`keyring` 4.2 sets up a store for macOS, Windows and the Secret Service alone; the
+simulator answered "No default store has been set, so cannot search or create entries").
+`secrets::System` builds its entry there through the store R7d added
+(`apple_native_keyring_store::protected`, by `keyring-core`), which is keyring's entry from
+then on: no `Store` of our own was needed. With that a secret is written, read back and
+removed in the iPhone and the iPad simulator (`keychain_check`, `apple/Tests`).
 
 **R8. Git: clone, and https alone where there is no ssh.** (a) `Command::GitClone { url,
 parent, name }` in the core, `Doing::Clone` with the progress and cancel of a fetch, the
@@ -352,7 +374,8 @@ Live Preview model (R5) exported as operations and flat data. Tests: an operatio
 file on disk after the save is what the desktop would have written.
 
 **N4. Git.** The git host installed on the core's thread (`notes_git::init` first thing,
-before any other thread), state, changes, log, diff, progress, problems and conflicts as
+before any thread that uses libgit2: `NotesApp::new` sees to it before it starts the core's
+thread, since the app has threads of the system's from its start), state, changes, log, diff, progress, problems and conflicts as
 flat data; clone; sign-in through `secrets` to the Keychain. Tests with repositories of a
 test's own (`notes-git/test-hooks`). In the simulator (D14), a test of the app writes a
 secret of a test's own name to the Keychain, reads it back and removes it (R7d).
@@ -424,6 +447,9 @@ installed on an iPhone and an iPad, and one pass by hand over what the simulator
 show. The list, added to by the phases before:
 
 - the Keychain reads back a sign-in after the app was quit and started again (R7d);
+- git behind a network whose only way out is an HTTP proxy (section 6);
+- a sign-in read while the device is locked: the items are kept as "when unlocked", the
+  store's default, which a transfer that goes on in the background may run into (A6);
 - clone, fetch, pull and push against a real `https://` host, over Wi-Fi and mobile data,
   and a transfer that goes on while the app is left for a moment (A6);
 - saving when the app is sent to the background and killed there (A1);
@@ -443,12 +469,19 @@ What it finds is fixed and, where the simulator can show it, pinned with a test 
   desktop does), not when editing ends: the app may be gone a second after it was left.
 - **A file changed under an editor.** Without a watcher this happens only after a pull or
   a restore of a snapshot: `NoteReloaded`, `DocReloaded` and `StopEditing` must reach an
-  open text view (cursor kept where it can be).
+  open text view (cursor kept where it can be). After git wrote files the core reads the
+  whole vault again and tells `Rescanned` alone for the notes (no `NoteReloaded` each):
+  an open text view asks for its note again on `Rescanned` as well (N4).
 - **SecureTransport** is deprecated by Apple and still shipped. libgit2 has no other Apple
   backend. If a build ever refuses it, the fallback is libgit2 with OpenSSL
   (`vendored-openssl`); note it in `VENDORED.md` then.
-- **Certificates and proxies** are the system's through SecureTransport; `notes_core::proxy`
-  hands libgit2 nothing on iOS. Say so in IPHONEGAP.md if a proxy setting is asked for.
+- **Certificates** are the system's through SecureTransport. **A proxy is not**: libgit2
+  speaks HTTP itself over a SecureTransport stream, not through the system's URL loading,
+  so a proxy set for the network in the system's settings is not used; `notes_core::proxy`
+  hands libgit2 nothing on iOS, and nobody can set `http.proxy` or `https_proxy` there.
+  Git goes to the remote directly (IPHONEGAP.md says so). If a proxy is asked for, the
+  system's is to be read (`CFNetworkCopySystemProxySettings`) in `notes_core::proxy` for
+  iOS and handed on as on Windows. Read in the code in N4, not tried: A12.
 - **Tests never touch real storage** (project rule): `notes-ios` tests use the test hooks
   of the core and git. The Keychain is exercised only in the simulator, with entries of a
   test's own name that the test removes (N4), and by hand on a device in A12.
@@ -473,4 +506,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 and N1–N3 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 and N1–N4 are done.

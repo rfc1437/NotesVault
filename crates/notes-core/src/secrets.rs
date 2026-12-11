@@ -103,8 +103,21 @@ pub struct System;
 
 #[cfg(feature = "system-secrets")]
 impl System {
+    #[cfg(not(target_os = "ios"))]
     fn entry(account: &str) -> Result<keyring::Entry, Unavailable> {
         keyring::Entry::new(SERVICE, account).map_err(|e| Unavailable(e.to_string()))
+    }
+
+    /// On iOS `keyring::Entry::new` has no store to ask: it sets one up for macOS, Windows
+    /// and the Secret Service alone, and answers `NoDefaultStore` anywhere else. The entry
+    /// is built by the store `keyring` names for iOS (the Keychain's protected data, the
+    /// app's own items, not synchronised), and is keyring's entry from there on.
+    #[cfg(target_os = "ios")]
+    fn entry(account: &str) -> Result<keyring::Entry, Unavailable> {
+        use keyring_core::api::CredentialStoreApi;
+        let unavailable = |e: keyring::Error| Unavailable(e.to_string());
+        let store = apple_native_keyring_store::protected::Store::new().map_err(unavailable)?;
+        Ok(keyring::Entry { inner: store.build(SERVICE, account, None).map_err(unavailable)? })
     }
 }
 

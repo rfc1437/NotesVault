@@ -64,4 +64,41 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(cards.label, "Card 😀")
         XCTAssertEqual(app.staticTexts["tab"].label, "Untitled")
     }
+
+    /// Git from end to end without a network: the vault becomes a repository
+    /// (`Command.gitInit`), is committed once git was told who commits
+    /// (`GitOutcome.needsIdentity`, `Command.gitIdentity`), and the history of its note
+    /// is read back (`NotesApp.gitLog`) — each step begun by what the listener heard.
+    /// An SSH remote is refused in the core's words: git speaks `https://` alone here.
+    func testAVaultIsCommittedAndItsHistoryRead() {
+        let app = launched()
+
+        let create = app.buttons["create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 30))
+        create.tap()
+        let git = app.buttons["git"]
+        XCTAssertTrue(git.waitForExistence(timeout: 30))
+        git.tap()
+
+        let log = app.staticTexts["log"]
+        let read = NSPredicate(format: "label == %@", "Erste Fassung ✓")
+        wait(for: [expectation(for: read, evaluatedWith: log)], timeout: 60)
+        let refused = app.staticTexts["refused"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 30))
+        XCTAssertEqual(refused.label, "Only https:// addresses can be used as a remote here: SSH remotes are not available on this system.")
+    }
+
+    /// The Keychain keeps a secret and gives it back (`keychainCheck` of `notes-ios`: the
+    /// store a sign-in at a git remote is kept in): written under a name of this test's
+    /// own, read back and removed.
+    func testTheKeychainKeepsASecret() {
+        let app = launched()
+
+        let check = app.buttons["keychain-check"]
+        XCTAssertTrue(check.waitForExistence(timeout: 30))
+        check.tap()
+        let keychain = app.staticTexts["keychain"]
+        XCTAssertTrue(keychain.waitForExistence(timeout: 30))
+        XCTAssertEqual(keychain.label, "kept")
+    }
 }

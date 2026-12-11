@@ -5,6 +5,7 @@
 //! (`paths::rel_str`), a line by its number from 0, a place in a text in UTF-16 units
 //! (`crate::offsets`).
 use crate::command::{Command, Mode, PropertyKind};
+use crate::git::GitKind;
 use crate::offsets::{line_starts, unit_of};
 use crate::thread::Host;
 use notes_core::command::{self, Pool as CorePool};
@@ -31,27 +32,32 @@ pub struct TreeRow {
     pub folder: bool,
     /// a folder whose rows are shown (`NotesApp::toggle_folder`)
     pub open: bool,
+    /// how the file differs from the last commit of the repository the vault is in; none:
+    /// not at all, or there is none
+    pub change: Option<GitKind>,
+    /// a folder with a changed file below it
+    pub changed: bool,
 }
 
 /// The rows of the file tree that are in sight (inside open folders), in the order the
 /// window shows them (`Vault::tree`).
 pub(crate) fn tree(host: &Host) -> Vec<TreeRow> {
     // depth first: a folder's own folders, then its notes and files
-    fn walk(tree: &HashMap<PathBuf, notes_core::note::Folder>, collapsed: &BTreeSet<PathBuf>, folder: &Path, depth: u32, out: &mut Vec<TreeRow>) {
+    fn walk(tree: &HashMap<PathBuf, notes_core::note::Folder>, collapsed: &BTreeSet<PathBuf>, changes: Option<&notes_core::git::Changes>, folder: &Path, depth: u32, out: &mut Vec<TreeRow>) {
         let Some(held) = tree.get(folder) else { return };
         for f in &held.folders {
             let open = !collapsed.contains(f);
-            out.push(TreeRow { rel: rel_str(f), name: f.file_name().unwrap_or_default().to_string_lossy().into_owned(), badge: String::new(), depth, folder: true, open });
+            out.push(TreeRow { rel: rel_str(f), name: f.file_name().unwrap_or_default().to_string_lossy().into_owned(), badge: String::new(), depth, folder: true, open, change: None, changed: changes.is_some_and(|c| c.within(f)) });
             if open {
-                walk(tree, collapsed, f, depth + 1, out);
+                walk(tree, collapsed, changes, f, depth + 1, out);
             }
         }
         for (name, rel, badge) in &held.items {
-            out.push(TreeRow { rel: rel_str(rel), name: name.clone(), badge: badge.clone(), depth, folder: false, open: false });
+            out.push(TreeRow { rel: rel_str(rel), name: name.clone(), badge: badge.clone(), depth, folder: false, open: false, change: changes.and_then(|c| c.kind(rel)).map(GitKind::from), changed: false });
         }
     }
     let mut out = vec![];
-    walk(&host.core.vault.tree(), &host.core.ws.collapsed, Path::new(""), 0, &mut out);
+    walk(&host.core.vault.tree(), &host.core.ws.collapsed, host.core.git_changes(), Path::new(""), 0, &mut out);
     out
 }
 
@@ -66,6 +72,8 @@ pub enum TabKind {
     Graph,
     /// a file that is none of these (a script is one: shown as text, never run)
     File,
+    /// what changed in the file `TabRow::rel` (`NotesApp::git_diff` with `TabRow::rev`)
+    Diff,
     /// what the app has no view of
     Other,
 }
@@ -77,8 +85,10 @@ pub struct TabRow {
     pub id: u64,
     pub title: String,
     pub kind: TabKind,
-    /// the file it shows
+    /// the file it shows, or whose changes it shows
     pub rel: Option<String>,
+    /// of a diff tab: the commit whose changes it shows; none: those that are not committed
+    pub rev: Option<String>,
     pub mode: Mode,
 }
 
@@ -103,9 +113,14 @@ pub(crate) fn tabs(host: &Host) -> Tabs {
             Tab::Base(_) => TabKind::Base,
             Tab::File(_) | Tab::Script(_) => TabKind::File,
             Tab::Graph => TabKind::Graph,
-            Tab::Output(_) | Tab::Diff { .. } | Tab::Agent | Tab::Web(_) => TabKind::Other,
+            Tab::Diff { .. } => TabKind::Diff,
+            Tab::Output(_) | Tab::Agent | Tab::Web(_) => TabKind::Other,
         };
-        TabRow { id: t.id, title: tab_title(&t.tab), kind, rel: t.tab.file().map(|p| rel_str(p)), mode: t.mode.into() }
+        let (rel, rev) = match &t.tab {
+            Tab::Diff { rel, rev } => (Some(rel_str(rel)), rev.clone()),
+            tab => (tab.file().map(|p| rel_str(p)), None),
+        };
+        TabRow { id: t.id, title: tab_title(&t.tab), kind, rel, rev, mode: t.mode.into() }
     };
     Tabs { tabs: ws.tabs.iter().map(row).collect(), active: ws.active as u32, can_back: ws.hist_pos > 0, can_forward: ws.hist_pos + 1 < ws.hist.len() }
 }
@@ -118,11 +133,13 @@ pub struct PaletteRow {
     pub command: Command,
 }
 
-/// The palette's list for the search `query` (`command::rank` over `command::catalogue`):
-/// the commands the app can say (`Command::listed`), the best match first.
-pub(crate) fn palette(query: &str) -> Vec<PaletteRow> {
+/// The palette's list for the search `query` (`command::rank` over `command::catalogue`,
+/// and what git adds while a history or a diff tab is shown, `command::git`): the commands
+/// the app can say (`Command::listed`), the best match first.
+pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     let entries = command::catalogue().into_iter().filter_map(|e| Command::listed(&e.command).map(|c| (e.name, e.keys, c))).collect();
-    command::rank(entries, vec![], query).into_iter().map(|(name, _, command)| PaletteRow { name, command }).collect()
+    let more = command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), c))).collect();
+    command::rank(entries, more, query).into_iter().map(|(name, _, command)| PaletteRow { name, command }).collect()
 }
 
 /// The files a picker offers (`notes_core::command::Pool`).
@@ -617,6 +634,8 @@ pub struct Prefs {
     pub source_mode: bool,
     /// the note is shown in a column of a readable width
     pub readable: bool,
+    /// the changes of a file are shown side by side (else in one column)
+    pub diff_split: bool,
     pub smart_quotes: bool,
     pub smart_dashes: bool,
     pub text_replace: bool,
@@ -637,6 +656,7 @@ pub(crate) fn prefs(host: &Host) -> Prefs {
         reading: core.ws.default_reading,
         source_mode: core.ws.default_mode == notes_core::workspace::Mode::Source,
         readable: core.stored.readable,
+        diff_split: core.stored.diff_split,
         smart_quotes: core.stored.smart_quotes,
         smart_dashes: core.stored.smart_dashes,
         text_replace: core.stored.text_replace,
