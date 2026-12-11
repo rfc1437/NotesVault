@@ -116,6 +116,9 @@ pub enum Pref {
     SnapshotMinutes { minutes: u32 },
     /// days a snapshot is kept (1 to 365)
     SnapshotDays { days: u32 },
+    /// megabytes of a text or data file that are shown (`NotesApp::text_file`); 0: as many
+    /// as are read at all
+    ViewTextMb { megabytes: u32 },
 }
 
 impl From<Pref> for CorePref {
@@ -134,6 +137,7 @@ impl From<Pref> for CorePref {
             Pref::UniqueFolder { folder } => CorePref::UniqueFolder(folder),
             Pref::SnapshotMinutes { minutes } => CorePref::SnapshotMinutes(minutes),
             Pref::SnapshotDays { days } => CorePref::SnapshotDays(days),
+            Pref::ViewTextMb { megabytes } => CorePref::Limit(notes_core::content::Limit::ViewTextMb, megabytes),
         }
     }
 }

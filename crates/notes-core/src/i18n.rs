@@ -1152,6 +1152,8 @@ static DE: &[(&str, &str)] = &[
     ("This file is too large to be shown here ({} MB at most).", "Diese Datei ist zu groß, um hier angezeigt zu werden (höchstens {} MB)."),
     ("This file is too large to compare line by line.", "Diese Datei ist zu groß für einen zeilenweisen Vergleich."),
     ("This folder is in a git repository already.", "Dieser Ordner liegt bereits in einem Git-Repository."),
+    ("This picture could not be read.", "Dieses Bild konnte nicht gelesen werden."),
+    ("This picture is too large to be shown here.", "Dieses Bild ist zu groß, um hier angezeigt zu werden."),
     ("This property cannot be edited here.", "Diese Eigenschaft kann hier nicht bearbeitet werden."),
     ("This repository uses Git LFS, which the app does not support: files kept with it cannot be committed here.", "Dieses Repository nutzt Git LFS, das die App nicht unterstützt: Dateien, die damit verwaltet werden, lassen sich hier nicht committen."),
     ("This script was not run yet.", "Dieses Skript wurde noch nicht ausgeführt."),

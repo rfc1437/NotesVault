@@ -5,6 +5,7 @@
 //! (`paths::rel_str`), a line by its number from 0, a place in a text in UTF-16 units
 //! (`crate::offsets`).
 use crate::command::{Command, Mode, PropertyKind};
+use crate::content::FileKind;
 use crate::git::GitKind;
 use crate::offsets::{line_starts, unit_of};
 use crate::thread::Host;
@@ -361,8 +362,10 @@ pub enum BlockKind {
     /// `[^id]: text`, and its number (0: nothing refers to it)
     Footnote { id: String, number: u32, spans: Vec<Span> },
     /// An embed on a line of its own: its target as written, what that shows, the file it
-    /// means, the section named after a `#`, and the width asked for.
-    Embed { target: String, shows: Embedded, rel: Option<String>, fragment: Option<String>, width: Option<f32> },
+    /// means and which view shows a file of its kind (a picture from its file or from its
+    /// pixels, a PDF, a sound, a text file…), the section named after a `#`, and the width
+    /// asked for.
+    Embed { target: String, shows: Embedded, rel: Option<String>, kind: Option<FileKind>, fragment: Option<String>, width: Option<f32> },
     /// The rows of a table, the header first, each cell as its spans.
     Table { rows: Vec<Vec<Vec<Span>>> },
     /// A callout: its kind, its title, whether it is shown closed (as written, turned by a
@@ -433,7 +436,7 @@ fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], folds: &[usize]
                         doc::Embedded::Other => Embedded::Other,
                         doc::Embedded::Missing => Embedded::Missing,
                     };
-                    BlockKind::Embed { target, shows, rel: to.as_deref().map(rel_str), fragment: frag, width }
+                    BlockKind::Embed { target, shows, rel: to.as_deref().map(rel_str), kind: to.as_deref().map(FileKind::of), fragment: frag, width }
                 }
                 doc::Kind::Table(rows) => BlockKind::Table { rows: rows.iter().map(|row| row.iter().map(|cell| sp(cell)).collect()).collect() },
                 // (its line among the folds turns it the other way, as in the window)
@@ -648,6 +651,8 @@ pub struct Prefs {
     pub unique_folder: String,
     pub snapshot_minutes: u32,
     pub snapshot_days: u32,
+    /// megabytes of a text or data file that are shown; 0: as many as are read at all
+    pub view_text_mb: u32,
 }
 
 pub(crate) fn prefs(host: &Host) -> Prefs {
@@ -667,6 +672,7 @@ pub(crate) fn prefs(host: &Host) -> Prefs {
         unique_folder: config.unique_folder.clone(),
         snapshot_minutes: config.snap_minutes,
         snapshot_days: config.snap_days,
+        view_text_mb: core.stored.limits.view_text_mb,
     }
 }
 

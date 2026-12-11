@@ -14,12 +14,16 @@
 //! nothing of the core's thread: the layout of a Mermaid chart (`mermaid`), and what Live
 //! Preview does with the lines of a note (`live`).
 //!
+//! The files that are no notes are told by their kind, read as text the core formats, and
+//! handed out as pixels where the system has no reader for a picture (`content`).
+//!
 //! Git is installed on the core's thread as the window and the terminal install it
 //! (`notes_git::install`), and tells of itself through the same listener (`git`).
 mod app;
 mod base;
 mod canvas;
 mod command;
+mod content;
 mod data;
 mod docs;
 mod edit;
@@ -36,6 +40,7 @@ pub use app::NotesApp;
 pub use base::{BaseCell, BaseColumn, BaseCover, BaseDraft, BaseEditing, BaseFilterKind, BaseFilterOp, BaseFilterRow, BaseFormula, BaseGroup, BaseKey, BaseLayout, BaseLook, BaseMap, BaseOp, BaseOptions, BasePin, BaseProp, BaseRow, BaseSelection, BaseSetup, BaseSort, BaseTab, BaseValueKind, BaseView, LatLon, base_filter_ops};
 pub use canvas::{CanvasView, CanvasArrow, CanvasCard, CanvasOp, Card, Frame, Linking, Point, Rgb, Side};
 pub use command::{Command, Effect, Mode, Pref, PropertyKind};
+pub use content::{FileKind, Picture, TextDoc, TextFile, TextMark, TextTable, TextToken, TextViews, file_kind};
 pub use graph::{Graph, GraphEdge, GraphNode};
 pub use live::{LiveBlock, LiveEdge, LiveEdit, LiveFollow, LiveGrown, LiveTo, LiveTyped, TextRange, find, find_replace, find_step, live_below, live_block, live_edge, live_follow, live_grow, live_step, live_typed};
 pub use mermaid::{MermaidBox, MermaidChart, MermaidEdge, MermaidLayout, MermaidLine, MermaidNode, MermaidShape, Size, mermaid_chart, mermaid_layout};

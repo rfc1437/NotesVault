@@ -27,6 +27,14 @@ notes-core = { workspace = true, features = ["system-secrets"] }
 notes-git.workspace = true
 # a canvas is written out as the window and the terminal write it
 serde_json.workspace = true
+# An SVG as pixels, at the size it is shown in: iOS has no renderer of its own for it. The
+# version the window draws with (through `egui_extras`), with what it draws there: shapes and
+# text, no pictures inside the SVG. The fonts are the system's, read from their files where
+# they lie, not into memory (`memmap-fonts`).
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+# The pictures the system (ImageIO) does not read, as pixels: none of the formats it reads
+# is built in here.
+image = { version = "0.25.10", default-features = false, features = ["qoi", "pnm"] }
 # The interface to Swift, from the attributes in the code (no UDL file). Pinned exactly, as
 # the generator below: what is generated under `apple/Generated` and what is linked check
 # each other's version when the app starts.

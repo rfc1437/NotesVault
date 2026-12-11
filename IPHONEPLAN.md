@@ -125,8 +125,10 @@ Read in the code:
 ### `crates/notes-ios`
 
 A workspace member, `crate-type = ["staticlib", "lib"]`, depending on `notes-core`
-(`system-secrets`), `notes-content` (without `render`), `notes-git`, `resvg`, `image`
-(only the formats ImageIO does not read: `qoi`, `pnm`), `uniffi`. It is **not** a default
+(`system-secrets`), `notes-content` (without `render`; reached through the core, which
+hands it on as `notes_core::content`), `notes-git`, `resvg` (shapes and text, with the
+system's fonts; no pictures inside an SVG, as in the window), `image` (only the formats
+ImageIO does not read: `qoi`, `pnm`), `uniffi`. It is **not** a default
 member (a desktop `cargo build` does not make it), but it builds and is tested on the host:
 `cargo clippy --workspace` and `cargo test -p notes-ios` cover it on macOS and Linux. Only
 what cannot exist elsewhere is behind `cfg(target_os = "ios")`.
@@ -208,7 +210,18 @@ live_step(text, edit, to, folds) / live_grow(text, edit, up, down, all, folds)  
 live_below(text) / live_edge(buf, cursor) ; find(text, query) / find_step / find_replace
                                             // a tap becomes a cursor through `Block.places`: where in the note's
                                             // text each span of a drawn block is written
-app.picture(rel, max_px) -> Pixels          // only what ImageIO cannot read
+file_kind(rel) -> FileKind                  // N5: by the name alone; which view shows the file: Note, Canvas, Base,
+                                            // Picture (ImageIO), Pixels (qoi, pnm…), Svg, Pdf, Audio, Text (data
+                                            // files, the source of a web page, a script), Office, Other (Quick Look)
+BlockKind::Embed { …, rel, kind, width }    // an embed tells the file it means and its `FileKind`
+app.file_path(rel) -> path?                 // for PDFKit, ImageIO, AVFoundation, Quick Look, the share sheet: only a
+                                            // file in the folder of the open vault, every link on the way followed
+app.text_file(rel, formatted, whole) -> TextFile?   // Text { summary, views, text, marks (UTF-16), lines, table
+                                            // { cols, head, rows: ragged }, notices, more } or Unreadable { why };
+                                            // cut at `Pref::ViewTextMb`
+app.picture(rel, max_px) -> Picture?        // only what ImageIO cannot read (Pixels, Svg): Pixels { width, height,
+                                            // natural_width, natural_height, rgba (premultiplied) } or Unreadable
+                                            // { why }; 4096 px at most; read and drawn on the caller's thread
 app.background() / app.foreground()         // save at once; nothing to take in
 ```
 
@@ -382,7 +395,44 @@ secret of a test's own name to the Keychain, reads it back and removes it (R7d).
 
 **N5. Content.** Kinds (`notes_content::Kind`), text and data files as the core formats
 them, pictures as pixels for what ImageIO does not read, SVG through `resvg` at a size
-asked for.
+asked for. Done. What it settled:
+
+- *Which view.* `file_kind` answers from the name as the core chooses a tab
+  (`Tab::of_file`) and reads content (`content::kind`); Swift picks the view from it and
+  decides nothing else. A script is `Text`; so is the source of a web page (D1).
+- *A file for the native views.* `file_path` gives an absolute path, asked for each time a
+  file is shown. Only for a path that stays in the vault as written (`paths::inside`) and
+  whose file, with every link followed, stands in the vault's folder: a cloned vault may
+  hold links to anywhere, and nothing outside it is read, shown or shared. The path given
+  is the one that was checked, links followed. `text_file` and `picture` find their file
+  the same way and read that path.
+- *Bounds.* A text file is read to `Pref::ViewTextMb` megabytes (4 unless set), and to 64
+  at most, also where all of it is asked for. A picture's file to 128 MB (an SVG's to
+  32 MB) and 2²⁵ pixels, checked from its header before anything is decoded; what comes
+  out has 4096 pixels on its longer side at most. An SVG that is gzip-compressed is not
+  unpacked, nor is one inside an SVG. A table is handed over as far as 200,000 cells
+  go, its rows as the file has them (not filled up to the widest). What is beyond a
+  bound is answered with a reason or a notice, in the core's words.
+- *SVG.* `resvg` 0.45 with `text`, `system-fonts`, `memmap-fonts`, as the window has it
+  through `egui_extras` (no `raster-images`: a picture inside an SVG is not drawn there
+  either). No picture of an SVG is taken in: both resolvers answer nothing. usvg's own
+  read a file an SVG names, also by an absolute path, and unpack an SVG held in a
+  `data:` address, compressed or not, without a bound.
+  **Fonts:** `fontdb` knows no iOS, so the layer reads the system's font folder itself
+  (`/System/Library/Fonts`, in the simulator below `SIMULATOR_ROOT`), once, the files
+  mapped and not loaded. Text was seen drawn in the iPhone and the iPad simulator
+  (`apple/Tests`); that a device lets the app read that folder is A12's to see.
+- *Size* (section 6): no feature was needed. Nothing of `notes-core` calls the readers of
+  workbooks and documents (`read_book`, `read_document`, `read_markdown`: the frontends,
+  the agent and the scripts do), `notes-ios` does not either, and the linker of a release
+  build drops what nothing calls: none of the code of `calamine`, `zip` or `quick-xml` is
+  in the app (`nm` finds no function of theirs, before N5 and after). A feature would
+  shorten the build and the static library, not the app. If A7 shows the sheet embedded
+  in a note with the core's table, that code comes back with the call; Quick Look needs
+  none of it. Measured, a release build for a device (arm64, not stripped further, not
+  thinned by the App Store): the app's binary 13.0 MB before N5 and 15.6 MB after
+  (its code 9.0 and 11.0 MB), the static library 53.7 and 64.5 MB. The 2.6 MB are
+  `resvg` with its text shaping (`rustybuzz`), `tiny-skia` and the two picture decoders.
 
 ### A: the app
 
@@ -456,6 +506,7 @@ show. The list, added to by the phases before:
 - the software keyboard with Live Preview: avoidance, scroll position (A4);
 - Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
+- the text of an SVG is drawn: the app may read the fonts in `/System/Library/Fonts` (N5);
 - speed and memory with a large vault, the size of the installed app;
 - the build as the App Store tools want it (archive, signing, upload).
 
@@ -488,6 +539,7 @@ What it finds is fixed and, where the simulator can show it, pinned with a test 
 - **Size.** `calamine`, `zip`, `quick-xml` come with `notes-content`. If Quick Look shows
   workbooks and documents (D8), look at whether those parsers can be left out of the iOS
   build behind a feature; they are still what an embed of a sheet in a note would use.
+  Looked at in N5: the linker leaves them out already, as long as nothing calls them.
 - **Parity rule.** A command added for iOS (clone) goes into the palette of all three
   frontends in the phase that adds it.
 
@@ -506,4 +558,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 and N1–N4 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 and N1–N5 are done.

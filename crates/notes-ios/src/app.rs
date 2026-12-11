@@ -5,6 +5,7 @@
 use crate::base::{self, BaseOp, BaseView};
 use crate::canvas::{self, CanvasView, CanvasOp, Point};
 use crate::command::{Command, rel as path};
+use crate::content::{self, Picture, TextFile};
 use crate::git::{self, GitConflicts, GitDiff, GitLog, GitProgress, GitSignIn, GitView};
 use crate::graph::{self, Graph};
 use notes_core::command::Command as CoreCommand;
@@ -293,6 +294,51 @@ impl NotesApp {
             let rel = path(&rel);
             let pending = host.core.vault.dirty().contains_key(&rel) && !canvas::unreadable(host, &rel);
             pending.then(|| notes_core::vault::Docs::text(&host.docs, &rel)).flatten().or_else(|| host.core.vault.doc_text(&rel))
+        })
+    }
+
+    // ---------- files that are no notes ----------
+    //
+    // What a file is, and with that which view shows it, says `file_kind` (and
+    // `BlockKind::Embed` of an embed). The views of the system read a file themselves
+    // (`file_path`); what the core formats or decodes comes as data (`text_file`, `picture`).
+
+    /// Where the file `rel` of the open vault is, for a view of the system that reads it
+    /// itself (PDFKit, ImageIO, AVFoundation, Quick Look, the share sheet): its absolute
+    /// path, every link on the way followed (a link inside the vault gives the path of the
+    /// file it leads to). None where there is no such file in the open vault: also where
+    /// `rel` leads out of the vault as it is written, or through a link in it. Asked for
+    /// when the file is shown, not kept: the folder of the app is another after a restore.
+    pub fn file_path(&self, rel: String) -> Option<String> {
+        self.call(move |host| content::at(host, &path(&rel))).and_then(|at| at.to_str().map(str::to_owned))
+    }
+
+    /// The text or data file `rel` (`FileKind::Text`) as it is shown: formatted or as a
+    /// table (`formatted`) where it has such a view (`TextDoc::views`), else as it is in
+    /// the file. Of a long file its first megabytes (`Pref::ViewTextMb`); `whole` reads on,
+    /// as far as a file is read at all (64 MB). None: no such file in the open vault, or
+    /// none that is shown as text.
+    pub fn text_file(&self, rel: String, formatted: bool, whole: bool) -> Option<TextFile> {
+        self.call(move |host| content::text_file(host, &path(&rel), formatted, whole))
+    }
+
+    /// The picture `rel` as pixels, where the system does not read its file
+    /// (`FileKind::Pixels`, `FileKind::Svg`): its longer side `max_px` pixels at most, and
+    /// 4096 at most whatever is asked for. An SVG is drawn at that size (ask again for a
+    /// larger one); another picture is made smaller, never larger. None: no such file in
+    /// the open vault, or none of these kinds.
+    ///
+    /// The file is found on the core's thread and read and drawn on the caller's: call it
+    /// off the main thread, a large picture takes a moment.
+    pub fn picture(&self, rel: String, max_px: u32) -> Option<Picture> {
+        let rel = path(&rel);
+        let at = {
+            let rel = rel.clone();
+            self.call(move |host| content::at(host, &rel))?
+        };
+        Some(match content::picture(&rel, &at, max_px)? {
+            Ok(pixels) => pixels,
+            Err(why) => self.call(move |_| content::unreadable(why)),
         })
     }
 

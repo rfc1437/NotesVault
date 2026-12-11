@@ -59,6 +59,18 @@ struct NotesVaultApp: App {
                         Text(refused)
                             .accessibilityIdentifier("refused")
                     }
+                    // (a file that is no note: an SVG put into the vault comes back from
+                    // the core as pixels, its shape and its text drawn)
+                    Button {
+                        workspace.drawAnSVG()
+                    } label: {
+                        Image(systemName: "photo")
+                    }
+                    .accessibilityIdentifier("picture")
+                    if let drawn = workspace.drawn {
+                        Text(drawn)
+                            .accessibilityIdentifier("drawn")
+                    }
                     }
                 } else {
                     Button {
@@ -108,6 +120,10 @@ final class Workspace {
     private(set) var log: String?
     /// why the core refused a remote
     private(set) var refused: String?
+    /// the SVG that was put into the vault, as the core drew it
+    private(set) var drawn: String?
+    /// the folder the vaults are in
+    @ObservationIgnored private let documents: URL
     /// what the Keychain did with a secret of a test's own (`keychainCheck`)
     var keychain: String?
     /// the note whose history is asked for, once it is committed
@@ -138,6 +154,7 @@ final class Workspace {
         }
         #endif
         self.underTest = underTest
+        self.documents = documents
         try? files.createDirectory(at: documents, withIntermediateDirectories: true)
         let ears = Ears()
         app = NotesApp(dataDir: data.path, documentsDir: documents.path, listener: ears)
@@ -163,6 +180,39 @@ final class Workspace {
             return ""
         }.joined(separator: ", ")
         refresh()
+    }
+
+    /// An SVG is put into the open vault and asked back as pixels: the core says what kind
+    /// of file it is and where it is, and draws its shape and its text at the size asked
+    /// for (`fileKind`, `NotesApp.filePath`, `NotesApp.picture`).
+    func drawAnSVG() {
+        guard underTest, let vault = app.vaults().first(where: \.open) else { return }
+        let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+            <rect width="20" height="40" fill="#ff0000"/>
+            <text x="24" y="32" font-size="32" font-family="sans-serif">Hi</text>
+            </svg>
+            """
+        let file = documents.appendingPathComponent(vault.dir).appendingPathComponent("draw.svg")
+        try? svg.write(to: file, atomically: true, encoding: .utf8)
+        guard fileKind(rel: "draw.svg") == .svg, app.filePath(rel: "draw.svg") != nil, app.filePath(rel: "../draw.svg") == nil else {
+            drawn = "not a file of the vault"
+            return
+        }
+        switch app.picture(rel: "draw.svg", maxPx: 160) {
+        case .pixels(let width, let height, let naturalWidth, let naturalHeight, let rgba):
+            // (the pixel in the middle of the bar, and whether the text beside it left ink)
+            let at = (Int(height) / 2 * Int(width) + 20) * 4
+            let bar = rgba[rgba.startIndex + at..<rgba.startIndex + at + 4].map(String.init).joined(separator: ",")
+            let ink = (0..<Int(width * height)).contains { i in
+                i % Int(width) >= Int(width) / 2 && rgba[rgba.startIndex + i * 4 + 3] > 0
+            }
+            drawn = "\(width)×\(height) of \(naturalWidth)×\(naturalHeight), \(bar), \(ink ? "text drawn" : "no text")"
+        case .unreadable(let why):
+            drawn = why
+        case nil:
+            drawn = "no picture"
+        }
     }
 
     /// The vault becomes a git repository and is committed. Nothing waits for git here:

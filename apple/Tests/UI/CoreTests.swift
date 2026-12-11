@@ -88,6 +88,24 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(refused.label, "Only https:// addresses can be used as a remote here: SSH remotes are not available on this system.")
     }
 
+    /// A file that is no note: an SVG in the vault is known as one, has a path only
+    /// inside the vault, and comes through as pixels (`NotesApp.picture`), drawn at the
+    /// size asked for, its text with a font of the system.
+    func testAnSVGComesThroughAsPixels() {
+        let app = launched()
+
+        let create = app.buttons["create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 30))
+        create.tap()
+        let picture = app.buttons["picture"]
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        picture.tap()
+
+        let drawn = app.staticTexts["drawn"]
+        XCTAssertTrue(drawn.waitForExistence(timeout: 30))
+        XCTAssertEqual(drawn.label, "160×80 of 80×40, 255,0,0,255, text drawn")
+    }
+
     /// The Keychain keeps a secret and gives it back (`keychainCheck` of `notes-ios`: the
     /// store a sign-in at a git remote is kept in): written under a name of this test's
     /// own, read back and removed.

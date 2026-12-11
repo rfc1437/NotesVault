@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+mod content;
 mod docs;
 mod git;
 
@@ -447,8 +448,8 @@ fn a_note_as_blocks_and_spans() {
     assert_eq!(kinds[9], (19, &BlockKind::Table { rows: vec![vec![vec![text("A")], vec![text("B")]], vec![vec![text("1")], vec![other]]] }));
     assert_eq!(kinds[10], (23, &BlockKind::Code { lang: "rust".into(), text: "fn main() {}".into() }));
     assert_eq!(kinds[11], (27, &BlockKind::Math { source: " y = x ".into(), text: " y = x ".into() }));
-    assert_eq!(kinds[12], (31, &BlockKind::Embed { target: "pic.png".into(), shows: Embedded::Image, rel: Some("pic.png".into()), fragment: None, width: Some(300.0) }));
-    assert_eq!(kinds[13], (32, &BlockKind::Embed { target: "nothing.png".into(), shows: Embedded::Missing, rel: None, fragment: None, width: None }));
+    assert_eq!(kinds[12], (31, &BlockKind::Embed { target: "pic.png".into(), shows: Embedded::Image, rel: Some("pic.png".into()), kind: Some(FileKind::Picture), fragment: None, width: Some(300.0) }));
+    assert_eq!(kinds[13], (32, &BlockKind::Embed { target: "nothing.png".into(), shows: Embedded::Missing, rel: None, kind: None, fragment: None, width: None }));
     assert_eq!(kinds[14], (34, &BlockKind::Rule));
     assert_eq!(kinds[15], (36, &BlockKind::Heading { level: 2, spans: vec![text("Second")] }));
     assert_eq!(kinds[16], (37, &BlockKind::Footnote { id: "1".into(), number: 1, spans: vec![text("The footnote.")] }));

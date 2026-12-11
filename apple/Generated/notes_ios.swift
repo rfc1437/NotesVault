@@ -634,6 +634,24 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterData: FfiConverterRustBuffer {
+    typealias SwiftType = Data
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        let len: Int32 = try readInt(&buf)
+        return Data(try readBytes(&buf, count: Int(len)))
+    }
+
+    public static func write(_ value: Data, into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        writeBytes(&buf, value)
+    }
+}
+
 
 
 
@@ -744,6 +762,16 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func embeddedBase(note: String, source: String, view: String?, search: String)  -> BaseView
     
     /**
+     * Where the file `rel` of the open vault is, for a view of the system that reads it
+     * itself (PDFKit, ImageIO, AVFoundation, Quick Look, the share sheet): its absolute
+     * path, every link on the way followed (a link inside the vault gives the path of the
+     * file it leads to). None where there is no such file in the open vault: also where
+     * `rel` leads out of the vault as it is written, or through a link in it. Asked for
+     * when the file is shown, not kept: the folder of the app is another after a restore.
+     */
+    func filePath(rel: String)  -> String?
+    
+    /**
      * Fold all that folds in the note (`folded`), or nothing.
      */
     func foldAll(rel: String, folded: Bool) 
@@ -832,6 +860,18 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func palette(query: String)  -> [PaletteRow]
     
     /**
+     * The picture `rel` as pixels, where the system does not read its file
+     * (`FileKind::Pixels`, `FileKind::Svg`): its longer side `max_px` pixels at most, and
+     * 4096 at most whatever is asked for. An SVG is drawn at that size (ask again for a
+     * larger one); another picture is made smaller, never larger. None: no such file in
+     * the open vault, or none of these kinds.
+     *
+     * The file is found on the core's thread and read and drawn on the caller's: call it
+     * off the main thread, a large picture takes a moment.
+     */
+    func picture(rel: String, maxPx: UInt32)  -> Picture?
+    
+    /**
      * The preferences as they are (`Command::SetPref`).
      */
     func prefs()  -> Prefs
@@ -872,6 +912,15 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
      * Take entry `index` of what `offer` lists for this text and cursor.
      */
     func take(text: String, cursor: UInt32, index: UInt32)  -> Edited?
+    
+    /**
+     * The text or data file `rel` (`FileKind::Text`) as it is shown: formatted or as a
+     * table (`formatted`) where it has such a view (`TextDoc::views`), else as it is in
+     * the file. Of a long file its first megabytes (`Pref::ViewTextMb`); `whole` reads on,
+     * as far as a file is read at all (64 MB). None: no such file in the open vault, or
+     * none that is shown as text.
+     */
+    func textFile(rel: String, formatted: Bool, whole: Bool)  -> TextFile?
     
     /**
      * Fold what is below line `line` of the note, or show it again. A line that folds
@@ -1198,6 +1247,24 @@ open func embeddedBase(note: String, source: String, view: String?, search: Stri
 }
     
     /**
+     * Where the file `rel` of the open vault is, for a view of the system that reads it
+     * itself (PDFKit, ImageIO, AVFoundation, Quick Look, the share sheet): its absolute
+     * path, every link on the way followed (a link inside the vault gives the path of the
+     * file it leads to). None where there is no such file in the open vault: also where
+     * `rel` leads out of the vault as it is written, or through a link in it. Asked for
+     * when the file is shown, not kept: the folder of the app is another after a restore.
+     */
+open func filePath(rel: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_file_path(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Fold all that folds in the note (`folded`), or nothing.
      */
 open func foldAll(rel: String, folded: Bool)  {try! rustCall() {
@@ -1399,6 +1466,27 @@ open func palette(query: String) -> [PaletteRow]  {
 }
     
     /**
+     * The picture `rel` as pixels, where the system does not read its file
+     * (`FileKind::Pixels`, `FileKind::Svg`): its longer side `max_px` pixels at most, and
+     * 4096 at most whatever is asked for. An SVG is drawn at that size (ask again for a
+     * larger one); another picture is made smaller, never larger. None: no such file in
+     * the open vault, or none of these kinds.
+     *
+     * The file is found on the core's thread and read and drawn on the caller's: call it
+     * off the main thread, a large picture takes a moment.
+     */
+open func picture(rel: String, maxPx: UInt32) -> Picture?  {
+    return try!  FfiConverterOptionTypePicture.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_picture(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterUInt32.lower(maxPx),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The preferences as they are (`Command::SetPref`).
      */
 open func prefs() -> Prefs  {
@@ -1500,6 +1588,25 @@ open func take(text: String, cursor: UInt32, index: UInt32) -> Edited?  {
         FfiConverterString.lower(text),
         FfiConverterUInt32.lower(cursor),
         FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The text or data file `rel` (`FileKind::Text`) as it is shown: formatted or as a
+     * table (`formatted`) where it has such a view (`TextDoc::views`), else as it is in
+     * the file. Of a long file its first megabytes (`Pref::ViewTextMb`); `whole` reads on,
+     * as far as a file is read at all (64 MB). None: no such file in the open vault, or
+     * none that is shown as text.
+     */
+open func textFile(rel: String, formatted: Bool, whole: Bool) -> TextFile?  {
+    return try!  FfiConverterOptionTypeTextFile.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_text_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterBool.lower(formatted),
+        FfiConverterBool.lower(whole),uniffiCallStatus
     )
 })
 }
@@ -6583,6 +6690,10 @@ public struct Prefs: Equatable, Hashable {
     public var uniqueFolder: String
     public var snapshotMinutes: UInt32
     public var snapshotDays: UInt32
+    /**
+     * megabytes of a text or data file that are shown; 0: as many as are read at all
+     */
+    public var viewTextMb: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6604,7 +6715,10 @@ public struct Prefs: Equatable, Hashable {
          */language: UInt32, languages: [String], 
         /**
          * the folders of the open vault
-         */templateFolder: String, attachmentFolder: String, uniqueFolder: String, snapshotMinutes: UInt32, snapshotDays: UInt32) {
+         */templateFolder: String, attachmentFolder: String, uniqueFolder: String, snapshotMinutes: UInt32, snapshotDays: UInt32, 
+        /**
+         * megabytes of a text or data file that are shown; 0: as many as are read at all
+         */viewTextMb: UInt32) {
         self.reading = reading
         self.sourceMode = sourceMode
         self.readable = readable
@@ -6619,6 +6733,7 @@ public struct Prefs: Equatable, Hashable {
         self.uniqueFolder = uniqueFolder
         self.snapshotMinutes = snapshotMinutes
         self.snapshotDays = snapshotDays
+        self.viewTextMb = viewTextMb
     }
 
     
@@ -6650,7 +6765,8 @@ public struct FfiConverterTypePrefs: FfiConverterRustBuffer {
                 attachmentFolder: FfiConverterString.read(from: &buf), 
                 uniqueFolder: FfiConverterString.read(from: &buf), 
                 snapshotMinutes: FfiConverterUInt32.read(from: &buf), 
-                snapshotDays: FfiConverterUInt32.read(from: &buf)
+                snapshotDays: FfiConverterUInt32.read(from: &buf), 
+                viewTextMb: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -6669,6 +6785,7 @@ public struct FfiConverterTypePrefs: FfiConverterRustBuffer {
         FfiConverterString.write(value.uniqueFolder, into: &buf)
         FfiConverterUInt32.write(value.snapshotMinutes, into: &buf)
         FfiConverterUInt32.write(value.snapshotDays, into: &buf)
+        FfiConverterUInt32.write(value.viewTextMb, into: &buf)
     }
 }
 
@@ -7314,6 +7431,203 @@ public func FfiConverterTypeTabs_lower(_ value: Tabs) -> RustBuffer {
 
 
 /**
+ * A text or data file as it is shown.
+ */
+public struct TextDoc: Equatable, Hashable {
+    /**
+     * what it is, as the line above it says: `JSON · 12 lines · UTF-8`
+     */
+    public var summary: String
+    /**
+     * the view it has beside the one that shows it as it is in the file
+     */
+    public var views: TextViews
+    /**
+     * Its text, formatted where that was asked for and the file has such a view; empty
+     * where its table is shown. Line ends are `\n`; the line break at the end of the file
+     * makes no empty line; a line of more than 4000 characters is cut and ends in ` …`.
+     */
+    public var text: String
+    /**
+     * the parts of `text` that have a colour, in its order
+     */
+    public var marks: [TextMark]
+    /**
+     * how many lines `text` has
+     */
+    public var lines: UInt32
+    /**
+     * its rows, where the formatted view was asked for and the file is a table
+     */
+    public var table: TextTable?
+    /**
+     * what is not shown of it, in the words of the core: columns of a wide table, rows of
+     * a long one, and what follows the megabytes that are read of a long file
+     */
+    public var notices: [String]
+    /**
+     * the file is longer than what was read, and `whole` reads more of it
+     */
+    public var more: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * what it is, as the line above it says: `JSON · 12 lines · UTF-8`
+         */summary: String, 
+        /**
+         * the view it has beside the one that shows it as it is in the file
+         */views: TextViews, 
+        /**
+         * Its text, formatted where that was asked for and the file has such a view; empty
+         * where its table is shown. Line ends are `\n`; the line break at the end of the file
+         * makes no empty line; a line of more than 4000 characters is cut and ends in ` …`.
+         */text: String, 
+        /**
+         * the parts of `text` that have a colour, in its order
+         */marks: [TextMark], 
+        /**
+         * how many lines `text` has
+         */lines: UInt32, 
+        /**
+         * its rows, where the formatted view was asked for and the file is a table
+         */table: TextTable?, 
+        /**
+         * what is not shown of it, in the words of the core: columns of a wide table, rows of
+         * a long one, and what follows the megabytes that are read of a long file
+         */notices: [String], 
+        /**
+         * the file is longer than what was read, and `whole` reads more of it
+         */more: Bool) {
+        self.summary = summary
+        self.views = views
+        self.text = text
+        self.marks = marks
+        self.lines = lines
+        self.table = table
+        self.notices = notices
+        self.more = more
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TextDoc: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextDoc: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextDoc {
+        return
+            try TextDoc(
+                summary: FfiConverterString.read(from: &buf), 
+                views: FfiConverterTypeTextViews.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                marks: FfiConverterSequenceTypeTextMark.read(from: &buf), 
+                lines: FfiConverterUInt32.read(from: &buf), 
+                table: FfiConverterOptionTypeTextTable.read(from: &buf), 
+                notices: FfiConverterSequenceString.read(from: &buf), 
+                more: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextDoc, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.summary, into: &buf)
+        FfiConverterTypeTextViews.write(value.views, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterSequenceTypeTextMark.write(value.marks, into: &buf)
+        FfiConverterUInt32.write(value.lines, into: &buf)
+        FfiConverterOptionTypeTextTable.write(value.table, into: &buf)
+        FfiConverterSequenceString.write(value.notices, into: &buf)
+        FfiConverterBool.write(value.more, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextDoc_lift(_ buf: RustBuffer) throws -> TextDoc {
+    return try FfiConverterTypeTextDoc.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextDoc_lower(_ value: TextDoc) -> RustBuffer {
+    return FfiConverterTypeTextDoc.lower(value)
+}
+
+
+/**
+ * A part of the text of a file that has a colour, in UTF-16 units: from `start` to before
+ * `end`.
+ */
+public struct TextMark: Equatable, Hashable {
+    public var start: UInt32
+    public var end: UInt32
+    public var token: TextToken
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: UInt32, end: UInt32, token: TextToken) {
+        self.start = start
+        self.end = end
+        self.token = token
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TextMark: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextMark: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextMark {
+        return
+            try TextMark(
+                start: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf), 
+                token: FfiConverterTypeTextToken.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextMark, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+        FfiConverterTypeTextToken.write(value.token, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextMark_lift(_ buf: RustBuffer) throws -> TextMark {
+    return try FfiConverterTypeTextMark.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextMark_lower(_ value: TextMark) -> RustBuffer {
+    return FfiConverterTypeTextMark.lower(value)
+}
+
+
+/**
  * A range of a text: from `start` to before `end`.
  */
 public struct TextRange: Equatable, Hashable {
@@ -7367,6 +7681,81 @@ public func FfiConverterTypeTextRange_lift(_ buf: RustBuffer) throws -> TextRang
 #endif
 public func FfiConverterTypeTextRange_lower(_ value: TextRange) -> RustBuffer {
     return FfiConverterTypeTextRange.lower(value)
+}
+
+
+/**
+ * The rows of a CSV or TSV file, as the file has them: a row may have fewer cells than
+ * the table has columns (`cols`), also the head, and the cells it has not are empty. A
+ * cell shows the first line of its value, cut where it is long.
+ */
+public struct TextTable: Equatable, Hashable {
+    /**
+     * how many columns the table has: the cells of its longest row (200 at most)
+     */
+    public var cols: UInt32
+    /**
+     * the first row of the file
+     */
+    public var head: [String]
+    public var rows: [[String]]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * how many columns the table has: the cells of its longest row (200 at most)
+         */cols: UInt32, 
+        /**
+         * the first row of the file
+         */head: [String], rows: [[String]]) {
+        self.cols = cols
+        self.head = head
+        self.rows = rows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TextTable: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextTable: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextTable {
+        return
+            try TextTable(
+                cols: FfiConverterUInt32.read(from: &buf), 
+                head: FfiConverterSequenceString.read(from: &buf), 
+                rows: FfiConverterSequenceSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextTable, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.cols, into: &buf)
+        FfiConverterSequenceString.write(value.head, into: &buf)
+        FfiConverterSequenceSequenceString.write(value.rows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextTable_lift(_ buf: RustBuffer) throws -> TextTable {
+    return try FfiConverterTypeTextTable.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextTable_lower(_ value: TextTable) -> RustBuffer {
+    return FfiConverterTypeTextTable.lower(value)
 }
 
 
@@ -8936,9 +9325,11 @@ public enum BlockKind: Equatable, Hashable {
     )
     /**
      * An embed on a line of its own: its target as written, what that shows, the file it
-     * means, the section named after a `#`, and the width asked for.
+     * means and which view shows a file of its kind (a picture from its file or from its
+     * pixels, a PDF, a sound, a text file…), the section named after a `#`, and the width
+     * asked for.
      */
-    case embed(target: String, shows: Embedded, rel: String?, fragment: String?, width: Float?
+    case embed(target: String, shows: Embedded, rel: String?, kind: FileKind?, fragment: String?, width: Float?
     )
     /**
      * The rows of a table, the header first, each cell as its spans.
@@ -9014,7 +9405,7 @@ public struct FfiConverterTypeBlockKind: FfiConverterRustBuffer {
         case 8: return .footnote(id: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt32.read(from: &buf), spans: try FfiConverterSequenceTypeSpan.read(from: &buf)
         )
         
-        case 9: return .embed(target: try FfiConverterString.read(from: &buf), shows: try FfiConverterTypeEmbedded.read(from: &buf), rel: try FfiConverterOptionString.read(from: &buf), fragment: try FfiConverterOptionString.read(from: &buf), width: try FfiConverterOptionFloat.read(from: &buf)
+        case 9: return .embed(target: try FfiConverterString.read(from: &buf), shows: try FfiConverterTypeEmbedded.read(from: &buf), rel: try FfiConverterOptionString.read(from: &buf), kind: try FfiConverterOptionTypeFileKind.read(from: &buf), fragment: try FfiConverterOptionString.read(from: &buf), width: try FfiConverterOptionFloat.read(from: &buf)
         )
         
         case 10: return .table(rows: try FfiConverterSequenceSequenceSequenceTypeSpan.read(from: &buf)
@@ -9086,11 +9477,12 @@ public struct FfiConverterTypeBlockKind: FfiConverterRustBuffer {
             FfiConverterSequenceTypeSpan.write(spans, into: &buf)
             
         
-        case let .embed(target,shows,rel,fragment,width):
+        case let .embed(target,shows,rel,kind,fragment,width):
             writeInt(&buf, Int32(9))
             FfiConverterString.write(target, into: &buf)
             FfiConverterTypeEmbedded.write(shows, into: &buf)
             FfiConverterOptionString.write(rel, into: &buf)
+            FfiConverterOptionTypeFileKind.write(kind, into: &buf)
             FfiConverterOptionString.write(fragment, into: &buf)
             FfiConverterOptionFloat.write(width, into: &buf)
             
@@ -10950,6 +11342,165 @@ public func FfiConverterTypeEmbedded_lower(_ value: Embedded) -> RustBuffer {
 
 
 /**
+ * What a file of the vault is, by its name: which view a tab or an embed shows it in.
+ */
+
+public enum FileKind: Equatable, Hashable {
+    
+    case note
+    case canvas
+    case base
+    /**
+     * a picture the system reads itself (ImageIO), from its file (`NotesApp::file_path`)
+     */
+    case picture
+    /**
+     * a picture the system does not read (`qoi`, `pnm`, `pbm`, `pgm`, `ppm`): shown from its
+     * pixels (`NotesApp::picture`)
+     */
+    case pixels
+    /**
+     * an SVG: shown from its pixels, drawn at the size it is shown in (`NotesApp::picture`)
+     */
+    case svg
+    /**
+     * for PDFKit, from its file
+     */
+    case pdf
+    /**
+     * for AVFoundation, from its file
+     */
+    case audio
+    /**
+     * a text or data file (`txt`, `json`, `xml`, `yaml`, `csv`…, the source of a web page),
+     * and a script, which is shown as text and never run: `NotesApp::text_file`
+     */
+    case text
+    /**
+     * a workbook, a document of a word processor, a presentation: for Quick Look, from its
+     * file
+     */
+    case office
+    /**
+     * anything else: for Quick Look and the share sheet, from its file
+     */
+    case other
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FileKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFileKind: FfiConverterRustBuffer {
+    typealias SwiftType = FileKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FileKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .note
+        
+        case 2: return .canvas
+        
+        case 3: return .base
+        
+        case 4: return .picture
+        
+        case 5: return .pixels
+        
+        case 6: return .svg
+        
+        case 7: return .pdf
+        
+        case 8: return .audio
+        
+        case 9: return .text
+        
+        case 10: return .office
+        
+        case 11: return .other
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FileKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .note:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .canvas:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .base:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .picture:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .pixels:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .svg:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .pdf:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .audio:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .text:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .office:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(11))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileKind_lift(_ buf: RustBuffer) throws -> FileKind {
+    return try FfiConverterTypeFileKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileKind_lower(_ value: FileKind) -> RustBuffer {
+    return FfiConverterTypeFileKind.lower(value)
+}
+
+
+
+/**
  * A row of a comparison shown side by side: the line as it was and the line as it is
  * (entries of `GitDiff::lines`), one of which may be missing.
  */
@@ -12609,6 +13160,96 @@ public func FfiConverterTypeMode_lower(_ value: Mode) -> RustBuffer {
 
 
 /**
+ * What `NotesApp::picture` answers.
+ */
+
+public enum Picture: Equatable, Hashable {
+    
+    /**
+     * The picture as pixels: `width` × `height` of them, row after row from the top, four
+     * bytes each (red, green, blue, alpha), the colours **premultiplied** with the alpha
+     * (`CGImageAlphaInfo.premultipliedLast`), in sRGB. `natural_width` × `natural_height`
+     * is the size the picture has by itself: the pixels of its file, or the size an SVG
+     * gives itself.
+     */
+    case pixels(width: UInt32, height: UInt32, naturalWidth: UInt32, naturalHeight: UInt32, rgba: Data
+    )
+    /**
+     * the file holds no picture that can be read, or one too large to be shown: why, in
+     * the words of the core
+     */
+    case unreadable(why: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Picture: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePicture: FfiConverterRustBuffer {
+    typealias SwiftType = Picture
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Picture {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pixels(width: try FfiConverterUInt32.read(from: &buf), height: try FfiConverterUInt32.read(from: &buf), naturalWidth: try FfiConverterUInt32.read(from: &buf), naturalHeight: try FfiConverterUInt32.read(from: &buf), rgba: try FfiConverterData.read(from: &buf)
+        )
+        
+        case 2: return .unreadable(why: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Picture, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .pixels(width,height,naturalWidth,naturalHeight,rgba):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt32.write(width, into: &buf)
+            FfiConverterUInt32.write(height, into: &buf)
+            FfiConverterUInt32.write(naturalWidth, into: &buf)
+            FfiConverterUInt32.write(naturalHeight, into: &buf)
+            FfiConverterData.write(rgba, into: &buf)
+            
+        
+        case let .unreadable(why):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(why, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePicture_lift(_ buf: RustBuffer) throws -> Picture {
+    return try FfiConverterTypePicture.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePicture_lower(_ value: Picture) -> RustBuffer {
+    return FfiConverterTypePicture.lower(value)
+}
+
+
+
+/**
  * The files a picker offers (`notes_core::command::Pool`).
  */
 
@@ -12757,6 +13398,12 @@ public enum Pref: Equatable, Hashable {
      */
     case snapshotDays(days: UInt32
     )
+    /**
+     * megabytes of a text or data file that are shown (`NotesApp::text_file`); 0: as many
+     * as are read at all
+     */
+    case viewTextMb(megabytes: UInt32
+    )
 
 
 
@@ -12815,6 +13462,9 @@ public struct FfiConverterTypePref: FfiConverterRustBuffer {
         )
         
         case 13: return .snapshotDays(days: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 14: return .viewTextMb(megabytes: try FfiConverterUInt32.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -12888,6 +13538,11 @@ public struct FfiConverterTypePref: FfiConverterRustBuffer {
         case let .snapshotDays(days):
             writeInt(&buf, Int32(13))
             FfiConverterUInt32.write(days, into: &buf)
+            
+        
+        case let .viewTextMb(megabytes):
+            writeInt(&buf, Int32(14))
+            FfiConverterUInt32.write(megabytes, into: &buf)
             
         }
     }
@@ -13423,6 +14078,278 @@ public func FfiConverterTypeTabKind_lift(_ buf: RustBuffer) throws -> TabKind {
 #endif
 public func FfiConverterTypeTabKind_lower(_ value: TabKind) -> RustBuffer {
     return FfiConverterTypeTabKind.lower(value)
+}
+
+
+
+/**
+ * What `NotesApp::text_file` answers.
+ */
+
+public enum TextFile: Equatable, Hashable {
+    
+    case text(doc: TextDoc
+    )
+    /**
+     * the file is no text, or could not be read: why, in the words of the core
+     */
+    case unreadable(why: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TextFile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextFile: FfiConverterRustBuffer {
+    typealias SwiftType = TextFile
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextFile {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text(doc: try FfiConverterTypeTextDoc.read(from: &buf)
+        )
+        
+        case 2: return .unreadable(why: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TextFile, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .text(doc):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeTextDoc.write(doc, into: &buf)
+            
+        
+        case let .unreadable(why):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(why, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextFile_lift(_ buf: RustBuffer) throws -> TextFile {
+    return try FfiConverterTypeTextFile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextFile_lower(_ value: TextFile) -> RustBuffer {
+    return FfiConverterTypeTextFile.lower(value)
+}
+
+
+
+/**
+ * What a part of a text file is, for its colour (`notes_content::code::Token`).
+ */
+
+public enum TextToken: Equatable, Hashable {
+    
+    /**
+     * `true`, `false`, `null`; the name of an XML element
+     */
+    case keyword
+    /**
+     * a string value, with its quotes
+     */
+    case string
+    case number
+    case comment
+    /**
+     * the key of a value; the name of an attribute
+     */
+    case name
+    /**
+     * what is about the document, not in it: `<?xml …?>`, `<!DOCTYPE …>`, `---`
+     */
+    case meta
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TextToken: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextToken: FfiConverterRustBuffer {
+    typealias SwiftType = TextToken
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextToken {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .keyword
+        
+        case 2: return .string
+        
+        case 3: return .number
+        
+        case 4: return .comment
+        
+        case 5: return .name
+        
+        case 6: return .meta
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TextToken, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .keyword:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .string:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .number:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .comment:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .name:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .meta:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextToken_lift(_ buf: RustBuffer) throws -> TextToken {
+    return try FfiConverterTypeTextToken.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextToken_lower(_ value: TextToken) -> RustBuffer {
+    return FfiConverterTypeTextToken.lower(value)
+}
+
+
+
+/**
+ * The view a text file has beside its text as it is in the file.
+ */
+
+public enum TextViews: Equatable, Hashable {
+    
+    /**
+     * none: there is one view
+     */
+    case one
+    /**
+     * its text formatted (JSON, XML that is not written so already)
+     */
+    case formatted
+    /**
+     * its rows as a table (CSV, TSV)
+     */
+    case table
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TextViews: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextViews: FfiConverterRustBuffer {
+    typealias SwiftType = TextViews
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextViews {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .one
+        
+        case 2: return .formatted
+        
+        case 3: return .table
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TextViews, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .one:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .formatted:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .table:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextViews_lift(_ buf: RustBuffer) throws -> TextViews {
+    return try FfiConverterTypeTextViews.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextViews_lower(_ value: TextViews) -> RustBuffer {
+    return FfiConverterTypeTextViews.lower(value)
 }
 
 
@@ -14290,6 +15217,30 @@ fileprivate struct FfiConverterOptionTypeRgb: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeTextTable: FfiConverterRustBuffer {
+    typealias SwiftType = TextTable?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTextTable.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTextTable.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeBaseCover: FfiConverterRustBuffer {
     typealias SwiftType = BaseCover?
 
@@ -14306,6 +15257,30 @@ fileprivate struct FfiConverterOptionTypeBaseCover: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeBaseCover.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeFileKind: FfiConverterRustBuffer {
+    typealias SwiftType = FileKind?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFileKind.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFileKind.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -14338,6 +15313,30 @@ fileprivate struct FfiConverterOptionTypeGitKind: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypePicture: FfiConverterRustBuffer {
+    typealias SwiftType = Picture?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePicture.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePicture.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeSide: FfiConverterRustBuffer {
     typealias SwiftType = Side?
 
@@ -14354,6 +15353,30 @@ fileprivate struct FfiConverterOptionTypeSide: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeSide.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeTextFile: FfiConverterRustBuffer {
+    typealias SwiftType = TextFile?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTextFile.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTextFile.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -15412,6 +16435,31 @@ fileprivate struct FfiConverterSequenceTypeTabRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeTextMark: FfiConverterRustBuffer {
+    typealias SwiftType = [TextMark]
+
+    public static func write(_ value: [TextMark], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTextMark.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TextMark] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TextMark]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTextMark.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTextRange: FfiConverterRustBuffer {
     typealias SwiftType = [TextRange]
 
@@ -15637,6 +16685,31 @@ fileprivate struct FfiConverterSequenceOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [[String]]
+
+    public static func write(_ value: [[String]], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterSequenceString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [[String]] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [[String]]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterSequenceString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceSequenceTypeSpan: FfiConverterRustBuffer {
     typealias SwiftType = [[Span]]
 
@@ -15758,6 +16831,18 @@ public func baseFilterOps() -> [BaseFilterOp]  {
     return try!  FfiConverterSequenceTypeBaseFilterOp.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_notes_ios_fn_func_base_filter_ops(uniffiCallStatus
+    )
+})
+}
+/**
+ * What the file named `rel` is (a path will do; upper and lower case are the same): which
+ * view shows it. By its name alone: there need be no such file.
+ */
+public func fileKind(rel: String) -> FileKind  {
+    return try!  FfiConverterTypeFileKind_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_file_kind(
+        FfiConverterString.lower(rel),uniffiCallStatus
     )
 })
 }
@@ -15973,6 +17058,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_base_filter_ops() != 8143) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_func_file_kind() != 7698) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_func_keychain_check() != 15570) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16054,6 +17142,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_embedded_base() != 2322) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_file_path() != 50749) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_fold_all() != 4227) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16096,6 +17187,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_palette() != 59816) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_picture() != 41634) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_prefs() != 3927) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -16118,6 +17212,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_take() != 26992) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_text_file() != 1730) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_toggle_fold() != 36285) {

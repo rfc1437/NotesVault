@@ -344,6 +344,11 @@ RustBuffer uniffi_notes_ios_fn_method_notesapp_doc_text(uint64_t ptr, RustBuffer
 RustBuffer uniffi_notes_ios_fn_method_notesapp_embedded_base(uint64_t ptr, RustBuffer note, RustBuffer source, RustBuffer view, RustBuffer search, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_FILE_PATH
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_FILE_PATH
+RustBuffer uniffi_notes_ios_fn_method_notesapp_file_path(uint64_t ptr, RustBuffer rel, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_FOLD_ALL
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_FOLD_ALL
 void uniffi_notes_ios_fn_method_notesapp_fold_all(uint64_t ptr, RustBuffer rel, int8_t folded, RustCallStatus *_Nonnull out_status
@@ -414,6 +419,11 @@ RustBuffer uniffi_notes_ios_fn_method_notesapp_offer(uint64_t ptr, RustBuffer te
 RustBuffer uniffi_notes_ios_fn_method_notesapp_palette(uint64_t ptr, RustBuffer query, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_PICTURE
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_PICTURE
+RustBuffer uniffi_notes_ios_fn_method_notesapp_picture(uint64_t ptr, RustBuffer rel, uint32_t max_px, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_PREFS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_PREFS
 RustBuffer uniffi_notes_ios_fn_method_notesapp_prefs(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -452,6 +462,11 @@ RustBuffer uniffi_notes_ios_fn_method_notesapp_tabs(uint64_t ptr, RustCallStatus
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TAKE
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TAKE
 RustBuffer uniffi_notes_ios_fn_method_notesapp_take(uint64_t ptr, RustBuffer text, uint32_t cursor, uint32_t index, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TEXT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TEXT_FILE
+RustBuffer uniffi_notes_ios_fn_method_notesapp_text_file(uint64_t ptr, RustBuffer rel, int8_t formatted, int8_t whole, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TOGGLE_FOLD
@@ -500,6 +515,11 @@ RustBuffer uniffi_notes_ios_fn_func_welcome(RustCallStatus *_Nonnull out_status
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_BASE_FILTER_OPS
 RustBuffer uniffi_notes_ios_fn_func_base_filter_ops(RustCallStatus *_Nonnull out_status
     
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_FILE_KIND
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_FILE_KIND
+RustBuffer uniffi_notes_ios_fn_func_file_kind(RustBuffer rel, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_KEYCHAIN_CHECK
@@ -845,6 +865,12 @@ uint16_t uniffi_notes_ios_checksum_func_base_filter_ops(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_FILE_KIND
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_FILE_KIND
+uint16_t uniffi_notes_ios_checksum_func_file_kind(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_KEYCHAIN_CHECK
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_KEYCHAIN_CHECK
 uint16_t uniffi_notes_ios_checksum_func_keychain_check(void
@@ -1007,6 +1033,12 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_embedded_base(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_FILE_PATH
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_FILE_PATH
+uint16_t uniffi_notes_ios_checksum_method_notesapp_file_path(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_FOLD_ALL
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_FOLD_ALL
 uint16_t uniffi_notes_ios_checksum_method_notesapp_fold_all(void
@@ -1091,6 +1123,12 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_palette(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_PICTURE
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_PICTURE
+uint16_t uniffi_notes_ios_checksum_method_notesapp_picture(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_PREFS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_PREFS
 uint16_t uniffi_notes_ios_checksum_method_notesapp_prefs(void
@@ -1136,6 +1174,12 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_tabs(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TAKE
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TAKE
 uint16_t uniffi_notes_ios_checksum_method_notesapp_take(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TEXT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TEXT_FILE
+uint16_t uniffi_notes_ios_checksum_method_notesapp_text_file(void
     
 );
 #endif
