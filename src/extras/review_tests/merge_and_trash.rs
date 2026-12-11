@@ -61,7 +61,7 @@ fn ordinary_trash_preserves_a_file_created_at_its_selected_destination() {
     let (v, mut app) = Vault::open("ordinary-trash-collision", &[("S.md", b"source")]);
     BEFORE_TRASH_MOVE.set(Some(|p| fs::write(p, b"other deletion").unwrap()));
     let source = Path::new("S.md");
-    let first = app.to_trash(source);
+    let first = app.trash_at(source);
     assert!(BEFORE_TRASH_MOVE.take().is_none());
     assert_eq!(
         fs::read(v.0.join(".trash/S.md")).unwrap(),
@@ -70,7 +70,7 @@ fn ordinary_trash_preserves_a_file_created_at_its_selected_destination() {
     let dest = first.unwrap_or_else(|| {
         assert!(app.error.is_some());
         assert_eq!(fs::read(v.0.join(source)).unwrap(), b"source");
-        app.to_trash(source).unwrap()
+        app.trash_at(source).unwrap()
     });
     assert_eq!(fs::read(dest).unwrap(), b"source");
     assert_eq!(

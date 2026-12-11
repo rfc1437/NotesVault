@@ -707,7 +707,7 @@ impl Vault {
         // The source that cannot go to the trash (the user is told why) stays a note of its
         // own, and the links to it stay its links. The target gets its text back, where it
         // still holds the merged one: a merge asked for again would bring the source twice.
-        if self.to_trash_into(&cur, docs, &mut fx).is_none() {
+        if self.trash_into(&cur, docs, &mut fx).is_none() {
             if let Some(old) = old_target
                 && matches!(publish(&at, &old, Some(&|disk: &str| disk == t), true), Published::Done) {
                     self.reload_note_into(&target, old, &mut fx);

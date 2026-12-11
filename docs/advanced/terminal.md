@@ -77,7 +77,7 @@ The terminal shows text. Compared with the window:
 - **Web links** are not opened, because the browser may be on another machine; the status bar
   shows the address instead. The same goes for **Open online documentation**.
 
-The full list, area by area, with all keys: [TUIGAP.md](../../TUIGAP.md).
+The full list, area by area: [TUIGAP.md](../../TUIGAP.md). `notes-vault-tui --keys` prints all keys.
 
 ## Over SSH
 

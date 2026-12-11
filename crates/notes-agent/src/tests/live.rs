@@ -20,7 +20,8 @@ const LIVE_PATIENCE: Duration = Duration::from_secs(300);
 
 /// The endpoint opencode asks by default, and its key (`crate::opencode`).
 fn opencode() -> (Endpoint, String) {
-    let found = crate::opencode::read().unwrap_or_else(|why| panic!("the live tests read the endpoint from opencode's settings: {why}"));
+    // (opencode's default comes first)
+    let found = crate::opencode::read_all().unwrap_or_else(|why| panic!("the live tests read the endpoint from opencode's settings: {why}")).remove(0);
     let e = &found.endpoint;
     eprintln!("live: {} · {} · {} · {:?} · context {:?} · key of {} characters", found.provider, e.model, e.base_url, e.kind, e.context_size, found.key.chars().count());
     (found.endpoint, found.key)

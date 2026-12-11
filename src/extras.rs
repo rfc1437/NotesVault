@@ -1018,8 +1018,8 @@ mod tests {
         let quit = area("quit").expect("the question is not shown");
 
         // both choices can be used: click along the row of buttons, from the left
-        #[allow(clippy::type_complexity)]
-        let click = |app: &mut App, run: &mut dyn FnMut(&mut App, Vec<egui::Event>, bool) -> Vec<egui::ViewportCommand>, pos: Pos2| {
+        type Run<'a> = dyn FnMut(&mut App, Vec<egui::Event>, bool) -> Vec<egui::ViewportCommand> + 'a;
+        let click = |app: &mut App, run: &mut Run, pos: Pos2| {
             let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
             run(app, vec![egui::Event::PointerMoved(pos)], false);
             run(app, vec![button(true)], false);

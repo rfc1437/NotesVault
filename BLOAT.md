@@ -110,33 +110,26 @@ These do not trade a guarantee. They are larger refactorings.
 
 ## Smaller items
 
-- **`#[allow]` attributes:** 20 outside of tests, among them the crate-wide
-  `#![allow(deprecated)]` in `src/main.rs`. `AGENTS.md` wants the owner's consent for each.
-  Fix the cause or ask.
-- **Vendored `libgit2-sys`** (`vendor/libgit2-sys`, 683 files): vendored for a one-line
-  switch of the TLS backend. That switch also made the hand-written lookup of the Windows
-  proxy necessary. Check whether a feature flag or a `[patch]` of a few lines does the same.
-- **Vendored `edtui`** (`vendor/edtui`): in practice a fork that is maintained here. Either
-  say so in its README and drop the pretence of tracking upstream, or reduce the changes to
-  a patch. Its own tests could not be run offline.
-- **`TUIGAP.md`:** about 340 of its 929 lines are a pasted copy of what `--keys` prints.
-  Replace the copy with a pointer to the command.
-- **`tests/release_scripts.rs`:** 603 lines, Unix only, and there is no CI, so they never
-  run on the owner's machine. Run them once on Linux or macOS, then keep what still earns
-  its place.
-- **Dead code in `crates/notes-agent/src/opencode.rs`:** it has seven public entry points
-  (`jsonc`, `settings_file`, `parse`, `parse_all`, `read_all`, `read`, `read_from`). The
-  audit found three without a caller outside of tests. Check each with a search before
-  removing it.
+- **`#[allow]` attributes:** 13 are left. `AGENTS.md` wants the owner's consent for each.
+  - `#![allow(deprecated)]` in `src/main.rs` covers 67 uses of egui names that were renamed
+    (`Id::new` 55, `Ui::id` 9, `scroll_area::State::offset` 2, `WidgetType` 1). Removing it
+    is a migration of the window code to the new names, to be checked in the running app.
+  - 12 times `clippy::too_many_arguments`: nine drawing functions in `src/bases/ui.rs`, one
+    in `src/bases/map.rs`, two in `src/complete.rs`, and `scan` in
+    `crates/notes-core/src/note.rs`. A context struct brings most of the drawing functions
+    under the limit but not `table`, `card` and `opt_combo`. Ask the owner: keep them, or
+    refactor.
+- **Vendored `libgit2-sys`** (`vendor/libgit2-sys`, 683 files): two one-line changes. Cargo
+  cannot patch a crate by a diff, so the copy stays until `libgit2-sys` offers a switch for
+  Schannel. Look for one at each version bump (`vendor/libgit2-sys/VENDORED.md`).
+- **`tests/release_scripts.rs`:** 603 lines. The nine macOS cases pass on macOS (87 seconds).
+  The nine Windows cases need a PowerShell and a 7-Zip and have not been run.
 - **Legacy formats:** old snapshot names and the import of `app.ron` and of the folder
   "Notizen". Removing them drops data carried over from earlier versions, so this needs the
   owner's word and a note in the release notes.
 
 ## Not verified
 
-- Every Unix-only test edited in the commits above was edited on Windows and has never been
-  compiled or run since. Files: `crates/notes-agent/src/tests/guards.rs`,
-  `src/extras/review_tests/filesystem_contracts.rs`, `quitting.rs`, `reconcile.rs`,
-  `src/sys.rs`, `crates/notes-tui/tests/shutdown_signal.rs`, `tests/release_scripts.rs`.
-  One run of `cargo test --workspace --locked` on Linux or macOS settles it.
+- The Windows cases of `tests/release_scripts.rs`, and the tests behind the `timing-tests`
+  feature, were not run on macOS.
 - The tests of the `edtui` fork.

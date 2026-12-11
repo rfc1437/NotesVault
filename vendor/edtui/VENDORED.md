@@ -1,4 +1,9 @@
-# edtui, vendored and patched
+# edtui, a fork kept in this repo
+
+**This is a fork that is maintained here, not a patched copy that follows upstream.** It began
+as the crate named below; the changes listed (a vim grammar of its own, a rewritten wrap, undo,
+paste) are too many to carry from one upstream version to the next as a patch. Fixes are made
+here. A new upstream version is taken only if something in it is needed, and then by hand.
 
 This is [edtui](https://github.com/preiter93/edtui) **0.11.9** (crates.io), MIT licensed
 (`LICENSE.md`, © Philipp Reiter), with patches. NotesVault's terminal editor
@@ -93,9 +98,9 @@ and CI files, none of which the build needs.
 Upstream's own tests are all kept and pass; the new code is tested in
 `src/actions/vim/tests.rs` and `src/view/line_wrapper.rs`.
 
-## Taking a new upstream version
+## If a new upstream version is ever needed
 
-The patch is the difference between this folder and the crate as published:
+Not routine (see the top). What was changed is the difference between this folder and the crate as published:
 
 ```sh
 diff -ruN ~/.cargo/registry/src/*/edtui-0.11.9/src vendor/edtui/src > edtui.patch

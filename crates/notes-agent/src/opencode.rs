@@ -9,7 +9,7 @@
 //! is written there, and nothing is taken that is not named here.
 use crate::config::{Effort, Endpoint, Kind};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// What was found in opencode's settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ impl Imported {
 
 /// The text of a JSONC file as JSON: without its comments, and without the commas that
 /// stand before a closing bracket.
-pub fn jsonc(text: &str) -> String {
+fn jsonc(text: &str) -> String {
     let (mut out, mut chars, mut in_string) = (String::new(), text.chars().peekable(), false);
     while let Some(c) = chars.next() {
         if in_string {
@@ -95,7 +95,7 @@ pub fn jsonc(text: &str) -> String {
 
 /// The file of opencode's settings: the one `NOTES_VAULT_LIVE_CONFIG` names (a test's),
 /// else the one in its folder under the home folder.
-pub fn settings_file() -> Option<PathBuf> {
+fn settings_file() -> Option<PathBuf> {
     if let Some(named) = std::env::var_os("NOTES_VAULT_LIVE_CONFIG") {
         return Some(PathBuf::from(named));
     }
@@ -145,20 +145,10 @@ fn taken(config: &Value, auth: Option<&str>, provider: &str, model: &str) -> Opt
     Some(Imported { endpoint: Endpoint { kind, base_url, model: model.to_string(), context_size, effort: Effort::Default, compact_at: None }, key, provider: provider.to_string(), name: set_up["name"].as_str().unwrap_or_default().to_string(), default })
 }
 
-/// The endpoint the settings `text` (opencode's, as JSONC) name as its default, with the key
-/// `auth` (the text of its `auth.json`, if there is one) keeps for it where the settings
-/// hold none. Why not, where there is none to take: said to the user.
-pub fn parse(text: &str, auth: Option<&str>) -> Result<Imported, String> {
-    let tr = notes_core::i18n::tr;
-    let config = settings(text)?;
-    let (provider, model) = config["model"].as_str().and_then(|m| m.split_once('/')).ok_or_else(|| tr("opencode's settings name no default model (“model”).").to_string())?;
-    taken(&config, auth, provider, model).ok_or_else(|| tr("The provider “{}” of opencode's settings has no address (“baseURL”): it is one opencode knows by itself, and cannot be taken over.").replace("{}", provider))
-}
-
 /// Every model the settings `text` set up at a provider with an address: what the user
 /// chooses one of to take over. The one opencode asks by default comes first, the others by
 /// provider and model. Why there is none, where there is none.
-pub fn parse_all(text: &str, auth: Option<&str>) -> Result<Vec<Imported>, String> {
+fn parse_all(text: &str, auth: Option<&str>) -> Result<Vec<Imported>, String> {
     let config = settings(text)?;
     let mut found = vec![];
     for (provider, entry) in config["provider"].as_object().into_iter().flatten() {
@@ -185,19 +175,6 @@ pub fn read_all() -> Result<Vec<Imported>, String> {
     let file = settings_file().ok_or_else(|| tr("No settings of opencode were found on this machine.").to_string())?;
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{} ({e})", tr("opencode's settings could not be read.")))?;
     parse_all(&text, auth_file().and_then(|a| std::fs::read_to_string(a).ok()).as_deref())
-}
-
-/// The endpoint opencode is set up with on this machine (`parse`, of its files).
-pub fn read() -> Result<Imported, String> {
-    let tr = notes_core::i18n::tr;
-    let file = settings_file().ok_or_else(|| tr("No settings of opencode were found on this machine.").to_string())?;
-    read_from(&file, auth_file().as_deref())
-}
-
-/// As `read`, of these files.
-pub fn read_from(settings: &Path, auth: Option<&Path>) -> Result<Imported, String> {
-    let text = std::fs::read_to_string(settings).map_err(|e| format!("{} ({e})", notes_core::i18n::tr("opencode's settings could not be read.")))?;
-    parse(&text, auth.and_then(|a| std::fs::read_to_string(a).ok()).as_deref())
 }
 
 #[cfg(test)]
@@ -231,13 +208,14 @@ mod tests {
     /// opencode keeps for the provider.
     #[test]
     fn the_default_model_of_opencode_is_taken_over() {
-        let found = parse(SETTINGS, None).unwrap();
+        let parse = |text: &str, auth: Option<&str>| parse_all(text, auth).unwrap().into_iter().find(|f| f.default).unwrap();
+        let found = parse(SETTINGS, None);
         assert_eq!(found, Imported { endpoint: Endpoint { kind: Kind::OpenAi, base_url: "http://example.invalid:4000/v1".into(), model: "big/model-a".into(), context_size: Some(262144), effort: Effort::Default, compact_at: None }, key: "sk-local".into(), provider: "local".into(), name: String::new(), default: true });
 
-        let claude = parse(&SETTINGS.replace("local/big/model-a", "claude/opus"), Some(r#"{"claude": {"type": "api", "key": "sk-kept"}, "openai": {"type": "oauth", "access": "x"}}"#)).unwrap();
+        let claude = parse(&SETTINGS.replace("local/big/model-a", "claude/opus"), Some(r#"{"claude": {"type": "api", "key": "sk-kept"}, "openai": {"type": "oauth", "access": "x"}}"#));
         assert_eq!((claude.endpoint.kind, claude.endpoint.model.as_str(), claude.endpoint.context_size, claude.key.as_str()), (Kind::Anthropic, "opus", None, "sk-kept"));
         // (a key named by a variable that is not set is none; a login that is no key is none either)
-        assert_eq!(parse(&SETTINGS.replace("local/big/model-a", "keyed/m"), Some(r#"{"keyed": {"type": "oauth", "access": "x"}}"#)).unwrap().key, "");
+        assert_eq!(parse(&SETTINGS.replace("local/big/model-a", "keyed/m"), Some(r#"{"keyed": {"type": "oauth", "access": "x"}}"#)).key, "");
     }
 
     /// Every model set up at a provider with an address is offered, the default first, each
@@ -264,12 +242,10 @@ mod tests {
         assert!(parse_all(SETTINGS, None).unwrap().iter().any(|f| f.provider == "local" && f.default));
     }
 
-    /// What cannot be taken over is said: no default model, a provider opencode knows by itself.
+    /// What cannot be taken over is said: settings that cannot be read, a provider opencode knows by itself.
     #[test]
     fn what_cannot_be_taken_from_opencode_is_said() {
-        assert!(parse("{ not json", None).unwrap_err().contains("could not be read"));
-        assert!(parse(r#"{"provider": {}}"#, None).unwrap_err().contains("no default model"));
-        assert!(parse(r#"{"model": "openai/gpt-x"}"#, None).unwrap_err().contains("“openai”"));
-        assert!(read_from(Path::new("/no/such/opencode.jsonc"), None).is_err());
+        assert!(parse_all("{ not json", None).unwrap_err().contains("could not be read"));
+        assert!(parse_all(r#"{"model": "openai/gpt-x"}"#, None).unwrap_err().contains("none to take over"));
     }
 }

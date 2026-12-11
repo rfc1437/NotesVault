@@ -1571,8 +1571,8 @@ mod tests {
         };
         assert_eq!(shown(&mut app), page);
 
-        #[allow(clippy::type_complexity)]
-        let covers: [(&str, fn(&mut App, bool)); 13] = [
+        type Cover = fn(&mut App, bool);
+        let covers: [(&str, Cover); 13] = [
             ("vault manager", |a, on| a.manage = on),
             ("settings", |a, on| a.settings = on),
             ("shortcuts", |a, on| a.help = on),

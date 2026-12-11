@@ -386,6 +386,11 @@ fn commands() -> Vec<(&'static str, String, Act)> {
     v
 }
 
+/// A snapshot as read for the snapshot page: its file with the time and length it had, and its text.
+type SnapRead = ((PathBuf, SystemTime, u64), Result<String, String>);
+/// `App::snap_shown`.
+type SnapShown = (String, Instant, Vec<(i64, PathBuf)>, Option<SnapRead>);
+
 struct App {
     /// the app without its window: settings, the open vault, its tabs and history, the known
     /// vaults (`notes_core::app::Core`). The commands of the core change it (`App::command`).
@@ -552,8 +557,7 @@ struct App {
     error: Option<(String, Option<PathBuf>)>,
     /// the snapshot page as last drawn: the note, when its snapshots were listed, the list
     /// (time and file), and the snapshot that is shown with the time and length of its file
-    #[allow(clippy::type_complexity)]
-    snap_shown: std::cell::RefCell<Option<(String, Instant, Vec<(i64, PathBuf)>, Option<((PathBuf, SystemTime, u64), Result<String, String>)>)>>,
+    snap_shown: std::cell::RefCell<Option<SnapShown>>,
     /// the notes that have snapshots, as last listed (see `snapshot_files`)
     snap_list: std::cell::RefCell<Option<(Instant, Vec<extras::SnapEntry>)>>,
     /// how many snapshots the vault had kept when they were last listed (`Vault::snaps_made`)
@@ -1275,9 +1279,7 @@ impl App {
 
     /// The move to the trash itself (`Vault::to_trash`), as the tests ask for it.
     #[cfg(test)]
-    // (the name of what it calls)
-    #[allow(clippy::wrong_self_convention)]
-    fn to_trash(&mut self, rel: &Path) -> Option<PathBuf> {
+    fn trash_at(&mut self, rel: &Path) -> Option<PathBuf> {
         let (at, fx) = self.with_docs(|v, d| v.to_trash(rel, d));
         self.apply_effects(fx, None);
         at

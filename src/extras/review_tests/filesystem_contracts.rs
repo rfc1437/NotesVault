@@ -163,7 +163,7 @@ fn trash_works_where_a_move_is_two_steps() {
     for backend in [Kind::Unsupported, Kind::CrossesDevices] {
         let (v, mut app) = Vault::open(&format!("two-step-{backend:?}"), &[("S.md", b"original")]);
         MOVE_BACKEND.set(Some(backend));
-        let bin = app.to_trash(Path::new("S.md")).expect("trashed");
+        let bin = app.trash_at(Path::new("S.md")).expect("trashed");
         assert!(MOVE_BACKEND.take().is_none(), "{backend:?}: the move was never tried");
         assert!(!v.0.join("S.md").exists(), "{backend:?}");
         assert_eq!(fs::read(bin).unwrap(), b"original", "{backend:?}");

@@ -120,7 +120,7 @@ serde_json = "1.0.154"
 yaml-rust2 = "0.13.2"
 
 # edtui with word-boundary soft wrap and more of vim (counts, operators, text objects…): a
-# patched copy in the repo, see vendor/edtui/VENDORED.md
+# fork kept in the repo, see vendor/edtui/VENDORED.md
 [patch.crates-io]
 edtui = { path = "vendor/edtui" }
 # libgit2 built with Schannel in place of WinHTTP on Windows: see vendor/libgit2-sys/VENDORED.md

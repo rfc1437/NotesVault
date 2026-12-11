@@ -725,8 +725,8 @@ pub fn help() -> Vec<(Ctx, Vec<(String, &'static str)>)> {
     out
 }
 
-/// The help as Markdown, in English (`--keys`, of which the key reference of TUIGAP.md is a
-/// copy): a heading for each place, what is said there, a table of the keys.
+/// The help as Markdown, in English (`--keys`): a heading for each place, what is said there,
+/// a table of the keys.
 pub fn markdown() -> String {
     let code = |k: &str| k.split(" / ").map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
     let mut out = String::new();

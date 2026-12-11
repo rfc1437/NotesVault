@@ -593,7 +593,7 @@ impl Vault {
     /// of its own there.
     pub fn trash(&mut self, rel: &Path, docs: &mut dyn Docs) -> Vec<Effect> {
         let mut fx = vec![];
-        if self.to_trash_into(rel, docs, &mut fx).is_some() {
+        if self.trash_into(rel, docs, &mut fx).is_some() {
             fx.push(Effect::StopEditing);
             // the rescan also drops what was held of an open canvas or base that went along
             self.refresh_into(docs, &mut fx);
@@ -605,13 +605,12 @@ impl Vault {
     /// user is told). What is held of it in memory is still here; a rescan drops that.
     pub fn to_trash(&mut self, rel: &Path, docs: &mut dyn Docs) -> (Option<PathBuf>, Vec<Effect>) {
         let mut fx = vec![];
-        let at = self.to_trash_into(rel, docs, &mut fx);
+        let at = self.trash_into(rel, docs, &mut fx);
         (at, fx)
     }
 
-    // (named after `to_trash`, which it is the work of)
-    #[allow(clippy::wrong_self_convention)]
-    pub(super) fn to_trash_into(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> Option<PathBuf> {
+    /// The work of `to_trash`.
+    pub(super) fn trash_into(&mut self, rel: &Path, docs: &mut dyn Docs, fx: &mut Vec<Effect>) -> Option<PathBuf> {
         let rel = rel.to_path_buf();
         let v = self.dir()?;
         self.flush_into(docs, fx);

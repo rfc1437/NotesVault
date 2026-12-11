@@ -1313,8 +1313,8 @@ mod tests {
         assert_eq!(retarget(row, &to_new), None);
 
         // (the row, its links as shown and counted, the row after `Book` is renamed)
-        #[allow(clippy::type_complexity)]
-        let rows: &[(&str, &[(&str, &str)], Option<&str>)] = &[
+        type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
+        let rows: &[Row] = &[
             // an even number of backslashes escapes nothing: the cell ends there, no link is left
             (r"| [[Book\\|x]] |", &[], None),
             (r"| [[Book\\\\|x]] | y |", &[], None),
