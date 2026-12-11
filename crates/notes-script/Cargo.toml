@@ -1,6 +1,6 @@
 [package]
 name = "notes-script"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "The Python scripts of a Notes Vault vault: their runs and the vault module, on the public interface of the core"
 license = "MIT"

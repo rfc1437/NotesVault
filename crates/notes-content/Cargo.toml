@@ -1,6 +1,6 @@
 [package]
 name = "notes-content"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "The files of a Notes Vault vault that are no notes: what kind each is, and its content as the frontends, the agent and the scripts take it"
 license = "MIT"
