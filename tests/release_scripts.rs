@@ -36,8 +36,15 @@ fn fixture(name: &str, cargo: &str) -> PathBuf {
     // and that helper then fails every later actool call on this machine.
     fs::remove_dir_all(root.join("packaging/AppIcon.icon")).unwrap();
     stand_in(&root, "cargo", cargo);
+    stand_in(&root, "hdiutil", &format!("#!/bin/bash\n{HDIUTIL_ALONE}"));
     root
 }
+
+/// macOS's hdiutil, one at a time on this machine: run by several tests at once, its
+/// `verify` now and then fails ("resource temporarily unavailable"), which `-quiet` does not
+/// even say. Every fixture has it on its PATH as this.
+const HDIUTIL_ALONE: &str = r#"exec /usr/bin/lockf -k "${TMPDIR:-/tmp}/nv-release-hdiutil.lock" /usr/bin/hdiutil "$@"
+"#;
 
 /// A program in the fixture's `bin`, which goes first on the PATH.
 fn stand_in(root: &Path, name: &str, script: &str) -> PathBuf {
@@ -230,7 +237,6 @@ exec /usr/bin/xcrun "$@"
     const HDIUTIL: &str = r#"#!/bin/bash
 if [[ "$FAKE_FAIL" == verify && "$1" == verify ]]; then echo "image verification failed" >&2; exit 1; fi
 if [[ "$FAKE_FAIL" == create && "$1" == create ]]; then printf 'half' > "${@: -1}"; echo "hdiutil: create failed" >&2; exit 1; fi
-exec /usr/bin/hdiutil "$@"
 "#;
 
     /// The script renames with python3; this one refuses to give the new image or app its
@@ -253,7 +259,7 @@ PATH="${PATH#*:}" exec python3 "$@"
     fn publish(name: &str, prior: bool, fail: &str) -> (PathBuf, Output) {
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
-        for (tool, script) in [("codesign", CODESIGN), ("xcrun", XCRUN), ("hdiutil", HDIUTIL), ("python3", PYTHON3)] {
+        for (tool, script) in [("codesign", CODESIGN), ("xcrun", XCRUN), ("hdiutil", &format!("{HDIUTIL}{HDIUTIL_ALONE}")[..]), ("python3", PYTHON3)] {
             stand_in(&root, tool, script);
         }
         if prior {
@@ -332,7 +338,7 @@ PATH="${PATH#*:}" exec python3 "$@"
         let (dmg, app) = (root.join("dist").join(dmg), root.join("dist/NotesVault.app"));
         assert!(!app.join("old").exists(), "the app is the new one alone");
         assert!(Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(&app).status().unwrap().success());
-        assert!(Command::new("/usr/bin/hdiutil").arg("verify").arg("-quiet").arg(&dmg).status().unwrap().success());
+        assert!(Command::new(root.join("bin/hdiutil")).arg("verify").arg("-quiet").arg(&dmg).status().unwrap().success());
         assert!(Command::new("/usr/bin/codesign").arg("--verify").arg(&dmg).status().unwrap().success(), "the image that was signed is the one published");
         fs::remove_dir_all(root).unwrap();
     }

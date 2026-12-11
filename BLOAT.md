@@ -46,7 +46,7 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `8dc27a4` | A question of the agent's git tools is not taken back when the repository changes; a yes is refused then (the other approval guards stay, by the owner's word) |
 | `29f1772` | A commit stages the vault in git's index on disk before it is made, as git does; a submodule is committed as it is staged |
 | `73cbd14` | Quit tests: the frontends no longer repeat the core's test of a settings lock held by another program, nor the second "control" test of a start |
-| the one after | The window draws a note from the core's block model (`md::doc::parse`), as the terminal does; its own line-by-line classification is gone |
+| `c5594c0` | The window draws a note from the core's block model (`md::doc::parse`), as the terminal does; its own line-by-line classification is gone |
 
 ## Looked at and left, by the owner's word
 

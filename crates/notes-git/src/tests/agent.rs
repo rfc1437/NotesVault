@@ -1373,8 +1373,12 @@ fn a_reading_that_fails_in_passing_keeps_what_was_known() {
     }
     assert!(app.state().repo().is_some_and(|repo| !repo.stale && repo.merging), "{:?}", app.state());
     write(&dir, "Note.md", "# Note\n\nsettled\n");
+    let read = app.git().readings;
     let (outcome, told) = app.does(Command::GitResolve { rel: Some("Note.md".into()), anyway: false });
     assert!(matches!(outcome, Outcome::Resolved { .. }), "{outcome:?} {told:?}");
+    // (the reading that follows a change is taken in first: left on its way, it would
+    // come in beside the ones made to fail below, and tell the repository as read)
+    app.until(|app| app.git().readings > read);
     app.reread();
 
     // failing again and again, it is told as what it is — and a command says why not
