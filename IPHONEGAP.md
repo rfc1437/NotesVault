@@ -5,9 +5,9 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
 > **Status: the build stands and the core runs behind it; the app does not yet.** The app
-> that is built (N2 of the plan) starts the core on its thread, makes a vault in its
-> Documents folder and shows the vault's name and the tab the core opened, in the iPhone and
-> iPad simulator (`apple/sim.bash`); nothing else of a vault. Every row under *Planned* is
+> that is built (N3 of the plan) starts the core on its thread, makes a vault in its
+> Documents folder, shows the vault's name and the tab the core opened, and makes a canvas
+> with one card, in the iPhone and iPad simulator (`apple/sim.bash`); nothing else of a vault. Every row under *Planned* is
 > what the plan decides, not what an app was seen to do. Each phase of the plan replaces the
 > rows it touches with what the app does, checked by running it, and moves the area from
 > *Planned* to *Built*.
@@ -26,14 +26,21 @@ What the Swift code can ask of the core so far, tested on the host: vaults (crea
 forget), the file tree, tabs, back and forward, bookmarks, the command palette, the pickers
 of the quick switcher, search, a note as blocks and spans with its properties, outline,
 tags, backlinks and folds, the editing aids (lists on Enter, indent, typing fixes, `[[` and
-slash completion, Format and Insert), file recovery, conflicts, the preferences. Where this
-differs from the window already:
+slash completion, Format and Insert), file recovery, conflicts, the preferences; the
+documents: a canvas with every operation of the window's and what a touch hits, a base in
+its five layouts with views, options, filters, summaries, cells, undo and redo and its rows
+as CSV or Markdown, a base inside a note, the graph, a Mermaid chart laid out from sizes
+the app measures, and Live Preview (the lines a tap opens, typing, stepping, growing, find
+and replace). Where this differs from the window already:
 
 | Area | Window | iOS |
 | --- | --- | --- |
-| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts, and until their phases none of canvas, bases, graph (N3) and git (N4); no keys are listed yet (A11) |
+| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts, and until its phase none of git (N4); no keys are listed yet (A11) |
 | Vault list | known vaults, and any folder can be opened | the vaults the app made or opened; a folder copied into Documents is opened by its name and listed from then on, the app does not look for such folders by itself yet (A1) |
 | Saving the tabs and the settings | every half minute, and on quitting | when the app leaves the foreground, and when a preference is changed; notes are saved shortly after the last keystroke as in the window |
+| Saving a canvas | when the pointer is let go | shortly after the last change, as a note is, and when the app leaves the foreground |
+| A tap on drawn text | the cursor goes where the tap was, in any text that is drawn from the note's own | the same for running text; in a code block the app is told where the block's text begins; a table cell and what is not drawn as it is written (the label of a link, math) open their lines without a place in them |
+| Exporting a base | to a file the dialog names | the rows as text, for the share sheet (A8) |
 | Layouts (saved workspaces) | **Save layout**, **Load layout** | not there |
 | Recent files | listed, **Clear recent files** | kept, not shown |
 | Folders of a vault that is not open | set in the vault manager | the folders of the open vault only |

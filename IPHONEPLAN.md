@@ -161,8 +161,8 @@ What it holds:
    (SVG, `qoi`, `pnm`), and what `notes_core::sys` does elsewhere, handed to Swift as an
    effect (`OpenUrl`, `Share`).
 
-The shape of the API (settled in N2 as far as N2 goes; the lines of later phases are the
-cut still):
+The shape of the API (settled in N2 and N3 as far as they go; the lines of later phases are
+the cut still):
 
 ```
 NotesApp(data_dir, documents_dir, listener) -> NotesApp   // `App` is SwiftUI's own name
@@ -178,9 +178,20 @@ app.typed(text, cursor) / app.key(text, cursor, Key) -> Edited { text, start, en
 app.offer(text, cursor) -> Offer? / app.take(text, cursor, index) / app.format(text, start, end, EditOp)
                                             // on the text the text view holds (a note or a block's lines), UTF-16
 app.git()                                                                                   // N4
-app.canvas(rel) -> Canvas ; app.canvas_do(rel, CanvasOp)                                    // R1
-app.base(rel, view, search) -> BaseView ; app.base_do(rel, BaseOp)                          // R2
-app.graph_step(dt) -> Graph                                                                 // R3
+app.canvas(rel, zoom) -> CanvasView? ; app.canvas_do(rel, CanvasOp) -> id?                  // R1; `Canvas` is SwiftUI's
+app.canvas_card_at(rel, at) / app.canvas_arrow_at(rel, at, zoom, within)                    // own name; the zoom bends the arrows
+app.base(rel) -> BaseView? ; app.base_do(rel, BaseOp) -> copied?                            // R2; the view and the search are
+app.base_export(rel, markdown) / app.embedded_base(note, source, view, search) -> BaseView  // state of the base (`BaseOp`)
+base_filter_ops()                           // the filter of a base crosses as rows with a depth, not as a tree
+app.doc_text(rel)                           // a canvas or a base as it would be written
+app.graph_step(steps) -> Graph              // R3; kept from call to call while a vault is open
+mermaid_chart(source) -> MermaidChart? ; mermaid_layout(source, sizes) -> MermaidLayout?    // R4: Swift measures the
+                                            // labels of the chart, in the order of its nodes, and hands the sizes back
+live_block(text, line) / live_typed(text, edit, buf, gone) / live_follow(edit, buf, text)   // R5, on the note's text,
+live_step(text, edit, to, folds) / live_grow(text, edit, up, down, all, folds)              // lines by number, UTF-16
+live_below(text) / live_edge(buf, cursor) ; find(text, query) / find_step / find_replace
+                                            // a tap becomes a cursor through `Block.places`: where in the note's
+                                            // text each span of a drawn block is written
 app.picture(rel, max_px) -> Pixels          // only what ImageIO cannot read
 app.background() / app.foreground()         // save at once; nothing to take in
 ```
@@ -462,4 +473,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1 and N2 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 and N1–N3 are done.

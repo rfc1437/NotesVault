@@ -577,45 +577,47 @@ impl Board {
             Op::EndEdit => self.editing = None,
             Op::Move { card, by } => {
                 if let Some(n) = self.doc.nodes.get_mut(card).filter(|n| self.editing.as_ref() != Some(&n.id)) {
-                    n.x += by[0];
-                    n.y += by[1];
-                    self.dirty = true;
+                    let to = (n.x + by[0], n.y + by[1]);
+                    self.dirty |= to != (n.x, n.y);
+                    (n.x, n.y) = to;
                 }
             }
             Op::Resize { card, by } => {
                 if let Some(n) = self.doc.nodes.get_mut(card) {
-                    n.width = (n.width + by[0]).max(60.0);
-                    n.height = (n.height + by[1]).max(40.0);
-                    self.dirty = true;
+                    let to = ((n.width + by[0]).max(60.0), (n.height + by[1]).max(40.0));
+                    self.dirty |= to != (n.width, n.height);
+                    (n.width, n.height) = to;
                 }
             }
             Op::Text { card, text, needs } => {
                 if let Some(n) = self.doc.nodes.get_mut(card) {
+                    self.dirty |= n.text.as_deref() != Some(text.as_str()) || needs > n.height;
                     n.text = Some(text);
                     if needs > n.height {
                         n.height = needs;
                     }
-                    self.dirty = true;
                 }
             }
             Op::Color { card, color } => {
                 if let Some(n) = self.doc.nodes.get_mut(card) {
+                    self.dirty |= n.color != color;
                     n.color = color;
-                    self.dirty = true;
                 }
             }
             Op::Delete(id) => {
+                let before = (self.doc.nodes.len(), self.doc.edges.len());
                 self.doc.nodes.retain(|n| n.id != id);
                 self.doc.edges.retain(|e| e.from_node != id && e.to_node != id);
                 self.sel = None;
                 if self.editing.as_ref() == Some(&id) {
                     self.editing = None;
                 }
-                self.dirty = true;
+                self.dirty |= (self.doc.nodes.len(), self.doc.edges.len()) != before;
             }
             Op::Disconnect(id) => {
+                let before = self.doc.edges.len();
                 self.doc.edges.retain(|e| e.from_node != id && e.to_node != id);
-                self.dirty = true;
+                self.dirty |= self.doc.edges.len() != before;
             }
             Op::StartLink { from, side } => self.linking = Some((from, side)),
             Op::EndLink(at) => {
@@ -660,6 +662,30 @@ mod tests {
         let json = |v: &dyn Fn() -> serde_json::Result<String>| v().unwrap();
         doc.nodes.iter().map(|n| (n.id.clone(), json(&|| serde_json::to_string(n)))).chain(doc.edges.iter().map(|e| (e.id.clone(), json(&|| serde_json::to_string(e))))).collect()
     }
+    /// What sets what is there already is no change: the canvas is not to be saved for it
+    /// (the whole file would be written anew, in the app's own layout).
+    #[test]
+    fn what_changes_nothing_does_not_mark_the_board() {
+        let mut b = board();
+        let s = |x: &str| x.to_string();
+        for op in [
+            Op::Color { card: 1, color: Some(s("3")) },
+            Op::Color { card: 2, color: None },
+            Op::Move { card: 1, by: [0.0, 0.0] },
+            Op::Resize { card: 1, by: [0.0, 0.0] },
+            Op::Text { card: 1, text: s("# One"), needs: 60.0 },
+            Op::Delete(s("none")),
+            Op::Disconnect(s("g")),
+            Op::DeleteArrow(s("none")),
+        ] {
+            b.apply(op.clone());
+            assert!(!b.dirty, "{op:?}");
+        }
+        assert_eq!(written(&b.doc), written(&board().doc));
+        b.apply(Op::Color { card: 1, color: Some(s("4")) });
+        assert!(b.dirty);
+    }
+
     /// Apply `op` to the board of `BOARD`: nothing but the cards and arrows of `touched`
     /// may be written differently than they were read, and the canvas is to be saved.
     fn after(op: Op, touched: &[&str]) -> (Board, Option<String>) {

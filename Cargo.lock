@@ -4510,6 +4510,7 @@ version = "0.4.2"
 dependencies = [
  "notes-core",
  "notes-git",
+ "serde_json",
  "uniffi",
  "uniffi_bindgen",
 ]

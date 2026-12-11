@@ -14,6 +14,7 @@ use notes_core::paths::{rel_str, vault_name};
 use notes_core::props;
 use notes_core::vault::Vault;
 use notes_core::workspace::{Tab, tab_title};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -61,6 +62,8 @@ pub enum TabKind {
     Note,
     Canvas,
     Base,
+    /// the graph of the notes (`NotesApp::graph_step`)
+    Graph,
     /// a file that is none of these (a script is one: shown as text, never run)
     File,
     /// what the app has no view of
@@ -99,7 +102,8 @@ pub(crate) fn tabs(host: &Host) -> Tabs {
             Tab::Canvas(_) => TabKind::Canvas,
             Tab::Base(_) => TabKind::Base,
             Tab::File(_) | Tab::Script(_) => TabKind::File,
-            Tab::Output(_) | Tab::Diff { .. } | Tab::Agent | Tab::Graph | Tab::Web(_) => TabKind::Other,
+            Tab::Graph => TabKind::Graph,
+            Tab::Output(_) | Tab::Diff { .. } | Tab::Agent | Tab::Web(_) => TabKind::Other,
         };
         TabRow { id: t.id, title: tab_title(&t.tab), kind, rel: t.tab.file().map(|p| rel_str(p)), mode: t.mode.into() }
     };
@@ -210,12 +214,51 @@ pub enum Span {
     InlineNote { text: String, number: u32 },
 }
 
-/// The inline pieces of the line `s` of the note at `rel`, whose lines are `all`.
-fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str) -> Vec<Span> {
+/// Where in the text of a note what is shown of it is written: for a tap on drawn text,
+/// which is to become a cursor in its Markdown (`Block::places`). As the window finds it
+/// (`md::live::Piece`): what is drawn is handed pieces of the text itself, and a piece
+/// knows where in the text it lies.
+struct Places<'a> {
+    text: &'a str,
+    /// the byte and the UTF-16 unit each line of the text begins at
+    bytes: Vec<usize>,
+    units: Vec<u32>,
+    /// the places of the spans made since they were last taken, in the order they were made
+    found: RefCell<Vec<Option<u32>>>,
+}
+
+impl<'a> Places<'a> {
+    fn new(text: &'a str, lines: &[&str]) -> Self {
+        Places { text, bytes: md::live::line_starts(lines), units: line_starts(text), found: RefCell::new(vec![]) }
+    }
+
+    /// Where `shown` begins in the text, in UTF-16 units; none for what is no piece of it
+    /// (a copy, another text).
+    fn of(&self, shown: &str) -> Option<u32> {
+        let at = md::live::Piece::of(shown).offset(self.text).filter(|at| at + shown.len() <= self.text.len())?;
+        let line = self.bytes.partition_point(|start| *start <= at) - 1;
+        Some(self.units[line] + self.text[self.bytes[line]..at].encode_utf16().count() as u32)
+    }
+
+    fn note(&self, shown: Option<&str>) {
+        self.found.borrow_mut().push(shown.and_then(|s| self.of(s)));
+    }
+}
+
+/// The inline pieces of the line `s` of the note at `rel`, whose lines are `all`. Where
+/// each is written is noted in `places`, one for each piece, in their order.
+fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places) -> Vec<Span> {
     let t = |s: &str| s.to_string();
     md::spans(s)
         .into_iter()
         .filter_map(|span| {
+            // what is shown as it is written; none for what is shown as something else
+            // (the name a link leads to, math, the number of a footnote)
+            places.note(match &span {
+                md::Span::Text("") => return None,
+                md::Span::Text(x) | md::Span::Bold(x) | md::Span::Italic(x) | md::Span::Code(x) | md::Span::Strike(x) | md::Span::Mark(x) | md::Span::Tag(x) | md::Span::Url(x, _) => Some(*x).filter(|x| !x.is_empty()),
+                md::Span::Wiki(..) | md::Span::Math(_) | md::Span::Foot(_) => None,
+            });
             Some(match span {
                 // (a comment, `%%..%%`, is shown only while editing)
                 md::Span::Text("") => return None,
@@ -324,18 +367,34 @@ pub enum BlockKind {
 pub struct Block {
     pub line: u32,
     pub kind: BlockKind,
+    /// Where the block is written in the text of the note (`Note::text`), for a tap on it
+    /// as it is drawn (Live Preview): one entry for each `Span` of the block, in the order
+    /// the block has them (a callout's title, then its lines; a table's rows, cell after
+    /// cell), and one for the text of a code block. The place where the text the span
+    /// shows begins, in UTF-16 units: a tap so many units into that text is a cursor so
+    /// many units after the place (and that less the start of the editor's lines,
+    /// `LiveBlock::start`, in the editor). None for a span that shows something else than
+    /// is written (the label of a wiki link, math, the number of a footnote, a cell of a
+    /// table): the cursor goes to the place of a span beside it, or to the end of the block.
+    pub places: Vec<Option<u32>>,
 }
 
-/// The blocks of the note at `rel`, whose lines are `lines` (`doc::parse`).
-fn blocks(vault: &Vault, rel: &Path, lines: &[&str], folds: &[usize]) -> Vec<Block> {
-    let sp = |s: &str| spans(vault, rel, lines, s);
+/// The blocks of the note at `rel`, whose text is `text` and whose lines are `lines`
+/// (`doc::parse`).
+fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], folds: &[usize]) -> Vec<Block> {
+    let places = Places::new(text, lines);
+    let sp = |s: &str| spans(vault, rel, lines, s, &places);
     let t = |s: &str| s.to_string();
     doc::parse(lines, 0)
         .into_iter()
         .map(|b| {
             let kind = match b.kind {
                 doc::Kind::FrontMatter(rows) => BlockKind::FrontMatter { rows: rows.into_iter().map(|(key, value)| FrontRow { key, value: t(value) }).collect() },
-                doc::Kind::Code { lang, lines } => BlockKind::Code { lang: t(lang), text: lines.join("\n") },
+                doc::Kind::Code { lang, lines } => {
+                    // (its lines follow each other in the note: its text is written there as it is shown)
+                    places.note(lines.first().copied());
+                    BlockKind::Code { lang: t(lang), text: lines.join("\n") }
+                }
                 doc::Kind::Base(source) => BlockKind::Base { source },
                 doc::Kind::Mermaid(source) => BlockKind::Mermaid { source },
                 doc::Kind::Math(source) => BlockKind::Math { text: notes_core::mathtext::to_text(&source), source },
@@ -374,7 +433,7 @@ fn blocks(vault: &Vault, rel: &Path, lines: &[&str], folds: &[usize]) -> Vec<Blo
                 doc::Kind::Blank => BlockKind::Blank,
                 doc::Kind::Text(line) => BlockKind::Text { spans: sp(line) },
             };
-            Block { line: b.line as u32, kind }
+            Block { line: b.line as u32, kind, places: places.found.take() }
         })
         .collect()
 }
@@ -462,7 +521,7 @@ pub(crate) fn note(host: &Host, rel: &Path) -> Option<Note> {
         name: n.name.clone(),
         text: n.text.clone(),
         mode: mode.into(),
-        blocks: blocks(vault, rel, &lines, folded),
+        blocks: blocks(vault, rel, &n.text, &lines, folded),
         properties: properties(&n.text),
         foldable: md::foldable(&lines).into_iter().map(|l| l as u32).collect(),
         folds,

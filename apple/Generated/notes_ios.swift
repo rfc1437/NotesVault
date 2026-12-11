@@ -503,6 +503,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+    typealias FfiType = Int32
+    typealias SwiftType = Int32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int32, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -529,6 +545,22 @@ fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
 
     public static func write(_ value: Float, into buf: inout [UInt8]) {
         writeFloat(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
+    typealias FfiType = Double
+    typealias SwiftType = Double
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Double {
+        return try lift(readDouble(&buf))
+    }
+
+    public static func write(_ value: Double, into buf: inout [UInt8]) {
+        writeDouble(&buf, lower(value))
     }
 }
 
@@ -637,6 +669,24 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func background() 
     
     /**
+     * The base at `rel` as it is shown: its view, with its rows; none where no tab shows
+     * one there.
+     */
+    func base(rel: String)  -> BaseView?
+    
+    /**
+     * Do something to the base at `rel`, and to the notes it shows. The text that was
+     * copied, where a key copied some (`BaseKey::Copy`).
+     */
+    func baseDo(rel: String, op: BaseOp)  -> String?
+    
+    /**
+     * The rows of the view shown of the base at `rel` as CSV, or (`markdown`) as a
+     * Markdown table: text for the app to hand on (a file, the clipboard, another app).
+     */
+    func baseExport(rel: String, markdown: Bool)  -> String?
+    
+    /**
      * The bookmarked files of the open vault, in the order they were marked
      * (`Command::ToggleBookmark`).
      */
@@ -648,10 +698,50 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func candidates(pool: Pool, query: String)  -> [Candidate]
     
     /**
+     * The canvas at `rel` as it is drawn at `zoom` (how large the board is shown: how far
+     * an arrow bends does not grow with the board); none where no tab shows one there.
+     */
+    func canvas(rel: String, zoom: Float)  -> CanvasView?
+    
+    /**
+     * The id of the arrow that passes this place of the board no further away than
+     * `within`, on a board shown at `zoom`: of several the one drawn last.
+     */
+    func canvasArrowAt(rel: String, at: Point, zoom: Float, within: Float)  -> String?
+    
+    /**
+     * The card at this place of the board, as its place in `CanvasView::cards`: of cards over
+     * each other the one drawn last, a group only by the strip at its top.
+     */
+    func canvasCardAt(rel: String, at: Point)  -> UInt32?
+    
+    /**
+     * Change the canvas at `rel`: the id of the card or arrow that was made, where one
+     * was. What changed of the document is saved shortly after the last change, and at
+     * once when the app leaves the foreground (`background`).
+     */
+    func canvasDo(rel: String, op: CanvasOp)  -> String?
+    
+    /**
      * The files that changed on disk and here at once, in the order they were noticed
      * (`Effect::Conflict`): each waits for its answer, and is not saved before.
      */
     func conflicts()  -> [String]
+    
+    /**
+     * The text of the canvas or base at `rel`: where a tab shows it and a change of it is
+     * not saved yet, as it will be written; else as the tab read it, else as it is on disk
+     * (one embedded in a note). None where it cannot be read.
+     */
+    func docText(rel: String)  -> String?
+    
+    /**
+     * A base inside the note `note`, of the YAML `source` (`BlockKind::Base`, or
+     * `doc_text` of the base file an embed names): its view named `view` (none, or no
+     * such name: the first), with `search` looked for in its rows. Read only: its files
+     * open, nothing is edited.
+     */
+    func embeddedBase(note: String, source: String, view: String?, search: String)  -> BaseView
     
     /**
      * Fold all that folds in the note (`folded`), or nothing.
@@ -669,6 +759,14 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
      * function of the text: run on the caller's thread, not the core's.
      */
     func format(text: String, start: UInt32, end: UInt32, op: EditOp)  -> Edited
+    
+    /**
+     * The graph of the notes (`Command::ShowGraph`) after `steps` more steps of its
+     * forces (0: as it stands; one call makes 64 at most). Called once a frame while it
+     * is shown and not settled. Its dots stay where they stand from call to call, also
+     * when notes come, go or are renamed.
+     */
+    func graphStep(steps: UInt32)  -> Graph
     
     /**
      * Before the text view acts on Enter, Tab or Shift+Tab with nothing selected: what
@@ -878,6 +976,50 @@ open func background()  {try! rustCall() {
 }
     
     /**
+     * The base at `rel` as it is shown: its view, with its rows; none where no tab shows
+     * one there.
+     */
+open func base(rel: String) -> BaseView?  {
+    return try!  FfiConverterOptionTypeBaseView.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_base(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Do something to the base at `rel`, and to the notes it shows. The text that was
+     * copied, where a key copied some (`BaseKey::Copy`).
+     */
+open func baseDo(rel: String, op: BaseOp) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_base_do(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterTypeBaseOp_lower(op),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The rows of the view shown of the base at `rel` as CSV, or (`markdown`) as a
+     * Markdown table: text for the app to hand on (a file, the clipboard, another app).
+     */
+open func baseExport(rel: String, markdown: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_base_export(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterBool.lower(markdown),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The bookmarked files of the open vault, in the order they were marked
      * (`Command::ToggleBookmark`).
      */
@@ -905,6 +1047,69 @@ open func candidates(pool: Pool, query: String) -> [Candidate]  {
 }
     
     /**
+     * The canvas at `rel` as it is drawn at `zoom` (how large the board is shown: how far
+     * an arrow bends does not grow with the board); none where no tab shows one there.
+     */
+open func canvas(rel: String, zoom: Float) -> CanvasView?  {
+    return try!  FfiConverterOptionTypeCanvasView.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_canvas(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterFloat.lower(zoom),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The id of the arrow that passes this place of the board no further away than
+     * `within`, on a board shown at `zoom`: of several the one drawn last.
+     */
+open func canvasArrowAt(rel: String, at: Point, zoom: Float, within: Float) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_canvas_arrow_at(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterTypePoint_lower(at),
+        FfiConverterFloat.lower(zoom),
+        FfiConverterFloat.lower(within),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The card at this place of the board, as its place in `CanvasView::cards`: of cards over
+     * each other the one drawn last, a group only by the strip at its top.
+     */
+open func canvasCardAt(rel: String, at: Point) -> UInt32?  {
+    return try!  FfiConverterOptionUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_canvas_card_at(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterTypePoint_lower(at),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Change the canvas at `rel`: the id of the card or arrow that was made, where one
+     * was. What changed of the document is saved shortly after the last change, and at
+     * once when the app leaves the foreground (`background`).
+     */
+open func canvasDo(rel: String, op: CanvasOp) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_canvas_do(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterTypeCanvasOp_lower(op),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The files that changed on disk and here at once, in the order they were noticed
      * (`Effect::Conflict`): each waits for its answer, and is not saved before.
      */
@@ -913,6 +1118,40 @@ open func conflicts() -> [String]  {
         uniffiCallStatus in
     uniffi_notes_ios_fn_method_notesapp_conflicts(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The text of the canvas or base at `rel`: where a tab shows it and a change of it is
+     * not saved yet, as it will be written; else as the tab read it, else as it is on disk
+     * (one embedded in a note). None where it cannot be read.
+     */
+open func docText(rel: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_doc_text(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A base inside the note `note`, of the YAML `source` (`BlockKind::Base`, or
+     * `doc_text` of the base file an embed names): its view named `view` (none, or no
+     * such name: the first), with `search` looked for in its rows. Read only: its files
+     * open, nothing is edited.
+     */
+open func embeddedBase(note: String, source: String, view: String?, search: String) -> BaseView  {
+    return try!  FfiConverterTypeBaseView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_embedded_base(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(note),
+        FfiConverterString.lower(source),
+        FfiConverterOptionString.lower(view),
+        FfiConverterString.lower(search),uniffiCallStatus
     )
 })
 }
@@ -955,6 +1194,22 @@ open func format(text: String, start: UInt32, end: UInt32, op: EditOp) -> Edited
         FfiConverterUInt32.lower(start),
         FfiConverterUInt32.lower(end),
         FfiConverterTypeEditOp_lower(op),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The graph of the notes (`Command::ShowGraph`) after `steps` more steps of its
+     * forces (0: as it stands; one call makes 64 at most). Called once a frame while it
+     * is shown and not settled. Its dots stay where they stand from call to call, also
+     * when notes come, go or are renamed.
+     */
+open func graphStep(steps: UInt32) -> Graph  {
+    return try!  FfiConverterTypeGraph_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_graph_step(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(steps),uniffiCallStatus
     )
 })
 }
@@ -1297,18 +1552,1580 @@ public func FfiConverterTypeBacklink_lower(_ value: Backlink) -> RustBuffer {
 
 
 /**
+ * One cell of a row.
+ */
+public struct BaseCell: Equatable, Hashable {
+    /**
+     * the text shown
+     */
+    public var text: String
+    public var look: BaseLook
+    public var kind: BaseValueKind
+    /**
+     * the file of the vault it leads to
+     */
+    public var `open`: String?
+    /**
+     * the property of the row's note it edits (`BaseOp::Edit`); none: it is not edited
+     */
+    public var key: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the text shown
+         */text: String, look: BaseLook, kind: BaseValueKind, 
+        /**
+         * the file of the vault it leads to
+         */`open`: String?, 
+        /**
+         * the property of the row's note it edits (`BaseOp::Edit`); none: it is not edited
+         */key: String?) {
+        self.text = text
+        self.look = look
+        self.kind = kind
+        self.`open` = `open`
+        self.key = key
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseCell: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseCell: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseCell {
+        return
+            try BaseCell(
+                text: FfiConverterString.read(from: &buf), 
+                look: FfiConverterTypeBaseLook.read(from: &buf), 
+                kind: FfiConverterTypeBaseValueKind.read(from: &buf), 
+                open: FfiConverterOptionString.read(from: &buf), 
+                key: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseCell, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterTypeBaseLook.write(value.look, into: &buf)
+        FfiConverterTypeBaseValueKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.`open`, into: &buf)
+        FfiConverterOptionString.write(value.key, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseCell_lift(_ buf: RustBuffer) throws -> BaseCell {
+    return try FfiConverterTypeBaseCell.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseCell_lower(_ value: BaseCell) -> RustBuffer {
+    return FfiConverterTypeBaseCell.lower(value)
+}
+
+
+/**
+ * A column: a property that is shown.
+ */
+public struct BaseColumn: Equatable, Hashable {
+    /**
+     * the property as the base names it (`file.name`, `note.status`, `formula.total`)
+     */
+    public var prop: String
+    /**
+     * what it is called
+     */
+    public var label: String
+    /**
+     * the view is sorted by it first: downwards (true) or upwards
+     */
+    public var sorted: Bool?
+    /**
+     * how wide the view says it is
+     */
+    public var width: Float?
+    /**
+     * the summary under it (`BaseSetup::summaries`)
+     */
+    public var summary: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the property as the base names it (`file.name`, `note.status`, `formula.total`)
+         */prop: String, 
+        /**
+         * what it is called
+         */label: String, 
+        /**
+         * the view is sorted by it first: downwards (true) or upwards
+         */sorted: Bool?, 
+        /**
+         * how wide the view says it is
+         */width: Float?, 
+        /**
+         * the summary under it (`BaseSetup::summaries`)
+         */summary: String?) {
+        self.prop = prop
+        self.label = label
+        self.sorted = sorted
+        self.width = width
+        self.summary = summary
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseColumn: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseColumn: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseColumn {
+        return
+            try BaseColumn(
+                prop: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                sorted: FfiConverterOptionBool.read(from: &buf), 
+                width: FfiConverterOptionFloat.read(from: &buf), 
+                summary: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseColumn, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.prop, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterOptionBool.write(value.sorted, into: &buf)
+        FfiConverterOptionFloat.write(value.width, into: &buf)
+        FfiConverterOptionString.write(value.summary, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseColumn_lift(_ buf: RustBuffer) throws -> BaseColumn {
+    return try FfiConverterTypeBaseColumn.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseColumn_lower(_ value: BaseColumn) -> RustBuffer {
+    return FfiConverterTypeBaseColumn.lower(value)
+}
+
+
+/**
+ * What was typed into a cell that left the view before it was committed: kept in sight
+ * until it is dismissed (`BaseOp::DismissDraft`).
+ */
+public struct BaseDraft: Equatable, Hashable {
+    /**
+     * the note, by its name
+     */
+    public var note: String
+    public var key: String
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the note, by its name
+         */note: String, key: String, text: String) {
+        self.note = note
+        self.key = key
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseDraft: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseDraft: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseDraft {
+        return
+            try BaseDraft(
+                note: FfiConverterString.read(from: &buf), 
+                key: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseDraft, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.note, into: &buf)
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseDraft_lift(_ buf: RustBuffer) throws -> BaseDraft {
+    return try FfiConverterTypeBaseDraft.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseDraft_lower(_ value: BaseDraft) -> RustBuffer {
+    return FfiConverterTypeBaseDraft.lower(value)
+}
+
+
+/**
+ * The cell being edited (`BaseOp::Edit`), and what its editor holds (`BaseOp::EditText`).
+ */
+public struct BaseEditing: Equatable, Hashable {
+    public var group: UInt32
+    public var row: UInt32
+    public var column: UInt32
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: UInt32, row: UInt32, column: UInt32, text: String) {
+        self.group = group
+        self.row = row
+        self.column = column
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseEditing: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseEditing: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseEditing {
+        return
+            try BaseEditing(
+                group: FfiConverterUInt32.read(from: &buf), 
+                row: FfiConverterUInt32.read(from: &buf), 
+                column: FfiConverterUInt32.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseEditing, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.group, into: &buf)
+        FfiConverterUInt32.write(value.row, into: &buf)
+        FfiConverterUInt32.write(value.column, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseEditing_lift(_ buf: RustBuffer) throws -> BaseEditing {
+    return try FfiConverterTypeBaseEditing.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseEditing_lower(_ value: BaseEditing) -> RustBuffer {
+    return FfiConverterTypeBaseEditing.lower(value)
+}
+
+
+/**
+ * An operator of a condition: its name, and whether it compares with a value.
+ */
+public struct BaseFilterOp: Equatable, Hashable {
+    public var name: String
+    public var needsValue: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, needsValue: Bool) {
+        self.name = name
+        self.needsValue = needsValue
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseFilterOp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseFilterOp: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseFilterOp {
+        return
+            try BaseFilterOp(
+                name: FfiConverterString.read(from: &buf), 
+                needsValue: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseFilterOp, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.needsValue, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFilterOp_lift(_ buf: RustBuffer) throws -> BaseFilterOp {
+    return try FfiConverterTypeBaseFilterOp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFilterOp_lower(_ value: BaseFilterOp) -> RustBuffer {
+    return FfiConverterTypeBaseFilterOp.lower(value)
+}
+
+
+/**
+ * A filter as a form has it, flat: its groups and conditions from top to bottom, each one
+ * deeper than the group it is in.
+ */
+public struct BaseFilterRow: Equatable, Hashable {
+    public var depth: UInt32
+    public var kind: BaseFilterKind
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(depth: UInt32, kind: BaseFilterKind) {
+        self.depth = depth
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseFilterRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseFilterRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseFilterRow {
+        return
+            try BaseFilterRow(
+                depth: FfiConverterUInt32.read(from: &buf), 
+                kind: FfiConverterTypeBaseFilterKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseFilterRow, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.depth, into: &buf)
+        FfiConverterTypeBaseFilterKind.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFilterRow_lift(_ buf: RustBuffer) throws -> BaseFilterRow {
+    return try FfiConverterTypeBaseFilterRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFilterRow_lower(_ value: BaseFilterRow) -> RustBuffer {
+    return FfiConverterTypeBaseFilterRow.lower(value)
+}
+
+
+/**
+ * A formula of the base.
+ */
+public struct BaseFormula: Equatable, Hashable {
+    public var name: String
+    public var source: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, source: String) {
+        self.name = name
+        self.source = source
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseFormula: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseFormula: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseFormula {
+        return
+            try BaseFormula(
+                name: FfiConverterString.read(from: &buf), 
+                source: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseFormula, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.source, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFormula_lift(_ buf: RustBuffer) throws -> BaseFormula {
+    return try FfiConverterTypeBaseFormula.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFormula_lower(_ value: BaseFormula) -> RustBuffer {
+    return FfiConverterTypeBaseFormula.lower(value)
+}
+
+
+/**
+ * The rows of one group; in a kanban one column. A view that is not grouped has one group
+ * without a label.
+ */
+public struct BaseGroup: Equatable, Hashable {
+    /**
+     * what it is headed with; none: the view is not grouped
+     */
+    public var label: String?
+    /**
+     * the value its rows are grouped under (empty: none): what `BaseOp::Fold`,
+     * `BaseOp::MoveCard` and `BaseOp::NewCard` name it by
+     */
+    public var value: String
+    /**
+     * its rows are hidden (`BaseOp::Fold`)
+     */
+    public var folded: Bool
+    public var rows: [BaseRow]
+    /**
+     * the summary of each column that has one
+     */
+    public var summaries: [String?]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * what it is headed with; none: the view is not grouped
+         */label: String?, 
+        /**
+         * the value its rows are grouped under (empty: none): what `BaseOp::Fold`,
+         * `BaseOp::MoveCard` and `BaseOp::NewCard` name it by
+         */value: String, 
+        /**
+         * its rows are hidden (`BaseOp::Fold`)
+         */folded: Bool, rows: [BaseRow], 
+        /**
+         * the summary of each column that has one
+         */summaries: [String?]) {
+        self.label = label
+        self.value = value
+        self.folded = folded
+        self.rows = rows
+        self.summaries = summaries
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseGroup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseGroup {
+        return
+            try BaseGroup(
+                label: FfiConverterOptionString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf), 
+                folded: FfiConverterBool.read(from: &buf), 
+                rows: FfiConverterSequenceTypeBaseRow.read(from: &buf), 
+                summaries: FfiConverterSequenceOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseGroup, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.label, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+        FfiConverterBool.write(value.folded, into: &buf)
+        FfiConverterSequenceTypeBaseRow.write(value.rows, into: &buf)
+        FfiConverterSequenceOptionString.write(value.summaries, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseGroup_lift(_ buf: RustBuffer) throws -> BaseGroup {
+    return try FfiConverterTypeBaseGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseGroup_lower(_ value: BaseGroup) -> RustBuffer {
+    return FfiConverterTypeBaseGroup.lower(value)
+}
+
+
+/**
+ * What a map view shows, without its map.
+ */
+public struct BaseMap: Equatable, Hashable {
+    /**
+     * the rows that have coordinates, in the order they are shown; none while the view
+     * names no property to take them from (`BaseOptions::coordinates`)
+     */
+    public var pins: [BasePin]
+    /**
+     * the zoom levels the view allows, and the one it opens with where it names one
+     */
+    public var minZoom: Double
+    public var maxZoom: Double
+    public var zoom: Double?
+    /**
+     * where the view says the map opens; none: around its pins
+     */
+    public var center: LatLon?
+    /**
+     * how high the map is inside a note
+     */
+    public var height: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the rows that have coordinates, in the order they are shown; none while the view
+         * names no property to take them from (`BaseOptions::coordinates`)
+         */pins: [BasePin], 
+        /**
+         * the zoom levels the view allows, and the one it opens with where it names one
+         */minZoom: Double, maxZoom: Double, zoom: Double?, 
+        /**
+         * where the view says the map opens; none: around its pins
+         */center: LatLon?, 
+        /**
+         * how high the map is inside a note
+         */height: Float) {
+        self.pins = pins
+        self.minZoom = minZoom
+        self.maxZoom = maxZoom
+        self.zoom = zoom
+        self.center = center
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseMap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseMap: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseMap {
+        return
+            try BaseMap(
+                pins: FfiConverterSequenceTypeBasePin.read(from: &buf), 
+                minZoom: FfiConverterDouble.read(from: &buf), 
+                maxZoom: FfiConverterDouble.read(from: &buf), 
+                zoom: FfiConverterOptionDouble.read(from: &buf), 
+                center: FfiConverterOptionTypeLatLon.read(from: &buf), 
+                height: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseMap, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeBasePin.write(value.pins, into: &buf)
+        FfiConverterDouble.write(value.minZoom, into: &buf)
+        FfiConverterDouble.write(value.maxZoom, into: &buf)
+        FfiConverterOptionDouble.write(value.zoom, into: &buf)
+        FfiConverterOptionTypeLatLon.write(value.center, into: &buf)
+        FfiConverterFloat.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseMap_lift(_ buf: RustBuffer) throws -> BaseMap {
+    return try FfiConverterTypeBaseMap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseMap_lower(_ value: BaseMap) -> RustBuffer {
+    return FfiConverterTypeBaseMap.lower(value)
+}
+
+
+/**
+ * The settings of a view that are texts and numbers, each as the view has it or as it is
+ * where the view says nothing (`BaseOp::Opt`, `BaseOp::CardSize`, `BaseOp::ImageRatio`).
+ */
+public struct BaseOptions: Equatable, Hashable {
+    /**
+     * table, `rowHeight`: `short`, `medium`, `tall`, `extra-tall`
+     */
+    public var rowHeight: String
+    /**
+     * list, `markers`: `bullet`, `number`, `none`
+     */
+    public var markers: String
+    /**
+     * list, `indentProperties`: the other properties stand below the item, one per line
+     */
+    public var indentProperties: Bool
+    /**
+     * list, `separator`: what stands between the properties on a line
+     */
+    public var separator: String
+    /**
+     * cards, `cardSize`: how wide a card is
+     */
+    public var cardSize: Float
+    /**
+     * cards, `imageFit`: `cover` or `contain`
+     */
+    public var imageFit: String
+    /**
+     * cards, `imageAspectRatio`: the height of a cover for its width
+     */
+    public var imageRatio: Float
+    /**
+     * cards and kanban, `image`: the property the covers are of
+     */
+    public var image: String?
+    /**
+     * map, `coordinates`: the property the places are of
+     */
+    public var coordinates: String?
+    /**
+     * map, `markerColor`: the property the colors of the markers are of
+     */
+    public var markerColor: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * table, `rowHeight`: `short`, `medium`, `tall`, `extra-tall`
+         */rowHeight: String, 
+        /**
+         * list, `markers`: `bullet`, `number`, `none`
+         */markers: String, 
+        /**
+         * list, `indentProperties`: the other properties stand below the item, one per line
+         */indentProperties: Bool, 
+        /**
+         * list, `separator`: what stands between the properties on a line
+         */separator: String, 
+        /**
+         * cards, `cardSize`: how wide a card is
+         */cardSize: Float, 
+        /**
+         * cards, `imageFit`: `cover` or `contain`
+         */imageFit: String, 
+        /**
+         * cards, `imageAspectRatio`: the height of a cover for its width
+         */imageRatio: Float, 
+        /**
+         * cards and kanban, `image`: the property the covers are of
+         */image: String?, 
+        /**
+         * map, `coordinates`: the property the places are of
+         */coordinates: String?, 
+        /**
+         * map, `markerColor`: the property the colors of the markers are of
+         */markerColor: String?) {
+        self.rowHeight = rowHeight
+        self.markers = markers
+        self.indentProperties = indentProperties
+        self.separator = separator
+        self.cardSize = cardSize
+        self.imageFit = imageFit
+        self.imageRatio = imageRatio
+        self.image = image
+        self.coordinates = coordinates
+        self.markerColor = markerColor
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseOptions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseOptions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseOptions {
+        return
+            try BaseOptions(
+                rowHeight: FfiConverterString.read(from: &buf), 
+                markers: FfiConverterString.read(from: &buf), 
+                indentProperties: FfiConverterBool.read(from: &buf), 
+                separator: FfiConverterString.read(from: &buf), 
+                cardSize: FfiConverterFloat.read(from: &buf), 
+                imageFit: FfiConverterString.read(from: &buf), 
+                imageRatio: FfiConverterFloat.read(from: &buf), 
+                image: FfiConverterOptionString.read(from: &buf), 
+                coordinates: FfiConverterOptionString.read(from: &buf), 
+                markerColor: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseOptions, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rowHeight, into: &buf)
+        FfiConverterString.write(value.markers, into: &buf)
+        FfiConverterBool.write(value.indentProperties, into: &buf)
+        FfiConverterString.write(value.separator, into: &buf)
+        FfiConverterFloat.write(value.cardSize, into: &buf)
+        FfiConverterString.write(value.imageFit, into: &buf)
+        FfiConverterFloat.write(value.imageRatio, into: &buf)
+        FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterOptionString.write(value.coordinates, into: &buf)
+        FfiConverterOptionString.write(value.markerColor, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseOptions_lift(_ buf: RustBuffer) throws -> BaseOptions {
+    return try FfiConverterTypeBaseOptions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseOptions_lower(_ value: BaseOptions) -> RustBuffer {
+    return FfiConverterTypeBaseOptions.lower(value)
+}
+
+
+/**
+ * A row with a place on the map.
+ */
+public struct BasePin: Equatable, Hashable {
+    public var rel: String
+    public var name: String
+    public var lat: Double
+    public var lon: Double
+    /**
+     * the color its marker names, if it names one
+     */
+    public var color: Rgb?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, name: String, lat: Double, lon: Double, 
+        /**
+         * the color its marker names, if it names one
+         */color: Rgb?) {
+        self.rel = rel
+        self.name = name
+        self.lat = lat
+        self.lon = lon
+        self.color = color
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BasePin: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBasePin: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BasePin {
+        return
+            try BasePin(
+                rel: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                lat: FfiConverterDouble.read(from: &buf), 
+                lon: FfiConverterDouble.read(from: &buf), 
+                color: FfiConverterOptionTypeRgb.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BasePin, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterDouble.write(value.lat, into: &buf)
+        FfiConverterDouble.write(value.lon, into: &buf)
+        FfiConverterOptionTypeRgb.write(value.color, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBasePin_lift(_ buf: RustBuffer) throws -> BasePin {
+    return try FfiConverterTypeBasePin.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBasePin_lower(_ value: BasePin) -> RustBuffer {
+    return FfiConverterTypeBasePin.lower(value)
+}
+
+
+/**
+ * A property the menus offer.
+ */
+public struct BaseProp: Equatable, Hashable {
+    public var prop: String
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(prop: String, label: String) {
+        self.prop = prop
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseProp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseProp: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseProp {
+        return
+            try BaseProp(
+                prop: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseProp, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.prop, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseProp_lift(_ buf: RustBuffer) throws -> BaseProp {
+    return try FfiConverterTypeBaseProp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseProp_lower(_ value: BaseProp) -> RustBuffer {
+    return FfiConverterTypeBaseProp.lower(value)
+}
+
+
+/**
+ * One row: a file of the vault.
+ */
+public struct BaseRow: Equatable, Hashable {
+    public var rel: String
+    /**
+     * the name of the file without its ending: the title of its card
+     */
+    public var name: String
+    public var cells: [BaseCell]
+    /**
+     * what its card shows above the cells, where the view shows covers
+     */
+    public var cover: BaseCover?
+    /**
+     * what follows the item of a list on its line: the other properties that have a value
+     */
+    public var rest: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, 
+        /**
+         * the name of the file without its ending: the title of its card
+         */name: String, cells: [BaseCell], 
+        /**
+         * what its card shows above the cells, where the view shows covers
+         */cover: BaseCover?, 
+        /**
+         * what follows the item of a list on its line: the other properties that have a value
+         */rest: String) {
+        self.rel = rel
+        self.name = name
+        self.cells = cells
+        self.cover = cover
+        self.rest = rest
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseRow {
+        return
+            try BaseRow(
+                rel: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                cells: FfiConverterSequenceTypeBaseCell.read(from: &buf), 
+                cover: FfiConverterOptionTypeBaseCover.read(from: &buf), 
+                rest: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceTypeBaseCell.write(value.cells, into: &buf)
+        FfiConverterOptionTypeBaseCover.write(value.cover, into: &buf)
+        FfiConverterString.write(value.rest, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseRow_lift(_ buf: RustBuffer) throws -> BaseRow {
+    return try FfiConverterTypeBaseRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseRow_lower(_ value: BaseRow) -> RustBuffer {
+    return FfiConverterTypeBaseRow.lower(value)
+}
+
+
+/**
+ * The selected cells of a table: from where the selection began to the cursor.
+ */
+public struct BaseSelection: Equatable, Hashable {
+    public var group: UInt32
+    public var anchorRow: UInt32
+    public var anchorColumn: UInt32
+    public var row: UInt32
+    public var column: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: UInt32, anchorRow: UInt32, anchorColumn: UInt32, row: UInt32, column: UInt32) {
+        self.group = group
+        self.anchorRow = anchorRow
+        self.anchorColumn = anchorColumn
+        self.row = row
+        self.column = column
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseSelection: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseSelection: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseSelection {
+        return
+            try BaseSelection(
+                group: FfiConverterUInt32.read(from: &buf), 
+                anchorRow: FfiConverterUInt32.read(from: &buf), 
+                anchorColumn: FfiConverterUInt32.read(from: &buf), 
+                row: FfiConverterUInt32.read(from: &buf), 
+                column: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseSelection, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.group, into: &buf)
+        FfiConverterUInt32.write(value.anchorRow, into: &buf)
+        FfiConverterUInt32.write(value.anchorColumn, into: &buf)
+        FfiConverterUInt32.write(value.row, into: &buf)
+        FfiConverterUInt32.write(value.column, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseSelection_lift(_ buf: RustBuffer) throws -> BaseSelection {
+    return try FfiConverterTypeBaseSelection.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseSelection_lower(_ value: BaseSelection) -> RustBuffer {
+    return FfiConverterTypeBaseSelection.lower(value)
+}
+
+
+/**
+ * What the toolbar of a base shows and sets.
+ */
+public struct BaseSetup: Equatable, Hashable {
+    public var options: BaseOptions
+    /**
+     * the most rows shown; 0: all
+     */
+    public var limit: UInt32
+    public var sort: [BaseSort]
+    public var group: BaseSort?
+    /**
+     * the order of the groups was made by hand (`BaseOp::MoveGroup`, `BaseOp::ResetGroups`)
+     */
+    public var groupsByHand: Bool
+    /**
+     * the filter of all views, and of this one (`BaseOp::Filter`)
+     */
+    public var filterAll: [BaseFilterRow]
+    public var filterView: [BaseFilterRow]
+    /**
+     * the properties the menus offer: of the files, of the notes, the formulas
+     */
+    public var props: [BaseProp]
+    /**
+     * the summaries a column can have: the built-in ones, then the base's own
+     */
+    public var summaries: [String]
+    public var formulas: [BaseFormula]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(options: BaseOptions, 
+        /**
+         * the most rows shown; 0: all
+         */limit: UInt32, sort: [BaseSort], group: BaseSort?, 
+        /**
+         * the order of the groups was made by hand (`BaseOp::MoveGroup`, `BaseOp::ResetGroups`)
+         */groupsByHand: Bool, 
+        /**
+         * the filter of all views, and of this one (`BaseOp::Filter`)
+         */filterAll: [BaseFilterRow], filterView: [BaseFilterRow], 
+        /**
+         * the properties the menus offer: of the files, of the notes, the formulas
+         */props: [BaseProp], 
+        /**
+         * the summaries a column can have: the built-in ones, then the base's own
+         */summaries: [String], formulas: [BaseFormula]) {
+        self.options = options
+        self.limit = limit
+        self.sort = sort
+        self.group = group
+        self.groupsByHand = groupsByHand
+        self.filterAll = filterAll
+        self.filterView = filterView
+        self.props = props
+        self.summaries = summaries
+        self.formulas = formulas
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseSetup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseSetup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseSetup {
+        return
+            try BaseSetup(
+                options: FfiConverterTypeBaseOptions.read(from: &buf), 
+                limit: FfiConverterUInt32.read(from: &buf), 
+                sort: FfiConverterSequenceTypeBaseSort.read(from: &buf), 
+                group: FfiConverterOptionTypeBaseSort.read(from: &buf), 
+                groupsByHand: FfiConverterBool.read(from: &buf), 
+                filterAll: FfiConverterSequenceTypeBaseFilterRow.read(from: &buf), 
+                filterView: FfiConverterSequenceTypeBaseFilterRow.read(from: &buf), 
+                props: FfiConverterSequenceTypeBaseProp.read(from: &buf), 
+                summaries: FfiConverterSequenceString.read(from: &buf), 
+                formulas: FfiConverterSequenceTypeBaseFormula.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseSetup, into buf: inout [UInt8]) {
+        FfiConverterTypeBaseOptions.write(value.options, into: &buf)
+        FfiConverterUInt32.write(value.limit, into: &buf)
+        FfiConverterSequenceTypeBaseSort.write(value.sort, into: &buf)
+        FfiConverterOptionTypeBaseSort.write(value.group, into: &buf)
+        FfiConverterBool.write(value.groupsByHand, into: &buf)
+        FfiConverterSequenceTypeBaseFilterRow.write(value.filterAll, into: &buf)
+        FfiConverterSequenceTypeBaseFilterRow.write(value.filterView, into: &buf)
+        FfiConverterSequenceTypeBaseProp.write(value.props, into: &buf)
+        FfiConverterSequenceString.write(value.summaries, into: &buf)
+        FfiConverterSequenceTypeBaseFormula.write(value.formulas, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseSetup_lift(_ buf: RustBuffer) throws -> BaseSetup {
+    return try FfiConverterTypeBaseSetup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseSetup_lower(_ value: BaseSetup) -> RustBuffer {
+    return FfiConverterTypeBaseSetup.lower(value)
+}
+
+
+/**
+ * A property a view is sorted or grouped by.
+ */
+public struct BaseSort: Equatable, Hashable {
+    public var prop: String
+    public var label: String
+    /**
+     * downwards
+     */
+    public var desc: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(prop: String, label: String, 
+        /**
+         * downwards
+         */desc: Bool) {
+        self.prop = prop
+        self.label = label
+        self.desc = desc
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseSort: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseSort: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseSort {
+        return
+            try BaseSort(
+                prop: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                desc: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseSort, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.prop, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.desc, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseSort_lift(_ buf: RustBuffer) throws -> BaseSort {
+    return try FfiConverterTypeBaseSort.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseSort_lower(_ value: BaseSort) -> RustBuffer {
+    return FfiConverterTypeBaseSort.lower(value)
+}
+
+
+/**
+ * A view of a base, as the strip of the views names it.
+ */
+public struct BaseTab: Equatable, Hashable {
+    public var name: String
+    public var layout: BaseLayout
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, layout: BaseLayout) {
+        self.name = name
+        self.layout = layout
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseTab: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseTab: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseTab {
+        return
+            try BaseTab(
+                name: FfiConverterString.read(from: &buf), 
+                layout: FfiConverterTypeBaseLayout.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseTab, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeBaseLayout.write(value.layout, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseTab_lift(_ buf: RustBuffer) throws -> BaseTab {
+    return try FfiConverterTypeBaseTab.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseTab_lower(_ value: BaseTab) -> RustBuffer {
+    return FfiConverterTypeBaseTab.lower(value)
+}
+
+
+/**
+ * A base as it is shown: one of its views.
+ */
+public struct BaseView: Equatable, Hashable {
+    public var views: [BaseTab]
+    /**
+     * the view shown, as it stands in `views`
+     */
+    public var view: UInt32
+    public var layout: BaseLayout
+    /**
+     * what is searched for in the rows; none: the search is closed
+     */
+    public var search: String?
+    public var columns: [BaseColumn]
+    public var groups: [BaseGroup]
+    /**
+     * how many rows the view has
+     */
+    public var total: UInt32
+    /**
+     * what cannot be read or failed
+     */
+    public var errors: [String]
+    /**
+     * kanban: the property of a note the columns are the values of, where a card can be
+     * moved from one to another and new ones made (`BaseOp::MoveCard`, `BaseOp::NewCard`)
+     */
+    public var columnKey: String?
+    public var setup: BaseSetup
+    /**
+     * what the map shows, in a map view
+     */
+    public var map: BaseMap?
+    public var selection: BaseSelection?
+    public var editing: BaseEditing?
+    public var draft: BaseDraft?
+    /**
+     * there is a change of a property to take back, to make again (`BaseOp::Undo`)
+     */
+    public var canUndo: Bool
+    public var canRedo: Bool
+    /**
+     * the file holds what is no base (as it was opened, or since it changed on disk):
+     * `errors` says so, no row is shown and nothing is done to it or from it, until it
+     * can be read again
+     */
+    public var unreadable: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(views: [BaseTab], 
+        /**
+         * the view shown, as it stands in `views`
+         */view: UInt32, layout: BaseLayout, 
+        /**
+         * what is searched for in the rows; none: the search is closed
+         */search: String?, columns: [BaseColumn], groups: [BaseGroup], 
+        /**
+         * how many rows the view has
+         */total: UInt32, 
+        /**
+         * what cannot be read or failed
+         */errors: [String], 
+        /**
+         * kanban: the property of a note the columns are the values of, where a card can be
+         * moved from one to another and new ones made (`BaseOp::MoveCard`, `BaseOp::NewCard`)
+         */columnKey: String?, setup: BaseSetup, 
+        /**
+         * what the map shows, in a map view
+         */map: BaseMap?, selection: BaseSelection?, editing: BaseEditing?, draft: BaseDraft?, 
+        /**
+         * there is a change of a property to take back, to make again (`BaseOp::Undo`)
+         */canUndo: Bool, canRedo: Bool, 
+        /**
+         * the file holds what is no base (as it was opened, or since it changed on disk):
+         * `errors` says so, no row is shown and nothing is done to it or from it, until it
+         * can be read again
+         */unreadable: Bool) {
+        self.views = views
+        self.view = view
+        self.layout = layout
+        self.search = search
+        self.columns = columns
+        self.groups = groups
+        self.total = total
+        self.errors = errors
+        self.columnKey = columnKey
+        self.setup = setup
+        self.map = map
+        self.selection = selection
+        self.editing = editing
+        self.draft = draft
+        self.canUndo = canUndo
+        self.canRedo = canRedo
+        self.unreadable = unreadable
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BaseView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseView {
+        return
+            try BaseView(
+                views: FfiConverterSequenceTypeBaseTab.read(from: &buf), 
+                view: FfiConverterUInt32.read(from: &buf), 
+                layout: FfiConverterTypeBaseLayout.read(from: &buf), 
+                search: FfiConverterOptionString.read(from: &buf), 
+                columns: FfiConverterSequenceTypeBaseColumn.read(from: &buf), 
+                groups: FfiConverterSequenceTypeBaseGroup.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                errors: FfiConverterSequenceString.read(from: &buf), 
+                columnKey: FfiConverterOptionString.read(from: &buf), 
+                setup: FfiConverterTypeBaseSetup.read(from: &buf), 
+                map: FfiConverterOptionTypeBaseMap.read(from: &buf), 
+                selection: FfiConverterOptionTypeBaseSelection.read(from: &buf), 
+                editing: FfiConverterOptionTypeBaseEditing.read(from: &buf), 
+                draft: FfiConverterOptionTypeBaseDraft.read(from: &buf), 
+                canUndo: FfiConverterBool.read(from: &buf), 
+                canRedo: FfiConverterBool.read(from: &buf), 
+                unreadable: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BaseView, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeBaseTab.write(value.views, into: &buf)
+        FfiConverterUInt32.write(value.view, into: &buf)
+        FfiConverterTypeBaseLayout.write(value.layout, into: &buf)
+        FfiConverterOptionString.write(value.search, into: &buf)
+        FfiConverterSequenceTypeBaseColumn.write(value.columns, into: &buf)
+        FfiConverterSequenceTypeBaseGroup.write(value.groups, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterSequenceString.write(value.errors, into: &buf)
+        FfiConverterOptionString.write(value.columnKey, into: &buf)
+        FfiConverterTypeBaseSetup.write(value.setup, into: &buf)
+        FfiConverterOptionTypeBaseMap.write(value.map, into: &buf)
+        FfiConverterOptionTypeBaseSelection.write(value.selection, into: &buf)
+        FfiConverterOptionTypeBaseEditing.write(value.editing, into: &buf)
+        FfiConverterOptionTypeBaseDraft.write(value.draft, into: &buf)
+        FfiConverterBool.write(value.canUndo, into: &buf)
+        FfiConverterBool.write(value.canRedo, into: &buf)
+        FfiConverterBool.write(value.unreadable, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseView_lift(_ buf: RustBuffer) throws -> BaseView {
+    return try FfiConverterTypeBaseView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseView_lower(_ value: BaseView) -> RustBuffer {
+    return FfiConverterTypeBaseView.lower(value)
+}
+
+
+/**
  * One block of a note, and the line of the note it starts on: what a link to a heading,
  * the outline, a search and a fold find it by.
  */
 public struct Block: Equatable, Hashable {
     public var line: UInt32
     public var kind: BlockKind
+    /**
+     * Where the block is written in the text of the note (`Note::text`), for a tap on it
+     * as it is drawn (Live Preview): one entry for each `Span` of the block, in the order
+     * the block has them (a callout's title, then its lines; a table's rows, cell after
+     * cell), and one for the text of a code block. The place where the text the span
+     * shows begins, in UTF-16 units: a tap so many units into that text is a cursor so
+     * many units after the place (and that less the start of the editor's lines,
+     * `LiveBlock::start`, in the editor). None for a span that shows something else than
+     * is written (the label of a wiki link, math, the number of a footnote, a cell of a
+     * table): the cursor goes to the place of a span beside it, or to the end of the block.
+     */
+    public var places: [UInt32?]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(line: UInt32, kind: BlockKind) {
+    public init(line: UInt32, kind: BlockKind, 
+        /**
+         * Where the block is written in the text of the note (`Note::text`), for a tap on it
+         * as it is drawn (Live Preview): one entry for each `Span` of the block, in the order
+         * the block has them (a callout's title, then its lines; a table's rows, cell after
+         * cell), and one for the text of a code block. The place where the text the span
+         * shows begins, in UTF-16 units: a tap so many units into that text is a cursor so
+         * many units after the place (and that less the start of the editor's lines,
+         * `LiveBlock::start`, in the editor). None for a span that shows something else than
+         * is written (the label of a wiki link, math, the number of a footnote, a cell of a
+         * table): the cursor goes to the place of a span beside it, or to the end of the block.
+         */places: [UInt32?]) {
         self.line = line
         self.kind = kind
+        self.places = places
     }
 
     
@@ -1328,13 +3145,15 @@ public struct FfiConverterTypeBlock: FfiConverterRustBuffer {
         return
             try Block(
                 line: FfiConverterUInt32.read(from: &buf), 
-                kind: FfiConverterTypeBlockKind.read(from: &buf)
+                kind: FfiConverterTypeBlockKind.read(from: &buf), 
+                places: FfiConverterSequenceOptionUInt32.read(from: &buf)
         )
     }
 
     public static func write(_ value: Block, into buf: inout [UInt8]) {
         FfiConverterUInt32.write(value.line, into: &buf)
         FfiConverterTypeBlockKind.write(value.kind, into: &buf)
+        FfiConverterSequenceOptionUInt32.write(value.places, into: &buf)
     }
 }
 
@@ -1408,6 +3227,281 @@ public func FfiConverterTypeCandidate_lift(_ buf: RustBuffer) throws -> Candidat
 #endif
 public func FfiConverterTypeCandidate_lower(_ value: Candidate) -> RustBuffer {
     return FfiConverterTypeCandidate.lower(value)
+}
+
+
+/**
+ * An arrow of a canvas, between two cards there are.
+ */
+public struct CanvasArrow: Equatable, Hashable {
+    public var id: String
+    /**
+     * the ids of the cards it goes from and to
+     */
+    public var from: String
+    public var to: String
+    /**
+     * its curve: the four points of a cubic Bézier, from the side of the one card to the
+     * side of the other
+     */
+    public var curve: [Point]
+    public var label: String?
+    public var color: Rgb?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, 
+        /**
+         * the ids of the cards it goes from and to
+         */from: String, to: String, 
+        /**
+         * its curve: the four points of a cubic Bézier, from the side of the one card to the
+         * side of the other
+         */curve: [Point], label: String?, color: Rgb?) {
+        self.id = id
+        self.from = from
+        self.to = to
+        self.curve = curve
+        self.label = label
+        self.color = color
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CanvasArrow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCanvasArrow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasArrow {
+        return
+            try CanvasArrow(
+                id: FfiConverterString.read(from: &buf), 
+                from: FfiConverterString.read(from: &buf), 
+                to: FfiConverterString.read(from: &buf), 
+                curve: FfiConverterSequenceTypePoint.read(from: &buf), 
+                label: FfiConverterOptionString.read(from: &buf), 
+                color: FfiConverterOptionTypeRgb.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CanvasArrow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.from, into: &buf)
+        FfiConverterString.write(value.to, into: &buf)
+        FfiConverterSequenceTypePoint.write(value.curve, into: &buf)
+        FfiConverterOptionString.write(value.label, into: &buf)
+        FfiConverterOptionTypeRgb.write(value.color, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasArrow_lift(_ buf: RustBuffer) throws -> CanvasArrow {
+    return try FfiConverterTypeCanvasArrow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasArrow_lower(_ value: CanvasArrow) -> RustBuffer {
+    return FfiConverterTypeCanvasArrow.lower(value)
+}
+
+
+/**
+ * A card of a canvas. The operations about one card name it by its place in
+ * `CanvasView::cards` (the ids of a file need not differ); those about every card of an id,
+ * and the arrows, take the id.
+ */
+public struct CanvasCard: Equatable, Hashable {
+    public var id: String
+    public var frame: Frame
+    public var card: Card
+    /**
+     * the color it names (a preset `1` to `6`, or `#rrggbb`), and what that is
+     */
+    public var colorName: String?
+    public var color: Rgb?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, frame: Frame, card: Card, 
+        /**
+         * the color it names (a preset `1` to `6`, or `#rrggbb`), and what that is
+         */colorName: String?, color: Rgb?) {
+        self.id = id
+        self.frame = frame
+        self.card = card
+        self.colorName = colorName
+        self.color = color
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CanvasCard: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCanvasCard: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasCard {
+        return
+            try CanvasCard(
+                id: FfiConverterString.read(from: &buf), 
+                frame: FfiConverterTypeFrame.read(from: &buf), 
+                card: FfiConverterTypeCard.read(from: &buf), 
+                colorName: FfiConverterOptionString.read(from: &buf), 
+                color: FfiConverterOptionTypeRgb.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CanvasCard, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterTypeFrame.write(value.frame, into: &buf)
+        FfiConverterTypeCard.write(value.card, into: &buf)
+        FfiConverterOptionString.write(value.colorName, into: &buf)
+        FfiConverterOptionTypeRgb.write(value.color, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasCard_lift(_ buf: RustBuffer) throws -> CanvasCard {
+    return try FfiConverterTypeCanvasCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasCard_lower(_ value: CanvasCard) -> RustBuffer {
+    return FfiConverterTypeCanvasCard.lower(value)
+}
+
+
+/**
+ * An open canvas.
+ */
+public struct CanvasView: Equatable, Hashable {
+    /**
+     * the cards, in the order they are drawn: a later one lies over an earlier one, and
+     * the groups behind all that are none
+     */
+    public var cards: [CanvasCard]
+    public var arrows: [CanvasArrow]
+    /**
+     * the id of the selected card
+     */
+    public var selected: String?
+    /**
+     * the id of the text card being edited
+     */
+    public var editing: String?
+    public var linking: Linking?
+    /**
+     * the rectangle around all cards; none on an empty board
+     */
+    public var bounds: Frame?
+    /**
+     * the file holds what is no canvas (as it was opened, or since it changed on disk):
+     * nothing of it is shown and nothing is done to it, until it can be read again
+     */
+    public var unreadable: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the cards, in the order they are drawn: a later one lies over an earlier one, and
+         * the groups behind all that are none
+         */cards: [CanvasCard], arrows: [CanvasArrow], 
+        /**
+         * the id of the selected card
+         */selected: String?, 
+        /**
+         * the id of the text card being edited
+         */editing: String?, linking: Linking?, 
+        /**
+         * the rectangle around all cards; none on an empty board
+         */bounds: Frame?, 
+        /**
+         * the file holds what is no canvas (as it was opened, or since it changed on disk):
+         * nothing of it is shown and nothing is done to it, until it can be read again
+         */unreadable: Bool) {
+        self.cards = cards
+        self.arrows = arrows
+        self.selected = selected
+        self.editing = editing
+        self.linking = linking
+        self.bounds = bounds
+        self.unreadable = unreadable
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension CanvasView: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCanvasView: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasView {
+        return
+            try CanvasView(
+                cards: FfiConverterSequenceTypeCanvasCard.read(from: &buf), 
+                arrows: FfiConverterSequenceTypeCanvasArrow.read(from: &buf), 
+                selected: FfiConverterOptionString.read(from: &buf), 
+                editing: FfiConverterOptionString.read(from: &buf), 
+                linking: FfiConverterOptionTypeLinking.read(from: &buf), 
+                bounds: FfiConverterOptionTypeFrame.read(from: &buf), 
+                unreadable: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CanvasView, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeCanvasCard.write(value.cards, into: &buf)
+        FfiConverterSequenceTypeCanvasArrow.write(value.arrows, into: &buf)
+        FfiConverterOptionString.write(value.selected, into: &buf)
+        FfiConverterOptionString.write(value.editing, into: &buf)
+        FfiConverterOptionTypeLinking.write(value.linking, into: &buf)
+        FfiConverterOptionTypeFrame.write(value.bounds, into: &buf)
+        FfiConverterBool.write(value.unreadable, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasView_lift(_ buf: RustBuffer) throws -> CanvasView {
+    return try FfiConverterTypeCanvasView.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasView_lower(_ value: CanvasView) -> RustBuffer {
+    return FfiConverterTypeCanvasView.lower(value)
 }
 
 
@@ -1531,6 +3625,71 @@ public func FfiConverterTypeFold_lower(_ value: Fold) -> RustBuffer {
 
 
 /**
+ * A rectangle: its left upper corner and its size.
+ */
+public struct Frame: Equatable, Hashable {
+    public var x: Float
+    public var y: Float
+    public var width: Float
+    public var height: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Float, y: Float, width: Float, height: Float) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Frame: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFrame: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Frame {
+        return
+            try Frame(
+                x: FfiConverterFloat.read(from: &buf), 
+                y: FfiConverterFloat.read(from: &buf), 
+                width: FfiConverterFloat.read(from: &buf), 
+                height: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Frame, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.x, into: &buf)
+        FfiConverterFloat.write(value.y, into: &buf)
+        FfiConverterFloat.write(value.width, into: &buf)
+        FfiConverterFloat.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFrame_lift(_ buf: RustBuffer) throws -> Frame {
+    return try FfiConverterTypeFrame.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFrame_lower(_ value: Frame) -> RustBuffer {
+    return FfiConverterTypeFrame.lower(value)
+}
+
+
+/**
  * A line of the front matter as it is written: its key, and what stands behind the colon.
  */
 public struct FrontRow: Equatable, Hashable {
@@ -1584,6 +3743,217 @@ public func FfiConverterTypeFrontRow_lift(_ buf: RustBuffer) throws -> FrontRow 
 #endif
 public func FfiConverterTypeFrontRow_lower(_ value: FrontRow) -> RustBuffer {
     return FfiConverterTypeFrontRow.lower(value)
+}
+
+
+/**
+ * The graph of the notes of the open vault.
+ */
+public struct Graph: Equatable, Hashable {
+    public var nodes: [GraphNode]
+    public var edges: [GraphEdge]
+    /**
+     * nothing moves any more: no further step is needed until the notes or their links change
+     */
+    public var settled: Bool
+    /**
+     * the note the tab shown before the graph showed, as its place in `nodes`
+     */
+    public var current: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(nodes: [GraphNode], edges: [GraphEdge], 
+        /**
+         * nothing moves any more: no further step is needed until the notes or their links change
+         */settled: Bool, 
+        /**
+         * the note the tab shown before the graph showed, as its place in `nodes`
+         */current: UInt32?) {
+        self.nodes = nodes
+        self.edges = edges
+        self.settled = settled
+        self.current = current
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Graph: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGraph: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Graph {
+        return
+            try Graph(
+                nodes: FfiConverterSequenceTypeGraphNode.read(from: &buf), 
+                edges: FfiConverterSequenceTypeGraphEdge.read(from: &buf), 
+                settled: FfiConverterBool.read(from: &buf), 
+                current: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Graph, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeGraphNode.write(value.nodes, into: &buf)
+        FfiConverterSequenceTypeGraphEdge.write(value.edges, into: &buf)
+        FfiConverterBool.write(value.settled, into: &buf)
+        FfiConverterOptionUInt32.write(value.current, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGraph_lift(_ buf: RustBuffer) throws -> Graph {
+    return try FfiConverterTypeGraph.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGraph_lower(_ value: Graph) -> RustBuffer {
+    return FfiConverterTypeGraph.lower(value)
+}
+
+
+/**
+ * A link between two notes, by their places in `Graph::nodes`.
+ */
+public struct GraphEdge: Equatable, Hashable {
+    public var from: UInt32
+    public var to: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(from: UInt32, to: UInt32) {
+        self.from = from
+        self.to = to
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GraphEdge: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGraphEdge: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GraphEdge {
+        return
+            try GraphEdge(
+                from: FfiConverterUInt32.read(from: &buf), 
+                to: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GraphEdge, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.from, into: &buf)
+        FfiConverterUInt32.write(value.to, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGraphEdge_lift(_ buf: RustBuffer) throws -> GraphEdge {
+    return try FfiConverterTypeGraphEdge.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGraphEdge_lower(_ value: GraphEdge) -> RustBuffer {
+    return FfiConverterTypeGraphEdge.lower(value)
+}
+
+
+/**
+ * A dot of the graph: a note.
+ */
+public struct GraphNode: Equatable, Hashable {
+    public var rel: String
+    public var name: String
+    /**
+     * where it stands; the middle of the graph is 0, 0
+     */
+    public var at: Point
+    /**
+     * how many links it has: a dot with more is drawn larger
+     */
+    public var links: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, name: String, 
+        /**
+         * where it stands; the middle of the graph is 0, 0
+         */at: Point, 
+        /**
+         * how many links it has: a dot with more is drawn larger
+         */links: UInt32) {
+        self.rel = rel
+        self.name = name
+        self.at = at
+        self.links = links
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GraphNode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGraphNode: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GraphNode {
+        return
+            try GraphNode(
+                rel: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                at: FfiConverterTypePoint.read(from: &buf), 
+                links: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GraphNode, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypePoint.write(value.at, into: &buf)
+        FfiConverterUInt32.write(value.links, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGraphNode_lift(_ buf: RustBuffer) throws -> GraphNode {
+    return try FfiConverterTypeGraphNode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGraphNode_lower(_ value: GraphNode) -> RustBuffer {
+    return FfiConverterTypeGraphNode.lower(value)
 }
 
 
@@ -1645,6 +4015,871 @@ public func FfiConverterTypeHeading_lift(_ buf: RustBuffer) throws -> Heading {
 #endif
 public func FfiConverterTypeHeading_lower(_ value: Heading) -> RustBuffer {
     return FfiConverterTypeHeading.lower(value)
+}
+
+
+/**
+ * A place on the earth.
+ */
+public struct LatLon: Equatable, Hashable {
+    public var lat: Double
+    public var lon: Double
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(lat: Double, lon: Double) {
+        self.lat = lat
+        self.lon = lon
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LatLon: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLatLon: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LatLon {
+        return
+            try LatLon(
+                lat: FfiConverterDouble.read(from: &buf), 
+                lon: FfiConverterDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LatLon, into buf: inout [UInt8]) {
+        FfiConverterDouble.write(value.lat, into: &buf)
+        FfiConverterDouble.write(value.lon, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLatLon_lift(_ buf: RustBuffer) throws -> LatLon {
+    return try FfiConverterTypeLatLon.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLatLon_lower(_ value: LatLon) -> RustBuffer {
+    return FfiConverterTypeLatLon.lower(value)
+}
+
+
+/**
+ * The arrow being drawn (`CanvasOp::StartLink`): the card it starts at, the side, and the
+ * middle of that side.
+ */
+public struct Linking: Equatable, Hashable {
+    public var from: String
+    public var side: Side
+    public var at: Point
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(from: String, side: Side, at: Point) {
+        self.from = from
+        self.side = side
+        self.at = at
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Linking: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLinking: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Linking {
+        return
+            try Linking(
+                from: FfiConverterString.read(from: &buf), 
+                side: FfiConverterTypeSide.read(from: &buf), 
+                at: FfiConverterTypePoint.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Linking, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.from, into: &buf)
+        FfiConverterTypeSide.write(value.side, into: &buf)
+        FfiConverterTypePoint.write(value.at, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinking_lift(_ buf: RustBuffer) throws -> Linking {
+    return try FfiConverterTypeLinking.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinking_lower(_ value: Linking) -> RustBuffer {
+    return FfiConverterTypeLinking.lower(value)
+}
+
+
+/**
+ * Lines of a note to open in the editor: which they are, where they are in the text of
+ * the note (from `start` to before `end`, without the line break after them), and their
+ * Markdown, which the editor opens with.
+ */
+public struct LiveBlock: Equatable, Hashable {
+    public var edit: LiveEdit
+    public var start: UInt32
+    public var end: UInt32
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(edit: LiveEdit, start: UInt32, end: UInt32, text: String) {
+        self.edit = edit
+        self.start = start
+        self.end = end
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveBlock: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveBlock: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveBlock {
+        return
+            try LiveBlock(
+                edit: FfiConverterTypeLiveEdit.read(from: &buf), 
+                start: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveBlock, into buf: inout [UInt8]) {
+        FfiConverterTypeLiveEdit.write(value.edit, into: &buf)
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBlock_lift(_ buf: RustBuffer) throws -> LiveBlock {
+    return try FfiConverterTypeLiveBlock.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveBlock_lower(_ value: LiveBlock) -> RustBuffer {
+    return FfiConverterTypeLiveBlock.lower(value)
+}
+
+
+/**
+ * Where the cursor is in the text of the editor.
+ */
+public struct LiveEdge: Equatable, Hashable {
+    /**
+     * in its first line
+     */
+    public var top: Bool
+    /**
+     * in its last line
+     */
+    public var bottom: Bool
+    /**
+     * before its first character
+     */
+    public var start: Bool
+    /**
+     * after its last one
+     */
+    public var end: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * in its first line
+         */top: Bool, 
+        /**
+         * in its last line
+         */bottom: Bool, 
+        /**
+         * before its first character
+         */start: Bool, 
+        /**
+         * after its last one
+         */end: Bool) {
+        self.top = top
+        self.bottom = bottom
+        self.start = start
+        self.end = end
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveEdge: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveEdge: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveEdge {
+        return
+            try LiveEdge(
+                top: FfiConverterBool.read(from: &buf), 
+                bottom: FfiConverterBool.read(from: &buf), 
+                start: FfiConverterBool.read(from: &buf), 
+                end: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveEdge, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.top, into: &buf)
+        FfiConverterBool.write(value.bottom, into: &buf)
+        FfiConverterBool.write(value.start, into: &buf)
+        FfiConverterBool.write(value.end, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEdge_lift(_ buf: RustBuffer) throws -> LiveEdge {
+    return try FfiConverterTypeLiveEdge.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEdge_lower(_ value: LiveEdge) -> RustBuffer {
+    return FfiConverterTypeLiveEdge.lower(value)
+}
+
+
+/**
+ * The lines of a note that are open in the editor: `count` lines from line `start`.
+ */
+public struct LiveEdit: Equatable, Hashable {
+    public var start: UInt32
+    public var count: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: UInt32, count: UInt32) {
+        self.start = start
+        self.count = count
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveEdit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveEdit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveEdit {
+        return
+            try LiveEdit(
+                start: FfiConverterUInt32.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveEdit, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEdit_lift(_ buf: RustBuffer) throws -> LiveEdit {
+    return try FfiConverterTypeLiveEdit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveEdit_lower(_ value: LiveEdit) -> RustBuffer {
+    return FfiConverterTypeLiveEdit.lower(value)
+}
+
+
+/**
+ * An editor grown over more lines.
+ */
+public struct LiveGrown: Equatable, Hashable {
+    public var edit: LiveEdit
+    /**
+     * what the editor holds now
+     */
+    public var text: String
+    /**
+     * the units that were put before what it held: cursor and selection move by them
+     */
+    public var shift: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(edit: LiveEdit, 
+        /**
+         * what the editor holds now
+         */text: String, 
+        /**
+         * the units that were put before what it held: cursor and selection move by them
+         */shift: UInt32) {
+        self.edit = edit
+        self.text = text
+        self.shift = shift
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveGrown: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveGrown: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveGrown {
+        return
+            try LiveGrown(
+                edit: FfiConverterTypeLiveEdit.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                shift: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveGrown, into buf: inout [UInt8]) {
+        FfiConverterTypeLiveEdit.write(value.edit, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterUInt32.write(value.shift, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGrown_lift(_ buf: RustBuffer) throws -> LiveGrown {
+    return try FfiConverterTypeLiveGrown.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveGrown_lower(_ value: LiveGrown) -> RustBuffer {
+    return FfiConverterTypeLiveGrown.lower(value)
+}
+
+
+/**
+ * A note after its editor changed.
+ */
+public struct LiveTyped: Equatable, Hashable {
+    /**
+     * the whole text of the note, to tell the core (`Command::SetText`)
+     */
+    public var text: String
+    /**
+     * the lines the editor holds now
+     */
+    public var edit: LiveEdit
+    /**
+     * the editor's lines were taken out of the note: these open in its place
+     */
+    public var next: LiveBlock?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the whole text of the note, to tell the core (`Command::SetText`)
+         */text: String, 
+        /**
+         * the lines the editor holds now
+         */edit: LiveEdit, 
+        /**
+         * the editor's lines were taken out of the note: these open in its place
+         */next: LiveBlock?) {
+        self.text = text
+        self.edit = edit
+        self.next = next
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveTyped: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTyped: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTyped {
+        return
+            try LiveTyped(
+                text: FfiConverterString.read(from: &buf), 
+                edit: FfiConverterTypeLiveEdit.read(from: &buf), 
+                next: FfiConverterOptionTypeLiveBlock.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveTyped, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterTypeLiveEdit.write(value.edit, into: &buf)
+        FfiConverterOptionTypeLiveBlock.write(value.next, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTyped_lift(_ buf: RustBuffer) throws -> LiveTyped {
+    return try FfiConverterTypeLiveTyped.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTyped_lower(_ value: LiveTyped) -> RustBuffer {
+    return FfiConverterTypeLiveTyped.lower(value)
+}
+
+
+/**
+ * Where a node is drawn: the middle of its box and how large the box is.
+ */
+public struct MermaidBox: Equatable, Hashable {
+    public var center: Point
+    public var size: Size
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(center: Point, size: Size) {
+        self.center = center
+        self.size = size
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MermaidBox: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMermaidBox: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MermaidBox {
+        return
+            try MermaidBox(
+                center: FfiConverterTypePoint.read(from: &buf), 
+                size: FfiConverterTypeSize.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MermaidBox, into buf: inout [UInt8]) {
+        FfiConverterTypePoint.write(value.center, into: &buf)
+        FfiConverterTypeSize.write(value.size, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidBox_lift(_ buf: RustBuffer) throws -> MermaidBox {
+    return try FfiConverterTypeMermaidBox.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidBox_lower(_ value: MermaidBox) -> RustBuffer {
+    return FfiConverterTypeMermaidBox.lower(value)
+}
+
+
+/**
+ * A flowchart as it was read.
+ */
+public struct MermaidChart: Equatable, Hashable {
+    public var nodes: [MermaidNode]
+    public var edges: [MermaidEdge]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(nodes: [MermaidNode], edges: [MermaidEdge]) {
+        self.nodes = nodes
+        self.edges = edges
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MermaidChart: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMermaidChart: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MermaidChart {
+        return
+            try MermaidChart(
+                nodes: FfiConverterSequenceTypeMermaidNode.read(from: &buf), 
+                edges: FfiConverterSequenceTypeMermaidEdge.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MermaidChart, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeMermaidNode.write(value.nodes, into: &buf)
+        FfiConverterSequenceTypeMermaidEdge.write(value.edges, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidChart_lift(_ buf: RustBuffer) throws -> MermaidChart {
+    return try FfiConverterTypeMermaidChart.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidChart_lower(_ value: MermaidChart) -> RustBuffer {
+    return FfiConverterTypeMermaidChart.lower(value)
+}
+
+
+/**
+ * A link between two nodes, by their places in `MermaidChart::nodes`, as its arrow is
+ * written.
+ */
+public struct MermaidEdge: Equatable, Hashable {
+    public var from: UInt32
+    public var to: UInt32
+    public var label: String
+    public var dashed: Bool
+    public var thick: Bool
+    public var arrow: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(from: UInt32, to: UInt32, label: String, dashed: Bool, thick: Bool, arrow: Bool) {
+        self.from = from
+        self.to = to
+        self.label = label
+        self.dashed = dashed
+        self.thick = thick
+        self.arrow = arrow
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MermaidEdge: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMermaidEdge: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MermaidEdge {
+        return
+            try MermaidEdge(
+                from: FfiConverterUInt32.read(from: &buf), 
+                to: FfiConverterUInt32.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                dashed: FfiConverterBool.read(from: &buf), 
+                thick: FfiConverterBool.read(from: &buf), 
+                arrow: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MermaidEdge, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.from, into: &buf)
+        FfiConverterUInt32.write(value.to, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.dashed, into: &buf)
+        FfiConverterBool.write(value.thick, into: &buf)
+        FfiConverterBool.write(value.arrow, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidEdge_lift(_ buf: RustBuffer) throws -> MermaidEdge {
+    return try FfiConverterTypeMermaidEdge.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidEdge_lower(_ value: MermaidEdge) -> RustBuffer {
+    return FfiConverterTypeMermaidEdge.lower(value)
+}
+
+
+/**
+ * A chart laid out, in the units its labels were measured in. The left upper corner is 0, 0.
+ */
+public struct MermaidLayout: Equatable, Hashable {
+    /**
+     * the room the chart takes, the margin around it included
+     */
+    public var size: Size
+    /**
+     * one per node, in the order of `MermaidChart::nodes`
+     */
+    public var boxes: [MermaidBox]
+    /**
+     * one per edge, in the order of `MermaidChart::edges`
+     */
+    public var lines: [MermaidLine]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the room the chart takes, the margin around it included
+         */size: Size, 
+        /**
+         * one per node, in the order of `MermaidChart::nodes`
+         */boxes: [MermaidBox], 
+        /**
+         * one per edge, in the order of `MermaidChart::edges`
+         */lines: [MermaidLine]) {
+        self.size = size
+        self.boxes = boxes
+        self.lines = lines
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MermaidLayout: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMermaidLayout: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MermaidLayout {
+        return
+            try MermaidLayout(
+                size: FfiConverterTypeSize.read(from: &buf), 
+                boxes: FfiConverterSequenceTypeMermaidBox.read(from: &buf), 
+                lines: FfiConverterSequenceTypeMermaidLine.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MermaidLayout, into buf: inout [UInt8]) {
+        FfiConverterTypeSize.write(value.size, into: &buf)
+        FfiConverterSequenceTypeMermaidBox.write(value.boxes, into: &buf)
+        FfiConverterSequenceTypeMermaidLine.write(value.lines, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidLayout_lift(_ buf: RustBuffer) throws -> MermaidLayout {
+    return try FfiConverterTypeMermaidLayout.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidLayout_lower(_ value: MermaidLayout) -> RustBuffer {
+    return FfiConverterTypeMermaidLayout.lower(value)
+}
+
+
+/**
+ * The line of an edge: from the rim of the box it leaves to the rim of the box it reaches.
+ */
+public struct MermaidLine: Equatable, Hashable {
+    public var from: Point
+    public var to: Point
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(from: Point, to: Point) {
+        self.from = from
+        self.to = to
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MermaidLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMermaidLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MermaidLine {
+        return
+            try MermaidLine(
+                from: FfiConverterTypePoint.read(from: &buf), 
+                to: FfiConverterTypePoint.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MermaidLine, into buf: inout [UInt8]) {
+        FfiConverterTypePoint.write(value.from, into: &buf)
+        FfiConverterTypePoint.write(value.to, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidLine_lift(_ buf: RustBuffer) throws -> MermaidLine {
+    return try FfiConverterTypeMermaidLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidLine_lower(_ value: MermaidLine) -> RustBuffer {
+    return FfiConverterTypeMermaidLine.lower(value)
+}
+
+
+/**
+ * A node of a flowchart: the text shown in it, its outline.
+ */
+public struct MermaidNode: Equatable, Hashable {
+    public var label: String
+    public var shape: MermaidShape
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(label: String, shape: MermaidShape) {
+        self.label = label
+        self.shape = shape
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MermaidNode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMermaidNode: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MermaidNode {
+        return
+            try MermaidNode(
+                label: FfiConverterString.read(from: &buf), 
+                shape: FfiConverterTypeMermaidShape.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MermaidNode, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterTypeMermaidShape.write(value.shape, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidNode_lift(_ buf: RustBuffer) throws -> MermaidNode {
+    return try FfiConverterTypeMermaidNode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidNode_lower(_ value: MermaidNode) -> RustBuffer {
+    return FfiConverterTypeMermaidNode.lower(value)
 }
 
 
@@ -1912,6 +5147,63 @@ public func FfiConverterTypePaletteRow_lower(_ value: PaletteRow) -> RustBuffer 
 
 
 /**
+ * A place on a plane: of a board, of a chart, of the graph.
+ */
+public struct Point: Equatable, Hashable {
+    public var x: Float
+    public var y: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(x: Float, y: Float) {
+        self.x = x
+        self.y = y
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Point: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePoint: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Point {
+        return
+            try Point(
+                x: FfiConverterFloat.read(from: &buf), 
+                y: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Point, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.x, into: &buf)
+        FfiConverterFloat.write(value.y, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePoint_lift(_ buf: RustBuffer) throws -> Point {
+    return try FfiConverterTypePoint.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePoint_lower(_ value: Point) -> RustBuffer {
+    return FfiConverterTypePoint.lower(value)
+}
+
+
+/**
  * The preferences (`Command::SetPref`).
  */
 public struct Prefs: Equatable, Hashable {
@@ -2122,6 +5414,67 @@ public func FfiConverterTypeProperty_lower(_ value: Property) -> RustBuffer {
 
 
 /**
+ * A color, as red, green and blue.
+ */
+public struct Rgb: Equatable, Hashable {
+    public var r: UInt8
+    public var g: UInt8
+    public var b: UInt8
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(r: UInt8, g: UInt8, b: UInt8) {
+        self.r = r
+        self.g = g
+        self.b = b
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Rgb: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRgb: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Rgb {
+        return
+            try Rgb(
+                r: FfiConverterUInt8.read(from: &buf), 
+                g: FfiConverterUInt8.read(from: &buf), 
+                b: FfiConverterUInt8.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Rgb, into buf: inout [UInt8]) {
+        FfiConverterUInt8.write(value.r, into: &buf)
+        FfiConverterUInt8.write(value.g, into: &buf)
+        FfiConverterUInt8.write(value.b, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRgb_lift(_ buf: RustBuffer) throws -> Rgb {
+    return try FfiConverterTypeRgb.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRgb_lower(_ value: Rgb) -> RustBuffer {
+    return FfiConverterTypeRgb.lower(value)
+}
+
+
+/**
  * A note a search found: by its name, or by these lines.
  */
 public struct SearchHit: Equatable, Hashable {
@@ -2248,6 +5601,63 @@ public func FfiConverterTypeSearchLine_lift(_ buf: RustBuffer) throws -> SearchL
 #endif
 public func FfiConverterTypeSearchLine_lower(_ value: SearchLine) -> RustBuffer {
     return FfiConverterTypeSearchLine.lower(value)
+}
+
+
+/**
+ * The size of a label, as the app shows it.
+ */
+public struct Size: Equatable, Hashable {
+    public var width: Float
+    public var height: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(width: Float, height: Float) {
+        self.width = width
+        self.height = height
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Size: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSize: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Size {
+        return
+            try Size(
+                width: FfiConverterFloat.read(from: &buf), 
+                height: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Size, into buf: inout [UInt8]) {
+        FfiConverterFloat.write(value.width, into: &buf)
+        FfiConverterFloat.write(value.height, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSize_lift(_ buf: RustBuffer) throws -> Size {
+    return try FfiConverterTypeSize.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSize_lower(_ value: Size) -> RustBuffer {
+    return FfiConverterTypeSize.lower(value)
 }
 
 
@@ -2540,6 +5950,63 @@ public func FfiConverterTypeTabs_lower(_ value: Tabs) -> RustBuffer {
 
 
 /**
+ * A range of a text: from `start` to before `end`.
+ */
+public struct TextRange: Equatable, Hashable {
+    public var start: UInt32
+    public var end: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: UInt32, end: UInt32) {
+        self.start = start
+        self.end = end
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TextRange: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTextRange: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TextRange {
+        return
+            try TextRange(
+                start: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TextRange, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextRange_lift(_ buf: RustBuffer) throws -> TextRange {
+    return try FfiConverterTypeTextRange.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTextRange_lower(_ value: TextRange) -> RustBuffer {
+    return FfiConverterTypeTextRange.lower(value)
+}
+
+
+/**
  * A row of the file tree, as it is in sight: a folder, or a note or file in an open one.
  */
 public struct TreeRow: Equatable, Hashable {
@@ -2713,6 +6180,1332 @@ public func FfiConverterTypeVaultRow_lift(_ buf: RustBuffer) throws -> VaultRow 
 public func FfiConverterTypeVaultRow_lower(_ value: VaultRow) -> RustBuffer {
     return FfiConverterTypeVaultRow.lower(value)
 }
+
+
+/**
+ * What a card shows above its text (`notes_core::bases::table::Cover`).
+ */
+
+public enum BaseCover: Equatable, Hashable {
+    
+    case color(color: Rgb
+    )
+    /**
+     * a picture of the vault
+     */
+    case file(rel: String
+    )
+    /**
+     * a picture on the web
+     */
+    case url(url: String
+    )
+    /**
+     * nothing for this row: the place stays empty
+     */
+    case blank
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BaseCover: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseCover: FfiConverterRustBuffer {
+    typealias SwiftType = BaseCover
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseCover {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .color(color: try FfiConverterTypeRgb.read(from: &buf)
+        )
+        
+        case 2: return .file(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .url(url: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .blank
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BaseCover, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .color(color):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeRgb.write(color, into: &buf)
+            
+        
+        case let .file(rel):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case let .url(url):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case .blank:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseCover_lift(_ buf: RustBuffer) throws -> BaseCover {
+    return try FfiConverterTypeBaseCover.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseCover_lower(_ value: BaseCover) -> RustBuffer {
+    return FfiConverterTypeBaseCover.lower(value)
+}
+
+
+
+/**
+ * What a row of a filter is (`BaseFilterRow`).
+ */
+
+public enum BaseFilterKind: Equatable, Hashable {
+    
+    /**
+     * a group: all the rows below it (one deeper) hold
+     */
+    case allOf
+    /**
+     * a group: any of them holds
+     */
+    case anyOf
+    /**
+     * a group: none of them holds
+     */
+    case noneOf
+    /**
+     * A condition "property, operator, value" (`base_filter_ops`). `source` is the
+     * formula it was read from: handed back as it came, a condition that was not changed
+     * is written as it was.
+     */
+    case condition(prop: String, op: String, value: String, source: String
+    )
+    /**
+     * a condition in the formula syntax
+     */
+    case formula(source: String
+    )
+    /**
+     * what the file has there is no filter: kept as it is, holds for no file
+     */
+    case unreadable
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BaseFilterKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseFilterKind: FfiConverterRustBuffer {
+    typealias SwiftType = BaseFilterKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseFilterKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .allOf
+        
+        case 2: return .anyOf
+        
+        case 3: return .noneOf
+        
+        case 4: return .condition(prop: try FfiConverterString.read(from: &buf), op: try FfiConverterString.read(from: &buf), value: try FfiConverterString.read(from: &buf), source: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .formula(source: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .unreadable
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BaseFilterKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .allOf:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .anyOf:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .noneOf:
+            writeInt(&buf, Int32(3))
+        
+        
+        case let .condition(prop,op,value,source):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(prop, into: &buf)
+            FfiConverterString.write(op, into: &buf)
+            FfiConverterString.write(value, into: &buf)
+            FfiConverterString.write(source, into: &buf)
+            
+        
+        case let .formula(source):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(source, into: &buf)
+            
+        
+        case .unreadable:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFilterKind_lift(_ buf: RustBuffer) throws -> BaseFilterKind {
+    return try FfiConverterTypeBaseFilterKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseFilterKind_lower(_ value: BaseFilterKind) -> RustBuffer {
+    return FfiConverterTypeBaseFilterKind.lower(value)
+}
+
+
+
+/**
+ * What the keyboard does to the selected cells of a table (`notes_core::bases::shown::Key`).
+ */
+
+public enum BaseKey: Equatable, Hashable {
+    
+    /**
+     * Move the cursor by so many rows and columns, no further than the table goes.
+     * `extend`: the selection reaches from where it began to the cursor.
+     */
+    case move(rows: Int32, columns: Int32, extend: Bool
+    )
+    /**
+     * To the next cell, or (`back`) the one before, row after row.
+     */
+    case next(back: Bool
+    )
+    /**
+     * Select all cells, the row of the cursor, its column.
+     */
+    case all
+    case row
+    case column
+    /**
+     * Select nothing.
+     */
+    case leave
+    /**
+     * Tick or untick a checkbox, edit any other cell of a note, open the file of a name.
+     */
+    case enter
+    /**
+     * Remove the properties of the selected cells.
+     */
+    case clear
+    /**
+     * The selected cells as text (what `NotesApp::base_do` returns): tabs between the
+     * columns, a line for each row.
+     */
+    case copy
+    /**
+     * Text from the clipboard: lines are rows, tabs columns, from the top left of the selection.
+     */
+    case paste(text: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BaseKey: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseKey: FfiConverterRustBuffer {
+    typealias SwiftType = BaseKey
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseKey {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .move(rows: try FfiConverterInt32.read(from: &buf), columns: try FfiConverterInt32.read(from: &buf), extend: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 2: return .next(back: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .all
+        
+        case 4: return .row
+        
+        case 5: return .column
+        
+        case 6: return .leave
+        
+        case 7: return .enter
+        
+        case 8: return .clear
+        
+        case 9: return .copy
+        
+        case 10: return .paste(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BaseKey, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .move(rows,columns,extend):
+            writeInt(&buf, Int32(1))
+            FfiConverterInt32.write(rows, into: &buf)
+            FfiConverterInt32.write(columns, into: &buf)
+            FfiConverterBool.write(extend, into: &buf)
+            
+        
+        case let .next(back):
+            writeInt(&buf, Int32(2))
+            FfiConverterBool.write(back, into: &buf)
+            
+        
+        case .all:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .row:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .column:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .leave:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .enter:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .clear:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .copy:
+            writeInt(&buf, Int32(9))
+        
+        
+        case let .paste(text):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(text, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseKey_lift(_ buf: RustBuffer) throws -> BaseKey {
+    return try FfiConverterTypeBaseKey.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseKey_lower(_ value: BaseKey) -> RustBuffer {
+    return FfiConverterTypeBaseKey.lower(value)
+}
+
+
+
+/**
+ * How a view lays its rows out.
+ */
+
+public enum BaseLayout: Equatable, Hashable {
+    
+    case table
+    case cards
+    case list
+    case kanban
+    case map
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BaseLayout: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseLayout: FfiConverterRustBuffer {
+    typealias SwiftType = BaseLayout
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseLayout {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .table
+        
+        case 2: return .cards
+        
+        case 3: return .list
+        
+        case 4: return .kanban
+        
+        case 5: return .map
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BaseLayout, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .table:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .cards:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .list:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .kanban:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .map:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseLayout_lift(_ buf: RustBuffer) throws -> BaseLayout {
+    return try FfiConverterTypeBaseLayout.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseLayout_lower(_ value: BaseLayout) -> RustBuffer {
+    return FfiConverterTypeBaseLayout.lower(value)
+}
+
+
+
+/**
+ * How a cell is shown (`notes_core::bases::table::Look`).
+ */
+
+public enum BaseLook: Equatable, Hashable {
+    
+    case text
+    /**
+     * the name of the row's file: it opens the file
+     */
+    case name
+    /**
+     * a link or a file of the vault (it opens it where it is there: `BaseCell::open`)
+     */
+    case link
+    /**
+     * a web address
+     */
+    case url
+    /**
+     * a checkbox of a note's property (`BaseOp::Check`)
+     */
+    case check(on: Bool
+    )
+    /**
+     * the items of a list
+     */
+    case list(items: [String]
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BaseLook: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseLook: FfiConverterRustBuffer {
+    typealias SwiftType = BaseLook
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseLook {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text
+        
+        case 2: return .name
+        
+        case 3: return .link
+        
+        case 4: return .url
+        
+        case 5: return .check(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 6: return .list(items: try FfiConverterSequenceString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BaseLook, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .text:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .name:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .link:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .url:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .check(on):
+            writeInt(&buf, Int32(5))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .list(items):
+            writeInt(&buf, Int32(6))
+            FfiConverterSequenceString.write(items, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseLook_lift(_ buf: RustBuffer) throws -> BaseLook {
+    return try FfiConverterTypeBaseLook.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseLook_lower(_ value: BaseLook) -> RustBuffer {
+    return FfiConverterTypeBaseLook.lower(value)
+}
+
+
+
+/**
+ * Something done to an open base (`NotesApp::base_do`). What changes the definition of
+ * the base is written to its file at once; what changes a property of a note is written
+ * to the note, and can be taken back (`Undo`).
+ */
+
+public enum BaseOp: Equatable, Hashable {
+    
+    /**
+     * Show another view.
+     */
+    case show(view: UInt32
+    )
+    /**
+     * Look for this text in the rows; none: close the search.
+     */
+    case search(text: String?
+    )
+    /**
+     * Fold the group of this value (`BaseGroup::value`), or unfold it.
+     */
+    case fold(value: String
+    )
+    /**
+     * A new view of this layout, named after it, with the properties of the one shown. It
+     * is shown.
+     */
+    case addView(layout: BaseLayout
+    )
+    case renameView(name: String
+    )
+    /**
+     * Delete the view shown, where it is not the only one. The first one is shown.
+     */
+    case deleteView
+    /**
+     * Move a view to another place among the views. The view that is shown stays shown.
+     */
+    case moveView(from: UInt32, to: UInt32
+    )
+    case layout(layout: BaseLayout
+    )
+    /**
+     * A setting of the view that is a text (`rowHeight`, `markers`, `indentProperties`,
+     * `separator`, `imageFit`, `image`, `coordinates`, `markerColor`, `center`,
+     * `defaultZoom`, `mapHeight`), or none.
+     */
+    case opt(key: String, value: String?
+    )
+    case cardSize(size: Float
+    )
+    case imageRatio(ratio: Float
+    )
+    /**
+     * The most rows shown; 0 for all.
+     */
+    case limit(rows: UInt32
+    )
+    /**
+     * Sort by this property alone.
+     */
+    case sortBy(prop: String, desc: Bool
+    )
+    /**
+     * Sort by this property alone: upwards, and downwards where it is sorted upwards by it.
+     */
+    case toggleSort(prop: String
+    )
+    /**
+     * Sort by this property too, after the others.
+     */
+    case addSort(prop: String
+    )
+    /**
+     * Turn the direction of one of the sorts around (`BaseSetup::sort`).
+     */
+    case flipSort(index: UInt32
+    )
+    case removeSort(index: UInt32
+    )
+    /**
+     * Group by this property, or not at all.
+     */
+    case group(prop: String?
+    )
+    /**
+     * Turn the order of the groups around. An order made by hand is given up.
+     */
+    case flipGroup
+    /**
+     * Of the groups as they are shown, one takes the place of another.
+     */
+    case moveGroup(from: UInt32, to: UInt32
+    )
+    /**
+     * Give up the order of the groups made by hand.
+     */
+    case resetGroups
+    /**
+     * Set the filter of all views or of this one; no rows, or only empty ones: no filter.
+     */
+    case filter(allViews: Bool, rows: [BaseFilterRow]
+    )
+    /**
+     * Show a property, after the others.
+     */
+    case showProp(prop: String
+    )
+    /**
+     * Hide the property at this place among the columns.
+     */
+    case hideProp(index: UInt32
+    )
+    /**
+     * Hide the columns of this property.
+     */
+    case hideColumn(prop: String
+    )
+    /**
+     * Of the columns, one changes places with another.
+     */
+    case moveProp(from: UInt32, to: UInt32
+    )
+    /**
+     * What a property is called in this base, or its own name again.
+     */
+    case label(prop: String, name: String?
+    )
+    /**
+     * How wide the column of a property is, or as wide as any.
+     */
+    case width(prop: String, width: Float?
+    )
+    /**
+     * The summary under a column (`BaseSetup::summaries`), or none.
+     */
+    case summary(prop: String, name: String?
+    )
+    /**
+     * A summary of the base's own (a formula over `values`), put under a column.
+     */
+    case newSummary(prop: String, name: String, formula: String
+    )
+    /**
+     * A formula of the base. It is shown as a property.
+     */
+    case formula(name: String, source: String
+    )
+    /**
+     * Select a cell. `extend`: from where the selection began in this group to this cell.
+     */
+    case select(group: UInt32, row: UInt32, column: UInt32, extend: Bool
+    )
+    /**
+     * A key for the selected cells. Not while a cell is edited.
+     */
+    case key(key: BaseKey
+    )
+    /**
+     * Open the editor on a cell, where it edits a property of a note (`BaseCell::key`).
+     */
+    case edit(group: UInt32, row: UInt32, column: UInt32
+    )
+    /**
+     * The open editor holds this text now.
+     */
+    case editText(text: String
+    )
+    /**
+     * The editor is left: what was typed is set where it differs from what the cell had.
+     */
+    case commit
+    /**
+     * Tick the checkbox in a cell, or untick it.
+     */
+    case check(group: UInt32, row: UInt32, column: UInt32
+    )
+    /**
+     * What was typed into a cell that is gone is let go of (`BaseView::draft`).
+     */
+    case dismissDraft
+    /**
+     * Take back the last change of a property made in this base, or (`redo`) make it
+     * again; each only where the property still is what that change left. Not while a
+     * cell is edited.
+     */
+    case undo(redo: Bool
+    )
+    /**
+     * Kanban: move a card to the column of this value (`BaseGroup::value`; empty: the
+     * column without one). Its note gets that value.
+     */
+    case moveCard(group: UInt32, row: UInt32, to: String
+    )
+    /**
+     * Kanban: a new note for the column of this value, in the folder of the base.
+     */
+    case newCard(column: String
+    )
+    /**
+     * A new note in the folder of the base.
+     */
+    case newNote
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BaseOp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseOp: FfiConverterRustBuffer {
+    typealias SwiftType = BaseOp
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseOp {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .show(view: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 2: return .search(text: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 3: return .fold(value: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .addView(layout: try FfiConverterTypeBaseLayout.read(from: &buf)
+        )
+        
+        case 5: return .renameView(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .deleteView
+        
+        case 7: return .moveView(from: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 8: return .layout(layout: try FfiConverterTypeBaseLayout.read(from: &buf)
+        )
+        
+        case 9: return .opt(key: try FfiConverterString.read(from: &buf), value: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 10: return .cardSize(size: try FfiConverterFloat.read(from: &buf)
+        )
+        
+        case 11: return .imageRatio(ratio: try FfiConverterFloat.read(from: &buf)
+        )
+        
+        case 12: return .limit(rows: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 13: return .sortBy(prop: try FfiConverterString.read(from: &buf), desc: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 14: return .toggleSort(prop: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .addSort(prop: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 16: return .flipSort(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 17: return .removeSort(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 18: return .group(prop: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 19: return .flipGroup
+        
+        case 20: return .moveGroup(from: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 21: return .resetGroups
+        
+        case 22: return .filter(allViews: try FfiConverterBool.read(from: &buf), rows: try FfiConverterSequenceTypeBaseFilterRow.read(from: &buf)
+        )
+        
+        case 23: return .showProp(prop: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 24: return .hideProp(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 25: return .hideColumn(prop: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 26: return .moveProp(from: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 27: return .label(prop: try FfiConverterString.read(from: &buf), name: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 28: return .width(prop: try FfiConverterString.read(from: &buf), width: try FfiConverterOptionFloat.read(from: &buf)
+        )
+        
+        case 29: return .summary(prop: try FfiConverterString.read(from: &buf), name: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 30: return .newSummary(prop: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf), formula: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 31: return .formula(name: try FfiConverterString.read(from: &buf), source: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 32: return .select(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), column: try FfiConverterUInt32.read(from: &buf), extend: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 33: return .key(key: try FfiConverterTypeBaseKey.read(from: &buf)
+        )
+        
+        case 34: return .edit(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), column: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 35: return .editText(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 36: return .commit
+        
+        case 37: return .check(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), column: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 38: return .dismissDraft
+        
+        case 39: return .undo(redo: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 40: return .moveCard(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 41: return .newCard(column: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 42: return .newNote
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BaseOp, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .show(view):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt32.write(view, into: &buf)
+            
+        
+        case let .search(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionString.write(text, into: &buf)
+            
+        
+        case let .fold(value):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(value, into: &buf)
+            
+        
+        case let .addView(layout):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeBaseLayout.write(layout, into: &buf)
+            
+        
+        case let .renameView(name):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case .deleteView:
+            writeInt(&buf, Int32(6))
+        
+        
+        case let .moveView(from,to):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(from, into: &buf)
+            FfiConverterUInt32.write(to, into: &buf)
+            
+        
+        case let .layout(layout):
+            writeInt(&buf, Int32(8))
+            FfiConverterTypeBaseLayout.write(layout, into: &buf)
+            
+        
+        case let .opt(key,value):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterOptionString.write(value, into: &buf)
+            
+        
+        case let .cardSize(size):
+            writeInt(&buf, Int32(10))
+            FfiConverterFloat.write(size, into: &buf)
+            
+        
+        case let .imageRatio(ratio):
+            writeInt(&buf, Int32(11))
+            FfiConverterFloat.write(ratio, into: &buf)
+            
+        
+        case let .limit(rows):
+            writeInt(&buf, Int32(12))
+            FfiConverterUInt32.write(rows, into: &buf)
+            
+        
+        case let .sortBy(prop,desc):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(prop, into: &buf)
+            FfiConverterBool.write(desc, into: &buf)
+            
+        
+        case let .toggleSort(prop):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(prop, into: &buf)
+            
+        
+        case let .addSort(prop):
+            writeInt(&buf, Int32(15))
+            FfiConverterString.write(prop, into: &buf)
+            
+        
+        case let .flipSort(index):
+            writeInt(&buf, Int32(16))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .removeSort(index):
+            writeInt(&buf, Int32(17))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .group(prop):
+            writeInt(&buf, Int32(18))
+            FfiConverterOptionString.write(prop, into: &buf)
+            
+        
+        case .flipGroup:
+            writeInt(&buf, Int32(19))
+        
+        
+        case let .moveGroup(from,to):
+            writeInt(&buf, Int32(20))
+            FfiConverterUInt32.write(from, into: &buf)
+            FfiConverterUInt32.write(to, into: &buf)
+            
+        
+        case .resetGroups:
+            writeInt(&buf, Int32(21))
+        
+        
+        case let .filter(allViews,rows):
+            writeInt(&buf, Int32(22))
+            FfiConverterBool.write(allViews, into: &buf)
+            FfiConverterSequenceTypeBaseFilterRow.write(rows, into: &buf)
+            
+        
+        case let .showProp(prop):
+            writeInt(&buf, Int32(23))
+            FfiConverterString.write(prop, into: &buf)
+            
+        
+        case let .hideProp(index):
+            writeInt(&buf, Int32(24))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .hideColumn(prop):
+            writeInt(&buf, Int32(25))
+            FfiConverterString.write(prop, into: &buf)
+            
+        
+        case let .moveProp(from,to):
+            writeInt(&buf, Int32(26))
+            FfiConverterUInt32.write(from, into: &buf)
+            FfiConverterUInt32.write(to, into: &buf)
+            
+        
+        case let .label(prop,name):
+            writeInt(&buf, Int32(27))
+            FfiConverterString.write(prop, into: &buf)
+            FfiConverterOptionString.write(name, into: &buf)
+            
+        
+        case let .width(prop,width):
+            writeInt(&buf, Int32(28))
+            FfiConverterString.write(prop, into: &buf)
+            FfiConverterOptionFloat.write(width, into: &buf)
+            
+        
+        case let .summary(prop,name):
+            writeInt(&buf, Int32(29))
+            FfiConverterString.write(prop, into: &buf)
+            FfiConverterOptionString.write(name, into: &buf)
+            
+        
+        case let .newSummary(prop,name,formula):
+            writeInt(&buf, Int32(30))
+            FfiConverterString.write(prop, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterString.write(formula, into: &buf)
+            
+        
+        case let .formula(name,source):
+            writeInt(&buf, Int32(31))
+            FfiConverterString.write(name, into: &buf)
+            FfiConverterString.write(source, into: &buf)
+            
+        
+        case let .select(group,row,column,extend):
+            writeInt(&buf, Int32(32))
+            FfiConverterUInt32.write(group, into: &buf)
+            FfiConverterUInt32.write(row, into: &buf)
+            FfiConverterUInt32.write(column, into: &buf)
+            FfiConverterBool.write(extend, into: &buf)
+            
+        
+        case let .key(key):
+            writeInt(&buf, Int32(33))
+            FfiConverterTypeBaseKey.write(key, into: &buf)
+            
+        
+        case let .edit(group,row,column):
+            writeInt(&buf, Int32(34))
+            FfiConverterUInt32.write(group, into: &buf)
+            FfiConverterUInt32.write(row, into: &buf)
+            FfiConverterUInt32.write(column, into: &buf)
+            
+        
+        case let .editText(text):
+            writeInt(&buf, Int32(35))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case .commit:
+            writeInt(&buf, Int32(36))
+        
+        
+        case let .check(group,row,column):
+            writeInt(&buf, Int32(37))
+            FfiConverterUInt32.write(group, into: &buf)
+            FfiConverterUInt32.write(row, into: &buf)
+            FfiConverterUInt32.write(column, into: &buf)
+            
+        
+        case .dismissDraft:
+            writeInt(&buf, Int32(38))
+        
+        
+        case let .undo(redo):
+            writeInt(&buf, Int32(39))
+            FfiConverterBool.write(redo, into: &buf)
+            
+        
+        case let .moveCard(group,row,to):
+            writeInt(&buf, Int32(40))
+            FfiConverterUInt32.write(group, into: &buf)
+            FfiConverterUInt32.write(row, into: &buf)
+            FfiConverterString.write(to, into: &buf)
+            
+        
+        case let .newCard(column):
+            writeInt(&buf, Int32(41))
+            FfiConverterString.write(column, into: &buf)
+            
+        
+        case .newNote:
+            writeInt(&buf, Int32(42))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseOp_lift(_ buf: RustBuffer) throws -> BaseOp {
+    return try FfiConverterTypeBaseOp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseOp_lower(_ value: BaseOp) -> RustBuffer {
+    return FfiConverterTypeBaseOp.lower(value)
+}
+
+
+
+/**
+ * What the value of a cell is.
+ */
+
+public enum BaseValueKind: Equatable, Hashable {
+    
+    case empty
+    case checkbox
+    case number
+    case text
+    case date
+    case dateTime
+    case duration
+    case list
+    case link
+    case file
+    case object
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BaseValueKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBaseValueKind: FfiConverterRustBuffer {
+    typealias SwiftType = BaseValueKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BaseValueKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .empty
+        
+        case 2: return .checkbox
+        
+        case 3: return .number
+        
+        case 4: return .text
+        
+        case 5: return .date
+        
+        case 6: return .dateTime
+        
+        case 7: return .duration
+        
+        case 8: return .list
+        
+        case 9: return .link
+        
+        case 10: return .file
+        
+        case 11: return .object
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BaseValueKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .empty:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .checkbox:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .number:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .text:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .date:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .dateTime:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .duration:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .list:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .link:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .file:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .object:
+            writeInt(&buf, Int32(11))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseValueKind_lift(_ buf: RustBuffer) throws -> BaseValueKind {
+    return try FfiConverterTypeBaseValueKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBaseValueKind_lower(_ value: BaseValueKind) -> RustBuffer {
+    return FfiConverterTypeBaseValueKind.lower(value)
+}
+
 
 
 /**
@@ -2971,6 +7764,375 @@ public func FfiConverterTypeBlockKind_lower(_ value: BlockKind) -> RustBuffer {
 
 
 /**
+ * A change of an open canvas (`notes_core::canvas::Op`). A card or an id that is not there
+ * changes nothing.
+ */
+
+public enum CanvasOp: Equatable, Hashable {
+    
+    /**
+     * A new card around `center`, of the size of its kind. It is selected, and a text card
+     * is edited at once.
+     */
+    case add(card: Card, center: Point
+    )
+    /**
+     * Select the card of this id, or none. Ends the editing of any other card.
+     */
+    case select(id: String?
+    )
+    /**
+     * Begin editing the text card of this id.
+     */
+    case edit(id: String
+    )
+    case endEdit
+    /**
+     * Move a card by `by`. Not the one being edited.
+     */
+    case move(card: UInt32, by: Point
+    )
+    /**
+     * Make a card larger by `by` (smaller where negative), down to a least size.
+     */
+    case resize(card: UInt32, by: Point
+    )
+    /**
+     * Set the text of a card. `needs` is the height the app found the text to take: the
+     * card grows to it, and never shrinks.
+     */
+    case text(card: UInt32, text: String, needs: Float
+    )
+    /**
+     * Set the color of a card (a preset `1` to `6`, or `#rrggbb`), or take it away.
+     */
+    case color(card: UInt32, color: String?
+    )
+    /**
+     * Delete the cards of this id, and their arrows.
+     */
+    case delete(id: String
+    )
+    /**
+     * Delete the arrows from and to the cards of this id.
+     */
+    case disconnect(id: String
+    )
+    /**
+     * Begin drawing an arrow from a side of the card of this id (`CanvasView::linking`).
+     */
+    case startLink(from: String, side: Side
+    )
+    /**
+     * The arrow being drawn is let go at this place of the board (none: nowhere): over
+     * another card that is no group it connects to the side nearest to the place.
+     */
+    case endLink(at: Point?
+    )
+    /**
+     * An arrow between two cards there are. Without a side it takes the ones facing each
+     * other when drawn.
+     */
+    case connect(from: String, fromSide: Side?, to: String, toSide: Side?
+    )
+    /**
+     * Delete the arrow of this id.
+     */
+    case deleteArrow(id: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CanvasOp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCanvasOp: FfiConverterRustBuffer {
+    typealias SwiftType = CanvasOp
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasOp {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .add(card: try FfiConverterTypeCard.read(from: &buf), center: try FfiConverterTypePoint.read(from: &buf)
+        )
+        
+        case 2: return .select(id: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 3: return .edit(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .endEdit
+        
+        case 5: return .move(card: try FfiConverterUInt32.read(from: &buf), by: try FfiConverterTypePoint.read(from: &buf)
+        )
+        
+        case 6: return .resize(card: try FfiConverterUInt32.read(from: &buf), by: try FfiConverterTypePoint.read(from: &buf)
+        )
+        
+        case 7: return .text(card: try FfiConverterUInt32.read(from: &buf), text: try FfiConverterString.read(from: &buf), needs: try FfiConverterFloat.read(from: &buf)
+        )
+        
+        case 8: return .color(card: try FfiConverterUInt32.read(from: &buf), color: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 9: return .delete(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 10: return .disconnect(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .startLink(from: try FfiConverterString.read(from: &buf), side: try FfiConverterTypeSide.read(from: &buf)
+        )
+        
+        case 12: return .endLink(at: try FfiConverterOptionTypePoint.read(from: &buf)
+        )
+        
+        case 13: return .connect(from: try FfiConverterString.read(from: &buf), fromSide: try FfiConverterOptionTypeSide.read(from: &buf), to: try FfiConverterString.read(from: &buf), toSide: try FfiConverterOptionTypeSide.read(from: &buf)
+        )
+        
+        case 14: return .deleteArrow(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CanvasOp, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .add(card,center):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeCard.write(card, into: &buf)
+            FfiConverterTypePoint.write(center, into: &buf)
+            
+        
+        case let .select(id):
+            writeInt(&buf, Int32(2))
+            FfiConverterOptionString.write(id, into: &buf)
+            
+        
+        case let .edit(id):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case .endEdit:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .move(card,by):
+            writeInt(&buf, Int32(5))
+            FfiConverterUInt32.write(card, into: &buf)
+            FfiConverterTypePoint.write(by, into: &buf)
+            
+        
+        case let .resize(card,by):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt32.write(card, into: &buf)
+            FfiConverterTypePoint.write(by, into: &buf)
+            
+        
+        case let .text(card,text,needs):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(card, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            FfiConverterFloat.write(needs, into: &buf)
+            
+        
+        case let .color(card,color):
+            writeInt(&buf, Int32(8))
+            FfiConverterUInt32.write(card, into: &buf)
+            FfiConverterOptionString.write(color, into: &buf)
+            
+        
+        case let .delete(id):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .disconnect(id):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .startLink(from,side):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(from, into: &buf)
+            FfiConverterTypeSide.write(side, into: &buf)
+            
+        
+        case let .endLink(at):
+            writeInt(&buf, Int32(12))
+            FfiConverterOptionTypePoint.write(at, into: &buf)
+            
+        
+        case let .connect(from,fromSide,to,toSide):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(from, into: &buf)
+            FfiConverterOptionTypeSide.write(fromSide, into: &buf)
+            FfiConverterString.write(to, into: &buf)
+            FfiConverterOptionTypeSide.write(toSide, into: &buf)
+            
+        
+        case let .deleteArrow(id):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(id, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasOp_lift(_ buf: RustBuffer) throws -> CanvasOp {
+    return try FfiConverterTypeCanvasOp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasOp_lower(_ value: CanvasOp) -> RustBuffer {
+    return FfiConverterTypeCanvasOp.lower(value)
+}
+
+
+
+/**
+ * What a card is (`notes_core::canvas::Card`).
+ */
+
+public enum Card: Equatable, Hashable {
+    
+    /**
+     * a text card: its Markdown
+     */
+    case text(text: String
+    )
+    /**
+     * a file card: the file by its path in the vault, and the `#subpath` of it that is
+     * shown (empty: all of it)
+     */
+    case file(file: String, subpath: String
+    )
+    /**
+     * a web card: its address
+     */
+    case link(url: String
+    )
+    /**
+     * a group: its label. It lies behind the cards, and takes a touch only at its top
+     * strip (`NotesApp::canvas_card_at`).
+     */
+    case group(label: String
+    )
+    /**
+     * a kind of card the app does not know: drawn as an empty card, kept as it is
+     */
+    case other(kind: String
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Card: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCard: FfiConverterRustBuffer {
+    typealias SwiftType = Card
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Card {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .file(file: try FfiConverterString.read(from: &buf), subpath: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .link(url: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .group(label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .other(kind: try FfiConverterString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Card, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .text(text):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .file(file,subpath):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(file, into: &buf)
+            FfiConverterString.write(subpath, into: &buf)
+            
+        
+        case let .link(url):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case let .group(label):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(label, into: &buf)
+            
+        
+        case let .other(kind):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(kind, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCard_lift(_ buf: RustBuffer) throws -> Card {
+    return try FfiConverterTypeCard.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCard_lower(_ value: Card) -> RustBuffer {
+    return FfiConverterTypeCard.lower(value)
+}
+
+
+
+/**
  * Something the user asked for (`NotesApp::run`). A file is named by its path in the open
  * vault, with `/` between the folders; a vault by its folder in Documents (`VaultRow::dir`);
  * a line by its number from 0; a place in a text in UTF-16 units.
@@ -2995,9 +8157,24 @@ public enum Command: Equatable, Hashable {
     case openLink(target: String
     )
     /**
+     * Show the graph of the notes (`NotesApp::graph_step`), in a new tab or in the active one.
+     */
+    case showGraph(newTab: Bool
+    )
+    /**
      * A new note in this folder (empty: the vault's own).
      */
     case newNote(folder: String
+    )
+    /**
+     * A new canvas in the vault's own folder, shown in a tab (`NotesApp::canvas`).
+     */
+    case newCanvas
+    /**
+     * A new base in this folder, shown in a tab (`NotesApp::base`); none: the folder of
+     * the file shown.
+     */
+    case newBase(folder: String?
     )
     /**
      * A new folder in this one (empty: the vault's own).
@@ -3045,6 +8222,11 @@ public enum Command: Equatable, Hashable {
      * Insert the template into the note shown, before line `at` (none: at the end).
      */
     case insertTemplate(template: String, at: UInt32?
+    )
+    /**
+     * Insert a new base into the note shown, before line `at` (none: at the end).
+     */
+    case insertBase(at: UInt32?
     )
     /**
      * Append the file shown to this note, point links at it, and trash the file shown.
@@ -3157,94 +8339,105 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
         case 3: return .openLink(target: try FfiConverterString.read(from: &buf)
         )
         
-        case 4: return .newNote(folder: try FfiConverterString.read(from: &buf)
+        case 4: return .showGraph(newTab: try FfiConverterBool.read(from: &buf)
         )
         
-        case 5: return .newFolder(parent: try FfiConverterString.read(from: &buf)
+        case 5: return .newNote(folder: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .newTab
+        case 6: return .newCanvas
         
-        case 7: return .daily
-        
-        case 8: return .randomNote
-        
-        case 9: return .uniqueNote
-        
-        case 10: return .rename(rel: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        case 7: return .newBase(folder: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 11: return .move(from: try FfiConverterString.read(from: &buf), toFolder: try FfiConverterString.read(from: &buf)
+        case 8: return .newFolder(parent: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .trash(rel: try FfiConverterString.read(from: &buf)
+        case 9: return .newTab
+        
+        case 10: return .daily
+        
+        case 11: return .randomNote
+        
+        case 12: return .uniqueNote
+        
+        case 13: return .rename(rel: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
         )
         
-        case 13: return .toggleTask(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf)
+        case 14: return .move(from: try FfiConverterString.read(from: &buf), toFolder: try FfiConverterString.read(from: &buf)
         )
         
-        case 14: return .setText(rel: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 15: return .trash(rel: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .insertText(rel: try FfiConverterString.read(from: &buf), at: try FfiConverterOptionUInt32.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 16: return .toggleTask(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 16: return .insertTemplate(template: try FfiConverterString.read(from: &buf), at: try FfiConverterOptionUInt32.read(from: &buf)
+        case 17: return .setText(rel: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 17: return .mergeInto(target: try FfiConverterString.read(from: &buf)
+        case 18: return .insertText(rel: try FfiConverterString.read(from: &buf), at: try FfiConverterOptionUInt32.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 18: return .extract(rel: try FfiConverterString.read(from: &buf), start: try FfiConverterUInt32.read(from: &buf), end: try FfiConverterUInt32.read(from: &buf)
+        case 19: return .insertTemplate(template: try FfiConverterString.read(from: &buf), at: try FfiConverterOptionUInt32.read(from: &buf)
         )
         
-        case 19: return .toggleBookmark(rel: try FfiConverterOptionString.read(from: &buf)
+        case 20: return .insertBase(at: try FfiConverterOptionUInt32.read(from: &buf)
         )
         
-        case 20: return .selectTab(index: try FfiConverterUInt32.read(from: &buf)
+        case 21: return .mergeInto(target: try FfiConverterString.read(from: &buf)
         )
         
-        case 21: return .closeTab(index: try FfiConverterOptionUInt32.read(from: &buf)
+        case 22: return .extract(rel: try FfiConverterString.read(from: &buf), start: try FfiConverterUInt32.read(from: &buf), end: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 22: return .moveTab(from: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterUInt32.read(from: &buf)
+        case 23: return .toggleBookmark(rel: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 23: return .back
-        
-        case 24: return .forward
-        
-        case 25: return .toggleReading
-        
-        case 26: return .toggleLiveSource
-        
-        case 27: return .setMode(mode: try FfiConverterTypeMode.read(from: &buf)
+        case 24: return .selectTab(index: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 28: return .switchVault(dir: try FfiConverterString.read(from: &buf)
+        case 25: return .closeTab(index: try FfiConverterOptionUInt32.read(from: &buf)
         )
         
-        case 29: return .forgetVault(dir: try FfiConverterString.read(from: &buf)
+        case 26: return .moveTab(from: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 30: return .createVault(name: try FfiConverterString.read(from: &buf)
+        case 27: return .back
+        
+        case 28: return .forward
+        
+        case 29: return .toggleReading
+        
+        case 30: return .toggleLiveSource
+        
+        case 31: return .setMode(mode: try FfiConverterTypeMode.read(from: &buf)
         )
         
-        case 31: return .reload
-        
-        case 32: return .setProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf), text: try FfiConverterOptionString.read(from: &buf)
+        case 32: return .switchVault(dir: try FfiConverterString.read(from: &buf)
         )
         
-        case 33: return .addProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf)
+        case 33: return .forgetVault(dir: try FfiConverterString.read(from: &buf)
         )
         
-        case 34: return .retypeProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf), to: try FfiConverterTypePropertyKind.read(from: &buf)
+        case 34: return .createVault(name: try FfiConverterString.read(from: &buf)
         )
         
-        case 35: return .restoreSnapshot(rel: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        case 35: return .reload
+        
+        case 36: return .setProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf), text: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 36: return .setPref(pref: try FfiConverterTypePref.read(from: &buf)
+        case 37: return .addProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 38: return .retypeProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf), to: try FfiConverterTypePropertyKind.read(from: &buf)
+        )
+        
+        case 39: return .restoreSnapshot(rel: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 40: return .setPref(pref: try FfiConverterTypePref.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -3273,175 +8466,194 @@ public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
             FfiConverterString.write(target, into: &buf)
             
         
-        case let .newNote(folder):
+        case let .showGraph(newTab):
             writeInt(&buf, Int32(4))
+            FfiConverterBool.write(newTab, into: &buf)
+            
+        
+        case let .newNote(folder):
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(folder, into: &buf)
             
         
+        case .newCanvas:
+            writeInt(&buf, Int32(6))
+        
+        
+        case let .newBase(folder):
+            writeInt(&buf, Int32(7))
+            FfiConverterOptionString.write(folder, into: &buf)
+            
+        
         case let .newFolder(parent):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(parent, into: &buf)
             
         
         case .newTab:
-            writeInt(&buf, Int32(6))
-        
-        
-        case .daily:
-            writeInt(&buf, Int32(7))
-        
-        
-        case .randomNote:
-            writeInt(&buf, Int32(8))
-        
-        
-        case .uniqueNote:
             writeInt(&buf, Int32(9))
         
         
-        case let .rename(rel,name):
+        case .daily:
             writeInt(&buf, Int32(10))
+        
+        
+        case .randomNote:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .uniqueNote:
+            writeInt(&buf, Int32(12))
+        
+        
+        case let .rename(rel,name):
+            writeInt(&buf, Int32(13))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterString.write(name, into: &buf)
             
         
         case let .move(from,toFolder):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(from, into: &buf)
             FfiConverterString.write(toFolder, into: &buf)
             
         
         case let .trash(rel):
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(rel, into: &buf)
             
         
         case let .toggleTask(rel,line):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(16))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterUInt32.write(line, into: &buf)
             
         
         case let .setText(rel,text):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(17))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
         
         case let .insertText(rel,at,text):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(18))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterOptionUInt32.write(at, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
         
         case let .insertTemplate(template,at):
-            writeInt(&buf, Int32(16))
+            writeInt(&buf, Int32(19))
             FfiConverterString.write(template, into: &buf)
             FfiConverterOptionUInt32.write(at, into: &buf)
             
         
+        case let .insertBase(at):
+            writeInt(&buf, Int32(20))
+            FfiConverterOptionUInt32.write(at, into: &buf)
+            
+        
         case let .mergeInto(target):
-            writeInt(&buf, Int32(17))
+            writeInt(&buf, Int32(21))
             FfiConverterString.write(target, into: &buf)
             
         
         case let .extract(rel,start,end):
-            writeInt(&buf, Int32(18))
+            writeInt(&buf, Int32(22))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterUInt32.write(start, into: &buf)
             FfiConverterUInt32.write(end, into: &buf)
             
         
         case let .toggleBookmark(rel):
-            writeInt(&buf, Int32(19))
+            writeInt(&buf, Int32(23))
             FfiConverterOptionString.write(rel, into: &buf)
             
         
         case let .selectTab(index):
-            writeInt(&buf, Int32(20))
+            writeInt(&buf, Int32(24))
             FfiConverterUInt32.write(index, into: &buf)
             
         
         case let .closeTab(index):
-            writeInt(&buf, Int32(21))
+            writeInt(&buf, Int32(25))
             FfiConverterOptionUInt32.write(index, into: &buf)
             
         
         case let .moveTab(from,to):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(26))
             FfiConverterUInt32.write(from, into: &buf)
             FfiConverterUInt32.write(to, into: &buf)
             
         
         case .back:
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(27))
         
         
         case .forward:
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(28))
         
         
         case .toggleReading:
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(29))
         
         
         case .toggleLiveSource:
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(30))
         
         
         case let .setMode(mode):
-            writeInt(&buf, Int32(27))
+            writeInt(&buf, Int32(31))
             FfiConverterTypeMode.write(mode, into: &buf)
             
         
         case let .switchVault(dir):
-            writeInt(&buf, Int32(28))
+            writeInt(&buf, Int32(32))
             FfiConverterString.write(dir, into: &buf)
             
         
         case let .forgetVault(dir):
-            writeInt(&buf, Int32(29))
+            writeInt(&buf, Int32(33))
             FfiConverterString.write(dir, into: &buf)
             
         
         case let .createVault(name):
-            writeInt(&buf, Int32(30))
+            writeInt(&buf, Int32(34))
             FfiConverterString.write(name, into: &buf)
             
         
         case .reload:
-            writeInt(&buf, Int32(31))
+            writeInt(&buf, Int32(35))
         
         
         case let .setProperty(rel,key,text):
-            writeInt(&buf, Int32(32))
+            writeInt(&buf, Int32(36))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterString.write(key, into: &buf)
             FfiConverterOptionString.write(text, into: &buf)
             
         
         case let .addProperty(rel,key):
-            writeInt(&buf, Int32(33))
+            writeInt(&buf, Int32(37))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterString.write(key, into: &buf)
             
         
         case let .retypeProperty(rel,key,to):
-            writeInt(&buf, Int32(34))
+            writeInt(&buf, Int32(38))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterString.write(key, into: &buf)
             FfiConverterTypePropertyKind.write(to, into: &buf)
             
         
         case let .restoreSnapshot(rel,text):
-            writeInt(&buf, Int32(35))
+            writeInt(&buf, Int32(39))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterString.write(text, into: &buf)
             
         
         case let .setPref(pref):
-            writeInt(&buf, Int32(36))
+            writeInt(&buf, Int32(40))
             FfiConverterTypePref.write(pref, into: &buf)
             
         }
@@ -3670,6 +8882,19 @@ public enum Effect: Equatable, Hashable {
     case noteReloaded(rel: String
     )
     /**
+     * The open canvas or base took what its file holds now, and the changes made here
+     * are dropped: what is shown of it is asked for again (`NotesApp::canvas`,
+     * `NotesApp::base`).
+     */
+    case docReloaded(rel: String
+    )
+    /**
+     * The open canvases and bases at this path or inside it are gone from disk: nothing
+     * more is held of them, and their tabs are gone.
+     */
+    case docGone(rel: String
+    )
+    /**
      * A file that is no note, canvas or base changed on disk: what is shown of it is read
      * anew.
      */
@@ -3747,23 +8972,29 @@ public struct FfiConverterTypeEffect: FfiConverterRustBuffer {
         case 7: return .noteReloaded(rel: try FfiConverterString.read(from: &buf)
         )
         
-        case 8: return .fileChanged(rel: try FfiConverterString.read(from: &buf)
+        case 8: return .docReloaded(rel: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .rescanned
-        
-        case 10: return .moved(from: try FfiConverterString.read(from: &buf), to: try FfiConverterString.read(from: &buf)
+        case 9: return .docGone(rel: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .trashed(rel: try FfiConverterString.read(from: &buf)
+        case 10: return .fileChanged(rel: try FfiConverterString.read(from: &buf)
         )
         
-        case 12: return .stopEditing
+        case 11: return .rescanned
         
-        case 13: return .opened(first: try FfiConverterOptionString.read(from: &buf)
+        case 12: return .moved(from: try FfiConverterString.read(from: &buf), to: try FfiConverterString.read(from: &buf)
         )
         
-        case 14: return .showLine(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf)
+        case 13: return .trashed(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 14: return .stopEditing
+        
+        case 15: return .opened(first: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 16: return .showLine(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -3809,37 +9040,47 @@ public struct FfiConverterTypeEffect: FfiConverterRustBuffer {
             FfiConverterString.write(rel, into: &buf)
             
         
-        case let .fileChanged(rel):
+        case let .docReloaded(rel):
             writeInt(&buf, Int32(8))
             FfiConverterString.write(rel, into: &buf)
             
         
-        case .rescanned:
+        case let .docGone(rel):
             writeInt(&buf, Int32(9))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case let .fileChanged(rel):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case .rescanned:
+            writeInt(&buf, Int32(11))
         
         
         case let .moved(from,to):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(12))
             FfiConverterString.write(from, into: &buf)
             FfiConverterString.write(to, into: &buf)
             
         
         case let .trashed(rel):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(13))
             FfiConverterString.write(rel, into: &buf)
             
         
         case .stopEditing:
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(14))
         
         
         case let .opened(first):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(15))
             FfiConverterOptionString.write(first, into: &buf)
             
         
         case let .showLine(rel,line):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(16))
             FfiConverterString.write(rel, into: &buf)
             FfiConverterUInt32.write(line, into: &buf)
             
@@ -4278,6 +9519,192 @@ public func FfiConverterTypeListMarker_lower(_ value: ListMarker) -> RustBuffer 
 
 
 /**
+ * Where the edited lines are after the note was read again.
+ */
+
+public enum LiveFollow: Equatable, Hashable {
+    
+    /**
+     * The text of the editor stands at these lines now.
+     */
+    case moved(edit: LiveEdit
+    )
+    /**
+     * It stands nowhere any more: the editor shows this, what the note has in its place.
+     */
+    case shows(text: String
+    )
+    /**
+     * The note ends before the lines: nothing is edited.
+     */
+    case gone
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveFollow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveFollow: FfiConverterRustBuffer {
+    typealias SwiftType = LiveFollow
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveFollow {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .moved(edit: try FfiConverterTypeLiveEdit.read(from: &buf)
+        )
+        
+        case 2: return .shows(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .gone
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveFollow, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .moved(edit):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeLiveEdit.write(edit, into: &buf)
+            
+        
+        case let .shows(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case .gone:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveFollow_lift(_ buf: RustBuffer) throws -> LiveFollow {
+    return try FfiConverterTypeLiveFollow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveFollow_lower(_ value: LiveFollow) -> RustBuffer {
+    return FfiConverterTypeLiveFollow.lower(value)
+}
+
+
+
+/**
+ * Where the cursor leaves the editor to.
+ */
+
+public enum LiveTo: Equatable, Hashable {
+    
+    /**
+     * the first line of the note that is shown
+     */
+    case first
+    /**
+     * the last one
+     */
+    case last
+    /**
+     * the line above the editor
+     */
+    case above
+    /**
+     * the line below it
+     */
+    case below
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LiveTo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveTo: FfiConverterRustBuffer {
+    typealias SwiftType = LiveTo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveTo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .first
+        
+        case 2: return .last
+        
+        case 3: return .above
+        
+        case 4: return .below
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LiveTo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .first:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .last:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .above:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .below:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTo_lift(_ buf: RustBuffer) throws -> LiveTo {
+    return try FfiConverterTypeLiveTo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveTo_lower(_ value: LiveTo) -> RustBuffer {
+    return FfiConverterTypeLiveTo.lower(value)
+}
+
+
+
+/**
  * What an editor of the source shows marked (`notes_core::md::Mark`).
  */
 
@@ -4368,6 +9795,96 @@ public func FfiConverterTypeMarkKind_lift(_ buf: RustBuffer) throws -> MarkKind 
 #endif
 public func FfiConverterTypeMarkKind_lower(_ value: MarkKind) -> RustBuffer {
     return FfiConverterTypeMarkKind.lower(value)
+}
+
+
+
+/**
+ * The outline of a node.
+ */
+
+public enum MermaidShape: Equatable, Hashable {
+    
+    case rect
+    case round
+    case diamond
+    case circle
+    case flag
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MermaidShape: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMermaidShape: FfiConverterRustBuffer {
+    typealias SwiftType = MermaidShape
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MermaidShape {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .rect
+        
+        case 2: return .round
+        
+        case 3: return .diamond
+        
+        case 4: return .circle
+        
+        case 5: return .flag
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MermaidShape, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .rect:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .round:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .diamond:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .circle:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .flag:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidShape_lift(_ buf: RustBuffer) throws -> MermaidShape {
+    return try FfiConverterTypeMermaidShape.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMermaidShape_lower(_ value: MermaidShape) -> RustBuffer {
+    return FfiConverterTypeMermaidShape.lower(value)
 }
 
 
@@ -4852,6 +10369,89 @@ public func FfiConverterTypePropertyKind_lower(_ value: PropertyKind) -> RustBuf
 
 
 /**
+ * A side of a card an arrow leaves from or arrives at.
+ */
+
+public enum Side: Equatable, Hashable {
+    
+    case top
+    case right
+    case bottom
+    case left
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Side: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSide: FfiConverterRustBuffer {
+    typealias SwiftType = Side
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Side {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .top
+        
+        case 2: return .right
+        
+        case 3: return .bottom
+        
+        case 4: return .left
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Side, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .top:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .right:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .bottom:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .left:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSide_lift(_ buf: RustBuffer) throws -> Side {
+    return try FfiConverterTypeSide.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSide_lower(_ value: Side) -> RustBuffer {
+    return FfiConverterTypeSide.lower(value)
+}
+
+
+
+/**
  * A piece of one line of inline Markdown (`notes_core::md::Span`).
  */
 
@@ -5059,6 +10659,10 @@ public enum TabKind: Equatable, Hashable {
     case canvas
     case base
     /**
+     * the graph of the notes (`NotesApp::graph_step`)
+     */
+    case graph
+    /**
      * a file that is none of these (a script is one: shown as text, never run)
      */
     case file
@@ -5095,9 +10699,11 @@ public struct FfiConverterTypeTabKind: FfiConverterRustBuffer {
         
         case 4: return .base
         
-        case 5: return .file
+        case 5: return .graph
         
-        case 6: return .other
+        case 6: return .file
+        
+        case 7: return .other
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -5123,12 +10729,16 @@ public struct FfiConverterTypeTabKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
         
         
-        case .file:
+        case .graph:
             writeInt(&buf, Int32(5))
         
         
-        case .other:
+        case .file:
             writeInt(&buf, Int32(6))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -5342,6 +10952,54 @@ fileprivate struct FfiConverterOptionFloat: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
+    typealias SwiftType = Double?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterDouble.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterDouble.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
+    typealias SwiftType = Bool?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterBool.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterBool.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     typealias SwiftType = String?
 
@@ -5366,6 +11024,174 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeBaseDraft: FfiConverterRustBuffer {
+    typealias SwiftType = BaseDraft?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBaseDraft.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBaseDraft.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBaseEditing: FfiConverterRustBuffer {
+    typealias SwiftType = BaseEditing?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBaseEditing.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBaseEditing.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBaseMap: FfiConverterRustBuffer {
+    typealias SwiftType = BaseMap?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBaseMap.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBaseMap.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBaseSelection: FfiConverterRustBuffer {
+    typealias SwiftType = BaseSelection?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBaseSelection.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBaseSelection.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBaseSort: FfiConverterRustBuffer {
+    typealias SwiftType = BaseSort?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBaseSort.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBaseSort.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBaseView: FfiConverterRustBuffer {
+    typealias SwiftType = BaseView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBaseView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBaseView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCanvasView: FfiConverterRustBuffer {
+    typealias SwiftType = CanvasView?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCanvasView.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCanvasView.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeEdited: FfiConverterRustBuffer {
     typealias SwiftType = Edited?
 
@@ -5382,6 +11208,174 @@ fileprivate struct FfiConverterOptionTypeEdited: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeEdited.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeFrame: FfiConverterRustBuffer {
+    typealias SwiftType = Frame?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFrame.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFrame.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLatLon: FfiConverterRustBuffer {
+    typealias SwiftType = LatLon?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLatLon.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLatLon.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLinking: FfiConverterRustBuffer {
+    typealias SwiftType = Linking?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLinking.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLinking.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveBlock: FfiConverterRustBuffer {
+    typealias SwiftType = LiveBlock?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveBlock.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveBlock.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeLiveGrown: FfiConverterRustBuffer {
+    typealias SwiftType = LiveGrown?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLiveGrown.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLiveGrown.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMermaidChart: FfiConverterRustBuffer {
+    typealias SwiftType = MermaidChart?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMermaidChart.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMermaidChart.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeMermaidLayout: FfiConverterRustBuffer {
+    typealias SwiftType = MermaidLayout?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMermaidLayout.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMermaidLayout.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -5430,6 +11424,102 @@ fileprivate struct FfiConverterOptionTypeOffer: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeOffer.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypePoint: FfiConverterRustBuffer {
+    typealias SwiftType = Point?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePoint.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePoint.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRgb: FfiConverterRustBuffer {
+    typealias SwiftType = Rgb?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRgb.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRgb.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBaseCover: FfiConverterRustBuffer {
+    typealias SwiftType = BaseCover?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBaseCover.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBaseCover.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeSide: FfiConverterRustBuffer {
+    typealias SwiftType = Side?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeSide.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeSide.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -5513,6 +11603,281 @@ fileprivate struct FfiConverterSequenceTypeBacklink: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeBaseCell: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseCell]
+
+    public static func write(_ value: [BaseCell], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseCell.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseCell] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseCell]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseCell.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseColumn: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseColumn]
+
+    public static func write(_ value: [BaseColumn], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseColumn.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseColumn] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseColumn]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseColumn.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseFilterOp: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseFilterOp]
+
+    public static func write(_ value: [BaseFilterOp], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseFilterOp.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseFilterOp] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseFilterOp]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseFilterOp.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseFilterRow: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseFilterRow]
+
+    public static func write(_ value: [BaseFilterRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseFilterRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseFilterRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseFilterRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseFilterRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseFormula: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseFormula]
+
+    public static func write(_ value: [BaseFormula], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseFormula.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseFormula] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseFormula]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseFormula.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseGroup: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseGroup]
+
+    public static func write(_ value: [BaseGroup], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseGroup.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseGroup] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseGroup]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseGroup.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBasePin: FfiConverterRustBuffer {
+    typealias SwiftType = [BasePin]
+
+    public static func write(_ value: [BasePin], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBasePin.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BasePin] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BasePin]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBasePin.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseProp: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseProp]
+
+    public static func write(_ value: [BaseProp], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseProp.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseProp] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseProp]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseProp.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseRow: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseRow]
+
+    public static func write(_ value: [BaseRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseSort: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseSort]
+
+    public static func write(_ value: [BaseSort], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseSort.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseSort] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseSort]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseSort.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBaseTab: FfiConverterRustBuffer {
+    typealias SwiftType = [BaseTab]
+
+    public static func write(_ value: [BaseTab], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBaseTab.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BaseTab] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BaseTab]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBaseTab.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBlock: FfiConverterRustBuffer {
     typealias SwiftType = [Block]
 
@@ -5555,6 +11920,56 @@ fileprivate struct FfiConverterSequenceTypeCandidate: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeCandidate.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCanvasArrow: FfiConverterRustBuffer {
+    typealias SwiftType = [CanvasArrow]
+
+    public static func write(_ value: [CanvasArrow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCanvasArrow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CanvasArrow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CanvasArrow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCanvasArrow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCanvasCard: FfiConverterRustBuffer {
+    typealias SwiftType = [CanvasCard]
+
+    public static func write(_ value: [CanvasCard], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCanvasCard.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [CanvasCard] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [CanvasCard]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCanvasCard.read(from: &buf))
         }
         return seq
     }
@@ -5613,6 +12028,56 @@ fileprivate struct FfiConverterSequenceTypeFrontRow: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeGraphEdge: FfiConverterRustBuffer {
+    typealias SwiftType = [GraphEdge]
+
+    public static func write(_ value: [GraphEdge], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGraphEdge.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GraphEdge] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GraphEdge]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGraphEdge.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeGraphNode: FfiConverterRustBuffer {
+    typealias SwiftType = [GraphNode]
+
+    public static func write(_ value: [GraphNode], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeGraphNode.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [GraphNode] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [GraphNode]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeGraphNode.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeHeading: FfiConverterRustBuffer {
     typealias SwiftType = [Heading]
 
@@ -5638,6 +12103,106 @@ fileprivate struct FfiConverterSequenceTypeHeading: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeMermaidBox: FfiConverterRustBuffer {
+    typealias SwiftType = [MermaidBox]
+
+    public static func write(_ value: [MermaidBox], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMermaidBox.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MermaidBox] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MermaidBox]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMermaidBox.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMermaidEdge: FfiConverterRustBuffer {
+    typealias SwiftType = [MermaidEdge]
+
+    public static func write(_ value: [MermaidEdge], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMermaidEdge.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MermaidEdge] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MermaidEdge]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMermaidEdge.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMermaidLine: FfiConverterRustBuffer {
+    typealias SwiftType = [MermaidLine]
+
+    public static func write(_ value: [MermaidLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMermaidLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MermaidLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MermaidLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMermaidLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeMermaidNode: FfiConverterRustBuffer {
+    typealias SwiftType = [MermaidNode]
+
+    public static func write(_ value: [MermaidNode], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMermaidNode.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MermaidNode] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MermaidNode]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMermaidNode.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePaletteRow: FfiConverterRustBuffer {
     typealias SwiftType = [PaletteRow]
 
@@ -5655,6 +12220,31 @@ fileprivate struct FfiConverterSequenceTypePaletteRow: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePaletteRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePoint: FfiConverterRustBuffer {
+    typealias SwiftType = [Point]
+
+    public static func write(_ value: [Point], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePoint.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Point] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Point]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePoint.read(from: &buf))
         }
         return seq
     }
@@ -5738,6 +12328,31 @@ fileprivate struct FfiConverterSequenceTypeSearchLine: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeSize: FfiConverterRustBuffer {
+    typealias SwiftType = [Size]
+
+    public static func write(_ value: [Size], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSize.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Size] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Size]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSize.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSnapshot: FfiConverterRustBuffer {
     typealias SwiftType = [Snapshot]
 
@@ -5805,6 +12420,31 @@ fileprivate struct FfiConverterSequenceTypeTabRow: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTabRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTextRange: FfiConverterRustBuffer {
+    typealias SwiftType = [TextRange]
+
+    public static func write(_ value: [TextRange], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTextRange.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TextRange] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TextRange]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTextRange.read(from: &buf))
         }
         return seq
     }
@@ -5913,6 +12553,56 @@ fileprivate struct FfiConverterSequenceTypeSpan: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt32?]
+
+    public static func write(_ value: [UInt32?], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterOptionUInt32.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt32?] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt32?]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterOptionUInt32.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceOptionString: FfiConverterRustBuffer {
+    typealias SwiftType = [String?]
+
+    public static func write(_ value: [String?], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterOptionString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String?] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String?]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterOptionString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceSequenceTypeSpan: FfiConverterRustBuffer {
     typealias SwiftType = [[Span]]
 
@@ -5981,6 +12671,186 @@ public func welcome() -> String  {
     )
 })
 }
+/**
+ * The operators a condition of a filter can have (`notes_core::bases::cond::OPS`).
+ */
+public func baseFilterOps() -> [BaseFilterOp]  {
+    return try!  FfiConverterSequenceTypeBaseFilterOp.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_base_filter_ops(uniffiCallStatus
+    )
+})
+}
+/**
+ * Where `query` stands in `text`, whatever its case, in the order of the text.
+ */
+public func find(text: String, query: String) -> [TextRange]  {
+    return try!  FfiConverterSequenceTypeTextRange.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_find(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(query),uniffiCallStatus
+    )
+})
+}
+/**
+ * `text` with `replacement` in place of the hit `only` of `find(text, query)`, or of
+ * every hit (none).
+ */
+public func findReplace(text: String, query: String, replacement: String, only: UInt32?) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_find_replace(
+        FfiConverterString.lower(text),
+        FfiConverterString.lower(query),
+        FfiConverterString.lower(replacement),
+        FfiConverterOptionUInt32.lower(only),uniffiCallStatus
+    )
+})
+}
+/**
+ * The hit the find is at after a step from hit `current` of `count`: forwards (1) or back
+ * (-1), around the ends; a step of 0 stays, at the last hit where there are fewer now.
+ */
+public func findStep(current: UInt32, count: UInt32, step: Int32) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_find_step(
+        FfiConverterUInt32.lower(current),
+        FfiConverterUInt32.lower(count),
+        FfiConverterInt32.lower(step),uniffiCallStatus
+    )
+})
+}
+/**
+ * A tap below the text of the note `text`: its last line opens where that is blank.
+ * None: a line is to be added first (`Command::InsertText` at the end).
+ */
+public func liveBelow(text: String) -> LiveBlock?  {
+    return try!  FfiConverterOptionTypeLiveBlock.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_below(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
+ * The block the line `line` of the note `text` belongs to (the last line, where the note
+ * has fewer): what a tap on it opens. A blank line between blocks is a block of its own.
+ */
+public func liveBlock(text: String, line: UInt32) -> LiveBlock  {
+    return try!  FfiConverterTypeLiveBlock_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_block(
+        FfiConverterString.lower(text),
+        FfiConverterUInt32.lower(line),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where the cursor, at `cursor` of the editor's text `buf`, is in it: at an edge an arrow
+ * key leaves the editor (`live_step`).
+ */
+public func liveEdge(buf: String, cursor: UInt32) -> LiveEdge  {
+    return try!  FfiConverterTypeLiveEdge_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_edge(
+        FfiConverterString.lower(buf),
+        FfiConverterUInt32.lower(cursor),uniffiCallStatus
+    )
+})
+}
+/**
+ * The note was read again and is `text` now (`Effect::NoteReloaded`), the editor on the
+ * lines `edit` holds `buf`: the lines follow their text to where it moved, else the
+ * editor shows what stands in their place.
+ */
+public func liveFollow(edit: LiveEdit, buf: String, text: String) -> LiveFollow  {
+    return try!  FfiConverterTypeLiveFollow_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_follow(
+        FfiConverterTypeLiveEdit_lower(edit),
+        FfiConverterString.lower(buf),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
+ * The editor on the lines `edit` of the note `text` (what was typed in it is in `text`
+ * already) grows over the block above it (`up`), the one below (`down`), or over the whole
+ * text of the note (`all`): a selection that runs on into the neighbouring blocks stays
+ * one piece of Markdown. None where that is no more than it has.
+ */
+public func liveGrow(text: String, edit: LiveEdit, up: Bool, down: Bool, all: Bool, folds: [UInt32]) -> LiveGrown?  {
+    return try!  FfiConverterOptionTypeLiveGrown.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_grow(
+        FfiConverterString.lower(text),
+        FfiConverterTypeLiveEdit_lower(edit),
+        FfiConverterBool.lower(up),
+        FfiConverterBool.lower(down),
+        FfiConverterBool.lower(all),
+        FfiConverterSequenceUInt32.lower(folds),uniffiCallStatus
+    )
+})
+}
+/**
+ * The block the cursor opens when it leaves the editor on the lines `edit` of the note
+ * `text` (an arrow key at its edge, `live_edge`); none where there is no line to go to.
+ */
+public func liveStep(text: String, edit: LiveEdit, to: LiveTo, folds: [UInt32]) -> LiveBlock?  {
+    return try!  FfiConverterOptionTypeLiveBlock.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_step(
+        FfiConverterString.lower(text),
+        FfiConverterTypeLiveEdit_lower(edit),
+        FfiConverterTypeLiveTo_lower(to),
+        FfiConverterSequenceUInt32.lower(folds),uniffiCallStatus
+    )
+})
+}
+/**
+ * The editor on the lines `edit` of the note `text` holds `buf` now: the note with it in
+ * place of these lines. `gone`: its lines were deleted or cut as a whole, so they leave
+ * the note (unless they are all it has) and the line that follows opens.
+ */
+public func liveTyped(text: String, edit: LiveEdit, buf: String, gone: Bool) -> LiveTyped  {
+    return try!  FfiConverterTypeLiveTyped_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_typed(
+        FfiConverterString.lower(text),
+        FfiConverterTypeLiveEdit_lower(edit),
+        FfiConverterString.lower(buf),
+        FfiConverterBool.lower(gone),uniffiCallStatus
+    )
+})
+}
+/**
+ * The flowchart `source` is (the text of a ```` ```mermaid ```` block); none for another
+ * kind of diagram, which is shown as its source.
+ */
+public func mermaidChart(source: String) -> MermaidChart?  {
+    return try!  FfiConverterOptionTypeMermaidChart.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_mermaid_chart(
+        FfiConverterString.lower(source),uniffiCallStatus
+    )
+})
+}
+/**
+ * The flowchart `source` laid out, where the label of each node takes the room `sizes`
+ * says, in the order of `MermaidChart::nodes` (a node without one, or with one that is no
+ * size, takes none).
+ */
+public func mermaidLayout(source: String, sizes: [Size]) -> MermaidLayout?  {
+    return try!  FfiConverterOptionTypeMermaidLayout.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_mermaid_layout(
+        FfiConverterString.lower(source),
+        FfiConverterSequenceTypeSize.lower(sizes),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -6003,10 +12873,58 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_welcome() != 487) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_func_base_filter_ops() != 8143) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_find() != 24594) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_find_replace() != 21528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_find_step() != 44344) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_below() != 41093) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_block() != 62656) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_edge() != 43061) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_follow() != 54892) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_grow() != 20101) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_step() != 24516) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_typed() != 63344) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_mermaid_chart() != 23388) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_mermaid_layout() != 60602) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_answer_conflict() != 16528) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_background() != 38923) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_base() != 6789) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_base_do() != 45056) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_base_export() != 32105) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_bookmarks() != 27576) {
@@ -6015,7 +12933,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_candidates() != 17950) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_canvas() != 54784) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_canvas_arrow_at() != 48057) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_canvas_card_at() != 29623) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_canvas_do() != 32304) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_conflicts() != 51106) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_doc_text() != 60185) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_embedded_base() != 2322) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_fold_all() != 4227) {
@@ -6025,6 +12961,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_format() != 7858) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_graph_step() != 49983) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_key() != 12301) {

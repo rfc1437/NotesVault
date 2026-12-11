@@ -458,7 +458,10 @@ impl Vault {
     /// And the canvases that could not be read for it at this moment: their cards are not made.
     pub(super) fn recard(&mut self, relink: &Relink<'_>, was: &dyn Fn(&Path) -> PathBuf, docs: &mut dyn Docs) -> (Vec<PathBuf>, Vec<PathBuf>) {
         let Some(v) = self.dir() else { return (vec![], vec![]) };
-        let follow = |rel: &Path, doc: &mut Doc| crate::canvas::recard(doc, &was(rel), relink);
+        // (an open canvas whose file is no canvas keeps what it showed last: that is not the
+        // file's, and takes no cards, or it would wait to be written over what was never read)
+        let unreadable = self.unreadable.clone();
+        let follow = |rel: &Path, doc: &mut Doc| !unreadable.iter().any(|p| p == rel) && crate::canvas::recard(doc, &was(rel), relink);
         // A canvas without a tab is held like an open one for that. Its new cards are then
         // saved with the other edits, tried again when that fails, asked about when another
         // program changed the file meanwhile, and kept as a draft when the app or the vault

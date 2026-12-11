@@ -12,6 +12,7 @@
 //! thread that is itself waiting for `NotesApp` (the main thread, in a call): hop, do not
 //! block.
 use crate::command::{Command, Effect};
+use crate::docs::Docs;
 use notes_core::app::Core;
 use notes_core::paths::rekey;
 use notes_core::vault::Effect as CoreEffect;
@@ -51,6 +52,11 @@ const END_LOCK_WAIT: Duration = Duration::from_secs(2);
 /// it is Rust.
 pub(crate) struct Host {
     pub core: Core,
+    /// the open canvases and bases (`crate::docs`)
+    pub docs: Docs,
+    /// the graph of the notes, once it was asked for (`crate::graph`): its dots stay where
+    /// they stand from one step to the next
+    pub graph: Option<notes_core::graph::Graph>,
     /// the folder the vaults are in (Documents), by its real path
     pub documents: PathBuf,
     /// what is folded of each note: the lines that fold what is below them (`md::fold_end`)
@@ -70,7 +76,7 @@ impl Host {
     /// for as it stands (`Command::into_core`) is told as an error.
     pub fn run(&mut self, cmd: Command) {
         let fx = match cmd.into_core(self) {
-            Ok(cmd) => self.core.run(cmd, &mut ()),
+            Ok(cmd) => self.core.run(cmd, &mut self.docs),
             Err(msg) => vec![CoreEffect::Error { msg, file: None }],
         };
         self.take_in(fx);
@@ -88,10 +94,24 @@ impl Host {
                 CoreEffect::Rescanned => {
                     let vault = &self.core.vault;
                     self.folds.retain(|rel, _| vault.note(rel).is_some());
+                    // a note that is gone takes along what the bases held of it: one made
+                    // at its path later is another one
+                    self.docs.gone(&|p| vault.note_at(p).is_none() && vault.files.binary_search_by(|f| f.as_path().cmp(p)).is_err());
                 }
-                CoreEffect::Moved { from, to } => rekey(&mut self.folds, &|p: &Path| notes_core::paths::moved(p, from, to)),
+                CoreEffect::Moved { from, to } => {
+                    rekey(&mut self.folds, &|p: &Path| notes_core::paths::moved(p, from, to));
+                    // the dots of the graph stay where they are under their new names
+                    if let Some(graph) = &mut self.graph {
+                        graph.moved(from, to);
+                    }
+                }
+                // undo in a base must not reach a file that stands at this path from now on
+                CoreEffect::Trashed(rel) => self.docs.gone(&|p| p.starts_with(rel)),
                 // another vault: a relative path means another file here
-                CoreEffect::Opened { .. } => self.folds.clear(),
+                CoreEffect::Opened { .. } => {
+                    self.folds.clear();
+                    self.graph = None;
+                }
                 CoreEffect::ShowLine { rel, line } => {
                     // what is folded over the line opens
                     if let (Some(folds), Some(n)) = (self.folds.get_mut(rel), self.core.vault.note(rel)) {
@@ -117,9 +137,9 @@ impl Host {
     /// write a copy that outlasts the program (`Vault::keep_copies`). Where one could be
     /// kept nowhere, the user is told.
     pub fn save_at_once(&mut self) {
-        let fx = self.core.save_at_once(&mut ());
+        let fx = self.core.save_at_once(&mut self.docs);
         self.take_in(fx);
-        let (all, fx) = self.core.vault.keep_copies(&());
+        let (all, fx) = self.core.vault.keep_copies(&self.docs);
         if !all {
             self.take_in(fx);
         }
@@ -132,8 +152,10 @@ impl Host {
         if self.wake_at.is_some_and(|t| t <= now) {
             self.wake_at = None;
         }
-        let fx = self.core.tick(now, &mut ());
+        let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
+        // what no tab shows any more and nothing waits for is let go, as once a frame elsewhere
+        self.core.release(&mut self.docs);
         #[cfg(test)]
         {
             self.turns += 1;
@@ -218,9 +240,12 @@ pub(crate) fn run(data: PathBuf, documents: PathBuf, listener: Box<dyn Listener>
     let mut core = Core::default();
     core.wake = wake;
     core.watch = false;
-    let (warning, fx) = core.start_on(None, &mut ());
+    let mut docs = Docs::default();
+    let (warning, fx) = core.start_on(None, &mut docs);
     let mut host = Host {
         core,
+        docs,
+        graph: None,
         documents,
         folds: HashMap::new(),
         listener: Rc::from(listener),
@@ -254,7 +279,7 @@ pub(crate) fn run(data: PathBuf, documents: PathBuf, listener: Box<dyn Listener>
         }
     }
     if let Some(mut host) = HOST.take() {
-        let (ended, _) = host.core.end(END_LOCK_WAIT, &mut ());
+        let (ended, _) = host.core.end(END_LOCK_WAIT, &mut host.docs);
         if !ended.kept {
             eprintln!("notes-ios: ended with changes that could be saved nowhere: {}", ended.lost.join(" "));
         }

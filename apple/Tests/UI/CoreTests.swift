@@ -45,4 +45,23 @@ final class CoreTests: XCTestCase {
         let heard = NSPredicate(format: "label == %@", "Welcome.md")
         wait(for: [expectation(for: heard, evaluatedWith: opened)], timeout: 30)
     }
+
+    /// A document goes the same way: a command makes a canvas and shows it
+    /// (`Command.newCanvas`), an operation adds a card to it (`NotesApp.canvasDo`), and the
+    /// getter tells the card (`NotesApp.canvas`).
+    func testACanvasIsMadeChangedAndRead() {
+        let app = launched()
+
+        let create = app.buttons["create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 30))
+        create.tap()
+        let canvas = app.buttons["canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 30))
+        canvas.tap()
+
+        let cards = app.staticTexts["cards"]
+        XCTAssertTrue(cards.waitForExistence(timeout: 30))
+        XCTAssertEqual(cards.label, "Card 😀")
+        XCTAssertEqual(app.staticTexts["tab"].label, "Untitled")
+    }
 }

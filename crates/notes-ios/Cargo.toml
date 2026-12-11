@@ -24,6 +24,8 @@ workspace = true
 notes-core.workspace = true
 # git for the vault, linked into the app as on the desktop
 notes-git.workspace = true
+# a canvas is written out as the window and the terminal write it
+serde_json.workspace = true
 # The interface to Swift, from the attributes in the code (no UDL file). Pinned exactly, as
 # the generator below: what is generated under `apple/Generated` and what is linked check
 # each other's version when the app starts.

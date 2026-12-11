@@ -26,6 +26,17 @@ struct NotesVaultApp: App {
                         .accessibilityIdentifier("tab")
                     Text(workspace.opened)
                         .accessibilityIdentifier("opened")
+                    // (a document: made by a command, changed by an operation, read by a getter)
+                    Button {
+                        workspace.newCanvasWithACard()
+                    } label: {
+                        Image(systemName: "rectangle.on.rectangle")
+                    }
+                    .accessibilityIdentifier("canvas")
+                    if let cards = workspace.cards {
+                        Text(cards)
+                            .accessibilityIdentifier("cards")
+                    }
                 } else {
                     Button {
                         workspace.run(.createVault(name: "Notes"))
@@ -51,6 +62,8 @@ final class Workspace {
     private(set) var tab = ""
     /// the note the core said it shows first in the vault it opened (`Effect.opened`)
     private(set) var opened = ""
+    /// the cards of the canvas that was made, as the core tells them
+    private(set) var cards: String?
     @ObservationIgnored private let app: NotesApp
 
     init() {
@@ -75,6 +88,20 @@ final class Workspace {
 
     func run(_ command: Command) {
         app.run(command: command)
+        refresh()
+    }
+
+    /// A new canvas in the vault, with one card: the command, the operation and the getter
+    /// of a document, each of the core.
+    func newCanvasWithACard() {
+        app.run(command: .newCanvas)
+        let tabs = app.tabs()
+        guard tabs.tabs.indices.contains(Int(tabs.active)), let rel = tabs.tabs[Int(tabs.active)].rel else { return }
+        _ = app.canvasDo(rel: rel, op: .add(card: .text(text: "Card 😀"), center: Point(x: 0, y: 0)))
+        cards = app.canvas(rel: rel, zoom: 1)?.cards.map { card in
+            if case .text(let text) = card.card { return text }
+            return ""
+        }.joined(separator: ", ")
         refresh()
     }
 

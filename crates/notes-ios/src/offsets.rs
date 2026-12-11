@@ -1,8 +1,7 @@
 //! Where a place in a text is, in the count of each side: the core counts chars (`edit`),
 //! bytes (ranges of a note) and lines; UIKit counts UTF-16 units. Every cursor, selection
 //! and range that crosses to or from Swift is converted here, and nowhere else: Swift
-//! never sees a char or byte offset, the core never a UTF-16 one. (No byte offset goes
-//! out to Swift yet; the way back comes with the first that does.)
+//! never sees a char or byte offset, the core never a UTF-16 one.
 //!
 //! A unit offset that is no place between two chars (the second half of a character
 //! outside the BMP) is the start of that character; one past the end is the end. A combining
@@ -40,6 +39,23 @@ pub fn byte_of(text: &str, unit: u32) -> usize {
         units = next;
     }
     text.len()
+}
+
+/// The UTF-16 offsets of the bytes `bytes` of `text`, which come in rising order (ranges of
+/// a note, one after the other): one pass over the text for all of them. A byte past the
+/// end is the end.
+pub fn units_at(text: &str, bytes: impl IntoIterator<Item = usize>) -> Vec<u32> {
+    let mut chars = text.char_indices().peekable();
+    let mut units = 0;
+    bytes
+        .into_iter()
+        .map(|byte| {
+            while let Some((_, c)) = chars.next_if(|(bi, _)| *bi < byte) {
+                units += c.len_utf16() as u32;
+            }
+            units
+        })
+        .collect()
 }
 
 /// The UTF-16 offset each line of `text` starts at, as the core counts lines (parted by
@@ -85,6 +101,8 @@ mod tests {
                 assert_eq!(byte_of(text, unit), bi, "{text:?} unit {unit}");
                 assert_eq!(text[..bi].encode_utf16().count() as u32, unit, "{text:?} byte {bi}");
             }
+            let all = places(text);
+            assert_eq!(units_at(text, all.iter().map(|p| p.1)), all.iter().map(|p| p.2).collect::<Vec<_>>(), "{text:?}");
         }
     }
 

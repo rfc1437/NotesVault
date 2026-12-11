@@ -179,7 +179,13 @@ fn cell_of(v: &Value, ix: &Index) -> Cell {
 /// `embedded`: shown inside a note, where no property is ticked (the window shows Yes or No).
 pub fn table(base: &Base, vi: usize, ix: &Index, this: Option<usize>, embedded: bool) -> Table {
     let vi = vi.min(base.views.len().saturating_sub(1));
-    let res = run(base, vi, ix, this, "");
+    table_of(base, vi, ix, &run(base, vi, ix, this, ""), embedded)
+}
+
+/// The same of rows that were computed already: `res`, what `run` made of the view `vi` (for
+/// a frontend that shows a search, or needs the rows as values beside their text).
+pub fn table_of(base: &Base, vi: usize, ix: &Index, res: &Results, embedded: bool) -> Table {
+    let vi = vi.min(base.views.len().saturating_sub(1));
     let view = base.views.get(vi).cloned().unwrap_or_default();
     let parts = res
         .groups
@@ -208,7 +214,7 @@ pub fn table(base: &Base, vi: usize, ix: &Index, this: Option<usize>, embedded: 
             summaries: g.summaries.clone(),
         })
         .collect();
-    Table { views: base.views.iter().map(|v| v.name.clone()).collect(), view: vi, kind: view.kind.clone(), column: column_key(&view, embedded), heads: res.cols.iter().map(|c| head(base, &view, c)).collect(), parts, total: res.total, errors: res.errors }
+    Table { views: base.views.iter().map(|v| v.name.clone()).collect(), view: vi, kind: view.kind.clone(), column: column_key(&view, embedded), heads: res.cols.iter().map(|c| head(base, &view, c)).collect(), parts, total: res.total, errors: res.errors.clone() }
 }
 
 /// The rows of a view as a Markdown table (the window's "Copy as Markdown table").

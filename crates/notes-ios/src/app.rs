@@ -2,7 +2,10 @@
 //! (`crate::thread`): each call sends a closure there and waits for its answer. Calls are
 //! short, as the same calls are on the UI thread of the window; what takes long is a
 //! worker's, and tells of itself through the listener.
+use crate::base::{self, BaseOp, BaseView};
+use crate::canvas::{self, CanvasView, CanvasOp, Point};
 use crate::command::{Command, rel as path};
+use crate::graph::{self, Graph};
 use crate::data::{self, Candidate, Note, PaletteRow, Pool, SearchHit, Prefs, Snapshot, SourceMark, Tabs, TreeRow, VaultRow};
 use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::thread::{self, Host, Listener, Msg, turn};
@@ -199,8 +202,8 @@ impl NotesApp {
     /// keep what was typed here and write it over the file.
     pub fn answer_conflict(&self, rel: String, reload: bool) {
         self.call(move |host| {
-            let fx = host.core.vault.answer_conflict(&path(&rel), reload, &mut ());
-            let fx = host.core.settle(fx, &mut ());
+            let fx = host.core.vault.answer_conflict(&path(&rel), reload, &mut host.docs);
+            let fx = host.core.settle(fx, &mut host.docs);
             host.take_in(fx);
         });
     }
@@ -214,6 +217,89 @@ impl NotesApp {
     /// (`Command::RestoreSnapshot`); none where it is gone.
     pub fn snapshot_text(&self, rel: String, id: String) -> Option<String> {
         self.call(move |host| data::snapshot_text(host, &path(&rel), &id))
+    }
+
+    // ---------- a canvas ----------
+    //
+    // The canvas a tab shows (`Command::Open`, `Command::NewCanvas`) is held with the core.
+    // Places and sizes are in the units of the board, as its file has them.
+
+    /// The canvas at `rel` as it is drawn at `zoom` (how large the board is shown: how far
+    /// an arrow bends does not grow with the board); none where no tab shows one there.
+    pub fn canvas(&self, rel: String, zoom: f32) -> Option<CanvasView> {
+        self.call(move |host| canvas::canvas(host, &path(&rel), zoom))
+    }
+
+    /// Change the canvas at `rel`: the id of the card or arrow that was made, where one
+    /// was. What changed of the document is saved shortly after the last change, and at
+    /// once when the app leaves the foreground (`background`).
+    pub fn canvas_do(&self, rel: String, op: CanvasOp) -> Option<String> {
+        self.call(move |host| canvas::apply(host, &path(&rel), op))
+    }
+
+    /// The card at this place of the board, as its place in `CanvasView::cards`: of cards over
+    /// each other the one drawn last, a group only by the strip at its top.
+    pub fn canvas_card_at(&self, rel: String, at: Point) -> Option<u32> {
+        self.call(move |host| canvas::card_at(host, &path(&rel), at))
+    }
+
+    /// The id of the arrow that passes this place of the board no further away than
+    /// `within`, on a board shown at `zoom`: of several the one drawn last.
+    pub fn canvas_arrow_at(&self, rel: String, at: Point, zoom: f32, within: f32) -> Option<String> {
+        self.call(move |host| canvas::arrow_at(host, &path(&rel), at, zoom, within))
+    }
+
+    // ---------- a base ----------
+    //
+    // The base a tab shows (`Command::Open`, `Command::NewBase`) is held with the core, and
+    // with it what is shown of it: the view, the search, the selected cells, the open cell
+    // and the history of the property changes made in it.
+
+    /// The base at `rel` as it is shown: its view, with its rows; none where no tab shows
+    /// one there.
+    pub fn base(&self, rel: String) -> Option<BaseView> {
+        self.call(move |host| base::base(host, &path(&rel)))
+    }
+
+    /// Do something to the base at `rel`, and to the notes it shows. The text that was
+    /// copied, where a key copied some (`BaseKey::Copy`).
+    pub fn base_do(&self, rel: String, op: BaseOp) -> Option<String> {
+        self.call(move |host| base::apply(host, &path(&rel), op))
+    }
+
+    /// The rows of the view shown of the base at `rel` as CSV, or (`markdown`) as a
+    /// Markdown table: text for the app to hand on (a file, the clipboard, another app).
+    pub fn base_export(&self, rel: String, markdown: bool) -> Option<String> {
+        self.call(move |host| base::export(host, &path(&rel), markdown))
+    }
+
+    /// A base inside the note `note`, of the YAML `source` (`BlockKind::Base`, or
+    /// `doc_text` of the base file an embed names): its view named `view` (none, or no
+    /// such name: the first), with `search` looked for in its rows. Read only: its files
+    /// open, nothing is edited.
+    pub fn embedded_base(&self, note: String, source: String, view: Option<String>, search: String) -> BaseView {
+        self.call(move |host| base::embedded(host, &path(&note), &source, view.as_deref(), &search))
+    }
+
+    /// The text of the canvas or base at `rel`: where a tab shows it and a change of it is
+    /// not saved yet, as it will be written; else as the tab read it, else as it is on disk
+    /// (one embedded in a note). None where it cannot be read.
+    pub fn doc_text(&self, rel: String) -> Option<String> {
+        self.call(move |host| {
+            let rel = path(&rel);
+            let pending = host.core.vault.dirty().contains_key(&rel) && !canvas::unreadable(host, &rel);
+            pending.then(|| notes_core::vault::Docs::text(&host.docs, &rel)).flatten().or_else(|| host.core.vault.doc_text(&rel))
+        })
+    }
+
+    // ---------- the graph ----------
+
+    /// The graph of the notes (`Command::ShowGraph`) after `steps` more steps of its
+    /// forces (0: as it stands; one call makes 64 at most). Called once a frame while it
+    /// is shown and not settled. Its dots stay where they stand from call to call, also
+    /// when notes come, go or are renamed.
+    pub fn graph_step(&self, steps: u32) -> Graph {
+        self.call(move |host| graph::step(host, steps))
     }
 
     // ---------- settings ----------

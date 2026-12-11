@@ -3,8 +3,9 @@
 //! `notes_core::vault::Effect`) with paths as text and places in UTF-16 units.
 //!
 //! Not every command of the core is one here. The agent's and the scripts' are none, and
-//! never will be: there is no way to say them from Swift. Those of the canvases, the bases
-//! and the graph come with the documents (N3 of IPHONEPLAN.md), those of git with git (N4).
+//! never will be: there is no way to say them from Swift. Those of git come with git (N4 of
+//! IPHONEPLAN.md). What is done to an open canvas or base is no command: `crate::canvas`,
+//! `crate::base`.
 use crate::offsets::byte_of;
 use crate::thread::Host;
 use notes_core::command::Command as CoreCommand;
@@ -143,8 +144,15 @@ pub enum Command {
     /// Follow a link: `Note`, `Note#Heading`, `Note#^block`, `#Heading`. Where it means no
     /// note, a note of that name is made.
     OpenLink { target: String },
+    /// Show the graph of the notes (`NotesApp::graph_step`), in a new tab or in the active one.
+    ShowGraph { new_tab: bool },
     /// A new note in this folder (empty: the vault's own).
     NewNote { folder: String },
+    /// A new canvas in the vault's own folder, shown in a tab (`NotesApp::canvas`).
+    NewCanvas,
+    /// A new base in this folder, shown in a tab (`NotesApp::base`); none: the folder of
+    /// the file shown.
+    NewBase { folder: Option<String> },
     /// A new folder in this one (empty: the vault's own).
     NewFolder { parent: String },
     NewTab,
@@ -166,6 +174,8 @@ pub enum Command {
     InsertText { rel: String, at: Option<u32>, text: String },
     /// Insert the template into the note shown, before line `at` (none: at the end).
     InsertTemplate { template: String, at: Option<u32> },
+    /// Insert a new base into the note shown, before line `at` (none: at the end).
+    InsertBase { at: Option<u32> },
     /// Append the file shown to this note, point links at it, and trash the file shown.
     MergeInto { target: String },
     /// Move what is selected of the note (`start` to `end`, in UTF-16 units of its text as
@@ -220,7 +230,11 @@ impl Command {
             Command::Open { rel: r, new_tab } => CoreCommand::Open { rel: rel(&r), new_tab },
             Command::OpenAt { rel: r, line: l, new_tab } => CoreCommand::OpenAt { rel: rel(&r), line: line(l), new_tab },
             Command::OpenLink { target } => CoreCommand::OpenLink(target),
+            Command::ShowGraph { new_tab } => CoreCommand::Show { tab: notes_core::workspace::Tab::Graph, new_tab },
             Command::NewNote { folder } => CoreCommand::NewNote(rel(&folder)),
+            Command::NewCanvas => CoreCommand::NewCanvas,
+            Command::NewBase { folder } => CoreCommand::NewBase(folder.as_deref().map(rel)),
+            Command::InsertBase { at } => CoreCommand::InsertBase { at: at.map(line) },
             Command::NewFolder { parent } => CoreCommand::NewFolder(rel(&parent)),
             Command::NewTab => CoreCommand::NewTab,
             Command::Daily => CoreCommand::Daily,
@@ -269,11 +283,14 @@ impl Command {
     }
 
     /// A command of the core's catalogue (`notes_core::command::catalogue`) as the app can
-    /// say it; none for one it cannot (the agent's, the scripts', and for now those of the
-    /// documents and of git).
+    /// say it; none for one it cannot (the agent's, the scripts', and for now those of git).
     pub(crate) fn listed(cmd: &CoreCommand) -> Option<Command> {
         Some(match cmd {
             CoreCommand::NewNote(folder) => Command::NewNote { folder: rel_str(folder) },
+            CoreCommand::NewCanvas => Command::NewCanvas,
+            CoreCommand::NewBase(folder) => Command::NewBase { folder: folder.as_deref().map(rel_str) },
+            CoreCommand::InsertBase { at } => Command::InsertBase { at: at.map(|l| l as u32) },
+            CoreCommand::Show { tab: notes_core::workspace::Tab::Graph, new_tab } => Command::ShowGraph { new_tab: *new_tab },
             CoreCommand::ToggleReading => Command::ToggleReading,
             CoreCommand::ToggleLiveSource => Command::ToggleLiveSource,
             CoreCommand::Daily => Command::Daily,
@@ -320,6 +337,13 @@ pub enum Effect {
     Conflict { rel: String },
     /// The note took the text its file holds now: an editor of it follows.
     NoteReloaded { rel: String },
+    /// The open canvas or base took what its file holds now, and the changes made here
+    /// are dropped: what is shown of it is asked for again (`NotesApp::canvas`,
+    /// `NotesApp::base`).
+    DocReloaded { rel: String },
+    /// The open canvases and bases at this path or inside it are gone from disk: nothing
+    /// more is held of them, and their tabs are gone.
+    DocGone { rel: String },
     /// A file that is no note, canvas or base changed on disk: what is shown of it is read
     /// anew.
     FileChanged { rel: String },
@@ -365,8 +389,11 @@ impl Effect {
             // the core acted on these already (it read the vault again, it shows the file):
             // `Rescanned`, `StopEditing` and the getters tell what came of it
             CoreEffect::Rescan | CoreEffect::Reread | CoreEffect::Created(_) | CoreEffect::Open { .. } => return None,
-            // of the open canvases and bases, which the app holds none of yet (N3)
-            CoreEffect::DocReloaded(_) | CoreEffect::Gone(_) | CoreEffect::Released(_) => return None,
+            CoreEffect::DocReloaded(rel) => Effect::DocReloaded { rel: r(rel) },
+            CoreEffect::Gone(rel) => Effect::DocGone { rel: r(rel) },
+            // a canvas no tab shows, held for an edit made from outside it and let go of
+            // now: the app showed nothing of it
+            CoreEffect::Released(_) => return None,
             // no git host is installed yet (N4)
             CoreEffect::GitProblem { .. } | CoreEffect::GitConflicts => return None,
         })

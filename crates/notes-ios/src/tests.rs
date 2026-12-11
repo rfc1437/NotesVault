@@ -10,6 +10,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+mod docs;
+
 /// How long a test waits for what the core's thread does by itself (a save that is due):
 /// far longer than it takes, so that a busy machine fails no test.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -338,12 +340,16 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     let left_out: Vec<&str> = notes_core::command::catalogue().into_iter().filter(|e| Command::listed(&e.command).is_none()).map(|e| e.name).collect();
     let (never, later): (Vec<&str>, Vec<&str>) = left_out.into_iter().partition(|name| name.starts_with("Scripts: ") || name.starts_with("Agent: ") || name.contains("agent") || *name == "Git: Suggest commit message");
     assert_eq!(never.len(), 12, "{never:?}");
-    // the documents (N3) and git (N4)
-    assert_eq!(later, ["Create new canvas", "Open graph view", "Bases: Create new base", "Bases: Insert new base", "Git: Show changes of current file", "Git: Initialise repository", "Git: Fetch", "Git: Pull", "Git: Push", "Git: Cancel", "Git: Sign out", "Git: Merge upstream", "Git: Mark file resolved", "Git: Mark file resolved (keep conflict markers)"]);
+    // git (N4)
+    assert_eq!(later, ["Git: Show changes of current file", "Git: Initialise repository", "Git: Fetch", "Git: Pull", "Git: Push", "Git: Cancel", "Git: Sign out", "Git: Merge upstream", "Git: Mark file resolved", "Git: Mark file resolved (keep conflict markers)"]);
     let run = Run::start("palette", &[("Note.md", "n\n")]);
     let names: Vec<String> = run.app.palette(String::new()).into_iter().map(|row| row.name).collect();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 15);
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.contains("Agent") && !n.contains("Script") && !n.contains("Git")), "{names:?}");
+    // those of the documents are there, and run as they are listed
+    for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
+        assert!(run.app.palette(name.into()).iter().any(|row| row.name == name && row.command == command), "{name}");
+    }
     // each runs as it is listed
     for row in run.app.palette("toggle reading".into()).into_iter().take(1) {
         run.app.run(row.command);
