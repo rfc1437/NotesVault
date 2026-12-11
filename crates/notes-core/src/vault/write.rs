@@ -309,10 +309,18 @@ impl Vault {
     /// edited all the same: `watch_error` says why changes made by other programs do not show
     /// up, and how they are read.
     pub fn watch_folder(&mut self, dir: &Path, wake: impl Fn() + Send + 'static) {
+        self.unwatched = false;
         (self.watch, self.watch_error) = match Watch::new(dir, wake) {
             Ok(w) => (Some(w), None),
             Err(e) => (None, Some(crate::i18n::tr("Changes made by other programs do not show up in this vault: the folder could not be watched ({}). View > Force Reload reads the vault again.").replace("{}", &e.to_string()))),
         };
+    }
+
+    /// The vault that is being opened is watched by nothing, as its frontend wants it
+    /// (`Core::watch`): no watcher is asked for and nothing is amiss (`watch_error`). What
+    /// the vault writes itself is told in the watcher's place (`stirred`).
+    pub(super) fn leave_unwatched(&mut self) {
+        (self.watch, self.watch_error, self.unwatched) = (None, None, true);
     }
 
     /// The note at `rel` holds `text` now, typed here: pending until it is saved. A note
@@ -536,6 +544,7 @@ impl Vault {
                 return false;
             }
         }
+        self.wrote();
         fx.push(Effect::Written(rel.to_path_buf())); // the save that failed went through now
         if let Some(k) = self.known.get_mut(rel) {
             *k = text.to_string();
@@ -547,6 +556,9 @@ impl Vault {
             // (a saved .base or canvas gets its row anew when the watcher reports the write:
             // see `outside_change`)
             self.edited(rel);
+        } else if self.watch.is_none() {
+            // (no report will come: what it would have brought for this file is done here)
+            self.file_changed();
         }
         true
     }

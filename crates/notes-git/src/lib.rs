@@ -52,6 +52,9 @@ pub struct Git {
     /// the folders of the repository that are not below the vault's (`repo::state`): what
     /// changes there is a change like one below the vault's
     outside: Vec<Outside>,
+    /// the frontend has the folders of its vaults watched by nothing (`Core::watch`, as it
+    /// was at the last frame): none of `outside` is watched either
+    unwatched: bool,
     /// the commit that is checked out, as the repository was read last (`repo::Read::head`)
     head: Option<String>,
     /// the history of a file that a panel asked for (`Host::follow`), as far as it is read
@@ -367,7 +370,7 @@ impl Git {
         }
         match done {
             // (not what was read for a vault that was left meanwhile)
-            Done::Status { visit, read: repo::Read { state, watch, head, passing }, .. } if visit == self.visit => {
+            Done::Status { visit, read: repo::Read { state, watch: dirs, head, passing }, .. } if visit == self.visit => {
                 self.readings += 1;
                 // The repository is there, and reading it failed in passing (a file was
                 // being written while it was read): what is known of it stays known —
@@ -395,8 +398,10 @@ impl Git {
                     (held.stale, held.stamp) = (true, self.asked);
                     self.rev += 1;
                 }
-                if !self.outside.iter().map(|o| &o.dir).eq(&watch) {
-                    self.outside = watch.into_iter().map(|dir| Outside { watch: Watch::new(&dir, wake).ok(), dir }).collect();
+                // (nothing is watched where the frontend has no folder watched: what the
+                // vault writes itself is followed all the same, `Vault::stirred`)
+                if !self.unwatched && !self.outside.iter().map(|o| &o.dir).eq(&dirs) {
+                    self.outside = dirs.into_iter().map(|dir| Outside { watch: Watch::new(&dir, wake).ok(), dir }).collect();
                     // What changed in those folders between that reading and the watch
                     // on them no report tells (another branch with the same files
                     // changes nothing else): read once more, with the watch in place.
@@ -734,6 +739,7 @@ impl Git {
 impl Host for Git {
     fn pump(&mut self, core: &mut Core, now: Instant, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
         let folder = core.vault.folder().map(Path::to_path_buf);
+        self.unwatched = !core.watch;
         let stirred = std::mem::replace(&mut self.stirred, core.vault.stirred()) != core.vault.stirred();
         let stirred = self.stirred_outside() || stirred;
         if folder != self.folder {

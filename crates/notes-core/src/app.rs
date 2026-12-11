@@ -38,6 +38,11 @@ pub struct Core {
     pub store: Option<Store>,
     /// called on the watcher thread when the vault changed on disk: wakes the frontend
     pub wake: fn(),
+    /// The folder of a vault is watched from when it is opened, for what other programs
+    /// change in it (`Vault::watch_folder`). A frontend on a system where nothing but itself
+    /// writes there sets this to false before it opens a vault: no watcher is asked for,
+    /// and what the vault writes itself is told in its place (`Vault::stirred`).
+    pub watch: bool,
     /// another vault was opened in this call: the frontend shows nothing more of the last one
     /// (`Effect::Opened`), so what it shows elsewhere keeps nothing open
     fresh: bool,
@@ -117,7 +122,7 @@ pub struct Ended {
 
 impl Default for Core {
     fn default() -> Self {
-        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, fresh: false, settings_error: None, scripts: None, agent: None, git: None, shown: None }
+        Core { vault: Vault::default(), ws: Workspace::default(), vaults: vec![], sessions: HashMap::new(), workspaces: BTreeMap::new(), workspace: String::new(), stored: Settings::default(), store: None, wake: || {}, watch: true, fresh: false, settings_error: None, scripts: None, agent: None, git: None, shown: None }
     }
 }
 
@@ -750,7 +755,7 @@ impl Core {
             }
             Command::Reload => {
                 // a vault that could not be watched gets its watcher now, if the system allows
-                if let (false, Some(v)) = (self.vault.is_watched(), self.vault.folder().map(Path::to_path_buf)) {
+                if let (true, false, Some(v)) = (self.watch, self.vault.is_watched(), self.vault.folder().map(Path::to_path_buf)) {
                     self.vault.watch_folder(&v, self.wake);
                 }
                 // Rescan checks every cached base and canvas against disk, preserving its editor.
@@ -958,7 +963,7 @@ impl Core {
             let left = self.vault.key();
             self.vault.config.keep(&mut self.stored, Some(&left));
         }
-        let (opened, fx) = self.vault.open_in(root, folder, self.wake, docs);
+        let (opened, fx) = self.vault.open_in(root, folder, self.watch.then_some(self.wake), docs);
         self.settle_into(fx, docs, out);
         if opened {
             let entered = self.vault.key();

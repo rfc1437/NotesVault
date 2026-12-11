@@ -416,3 +416,29 @@ fn a_command_writes_a_canvas_or_base_only_over_what_it_read() {
     let (written, fx) = v.replace(b, "views: [mine]\n", &read, &mut ());
     assert!(written && fx.contains(&Effect::Written(b.into())) && disk(&dir, b) == "views: [mine]\n", "{fx:?}");
 }
+
+/// A canvas saved in a vault that nothing watches is listed by Bases with the size it has
+/// now: no report comes that would have its row read again, so the save does it. The same
+/// for an attachment made there: it is listed at once.
+#[test]
+fn an_unwatched_vault_knows_what_its_own_writes_changed() {
+    let dir = Dir::new("w-unwatched-rows", &[("C.canvas", ""), ("N.md", "n")]);
+    let outside = Dir::new("w-unwatched-src", &[("photo.png", "p")]);
+    let mut v = dir.open();
+    v.leave_unwatched();
+    let c = Path::new("C.canvas");
+    let mut shown = Shown::default();
+    shown.open_in(&mut v, c);
+    let size = |v: &Vault, rel: &str| v.base_index().rows.iter().find(|r| r.rel == Path::new(rel)).map(|r| r.size);
+    assert_eq!(size(&v, "C.canvas"), Some(0.0), "the index is made");
+    shown.0.get_mut(c).unwrap().0 = card("typed");
+    v.edit_doc(c);
+    assert_eq!(v.flush(&mut shown), [Effect::Written(c.into())]);
+    assert_eq!(size(&v, "C.canvas"), Some(card("typed").len() as f64));
+
+    let (at, fx) = v.import_file(&outside.0.join("photo.png"));
+    assert!(fx.is_empty() && at.as_deref() == Some(Path::new("photo.png")), "{fx:?}");
+    assert!(v.files.contains(&"photo.png".into()) && size(&v, "photo.png") == Some(1.0));
+    let (at, fx) = v.save_pasted(|| Ok(b"png".to_vec()));
+    assert!(fx.is_empty() && at.as_ref().is_some_and(|at| v.files.contains(at)), "{fx:?}");
+}

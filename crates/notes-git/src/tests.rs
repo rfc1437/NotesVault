@@ -3304,6 +3304,76 @@ fn a_pull_fetches_and_merges() {
     assert!(app.state().repo().unwrap().merging && std::fs::read_to_string(dir.join("Note.md")).unwrap().contains(">>>>>>> origin/trunk"));
 }
 
+/// A vault whose folder nothing watches, as its frontend chose (`Core::watch`): no report
+/// of the system comes. The files a pull wrote are read into the vault all the same
+/// (`Effect::Rescanned`), and what the vault saves itself is followed by a reading of the
+/// repository as a report would be (`Vault::stirred`), with nothing else asking for one.
+#[test]
+fn an_unwatched_vault_follows_a_pull_and_its_own_saves() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("unwatched");
+    app.core.watch = false;
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    commit(&repo);
+    let bare = remote(&app, &repo, "Remote.git");
+    assert_eq!(changes(&app.read(&dir)), []);
+    assert!(!app.core.vault.is_watched() && app.core.vault.watch_error().is_none());
+    assert!(matches!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { .. }));
+
+    // a pull that wrote files: the vault is read again
+    pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n")), ("Brought.md", Some("# Brought\n"))]);
+    assert_eq!(app.run(Command::GitPull), [""; 0]);
+    let (before, mut fx) = (app.git().readings, vec![]);
+    while app.core.git_doing().is_some() || app.git().readings == before {
+        app.woken();
+        fx.extend(app.frame_at(Instant::now()));
+    }
+    assert!(matches!(app.outcome(), Outcome::FastForwarded { .. }), "{:?}", app.outcome());
+    assert!(fx.contains(&Effect::Rescanned), "{fx:?}");
+    assert_eq!(app.core.vault.note(Path::new("Note.md")).map(|note| note.text.as_str()), Some("# Note\n\ntheirs\n"));
+    assert!(app.core.vault.note(Path::new("Brought.md")).is_some());
+    assert_eq!(changes(app.state()), []);
+
+    // a save: the repository is read again once it has settled, and tells the file as changed
+    assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped\n".into() }), [""; 0]);
+    let start = Instant::now();
+    app.frame_at(start);
+    assert_eq!(app.git().due, None, "nothing is on disk yet");
+    app.core.flush(&mut ());
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\ntyped\n");
+    app.frame_at(start);
+    assert_eq!((app.git().due, changes(app.state())), (Some(start + SETTLE), vec![]), "not read before it has settled");
+    app.frame_at(start + SETTLE);
+    assert_eq!(changes(&app.settle()), [("Note.md".to_string(), Kind::Modified)]);
+}
+
+/// The same where the repository is a folder above the vault's: its own folder is watched
+/// by nothing either (the frontend chose so for all of them), and a save in the vault is
+/// followed by a reading all the same.
+#[test]
+fn an_unwatched_vault_below_a_repository_follows_its_own_saves() {
+    use notes_core::command::Command;
+    let mut app = App::new("unwatched-below");
+    app.core.watch = false;
+    let dir = app.vault("Work/Notes/V");
+    let repo = app.init("Work");
+    commit(&repo);
+    assert_eq!(changes(&app.read(&dir)), []);
+    assert!(app.git().outside.is_empty() && !app.core.vault.is_watched(), "nothing is watched");
+
+    assert_eq!(app.run(Command::SetText { rel: "Note.md".into(), text: "# Note\n\ntyped\n".into() }), [""; 0]);
+    app.core.flush(&mut ());
+    let start = Instant::now();
+    app.frame_at(start);
+    assert_eq!((app.git().due, changes(app.state())), (Some(start + SETTLE), vec![]), "not read before it has settled");
+    app.frame_at(start + SETTLE);
+    assert_eq!(changes(&app.settle()), [("Note.md".to_string(), Kind::Modified)]);
+    assert!(app.git().outside.is_empty());
+}
+
 /// While something is fetched, the repository is read all the same (on another thread),
 /// and nothing else is asked of the remote beside it. Given up, a fetch leaves the
 /// repository as it was, a pull merges nothing, and a push sends nothing.

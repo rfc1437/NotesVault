@@ -216,6 +216,9 @@ pub struct Vault {
     watch_error: Option<String>,
     /// how often something below the vault folder was reported as changed (`stirred`)
     stirred: u64,
+    /// the frontend has the folder of its vaults watched by nothing (`Core::watch`): what the
+    /// vault writes itself is counted as a report (`wrote`)
+    unwatched: bool,
     /// the text last written per file, and when: our own changes are not outside changes
     written: HashMap<PathBuf, (String, Instant)>,
     /// open canvases and bases as last read from or written to disk
@@ -289,6 +292,7 @@ impl Default for Vault {
             watch: None,
             watch_error: None,
             stirred: 0,
+            unwatched: false,
             written: HashMap::new(),
             known: HashMap::new(),
             seen: HashMap::new(),
@@ -381,8 +385,18 @@ impl Vault {
     /// the system (taken in once a frame, `take_changes`): a file of the vault, a hidden one,
     /// or what is below `.git`. For what follows the folder as a whole and not its single
     /// files (`crate::git::Host`): it reads again when this is another number than before.
+    ///
+    /// Where the frontend has nothing watch the folder (`Core::watch`), no report comes: the
+    /// number is another one after each file the vault itself wrote, moved or made (`wrote`).
     pub fn stirred(&self) -> u64 {
         self.stirred
+    }
+
+    /// The vault changed something below its folder itself (a save, a new file, a move, a
+    /// file put into the trash). Where the system reports that, the report tells it
+    /// (`take_changes`); where nothing is to watch the folder, this does.
+    pub(super) fn wrote(&mut self) {
+        self.stirred += u64::from(self.unwatched);
     }
 
     /// As if the system had reported a change below the vault folder (`stirred`).

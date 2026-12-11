@@ -142,6 +142,7 @@ impl Vault {
             fx.push(failed("“{}” could not be created.", rel, e));
             return fx;
         }
+        self.wrote();
         self.refresh_into(docs, &mut fx);
         fx.push(Effect::Created(rel.to_path_buf()));
         fx
@@ -188,6 +189,7 @@ impl Vault {
         let Some(v) = self.dir() else { return (None, fx) };
         let rel = self.unique(parent, "Untitled folder", "");
         let _ = fs::create_dir_all(v.join(&rel));
+        self.wrote();
         self.refresh_into(docs, &mut fx);
         (Some(rel), fx)
     }
@@ -317,6 +319,7 @@ impl Vault {
             fx.push(failed("“{}” could not be written, so nothing was changed.", &new_rel, e));
             return (None, fx);
         }
+        self.wrote();
         // The new note is listed first: what a link must say to mean it and no other file is
         // asked of the lists it stands in (`note_link`).
         fx.push(Effect::StopEditing);
@@ -408,6 +411,7 @@ impl Vault {
             fx.push(failed("“{}” could not be moved.", from, e));
             return fx;
         }
+        self.wrote();
         #[cfg(any(test, feature = "test-hooks"))]
         if let Some(write) = crate::test_hooks::AFTER_RENAME.take() {
             write(&v);
@@ -649,6 +653,7 @@ impl Vault {
                 }
             }
         };
+        self.wrote();
         // Undo in a base must not reach a file that stands at this path from now on, and be
         // it there before the vault is read again: that is another note.
         fx.push(Effect::Trashed(rel.clone()));
@@ -657,6 +662,16 @@ impl Vault {
             interrupt(&dest);
         }
         Some(dest)
+    }
+
+    /// A file was made in the vault that its lists do not have yet (an attachment). Where the
+    /// folder is watched, the report of it has the vault read again; where it is not, it is
+    /// read here.
+    fn made_unlisted(&mut self) {
+        self.wrote();
+        if self.watch.is_none() {
+            self.rescan();
+        }
     }
 
     /// The folder for new attachments as the settings name it (`Config::attach_folder`),
@@ -702,7 +717,10 @@ impl Vault {
             }
         });
         match saved {
-            Ok(rel) => (Some(rel), vec![]),
+            Ok(rel) => {
+                self.made_unlisted();
+                (Some(rel), vec![])
+            }
             Err(e) => (None, vec![Effect::Error { msg: format!("{} ({e})", tr("The pasted picture could not be saved.")), file: None }]),
         }
     }
@@ -711,6 +729,15 @@ impl Vault {
     /// first name that is free there. When it cannot be done the user is told, and nothing of
     /// it is left.
     pub fn import_file(&mut self, src: &Path) -> (Option<PathBuf>, Vec<Effect>) {
+        let copied = self.copy_in(src);
+        if copied.0.is_some() {
+            self.made_unlisted();
+        }
+        copied
+    }
+
+    /// The copy of `import_file`, which no list of the vault has yet.
+    fn copy_in(&mut self, src: &Path) -> (Option<PathBuf>, Vec<Effect>) {
         let Some(v) = self.dir() else { return (None, vec![]) };
         let Some(name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else { return (None, vec![]) };
         let (stem, ext) = match name.rsplit_once('.') {
@@ -731,8 +758,9 @@ impl Vault {
     /// Insert ▸ Attachment, once the file is picked: a copy of it in the vault (`import_file`),
     /// listed. The embed that shows it, for the editor to insert.
     pub fn attach(&mut self, picked: &Path, docs: &mut dyn Docs) -> (Option<String>, Vec<Effect>) {
-        let (rel, mut fx) = self.import_file(picked);
+        let (rel, mut fx) = self.copy_in(picked);
         let Some(rel) = rel else { return (None, fx) };
+        self.wrote();
         self.refresh_into(docs, &mut fx);
         (Some(format!("![[{}]]", self.link_to(&rel))), fx)
     }

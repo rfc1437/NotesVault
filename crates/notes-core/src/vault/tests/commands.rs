@@ -535,3 +535,80 @@ fn a_merge_takes_markdown_links_along() {
     assert_eq!(disk(&dir, "L.md"), "[src](B/Dst.md)");
     forget_snapshots(&v);
 }
+
+/// Each kind of write the vault makes itself, one after the other: `Vault::stirred` after each.
+fn own_writes(v: &mut Vault, outside: &Dir) -> Vec<u64> {
+    let docs = &mut ();
+    let mut told = vec![v.stirred()];
+    let mut step = |v: &mut Vault, fx: Vec<Effect>| {
+        assert!(errors(&fx).is_empty(), "{fx:?}");
+        told.push(v.stirred());
+    };
+    // a save
+    v.set_text(Path::new("N.md"), "one two three".into());
+    let fx = v.flush(docs);
+    step(v, fx);
+    // a new note, a new folder
+    let fx = v.new_note(Path::new(""), docs);
+    step(v, fx);
+    let (_, fx) = v.new_folder(Path::new(""), docs);
+    step(v, fx);
+    // a rename, a move
+    let fx = v.rename(Path::new("Untitled.md"), "Named", docs);
+    step(v, fx);
+    let fx = v.move_path(Path::new("Named.md"), Path::new("Box"), docs);
+    step(v, fx);
+    // the trash
+    let fx = v.trash(Path::new("Box/Named.md"), docs);
+    step(v, fx);
+    // a selection that becomes a note, a merge
+    let (_, fx) = v.extract(Path::new("N.md"), (4, 7), docs);
+    step(v, fx);
+    let fx = v.merge_into(Path::new("A.md"), Path::new("B.md"), docs);
+    step(v, fx);
+    // an attachment, a pasted picture
+    let (_, fx) = v.attach(&outside.0.join("photo.png"), docs);
+    step(v, fx);
+    at_noon();
+    let (_, fx) = v.save_pasted(|| Ok(b"png".to_vec()));
+    TEST_NOW.with(|n| *n.borrow_mut() = None);
+    step(v, fx);
+    told
+}
+
+/// A vault whose folder nothing is to watch tells of each file it wrote, moved or made
+/// itself (`Vault::stirred`), as the watcher would: what reads the folder as a whole (git)
+/// reads it again. Where the folder is watched, or could not be, nothing is told here: the
+/// reports of the system are all that counts, as before.
+#[test]
+fn an_unwatched_vault_tells_of_its_own_writes() {
+    let files = [("N.md", "n"), ("A.md", "a"), ("B.md", "b"), ("Box/keep.md", "")];
+    let outside = Dir::new("c-stir-src", &[("photo.png", "p")]);
+    let dir = Dir::new("c-stir", &files);
+    let mut v = opened(&dir);
+    v.leave_unwatched();
+    assert!(!v.is_watched() && v.watch_error().is_none());
+    let told = own_writes(&mut v, &outside);
+    assert_eq!(told.len(), 11);
+    assert!(told.windows(2).all(|w| w[0] < w[1]), "each write is told: {told:?}");
+    // nothing was written: nothing is told
+    let before = v.stirred();
+    assert!(v.flush(&mut ()).is_empty());
+    assert_eq!(errors(&v.create(Path::new("N.md"), "taken", &mut ())).len(), 1);
+    assert_eq!(v.stirred(), before);
+    // a folder that is watched from now on: its reports alone count again
+    v.watch_folder(&dir.0, || {});
+    let fx = v.new_note(Path::new(""), &mut ());
+    assert!(errors(&fx).is_empty() && v.stirred() == before, "{fx:?}");
+    forget_snapshots(&v);
+
+    // one that could not be watched: as before, nothing is told of its own writes
+    let dir = Dir::new("c-stir-denied", &files);
+    let mut v = opened(&dir);
+    crate::test_hooks::DENY_WATCH.set(true);
+    v.watch_folder(&dir.0, || {});
+    crate::test_hooks::DENY_WATCH.set(false);
+    assert!(!v.is_watched() && v.watch_error().is_some());
+    assert_eq!(own_writes(&mut v, &outside), [0; 11]);
+    forget_snapshots(&v);
+}

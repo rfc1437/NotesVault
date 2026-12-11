@@ -1411,3 +1411,35 @@ fn a_save_fails_while_another_program_holds_the_lock_and_the_next_one_writes() {
     assert!(s.smart_quotes, "our preference");
     assert!(s.smart_dashes && s.workspaces.contains_key("Theirs"), "what the other program saved meanwhile is lost: {s:?}");
 }
+
+/// A frontend that has nothing watch its vaults (`Core::watch`) gets a vault without a
+/// watcher and with nothing amiss, also after Force Reload; what the vault writes itself is
+/// told in the watcher's place (`Vault::stirred`). Left as it is, a vault is watched.
+#[test]
+fn a_vault_is_watched_unless_the_frontend_says_otherwise() {
+    let dir = Dir::new("unwatched");
+    let docs = &mut ();
+    let v = dir.0.join("V");
+    fs::create_dir_all(&v).unwrap();
+    fs::write(v.join("A.md"), "a").unwrap();
+
+    let mut core = Core::default();
+    assert!(core.watch);
+    assert!(core.open_vault(v.clone(), docs).0);
+    assert!(core.vault.is_watched() && core.vault.watch_error().is_none());
+
+    let mut core = Core { watch: false, ..Core::default() };
+    assert!(core.open_vault(v.clone(), docs).0);
+    assert!(!core.vault.is_watched() && core.vault.watch_error().is_none());
+    core.run(Command::Reload, docs);
+    assert!(!core.vault.is_watched() && core.vault.watch_error().is_none(), "a reload asks for no watcher either");
+    let before = core.vault.stirred();
+    core.run(Command::SetText { rel: "A.md".into(), text: "typed".into() }, docs);
+    assert_eq!(core.vault.stirred(), before, "nothing is on disk yet");
+    core.flush(docs);
+    assert_eq!(read(&v, "A.md"), "typed");
+    assert!(core.vault.stirred() > before);
+    let before = core.vault.stirred();
+    core.run(Command::NewNote(PathBuf::new()), docs);
+    assert!(core.vault.stirred() > before);
+}

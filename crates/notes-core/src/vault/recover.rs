@@ -443,13 +443,14 @@ impl Vault {
     /// (`folder`).
     pub fn open_folder(&mut self, dir: PathBuf, wake: impl Fn() + Send + 'static, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
         let folder = crate::vaults::real(&dir).unwrap_or_else(|| dir.clone());
-        self.open_in(dir, folder, wake, docs)
+        self.open_in(dir, folder, Some(wake), docs)
     }
 
     /// `open_folder`, of the vault kept under the path `root` in the folder `folder`, which
     /// the caller found `root` to lead to (`Core::enter`: what it decided about the vault, it
-    /// decided about that folder).
-    pub(crate) fn open_in(&mut self, root: PathBuf, folder: PathBuf, wake: impl Fn() + Send + 'static, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
+    /// decided about that folder). Without a `wake` the folder is watched by nothing, as the
+    /// frontend chose (`Core::watch`, `leave_unwatched`).
+    pub(crate) fn open_in(&mut self, root: PathBuf, folder: PathBuf, wake: Option<impl Fn() + Send + 'static>, docs: &mut dyn Docs) -> (bool, Vec<Effect>) {
         let mut fx = vec![];
         if let Err(e) = fs::read_dir(&folder) {
             fx.push(Effect::Error { msg: format!("{} ({e})", tr("“{}” could not be opened as a vault.").replace("{}", &root.display().to_string())), file: None });
@@ -463,7 +464,10 @@ impl Vault {
             // at the folder stays as it is, and is the note that opens
             let _ = write_new(&folder.join("Welcome.md"), crate::demo::WELCOME.as_bytes());
         }
-        self.watch_folder(&folder, wake);
+        match wake {
+            Some(wake) => self.watch_folder(&folder, wake),
+            None => self.leave_unwatched(),
+        }
         self.reset_in(root, folder);
         // by relative path: another vault's "List.base" is another file
         docs.clear();
@@ -568,7 +572,7 @@ impl Vault {
             sync(&at);
         }
         match publish(&at, &t, Some(&|disk: &str| Some(disk) == old_target.as_deref()), true) {
-            Published::Done => {}
+            Published::Done => self.wrote(),
             Published::Changed => {
                 let why = tr("“{}” was changed by another program").replace("{}", &rel_str(&target));
                 self.refresh_into(docs, &mut fx);
@@ -587,6 +591,7 @@ impl Vault {
         if self.trash_into(&cur, docs, &mut fx).is_none() {
             if let Some(old) = old_target
                 && matches!(publish(&at, &old, Some(&|disk: &str| disk == t), true), Published::Done) {
+                    self.wrote();
                     self.reload_note_into(&target, old, &mut fx);
                 }
             self.refresh_into(docs, &mut fx);
