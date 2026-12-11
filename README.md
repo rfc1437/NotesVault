@@ -286,6 +286,9 @@ You need a recent Rust toolchain (edition 2024; the script runner's interpreter 
 - `crates/notes-script-runner`: the `notes-vault-script` program, which runs one script in
   the sandbox (Monty is linked into this program alone). The frontends start it from the
   folder their own program is in, so the three programs are shipped together.
+- `crates/notes-ios`: what the app for iPhone and iPad calls (UniFFI), and `apple/`, that
+  app. In the making ([IPHONEPLAN.md](IPHONEPLAN.md)); see [below](#iphone-and-ipad).
+  A workspace member that `cargo build` does not make.
 
 The terminal's editor is a fork of the `edtui` crate in `vendor/edtui` (word wrap, more
 of vim), used through `[patch.crates-io]`; it is not a workspace member, its own tests run with
@@ -311,6 +314,26 @@ cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 `cargo run` builds only the program it starts. Scripts need `notes-vault-script` next to it:
 run `cargo build` (with the same profile) once, and again after changing
 `crates/notes-script-runner` or `crates/notes-script`.
+
+### iPhone and iPad
+
+In the making, by [IPHONEPLAN.md](IPHONEPLAN.md): so far an app that shows one word from the
+core. It needs Xcode with an iOS simulator, [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+(`brew install xcodegen`) and the Rust targets (`rustup target add`): `aarch64-apple-ios`
+for a device, and for the simulator `aarch64-apple-ios-sim` on a Mac with Apple silicon,
+`x86_64-apple-ios` on one with an Intel processor.
+
+```sh
+apple/sim.bash                  # generate the project, build, run the tests in an iPhone and an iPad simulator
+apple/generate_bindings.bash    # after a change to the interface of crates/notes-ios: write apple/Generated again (committed)
+cd apple && xcodegen generate && xcodebuild build -project NotesVault.xcodeproj -scheme NotesVault \
+    -configuration Release -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO   # the build for a device, unsigned
+```
+
+`apple/project.yml` is the project (the `.xcodeproj` is written from it and not kept);
+`apple/build_rust_core.bash` builds `crates/notes-ios` as a static library before Xcode
+compiles the Swift code. The first build takes minutes: OpenSSL is built from source for the
+crates that ask for it on iOS.
 
 On Linux the window needs a C toolchain and a few libraries to build; on Ubuntu 24.04:
 `sudo apt install build-essential pkg-config libasound2-dev libwayland-dev libxkbcommon-dev
@@ -444,6 +467,8 @@ makes from it:
 | `src/scripts.rs` | the script editor and the output tab of the window |
 | `crates/notes-agent/` | the agent: `turn.rs` a turn on its thread, `tools.rs` what the model can ask of the vault, `allow.rs` what it may change, `skills.rs` and `skills/` its skills, `http.rs` how its requests travel, `stub.rs` an endpoint for tests |
 | `src/agent.rs` | the agent's panel and its settings page in the window |
+| `crates/notes-ios/` | the interface of the iPhone and iPad app to the Rust crates (UniFFI) |
+| `apple/` | the iPhone and iPad app: `project.yml` (XcodeGen), `Sources/` (Swift), `Generated/` (written by UniFFI), `Tests/`, `sim.bash` |
 | `vendor/edtui/` | the terminal's editor: a fork of edtui 0.11.9 kept here (MIT) |
 | `vendor/libgit2-sys/` | libgit2 and its Rust binding: libgit2-sys 0.18.8 with libgit2 1.9.7, one build change for Windows (third-party) |
 | `packaging/` | icon and the macOS, Windows and Linux release scripts |

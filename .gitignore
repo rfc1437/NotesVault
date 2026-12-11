@@ -14,3 +14,8 @@ Thumbs.db
 
 # Release output (packaging/release-macos.sh, packaging/release-windows.ps1, packaging/release-linux.sh)
 /dist/
+
+# The iPhone and iPad app: the project XcodeGen writes from apple/project.yml, and what
+# apple/sim.bash builds (Xcode's derived data, with cargo's target folder in it)
+/apple/NotesVault.xcodeproj/
+/apple/build/

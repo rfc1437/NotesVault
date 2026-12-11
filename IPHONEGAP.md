@@ -4,16 +4,19 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: nothing is built yet.** Every row below is what the plan decides, not what an
-> app was seen to do. Each phase of the plan replaces the rows it touches with what the app
-> does, checked by running it, and moves the area from *Planned* to *Built*.
+> **Status: the build stands, the app does not yet.** The app that is built (N1 of the plan)
+> shows one word from the core, in the iPhone and iPad simulator (`apple/sim.bash`); nothing
+> of a vault. Every row below is what the plan decides, not what an app was seen to do. Each
+> phase of the plan replaces the rows it touches with what the app does, checked by running
+> it, and moves the area from *Planned* to *Built*.
 
 **Supported** works as in the window. **Different** works, but in another way: the row says
 how. **Not supported** is not there: the row says what is shown instead and why.
 
 ## Built
 
-Nothing yet.
+Nothing of a vault yet. The app links the core and git (libgit2 over the system's
+SecureTransport) and runs in the simulator; it was built for a device, not run on one.
 
 ## Planned
 

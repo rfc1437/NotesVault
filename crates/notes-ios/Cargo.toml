@@ -1,0 +1,35 @@
+[package]
+name = "notes-ios"
+version = "0.4.2"
+edition = "2024"
+description = "What the iPhone and iPad app of Notes Vault calls: the core, its content and git behind one UniFFI interface"
+license = "MIT"
+publish = false
+
+[lib]
+name = "notes_ios"
+# (the static library is what the app links, `apple/build_rust_core.bash`; the `lib` is for
+# the tests on the host and for the program below)
+crate-type = ["staticlib", "lib"]
+
+[features]
+# The program that writes the Swift side (`apple/generate_bindings.bash`). Not part of the
+# library the app links.
+bindgen = ["uniffi/cli", "dep:uniffi_bindgen"]
+
+[lints]
+workspace = true
+
+[dependencies]
+notes-core.workspace = true
+# git for the vault, linked into the app as on the desktop
+notes-git.workspace = true
+# The interface to Swift, from the attributes in the code (no UDL file). Pinned exactly, as
+# the generator below: what is generated under `apple/Generated` and what is linked check
+# each other's version when the app starts.
+uniffi = "=0.32.2"
+uniffi_bindgen = { version = "=0.32.2", optional = true }
+
+[[bin]]
+name = "uniffi-bindgen"
+required-features = ["bindgen"]

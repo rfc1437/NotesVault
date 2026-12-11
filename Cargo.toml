@@ -73,13 +73,15 @@ opt-level = 3
 winresource = "0.1.34"
 
 [workspace]
-members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git"]
+members = ["crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git", "crates/notes-ios"]
 # the patched editor (`[patch.crates-io]` below) is third-party code kept in the repo, not ours
 exclude = ["vendor/edtui", "vendor/libgit2-sys"]
 # `cargo build` makes all three programs (the window's, `notes-vault-tui`, and
 # `notes-vault-script`, which runs the scripts of a vault for both), `cargo test` tests all
 # eight crates; `cargo run` starts the window (`default-run`), which finds the script runner
-# next to itself once `cargo build` made it
+# next to itself once `cargo build` made it. `crates/notes-ios` (what the iPhone and iPad
+# app links, `apple/`) is a member that is not among them: a desktop `cargo build` does not
+# make it, `--workspace` (clippy, the tests) covers it on the host.
 default-members = [".", "crates/notes-content", "crates/notes-core", "crates/notes-tui", "crates/notes-script", "crates/notes-script-runner", "crates/notes-agent", "crates/notes-git"]
 
 # Clippy's findings are errors, not warnings, in all of them (`[lints] workspace = true`);

@@ -1,0 +1,72 @@
+name: NotesVault
+options:
+  bundleIdPrefix: de.rfc1437
+settings:
+  ENABLE_USER_SCRIPT_SANDBOXING: NO
+  SWIFT_VERSION: "5.0"
+  CODE_SIGN_STYLE: Automatic
+  MARKETING_VERSION: "0.4.2"
+  CURRENT_PROJECT_VERSION: "1"
+targets:
+  NotesVault:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: de.rfc1437.notesvault
+      TARGETED_DEVICE_FAMILY: "1,2"
+      SWIFT_OBJC_BRIDGING_HEADER: NotesVault-Bridging-Header.h
+      LIBRARY_SEARCH_PATHS: "$(inherited) $(DERIVED_FILE_DIR)/rust"
+      # the Rust library, and what of the system it and the C code in it (libgit2) call
+      OTHER_LDFLAGS: "$(inherited) -lnotes_ios -lz -liconv -framework Security -framework CoreFoundation"
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Notes Vault
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        # the vaults are folders in Documents, shown in the Files app
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    sources:
+      - Sources/App
+      - Generated/notes_ios.swift
+    preBuildScripts:
+      - name: Build Rust core
+        basedOnDependencyAnalysis: false
+        script: |
+          ./build_rust_core.bash
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/rust/libnotes_ios.a
+  NotesVaultUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: de.rfc1437.notesvault.uitests
+      GENERATE_INFOPLIST_FILE: YES
+      TEST_TARGET_NAME: NotesVault
+    sources:
+      - Tests/UI
+    dependencies:
+      - target: NotesVault
+schemes:
+  NotesVault:
+    build:
+      targets:
+        NotesVault: all
+        NotesVaultUITests: [test]
+    test:
+      targets:
+        - NotesVaultUITests
