@@ -1,10 +1,74 @@
 //! A view of a base as text: the rows `run` computes (filtered, sorted, grouped, limited,
 //! with their formulas and summaries), each cell as the text the window's views show in it
 //! (`fmt_value`) and the file it leads to. For a frontend that draws no cells of its own
-//! (the terminal), and for what the window exports (Markdown, CSV).
+//! (the terminal), and for what the window exports (Markdown, CSV). And what the layouts
+//! that are no table show beside the cells: the cover of a card, the column of a kanban a
+//! card is in and what moving it to another does to its note, the line of a list.
 use super::expr::{Index, Value, display};
+use super::shown::Out;
 use super::{Base, Results, View, note_key, run};
 use std::path::PathBuf;
+
+/// What a card shows above its text, of the property its view names as `image`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cover {
+    /// a color (`#rrggbb`), as red, green and blue
+    Color([u8; 3]),
+    /// a picture of the vault, by its path as the system has it
+    File(PathBuf),
+    /// a picture on the web
+    Url(String),
+    /// the property is nothing of these for this row: the place stays empty
+    Blank,
+}
+
+/// The cover of the card of a row (of the index) in `view`: an attachment that is linked or
+/// named, a web address, or a color. `None` where the view shows no covers.
+pub fn cover(base: &Base, view: &View, ix: &Index, row: usize) -> Option<Cover> {
+    let v = super::map::value_of(base, ix, row, view.image.as_ref()?);
+    let text = display(ix, &v);
+    if let Some(hex) = text.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Some(Cover::Color([0, 2, 4].map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or_default())));
+    }
+    let target = match &v {
+        Value::Link(t, _) => ix.resolve(t),
+        Value::Str(s) => ix.resolve(s),
+        Value::List(l) => l.first().and_then(|x| if let Value::Link(t, _) | Value::Str(t) = x { ix.resolve(t) } else { None }),
+        _ => None,
+    };
+    Some(match target.filter(|i| crate::md::is_image(&ix.rows[*i].path)) {
+        Some(i) => Cover::File(ix.rows[i].rel.clone()),
+        None if text.starts_with("http://") || text.starts_with("https://") => Cover::Url(text),
+        None => Cover::Blank,
+    })
+}
+
+/// The property of a note the columns of a kanban are the values of: the one the view is
+/// grouped by, where a note has it to set. None inside a note (`embedded`), where the board
+/// is read only: no new cards, none moved.
+pub fn column_key(view: &View, embedded: bool) -> Option<String> {
+    note_key(&view.group.as_ref()?.0).filter(|_| !embedded)
+}
+
+/// A card (a row of the index) is moved to the column of the label `to` (empty: the column
+/// without a value) of a kanban whose columns are the values of `key`: the change of its
+/// note's property. None for what is no note.
+pub fn card_move(ix: &Index, row: usize, key: &str, to: &str) -> Option<Out> {
+    let r = ix.rows.get(row).filter(|r| r.ext == "md")?;
+    Some(Out::SetProp(r.rel.clone(), key.to_string(), (!to.is_empty()).then(|| to.to_string())))
+}
+
+/// A new note for the column of the label `column` of such a kanban, in `folder`.
+pub fn new_card(folder: &str, key: &str, column: &str) -> Out {
+    Out::NewNote(format!("{folder}\u{1}{key}\u{1}{column}"))
+}
+
+/// What follows the item of a list on its line: the other properties that have a value,
+/// with the view's `separator` between them.
+pub fn list_rest(view: &View, rest: &[String]) -> String {
+    let sep = view.opt("separator").unwrap_or_else(|| ",".into());
+    rest.iter().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>().join(&format!("{} ", sep.trim_end()))
+}
 
 /// How a cell is shown.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,13 +99,19 @@ pub struct Cell {
 pub struct Row {
     pub rel: PathBuf,
     pub cells: Vec<Cell>,
+    /// what its card shows above the cells, where the view shows covers (`cover`)
+    pub cover: Option<Cover>,
 }
 
 /// The rows of one group: its label where the view is grouped ("None" for the group
 /// without a value, as the window names it), and the summary of each column that has one.
+/// In a kanban it is one column.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub label: Option<String>,
+    /// the value its rows are grouped under, as a card moved here gets it (`card_move`):
+    /// empty for the group without one
+    pub value: String,
     pub rows: Vec<Row>,
     pub summaries: Vec<Option<String>>,
 }
@@ -54,6 +124,9 @@ pub struct Table {
     pub view: usize,
     /// its layout as the file names it (`table`, `cards`, `list`, `kanban`, `map`)
     pub kind: String,
+    /// the property of a note the groups are the values of, where a card can be moved from
+    /// one to another (`column_key`)
+    pub column: Option<String>,
     /// the column headings (`head`)
     pub heads: Vec<String>,
     pub parts: Vec<Part>,
@@ -113,6 +186,7 @@ pub fn table(base: &Base, vi: usize, ix: &Index, this: Option<usize>, embedded: 
         .iter()
         .map(|g| Part {
             label: g.key.as_ref().map(|_| if g.label.is_empty() { "None".to_string() } else { g.label.clone() }),
+            value: g.label.clone(),
             rows: g
                 .rows
                 .iter()
@@ -128,13 +202,13 @@ pub fn table(base: &Base, vi: usize, ix: &Index, this: Option<usize>, embedded: 
                             _ => cell_of(v, ix),
                         })
                         .collect();
-                    Row { rel: row.rel.clone(), cells }
+                    Row { rel: row.rel.clone(), cells, cover: cover(base, &view, ix, o.row) }
                 })
                 .collect(),
             summaries: g.summaries.clone(),
         })
         .collect();
-    Table { views: base.views.iter().map(|v| v.name.clone()).collect(), view: vi, kind: view.kind.clone(), heads: res.cols.iter().map(|c| head(base, &view, c)).collect(), parts, total: res.total, errors: res.errors }
+    Table { views: base.views.iter().map(|v| v.name.clone()).collect(), view: vi, kind: view.kind.clone(), column: column_key(&view, embedded), heads: res.cols.iter().map(|c| head(base, &view, c)).collect(), parts, total: res.total, errors: res.errors }
 }
 
 /// The rows of a view as a Markdown table (the window's "Copy as Markdown table").
@@ -216,6 +290,48 @@ mod tests {
         // a base that cannot be read: its error, no rows
         let bad = table(&Base::parse("views: soon\n"), 0, &ix, None, true);
         assert!(bad.parts.is_empty() && bad.total == 0 && !bad.errors.is_empty());
+    }
+
+    /// What cards, a list and a kanban show beside the cells: the cover of a card, the column
+    /// it is in, and the move to another column as the change of a property.
+    #[test]
+    fn cards_have_covers_and_columns_to_move_between() {
+        let s = |t: &str| Value::Str(t.into());
+        let file = |name: &str| IxRow { rel: PathBuf::from(format!("Files/{name}")), path: format!("Files/{name}"), name: name.into(), basename: name.rsplit_once('.').unwrap().0.into(), folder: "Files".into(), ext: name.rsplit_once('.').unwrap().1.into(), ..Default::default() };
+        let ix = Index::new(vec![
+            row("A", "", vec![("status", s("todo")), ("pic", Value::Link("Files/a.png".into(), None)), ("n", Value::Num(1.0))]),
+            row("B", "", vec![("status", s("done")), ("pic", s("#3fA35b"))]),
+            row("C", "", vec![("pic", s("https://example.org/c.jpg")), ("n", Value::Num(3.0))]),
+            row("D", "", vec![("status", s("todo")), ("pic", Value::List(vec![s("a.png"), s("#000000")]))]),
+            row("E", "", vec![("status", s("todo")), ("pic", Value::Link("Files/notes.pdf".into(), None))]),
+            file("a.png"),
+            file("notes.pdf"),
+        ]);
+        let b = Base::parse("filters: 'file.ext == \"md\"'\nviews:\n  - type: kanban\n    name: Board\n    image: note.pic\n    groupBy: note.status\n    order: [file.name, n]\n  - type: list\n    separator: ' ;'\n    order: [file.name, n, status]\n");
+        let t = table(&b, 0, &ix, None, false);
+        assert_eq!((t.kind.as_str(), t.column.as_deref()), ("kanban", Some("status")));
+        let columns: Vec<(Option<&str>, &str, String)> = t.parts.iter().map(|p| (p.label.as_deref(), p.value.as_str(), p.rows.iter().map(|r| r.cells[0].text.as_str()).collect())).collect();
+        assert_eq!(columns, [(Some("done"), "done", "B".to_string()), (Some("todo"), "todo", "ADE".to_string()), (Some("None"), "", "C".to_string())]);
+        let covers: Vec<Cover> = t.parts.iter().flat_map(|p| &p.rows).map(|r| r.cover.clone().unwrap()).collect();
+        assert_eq!(covers, [Cover::Color([0x3f, 0xa3, 0x5b]), Cover::File("Files/a.png".into()), Cover::File("Files/a.png".into()), Cover::Blank, Cover::Url("https://example.org/c.jpg".into())]);
+        // moved to another column, a card's note gets the value of that column; to the one without, none
+        let moved = |row: usize, to: &Part| match card_move(&ix, row, t.column.as_deref().unwrap(), &to.value) {
+            Some(Out::SetProp(rel, key, value)) => Some((rel, key, value)),
+            _ => None,
+        };
+        assert_eq!(moved(0, &t.parts[0]), Some(("A.md".into(), "status".into(), Some("done".into()))));
+        assert_eq!(moved(0, &t.parts[2]), Some(("A.md".into(), "status".into(), None)));
+        assert_eq!((moved(5, &t.parts[0]), moved(99, &t.parts[0])), (None, None), "what is no note has no property to set");
+        assert!(matches!(new_card("Sub", "status", "todo"), Out::NewNote(spec) if spec == "Sub\u{1}status\u{1}todo"));
+        // inside a note the board is read only; a formula is no property to set; a view without `image` has no covers
+        assert_eq!(table(&b, 0, &ix, None, true).column, None);
+        assert_eq!(column_key(&Base::parse("views:\n  - type: kanban\n    groupBy: formula.f\n").views[0], false), None);
+        let l = table(&b, 1, &ix, None, false);
+        assert!(l.column.is_none() && l.parts[0].rows.iter().all(|r| r.cover.is_none()));
+        // the line of a list: the properties after the first that have a value
+        let rest = |r: &Row| list_rest(&b.views[1], &r.cells[1..].iter().map(|c| c.text.clone()).collect::<Vec<_>>());
+        assert_eq!([rest(&l.parts[0].rows[0]), rest(&l.parts[0].rows[2]), rest(&l.parts[0].rows[4])], ["1 ; todo", "3", "todo"]);
+        assert_eq!(list_rest(&View::default(), &["a".into(), String::new(), "b".into()]), "a, b");
     }
 
     /// What a view reads of the clock is known once it ran: nothing, the day (`today()`), or

@@ -1,138 +1,12 @@
 //! Point-and-click filter editor: groups (all / any / none) holding conditions or more groups.
 //! A condition is "property – operator – value"; anything else stays editable as a formula.
+// what a condition is, and a filter as a form has it, are the core's
+use super::cond::{CONJS, OPS, children, conj, editable, leaf, prune};
+pub use super::cond::{compose, split};
 use super::expr;
 use super::{Base, Filter};
 use crate::md::Pal;
 use eframe::egui::{self, Color32, Stroke};
-
-/// (label, needs a value)
-pub const OPS: [(&str, bool); 14] = [
-    ("is", true),
-    ("is not", true),
-    ("contains", true),
-    ("does not contain", true),
-    ("starts with", true),
-    ("ends with", true),
-    ("is empty", false),
-    ("is not empty", false),
-    (">", true),
-    ("<", true),
-    ("≥", true),
-    ("≤", true),
-    ("has tag", true),
-    ("is in folder", true),
-];
-
-/// A literal typed by the user as expression text: numbers, booleans and calls stay as they are,
-/// everything else becomes a quoted string.
-fn lit(v: &str) -> String {
-    let t = v.trim();
-    if t.parse::<f64>().is_ok() || t == "true" || t == "false" || t == "null" || (t.contains('(') && t.ends_with(')')) || (t.starts_with('"') && t.ends_with('"') && t.len() > 1) {
-        t.to_string()
-    } else {
-        format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
-    }
-}
-
-fn unlit(v: &str) -> String {
-    let t = v.trim();
-    match t.strip_prefix('"').and_then(|x| x.strip_suffix('"')).or_else(|| t.strip_prefix('\'').and_then(|x| x.strip_suffix('\''))) {
-        Some(x) => x.replace("\\\"", "\"").replace("\\\\", "\\"),
-        None => t.to_string(),
-    }
-}
-
-/// Expression text for a condition.
-pub fn compose(prop: &str, op: &str, val: &str) -> String {
-    let p = prop.strip_prefix("note.").unwrap_or(prop);
-    let v = lit(val);
-    match op {
-        "is" => format!("{p} == {v}"),
-        "is not" => format!("{p} != {v}"),
-        "contains" => format!("{p}.contains({v})"),
-        "does not contain" => format!("!{p}.contains({v})"),
-        "starts with" => format!("{p}.startsWith({v})"),
-        "ends with" => format!("{p}.endsWith({v})"),
-        "is empty" => format!("{p}.isEmpty()"),
-        "is not empty" => format!("!{p}.isEmpty()"),
-        ">" => format!("{p} > {v}"),
-        "<" => format!("{p} < {v}"),
-        "≥" => format!("{p} >= {v}"),
-        "≤" => format!("{p} <= {v}"),
-        "has tag" => format!("file.hasTag({v})"),
-        "is in folder" => format!("file.inFolder({v})"),
-        _ => String::new(),
-    }
-}
-
-fn is_ident(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
-}
-
-/// Read a condition back as (property, operator, value); None when it is a free formula.
-pub fn split(e: &str) -> Option<(String, String, String)> {
-    let e = e.trim();
-    let call = |e: &str, m: &str| -> Option<(String, String)> {
-        let i = e.find(&format!(".{m}("))?;
-        let arg = e[i + m.len() + 2..].strip_suffix(')')?;
-        Some((e[..i].to_string(), arg.to_string()))
-    };
-    let (neg, body) = match e.strip_prefix('!') {
-        Some(b) => (true, b),
-        None => (false, e),
-    };
-    if let Some(arg) = body.strip_prefix("file.hasTag(").and_then(|x| x.strip_suffix(')')).filter(|_| !neg) {
-        return Some(("file.tags".into(), "has tag".into(), unlit(arg)));
-    }
-    if let Some(arg) = body.strip_prefix("file.inFolder(").and_then(|x| x.strip_suffix(')')).filter(|_| !neg) {
-        return Some(("file.folder".into(), "is in folder".into(), unlit(arg)));
-    }
-    for (m, pos, negop) in [("contains", "contains", "does not contain"), ("isEmpty", "is empty", "is not empty"), ("startsWith", "starts with", ""), ("endsWith", "ends with", "")] {
-        if let Some((p, arg)) = call(body, m).filter(|(p, _)| is_ident(p)) {
-            let op = if neg { negop } else { pos };
-            if op.is_empty() {
-                return None;
-            }
-            return Some((p, op.into(), unlit(&arg)));
-        }
-    }
-    if neg {
-        return None;
-    }
-    for (sym, op) in [(" == ", "is"), (" != ", "is not"), (" >= ", "≥"), (" <= ", "≤"), (" > ", ">"), (" < ", "<")] {
-        if let Some((l, r)) = e.split_once(sym) {
-            let l = l.trim();
-            if is_ident(l) && !r.contains(" && ") && !r.contains(" || ") {
-                return Some((l.to_string(), op.into(), unlit(r)));
-            }
-        }
-    }
-    None
-}
-
-fn conj(f: &Filter) -> &'static str {
-    match f {
-        Filter::Or(_) => "any",
-        Filter::Not(_) => "none",
-        _ => "all",
-    }
-}
-
-fn children(f: &mut Filter) -> &mut Vec<Filter> {
-    if let Filter::Expr(..) | Filter::Bad(_) = f {
-        let leaf = std::mem::replace(f, Filter::And(vec![]));
-        *f = Filter::And(vec![leaf]);
-    }
-    match f {
-        Filter::And(v) | Filter::Or(v) | Filter::Not(v) => v,
-        Filter::Expr(..) | Filter::Bad(_) => unreachable!(),
-    }
-}
-
-fn leaf(src: String) -> Filter {
-    let parsed = expr::parse(&src);
-    Filter::Expr(src, parsed)
-}
 
 /// One group, drawn recursively. Returns true when something changed.
 fn group(ui: &mut egui::Ui, f: &mut Filter, depth: usize, props: &[String], base: &Base, p: &Pal, path: &str) -> (bool, bool) {
@@ -146,15 +20,10 @@ fn group(ui: &mut egui::Ui, f: &mut Filter, depth: usize, props: &[String], base
                 _ => "All the following are true",
             })
             .show_ui(ui, |ui| {
-                for (k, l) in [("all", "All the following are true"), ("any", "Any of the following are true"), ("none", "None of the following are true")] {
+                for (k, l) in CONJS.into_iter().zip(["All the following are true", "Any of the following are true", "None of the following are true"]) {
                     if ui.selectable_label(c == k, l).clicked() && c != k {
                         c = k;
-                        let items = std::mem::take(children(f));
-                        *f = match k {
-                            "any" => Filter::Or(items),
-                            "none" => Filter::Not(items),
-                            _ => Filter::And(items),
-                        };
+                        super::cond::set_conj(f, k);
                         changed = true;
                     }
                 }
@@ -259,33 +128,10 @@ fn group(ui: &mut egui::Ui, f: &mut Filter, depth: usize, props: &[String], base
 
 /// Editor for one filter slot (all views / this view). Returns the new filter when it changed.
 pub fn editor(ui: &mut egui::Ui, current: &Option<Filter>, buf: &mut Option<Filter>, props: &[String], base: &Base, p: &Pal, slot: usize) -> Option<Option<Filter>> {
-    let f = buf.get_or_insert_with(|| match current {
-        Some(Filter::Expr(..) | Filter::Bad(_)) | None => Filter::And(current.iter().cloned().collect()),
-        Some(f) => f.clone(),
-    });
+    let f = buf.get_or_insert_with(|| editable(current));
     let (changed, _) = group(ui, f, 0, props, base, p, &format!("f{slot}"));
-    if !changed {
-        return None;
-    }
-    // drop empty conditions; an empty top group means "no filter"
-    fn prune(f: &Filter) -> Option<Filter> {
-        match f {
-            Filter::Expr(s, _) if s.trim().is_empty() => None,
-            Filter::Expr(..) | Filter::Bad(_) => Some(f.clone()),
-            Filter::And(v) | Filter::Or(v) | Filter::Not(v) => {
-                let kids: Vec<Filter> = v.iter().filter_map(prune).collect();
-                if kids.is_empty() {
-                    return None;
-                }
-                Some(match f {
-                    Filter::Or(_) => Filter::Or(kids),
-                    Filter::Not(_) => Filter::Not(kids),
-                    _ => Filter::And(kids),
-                })
-            }
-        }
-    }
-    Some(prune(f))
+    // without its empty conditions; an empty top group means "no filter"
+    changed.then(|| prune(f))
 }
 
 #[cfg(test)]

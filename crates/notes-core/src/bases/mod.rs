@@ -1,6 +1,9 @@
 //! Bases: database-like views of the notes in a vault, stored as `.base` YAML files
 //! (or embedded in a note as a ```base code block). Same file format as the original app.
+pub mod cond;
 pub mod expr;
+pub mod map;
+pub mod shown;
 pub mod table;
 
 use crate::props;
@@ -157,6 +160,19 @@ impl View {
     pub fn opt_bool(&self, k: &str) -> bool {
         self.opt(k).is_some_and(|v| v == "true")
     }
+    /// How wide the column of `prop` is, where the view says so (`columnSize`).
+    /// A file can name the property either way, `status` in `order` and `note.status` here
+    /// (`same_prop`).
+    pub fn width(&self, prop: &str) -> Option<f32> {
+        let sizes = yget(&self.raw, "columnSize")?.as_hash()?;
+        sizes.iter().find(|(k, _)| k.as_str().is_some_and(|k| same_prop(k, prop))).and_then(|(_, v)| ytext(v))?.trim().parse().ok()
+    }
+}
+
+/// Whether two ids name the same property: a property of a note is written with `note.`
+/// before it or without.
+pub fn same_prop(a: &str, b: &str) -> bool {
+    a == b || a.strip_prefix("note.") == Some(b) || b.strip_prefix("note.") == Some(a)
 }
 
 #[derive(Clone, Debug)]

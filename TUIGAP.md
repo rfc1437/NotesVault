@@ -187,6 +187,11 @@ whether that is a limit of a terminal or something not built yet.
 - **Not supported — editing a base** (not built): cells, the filter editor, sorting and
   grouping controls, new views, column widths, row selection and copying cells. The tab says
   `"Read-only. j k g G PgUp PgDn Ctrl-d Ctrl-u move as in the note."` in the help.
+  What the window does to a base is in the core now, as operations a frontend hands over
+  (`notes_core::bases::shown`: `Op` for views, sorting, grouping, filters and properties,
+  `Key` for the selected cells, with the history of the changes; `bases::cond` for the
+  conditions of a filter). The terminal does not use them yet: it has no cell to stand on
+  in a base, and no form for a filter.
 
 ## Canvas
 

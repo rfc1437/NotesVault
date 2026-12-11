@@ -1,19 +1,12 @@
 //! Map layout: notes with coordinates as pins on web map tiles (Web Mercator, 256 px tiles).
-use super::expr::{Env, Index, Value, display};
+use super::expr::{Index, Value, display};
 use super::ui::Out;
-use super::{Base, Results, View, prop_expr};
+use super::{Base, Results, View};
+// which rows have a place on the map, and the zoom levels of a view, are the core's
+use notes_core::bases::map::{MAX_ZOOM, pins as pins_of, value_of};
+pub use notes_core::bases::map::{MapState, coords, zooms};
 use crate::md::{Pal, bold};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2};
-
-/// Position and zoom of a map view (kept between frames).
-#[derive(Clone, Copy)]
-pub struct MapState {
-    pub lat: f64,
-    pub lon: f64,
-    pub zoom: f64,
-    /// still showing the automatic view, made for this size
-    pub auto: Option<Vec2>,
-}
 
 const TILE: f64 = 256.0;
 
@@ -30,38 +23,6 @@ pub fn unproject(x: f64, y: f64, z: f64) -> (f64, f64) {
     let lat = (std::f64::consts::PI * (1.0 - 2.0 * y / n)).sinh().atan().to_degrees();
     (lat, lon)
 }
-
-/// `"48.85, 2.29"`, `[48.85, 2.29]` or `["48.85", "2.29"]`.
-pub fn coords(v: &Value, ix: &Index) -> Option<(f64, f64)> {
-    let num = |v: &Value| -> Option<f64> {
-        match v {
-            Value::Num(n) => Some(*n),
-            other => display(ix, other).trim().parse().ok(),
-        }
-    };
-    let (lat, lon) = match v {
-        Value::List(l) if l.len() >= 2 => (num(&l[0])?, num(&l[1])?),
-        other => {
-            let s = display(ix, other);
-            let (a, b) = s.split_once(',')?;
-            (a.trim().parse().ok()?, b.trim().parse().ok()?)
-        }
-    };
-    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
-}
-
-/// The zoom levels a view allows and the one it opens with, of its `minZoom`, `maxZoom` and
-/// `defaultZoom`: numbers that are finite, within what tiles there are, the least no more
-/// than the most, and the first zoom between them. What is not such a number counts as not given.
-pub fn zooms(view: &View) -> (f64, f64, Option<f64>) {
-    let get = |k: &str| view.opt_f(k).map(|z| z as f64).filter(|z| z.is_finite()).map(|z| z.clamp(0.0, MAX_ZOOM));
-    let (a, b) = (get("minZoom").unwrap_or(1.0), get("maxZoom").unwrap_or(18.0));
-    let (min, max) = (a.min(b), a.max(b));
-    (min, max, get("defaultZoom").map(|z| z.clamp(min, max)))
-}
-
-/// Beyond the last tile level (19) the tiles are drawn larger: up to 8 times.
-const MAX_ZOOM: f64 = 22.0;
 
 /// The tiles under a window `w` × `h` whose left top is the world pixel (`ox`, `oy`) at
 /// `zoom`: the tile level, the size of a tile on screen, and the columns and rows. The
@@ -105,63 +66,29 @@ fn hit(spots: &[(usize, Vec2)], m: Vec2) -> Option<(usize, Vec2)> {
     spots.iter().rev().map(|(i, at)| (*i, *at + HEAD)).find(|(_, head)| (m - *head).length() < 10.0)
 }
 
-fn color(s: &str, fallback: Color32) -> Color32 {
-    let s = s.trim();
-    if let Some(h) = s.strip_prefix('#') {
-        let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect() } else { h.to_string() };
-        if let Ok(n) = u32::from_str_radix(&h, 16) {
-            return Color32::from_rgb((n >> 16) as u8, (n >> 8) as u8, n as u8);
-        }
-    }
-    match s.to_lowercase().as_str() {
-        "red" => Color32::from_rgb(0xe5, 0x48, 0x4d),
-        "orange" => Color32::from_rgb(0xf0, 0x8c, 0x2e),
-        "yellow" => Color32::from_rgb(0xe0, 0xb9, 0x2b),
-        "green" => Color32::from_rgb(0x3f, 0xa3, 0x5b),
-        "blue" => Color32::from_rgb(0x3b, 0x82, 0xf6),
-        "purple" => Color32::from_rgb(0x8b, 0x5c, 0xf6),
-        "pink" => Color32::from_rgb(0xe8, 0x5d, 0xa6),
-        "black" => Color32::BLACK,
-        "white" => Color32::WHITE,
-        _ => fallback,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Index, state: &mut Option<MapState>, p: &Pal, embedded: bool, out: &mut Vec<Out>) {
     let dark = p.bg.r() < 128;
-    let Some(cprop) = view.opt("coordinates") else {
+    let (Some(cprop), Some(pins)) = (view.opt("coordinates"), pins_of(base, view, res, ix)) else {
         ui.label(RichText::new(crate::i18n::tr("Choose a marker coordinates property in the view settings (a list “lat, lng” or two numbers).")).color(p.muted));
         return;
     };
-    let eval = |row: usize, prop: &str| {
-        let mut env = Env { ix, row, this: None, formulas: &base.formulas, vars: vec![], depth: 0 };
-        env.eval(&prop_expr(prop)).unwrap_or(Value::Null)
-    };
     // pins: (row, lat, lon, color)
-    let pins: Vec<(usize, f64, f64, Color32)> = res
-        .groups
-        .iter()
-        .flat_map(|g| g.rows.iter())
-        .filter_map(|r| {
-            let (lat, lon) = coords(&eval(r.row, &cprop), ix)?;
-            let col = view.opt("markerColor").map(|c| color(&display(ix, &eval(r.row, &c)), p.accent)).unwrap_or(p.accent);
-            Some((r.row, lat, lon, col))
-        })
-        .collect();
+    let pins: Vec<(usize, f64, f64, Color32)> = pins.iter().map(|pin| (pin.row, pin.lat, pin.lon, pin.color.map_or(p.accent, |[r, g, b]| Color32::from_rgb(r, g, b)))).collect();
     let height = if embedded { view.opt_f("mapHeight").filter(|h| h.is_finite()).map_or(400.0, |h| h.clamp(100.0, 4000.0)) } else { ui.available_height().max(420.0) - 10.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
     // first view: the given center/zoom, or all pins (redone on resize until the map is moved)
-    if state.is_some_and(|s| s.auto.is_some_and(|sz| sz != rect.size())) {
+    let size = [rect.width(), rect.height()];
+    if state.is_some_and(|s| s.auto.is_some_and(|sz| sz != size)) {
         *state = None;
     }
     let (min_z, max_z, zoom) = zooms(view);
     let st = state.get_or_insert_with(|| {
         if let Some((lat, lon)) = view.opt("center").and_then(|c| coords(&Value::Str(c), ix)) {
-            return MapState { lat, lon, zoom: zoom.unwrap_or(5.0), auto: Some(rect.size()) };
+            return MapState { lat, lon, zoom: zoom.unwrap_or(5.0), auto: Some(size) };
         }
         if pins.is_empty() {
-            return MapState { lat: 30.0, lon: 0.0, zoom: zoom.unwrap_or(1.5), auto: Some(rect.size()) };
+            return MapState { lat: 30.0, lon: 0.0, zoom: zoom.unwrap_or(1.5), auto: Some(size) };
         }
         let (mut a, mut b) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
         for (_, lat, lon, _) in &pins {
@@ -173,7 +100,7 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
         let fy = (rect.height() as f64 * 0.75 / (b.1 - a.1).max(1e-6)).log2();
         let fit = fx.min(fy).clamp(1.0, 14.0);
         let (lat, lon) = unproject((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, 0.0);
-        MapState { lat, lon, zoom: zoom.unwrap_or(fit), auto: Some(rect.size()) }
+        MapState { lat, lon, zoom: zoom.unwrap_or(fit), auto: Some(size) }
     });
     // also a fitted zoom, and a view whose limits changed in its file while it was shown
     st.zoom = st.zoom.clamp(min_z, max_z);
@@ -240,7 +167,7 @@ pub fn map(ui: &mut egui::Ui, base: &Base, view: &View, res: &Results, ix: &Inde
             egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
                 ui.label(bold(RichText::new(&ix.rows[row].basename).size(14.0)));
                 for c in view.order.iter().filter(|c| *c != "file.name" && **c != cprop) {
-                    let v = display(ix, &eval(row, c));
+                    let v = display(ix, &value_of(base, ix, row, c));
                     if !v.is_empty() {
                         ui.label(RichText::new(format!("{}: {v}", base.label(c))).size(12.5).color(p.muted));
                     }
