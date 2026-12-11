@@ -165,41 +165,6 @@ fn a_start_that_shows_less_than_the_settings_hold_is_left_without_a_save() {
     }
 }
 
-/// The control of the test above: after the same start, what the user does is a change to
-/// save, and holds the quit where it cannot be saved. With it the settings are written as
-/// they are shown, as they always were; the tabs saved for a vault that is not there stay.
-#[test]
-fn what_is_done_after_such_a_start_is_saved_and_holds_the_quit() {
-    let saved = "2\nlive\tA.md\nlive\tGone.md\nlive\tB.md";
-    let (d, recent) = last_run_with_more_than_is_there("quit-shows-less-changed", Some(saved));
-    let (v, data) = (d.vault(), d.0.join("data"));
-    let file = data.join("settings.json");
-    let before = fs::read(&file).unwrap();
-    let held = Store::at(&data).load().0;
-    block(&data);
-    // a note opened from the tree (Welcome, the last row)
-    let mut app = start();
-    typ(&mut app, "<Tab>G<Enter>");
-    assert_eq!(app.core.ws.current().as_deref(), Some(Path::new("Welcome.md")));
-    typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| l.edits.is_empty() && l.settings), "{:?}", app.quit_ask);
-    assert!(screen(&app).contains("The settings could not be saved."), "{}", screen(&app));
-    assert_eq!(fs::read(&file).unwrap(), before);
-    unblock(&data);
-    typ(&mut app, "q");
-    assert!(app.quit);
-    let (s, _) = Store::at(&data).load();
-    let opened: Vec<PathBuf> = std::iter::once(v.join("Welcome.md")).chain(recent).collect();
-    assert_eq!((&s.recent, s.sessions.get(&v).map(String::as_str)), (&opened, Some("1\nlive\tA.md\nlive\tWelcome.md")));
-    assert_eq!((&s.vaults, s.sessions.get(&d.0.join("Unplugged"))), (&vec![v.clone()], held.sessions.get(&d.0.join("Unplugged"))));
-    // the next start has nothing to save again
-    block(&data);
-    let saved = fs::read(&file).unwrap();
-    let mut app = start();
-    typ(&mut app, "q");
-    assert!(app.quit && fs::read(&file).unwrap() == saved);
-}
-
 /// “All saved.” is the answer to `Ctrl-s` only where all is: not while the settings could
 /// not be written (the save tries them again, and says that they could not be, also after
 /// that message was dismissed), not while their save waits for another program (said in
@@ -345,25 +310,6 @@ const PEER: &str = "tests::quitting::another_program_holds_the_settings";
 /// What the other program saves before it lets go of the lock: a layout, and a preference.
 const THEIRS: &str = r#"{"workspaces": {"Theirs": "true\tfalse\n0"}, "smart_dashes": true}"#;
 
-/// The app on a vault with settings that were written once (a preference of ours) and a
-/// tab opened since, which the next save has to write.
-fn with_a_change_to_save(name: &str) -> (Dir, App, PathBuf) {
-    let (d, mut app) = app(name, &[("Welcome.md", "hello"), ("Sample.md", "sample")], 90, 22);
-    let data = d.0.join("data");
-    app.core.store = Some(Store::at(&data));
-    app.run(Command::SetPref(Pref::SmartQuotes(true)));
-    assert!(app.msg.is_none() && data.join("settings.json").is_file());
-    app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
-    (d, app, data)
-}
-
-/// The settings in `data` hold what both programs saved: our tabs and our preference, and
-/// what the other one wrote while it held the lock.
-fn both_saved(d: &Dir, data: &Path) -> bool {
-    let (s, _) = Store::at(data).load();
-    s.sessions.get(&d.vault()).is_some_and(|t| t.contains("Sample.md")) && s.smart_quotes && s.smart_dashes && s.workspaces.contains_key("Theirs")
-}
-
 /// What a quit may take while another program holds the lock: far less than a save that
 /// waits for the lock does (`settings::LOCK_WAIT`).
 const SOON: Duration = Duration::from_secs(2);
@@ -499,37 +445,4 @@ fn audit_vault_alias_reopens_history() {
     let (_,b,_)=crate::term::begin(Some(sub.join("..")),||{},||Ok(((),(90,22)))).unwrap();
     assert!(b.core.vault.snapshot_files().iter().any(|e| e.dests==[Path::new("B.md")]),
        "same folder, saved={}, active={:?}, recovery={:?}", saved.display(), b.core.ws.tab(), b.core.vault.recovery_dir());
-}
-
-/// Another program holds the lock of the settings while this one quits: the quit waits for
-/// a moment only and is asked about as any save that failed (with why). Nothing is written
-/// without the lock. `q` tries again, and quits once the other program has let go, with
-/// what that program saved kept; `y` leaves at once, without the settings.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_quit_while_another_program_holds_the_settings_is_asked_about() {
-    for anyway in [false, true] {
-        let (d, mut app, data) = with_a_change_to_save(if anyway { "quit-lock-y" } else { "quit-lock-q" });
-        let before = fs::read(data.join("settings.json")).unwrap();
-        let mut peer = Peer::hold(&data, PEER);
-        let from = Instant::now();
-        typ(&mut app, "q");
-        assert!(from.elapsed() < SOON, "q waited for the lock: {:?}", from.elapsed());
-        assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| l.edits.is_empty() && l.settings), "{:?}", app.quit_ask);
-        assert!(app.quit_why.iter().any(|w| w.contains(settings::BUSY)), "{:?}", app.quit_why);
-        let s = screen(&app);
-        assert!(s.contains("Not quit: not all could be saved") && s.contains("q Try again") && s.contains("y Quit anyway") && s.contains("Esc Stay"), "{s}");
-        assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-        if anyway {
-            typ(&mut app, "y");
-            assert!(app.quit && peer.holds());
-            assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-            peer.release("");
-        } else {
-            peer.release(THEIRS);
-            typ(&mut app, "q");
-            assert!(app.quit && app.left_unsaved.is_none(), "{:?}", app.msg);
-            assert!(both_saved(&d, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
-        }
-    }
 }

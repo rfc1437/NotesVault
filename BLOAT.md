@@ -44,36 +44,34 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `18cdc95` | Commit messages are suggested only when asked for (command, button, `s`); no setting, no staleness tracking |
 | `ce69444` | Merge: files in the way are the safe checkout's to find (staged changes still checked here); files are not put back after a race |
 | `8dc27a4` | A question of the agent's git tools is not taken back when the repository changes; a yes is refused then (the other approval guards stay, by the owner's word) |
-| the one after | A commit stages the vault in git's index on disk before it is made, as git does; a submodule is committed as it is staged |
+| `29f1772` | A commit stages the vault in git's index on disk before it is made, as git does; a submodule is committed as it is staged |
+| the one after | Quit tests: the frontends no longer repeat the core's test of a settings lock held by another program, nor the second "control" test of a start |
 
-## Simplifications that trade a guarantee for less code
+## Looked at and left, by the owner's word
 
-### 2. Git (audit no. 6)
-
-About 1,300 lines of code and 3,500 of tests. The largest item, and the one with the most
-behaviour the owner chose on purpose. Take it in parts, one commit each.
-
-- **Redaction:** secrets are cut out of what git and the remote say before it is shown.
-  `crates/notes-git/src/net.rs`.
-- Shared state lives in `crates/notes-core/src/git.rs`; `crates/notes-git/src/test_hooks.rs`
-  has 361 lines of hooks of its own.
+- **Git redaction** (secrets cut out of what git and the remote say): stays.
+- **Git approval guards:** a yes is for the state shown, a remote operation goes where the
+  user was told, a commit is previewed by git: stay.
+- **A vault in a larger repository commits its own folder alone:** stays.
+- **Test hooks that inject a fault** (`MOVE_BACKEND`, `SHORT_COPY`, `DENY_SAVE`,
+  `DENY_COPY_MODE`): stay. A move across devices and a short write cannot be made for real,
+  and a read-only folder does not keep a file from being written on Windows.
+- **The agent's slash commands and the command palette** are not there twice: the commands
+  are parsed in `notes-agent` (`message::slash`), the palettes are built from the core's
+  catalogue (`command::catalogue`), and what each frontend adds is its own dialogs.
+- **Tests of the core that run through the window** (`src/extras/review_tests/`): left
+  where they are. Moving them is a rewrite against the core's commands that removes no
+  production code.
+- **Quit tests:** what is left in the frontends is about their own start, question and
+  keys; the core's logic is tested in `crates/notes-core/src/app/tests.rs`.
 
 ## Structural costs
 
-These do not trade a guarantee. They are larger refactorings.
-
-- **Tests in the wrong place.** Many behaviours of the core are tested through a whole GUI
-  `App` in `src/extras/review_tests/` (16 files). They belong in `crates/notes-core`, where
-  they run without the window code. Quit scenarios are tested three times: core, GUI, TUI.
-- **Test hooks that swap the code path.** `crates/notes-core/src/test_hooks.rs` still holds
-  about 25 hooks. A hook that observes is fine. A hook that replaces what the code does
-  (`MOVE_BACKEND`, `SHORT_COPY`, `DENY_SAVE`, `DENY_COPY_MODE`) means the test runs code
-  that production never runs. Prefer a real fault where one can be made (a read-only
-  folder, a file that is in the way).
-- **Logic that exists twice,** once per frontend: the state machine of the git form, the
-  list of the command palette, the dispatch of the agent's slash commands, and the parser
-  for Markdown blocks. Move each into `notes-core` and have both frontends draw from it.
-  Editing a base cell and undo exist in the GUI alone; `TUIGAP.md` lists that.
+- **One Markdown block model.** The window (`src/md.rs`) and the terminal's reader
+  (`crates/notes-tui/src/read.rs`) each walk a note's blocks themselves, over the core's
+  helpers (`md::blocks`, `md::fenced`, `md::table_rows`). A block tree in `notes-core` that
+  both draw from. Editing a base cell and undo exist in the GUI alone; `TUIGAP.md` lists
+  that.
 
 ## Smaller items
 

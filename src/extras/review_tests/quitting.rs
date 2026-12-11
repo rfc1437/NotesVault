@@ -566,89 +566,6 @@ fn a_window_that_shows_less_than_the_settings_hold_closes_without_a_save() {
     }
 }
 
-/// The control of the test above: after the same start, what the user does is a change to
-/// save, and holds the close where it cannot be saved. With it the core's lists and tabs
-/// are written as they are shown, as they always were; a setting of the window that it
-/// holds in another form stays as the settings held it until the user sets it.
-#[test]
-fn what_is_done_in_such_a_window_is_saved_and_holds_the_close() {
-    let saved = "2\nlive\tA.md\nlive\tGone.md\nlive\tB.md";
-    let (_root, v, data, recent) = last_run_with_more_than_is_there("quit-shows-less-changed", Some(saved));
-    let file = data.join("settings.json");
-    let before = fs::read(&file).unwrap();
-    let held = settings::Store::at(&data).load().0;
-    let block = || {
-        let _ = fs::remove_file(data.join("settings.json.lock"));
-        fs::create_dir(data.join("settings.json.lock")).unwrap();
-    };
-    // a note opened
-    block();
-    let mut app = started(&data);
-    let mut win = Win::new();
-    win.idle(&mut app, 2);
-    app.open("C.md".into(), false);
-    assert!(!win.close(&mut app), "closed with the tabs and the recent files not saved");
-    assert!(app.quit_ask && app.at_stake().settings);
-    assert_eq!(fs::read(&file).unwrap(), before);
-    unblock(&data);
-    assert!(win.close(&mut app));
-    let (s, _) = settings::Store::at(&data).load();
-    assert_eq!(s.recent, ["C.md", "B.md", "A.md"].map(|f| v.join(f)));
-    assert_eq!(s.sessions.get(&v).map(String::as_str), Some("1\nlive\tA.md\nlive\tC.md"));
-    assert_ne!(s.recent, recent);
-    assert_eq!(s.vaults, std::slice::from_ref(&v));
-    assert_eq!((s.theme, s.accent, &s.hotkeys), (held.theme, held.accent, &held.hotkeys), "a setting of the window that was not touched is not as the settings held it");
-
-    // a setting of the window: the theme chosen, the accent taken off
-    block();
-    let saved = fs::read(&file).unwrap();
-    let mut app = started(&data);
-    let mut win = Win::new();
-    assert!(win.close(&mut app), "(nothing changed again)");
-    let mut app = started(&data);
-    (app.theme, app.accent) = (0, None);
-    assert!(!win.close(&mut app) && app.at_stake().settings);
-    assert_eq!(fs::read(&file).unwrap(), saved);
-    unblock(&data);
-    assert!(win.close(&mut app));
-    let (s, _) = settings::Store::at(&data).load();
-    assert_eq!((s.theme, s.accent, &s.hotkeys), (0, None, &held.hotkeys));
-}
-
-/// The other program of the tests below (`notes_core::test_hooks::Peer`); as a test of its
-/// own it does nothing.
-#[test]
-fn another_program_holds_the_settings() {
-    notes_core::test_hooks::settings_peer();
-}
-
-const PEER: &str = "extras::review_tests::quitting::another_program_holds_the_settings";
-/// What the other program saves before it lets go of the lock: a layout, and a preference.
-const THEIRS: &str = r#"{"workspaces": {"Theirs": "true\tfalse\n0"}, "smart_dashes": true}"#;
-/// What a close may take while another program holds the lock: far less than a save that
-/// waits for the lock does (`settings::LOCK_WAIT`).
-const SOON: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// A window on a vault with settings that were written once (a setting of the window's) and
-/// a tab opened since, which the next save has to write.
-fn with_a_change_to_save(name: &str) -> (Vault, PathBuf, App) {
-    let (vault, mut app) = Vault::open(name, &[("N.md", b"n"), ("Other.md", b"o")]);
-    let data = vault.0.join(".data");
-    app.core.store = Some(settings::Store::at(&data));
-    app.font_size = 21.0;
-    eframe_saves(&mut app);
-    assert!(app.shown_error().is_none() && data.join("settings.json").is_file());
-    app.open("Other.md".into(), true);
-    (vault, data, app)
-}
-
-/// The settings in `data` hold what both programs saved: our tabs and our setting, and what
-/// the other one wrote while it held the lock.
-fn both_saved(vault: &Vault, data: &Path) -> bool {
-    let (s, _) = settings::Store::at(data).load();
-    s.sessions.get(&vault.0).is_some_and(|t| t.contains("Other.md")) && s.font_size == 21.0 && s.smart_dashes && s.workspaces.contains_key("Theirs")
-}
-
 /// A vault with `A.md` changed here and by another program (a conflict: it gets a draft at
 /// a close) and `Sub/N.md` changed here where it can be kept nowhere (its folder is gone,
 /// and a file stands where its snapshots would go).
@@ -784,27 +701,4 @@ fn the_question_keeps_its_buttons_in_the_window_however_many_files_are_lost() {
     assert!(win.close(&mut app));
     back(&vault.0.join("Sub"), &moved);
     assert_eq!(fs::read_to_string(vault.0.join("Sub/N00.md")).unwrap(), "original");
-}
-
-/// The window is closed while another program holds the lock of the settings (a real lock,
-/// in another process): the close waits for a moment only, and is asked about as any save
-/// that failed, with why. Nothing is written without the lock. Once the other program has
-/// saved and let go, the next close closes the window, nothing of either program lost.
-#[test]
-#[cfg_attr(not(feature = "timing-tests"), ignore = "depends on real time: cargo test --features timing-tests")]
-fn a_close_while_another_program_holds_the_settings_is_asked_about() {
-    let (vault, data, mut app) = with_a_change_to_save("quit-lock");
-    let before = fs::read(data.join("settings.json")).unwrap();
-    let mut win = Win::new();
-    let mut peer = notes_core::test_hooks::Peer::hold(&data, PEER);
-    let from = Instant::now();
-    assert!(!win.close(&mut app), "closed with the settings not saved");
-    assert!(from.elapsed() < SOON, "the close waited for the lock: {:?}", from.elapsed());
-    assert!(app.quit_ask && app.core.settings_error() == Some(settings::BUSY), "{:?}", app.core.settings_error());
-    assert!(peer.holds());
-    assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
-    peer.release(THEIRS);
-    assert!(win.close(&mut app));
-    assert_eq!(app.shown_error(), None, "the message of the failure stays though the settings are saved");
-    assert!(both_saved(&vault, &data), "{}", fs::read_to_string(data.join("settings.json")).unwrap());
 }
