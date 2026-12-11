@@ -111,7 +111,9 @@ whether that is a limit of a terminal or something not built yet.
   with another file…"; "Note composer: Extract current selection" (select in the editor with
   `v` or `V`, then `:` for the palette; elsewhere it says `"Select text in the editor first (v, V)."`).
 - **Not supported — Mermaid diagrams** (terminal limit; a text rendering is not built). A line
-  stands for the diagram, e.g. `▢ diagram: mermaid flowchart (2 boxes, 1 arrow)`.
+  stands for the diagram, e.g. `▢ diagram: mermaid flowchart (2 boxes, 1 arrow)`. The layout of a
+  flowchart (boxes, lines) is in the core now (`notes_core::mermaid::layout`); the terminal
+  does not draw it.
 - **Not supported — hover previews** (a terminal has no hover).
 - **Not supported — the Format and Insert menus** (not built). The slash commands cover
   headings, lists, callouts, code, tables, math, footnotes, links and the date and time; bold
