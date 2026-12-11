@@ -129,26 +129,9 @@ struct ShownKey {
 /// The rows the file recovery showed last (`App::recovery_rows`): of the snapshot `snap`,
 /// made of its `text` as read then and of what `key` tells.
 pub struct Shown {
-    snap: PathBuf,
     text: Rc<Result<String, String>>,
     key: ShownKey,
     rows: Rc<Vec<Line<'static>>>,
-    /// of each row, whether it shows the snapshot itself (`draw::recovery_rows`)
-    of_snap: Vec<bool>,
-}
-
-/// What a frame showed of a snapshot in the file recovery (`App::recovery_presented`): the
-/// snapshot, and its text as it was read for the rows of that frame. Only the drawing says
-/// so, and only where a row that shows the snapshot stood on the screen (`Shown::of_snap`:
-/// not the legend of the changes, what is said about it, or lines only the file has);
-/// nothing a key asks for (how far it scrolls, a text read again) makes it another one. It
-/// is what `r` asks about and `y` copies: the rows kept in `Shown` are made for whoever
-/// asks, seen or not.
-pub struct Seen {
-    /// the entry of the list it was shown under (`SnapEntry::id`)
-    entry: String,
-    snap: PathBuf,
-    text: Rc<Result<String, String>>,
 }
 
 #[cfg(test)]
@@ -314,14 +297,11 @@ impl App {
         self.focus = Focus::Main;
         self.recovery_text.replace(None);
         self.recovery_shown.replace(None);
-        self.recovery_seen.replace(None);
     }
 
     /// The text of the snapshot selected, or why it cannot be read: read again once its file
-    /// is another one (`Stamp`), else kept. For the rows that are drawn and scrolled by; what
-    /// is restored or copied is what a frame showed (`seen_of`), checked against the
-    /// file itself (`ask_restore`, `restore`): a change the stamp does not tell is not
-    /// written unseen, nor is a text that was read for a key and never drawn.
+    /// is another one (`Stamp`), else kept: what is drawn, scrolled by, copied and asked
+    /// about before it is restored.
     pub fn snapshot_text(&self) -> Option<Rc<Result<String, String>>> {
         let (_, path) = self.recovery.as_ref()?.snapshot()?.clone();
         let stamp = notes_core::snapshots::snapshot_meta(&path).map(|m| Stamp::of(&m));
@@ -405,49 +385,9 @@ impl App {
             return Some(s.rows.clone());
         }
         let now = rec.diff.then(|| self.recovery_now());
-        let (rows, of_snap) = crate::draw::recovery_rows(self, &text, now.as_ref(), w);
-        let rows = Rc::new(rows);
-        let snap = rec.snapshot()?.1.clone();
-        *self.recovery_shown.borrow_mut() = Some(Shown { snap, text, key, rows: rows.clone(), of_snap });
+        let rows = Rc::new(crate::draw::recovery_rows(self, &text, now.as_ref(), w));
+        *self.recovery_shown.borrow_mut() = Some(Shown { text, key, rows: rows.clone() });
         Some(rows)
-    }
-
-    /// The frame that is being drawn has the rows `shown` of the snapshot selected on the
-    /// screen, of those made last (`recovery_rows`), and nothing is drawn over them
-    /// (`draw::recovery` says so). Where one of them shows the snapshot itself
-    /// (`Shown::of_snap`), its text as those rows were made of it is what the user has seen
-    /// of it (`Seen`). Where none does (a pane of two rows that the legend of the changes
-    /// fills, the words about an earlier version's entry, lines only the file has), the
-    /// frame is no look at it: what a frame before showed of this very snapshot, with this
-    /// very text, stays seen (the user looked at it, and then at what changed); anything
-    /// else that was seen is on the screen no more, and nothing is seen until a row of the
-    /// snapshot is (scrolled to, or in a pane with more room).
-    pub(crate) fn recovery_presented(&self, shown: std::ops::Range<usize>) {
-        let Some((entry, path)) = self.recovery.as_ref().and_then(|r| Some((&r.entry()?.id, &r.snapshot()?.1))) else { return };
-        let made = self.recovery_shown.borrow();
-        let Some(s) = made.as_ref().filter(|s| s.snap == *path) else { return };
-        let mut seen = self.recovery_seen.borrow_mut();
-        if s.of_snap.get(shown).is_some_and(|rows| rows.contains(&true)) {
-            *seen = Some(Seen { entry: entry.clone(), snap: s.snap.clone(), text: s.text.clone() });
-        } else if seen.as_ref().is_some_and(|was| was.snap != s.snap || was.entry != *entry || !(Rc::ptr_eq(&was.text, &s.text) || was.text == s.text)) {
-            *seen = None;
-        }
-    }
-
-    /// What the last frame that showed a snapshot showed of the one selected now (the one
-    /// at `snap`, under the entry selected): its text, or why it could not be read. None
-    /// where that frame showed another one, or none showed any.
-    fn seen_of(&self, snap: &std::path::Path) -> Option<Rc<Result<String, String>>> {
-        let entry = &self.recovery.as_ref()?.entry()?.id;
-        self.recovery_seen.borrow().as_ref().filter(|s| s.snap == snap && s.entry == *entry).map(|s| s.text.clone())
-    }
-
-    /// The snapshot selected was not on the screen yet (it was selected, or the file recovery
-    /// opened, by keys that came with this one; the terminal is too small for it, a sidebar
-    /// is shown in its place, or its pane is so short that no row of it is in sight, only
-    /// what is said about it): nothing is done with what the user has not seen.
-    fn not_shown(&mut self, ts: i64, text: &str) {
-        self.note(tr(text).replace("{}", &fmt_ts(ts)));
     }
 
     /// How far the snapshot shown scrolls, and how many of its rows are in sight: by the
@@ -501,33 +441,28 @@ impl App {
                 self.ask_restore();
             }
             Act::CopyText => {
-                let Some((ts, path)) = r.snapshot().cloned() else { return self.note(tr("Choose a snapshot first.").to_string()) };
-                match self.seen_of(&path).as_deref() {
-                    // (the snapshot as it was shown, byte for byte: no yank of the editor's)
+                let Some((ts, _)) = r.snapshot().cloned() else { return self.note(tr("Choose a snapshot first.").to_string()) };
+                match self.snapshot_text().as_deref() {
+                    // (the snapshot byte for byte: no yank of the editor's)
                     Some(Ok(t)) => {
                         self.clip.copy(t.clone());
                         self.note(tr("Copied to the clipboard.").to_string());
                     }
                     Some(Err(e)) => self.note(format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts)))),
-                    None => self.not_shown(ts, "The snapshot of {} is not shown yet, so nothing was copied. Look at it, then copy it."),
+                    None => {}
                 }
             }
             _ => {}
         }
     }
 
-    /// Ask before the snapshot shown takes the place of its note; for an entry of an earlier
-    /// version, first where it goes. The question holds the text a frame showed of this
-    /// snapshot (`seen_of`), and is asked only while the file holds exactly that: one
-    /// that was not on the screen yet is not asked about (the keys of one turn, a selection
-    /// and `r` and `y`, come before the frame that would show it), and where the file is
-    /// another one by now, whatever its metadata says, it is shown again first.
+    /// Ask before the snapshot selected takes the place of its note; for an entry of an
+    /// earlier version, first where it goes. The question holds the text of the snapshot as
+    /// it is read now (`snapshot_text`); `restore` puts back that text and no other.
     fn ask_restore(&mut self) {
         let Some(r) = &self.recovery else { return };
         let Some((ts, path)) = r.snapshot().cloned() else { return self.note(tr("Choose a snapshot first.").to_string()) };
-        let Some(seen) = self.seen_of(&path) else {
-            return self.not_shown(ts, "The snapshot of {} is not shown yet, so nothing was changed. Look at it, then restore it.");
-        };
+        let Some(seen) = self.snapshot_text() else { return };
         let unread = |e: &dyn std::fmt::Display| format!("{} ({e})", tr("“{}” could not be read, so nothing was changed.").replace("{}", &fmt_ts(ts)));
         let shown = match &*seen {
             Ok(t) => t,
@@ -538,14 +473,7 @@ impl App {
             }
         };
         match (r.dest(), r.entry()) {
-            (Some(rel), _) => match read_snap(&path) {
-                Ok(now) if now == *shown => self.overlay = Some(Overlay::Ask(Question::Restore { rel, snap: path, ts, shown: Rc::new(now) })),
-                Ok(_) => self.snapshot_changed(ts),
-                Err(e) => {
-                    self.recovery_text.replace(None);
-                    self.note(unread(&e));
-                }
-            },
+            (Some(rel), _) => self.overlay = Some(Overlay::Ask(Question::Restore { rel, snap: path, ts, shown: Rc::new(shown.clone()) })),
             (None, Some(e)) => {
                 let dests = e.dests.clone();
                 self.overlay = Some(Overlay::Picker(crate::pick::Picker { kind: PKind::RestoreTo(dests), field: Field::default(), sel: 0 }));
@@ -559,7 +487,6 @@ impl App {
     fn snapshot_changed(&mut self, ts: i64) {
         self.recovery_text.replace(None);
         self.recovery_shown.replace(None);
-        self.recovery_seen.replace(None);
         self.note(tr("The snapshot of {} changed since it was shown, so nothing was changed. Look at it again, then restore it.").replace("{}", &fmt_ts(ts)));
     }
 

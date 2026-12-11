@@ -316,14 +316,11 @@ fn a_snapshot_that_changed_while_asked_is_not_restored_unseen() {
     assert!(screen(&app).contains("cccc"), "{}", screen(&app));
     typ(&mut app, "ry");
     assert_eq!(fs::read(&note).unwrap(), b"cccc\n", "{:?}", app.msg);
-    // replaced after it was drawn and before it is asked about: shown again, not asked
+    // replaced after it was drawn and before it is asked about: asked about, and restored, as it is now
     fs::write(&note, "mine\n").unwrap();
     recover(&mut app);
     screen(&app);
     fs::write(&snap, b"dddd\n").unwrap();
-    typ(&mut app, "r");
-    assert!(app.overlay.is_none() && app.msg.as_ref().is_some_and(|m| m.text.contains("changed since")), "{:?}", app.msg);
-    assert!(screen(&app).contains("dddd"));
     typ(&mut app, "ry");
     assert_eq!(fs::read(&note).unwrap(), b"dddd\n", "{:?}", app.msg);
 }
@@ -345,140 +342,11 @@ fn two_snapshots(name: &str, w: u16, h: u16) -> (super::Dir, App, PathBuf, [Path
     (d, app, note, [older, newer])
 }
 
-/// Nothing was restored or asked, the note is as it was, and the user is told to look first.
-#[track_caller]
-fn refused_unseen(app: &App, note: &Path) {
-    assert_eq!(fs::read(note).unwrap(), b"mine\n", "{:?}", app.msg);
-    assert!(app.overlay.is_none() && app.recovery.is_some(), "{:?}", app.msg);
-    assert!(app.msg.as_ref().is_some_and(|m| m.text.contains("is not shown yet")), "{:?}", app.msg);
-}
-
-/// The keys of one turn come before the frame that would show what they select: a snapshot
-/// selected and restored (or scrolled, or looked at against the note, and then restored)
-/// without a frame in between was never on the screen, and is neither asked about nor
-/// written, nor copied. Once it is drawn, it is restored as shown.
-#[test]
-fn a_snapshot_selected_and_confirmed_in_one_turn_is_not_restored_unseen() {
-    for keys in ["jry", "j<PgDn>ry", "j<C-e><C-d>Dry", "jkjry", "G<PgDn><PgUp>ry", "hl<Enter>jry"] {
-        let (_d, mut app, note, _) = two_snapshots("rec-queued", 90, 22);
-        typ(&mut app, keys);
-        refused_unseen(&app, &note);
-        // (the `y` that followed was the copy's: nothing unseen went to the terminal either)
-        assert!(app.clip.take_out().is_empty(), "{keys}");
-        let s = screen(&app);
-        assert!(s.contains("older text") && !s.contains("newer text"), "{keys}: {s}");
-        typ(&mut app, "ry");
-        assert_eq!(fs::read(&note).unwrap(), b"older text\n", "{keys}: {:?}", app.msg);
-    }
-    // back on the one that is on the screen: that one was seen, whatever was selected between
-    let (_d, mut app, note, _) = two_snapshots("rec-queued-back", 90, 22);
-    typ(&mut app, "jk<PgDn>Dry");
-    assert_eq!(fs::read(&note).unwrap(), b"newer text\n", "{:?}", app.msg);
-    // `y` alone: what is on the screen is copied, what is only selected is not
-    let (_d, mut app, _, _) = two_snapshots("rec-queued-copy", 90, 22);
-    typ(&mut app, "y");
-    assert_eq!(app.clip.take_out(), [format!("\x1b]52;c;{}\x07", base64(b"newer text\n"))]);
-    typ(&mut app, "jy");
-    assert!(app.clip.take_out().is_empty() && app.msg.as_ref().is_some_and(|m| m.text.contains("nothing was copied")), "{:?}", app.msg);
-    screen(&app);
-    typ(&mut app, "y");
-    assert_eq!(app.clip.take_out(), [format!("\x1b]52;c;{}\x07", base64(b"older text\n"))]);
-}
-
-/// A frame that shows nothing of the snapshot does not count as one that showed it: the
-/// terminal too small for anything, a sidebar in the note's place (a narrow terminal, the
-/// focus in the sidebar), the command palette or the help over it. What was selected
-/// meanwhile is not restored before it is on the screen.
-#[test]
-fn a_frame_that_does_not_show_the_snapshot_is_not_a_look_at_it() {
-    // too small: "Terminal too small" is all there is
-    let (_d, mut app, note, _) = two_snapshots("rec-hidden", 90, 22);
-    typ(&mut app, "j");
-    app.size = (crate::draw::MIN_W - 1, 22);
-    let s = screen(&app);
-    assert!(s.contains("too small") && !s.contains("older text"), "{s}");
-    typ(&mut app, "ry");
-    refused_unseen(&app, &note);
-    app.size = (90, 22);
-    assert!(screen(&app).contains("older text"));
-    typ(&mut app, "ry");
-    assert_eq!(fs::read(&note).unwrap(), b"older text\n", "{:?}", app.msg);
-    // opened and confirmed blind, on a terminal too small from the start
-    let (_d, mut app) = super::app("rec-hidden-blind", &[("Welcome.md", "mine\n")], crate::draw::MIN_W - 1, 4);
-    app.core.vault.snap_new(Path::new("Welcome.md"), b"blind\n").unwrap();
-    typ(&mut app, ":file recovery<Enter><Enter>");
-    screen(&app);
-    typ(&mut app, "ry");
-    refused_unseen(&app, &_d.vault().join("Welcome.md"));
-    // a sidebar where the note would be: the files are drawn, the file recovery is not
-    let (_d, mut app, note, _) = two_snapshots("rec-hidden-side", 50, 22);
-    typ(&mut app, "j");
-    app.focus = crate::app::Focus::Tree;
-    let s = screen(&app);
-    assert!(app.areas().is_some_and(|a| a.main_hidden) && !s.contains("older text") && !s.contains("File recovery"), "{s}");
-    app.focus = crate::app::Focus::Main;
-    typ(&mut app, "ry");
-    refused_unseen(&app, &note);
-    assert!(screen(&app).contains("older text"));
-    typ(&mut app, "ry");
-    assert_eq!(fs::read(&note).unwrap(), b"older text\n", "{:?}", app.msg);
-    // the palette over it, then the help
-    for over in [":", "?"] {
-        let (_d, mut app, note, _) = two_snapshots("rec-hidden-over", 90, 22);
-        typ(&mut app, &format!("j{over}"));
-        assert!(app.overlay.is_some());
-        screen(&app);
-        typ(&mut app, "<Esc>ry");
-        refused_unseen(&app, &note);
-        assert!(screen(&app).contains("older text"));
-        typ(&mut app, "ry");
-        assert_eq!(fs::read(&note).unwrap(), b"older text\n", "{over}: {:?}", app.msg);
-    }
-}
-
-/// The snapshot on the screen is written over by another program, or removed, and then keys
-/// come in one turn that read it again before `r` (a scroll, the changes against the note):
-/// the text read for them was never drawn. Nothing is asked and nothing written, whatever
-/// the file's metadata says (another length; the same length and time); it is shown as it
-/// is now, and restored as shown then. What `y` copies meanwhile is what the screen shows.
-#[test]
-fn a_snapshot_read_again_for_a_key_is_not_restored_before_it_is_drawn() {
-    for (keys, same_stamp) in [("<PgDn>r", false), ("Dr", false), ("<C-e>D<C-y>r", true), ("r", true), ("r", false)] {
-        let (_d, mut app, note, [_, newer]) = two_snapshots("rec-reread", 90, 22);
-        if same_stamp { replace_unseen(&newer, b"other text\n") } else { fs::write(&newer, b"unseen replacement\n").unwrap() }
-        typ(&mut app, keys);
-        assert!(app.overlay.is_none() && app.msg.as_ref().is_some_and(|m| m.text.contains("changed since it was shown")), "{keys}: {:?}", app.msg);
-        // (the `y` that came with it is the copy's: what was on the screen is no more, and
-        // what is there now was not on it yet)
-        typ(&mut app, "y");
-        assert_eq!(fs::read(&note).unwrap(), b"mine\n", "{keys}");
-        assert!(app.clip.take_out().is_empty(), "{keys}");
-        let now = if same_stamp { "other text" } else { "unseen replacement" };
-        assert!(screen(&app).contains(now), "{keys}: {}", screen(&app));
-        typ(&mut app, "ry");
-        assert_eq!(fs::read_to_string(&note).unwrap(), format!("{now}\n"), "{keys}: {:?}", app.msg);
-    }
-    // copied while the screen still shows what it was: that, not what was read for the scroll
-    let (_d, mut app, _, [_, newer]) = two_snapshots("rec-reread-copy", 90, 22);
-    fs::write(&newer, b"unseen replacement\n").unwrap();
-    typ(&mut app, "<PgDn>y");
-    assert_eq!(app.clip.take_out(), [format!("\x1b]52;c;{}\x07", base64(b"newer text\n"))]);
-    // removed, and scrolled: said, nothing asked; the question left open is answered by nothing
-    let (_d, mut app, note, [_, newer]) = two_snapshots("rec-reread-gone", 90, 22);
-    fs::remove_file(&newer).unwrap();
-    typ(&mut app, "<PgDn>r");
-    assert!(app.overlay.is_none() && app.msg.as_ref().is_some_and(|m| m.text.contains("could not be read")), "{:?}", app.msg);
-    assert!(screen(&app).contains("could not be read"));
-    typ(&mut app, "ry");
-    assert_eq!(fs::read(&note).unwrap(), b"mine\n", "one that cannot be read restores nothing");
-    assert!(app.overlay.is_none() && app.clip.take_out().is_empty(), "nor is anything of it copied: {:?}", app.msg);
-}
-
 /// Snapshots an earlier version kept under a name of two files: the one on the screen is
 /// restored where the user says (the picker, then the question that names the file), also
-/// to the other file afterwards; one selected and not drawn yet is not offered a place.
+/// to the other file afterwards.
 #[test]
-fn an_earlier_versions_snapshot_goes_where_the_user_says_once_it_was_shown() {
+fn an_earlier_versions_snapshot_goes_where_the_user_says() {
     let (d, mut app, note, [older, _]) = two_snapshots("rec-legacy", 100, 22);
     fs::write(d.vault().join("Other.md"), "theirs\n").unwrap();
     let dests: Vec<PathBuf> = vec!["Welcome.md".into(), "Other.md".into()];
@@ -487,13 +355,9 @@ fn an_earlier_versions_snapshot_goes_where_the_user_says_once_it_was_shown() {
         app.recovery = Some(crate::views::Rec { files: vec![entry.clone()], ..Default::default() });
         typ(app, "<Enter>");
     };
-    // not drawn under this entry yet: no place is asked for, and none after a selection
+    // the older one: the picker, the file chosen, the question, yes
     legacy(&mut app);
-    for keys in ["r", "jr"] {
-        typ(&mut app, keys);
-        refused_unseen(&app, &note);
-    }
-    // drawn: the picker, the file chosen, the question, yes
+    typ(&mut app, "j");
     let s = screen(&app);
     assert!(s.contains("older text") && s.contains("Choose a file"), "{s}");
     typ(&mut app, "rother<Enter>");
@@ -601,24 +465,6 @@ fn independent_review_literal_copy_into_open_note() {
 }
 
 #[test]
-fn independent_review_scroll_before_restore_in_same_turn() {
-    let (d, mut app) = app("audit-restore", &[("Welcome.md", "original")], 90, 22);
-    let snap = app
-        .core
-        .vault
-        .snap_new(Path::new("Welcome.md"), b"shown")
-        .unwrap();
-    recover(&mut app);
-    assert!(screen(&app).contains("shown"));
-    fs::write(snap, b"unseen replacement").unwrap();
-    typ(&mut app, "<PgDn>ry");
-    assert_eq!(
-        fs::read_to_string(d.vault().join("Welcome.md")).unwrap(),
-        "original"
-    );
-}
-
-#[test]
 fn independent_review_long_path_recovery_remains_discoverable() {
     let rel = PathBuf::from("a".repeat(160)).join(format!("{}.md", "b".repeat(120)));
     let rels = rel.to_str().unwrap();
@@ -635,20 +481,6 @@ fn independent_review_long_path_recovery_remains_discoverable() {
     );
 }
 
-#[test]
-fn supervisor_a_legend_alone_does_not_authorize_restore() {
-    let (d, mut app) = app("rec-legend-only", &[("Welcome.md", "original")], 46, 7);
-    app.left = false;
-    app.right = false;
-    app.core.vault.snap_new(Path::new("Welcome.md"), b"UNSEENSNAPSHOT").unwrap();
-    typ(&mut app, ":file recovery<Enter><Enter>D");
-    let display = screen(&app);
-    assert!(!display.contains("UNSEENSNAPSHOT"), "{display}");
-    assert!(display.contains("only in"), "{display}");
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "original", "{display}");
-}
-
 /// The file recovery in a terminal of 46×7 with no sidebar: its pane for the snapshot has
 /// two rows. `text` is the newest snapshot of `Welcome.md` (which holds `now`); opened by
 /// keys that came in one turn, nothing drawn yet.
@@ -662,166 +494,10 @@ fn short_pane(name: &str, now: &str, text: &[u8]) -> (super::Dir, App, PathBuf, 
     (d, app, note, snap)
 }
 
-/// Neither asked nor written nor copied: the note holds `was`, and the user is told to look.
-#[track_caller]
-fn refused_in_a_short_pane(app: &mut App, note: &Path, was: &str) {
-    let s = screen(app);
-    typ(app, "ry");
-    assert_eq!(fs::read_to_string(note).unwrap(), was, "{s}");
-    assert!(app.overlay.is_none() && app.recovery.is_some(), "{s}");
-    assert!(app.msg.as_ref().is_some_and(|m| m.text.contains("nothing was copied")), "{:?}\n{s}", app.msg);
-    assert!(app.clip.take_out().is_empty(), "{s}");
-    typ(app, "r");
-    assert!(app.overlay.is_none() && app.msg.as_ref().is_some_and(|m| m.text.contains("is not shown yet, so nothing was changed")), "{:?}\n{s}", app.msg);
-}
-
-/// A pane of two rows that the legend of the changes fills shows nothing of the snapshot:
-/// `r` and `y` take nothing of it, though rows were drawn where it would be. Once a row of
-/// the snapshot is on the screen (scrolled to, or in a terminal with more room), it is
-/// copied and restored as shown.
+/// A snapshot that holds nothing is said to be empty, and is restored (the note is empty
+/// then) and copied. So is one of blanks and line breaks alone.
 #[test]
-fn a_short_pane_that_shows_only_the_legend_is_no_look_at_the_snapshot() {
-    for recover_by in ["<C-e>", "<PgDn>", "resize", "D"] {
-        let (_d, mut app, note, _) = short_pane("rec-short-legend", "original", b"UNSEENSNAPSHOT");
-        typ(&mut app, "D");
-        let s = screen(&app);
-        assert!(s.contains("only in the snapshot") && s.contains("only in the note now") && !s.contains("UNSEENSNAPSHOT") && !s.contains("original"), "{s}");
-        refused_in_a_short_pane(&mut app, &note, "original");
-        // (a frame more of the same changes nothing)
-        refused_in_a_short_pane(&mut app, &note, "original");
-        match recover_by {
-            "resize" => app.size = (90, 22),
-            keys => typ(&mut app, keys),
-        }
-        let s = screen(&app);
-        assert!(s.contains("UNSEENSNAPSHOT"), "{recover_by}: {s}");
-        typ(&mut app, "y");
-        assert_eq!(app.clip.take_out(), [format!("\x1b]52;c;{}\x07", base64(b"UNSEENSNAPSHOT"))], "{recover_by}");
-        typ(&mut app, "ry");
-        assert_eq!(fs::read_to_string(&note).unwrap(), "UNSEENSNAPSHOT", "{recover_by}: {:?}\n{s}", app.msg);
-    }
-}
-
-/// Lines only the file has are not the snapshot's, nor is what is said about the place it
-/// would go to: a pane full of either is no look at it. A line both have, or one only the
-/// snapshot has, is.
-#[test]
-fn rows_that_are_not_the_snapshots_do_not_stand_for_it() {
-    let (_d, mut app, note, _) = short_pane("rec-short-markers", "original", b"\n\nSECRET");
-    typ(&mut app, "D<C-e><C-e>");
-    let s = screen(&app);
-    assert!(s.contains('−') && !s.contains("SECRET") && !s.contains("only in"), "{s}");
-    refused_in_a_short_pane(&mut app, &note, "original");
-    // only in the note: the first rows of the changes below the legend
-    let (_d, mut app, note, _) = short_pane("rec-short-added", "n1\nn2\nn3\nn4\nSNAPLINE", b"SNAPLINE");
-    typ(&mut app, "D<C-e><C-e>");
-    let s = screen(&app);
-    assert!(s.contains("+ n1") && s.contains("+ n2") && !s.contains("SNAPLINE") && !s.contains("only in"), "{s}");
-    refused_in_a_short_pane(&mut app, &note, "n1\nn2\nn3\nn4\nSNAPLINE");
-    typ(&mut app, "<C-e><C-e>");
-    let s = screen(&app);
-    assert!(s.contains("+ n3") && s.contains("+ n4") && !s.contains("SNAPLINE"), "{s}");
-    refused_in_a_short_pane(&mut app, &note, "n1\nn2\nn3\nn4\nSNAPLINE");
-    // the line both have comes into sight: that is the snapshot's
-    typ(&mut app, "<C-e>");
-    let s = screen(&app);
-    assert!(s.contains("+ n4") && s.contains("  SNAPLINE"), "{s}");
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(&note).unwrap(), "SNAPLINE", "{:?}\n{s}", app.msg);
-    // the file is gone (a base: nothing of it is held): what is said of that fills the pane,
-    // then the snapshot's lines do
-    let (d, mut app) = super::app("rec-short-missing", &[("Welcome.md", "w"), ("Library.base", "views: []\n")], 46, 7);
-    (app.left, app.right) = (false, false);
-    app.core.vault.snap_new(Path::new("Library.base"), b"UNSEENSNAPSHOT").unwrap();
-    let note = d.vault().join("Library.base");
-    fs::remove_file(&note).unwrap();
-    typ(&mut app, ":file recovery<Enter><Enter>D");
-    let s = screen(&app);
-    assert!(s.contains("“Library.base” is not") && !s.contains("UNSEENSNAPSHOT"), "{s}");
-    typ(&mut app, "ry");
-    assert!(!note.exists() && app.overlay.is_none() && app.clip.take_out().is_empty(), "{:?}\n{s}", app.msg);
-    assert!(app.msg.as_ref().is_some_and(|m| m.text.contains("nothing was copied")), "{:?}", app.msg);
-    typ(&mut app, &"<C-e>".repeat(9));
-    let s = screen(&app);
-    assert!(s.contains("− UNSEENSNAPSHOT"), "{s}");
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(&note).unwrap(), "UNSEENSNAPSHOT", "{:?}\n{s}", app.msg);
-    // an earlier version's entry: the words about it fill the pane before the snapshot does
-    let (d, mut app, note, snap) = short_pane("rec-short-legacy", "original", b"UNSEENSNAPSHOT");
-    fs::write(d.vault().join("Other.md"), "theirs").unwrap();
-    let dests: Vec<PathBuf> = vec!["Welcome.md".into(), "Other.md".into()];
-    let entry = notes_core::snapshots::SnapEntry { id: "old".into(), label: "old".into(), dests, legacy: true, dirs: vec![snap.parent().unwrap().to_path_buf()] };
-    app.recovery = Some(crate::views::Rec { files: vec![entry], ..Default::default() });
-    typ(&mut app, "<Enter>");
-    let s = screen(&app);
-    assert!(s.contains("An earlier version") && !s.contains("UNSEENSNAPSHOT"), "{s}");
-    refused_in_a_short_pane(&mut app, &note, "original");
-    typ(&mut app, &"<C-e>".repeat(40));
-    let s = screen(&app);
-    assert!(s.contains("UNSEENSNAPSHOT"), "{s}");
-    typ(&mut app, "rother<Enter>");
-    assert!(matches!(&app.overlay, Some(crate::app::Overlay::Ask(crate::app::Question::Restore { rel, .. })) if rel == Path::new("Other.md")), "{:?}\n{s}", app.msg);
-    typ(&mut app, "y");
-    assert_eq!((fs::read_to_string(d.vault().join("Other.md")).unwrap(), fs::read_to_string(&note).unwrap()), ("UNSEENSNAPSHOT".into(), "original".into()), "{:?}", app.msg);
-}
-
-/// What a frame showed of the snapshot stays seen while frames after it show only what is
-/// said about that same snapshot (the legend of its changes, in a pane of two rows): it is
-/// restored as it was shown. Not so once the file holds other bytes: that is said, and the
-/// other text is restored only after a row of it was on the screen.
-#[test]
-fn a_look_at_the_snapshot_holds_while_only_its_legend_is_shown_after_it() {
-    let (_d, mut app, note, _) = short_pane("rec-short-prior", "original", b"SHOWNSNAPSHOT");
-    assert!(screen(&app).contains("SHOWNSNAPSHOT"));
-    typ(&mut app, "D");
-    let s = screen(&app);
-    assert!(s.contains("only in the snapshot") && !s.contains("SHOWNSNAPSHOT"), "{s}");
-    typ(&mut app, "y");
-    assert_eq!(app.clip.take_out(), [format!("\x1b]52;c;{}\x07", base64(b"SHOWNSNAPSHOT"))]);
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(&note).unwrap(), "SHOWNSNAPSHOT", "{:?}\n{s}", app.msg);
-    // shown, then only its legend, then written over by another program (its time put back)
-    let (_d, mut app, note, snap) = short_pane("rec-short-prior-swap", "original", b"SHOWNSNAPSHOT");
-    assert!(screen(&app).contains("SHOWNSNAPSHOT"));
-    typ(&mut app, "D");
-    screen(&app);
-    replace_unseen(&snap, b"OTHERSNAPSHOT");
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(&note).unwrap(), "original");
-    assert!(app.overlay.is_none() && app.clip.take_out().is_empty(), "{:?}", app.msg);
-    // (the legend again, now of the other text: no look at it)
-    let s = screen(&app);
-    assert!(s.contains("only in the snapshot") && !s.contains("SNAPSHOT\n") && !s.contains("OTHERSNAPSHOT"), "{s}");
-    refused_in_a_short_pane(&mut app, &note, "original");
-    typ(&mut app, "<C-e>");
-    assert!(screen(&app).contains("− OTHERSNAPSHOT"), "{}", screen(&app));
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(&note).unwrap(), "OTHERSNAPSHOT", "{:?}", app.msg);
-    // written over with another length while only the legend shows: the frame after it is
-    // made of the other text and shows no row of it, so what was seen is on the screen no more
-    let (_d, mut app, note, snap) = short_pane("rec-short-prior-len", "original", b"SHOWNSNAPSHOT");
-    assert!(screen(&app).contains("SHOWNSNAPSHOT"));
-    typ(&mut app, "D");
-    screen(&app);
-    fs::write(&snap, b"A LONGER OTHER SNAPSHOT").unwrap();
-    screen(&app);
-    refused_in_a_short_pane(&mut app, &note, "original");
-    // another snapshot selected, only its legend drawn, and back by keys of one turn
-    let (_d, mut app, note, _) = two_snapshots("rec-short-between", 90, 22);
-    (app.size, app.left, app.right) = ((46, 7), false, false);
-    typ(&mut app, "Dj");
-    let s = screen(&app);
-    assert!(s.contains("only in the snapshot") && !s.contains("older text") && !s.contains("newer text"), "{s}");
-    typ(&mut app, "k");
-    typ(&mut app, "ry");
-    refused_unseen(&app, &note);
-}
-
-/// A snapshot that holds nothing is said to be empty, in a row that stands for it: seen,
-/// it is restored (the note is empty then) and copied. So is one of blanks and line breaks
-/// alone; and rows with nothing in them are no look at a snapshot that has text further on.
-#[test]
-fn an_empty_snapshot_is_said_to_be_so_and_blank_rows_show_nothing() {
+fn an_empty_snapshot_is_said_to_be_so() {
     // empty, as it is and against the note; in a pane of two rows below the legend
     let (_d, mut app, note, _) = short_pane("rec-short-empty", "original", b"");
     let s = screen(&app);
@@ -836,38 +512,12 @@ fn an_empty_snapshot_is_said_to_be_so_and_blank_rows_show_nothing() {
     assert!(s.contains("The snapshot is empty."), "{s}");
     typ(&mut app, "ry");
     assert_eq!(fs::read_to_string(&note).unwrap(), "", "{:?}\n{s}", app.msg);
-    // opened and confirmed against the note in one turn: the legend alone was drawn
-    let (_d, mut app, note, _) = short_pane("rec-short-empty-blind", "original", b"");
-    typ(&mut app, "D");
-    refused_in_a_short_pane(&mut app, &note, "original");
-    typ(&mut app, &"<C-e>".repeat(3));
-    let s = screen(&app);
-    assert_eq!(marked(&app), ["−", "+ original"], "the line only the snapshot has, and the note's: {s}");
-    refused_in_a_short_pane(&mut app, &note, "original");
-    typ(&mut app, "<C-y>");
-    assert!(screen(&app).contains("The snapshot is empty."));
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(&note).unwrap(), "", "{:?}\n{s}", app.msg);
     // blanks and line breaks alone: said, and restored byte for byte
     let (_d, mut app, note, _) = short_pane("rec-short-blank", "original", b"\n \r\n\t\n");
     let s = screen(&app);
     assert!(s.contains("The snapshot has no text"), "{s}");
     typ(&mut app, "ry");
     assert_eq!(fs::read(&note).unwrap(), b"\n \r\n\t\n", "{:?}\n{s}", app.msg);
-    // scrolled past what says so: its rows show nothing
-    let (_d, mut app, note, _) = short_pane("rec-short-blank-far", "original", b"\n\n\n\n\n\n");
-    typ(&mut app, "<C-e><C-e>");
-    assert!(!screen(&app).contains("The snapshot"), "{}", screen(&app));
-    refused_in_a_short_pane(&mut app, &note, "original");
-    // text below empty lines: the empty rows above it are no look at it
-    let (_d, mut app, note, _) = short_pane("rec-short-below", "original", b"\n\n\nUNSEENSNAPSHOT");
-    let s = screen(&app);
-    assert!(!s.contains("UNSEENSNAPSHOT") && !s.contains("The snapshot"), "{s}");
-    refused_in_a_short_pane(&mut app, &note, "original");
-    typ(&mut app, "<C-e><C-e>");
-    assert!(screen(&app).contains("UNSEENSNAPSHOT"));
-    typ(&mut app, "ry");
-    assert_eq!(fs::read_to_string(&note).unwrap(), "\n\n\nUNSEENSNAPSHOT", "{:?}", app.msg);
 }
 
 /// A snapshot that cannot be read says so in the pane, also in one of two rows, and to `r`

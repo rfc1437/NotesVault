@@ -38,7 +38,8 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `080e5ff` | The window code uses egui's new names; `#![allow(deprecated)]` is gone |
 | `439a298` | Quit: no kinds of hold, no second look on "Quit anyway", no frame check |
 | `7f03221` | A draft or snapshot that was written counts as a copy; that it is found again is not asked |
-| the one after | Terminal: `r`/`o` answer the question about a file changed on disk without a frame check |
+| `5876af0` | Terminal: `r`/`o` answer the question about a file changed on disk without a frame check |
+| the one after | Terminal: file recovery restores and copies a snapshot without a frame check |
 
 ## Simplifications that trade a guarantee for less code
 

@@ -1109,8 +1109,6 @@ static DE: &[(&str, &str)] = &[
     ("The snapshot has no text that can be seen.", "Der Stand hat keinen Text, der zu sehen ist."),
     ("The snapshot is empty.", "Der Stand ist leer."),
     ("The snapshot of {} changed since it was shown, so nothing was changed. Look at it again, then restore it.", "Der Stand vom {} hat sich geändert, seit er gezeigt wurde, deshalb wurde nichts geändert. Sieh ihn dir noch einmal an und stelle ihn dann wieder her."),
-    ("The snapshot of {} is not shown yet, so nothing was changed. Look at it, then restore it.", "Der Stand vom {} wird noch nicht gezeigt, deshalb wurde nichts geändert. Sieh ihn dir an und stelle ihn dann wieder her."),
-    ("The snapshot of {} is not shown yet, so nothing was copied. Look at it, then copy it.", "Der Stand vom {} wird noch nicht gezeigt, deshalb wurde nichts kopiert. Sieh ihn dir an und kopiere ihn dann."),
     ("The snapshots of the file", "Die Stände der Datei"),
     ("The ssh program could not be started ({}). An SSH remote is spoken to with the OpenSSH of this computer: install it, or use an https:// address.", "Das Programm ssh ließ sich nicht starten ({}). Ein SSH-Remote wird über das OpenSSH dieses Rechners angesprochen: Installiere es oder nimm eine https://-Adresse."),
     ("The terminal cannot show this yet.", "Das Terminal kann das noch nicht zeigen."),

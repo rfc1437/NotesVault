@@ -391,15 +391,9 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
   snapshots, then a note's snapshots, newest first, with the snapshot shown; `r` restores it
   (asked first), `y` copies it (OSC 52), `D` shows what changed since (terminal only). Entries
   that an earlier version stored under an ambiguous name ask which file to restore to.
-  Both keys take what the screen showed of the snapshot selected, and nothing else: one that
-  was not drawn yet (keys typed ahead of the screen, a terminal too small, a sidebar or a
-  dialog over it) is neither restored nor copied, and one whose file holds other bytes by
-  then is shown again first. Shown means a row of the snapshot itself in sight: a line of
-  it, one it has in common with the file, one only it has. The legend of the changes, what is
-  said about the file it would go to, lines only the file has and empty rows are not, and in
-  a pane of two rows they can be all there is: `Ctrl-e` brings the snapshot into it. A
-  snapshot with nothing in it to see says so (`"The snapshot is empty."`), and that row
-  stands for it.
+  A snapshot that holds other bytes by the time the restore is confirmed is not restored:
+  it is shown again first. A snapshot with nothing in it to see says so
+  (`"The snapshot is empty."`).
 
 ## Platform
 
