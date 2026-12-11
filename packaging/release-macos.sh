@@ -179,7 +179,13 @@ APP_NEW="$NEW/$APP_NAME.app"
 OLD="$NEW/old"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "$APP_TITLE" -srcfolder "$STAGE" -ov -format UDZO "$DMG_NEW"
+# -quiet keeps a failure to itself as well, so it is said here: hdiutil fails now and then while
+# another hdiutil is at work on this Mac ("resource temporarily unavailable"), and a run that
+# ended without a word would not tell.
+if ! hdiutil create -quiet -volname "$APP_TITLE" -srcfolder "$STAGE" -ov -format UDZO "$DMG_NEW"; then
+    echo "hdiutil could not create $DMG; nothing was published" >&2
+    exit 1
+fi
 rm -rf "$STAGE"
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
     codesign --force --sign "$SIGN_IDENTITY" "$DMG_NEW"
@@ -190,7 +196,10 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     xcrun notarytool submit "$DMG_NEW" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$DMG_NEW"
 fi
-hdiutil verify -quiet "$DMG_NEW"
+if ! hdiutil verify -quiet "$DMG_NEW"; then
+    echo "hdiutil could not verify $DMG; nothing was published" >&2
+    exit 1
+fi
 
 # hand the finished app over to dist/ (ditto keeps the signature intact)
 ditto "$APP" "$APP_NEW"

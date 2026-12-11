@@ -43,7 +43,21 @@ fn fixture(name: &str, cargo: &str) -> PathBuf {
 /// macOS's hdiutil, one at a time on this machine: run by several tests at once, its
 /// `verify` now and then fails ("resource temporarily unavailable"), which `-quiet` does not
 /// even say. Every fixture has it on its PATH as this.
+///
+/// The lock holds off these tests alone. An hdiutil that anything else on the machine runs
+/// meanwhile fails a `verify` here all the same, so only the tests that are about the image
+/// keep this one; the others take `HDIUTIL_NO_IMAGE` in its place.
 const HDIUTIL_ALONE: &str = r#"exec /usr/bin/lockf -k "${TMPDIR:-/tmp}/nv-release-hdiutil.lock" /usr/bin/hdiutil "$@"
+"#;
+
+/// An hdiutil that asks nothing of the machine, for the tests that are about what is published
+/// and not about the image: `create` writes a file where the image goes, `verify` finds it
+/// there.
+const HDIUTIL_NO_IMAGE: &str = r#"case "$1" in
+    create) printf 'image' > "${@: -1}" ;;
+    verify) [[ -s "${@: -1}" ]] ;;
+    *) echo "hdiutil stand-in: $1 is not played" >&2; exit 64 ;;
+esac
 "#;
 
 /// A program in the fixture's `bin`, which goes first on the PATH.
@@ -255,11 +269,13 @@ PATH="${PATH#*:}" exec python3 "$@"
     const OLD_APP: &str = "previous app";
 
     /// A signed and notarized release that fails at `fail` (nowhere when empty), over what an
-    /// earlier release published when `prior`.
+    /// earlier release published when `prior`. The one that is to get through makes its image
+    /// with the hdiutil of this machine; one that is to fail has a stand-in for it, so that it
+    /// fails where it is made to and nowhere else.
     fn publish(name: &str, prior: bool, fail: &str) -> (PathBuf, Output) {
         let root = fixture(name, &format!("{CARGO}{REPORT}"));
         let slices = slices(&root);
-        for (tool, script) in [("codesign", CODESIGN), ("xcrun", XCRUN), ("hdiutil", &format!("{HDIUTIL}{HDIUTIL_ALONE}")[..]), ("python3", PYTHON3)] {
+        for (tool, script) in [("codesign", CODESIGN), ("xcrun", XCRUN), ("hdiutil", &format!("{HDIUTIL}{}", if fail.is_empty() { HDIUTIL_ALONE } else { HDIUTIL_NO_IMAGE })[..]), ("python3", PYTHON3)] {
             stand_in(&root, tool, script);
         }
         if prior {
@@ -295,8 +311,8 @@ PATH="${PATH#*:}" exec python3 "$@"
     #[cfg_attr(not(target_os = "macos"), ignore = "needs macOS: lipo, codesign, hdiutil")]
     fn failed_rollback_keeps_the_previous_app_and_reports_its_folder() {
         let (root, o) = publish("mac rollback", true, "rollback");
-        assert!(!o.status.success());
-        let stage = dist(&root).into_iter().find(|n| n.starts_with(".release.")).expect("backup folder");
+        assert!(!o.status.success(), "{}", said(&o));
+        let stage = dist(&root).into_iter().find(|n| n.starts_with(".release.")).unwrap_or_else(|| panic!("no backup folder in dist {:?}: {}", dist(&root), said(&o)));
         assert!(said(&o).contains(&format!("kept in dist/{stage}/old")), "{}", said(&o));
         assert_eq!(fs::read_to_string(root.join("dist").join(stage).join("old/app/old")).unwrap(), OLD_APP);
         assert_eq!(fs::read_to_string(root.join(format!("dist/NotesVault-{}.dmg", version()))).unwrap(), OLD_IMAGE);
@@ -311,6 +327,7 @@ PATH="${PATH#*:}" exec python3 "$@"
         for image_is_folder in [true, false] {
             let root = fixture(&format!("mac kind {image_is_folder}"), &format!("{CARGO}{REPORT}"));
             let slices = slices(&root);
+            stand_in(&root, "hdiutil", &format!("#!/bin/bash\n{HDIUTIL_NO_IMAGE}"));
             let (kept, says) = if image_is_folder {
                 fs::create_dir_all(root.join("dist").join(&dmg)).unwrap();
                 (root.join("dist").join(&dmg).join("kept"), "is not a file")
