@@ -91,8 +91,28 @@ fn roaming_appdata() -> Option<PathBuf> {
     None
 }
 
-/// The data folder of the app (`storage_dir(APP_ID)`). In tests, the folder the test named
-/// (`test_hooks::DATA_DIR`) or one of the test run's own: never the developer's.
+/// The folders the frontend named at its start (`name_data_dir`, `name_base`), for as long
+/// as the program runs.
+#[cfg(not(any(test, feature = "test-hooks")))]
+static NAMED_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(not(any(test, feature = "test-hooks")))]
+static NAMED_BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The data folder of the app is `dir` from now on (`data_dir`), whatever the system would
+/// name: for a frontend on a system `storage_dir` knows no folder of, which is told its
+/// folder by that system. Named once, at the start, before anything asks for the folder; a
+/// second naming changes nothing. (In tests it is the folder of the test's thread:
+/// `test_hooks::DATA_DIR`.)
+pub fn name_data_dir(dir: PathBuf) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::DATA_DIR.set(Some(dir));
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let _ = NAMED_DATA.set(dir);
+}
+
+/// The data folder of the app: the one the frontend named (`name_data_dir`), else
+/// `storage_dir(APP_ID)`. In tests, the folder the test named (`test_hooks::DATA_DIR`) or
+/// one of the test run's own: never the developer's.
 pub fn data_dir() -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-hooks"))]
     {
@@ -100,7 +120,51 @@ pub fn data_dir() -> Option<PathBuf> {
         Some(named.unwrap_or_else(|| std::env::temp_dir().join(format!("notesvault-test-data-{}", std::process::id()))))
     }
     #[cfg(not(any(test, feature = "test-hooks")))]
-    storage_dir(APP_ID)
+    NAMED_DATA.get().cloned().or_else(|| storage_dir(APP_ID))
+}
+
+/// The folder the vaults of this frontend live below is `dir` from now on, on a system that
+/// may move it between two runs (the container of an app). A path below it is kept without
+/// it and read back below the folder as it is named then (`below_base`, `on_base`): the
+/// vaults, their tabs and settings, the recent files and the bookmarks are found where the
+/// folder has moved to. By its real path (`vaults::real`), as vaults are kept by theirs.
+/// Named once, at the start, before the settings are read; a second naming changes nothing.
+/// Not named (the window, the terminal): every path is kept as it is. (In tests it is the
+/// folder of the test's thread: `test_hooks::BASE_DIR`.)
+pub fn name_base(dir: PathBuf) {
+    let dir = crate::vaults::real(&dir).unwrap_or(dir);
+    #[cfg(any(test, feature = "test-hooks"))]
+    crate::test_hooks::BASE_DIR.set(Some(dir));
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    let _ = NAMED_BASE.set(dir);
+}
+
+/// The folder `name_base` named, where one was.
+fn base() -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    return crate::test_hooks::BASE_DIR.with_borrow(|d| d.clone());
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    NAMED_BASE.get().cloned()
+}
+
+/// The path `p` is kept as, outside the program: without the base folder where it is below
+/// the one that was named (`name_base`), else as it is. Below it by its spelling, or by the
+/// folder it is (`vaults::real`, as the base is named by): a vault opened by a link to the
+/// base, or by another spelling of it, is below it all the same. What is gone cannot be
+/// asked what it is, and is taken by its spelling. With no base named nothing is asked.
+pub fn below_base(p: &Path) -> PathBuf {
+    let Some(base) = base() else { return p.to_path_buf() };
+    let below = |p: &Path| p.strip_prefix(&base).ok().map(Path::to_path_buf);
+    below(p).or_else(|| below(&crate::vaults::real(p).filter(|_| p.is_absolute())?)).unwrap_or_else(|| p.to_path_buf())
+}
+
+/// The path that was kept as `kept` (`below_base`): below the base folder as it is named
+/// now where it names none of its own, else as it is.
+fn on_base(kept: PathBuf) -> PathBuf {
+    match base() {
+        Some(base) if kept.is_relative() => base.join(kept),
+        _ => kept,
+    }
 }
 
 /// Settings used to live under the old name "Notizen": copy its `app.ron` into the data
@@ -717,7 +781,8 @@ impl Settings {
 
     /// The settings as `settings.json` holds them, the keys in their order. Paths are
     /// written as the settings always wrote them (`path_text`): as they are, and exactly
-    /// where their text would not give them back.
+    /// where their text would not give them back. Only where a base folder is named
+    /// (`name_base`), a path below it is written without it.
     pub fn to_json(&self) -> String {
         let mut s = self.clone();
         s.vault_prefs.retain(|_, prefs| *prefs != VaultPrefs::default());
@@ -759,10 +824,10 @@ mod kept {
 impl Kept for PathBuf {
     type As = String;
     fn keep(&self) -> String {
-        path_text(self)
+        path_text(&below_base(self))
     }
     fn read(kept: String) -> Option<PathBuf> {
-        text_path(&kept)
+        text_path(&kept).map(on_base)
     }
 }
 
@@ -770,10 +835,10 @@ impl Kept for PathBuf {
 impl Kept for (PathBuf, PathBuf) {
     type As = (String, String);
     fn keep(&self) -> (String, String) {
-        (path_text(&self.0), rel_text(&self.1))
+        (self.0.keep(), rel_text(&self.1))
     }
     fn read((vault, rel): (String, String)) -> Option<Self> {
-        Some((text_path(&vault)?, text_path(&rel)?))
+        Some((PathBuf::read(vault)?, text_path(&rel)?))
     }
 }
 

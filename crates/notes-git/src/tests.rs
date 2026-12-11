@@ -3956,8 +3956,13 @@ fn what_is_set_up_for_a_branch_is_followed_or_left_alone() {
 /// that takes who signs in as `ann` with `secret` and has that commit: (the vault's
 /// folder, the repository, the server, the host a sign-in is kept for).
 fn signed(app: &mut App, secret: &str) -> (PathBuf, Repository, crate::test_hooks::Server, String) {
-    let dir = app.vault("V");
-    let repo = app.init("V");
+    signed_in(app, "V", secret)
+}
+
+/// `signed`, with the vault in the folder `rel` of the test's own.
+fn signed_in(app: &mut App, rel: &str, secret: &str) -> (PathBuf, Repository, crate::test_hooks::Server, String) {
+    let dir = app.vault(rel);
+    let repo = app.init(rel);
     known(&repo);
     let first = commit(&repo);
     let server = crate::test_hooks::server(Some(("ann", secret)), Some(&first.to_string()), None);
@@ -4035,6 +4040,43 @@ fn a_vault_signs_in_with_its_own_sign_in_before_the_hosts() {
     assert_eq!(app.remotely(sign_in(&vault, "ann", "wr0ng-t0ken"), Doing::SignIn), Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected: true }));
     app.frame();
     assert_eq!(app.core.vault_signin(&vault), Some((host.clone(), true)));
+}
+
+/// Where the vaults live below a base folder that is named (`settings::name_base`), the
+/// sign-in of a vault is kept under the vault's path below it: the base has moved between
+/// two runs, and the vault signs in with its own still, and can forget it.
+#[test]
+fn a_vaults_own_sign_in_follows_a_base_that_moved() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    use notes_core::secrets::Secret;
+    let mut app = App::new("vault-sign-in-moved");
+    notes_core::settings::name_base(app.root.join("Before").join("Documents"));
+    let (vault, repo, _server, host) = signed_in(&mut app, "Before/Documents/V", "s3cret-t0ken");
+    let own = || notes_core::secrets::store().get(&format!("git:{host} vault:V")).unwrap();
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected: false }));
+    assert_eq!(app.remotely(Command::VaultSignIn { vault: vault.clone(), user: "ann".into(), secret: Secret::new("s3cret-t0ken") }, Doing::SignIn), Outcome::Fetched);
+    assert_eq!(own().as_deref(), Some("ann\ns3cret-t0ken"));
+    let mut store = notes_core::settings::Store::at(app.root.join("data"));
+    store.save(&app.core.stored).unwrap();
+
+    // the next run: the folder above the base is another, and the settings are read there
+    drop(repo);
+    std::fs::rename(app.root.join("Before"), app.root.join("After")).unwrap();
+    notes_core::settings::name_base(app.root.join("After").join("Documents"));
+    let moved = app.root.join("After").join("Documents").join("V");
+    app.core.stored = store.load().0;
+    assert_eq!(app.core.stored.vault_prefs.keys().collect::<Vec<_>>(), [&moved]);
+    app.read(&moved);
+    assert_eq!(app.core.vault_signin(&moved), Some((host.clone(), false)));
+    // (the remote answers to that sign-in alone, and none is kept for its host)
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert_eq!(app.kept(&host), None);
+    // and it is forgotten where it was kept
+    assert_eq!(app.remotely(Command::VaultSignOut { vault: moved.clone() }, Doing::SignOut), Outcome::SignedOut { host: host.clone() });
+    assert_eq!((own(), app.core.vault_signin(&moved)), (None, None));
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Failed(Doing::Fetch, Problem::NeedsAuth { host: host.clone(), rejected: false }));
+    notes_core::test_hooks::BASE_DIR.set(None);
 }
 
 /// A remote that asks who is there ends what was asked with the host that asks; signed in

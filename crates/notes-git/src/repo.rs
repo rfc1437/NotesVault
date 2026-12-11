@@ -1467,11 +1467,14 @@ pub(crate) fn account(site: &str) -> String {
 }
 
 /// The account of the password store that what signs in at `site` is kept under: for
-/// every vault (`account`), or for the vault kept under the path `vault` alone.
+/// every vault (`account`), or for the vault kept under the path `vault` alone. That path
+/// as the settings keep it (`settings::below_base`): whole, or where a base folder is named
+/// and the vault is below it, without it, so that the account is the same one where the
+/// base has moved to.
 pub(crate) fn account_for(site: &str, vault: Option<&Path>) -> String {
     match vault {
         // (a host has no blank in it: where the host ends is told without a doubt)
-        Some(vault) => format!("git:{site} vault:{}", vault.to_string_lossy()),
+        Some(vault) => format!("git:{site} vault:{}", notes_core::settings::below_base(vault).to_string_lossy()),
         None => account(site),
     }
 }

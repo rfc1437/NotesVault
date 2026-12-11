@@ -8,53 +8,109 @@ pub const HOMEPAGE: &str = "https://git.rfc1437.de/hugo/NotesVault";
 /// both frontends leads to.
 pub const DOCS_URL: &str = "https://git.rfc1437.de/hugo/NotesVault/src/branch/main/docs/README.md";
 
-/// Open an attachment (PDF, audio, …) in the system's default app.
-pub fn open_external(p: &Path) {
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(p).spawn();
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(p).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let r = std::process::Command::new("xdg-open").arg(p).spawn();
-    let _ = r;
+/// Open an attachment (PDF, audio, …) in the system's default app. Whether a program was
+/// started for it: not on a system that starts none (iOS), where nothing is done and the
+/// frontend opens the file its own way.
+pub fn open_external(p: &Path) -> bool {
+    #[cfg(not(target_os = "ios"))]
+    return opener(p).spawn().is_ok();
+    #[cfg(target_os = "ios")]
+    {
+        let _ = p;
+        false
+    }
 }
 
-/// Show a file selected in Finder / Explorer (its folder elsewhere).
-pub fn reveal(p: &Path) {
-    #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg("-R").arg(p).spawn();
-    #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let r = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).spawn();
-    let _ = r;
+/// Show a file selected in Finder / Explorer (its folder elsewhere). Whether a program was
+/// started for it (`open_external`).
+pub fn reveal(p: &Path) -> bool {
+    #[cfg(not(target_os = "ios"))]
+    return revealer(p).spawn().is_ok();
+    #[cfg(target_os = "ios")]
+    {
+        let _ = p;
+        false
+    }
 }
 
-/// Read text aloud with the system voice; the returned process can be stopped.
+/// Read text aloud with the system voice; the returned process can be stopped. None: no
+/// program was started for it (`open_external`).
 pub fn speak(text: &str) -> Option<std::process::Child> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
+    #[cfg(not(target_os = "ios"))]
+    {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = speaker().stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+        let mut stdin = child.stdin.take()?;
+        let text = text.to_string();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(text.as_bytes());
+        });
+        Some(child)
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = text;
+        None
+    }
+}
+
+/// The program that opens `p` in the system's default app.
+#[cfg(not(target_os = "ios"))]
+fn opener(p: &Path) -> std::process::Command {
     #[cfg(target_os = "macos")]
-    let mut cmd = Command::new("say");
+    let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "windows")]
-    let mut cmd = {
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(p);
+    cmd
+}
+
+/// The program that shows `p` in the file manager.
+#[cfg(not(target_os = "ios"))]
+fn revealer(p: &Path) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    let cmd = {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(p);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let cmd = {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(format!("/select,{}", p.display()));
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let cmd = {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(p.parent().unwrap_or(p));
+        c
+    };
+    cmd
+}
+
+/// The program that reads aloud what it is given on its input.
+#[cfg(not(target_os = "ios"))]
+fn speaker() -> std::process::Command {
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    let cmd = Command::new("say");
+    #[cfg(target_os = "windows")]
+    let cmd = {
         let mut c = Command::new("powershell");
         c.args(["-NoProfile", "-Command", "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).Speak([Console]::In.ReadToEnd())"]);
         c
     };
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut cmd = {
+    let cmd = {
         let mut c = Command::new("espeak");
         c.arg("--stdin");
         c
     };
-    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let text = text.to_string();
-    std::thread::spawn(move || {
-        let _ = stdin.write_all(text.as_bytes());
-    });
-    Some(child)
+    cmd
 }
 
 /// Give the file at `to` what the one at `from` has besides its bytes, as far as the system
@@ -85,4 +141,29 @@ pub(crate) fn keep_meta(from: &Path, to: &Path) {
         }
     }
     let _ = std::fs::set_permissions(to, meta.permissions()); // last: it may take the right to write
+}
+
+/// What is started for a file, on a system that starts programs: nothing is started here.
+#[cfg(all(test, not(target_os = "ios")))]
+mod tests {
+    use super::*;
+
+    fn line(cmd: &std::process::Command) -> Vec<String> {
+        std::iter::once(cmd.get_program()).chain(cmd.get_args()).map(|part| part.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn the_programs_of_this_system() {
+        let file = Path::new("vault").join("a b.pdf");
+        let text = file.to_string_lossy().into_owned();
+        let (open, reveal, speak) = (line(&opener(&file)), line(&revealer(&file)), line(&speaker()));
+        if cfg!(target_os = "macos") {
+            assert_eq!((open, reveal, speak), (vec!["open".to_string(), text.clone()], vec!["open".to_string(), "-R".to_string(), text], vec!["say".to_string()]));
+        } else if cfg!(target_os = "windows") {
+            assert_eq!((open, reveal), (vec!["explorer".to_string(), text.clone()], vec!["explorer".to_string(), format!("/select,{text}")]));
+            assert_eq!(speak[..2], ["powershell", "-NoProfile"]);
+        } else {
+            assert_eq!((open, reveal, speak), (vec!["xdg-open".to_string(), text], vec!["xdg-open".to_string(), "vault".to_string()], vec!["espeak".to_string(), "--stdin".to_string()]));
+        }
+    }
 }

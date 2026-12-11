@@ -1,0 +1,73 @@
+{
+  "accent": "#12abff80",
+  "agent": null,
+  "agent_key": "",
+  "attachment_folder": "Assets",
+  "bookmarks": [
+    [
+      "/home/me/Notes",
+      "sub/b.md"
+    ],
+    [
+      "/srv/Far",
+      "x.md"
+    ]
+  ],
+  "dark": false,
+  "diff_split": false,
+  "doc_backlinks": true,
+  "font_size": 14.3,
+  "git_secrets": {},
+  "git_signins": {},
+  "hotkeys": "Open today's daily note\tCmd+Shift\tD",
+  "language": 1,
+  "limits": {
+    "agent_file_mb": 32,
+    "agent_kb": 48,
+    "agent_lines": 2000,
+    "agent_rows": 2000,
+    "view_file_mb": 32,
+    "view_rows": 50000,
+    "view_text_mb": 4
+  },
+  "readable": false,
+  "reading": true,
+  "recent": [
+    "/home/me/Team/Wiki/sub/b.md",
+    "/srv/Far/x.md",
+    "/home/me/Notes/a.md"
+  ],
+  "ribbon": false,
+  "sessions": {
+    "/home/me/Notes": "0\nlive\ta.md",
+    "/srv/Far": "0\nsource\tx.md"
+  },
+  "smart_dashes": true,
+  "smart_quotes": true,
+  "snapshot_days": 30,
+  "snapshot_minutes": 2,
+  "source_mode": true,
+  "template_folder": "Meta/Templates",
+  "text_replace": true,
+  "theme": 3,
+  "unique_folder": "Inbox",
+  "vault": "/home/me/Team/Wiki",
+  "vault_prefs": {
+    "/home/me/Team/Wiki": {
+      "template_folder": "Meta"
+    },
+    "/srv/Far": {
+      "unique_folder": "Zettel"
+    }
+  },
+  "vaults": [
+    "/srv/Far",
+    "/home/me/Notes",
+    "/home/me/Team/Wiki"
+  ],
+  "version": 1,
+  "web_links": true,
+  "workspaces": {
+    "Writing": "{\"panes\":2}"
+  }
+}

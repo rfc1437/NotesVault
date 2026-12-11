@@ -234,9 +234,9 @@ impl Worker {
     /// password store may ask the user first, and takes as long as they take.
     pub(crate) fn keep(&self, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret, visit: u64, store: Box<dyn notes_core::secrets::Store + Send>) -> std::io::Result<()> {
         let (tx, wake) = (self.remote.0.clone(), self.wake);
+        let account = crate::repo::account_for(&host, vault.as_deref());
         std::thread::Builder::new().name("notes-git-secret".into()).spawn(move || {
             let mut end = End { tx, wake, visit, doing, told: false };
-            let account = crate::repo::account_for(&host, vault.as_deref());
             let placed = match doing {
                 // (taken out of the store by the store alone: where it cannot be asked, it
                 // may keep the sign-in still, and that is not told as forgotten)

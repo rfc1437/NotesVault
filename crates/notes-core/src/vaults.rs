@@ -91,10 +91,12 @@ fn former_name(key: &Path) -> String {
 /// The folder of the snapshots of a vault kept under the path `key`, in the data folder:
 /// `kept_name`. What an earlier version kept under its own name (`former_name`) gets the
 /// new name first, where nothing stands under that yet; where it cannot be moved it is
-/// used where it is.
+/// used where it is. Where a base folder is named (`settings::name_base`) and the vault is
+/// below it, the name is of the path without it: the snapshots are found where the base
+/// has moved to.
 pub fn kept_of(key: &Path) -> Option<PathBuf> {
     let dir = crate::settings::data_dir()?.join("recovery");
-    let at = dir.join(kept_name(key));
+    let at = dir.join(kept_name(&crate::settings::below_base(key)));
     let former = dir.join(former_name(key));
     if std::fs::symlink_metadata(&at).is_err() && std::fs::symlink_metadata(&former).is_ok() && std::fs::rename(&former, &at).is_err() {
         return Some(former);

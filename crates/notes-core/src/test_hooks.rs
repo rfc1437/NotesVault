@@ -35,6 +35,8 @@ thread_local! {
     pub static SANDBOX_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     // The data folder of the app in a test (`settings::data_dir`), in place of one of the run's own.
     pub static DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    // The folder paths are kept relative to in a test (`settings::name_base`); none: none is named.
+    pub static BASE_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     // The second `clock::unix_now` answers with (the time a snapshot is taken).
     pub static SNAP_SECOND: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
     // A system that refuses to watch a folder.

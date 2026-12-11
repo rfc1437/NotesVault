@@ -831,3 +831,129 @@ fn a_later_format_keeps_its_number_and_its_keys() {
     let m = object(&fs::read(&file).unwrap()).unwrap();
     assert_eq!((&m["version"], &m["future"]["kept"], &m["theme"]), (&Value::from(2), &Value::Bool(true), &Value::from(1)));
 }
+
+/// What the release before a base folder could be named wrote for `sample_with_paths`
+/// (`Settings::to_json` at version 0.4.2, kept as it came out).
+const WITHOUT_BASE: &str = include_str!("without_base.json");
+
+/// Settings with a path in every place that keeps one: the vaults, the one open last, the
+/// tabs and settings of each, the recent files, the bookmarks. Two vaults below `home`, one
+/// below `outside`. (Written with `/`, which every system reads: the text is the same on all.)
+fn sample_with_paths(home: &Path, outside: &Path) -> Settings {
+    let at = |dir: &Path, rest: &str| PathBuf::from(format!("{}/{rest}", dir.display()));
+    let (notes, wiki, far) = (at(home, "Notes"), at(home, "Team/Wiki"), at(outside, "Far"));
+    let mut s = Settings { vaults: vec![far.clone(), notes.clone(), wiki.clone()], vault: Some(wiki.clone()), ..sample() };
+    s.sessions = BTreeMap::from([(notes.clone(), "0\nlive\ta.md".to_string()), (far.clone(), "0\nsource\tx.md".to_string())]);
+    s.recent = vec![at(&wiki, "sub/b.md"), at(&far, "x.md"), at(&notes, "a.md")];
+    s.bookmarks = vec![(notes.clone(), PathBuf::from("sub/b.md")), (far.clone(), PathBuf::from("x.md"))];
+    s.set_vault_folder(&wiki, VaultFolder::Template, "Meta");
+    s.set_vault_folder(&far, VaultFolder::Unique, "Zettel");
+    s
+}
+
+#[test]
+fn a_named_data_folder_is_the_data_folder() {
+    let named = std::env::temp_dir().join("nv-settings-named-by-the-frontend");
+    name_data_dir(named.clone());
+    assert_eq!(data_dir(), Some(named.clone()));
+    assert_ne!(data_dir(), storage_dir(APP_ID));
+    // and what is kept in the data folder is kept there
+    assert!(crate::vaults::kept_of(Path::new("/home/me/Notes")).unwrap().starts_with(&named));
+    crate::test_hooks::DATA_DIR.set(None);
+}
+
+#[test]
+fn without_a_base_the_file_is_what_it_was() {
+    let d = Dir::new("no-base");
+    let s = sample_with_paths(Path::new("/home/me"), Path::new("/srv"));
+    // (a checkout may have given the lines of the file other ends: the settings write `\n`)
+    let was = WITHOUT_BASE.replace("\r\n", "\n");
+    assert_eq!(s.to_json(), was);
+    assert!(Store::at(&d.0).save(&s).unwrap());
+    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), was);
+    // and the file of that release is read as it was
+    fs::write(d.0.join(FILE), &was).unwrap();
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+}
+
+#[test]
+fn paths_below_the_base_follow_it_to_where_it_moved() {
+    let d = Dir::new("base");
+    let temp = crate::test_hooks::temp_dir();
+    let (old, new, outside) = (temp.join("nv-settings-home-before").join("Documents"), temp.join("nv-settings-home-after").join("Documents"), temp.join("nv-settings-outside"));
+    name_base(old.clone());
+    let s = sample_with_paths(&old, &outside);
+    let snapshots = crate::vaults::kept_of(&s.vaults[1]).unwrap();
+    assert!(Store::at(&d.0).save(&s).unwrap());
+    // nothing in the file names the folder the base was in, and what is outside it is whole
+    let text = fs::read_to_string(d.0.join(FILE)).unwrap();
+    assert!(!text.contains("nv-settings-home-before"), "{text}");
+    let written: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(written["vaults"], serde_json::json!([format!("{}/Far", outside.display()), "Notes", "Team/Wiki"]));
+    assert_eq!(written["recent"], serde_json::json!(["Team/Wiki/sub/b.md", format!("{}/Far/x.md", outside.display()), "Notes/a.md"]));
+    assert_eq!(written["bookmarks"][0], serde_json::json!(["Notes", "sub/b.md"]));
+    assert!(written["sessions"]["Notes"].is_string() && written["vault_prefs"]["Team/Wiki"].is_object() && written["vault"] == "Team/Wiki", "{text}");
+    assert_eq!(Store::at(&d.0).load(), (s, Origin::File));
+
+    // the base is another folder at the next start: all that was below it is below that
+    name_base(new.clone());
+    let (moved, origin) = Store::at(&d.0).load();
+    assert_eq!(origin, Origin::File);
+    let want = sample_with_paths(&new, &outside);
+    assert_eq!((&moved.vaults, &moved.vault), (&want.vaults, &want.vault));
+    assert_eq!(moved.sessions, want.sessions);
+    assert_eq!(moved.recent, want.recent);
+    assert_eq!(moved.bookmarks, want.bookmarks);
+    assert_eq!(moved.vault_prefs, want.vault_prefs);
+    assert_eq!(moved.vault_folder(want.vault.as_ref().unwrap(), VaultFolder::Template), "Meta");
+    assert_eq!(moved, want);
+    // so are the snapshots of a vault below it, and a load and a save change nothing of the file
+    assert_eq!(crate::vaults::kept_of(&want.vaults[1]), Some(snapshots));
+    assert!(!Store::at(&d.0).save(&moved).unwrap());
+    assert_eq!(fs::read_to_string(d.0.join(FILE)).unwrap(), text);
+
+    // a file with whole paths (written before a base was named) is read as it is
+    fs::write(d.0.join(FILE), want.to_json().replace("\"Notes\"", &serde_json::to_string(&path_text(&want.vaults[1])).unwrap())).unwrap();
+    assert_eq!(Store::at(&d.0).load().0, want);
+    crate::test_hooks::BASE_DIR.set(None);
+}
+
+/// The base is named by the folder it is, a vault by the spelling it was opened with: one
+/// reached through a link (as `/var` leads to `/private/var`) is below the base all the same.
+#[cfg(unix)]
+#[test]
+fn a_vault_spelled_through_a_link_is_below_the_base() {
+    let (d, home) = (Dir::new("base-link"), Dir::new("base-link-home"));
+    let home_real = crate::vaults::real(&home.0).unwrap();
+    let (before, after, link) = (home_real.join("before"), home_real.join("after"), home_real.join("link"));
+    fs::create_dir_all(before.join("Documents").join("Notes")).unwrap();
+    fs::write(before.join("Documents").join("Notes").join("a.md"), "a").unwrap();
+    std::os::unix::fs::symlink(&before, &link).unwrap();
+    // the frontend names the base through the link, and the vault is opened through it
+    name_base(link.join("Documents"));
+    let spelled = link.join("Documents").join("Notes");
+    let mut s = Settings { vaults: vec![spelled.clone()], vault: Some(spelled.clone()), recent: vec![spelled.join("a.md"), spelled.join("gone.md")], ..Default::default() };
+    s.sessions.insert(spelled.clone(), "0\nlive\ta.md".into());
+    s.bookmarks = vec![(spelled.clone(), PathBuf::from("a.md"))];
+    s.set_vault_folder(&spelled, VaultFolder::Template, "Meta");
+    let snapshots = crate::vaults::kept_of(&spelled).unwrap();
+    assert_eq!(crate::vaults::kept_of(&before.join("Documents").join("Notes")), Some(snapshots.clone()));
+    assert!(Store::at(&d.0).save(&s).unwrap());
+    let written: Value = serde_json::from_str(&fs::read_to_string(d.0.join(FILE)).unwrap()).unwrap();
+    assert_eq!((&written["vaults"], &written["vault"], &written["bookmarks"][0][0]), (&serde_json::json!(["Notes"]), &serde_json::json!("Notes"), &serde_json::json!("Notes")));
+    assert!(written["sessions"]["Notes"].is_string() && written["vault_prefs"]["Notes"].is_object(), "{written}");
+    // (a file that is gone cannot be asked where it is: it keeps its spelling)
+    assert_eq!(written["recent"], serde_json::json!(["Notes/a.md", path_text(&spelled.join("gone.md"))]));
+
+    // the home has moved, and the link with it: all of it is below the base as it is now
+    fs::remove_file(&link).unwrap();
+    fs::rename(&before, &after).unwrap();
+    name_base(after.join("Documents"));
+    let now = after.join("Documents").join("Notes");
+    let (moved, _) = Store::at(&d.0).load();
+    assert_eq!((&moved.vaults, &moved.vault, moved.recent.first()), (&vec![now.clone()], &Some(now.clone()), Some(&now.join("a.md"))));
+    assert_eq!((moved.sessions.keys().collect::<Vec<_>>(), &moved.bookmarks[0].0), (vec![&now], &now));
+    assert_eq!(moved.vault_folder(&now, VaultFolder::Template), "Meta");
+    assert_eq!(crate::vaults::kept_of(&now), Some(snapshots));
+    crate::test_hooks::BASE_DIR.set(None);
+}
