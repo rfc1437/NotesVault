@@ -534,8 +534,8 @@ mod tests {
         // each from now on its own, also after the app is started again
         following(&a).set_always(Change::Edit, true).unwrap();
         following(&literal).set_always(Change::PythonMove, true).unwrap();
-        store::save(&a, &mut Saved { id: "20260202-000000-1".into(), title: "Of a".into(), ..Saved::default() }, None).unwrap().unwrap();
-        store::save(&literal, &mut Saved { id: "20260202-000000-2".into(), title: "Of the literal one".into(), ..Saved::default() }, None).unwrap().unwrap();
+        store::save(&a, &Saved { id: "20260202-000000-1".into(), title: "Of a".into(), ..Saved::default() }).unwrap();
+        store::save(&literal, &Saved { id: "20260202-000000-2".into(), title: "Of the literal one".into(), ..Saved::default() }).unwrap();
         assert_eq!((following(&a).always(), following(&b).always(), following(&literal).always()), ([Change::Edit].as_slice(), [].as_slice(), [Change::PythonMove].as_slice()));
         let titles = |vault: &Path| store::list(vault).into_iter().map(|s| s.title).collect::<Vec<_>>();
         assert_eq!((titles(&a), titles(&b), titles(&literal)), (vec!["Of a".to_string()], vec![], vec!["Of the literal one".to_string()]));

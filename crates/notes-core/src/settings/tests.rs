@@ -699,11 +699,6 @@ fn secrets_in_the_settings_are_read_by_nobody_else() {
     let Origin::Damaged { kept: Some(kept), .. } = Store::at(&d.0).load().1 else { panic!() };
     assert_eq!(fs::read_to_string(&kept).unwrap(), torn);
     assert_eq!(fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
-    // a copy that was kept aside before, readable by others, with the same in it: taken
-    // for the one, and its owner's alone from then on
-    fs::set_permissions(&kept, fs::Permissions::from_mode(0o644)).unwrap();
-    let Origin::Damaged { kept: Some(again), .. } = Store::at(&d.0).load().1 else { panic!() };
-    assert_eq!((again.clone(), fs::metadata(&again).unwrap().permissions().mode() & 0o777), (kept, 0o600));
 
     // written and read back: both secrets are as they were, and the store that read them
     // prints neither

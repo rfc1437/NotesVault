@@ -6,6 +6,26 @@ pub(super) fn reopen(root: &Path) -> App {
     app
 }
 
+/// Every file under `root` with its bytes, hidden ones too; folders that are links are not
+/// followed.
+#[cfg(unix)]
+fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let (path, kind) = (entry.path(), entry.file_type().unwrap());
+            if kind.is_dir() {
+                walk(root, &path, out);
+            } else if kind.is_file() {
+                out.insert(path.strip_prefix(root).unwrap().into(), fs::read(path).unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
 #[test]
 fn merge_does_not_recreate_a_target_moved_during_publication() {
     let (v, mut app) = Vault::open(

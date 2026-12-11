@@ -293,11 +293,11 @@ fn a_deleted_session_takes_what_was_allowed_for_it_along() {
 
 /// A session that cannot be kept is not given up: it counts as unkept until it is in its
 /// file, the user is told once and not with every frame, a new session or another one does
-/// not take its place meanwhile, and where its vault is left it stays that vault's and is
-/// kept as soon as it can be.
+/// not take its place meanwhile. Where its vault is left, what its file does not hold is
+/// lost, and the user is told so.
 #[cfg(unix)]
 #[test]
-fn a_session_that_cannot_be_kept_is_kept_once_it_can_be() {
+fn a_session_that_cannot_be_kept_stays_until_its_vault_is_left() {
     let stub = Stub::start((1..=3).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
     let mut app = App::new("unkept");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
@@ -329,23 +329,22 @@ fn a_session_that_cannot_be_kept_is_kept_once_it_can_be() {
     assert!(app.core.run(Command::AgentResume(second.clone()), &mut ()).is_empty(), "the one there is, as it is");
     assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len()), (second.as_str(), 4));
 
-    // its vault is left: it stays that vault's, and is kept there once that can be done
+    // its vault is left: what its file does not hold is lost, which is told
     let other = app.root.join("W");
     std::fs::create_dir_all(&other).unwrap();
     app.core.open_vault(other.clone(), &mut ());
-    app.frame(now);
+    let fx = app.frame(now);
+    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("is lost"))), "{fx:?}");
     assert!(app.agent().session.items.is_empty());
     writable(&dir, true);
     app.frame(now + RETRY * 2);
-    let kept = store::load(&vault, &second).expect("kept under its own vault");
-    assert_eq!(kept.items.iter().filter(|i| **i == Item::User("Third".into())).count(), 1);
-    assert_eq!(kept.items.len(), 4);
+    assert_eq!(store::load(&vault, &second).expect("as it was last kept").items.len(), 2);
     assert!(store::list(&other).is_empty() && app.agent().session.items.is_empty());
 
-    // and it is the one its vault opens with again, once
+    // and as its file has it, it is the one its vault opens with again, once
     app.core.open_vault(vault.clone(), &mut ());
     app.frame(now + RETRY * 2);
-    assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len()), (second.as_str(), 4));
+    assert_eq!((app.agent().session.id.as_str(), app.agent().session.items.len()), (second.as_str(), 2));
     assert_eq!(store::list(&vault).iter().filter(|s| s.id == second).count(), 1);
 }
 

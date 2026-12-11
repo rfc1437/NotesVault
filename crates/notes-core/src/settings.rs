@@ -485,9 +485,11 @@ impl Store {
 
 /// Take a `settings.json` that is no settings out of the way: it is kept as
 /// `settings.json.damaged` beside it, in the place of one kept there before. Where it is
-/// now; none where it could not be moved.
+/// now; none where it could not be moved. The copy is its owner's alone to read.
 fn set_aside(path: &Path) -> Option<PathBuf> {
     let to = path.with_file_name(DAMAGED);
+    // (it may hold a secret, whatever its permissions were: its owner's alone before it moves)
+    owner_alone(path).ok()?;
     std::fs::rename(path, &to).ok().map(|()| to)
 }
 
