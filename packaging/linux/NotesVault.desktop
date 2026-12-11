@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Notes Vault
+GenericName=Notes
+Comment=A fast, local-first Markdown notes app with wiki links, graph view and canvas
+Exec=notes-vault
+Icon=notes-vault
+Terminal=false
+Categories=Office;TextEditor;
+Keywords=notes;markdown;obsidian;vault;
+StartupNotify=true
+StartupWMClass=NotesVault

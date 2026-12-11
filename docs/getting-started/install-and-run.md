@@ -13,6 +13,11 @@ core, settings and vault list:
 - **macOS:** open `NotesVault-<version>.dmg` and drag the app to Applications.
 - **Windows:** unpack `NotesVault-<version>-windows-<arch>.7z` anywhere and start
   `notes-vault.exe`. Keep the files of the folder together.
+- **Linux:** unpack `NotesVault-<version>-linux-<arch>.tar.gz` and run `./install.sh` in the
+  folder. It puts the programs into `~/.local/bin` and adds **Notes Vault** to the app launcher
+  (`~/.local/share/applications`, icon in `~/.local/share/icons`); nothing needs root. Run the
+  `install.sh` of a newer archive to update. `PREFIX=<folder> ./install.sh` installs below
+  another folder than `~/.local`. Without installing, start `./notes-vault` in the folder.
 - **From source (all systems):** with a recent Rust toolchain, run `cargo run --release` in the
   project folder. The [README](../../README.md#build-and-run) lists what Linux needs to build
   and how the release packages are made.
@@ -32,6 +37,19 @@ pins keep working. Options:
 - `-Destination <folder>`: install somewhere else.
 - `-NoShortcut`: leave the Start menu alone.
 - `-Target <triple>`, `-KeepSymbols`: as for the release script.
+
+### Install from the project folder (Linux)
+
+```sh
+packaging/install-linux.sh
+```
+
+This runs `cargo build --release` (after `release-linux.sh` nothing is compiled again) and
+copies the programs, the launcher entry and the icon below `~/.local`, as the `install.sh` of
+the archive does. Run it again after changes to update. Options (environment variables):
+
+- `PREFIX=<folder>`: install below another folder than `~/.local`.
+- `KEEP_SYMBOLS=1`: as for the release script.
 
 ## First start
 

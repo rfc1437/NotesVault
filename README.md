@@ -378,6 +378,34 @@ To install or update the app on the machine it is built on, without the archive:
 
 See [Install and run](docs/getting-started/install-and-run.md#install-from-the-project-folder-windows).
 
+## Release (Linux)
+
+```sh
+packaging/release-linux.sh
+```
+
+This makes the release build and packs it into `dist/NotesVault-<version>-linux-<arch>.tar.gz`
+(`<arch>` as `uname -m` names it: `x86_64`, `aarch64`). The archive holds one folder with
+`notes-vault`, `notes-vault-tui` (the terminal program), `notes-vault-script` (runs the scripts
+of a vault for both; keep it in the same folder), `NotesVault.desktop` (the entry of the app
+launcher), `notes-vault.png` (the icon), `install.sh`, `LICENSE` and `README.md`. On the other
+machine, unpack it and run `./install.sh` in the folder: it puts the programs into
+`~/.local/bin`, the entry into `~/.local/share/applications` and the icon into
+`~/.local/share/icons`, without root. The programs need the glibc of the machine they were
+built on or a newer one, so build on the oldest system you want to support. Options
+(environment variables):
+
+- `TARGET=<triple>`: build for another target, e.g. `x86_64-unknown-linux-gnu`.
+- `KEEP_SYMBOLS=1`: leave the debug symbols in the executables (they are stripped by default).
+
+To install or update the app on the machine it is built on, without the archive:
+
+```sh
+packaging/install-linux.sh
+```
+
+See [Install and run](docs/getting-started/install-and-run.md#install-from-the-project-folder-linux).
+
 The icon artwork is `packaging/icon-source.png`. `python3 packaging/make_icon.py` (needs Pillow)
 makes from it:
 
@@ -417,7 +445,7 @@ makes from it:
 | `src/agent.rs` | the agent's panel and its settings page in the window |
 | `vendor/edtui/` | the terminal's editor: a fork of edtui 0.11.9 kept here (MIT) |
 | `vendor/libgit2-sys/` | libgit2 and its Rust binding: libgit2-sys 0.18.8 with libgit2 1.9.7, one build change for Windows (third-party) |
-| `packaging/` | icon and the macOS and Windows release scripts |
+| `packaging/` | icon and the macOS, Windows and Linux release scripts |
 | `TUIGAP.md` | what the terminal frontend supports |
 | `docs/` | the user documentation (start at `docs/README.md`); its pictures in `docs/images/` are `--screenshot` runs |
 
