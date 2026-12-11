@@ -7,6 +7,8 @@
 mod net;
 mod query;
 mod repo;
+// (the `ssh` program of the machine: not where the app can start no program)
+#[cfg(not(target_os = "ios"))]
 mod ssh;
 mod suggest;
 #[cfg(any(test, feature = "test-hooks"))]
@@ -79,6 +81,9 @@ pub struct Git {
     /// every vault that is opened: a transfer of the last vault's is given up, and is told
     /// nothing through the next one's)
     cancel: Arc<AtomicBool>,
+    /// the thread of the clone that is being made lets go of the other end of this when it
+    /// is over (`Drop`)
+    cloned: Option<std::sync::mpsc::Receiver<()>>,
     /// what the settings are told of sign-ins with the next frame (`Git::pump`: the list
     /// of hosts, and what stands in for a password store). Of whichever vault it was
     /// found out in: a sign-in is for a host, and is kept or forgotten whatever vault is
@@ -189,6 +194,12 @@ struct Change {
     /// what is being done of the remote was asked of the user and allowed: the commit a
     /// push was allowed to send, and where the repository stood (`net::Expect`)
     approved: Option<(Option<git2::Oid>, Option<notes_core::git::Standing>)>,
+    /// what is being cloned, and into which folder: kept for when it is cloned again
+    /// after a sign-in
+    cloning: Option<(String, PathBuf)>,
+    /// a clone is there, in this folder: opened as a vault with the next frame
+    /// (`Git::pump`), and told as cloned then
+    opens: Option<PathBuf>,
 }
 
 /// The reading of the repository that is told as failed where it and all before it in a
@@ -202,6 +213,8 @@ struct Again {
     expect: Option<net::Expect>,
     /// it was a tool of the agent's (`Unsigned::quiet`)
     quiet: bool,
+    /// it was a clone: of this address, into this folder
+    cloning: Option<(String, PathBuf)>,
 }
 
 /// What was asked of a remote and ended for the want of a sign-in (`Change::unsigned`): it
@@ -219,6 +232,9 @@ struct Unsigned {
     /// a tool of the agent asked for it: asked again, it is that tool's still, and what
     /// comes of it is told as that (no dialog for a failure, none for conflicts)
     quiet: bool,
+    /// it was a clone (`Change::cloning`): cloned again, which has no branch and no
+    /// repository to go by
+    cloning: Option<(String, PathBuf)>,
 }
 
 /// What the settings are told of a sign-in (`Change::noted`): of the one for a host, or
@@ -474,7 +490,7 @@ impl Git {
                     }
                     Ok(place) if self.keeping_elsewhere => Outcome::SignedIn { host, place },
                     Ok(place) => {
-                        self.change.again = self.change.unsigned.take().filter(|waits| waits.host == host && waits.went.is_some()).map(|waits| Again { doing: waits.doing, quiet: waits.quiet, expect: waits.went.map(|goes| net::Expect { goes, approved: waits.approved.is_some(), tip: waits.approved.as_ref().and_then(|(tip, _)| *tip), stands: waits.approved.and_then(|(_, stands)| stands) }) });
+                        self.change.again = self.change.unsigned.take().filter(|waits| waits.host == host && (waits.went.is_some() || waits.cloning.is_some())).map(|waits| Again { doing: waits.doing, quiet: waits.quiet, cloning: waits.cloning, expect: waits.went.map(|goes| net::Expect { goes, approved: waits.approved.is_some(), tip: waits.approved.as_ref().and_then(|(tip, _)| *tip), stands: waits.approved.and_then(|(_, stands)| stands) }) });
                         Outcome::SignedIn { host, place }
                     }
                     // (told as it is: where the store could not be asked to forget, it
@@ -517,6 +533,7 @@ impl Git {
             Done::Described { .. } => {}
             Done::Changed { visit, doing, made, who, stood } if visit == self.visit => {
                 let quiet = self.change.quiet.take() == Some(self.change.op);
+                let cloning = self.change.cloning.take();
                 self.change.doing = None;
                 self.progress = None;
                 self.rev += 1;
@@ -554,7 +571,7 @@ impl Git {
                     // marked as that, and kept.
                     Err(Problem::NeedsAuth { host, rejected }) => {
                         self.change.waits = None;
-                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take(), approved: self.change.approved.take(), quiet });
+                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take(), approved: self.change.approved.take(), quiet, cloning });
                         Outcome::Failed(doing, Problem::NeedsAuth { host, rejected })
                     }
                     Err(problem) => {
@@ -566,6 +583,9 @@ impl Git {
                     }
                     // (the commit that waited for it is made with the next frame: `pump`)
                     Ok(Outcome::Identified) if waits => return self.change.resume = true,
+                    // (the folder is opened as a vault with this frame, and the clone
+                    // told as done once it is: `pump`)
+                    Ok(Outcome::Cloned { dir }) => return self.change.opens = Some(dir),
                     Ok(done) => {
                         self.change.waits = None;
                         // (a push the remote did not take: said where the user sees it and
@@ -702,9 +722,10 @@ impl Git {
     /// What signs in at `host` is `kept` from now on (an empty one: nothing), as `doing`:
     /// put into the password store on a thread of its own (`Worker::keep`). `vault`: for
     /// the vault kept under that path alone — which need not be the open one, nor is any
-    /// vault open for it.
+    /// vault open for it. Without a vault it is kept only for what waits for it (a clone,
+    /// which needs none).
     fn keep(&mut self, core: &Core, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret) {
-        if self.change.doing.is_some() || (self.folder.is_none() && vault.is_none()) {
+        if self.change.doing.is_some() || (self.folder.is_none() && vault.is_none() && self.change.unsigned.is_none()) {
             return;
         }
         let visit = self.visit;
@@ -797,6 +818,27 @@ impl Host for Git {
                     self.know(State::Failed(Problem::Other(tr("Git stopped working unexpectedly.").to_string())));
                 }
             }
+        }
+        // A clone is there: its folder is a known vault from now on, and the open one —
+        // where the vault that is open can be left (what is typed there is saved first,
+        // as whenever another vault is opened; where it cannot be, it stays open).
+        if let Some(dir) = self.change.opens.take() {
+            let op = self.change.op;
+            let (opened, fx) = core.switch_vault(dir.clone(), docs);
+            out.extend(fx);
+            if opened {
+                // (it is the vault git looks at from here on: turned to now, not with the
+                // next frame — which would let go of what the clone came to with all
+                // that was the last vault's)
+                self.turn_to(core.vault.folder().map(Path::to_path_buf));
+                (self.stirred, self.change.op) = (core.vault.stirred(), op);
+                self.ask(core.wake);
+            } else {
+                let kept_as = core.vault_at(&dir);
+                notes_core::vaults::remember(&mut core.vaults, &kept_as);
+            }
+            self.end(Outcome::Cloned { dir });
+            self.rev += 1;
         }
         // The commit that waited for who makes it: made now, where all that is typed is
         // saved still (something may have been typed, or a conflict come up, meanwhile).
@@ -929,9 +971,11 @@ impl Host for Git {
         }
         // What ended for the want of a sign-in, now that one is kept: asked again, as it
         // would be asked afresh (before a pull, all that is typed is saved).
-        if let Some(Again { doing, expect, quiet }) = self.change.again.take() {
+        if let Some(Again { doing, expect, quiet, cloning }) = self.change.again.take() {
             let mut said = vec![];
-            if doing != Doing::Pull || core.git_save_first(docs, &mut said) {
+            if let Some((url, dir)) = cloning {
+                self.clone_into(core, url, dir);
+            } else if doing != Doing::Pull || core.git_save_first(docs, &mut said) {
                 // (to where it went then, or nowhere: looked at on its thread, with the
                 // repository as it is set up by then)
                 let before = self.ops;
@@ -1109,6 +1153,31 @@ impl Host for Git {
         self.remote(core, Doing::Pull, None);
     }
 
+    fn clone_into(&mut self, core: &Core, url: String, dir: PathBuf) {
+        if self.change.doing.is_some() {
+            return;
+        }
+        let (visit, cancel) = (self.visit, self.cancel.clone());
+        cancel.store(false, Ordering::Relaxed);
+        let in_settings = core.stored.git_secrets.iter().map(|(account, kept)| (account.clone(), kept.expose().to_string())).collect();
+        // (signed in at with what is kept for the host: no vault's own sign-in is a clone's)
+        self.own = None;
+        let signs = net::Signs::new(notes_core::secrets::store(), in_settings, None);
+        let started = match self.worker(core.wake) {
+            Some(worker) => worker.clone_into(url.clone(), dir.clone(), visit, cancel, signs),
+            None => return,
+        };
+        match started {
+            Ok(over) => self.cloned = Some(over),
+            Err(e) => return self.change.tell.push(notes_core::git::problem_effect(Doing::Clone, &Problem::Other(e.to_string()))),
+        }
+        self.start(Doing::Clone);
+        self.change.cloning = Some((url, dir));
+        (self.change.waits, self.change.unsigned) = (None, None);
+        self.progress = Some(Progress::default());
+        self.rev += 1;
+    }
+
     fn cancel(&mut self, _core: &Core) {
         // (only while something is fetched or sent: the merge of a pull is not given up
         // half done, and is over in a moment)
@@ -1116,6 +1185,10 @@ impl Host for Git {
             self.cancel.store(true, Ordering::Relaxed);
             at.cancelling = true;
             self.rev += 1;
+        } else if self.change.doing.is_none() && self.change.unsigned.as_ref().is_some_and(|waits| waits.cloning.is_some()) {
+            // (a clone that waits for a sign-in is given up as well: whoever signs in at
+            // that host later clones nothing they asked for no more)
+            self.change.unsigned = None;
         }
     }
 
@@ -1236,7 +1309,8 @@ pub fn install(core: &mut Core) {
 }
 
 /// How long a remote may take is libgit2's from now on (`net::limits`: it has that once
-/// for the whole program), and SSH remotes are spoken to (`ssh::register`). Err: what could
+/// for the whole program), and SSH remotes are spoken to (`ssh::register`; not on iOS,
+/// where the app can start no `ssh`). Err: what could
 /// not be set — the app works all the same, and waits for a remote that does not answer as
 /// long as git does, or speaks to no SSH remote.
 ///
@@ -1246,14 +1320,29 @@ pub fn install(core: &mut Core) {
 /// thing in the `main` of a program, before the program has a second thread.
 pub unsafe fn init() -> Result<(), String> {
     // SAFETY: the caller's (see above).
-    let (limits, ssh) = unsafe { (net::limits(), ssh::register()) };
-    limits.and(ssh)
+    let limits = unsafe { net::limits() };
+    // (where there is no `ssh` to run, nothing is registered: an SSH address is refused
+    // before libgit2 is asked, `net::spoken`)
+    #[cfg(target_os = "ios")]
+    return limits;
+    #[cfg(not(target_os = "ios"))]
+    {
+        // SAFETY: the caller's (see above).
+        let ssh = unsafe { ssh::register() };
+        limits.and(ssh)
+    }
 }
 
 impl Drop for Git {
     /// What is fetched or sent when the app lets its git go is given up: its thread ends
-    /// at git's next question, and is not waited for here.
+    /// at git's next question, and is not waited for here. But for a clone, for a moment:
+    /// it takes away what it made of the new folder, which the end of the program would
+    /// leave half made. (Never for long: quitting does not hang on a remote that is silent.)
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
+        // (one that is over let go already, and nothing is waited for)
+        if let Some(over) = self.cloned.take() {
+            let _ = over.recv_timeout(std::time::Duration::from_secs(2));
+        }
     }
 }

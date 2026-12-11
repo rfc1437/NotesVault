@@ -307,6 +307,11 @@ pub enum Ask {
     GitEmail(String),
     /// where the remote of the repository is
     GitRemote,
+    /// a repository to clone: its address, then (with it) the name of its folder, then
+    /// (with both) the folder that one goes into
+    CloneUrl,
+    CloneName(String),
+    CloneParent { url: String, name: String },
     /// who signs in at the git host: the user name, then (with it) the password or token,
     /// which is not shown as it is typed
     GitUser(String),
@@ -360,6 +365,7 @@ impl Prompt {
             Ask::GitName => "Your name",
             Ask::GitEmail(_) => "Your e-mail address",
             Ask::GitRemote => "Set remote",
+            Ask::CloneUrl | Ask::CloneName(_) | Ask::CloneParent { .. } => "Git: Clone repository…",
             Ask::GitUser(_) | Ask::GitSecret { .. } => "Git: Sign in…",
             Ask::VaultFolder(_, which) => which.name(),
             Ask::VaultUser { .. } | Ask::VaultSecret { .. } => "Git: Sign in for this vault…",
@@ -391,7 +397,9 @@ impl Prompt {
             Ask::GitCommit if app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => tr("Concludes the merge. Empty: git's own message for it.").to_string(),
             Ask::GitCommit => tr("All changes of the vault are committed with it.").to_string(),
             Ask::GitName | Ask::GitEmail(_) => format!("{} {}", notes_core::git::Problem::NoIdentity.text(), tr("They are kept in this repository's settings.")),
-            Ask::GitRemote => tr("Remote address (https://… or git@host:path)").to_string(),
+            Ask::GitRemote | Ask::CloneUrl => tr("Remote address (https://… or git@host:path)").to_string(),
+            Ask::CloneName(_) => tr("Name of the new vault folder").to_string(),
+            Ask::CloneParent { name, .. } => tr("Location of “{}” (~ is the home folder).").replace("{}", name),
             Ask::VaultFolder(_, which) => tr(which.hint()).to_string(),
             Ask::GitUser(host) | Ask::VaultUser { host, .. } => format!("{} {}", tr("User name at {} (may stay empty with a token).").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
             Ask::GitSecret { host, .. } | Ask::VaultSecret { host, .. } => format!("{} {}", tr("Password or token for {}: not shown, and kept in the system's password store.").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
@@ -467,6 +475,7 @@ pub fn commands() -> Vec<(&'static str, Act)> {
         ("Git: Show changes", Act::ShowRight(crate::app::RightView::Git)),
         ("Git: Commit…", Act::GitCommit),
         ("Git: Set remote…", Act::GitRemote),
+        ("Git: Clone repository…", Act::GitClone),
         ("Git: Abort merge", Act::GitAbort),
         ("Git: Sign in…", Act::GitSignIn),
         ("Git: Show file history", Act::ShowRight(crate::app::RightView::History)),
@@ -577,7 +586,7 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
             .map(|(i, l)| it(l.to_string(), if i == notes_core::i18n::lang() { tr("current").to_string() } else { String::new() }, Act::Cmd(Command::SetPref(Pref::Language(i)))))
             .collect(),
         PKind::ManageVaults => {
-            let mut out = vec![it(tr("Create new vault").to_string(), tr("Create a new vault in a folder.").to_string(), Act::NewVault), it(tr("Open folder as vault").to_string(), tr("Choose an existing folder of Markdown files.").to_string(), Act::AskFolder)];
+            let mut out = vec![it(tr("Create new vault").to_string(), tr("Create a new vault in a folder.").to_string(), Act::NewVault), it(tr("Open folder as vault").to_string(), tr("Choose an existing folder of Markdown files.").to_string(), Act::AskFolder), it(tr("Git: Clone repository…").to_string(), tr("Clone a vault from a git remote.").to_string(), Act::GitClone)];
             for d in &app.core.vaults {
                 let current = v.root.as_ref() == Some(d);
                 let name = vault_name(d);

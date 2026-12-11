@@ -111,6 +111,8 @@ names the pages with the details.
   changes inside. Git is built in; no `git` program is needed.
 - Commit all changes of the vault from the Git panel, with a message; start a repository in
   a vault that has none.
+- Clone a repository into a new folder and open it as a vault (**Git: Clone repository…**,
+  or **Clone** on the vault screen), with progress, cancel and sign-in.
 - Fetch, pull and push over `https://` or SSH from the Git panel, with progress and cancel; a push
   the remote does not take offers the pull that comes first.
 - Let the agent suggest the commit message from the changes, when you ask for one (a

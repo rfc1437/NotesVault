@@ -60,6 +60,21 @@ pub(crate) struct GitUi {
     /// how often the sign-in dialog was opened: each time its fields are new ones, with
     /// nothing of what was typed into the last (egui keeps a field's undo steps by its name)
     opened: u64,
+    /// a repository is asked to be cloned (`App::clone_ui`): what is typed for that
+    pub(crate) clone: Option<CloneForm>,
+}
+
+/// What is typed to clone a repository: its address, the name of the folder it goes into
+/// (empty: the one the address ends in) and the folder that one is made in.
+#[derive(Default)]
+pub(crate) struct CloneForm {
+    pub(crate) url: String,
+    pub(crate) name: String,
+    pub(crate) parent: Option<PathBuf>,
+    focus: bool,
+    /// the clone was asked for with what the form holds now: what became of it is the
+    /// form's to show (not what became of one asked for with something else)
+    asked: bool,
 }
 
 /// What is typed to sign in at a git remote.
@@ -85,6 +100,13 @@ impl GitUi {
         self.field += 1;
         (self.sign_in, self.sign_in_due, self.abort, self.who, self.remote) = (None, None, false, None, None);
         (self.problem, self.problem_due, self.conflicts, self.conflicts_due, self.conflicts_for) = (None, None, None, false, None);
+        self.clone = None;
+    }
+
+    /// The form a repository is cloned with is opened: it goes where a new vault does.
+    pub(crate) fn ask_clone(&mut self) {
+        let parent = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Documents"));
+        self.clone = Some(CloneForm { parent, focus: true, ..CloneForm::default() });
     }
 
     /// The sign-in dialog is opened for `host`, with fields nobody typed into.
@@ -110,6 +132,10 @@ impl GitUi {
         // (who makes the commits is asked for only while something waits for it)
         if !matches!(outcome, Outcome::NeedsIdentity { .. }) {
             self.who = None;
+        }
+        // (the clone that was asked for is made: its form is over)
+        if matches!(outcome, Outcome::Cloned { .. }) {
+            self.clone = None;
         }
         self.note = match outcome {
             // (the message is the commit's now: the field is for the next, unless something
@@ -196,13 +222,108 @@ impl App {
     /// is answered in a dialog, wherever the fetch was asked from).
     pub(crate) fn git_outcomes(&mut self) {
         if let Some((n, outcome)) = self.core.git_outcome().filter(|(n, _)| *n != self.git_ui.seen).cloned() {
+            // (a clone is opened by the core: the vault manager it was asked from is left for it)
+            if let notes_core::git::Outcome::Cloned { dir } = &outcome && self.core.is_open(dir) {
+                (self.manage, self.new_vault) = (false, None);
+            }
             self.git_ui.took(n, outcome);
         }
         // A remote asked who is there: the user is asked, once they are at nothing else
         // that takes the keys — a dialog that is open, the palette, the settings. Nothing
         // they are typing there is taken from them.
-        if !self.modal_open() && let Some((host, rejected)) = self.git_ui.sign_in_due.take() {
+        if self.git_may_ask() && let Some((host, rejected)) = self.git_ui.sign_in_due.take() {
             self.git_ui.ask_sign_in(host, rejected);
+        }
+    }
+
+    /// Whether a dialog of git's that waits (to sign in, a problem) may open now: where
+    /// the user is at nothing else that takes the keys (`modal_open`) — but what a clone
+    /// asks and says is shown over the form it was asked with, and the vault manager.
+    fn git_may_ask(&self) -> bool {
+        if self.git_ui.clone.is_some() { !self.dialog_open() } else { !self.modal_open() }
+    }
+
+    /// The form a repository is cloned with (`Command::GitClone`): its address, the name of
+    /// the new folder and where that goes. While it is cloned: how far that is, and a way
+    /// to give it up. Over once the clone is made (and opened, by the core) or it is left.
+    pub(crate) fn clone_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
+        use notes_core::git::{Doing, Outcome, Problem};
+        let tr = crate::i18n::tr;
+        let doing = self.core.git_doing();
+        let cloning = doing == Some(Doing::Clone);
+        let progress = self.core.git_progress().filter(|_| cloning).cloned();
+        // (it ended for the want of a sign-in, and the dialog that asks for one was left)
+        let unsigned = match self.core.git_outcome().filter(|_| doing.is_none()) {
+            Some((_, Outcome::Failed(Doing::Clone, problem @ Problem::NeedsAuth { host, rejected }))) => Some((problem.text(), host.clone(), *rejected)),
+            _ => None,
+        };
+        let Some(form) = &mut self.git_ui.clone else { return };
+        let unsigned = unsigned.filter(|_| form.asked);
+        let (mut leave, mut sign_in, mut changed) = (false, false, false);
+        let modal = egui::Modal::new(Id::unique("git clone")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(bold(RichText::new(tr("Clone a repository")).size(17.0)));
+            ui.add_space(8.0);
+            ui.add_enabled_ui(!cloning, |ui| {
+                let url = ui.add(egui::TextEdit::singleline(&mut form.url).hint_text(tr("Remote address (https://… or git@host:path)")).desired_width(f32::INFINITY));
+                if std::mem::take(&mut form.focus) {
+                    url.request_focus();
+                }
+                changed = url.changed();
+                // (no name typed: the one the address ends in, which the field shows)
+                let named = notes_core::git::clone_name(&form.url);
+                let hint = if named.is_empty() { tr("Name of the new vault folder").to_string() } else { named };
+                changed |= ui.add(egui::TextEdit::singleline(&mut form.name).hint_text(hint).desired_width(f32::INFINITY)).changed();
+                ui.horizontal(|ui| {
+                    ui.label(tr("Location"));
+                    let shown = form.parent.as_ref().map_or_else(|| "–".into(), |parent| parent.display().to_string());
+                    ui.label(RichText::new(shown).size(12.5).color(ui.visuals().weak_text_color()));
+                    if ui.button(tr("Browse…")).clicked()
+                        && let Some(dir) = rfd::FileDialog::new().set_title(tr("Location for the new vault")).pick_folder()
+                    {
+                        (form.parent, changed) = (Some(dir), true);
+                    }
+                });
+            });
+            if let Some((said, ..)) = &unsigned {
+                ui.label(RichText::new(format!("{} {said}", tr(notes_core::git::failure_title(Doing::Clone)))).color(Color32::from_rgb(0xc0, 0x39, 0x2b)));
+                sign_in = ui.link(tr("Sign in…")).clicked();
+            }
+            ui.add_space(12.0);
+            match &progress {
+                Some(at) => {
+                    ui.horizontal(|ui| {
+                        ui.label(at.told(Doing::Clone));
+                        if ui.add_enabled(!at.cancelling, egui::Button::new(tr("Cancel"))).clicked() {
+                            acts.push(Act::Cmd(Command::GitCancel));
+                        }
+                    });
+                    if at.total > 0 {
+                        ui.add(egui::ProgressBar::new(at.objects as f32 / at.total as f32).desired_height(4.0));
+                    }
+                }
+                None => drop(ui.horizontal(|ui| {
+                    let ready = doing.is_none() && !form.url.trim().is_empty() && form.parent.is_some();
+                    if ui.add_enabled(ready, egui::Button::new(tr("Clone"))).clicked() && let Some(parent) = form.parent.clone() {
+                        form.asked = true;
+                        acts.push(Act::Cmd(Command::GitClone { url: form.url.clone(), parent, name: form.name.clone() }));
+                    }
+                    leave = ui.button(tr("Close")).clicked();
+                })),
+            }
+        });
+        if sign_in && let Some((_, host, rejected)) = unsigned {
+            self.git_ui.ask_sign_in(host, rejected);
+        }
+        // (not left while it is cloned: that is given up first, with "Cancel")
+        let left = (leave || modal.should_close()) && !cloning;
+        // A clone that waits for a sign-in is the one this form asked for as it stood:
+        // with the form changed or left, it is given up, and no sign-in clones it later.
+        if (left || changed) && doing.is_none() && self.git_ui.clone.as_mut().is_some_and(|form| std::mem::take(&mut form.asked)) {
+            acts.push(Act::Cmd(Command::GitCancel));
+        }
+        if left {
+            self.git_ui.clone = None;
         }
     }
 
@@ -263,7 +384,7 @@ impl App {
     /// A problem that comes while another dialog is open waits for that one to be over.
     pub(crate) fn problem_ui(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;
-        if self.git_ui.problem.is_none() && !self.modal_open() {
+        if self.git_ui.problem.is_none() && self.git_may_ask() {
             self.git_ui.problem = self.git_ui.problem_due.take();
         }
         let Some((title, detail)) = self.git_ui.problem.clone() else { return };

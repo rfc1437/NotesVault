@@ -155,7 +155,11 @@ pub enum Command {
     GitPush,
     /// Fetch, and merge the upstream (`Host::pull`).
     GitPull,
-    /// Give up what is being fetched or sent (`Host::cancel`).
+    /// Clone the repository at `url` into a new folder `name` in `parent` (no name: the
+    /// one the address ends in), and open it as a vault (`Core::git_clone`). Needs no
+    /// vault to be open.
+    GitClone { url: String, parent: PathBuf, name: String },
+    /// Give up what is being fetched, sent or cloned (`Host::cancel`).
     GitCancel,
     /// Ask the agent for a message for the next commit (`Host::suggest`).
     GitSuggest,

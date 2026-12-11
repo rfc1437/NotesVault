@@ -827,8 +827,13 @@ impl App {
     /// has is named here, and only here: what must not open on top of another (a dialog
     /// that asks for something while the user types elsewhere) asks this.
     pub(crate) fn modal_open(&self) -> bool {
-        (self.core.vault.root.is_none() || self.manage)
-            || (self.settings || self.agent_ui.settings_shown() || self.help || self.release_notes || self.debug_info || self.quit_ask)
+        (self.core.vault.root.is_none() || self.manage || self.git_ui.clone.is_some()) || self.dialog_open()
+    }
+
+    /// The same, but for the vault manager and the form a repository is cloned with: what
+    /// a clone asks and says (to sign in, a problem) is shown over these two.
+    pub(crate) fn dialog_open(&self) -> bool {
+        (self.settings || self.agent_ui.settings_shown() || self.help || self.release_notes || self.debug_info || self.quit_ask)
             || (self.palette.is_some() || self.slides.is_some() || self.renaming.is_some())
             || (self.confirm_delete.is_some() || self.git_ui.abort || self.git_ui.sign_in.is_some() || self.vault_prefs.is_some() || self.git_ui.problem.is_some() || self.git_ui.conflicts.is_some())
             || !(self.core.vault.conflicts().is_empty() && self.link_choices.is_empty())

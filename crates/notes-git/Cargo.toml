@@ -26,6 +26,13 @@ notes-core = { workspace = true, features = ["system-secrets"] }
 # the machine (`src/ssh.rs`).
 git2 = { version = "=0.21.0", default-features = false, features = ["https"] }
 
+# iOS: `git2` and `libgit2-sys` ask for `openssl-sys` on every unix that is not macOS, and
+# no OpenSSL is there to be found. libgit2 itself needs none (it speaks TLS through the
+# system's SecureTransport on every Apple target): OpenSSL is built from its source for
+# the crates that ask, at the price of a longer build.
+[target.'cfg(target_os = "ios")'.dependencies]
+git2 = { version = "=0.21.0", default-features = false, features = ["https", "vendored-openssl"] }
+
 [dev-dependencies]
 # vault folders of a test's own
 notes-core = { workspace = true, features = ["test-hooks"] }

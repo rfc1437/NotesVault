@@ -66,6 +66,11 @@ impl eframe::App for App {
         if self.core.vault.root.is_none() || self.manage {
             self.vault_manager(ui, &p, &mut acts);
             self.vault_prefs_ui(&ctx, &p, &mut acts);
+            // (a repository is cloned from here too: its form, and what the clone asks and says)
+            self.git_outcomes();
+            self.clone_ui(&ctx, &mut acts);
+            self.sign_in_ui(&ctx, &mut acts);
+            self.problem_ui(&ctx, &mut acts);
             for a in acts {
                 self.apply(a, &ctx);
             }
@@ -579,6 +584,7 @@ impl eframe::App for App {
 
         self.abort_merge_ui(&ctx, &mut acts);
         self.git_outcomes();
+        self.clone_ui(&ctx, &mut acts);
         self.sign_in_ui(&ctx, &mut acts);
         self.problem_ui(&ctx, &mut acts);
         self.conflicts_ui(&ctx, &mut acts);

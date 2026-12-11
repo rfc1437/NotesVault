@@ -228,6 +228,28 @@ impl Worker {
         Ok(())
     }
 
+    /// Clone the repository at `url` into the folder `dir` (`crate::net::clone`), for the
+    /// visit `visit` — on a thread of its own, as `remote`: told how far it is, and given
+    /// up, the same way.
+    pub(crate) fn clone_into(&self, url: String, dir: PathBuf, visit: u64, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, signs: crate::net::Signs) -> std::io::Result<std::sync::mpsc::Receiver<()>> {
+        let (tx, wake) = (self.remote.0.clone(), self.wake);
+        // (let go of when the thread ends: whoever waits for the clone to be over sees that)
+        let (over, ended) = std::sync::mpsc::channel::<()>();
+        std::thread::Builder::new().name("notes-git-remote".into()).spawn(move || {
+            let _over = over;
+            let mut end = End { tx: tx.clone(), wake, visit, doing: Doing::Clone, told: false };
+            let mut report = |progress| {
+                if tx.send(Done::Progress { visit, progress }).is_ok() {
+                    wake();
+                }
+            };
+            let wire = crate::net::Wire::new(&dir, &cancel, &std::time::Instant::now, &mut report).signing(signs);
+            let made = crate::net::clone(&url, &dir, &wire);
+            end.tell(Done::Changed { visit, doing: Doing::Clone, made, who: Default::default(), stood: None });
+        })?;
+        Ok(ended)
+    }
+
     /// What signs in at `host` — for every vault, or for the one kept under `vault` alone —
     /// is `kept` from now on in `store`, under its account (an
     /// empty one: nothing is, any more) — on a thread of its own, which ends with it: a

@@ -58,6 +58,8 @@ pub enum Act {
     GitAbort,
     /// who signs in at the remote of the repository is asked
     GitSignIn,
+    /// the address of a repository to clone is asked for, then its name and where it goes
+    GitClone,
     /// the right sidebar shows this view, and has the keys
     ShowRight(crate::app::RightView),
     Up,

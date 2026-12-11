@@ -308,6 +308,12 @@ impl App {
                     if row(ui, crate::i18n::tr("Open folder as vault"), "Choose an existing folder of Markdown files.", "Open", false) {
                         acts.push(Act::OpenVault);
                     }
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    if row(ui, crate::i18n::tr("Clone a repository"), crate::i18n::tr("Clone a vault from a git remote."), crate::i18n::tr("Clone"), false) {
+                        acts.push(Act::GitCloneAsk);
+                    }
                 });
             });
         });

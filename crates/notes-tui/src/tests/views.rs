@@ -1526,6 +1526,106 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     assert!(app.git_sign_in_due.is_none() && asked(&app).is_none(), "{:?}", app.overlay);
 }
 
+/// A repository is cloned from the palette, and from the list of vaults: asked for are its
+/// address, the name of its folder (as the address ends, unless another is typed) and the
+/// folder that one goes into. How far the clone is stands in the status bar, with the
+/// command that gives it up; given up, nothing is left of it. Cloned, it is the vault that
+/// is open, and a known one. A remote that asks who is there is signed in at, and the clone
+/// goes on; what cannot be cloned is said in a dialog.
+#[test]
+fn a_repository_is_cloned_from_the_palette() {
+    use crate::pick::{Ask, Prompt};
+    use notes_core::git::{Doing, Outcome, Problem};
+    use notes_git::test_hooks::{commit, held_at, init, local_address, server};
+    const TOKEN: &str = "s3ntinel-t0ken";
+    let (d, _) = app("gitclone", &[("Welcome.md", "w\n")], 140, 30);
+    // (what is cloned: a repository of the test's own)
+    let source = d.0.join("Remote").join("notes.git");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("Cloned.md"), "# Cloned\n").unwrap();
+    init(&source);
+    commit(&source);
+    let url = local_address(&source);
+    let (mut app, woken) = with_git(&d, 140, 30);
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    let came = |app: &App, of: &dyn Fn(&Outcome) -> bool| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| of(outcome));
+    let said = |app: &App, text: &str, error: bool| app.msg.as_ref().is_some_and(|m| m.error == error && m.text.contains(text));
+    let into = d.0.join("notes");
+
+    // the address, the name it ends in, the place
+    typ(&mut app, ":git: clone<Enter>");
+    assert_eq!(asked(&app), Some((Ask::CloneUrl, String::new(), None)));
+    typ(&mut app, "<Enter>");
+    assert!(asked(&app).and_then(|a| a.2).is_some(), "an address is needed");
+    typ(&mut app, &format!("{url}<Enter>"));
+    assert_eq!(asked(&app), Some((Ask::CloneName(url.clone()), "notes".into(), None)));
+    typ(&mut app, "<Enter>");
+    assert_eq!(asked(&app).map(|a| a.0), Some(Ask::CloneParent { url: url.clone(), name: "notes".into() }));
+    assert!(screen(&app).contains("Git: Clone repository…") && screen(&app).contains("Location of “notes”"), "{}", screen(&app));
+
+    // given up while it runs: said where it stands, and nothing is left of it
+    let (reached, go) = held_at(&d.0, "clone");
+    typ(&mut app, &format!("<C-u>{}<Enter>", d.0.display()));
+    reached.recv().unwrap();
+    assert!(app.overlay.is_none() && app.core.git_doing() == Some(Doing::Clone));
+    assert!(screen(&app).contains("Cloning… · Git: Cancel"), "{}", screen(&app));
+    typ(&mut app, ":git: cancel<Enter>");
+    assert!(screen(&app).contains("Cancelling… · Git: Cancel"), "{}", screen(&app));
+    go.send(()).unwrap();
+    until(&mut app, &|app| came(app, &|outcome| *outcome == Outcome::Cancelled));
+    assert!(said(&app, "Cancelled.", false) && !into.exists() && app.core.is_open(&d.vault()), "{:?}", app.msg);
+
+    // from the list of vaults, with a name of the user's: cloned, opened, known
+    typ(&mut app, ":manage vaults<Enter>git: clone<Enter>");
+    assert_eq!(asked(&app).map(|a| a.0), Some(Ask::CloneUrl));
+    typ(&mut app, &format!("{url}<Enter><C-u>Mine<Enter><C-u>{}<Enter>", d.0.display()));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Cloned { .. })));
+    *app.core.vault.watch_mut() = None;
+    let mine = d.0.join("Mine");
+    assert!(app.core.is_open(&mine) && app.core.vaults.contains(&mine) && mine.join("Cloned.md").is_file(), "{:?}", app.core.vaults);
+    assert!(said(&app, "Cloned into", false) && screen(&app).contains("Cloned"), "{:?}\n{}", app.msg, screen(&app));
+
+    // into a folder that holds something: said in a dialog, and nothing is touched
+    typ(&mut app, &format!(":git: clone<Enter>{url}<Enter><C-u>Mine<Enter><C-u>{}<Enter>", d.0.display()));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Clone, _))));
+    app.tick(Instant::now());
+    assert!(matches!(&app.overlay, Some(Overlay::Ask(Question::GitProblem { title, detail })) if title == "Nothing was cloned." && detail.contains("is not an empty folder")), "{:?}", app.overlay);
+    typ(&mut app, "<Esc>");
+
+    // a remote that asks who is there: signed in at, and the clone goes on
+    let remote = server(Some(("ann", TOKEN)), None, None);
+    let host = format!("127.0.0.1:{}", remote.port);
+    typ(&mut app, &format!(":git: clone<Enter>{}<Enter><Enter><C-u>{}<Enter>", remote.url("signed.git"), d.0.display()));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Clone, Problem::NeedsAuth { .. }))));
+    app.tick(Instant::now());
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(at), .. })) if *at == host), "{:?}", app.overlay);
+    assert!(said(&app, "Nothing was cloned.", true) && !d.0.join("signed").exists(), "{:?}", app.msg);
+    typ(&mut app, &format!("ann<Enter>{TOKEN}<Enter>"));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Cloned { .. })));
+    *app.core.vault.watch_mut() = None;
+    assert!(app.core.is_open(&d.0.join("signed")) && app.overlay.is_none() && app.core.git_signins() == [(host, false)]);
+    assert!(!format!("{} {:?}", screen(&app), app.msg).contains("s3ntinel"));
+
+    // the question who is there left: the clone is given up, and a sign-in at that host
+    // later clones nothing
+    let remote = server(Some(("ann", TOKEN)), None, None);
+    let host = format!("127.0.0.1:{}", remote.port);
+    typ(&mut app, &format!(":git: clone<Enter>{}<Enter><Enter><C-u>{}<Enter>", remote.url("left.git"), d.0.display()));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Clone, Problem::NeedsAuth { .. }))));
+    app.tick(Instant::now());
+    assert!(matches!(&app.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitUser(_), .. }))), "{:?}", app.overlay);
+    typ(&mut app, "<Esc>");
+    let fx = app.core.run(Command::GitSignIn { host: Some(host), user: "ann".into(), secret: notes_core::secrets::Secret::new(TOKEN) }, &mut app.docs);
+    app.take_in(fx);
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedIn { .. })));
+    assert!(!d.0.join("left").exists() && app.core.is_open(&d.0.join("signed")));
+}
+
 /// The agent suggests a message for the next commit where the user asks for one (`s` in
 /// the Git panel, or the command). The panel names it; `c` offers it in the prompt, to
 /// change and to commit with — Enter there is the commit, and nothing else commits it.

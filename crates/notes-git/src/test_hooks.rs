@@ -81,6 +81,7 @@ pub fn own_settings() {
             unsafe { git2::opts::set_search_path(level, &none) }.unwrap();
         }
         // SAFETY: as above.
+        #[cfg(not(target_os = "ios"))]
         unsafe { crate::ssh::register() }.unwrap();
     });
 }
@@ -181,7 +182,7 @@ pub fn remote_at(dir: &Path, at: &Path) {
 /// words of `ssh`; at any other host, what `ssh` would run there is run on this machine
 /// (git's own `git-upload-pack` and `git-receive-pack`, where git is installed: `has_git`),
 /// with none of the user's git settings.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "ios")))]
 pub fn ssh_stand_in() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -194,6 +195,11 @@ pub fn ssh_stand_in() {
         *crate::ssh::STAND_IN.lock().unwrap_or_else(PoisonError::into_inner) = vec!["sh".to_string(), script.to_str().unwrap().to_string()];
     });
 }
+
+/// (Where the app can start no program there is no `ssh` to stand in for: the tests are
+/// only built there, to see that they link.)
+#[cfg(target_os = "ios")]
+pub fn ssh_stand_in() {}
 
 /// Whether git's own programs for the other end of a line are on this machine.
 #[cfg(unix)]

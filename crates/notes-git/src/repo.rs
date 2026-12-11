@@ -1240,8 +1240,8 @@ pub(crate) fn set_remote(folder: &Path, url: &str) -> Result<(), Problem> {
     // (an address with a host in it: `https:///notes.git` has none)
     // (after who signs in, and before the port)
     let https = url.starts_with("https://") && !host(url).is_empty();
-    if !(https || crate::ssh::place(url).is_some()) || url.contains(char::is_whitespace) {
-        return Err(refused("Only https:// and SSH addresses (ssh://…, user@host:path) can be used as a remote."));
+    if !(https || crate::net::by_ssh(url, crate::net::SSH)) || url.contains(char::is_whitespace) {
+        return Err(crate::net::unspoken(crate::net::SSH));
     }
     let repo = Repository::discover(folder).map_err(told)?;
     match repo.find_remote("origin") {

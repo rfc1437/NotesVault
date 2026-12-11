@@ -815,6 +815,7 @@ impl Core {
             Command::GitFetch => self.git_remote(crate::git::Doing::Fetch, None, docs, out),
             Command::GitPush => self.git_remote(crate::git::Doing::Push, None, docs, out),
             Command::GitPull => self.git_remote(crate::git::Doing::Pull, None, docs, out),
+            Command::GitClone { url, parent, name } => self.git_clone(url, parent, name, out),
             Command::GitCancel => self.with_git(|host, c| host.cancel(c)),
             Command::GitSuggest => self.with_git(|host, c| host.suggest(c)),
             Command::GitChat { about } => self.git_chat(about, docs, out),

@@ -507,6 +507,7 @@ impl<'a> Wire<'a> {
             (ErrorCode::Auth, _) => Err(self.unsigned_at(site(url).unwrap_or_else(|| host(url).to_string()))),
             (ErrorCode::Certificate, _) | (_, ErrorClass::Ssl) => said("The connection to the remote is not trusted: its certificate could not be verified ({}). Where your organisation signs its servers with a certificate authority of its own, that one has to be known to this computer."),
             // (what `ssh` said of a line of its own)
+            #[cfg(not(target_os = "ios"))]
             (_, ErrorClass::Net) if crate::ssh::place(url).is_some() => Err(Problem::Other(crate::ssh::why(&why, url))),
             // (also what the system says of a line that is not there: no route, nobody listening)
             (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Os) => said("The remote could not be reached, or stopped answering ({})."),
@@ -579,10 +580,38 @@ pub(crate) fn unescaped(part: &str) -> String {
     String::from_utf8_lossy(&read).into_owned()
 }
 
+/// Whether SSH remotes are spoken to at all: not on a system where the app can start no
+/// program for them (`crate::ssh` is not there).
+pub(crate) const SSH: bool = cfg!(not(target_os = "ios"));
+
+/// Whether `url` is an SSH address the app speaks to (`crate::ssh::place`). `ssh`: whether
+/// it speaks SSH at all (`SSH`).
+pub(crate) fn by_ssh(url: &str, ssh: bool) -> bool {
+    #[cfg(not(target_os = "ios"))]
+    let found = crate::ssh::place(url).is_some();
+    #[cfg(target_os = "ios")]
+    let found = {
+        let _ = url;
+        false
+    };
+    ssh && found
+}
+
+/// What is said of an address that is not spoken to; `ssh`: as `by_ssh`.
+pub(crate) fn unspoken(ssh: bool) -> Problem {
+    refused(if ssh { "Only https:// and SSH addresses (ssh://…, user@host:path) can be used as a remote." } else { "Only https:// addresses can be used as a remote here: SSH remotes are not available on this system." })
+}
+
 /// Not where the remote at `url` is spoken to in a way the app does not speak: `https://`,
-/// SSH (`crate::ssh`), and a folder of this machine (a path, or `file://`).
+/// SSH (`crate::ssh`, where the system has that), and a folder of this machine (a path, or
+/// `file://`).
 fn spoken(url: &str) -> Result<(), Problem> {
-    if signed_in_at(url) || crate::ssh::place(url).is_some() {
+    spoken_with(url, SSH)
+}
+
+/// `spoken`, on a system that speaks SSH (`ssh`) or does not.
+fn spoken_with(url: &str, ssh: bool) -> Result<(), Problem> {
+    if signed_in_at(url) || by_ssh(url, ssh) {
         return Ok(());
     }
     let local = match url.split_once("://") {
@@ -593,7 +622,7 @@ fn spoken(url: &str) -> Result<(), Problem> {
     if local {
         return Ok(());
     }
-    Err(refused("Only https:// and SSH addresses (ssh://…, user@host:path) can be used as a remote."))
+    Err(unspoken(ssh))
 }
 
 /// The branch checked out in `repo`, by its whole name (`refs/heads/…`); none: there is none.
@@ -687,10 +716,13 @@ fn known_as(remote: &git2::Remote<'_>, theirs: &str) -> Option<String> {
 /// libgit2 reads itself — and where neither names one, the one the system is set up with
 /// (`notes_core::proxy::system`), so that it need not be set up again for git. Asked on
 /// the thread that speaks to the remote: the system may look for a proxy on the network.
-fn proxy<'a>(repo: &Repository, name: &str, url: &str) -> git2::ProxyOptions<'a> {
+///
+/// `config`: git's settings as they hold for the remote — the repository's, or the user's
+/// where there is no repository yet (a clone).
+fn proxy<'a>(config: Result<git2::Config, git2::Error>, name: &str, url: &str) -> git2::ProxyOptions<'a> {
     let mut proxy = git2::ProxyOptions::new();
     // (git's own word, also an empty one — which says "none" —, comes first)
-    let by_git = repo.config().is_ok_and(|config| {
+    let by_git = config.is_ok_and(|config| {
         let named = config.get_entry(&format!("remote.{name}.proxy")).is_ok();
         named || config.entries(Some(r"^http\.(.*\.)?proxy$")).is_ok_and(|mut entries| entries.next().is_some())
     });
@@ -729,13 +761,55 @@ fn fetched(folder: &Path, wire: &Wire<'_>, from: &str, branch: &str, theirs: &st
     wire.bound(branch, &url, theirs)?;
     between(folder, "fetch");
     let mut options = git2::FetchOptions::new();
-    options.remote_callbacks(wire.callbacks()).proxy_options(proxy(&repo, from, &url));
+    options.remote_callbacks(wire.callbacks()).proxy_options(proxy(repo.config(), from, &url));
     let done = remote.fetch(&[] as &[&str], Some(&mut options), None);
     drop(options);
     match done {
         // (given up when all was there already: nothing is left to give up)
         Ok(()) => Ok(Ok(())),
         Err(e) => wire.failed(e, &url).map(Err),
+    }
+}
+
+/// Clone the repository at `url` into the folder `dir`, which is made for it, with the
+/// folders above it that are not there yet: all its branches as a remote `origin`, and the
+/// branch the remote names as its first checked out. Spoken to as every remote is
+/// (`spoken`), told how far it is and given up as a fetch is, and signed in at with what is
+/// kept for its host.
+///
+/// Never into what is there: a folder that holds something, or a file, is refused before
+/// anything is asked of the remote, and is not touched. Where it fails or is given up,
+/// nothing of it is left: what was made for it is taken away again — a folder that was
+/// there before (an empty one) stays, empty as it was.
+pub(crate) fn clone(url: &str, dir: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
+    spoken(url)?;
+    // (looked at again by libgit2 at the moment it begins, which makes nothing in a
+    // folder that holds something either)
+    if dir.symlink_metadata().is_ok() && !dir.read_dir().is_ok_and(|mut entries| entries.next().is_none()) {
+        return Err(Problem::Other(notes_core::i18n::tr("“{}” is there already, and is not an empty folder: nothing was cloned. Choose another name or another place.").replace("{}", &dir.display().to_string())));
+    }
+    // (the folders above it that are made with it, the nearest first: they go with it)
+    let made: Vec<&Path> = dir.ancestors().skip(1).take_while(|above| !above.as_os_str().is_empty() && !above.exists()).collect();
+    wire.at(url);
+    between(dir.parent().unwrap_or(dir), "clone");
+    let mut options = git2::FetchOptions::new();
+    options.remote_callbacks(wire.callbacks()).proxy_options(proxy(git2::Config::open_default(), "origin", url));
+    // (a folder of this machine is fetched from as every remote is, by git's own way of
+    // speaking: told how far it is, given up where the user says so — and no file of the
+    // clone is one of the remote's own)
+    let done = git2::build::RepoBuilder::new().clone_local(git2::build::CloneLocal::None).fetch_options(options).clone(url, dir).map(drop);
+    match done {
+        Ok(()) => Ok(Outcome::Cloned { dir: dir.to_path_buf() }),
+        Err(e) => {
+            // (libgit2 has taken away what it made of `dir`; a folder above it is taken
+            // away only while it is empty: nothing that is not the clone's goes with it)
+            for above in made {
+                if std::fs::remove_dir(above).is_err() {
+                    break;
+                }
+            }
+            wire.failed(e, url)
+        }
     }
 }
 
@@ -891,7 +965,7 @@ pub(crate) fn push(folder: &Path, wire: &Wire<'_>) -> Result<Outcome, Problem> {
         Ok(())
     });
     let mut options = git2::PushOptions::new();
-    options.remote_callbacks(callbacks).proxy_options(proxy(&repo, &to, &url));
+    options.remote_callbacks(callbacks).proxy_options(proxy(repo.config(), &to, &url));
     let sent = remote.push(&[format!("{branch}:{theirs}")], Some(&mut options));
     drop(options);
     if other.get() {
@@ -1137,6 +1211,16 @@ mod tests {
         for url in ["ssh://-oProxyCommand=x/notes.git", "-oProxyCommand=x:notes.git", "git+ssh://example.org/notes.git", "git://example.org/notes.git", "http://example.org/notes.git"] {
             assert!(spoken(url).is_err(), "{url}");
         }
+        // on a system without SSH, an SSH address is refused in words of its own; https
+        // and folders are spoken to as everywhere
+        for url in ["ssh://git@example.org/notes.git", "git@example.org:notes.git", "example.org:notes.git"] {
+            let Err(Problem::Other(said)) = spoken_with(url, false) else { panic!("{url}") };
+            assert!(said.contains("SSH remotes are not available on this system") && !by_ssh(url, false) && by_ssh(url, true), "{url}: {said}");
+        }
+        for url in ["https://example.org/notes.git", "file:///srv/notes.git", "/srv/notes.git", "C:/notes.git"] {
+            assert!(spoken_with(url, false).is_ok(), "{url}");
+        }
+        assert_ne!(unspoken(false), unspoken(true));
         assert_eq!(host("https://ann:secret@example.org:8443/notes.git"), "example.org");
         assert_eq!(host("https://[::1]:8443/notes.git"), "::1");
         assert_eq!(unescaped("p%40ss%2Fw0rd%zz%4"), "p@ss/w0rd%zz%4");

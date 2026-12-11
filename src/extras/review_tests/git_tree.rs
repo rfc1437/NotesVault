@@ -895,6 +895,123 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// A repository is cloned from the palette and from the vault manager: a form asks for
+/// its address, the name of the folder and where that goes. Cloned, the form and the
+/// manager are left for the vault that is open now, a known one. A remote that asks who is
+/// there is signed in at over the form, and the clone goes on; what cannot be cloned is
+/// said in a dialog over it, and nothing is touched.
+#[test]
+fn a_repository_is_cloned_from_a_form() {
+    use notes_core::git::{Doing, Outcome, Problem};
+    use notes_git::test_hooks::{local_address, server};
+    const TOKEN: &str = "s3ntinel-t0ken";
+    let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-clone-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let vault = Vault(root.join("V"));
+    fs::create_dir_all(&vault.0).unwrap();
+    fs::write(vault.0.join("Welcome.md"), "w\n").unwrap();
+    // (what is cloned: a repository of the test's own)
+    let source = root.join("Remote").join("notes.git");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("Cloned.md"), "# Cloned\n").unwrap();
+    init(&source);
+    commit(&source);
+    let (mut app, woken) = read(&vault.0);
+    // (only the test changes a vault, also the one the clone opens)
+    DENY_WATCH.set(true);
+    let ctx = egui::Context::default();
+    let answer = |app: &mut App, label: &str| {
+        let mut acts = vec![];
+        assert!(click_label(&ctx, label, |ui| app.clone_ui(ui.ctx(), &mut acts)), "“{label}” is not asked");
+        acts
+    };
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            frame(app);
+        }
+    };
+    let came = |app: &App, of: &dyn Fn(&Outcome) -> bool| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| of(outcome));
+    assert!(commands().iter().any(|(n, _, _)| *n == "Git: Clone repository…"), "not in the palette");
+
+    // from the palette: nothing is cloned without an address; with one, into the folder it names
+    app.apply(Act::GitCloneAsk, &ctx);
+    assert!(app.git_ui.clone.is_some() && app.modal_open());
+    assert!(answer(&mut app, "Clone").is_empty(), "an address first");
+    let form = app.git_ui.clone.as_mut().unwrap();
+    (form.url, form.parent) = (local_address(&source), Some(root.clone()));
+    let acts = answer(&mut app, "Clone");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitClone { parent, name, .. })] if *parent == root && name.is_empty()), "the form asks for the clone");
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Cloned { .. })));
+    app.git_outcomes();
+    let notes = root.join("notes");
+    assert!(app.core.is_open(&notes) && app.core.vaults.contains(&notes) && notes.join("Cloned.md").is_file(), "{:?} {:?}", app.core.vaults, app.error);
+    assert!(app.git_ui.clone.is_none() && !app.modal_open() && app.error.is_none());
+
+    // from the vault manager, of a remote that asks who is there: asked over the form
+    let remote = server(Some(("ann", TOKEN)), None, None);
+    let host = format!("127.0.0.1:{}", remote.port);
+    app.manage = true;
+    app.apply(Act::GitCloneAsk, &ctx);
+    let form = app.git_ui.clone.as_mut().unwrap();
+    (form.url, form.name, form.parent) = (remote.url("notes.git"), "Asked".into(), Some(root.clone()));
+    answer(&mut app, "Clone").into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Clone, Problem::NeedsAuth { .. }))));
+    app.git_outcomes();
+    assert!(app.git_ui.sign_in.as_ref().is_some_and(|form| form.host == host) && app.git_ui.clone.is_some() && !root.join("Asked").exists());
+    let form = app.git_ui.sign_in.as_mut().unwrap();
+    (form.user, form.secret) = ("ann".into(), TOKEN.into());
+    let mut acts = vec![];
+    assert!(click_label(&ctx, "Sign in", |ui| app.sign_in_ui(ui.ctx(), &mut acts)));
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Cloned { .. })));
+    app.git_outcomes();
+    assert!(app.core.is_open(&root.join("Asked")) && !app.manage && app.git_ui.clone.is_none() && app.error.is_none(), "{:?}", app.error);
+
+    // into a folder that holds something: said over the form, which stays, and nothing is touched
+    app.apply(Act::GitCloneAsk, &ctx);
+    let form = app.git_ui.clone.as_mut().unwrap();
+    (form.url, form.parent) = (local_address(&source), Some(root.clone()));
+    answer(&mut app, "Clone").into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Clone, _))));
+    frame(&mut app);
+    app.git_outcomes();
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.problem_ui(ui.ctx(), &mut vec![]));
+    out.textures_delta.clear();
+    assert!(app.git_ui.problem.as_ref().is_some_and(|(title, detail)| title == "Nothing was cloned." && detail.contains("is not an empty folder")), "{:?}", app.git_ui.problem);
+    assert!(app.git_ui.clone.is_some() && app.core.is_open(&root.join("Asked")) && fs::read_to_string(notes.join("Cloned.md")).unwrap() == "# Cloned\n");
+    app.git_ui.problem = None;
+
+    // A clone that waits for a sign-in is the one of the form as it was asked: with the
+    // form left it is given up — a form opened anew offers no sign-in for it, and who
+    // signs in at that host later clones nothing.
+    let remote = server(Some(("ann", TOKEN)), None, None);
+    let host = format!("127.0.0.1:{}", remote.port);
+    let form = app.git_ui.clone.as_mut().unwrap();
+    (form.url, form.name) = (remote.url("notes.git"), "Left".into());
+    answer(&mut app, "Clone").into_iter().for_each(|act| app.apply(act, &ctx));
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::Failed(Doing::Clone, Problem::NeedsAuth { .. }))));
+    app.git_outcomes();
+    assert!(app.git_ui.sign_in.take().is_some_and(|form| form.host == host), "asked, and the question left");
+    let mut acts = vec![];
+    assert!(click_label(&ctx, "Sign in…", |ui| app.clone_ui(ui.ctx(), &mut acts)) && app.git_ui.sign_in.take().is_some(), "the way back, while the form stands");
+    let acts = answer(&mut app, "Close");
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitCancel)]) && app.git_ui.clone.is_none());
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
+    app.apply(Act::GitCloneAsk, &ctx);
+    let form = app.git_ui.clone.as_mut().unwrap();
+    (form.url, form.parent) = (remote.url("other.git"), Some(root.clone()));
+    assert!(!click_label(&ctx, "Sign in…", |ui| app.clone_ui(ui.ctx(), &mut vec![])), "no sign-in for a clone of the last form");
+    app.apply(Act::Cmd(Command::GitSignIn { host: Some(host), user: "ann".into(), secret: notes_core::secrets::Secret::new(TOKEN) }), &ctx);
+    until(&mut app, &|app| came(app, &|outcome| matches!(outcome, Outcome::SignedIn { .. })));
+    assert!(!root.join("Left").exists() && !root.join("other").exists() && app.core.is_open(&root.join("Asked")));
+
+    DENY_WATCH.set(false);
+    drop(app);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A remote that asks who is there is answered in a dialog: it names the host and what
 /// such a host takes, and its password field shows nothing of what is typed. Left, the
 /// failure stands in the panel with the way back; signed in, what failed is done again,

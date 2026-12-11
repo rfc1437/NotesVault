@@ -21,6 +21,8 @@ the vault screen. It is also what the app shows when no vault is open.
   [**Preferences…**](#vault-preferences) and **Remove from list**.
 - **Create new vault** and **Open folder as vault** are described in
   [Create a vault](../getting-started/create-a-vault.md).
+- **Clone a repository** makes a vault of a git repository that is kept elsewhere:
+  [Clone a repository](../features/git.md#clone-a-repository).
 - **×** at the top right goes back to the open vault.
 
 ## Vault preferences

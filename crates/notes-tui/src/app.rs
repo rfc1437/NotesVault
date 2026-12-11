@@ -1364,6 +1364,7 @@ impl App {
             // (where no message is kept, one the agent suggests is put into the prompt here)
             Act::GitCommit => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, field: Field::new(&self.git_message), error: None })),
             Act::GitRemote => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::GitRemote, field: Field::default(), error: None })),
+            Act::GitClone => self.overlay = Some(Overlay::Prompt(Prompt { ask: Ask::CloneUrl, field: Field::default(), error: None })),
             // (the file selected in the git panel; the palette's entry is for the file shown)
             Act::GitResolve => match self.git_selected() {
                 Some(rel) => self.run(Command::GitResolve { rel: Some(rel), anyway: false }),
@@ -2033,6 +2034,12 @@ impl App {
         match a {
             Act::Escape => {
                 self.overlay = None;
+                // (a clone that waits for this sign-in is given up with it: a sign-in
+                // at that host later clones nothing)
+                if matches!(p.ask, Ask::GitUser(_) | Ask::GitSecret { .. }) && self.core.git_doing().is_none() {
+                    let fx = self.core.run(Command::GitCancel, &mut self.docs);
+                    self.take_in(fx);
+                }
             }
             Act::Enter => {
                 let text = p.field.text.clone();
@@ -2077,6 +2084,21 @@ impl App {
                     }
                     Ask::GitEmail(name) => Ok(self.core.run(Command::GitIdentity { name: name.clone(), email: text }, &mut self.docs)),
                     Ask::GitRemote => Ok(self.core.run(Command::GitSetRemote { url: text }, &mut self.docs)),
+                    // a clone: the address, then the name (as the address ends, where the
+                    // user types no other), then where the folder goes
+                    Ask::CloneUrl if text.trim().is_empty() => Err(tr("Type the address of the repository.").to_string()),
+                    Ask::CloneUrl => {
+                        then = Some(Overlay::Prompt(Prompt { ask: Ask::CloneName(text.trim().to_string()), field: Field::new(&notes_core::git::clone_name(&text)), error: None }));
+                        Ok(vec![])
+                    }
+                    Ask::CloneName(_) if text.trim().is_empty() => Err(tr("Type the name of the folder the clone goes into.").to_string()),
+                    Ask::CloneName(url) => {
+                        then = Some(Overlay::Prompt(Prompt { ask: Ask::CloneParent { url: url.clone(), name: text.trim().to_string() }, field: Field::new(&vault_home()), error: None }));
+                        Ok(vec![])
+                    }
+                    Ask::CloneParent { .. } if text.trim().is_empty() => Err(tr("Type the folder the vault goes into.").to_string()),
+                    Ask::CloneParent { .. } if self.core.git_doing().is_some() => Err(tr("Something else is being done with the repository. Try again when it is finished.").to_string()),
+                    Ask::CloneParent { url, name } => Ok(self.core.run(Command::GitClone { url: url.clone(), parent: notes_core::paths::typed_dir(&text), name: name.clone() }, &mut self.docs)),
                     Ask::GitUser(host) => {
                         then = Some(Overlay::Prompt(Prompt { ask: Ask::GitSecret { host: host.clone(), user: text.trim().to_string() }, field: Field::default(), error: None }));
                         Ok(vec![])
@@ -2100,9 +2122,7 @@ impl App {
                     }
                     Ask::VaultName if text.trim().is_empty() => Err(tr("Type the name of the vault.").to_string()),
                     Ask::VaultName => {
-                        let home = std::env::home_dir().map(|h| h.join("Documents")).filter(|d| d.is_dir()).or_else(std::env::home_dir);
-                        let at = home.map(|h| h.display().to_string()).unwrap_or_default();
-                        then = Some(Overlay::Prompt(Prompt { ask: Ask::VaultParent(text.trim().to_string()), field: Field::new(&at), error: None }));
+                        then = Some(Overlay::Prompt(Prompt { ask: Ask::VaultParent(text.trim().to_string()), field: Field::new(&vault_home()), error: None }));
                         Ok(vec![])
                     }
                     Ask::VaultParent(_) if text.trim().is_empty() => Err(tr("Type the folder the vault goes into.").to_string()),
@@ -2655,6 +2675,12 @@ impl App {
 }
 
 /// The file whose text an editor edits in a tab that shows `tab`: a note, or a script.
+/// Where the folder of a new vault is offered to go: the user's documents, or their home.
+fn vault_home() -> String {
+    let home = std::env::home_dir().map(|h| h.join("Documents")).filter(|d| d.is_dir()).or_else(std::env::home_dir);
+    home.map(|h| h.display().to_string()).unwrap_or_default()
+}
+
 fn edited(tab: &Tab) -> Option<&PathBuf> {
     match tab {
         Tab::Note(p) | Tab::Script(p) => Some(p),

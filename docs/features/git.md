@@ -173,6 +173,32 @@ commit is made for you: all files then show as new, and you commit them as descr
 The first branch gets the name git is set up to give it (`init.defaultBranch`), else `main`.
 A vault that is a folder of an existing repository is not made a repository of its own.
 
+### Clone a repository
+
+**Git: Clone repository…** in the command palette, or **Clone** next to **Clone a
+repository** on the vault screen, makes a vault of a repository that is kept elsewhere. No
+vault has to be open for it. The form asks for:
+
+- the **address** of the repository: an `https://` address or an SSH address, as for
+  [the remote](#the-remote);
+- the **name** of the new folder. Left empty, it is the name the address ends in
+  (`notes` for `https://example.org/me/notes.git`);
+- the **Location**, the folder the new one is made in.
+
+While the repository is cloned the form shows how far that is, and **Cancel** (or
+**Git: Cancel**) gives it up. A remote that asks who is there is [signed in](#sign-in) at
+in the same dialog as for a fetch, and the clone then goes on. When the clone is made, the
+folder is opened as a vault and is in the list of vaults; its remote is `origin`.
+
+The clone goes into a folder that does not exist yet, or into an empty one. A folder that
+holds anything is refused, and nothing in it is touched. A clone that fails or is given up
+leaves nothing behind: the app removes what it made, and only that. Opening another vault
+while a clone runs gives the clone up. So does quitting the app, which waits up to two
+seconds for the clone to be taken away; if a half-made folder is left all the same, the
+next clone into it is refused with a message that names the folder, and you delete it
+yourself. Leaving the form, or the question who is there, gives up a clone that waited for
+the sign-in: signing in at that host later clones nothing.
+
 ### The remote
 
 While a repository has no remote, the panel says so and **Set remote…** (also
@@ -735,6 +761,7 @@ else is being done with the repository, the app says so and you select it again 
 | Git: Suggest commit message | Asks the agent for [a message](#a-suggested-message) |
 | Git: Initialise repository | [Starts a repository](#start-a-repository) in a vault that has none |
 | Git: Set remote… | Asks for [the remote's address](#the-remote) |
+| Git: Clone repository… | Asks for a repository to [clone](#clone-a-repository), and opens the clone as a vault |
 | Git: Fetch, Git: Pull, Git: Push, Git: Cancel | [Fetch, pull and push](#fetch-pull-and-push), and give up what is being fetched or sent |
 | Git: Sign in…, Git: Sign out | [Sign in](#sign-in) at the vault's remote, or forget that sign-in |
 | Git: Merge upstream | [Merges](#merge) the branch your branch follows |
@@ -749,7 +776,7 @@ commit needs them.
 ## Not in the app
 
 Left to your git tool: switching and creating branches, staging single files or parts of
-one, discarding changes, stash, rebase, cloning, git's credential helpers,
+one, discarding changes, stash, rebase, git's credential helpers,
 signing in at GitHub in the browser, submodules, Git LFS, following renames in a file's
 history, and highlighting the changed words inside a line.
 
@@ -760,7 +787,10 @@ view of the right sidebar (`B`, then `l` to go through the views), or **Git: Sho
 in the palette; `j`/`k` move over the files and `Enter` shows the changes of one. `c` in
 the panel (or **Git: Commit…**) asks for the message and commits; your name and address are
 asked for the same way when git has none; `Enter` in a vault without a repository makes it
-one, and **Git: Set remote…** asks for the remote's address. `f` fetches, `p` pulls and
+one, and **Git: Set remote…** asks for the remote's address. **Git: Clone repository…**
+(also in **Manage vaults**) asks for the address, the name of the folder and the folder it
+goes into, one after the other; while it clones, the status bar says how far it is, and
+**Git: Cancel** gives it up. `f` fetches, `p` pulls and
 `P` pushes (the panel names the keys with the `↓` and `↑` counts); while something is
 fetched or sent the panel shows how far it is, and `X` cancels it. A message that was not
 committed is offered again the next time. **Git: Merge upstream** merges; while a merge is

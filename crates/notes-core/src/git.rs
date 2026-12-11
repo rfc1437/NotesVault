@@ -679,13 +679,16 @@ pub enum Doing {
     SignIn,
     /// what signs in at a remote is taken out of the password store
     SignOut,
+    /// a repository at a remote is fetched whole into a new folder, which is opened as a
+    /// vault (`Host::clone_into`): the one thing that needs no vault to be open
+    Clone,
 }
 
 impl Doing {
     /// Whether it talks to a remote: one of those at a time, with its progress told
     /// (`Host::progress`), and given up where the user says so (`Host::cancel`).
     pub fn remote(self) -> bool {
-        matches!(self, Doing::Fetch | Doing::Push | Doing::Pull)
+        matches!(self, Doing::Fetch | Doing::Push | Doing::Pull | Doing::Clone)
     }
 }
 
@@ -724,6 +727,7 @@ impl Progress {
             _ if self.cancelling => "Cancelling…",
             Doing::Push => "Pushing…",
             Doing::Pull => "Pulling…",
+            Doing::Clone => "Cloning…",
             _ => "Fetching…",
         });
         let mut line = what.to_string();
@@ -779,8 +783,11 @@ pub enum Outcome {
     /// the remote did not take the branch, because it has commits the branch has not: they
     /// are to be pulled first (the frontends offer that). Nothing was changed.
     PushRejected,
+    /// the repository was cloned into the folder `dir`, which is a known vault now — and
+    /// the open one, where the vault that was open could be left
+    Cloned { dir: PathBuf },
     /// the user gave it up (`Host::cancel`): nothing was merged, nothing sent that the remote
-    /// took
+    /// took, and nothing is left of a clone
     Cancelled,
     /// what signs in at `host` is kept (`place`: where); what failed for the want of it,
     /// where something did, is done again
@@ -808,6 +815,7 @@ impl Outcome {
             Outcome::Pushed { to, upstream_set: true } => tr("Pushed to {}, which this branch follows from now on.").replace("{}", to),
             Outcome::NothingToPush => tr("Nothing to push: the remote has all of this branch.").to_string(),
             Outcome::PushRejected => tr("Not pushed: the remote has commits this branch does not have. Pull them first, then push again.").to_string(),
+            Outcome::Cloned { dir } => tr("Cloned into “{}”.").replace("{}", &dir.display().to_string()),
             Outcome::Cancelled => tr("Cancelled.").to_string(),
             Outcome::SignedIn { host, place: crate::secrets::Place::System } => tr("The sign-in for “{}” is kept in the system's password store.").replace("{}", host),
             Outcome::SignedIn { host, place: crate::secrets::Place::Settings } => tr("This system has no password store: the sign-in for “{}” is kept in settings.json, readable by anyone who can read your files.").replace("{}", host),
@@ -834,6 +842,15 @@ pub fn sign_in_hint(host: &str) -> &'static str {
     }
 }
 
+/// The name a clone of the repository at `url` gets where the user names none: what the
+/// address ends in, without `.git` (`https://host/ann/notes.git`, `git@host:notes.git` and
+/// `/srv/notes.git/` are all `notes`). Empty where the address ends in nothing.
+pub fn clone_name(url: &str) -> String {
+    let path = url.trim().trim_end_matches(['/', '\\']);
+    let last = path.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+    last.strip_suffix(".git").unwrap_or(last).to_string()
+}
+
 /// The title a failure of this is told under, in English (a key of `crate::i18n::tr`).
 pub fn failure_title(doing: Doing) -> &'static str {
     match doing {
@@ -849,6 +866,7 @@ pub fn failure_title(doing: Doing) -> &'static str {
         Doing::Pull => "Nothing was pulled.",
         Doing::SignIn => "The sign-in could not be kept.",
         Doing::SignOut => "The sign-in could not be forgotten.",
+        Doing::Clone => "Nothing was cloned.",
     }
 }
 
@@ -1134,7 +1152,14 @@ pub trait Host: std::any::Any {
     /// `fetch`, then `merge` — where a merge can be begun at all, which is looked at before
     /// anything is fetched. The caller has saved what was typed (`Core::git_remote`).
     fn pull(&mut self, core: &Core);
-    /// Give up what is being fetched or sent, as soon as git can be told.
+    /// Clone the repository at `url` into the folder `dir`, which is made for it (never
+    /// into one that holds something), on a thread of its own — whether a vault is open or
+    /// not. Told how far it is and given up as a fetch is; where the remote asks who is
+    /// there, it is cloned again once the user signed in (`sign_in`). Cloned, the folder is
+    /// a known vault and is opened (`Outcome::Cloned`). Given up or failed, nothing of it
+    /// is left. Nothing where something else is being done.
+    fn clone_into(&mut self, core: &Core, url: String, dir: PathBuf);
+    /// Give up what is being fetched, sent or cloned, as soon as git can be told.
     fn cancel(&mut self, core: &Core);
     /// Have the agent suggest a message for the next commit (`Suggestion`), as the user
     /// asks now: it is told the changed files of the vault and what changed in them, up
@@ -1269,6 +1294,24 @@ impl Core {
                 (None, Doing::Pull) => host.pull(c),
                 (None, _) => host.fetch(c),
             });
+        }
+    }
+
+    /// Clone the repository at `url` into a new folder `name` in `parent`
+    /// (`Command::GitClone`; no name: the one the address ends in, `clone_name`), and open
+    /// it as a vault. Asked whether a vault is open or not. Never nothing: what is not
+    /// begun says why.
+    pub(crate) fn git_clone(&mut self, url: String, parent: PathBuf, name: String, out: &mut Vec<Effect>) {
+        let url = url.trim().to_string();
+        let name = if name.trim().is_empty() { clone_name(&url) } else { name };
+        // (a name, not a path: nothing is cloned below another folder than `parent`, or into it)
+        let named = Some(&name).filter(|name| !name.contains(['/', '\\']));
+        match named.and_then(|name| crate::vaults::folder_for(&parent, name)) {
+            _ if self.git.is_none() => out.push(refusal_effect(Doing::Clone, "Git is not available here.")),
+            _ if self.git_doing().is_some() => out.push(refusal_effect(Doing::Clone, BUSY)),
+            _ if url.is_empty() => out.push(refusal_effect(Doing::Clone, "Type the address of the repository.")),
+            None => out.push(refusal_effect(Doing::Clone, "Type the name of the folder the clone goes into.")),
+            Some(dir) => self.with_git(|git, c| git.clone_into(c, url, dir)),
         }
     }
 

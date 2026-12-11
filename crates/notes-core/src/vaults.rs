@@ -104,14 +104,18 @@ pub fn kept_of(key: &Path) -> Option<PathBuf> {
     Some(at)
 }
 
-/// Make the folder of a new vault named `name` in `parent`: signs that would make the name
-/// a path become dashes. Where it is; `None` for a blank name, or where it cannot be made.
-pub fn make(parent: &Path, name: &str) -> Option<PathBuf> {
+/// The folder of a vault named `name` in `parent`: signs that would make the name a path
+/// become dashes. `None` for a blank name, and for `.` and `..`, which name no folder in
+/// `parent`. Nothing is made.
+pub fn folder_for(parent: &Path, name: &str) -> Option<PathBuf> {
     let name = name.trim().replace(['/', '\\', ':'], "-");
-    if name.is_empty() {
-        return None;
-    }
-    let dir = parent.join(name);
+    (!matches!(name.as_str(), "" | "." | "..")).then(|| parent.join(name))
+}
+
+/// Make the folder of a new vault named `name` in `parent` (`folder_for`). Where it is; `None`
+/// for a blank name, or where it cannot be made.
+pub fn make(parent: &Path, name: &str) -> Option<PathBuf> {
+    let dir = folder_for(parent, name)?;
     std::fs::create_dir_all(&dir).is_ok().then_some(dir)
 }
 

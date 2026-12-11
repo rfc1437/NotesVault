@@ -824,6 +824,13 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
         (None, None) if ed.is_some() => (tr("F1 keys, Esc reading view").to_string(), th.dim()),
         (None, None) => (tr("? keys").to_string(), th.dim()),
     };
+    // A clone has no panel that need be in sight, nor a vault that need be open: how far
+    // it is stands here, with the command that gives it up — after an error, which stays.
+    let cloning = app.core.git_doing().filter(|doing| *doing == notes_core::git::Doing::Clone).and_then(|doing| Some(format!("{} · {}", app.core.git_progress()?.told(doing), tr("Git: Cancel"))));
+    let (text, st) = match cloning {
+        Some(told) if app.msg.as_ref().is_none_or(|m| !m.error) => (told, th.bold()),
+        _ => (text, st),
+    };
     let text = cut(&format!(" {text} "), free);
     let pad = free.saturating_sub(text.width());
     let mut spans = vec![mode];

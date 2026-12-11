@@ -4458,6 +4458,240 @@ fn a_host_in_brackets_is_signed_in_at() {
     assert!(server.asked().1.contains(&Some(crate::test_hooks::basic("ann", "s3cret-t0ken"))));
 }
 
+/// A repository of the test's own to clone: the folder `Source` with one note and one
+/// commit — (the folder, its address, the commit).
+fn source(app: &App) -> (PathBuf, String, git2::Oid) {
+    let dir = app.vault("Source");
+    let first = commit(&app.init("Source"));
+    let url = crate::test_hooks::local_address(&dir);
+    (dir, url, first)
+}
+
+/// A clone of a remote ends with its folder made (and those above it), holding what the
+/// remote has, known as a vault and opened — with no vault open before, and from one that
+/// is. Without a name it is called as its address ends. The remote is left as it is.
+#[test]
+fn a_clone_is_a_known_vault_that_is_opened() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("clone");
+    let (source, url, first) = source(&app);
+    let before = on_disk(&source, &[]);
+    app.frame();
+    assert!(app.core.vault.root.is_none() && app.core.vaults.is_empty());
+
+    let shelf = app.root.join("Shelf");
+    let dir = shelf.join("Copy");
+    let made = app.remotely(Command::GitClone { url: url.clone(), parent: shelf.clone(), name: " Copy ".into() }, Doing::Clone);
+    assert_eq!(made, Outcome::Cloned { dir: dir.clone() });
+    assert!(made.told().is_some_and(|told| told.starts_with("Cloned into")));
+    // it is there, with what the remote has, and follows it
+    let repo = Repository::open(&dir).unwrap();
+    assert_eq!((repo.head().unwrap().target(), repo.head().unwrap().name().ok()), (Some(first), Some("refs/heads/trunk")));
+    assert_eq!(repo.find_remote("origin").unwrap().url().unwrap(), url);
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n");
+    // known as a vault, opened, and read as the repository it is
+    assert!(app.core.is_open(&dir) && app.core.vaults == [app.core.vault.root.clone().unwrap()], "{:?}", app.core.vaults);
+    assert!(app.core.vault.note(Path::new("Note.md")).is_some());
+    let read = app.state().repo().cloned().expect("the clone, read");
+    assert_eq!((read.branch.as_deref(), read.upstream, read.changes.files().len()), (Some("trunk"), Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }), 0));
+    assert_eq!(on_disk(&source, &[]), before, "the remote is as it was");
+
+    // from an open vault, without a name: called as the address ends, and opened in its place
+    let second = shelf.join("Source");
+    assert_eq!(app.remotely(Command::GitClone { url, parent: shelf, name: String::new() }, Doing::Clone), Outcome::Cloned { dir: second.clone() });
+    assert!(app.core.is_open(&second) && app.core.vaults.len() == 2 && app.state().repo().is_some());
+    assert_eq!(notes_core::git::clone_name("https://example.invalid/ann/notes.git/"), "notes");
+    assert_eq!((notes_core::git::clone_name("git@example.invalid:notes.git"), notes_core::git::clone_name(" /srv/vault ")), ("notes".to_string(), "vault".to_string()));
+}
+
+/// A clone is told how far it is and given up as a fetch is, with nothing begun beside it.
+/// Given up, nothing of it is left: no folder — and a folder that was there before, empty,
+/// is there still. The vault that is open stays open.
+#[test]
+fn a_clone_that_is_given_up_leaves_nothing() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    let mut app = App::new("clone-cancel");
+    let (_, url, _) = source(&app);
+    let dir = app.vault("V");
+    app.init("V");
+    app.read(&dir);
+    let (into, parent) = (app.root.join("Copy"), app.root.clone());
+    let clone = |name: &str| Command::GitClone { url: url.clone(), parent: parent.clone(), name: name.into() };
+
+    let (reached, go) = held_at(&parent, "clone");
+    assert_eq!(app.run(clone("Copy")), [""; 0]);
+    reached.recv().unwrap();
+    assert!(app.core.git_doing() == Some(Doing::Clone) && app.core.git_progress().is_some_and(|at| at.told(Doing::Clone).starts_with("Cloning")));
+    for command in [Command::GitFetch, clone("Other")] {
+        let said = app.run(command);
+        assert!(said.len() == 1 && said[0].contains("Something else is being done"), "{said:?}");
+    }
+    assert_eq!(app.run(Command::GitCancel), [""; 0]);
+    assert!(app.core.git_progress().is_some_and(|at| at.cancelling && at.told(Doing::Clone).starts_with("Cancelling")));
+    go.send(()).unwrap();
+    assert_eq!(app.ended(), Outcome::Cancelled);
+    assert!(!into.exists() && !app.root.join("Other").exists() && app.core.is_open(&dir) && app.core.vaults.is_empty());
+
+    // into an empty folder that was there: the folder stays, empty
+    std::fs::create_dir(&into).unwrap();
+    let (reached, go) = held_at(&parent, "clone");
+    assert_eq!(app.run(clone("Copy")), [""; 0]);
+    reached.recv().unwrap();
+    app.run(Command::GitCancel);
+    go.send(()).unwrap();
+    assert_eq!(app.ended(), Outcome::Cancelled);
+    assert!(into.is_dir() && std::fs::read_dir(&into).unwrap().next().is_none() && app.core.is_open(&dir));
+
+    // (and it is as good as before: cloned now, into that folder)
+    assert_eq!(app.remotely(clone("Copy"), Doing::Clone), Outcome::Cloned { dir: into.clone() });
+    assert!(app.core.is_open(&into) && into.join("Note.md").is_file());
+}
+
+/// A clone is never made into what is there — a folder that holds something, a file —,
+/// which is not touched. An address that is not spoken to, or leads nowhere, is a problem
+/// that is told, with nothing left of the try; one that is not given is said at once.
+#[test]
+fn a_clone_that_cannot_be_made_touches_nothing() {
+    use notes_core::command::Command;
+    use notes_core::git::Doing;
+    let mut app = App::new("clone-refused");
+    let (_, url, _) = source(&app);
+    let parent = app.root.clone();
+    let clone = |url: &str, name: &str| Command::GitClone { url: url.into(), parent: parent.clone(), name: name.into() };
+
+    // a folder with something in it, and a file
+    let taken = app.vault("Taken");
+    std::fs::write(parent.join("File"), "mine").unwrap();
+    let before = files(&taken);
+    for name in ["Taken", "File"] {
+        let said = app.not_done(clone(&url, name), Doing::Clone);
+        assert!(said.contains("is not an empty folder") && said.contains(name), "{said}");
+    }
+    assert!(files(&taken) == before && std::fs::read_to_string(parent.join("File")).unwrap() == "mine");
+    assert_eq!(app.core.git_problem().map(|(title, _)| title).as_deref(), Some("Nothing was cloned."));
+
+    // an address the app does not speak, and one where nothing is
+    let said = app.not_done(clone("http://example.invalid/notes.git", "Copy"), Doing::Clone);
+    assert!(said.contains("Only https://"), "{said}");
+    let nowhere = crate::test_hooks::local_address(&parent.join("Nowhere"));
+    assert!(!app.not_done(clone(&nowhere, "Copy"), Doing::Clone).is_empty());
+    assert!(!app.not_done(Command::GitClone { url: nowhere, parent: parent.join("New").join("Deeper"), name: "Copy".into() }, Doing::Clone).is_empty());
+    assert!(!parent.join("Copy").exists() && !parent.join("New").exists());
+
+    // no address, or no name to be had of it: said, and nothing begun
+    for (url, why) in [("  ", "Type the address of the repository."), ("/", "Type the name of the folder the clone goes into.")] {
+        assert_eq!(app.run(clone(url, "")), [format!("Nothing was cloned. {why}")]);
+        assert!(app.core.git_doing().is_none());
+    }
+    assert!(app.core.vault.root.is_none() && app.core.vaults.is_empty());
+}
+
+/// A remote that asks who is there ends a clone with the host that asks, and nothing left
+/// of it; signed in there — no vault is open —, the sign-in is kept for the host and the
+/// clone is made.
+#[test]
+fn a_clone_asks_who_is_there_and_goes_on() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    let mut app = App::new("clone-sign-in");
+    let server = crate::test_hooks::server(Some(("ann", "s3cret-t0ken")), None, None);
+    let host = format!("127.0.0.1:{}", server.port);
+    let (url, parent, dir) = (server.url("notes.git"), app.root.clone(), app.root.join("notes"));
+
+    let asked = app.remotely(Command::GitClone { url: url.clone(), parent, name: String::new() }, Doing::Clone);
+    assert_eq!(asked, Outcome::Failed(Doing::Clone, Problem::NeedsAuth { host: host.clone(), rejected: false }));
+    assert!(!dir.exists() && app.kept(&host).is_none() && server.asked().1 == [None]);
+
+    let sign_in = Command::GitSignIn { host: Some(host.clone()), user: "ann".into(), secret: notes_core::secrets::Secret::new("s3cret-t0ken") };
+    assert_eq!(app.remotely(sign_in, Doing::SignIn), Outcome::Cloned { dir: dir.clone() });
+    assert_eq!((app.kept(&host).as_deref(), app.core.git_signins()), (Some("ann\ns3cret-t0ken"), vec![(host.clone(), false)]));
+    assert!(server.asked().1.contains(&Some(crate::test_hooks::basic("ann", "s3cret-t0ken"))));
+    assert!(app.core.is_open(&dir) && app.core.vaults.len() == 1);
+    assert_eq!(Repository::open(&dir).unwrap().find_remote("origin").unwrap().url().unwrap(), url);
+    assert_eq!(app.state().repo().and_then(|repo| repo.remote_host.clone()), Some(host));
+}
+
+/// A clone that waits for a sign-in and is given up (`Command::GitCancel`: the form or
+/// the question it was asked with is left) is cloned no more: who signs in at that host
+/// later is signed in, and nothing else.
+#[test]
+fn a_clone_that_is_given_up_is_not_made_by_a_later_sign_in() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    let mut app = App::new("clone-left");
+    let server = crate::test_hooks::server(Some(("ann", "s3cret-t0ken")), None, None);
+    let host = format!("127.0.0.1:{}", server.port);
+    let (parent, dir) = (app.root.clone(), app.root.join("notes"));
+    let asked = app.remotely(Command::GitClone { url: server.url("notes.git"), parent, name: String::new() }, Doing::Clone);
+    assert_eq!(asked, Outcome::Failed(Doing::Clone, Problem::NeedsAuth { host: host.clone(), rejected: false }));
+    assert_eq!(app.run(Command::GitCancel), [""; 0]);
+    let sign_in = Command::GitSignIn { host: Some(host.clone()), user: "ann".into(), secret: notes_core::secrets::Secret::new("s3cret-t0ken") };
+    // (with no vault open and nothing that waits, there is nothing to sign in for)
+    assert_eq!(app.run(sign_in.clone()), [""; 0]);
+    assert!(app.core.git_doing().is_none() && !dir.exists() && app.core.vault.root.is_none());
+    // and with a vault open: signed in, and that is all
+    let vault = app.vault("V");
+    app.init("V");
+    app.read(&vault);
+    assert!(matches!(app.remotely(sign_in, Doing::SignIn), Outcome::SignedIn { .. }));
+    assert!(!dir.exists() && app.core.is_open(&vault) && app.core.vaults.is_empty());
+}
+
+/// The name of a clone's folder is a name: `.`, `..` and a path — typed, or as the
+/// address ends — are refused before anything is begun, and nothing is made anywhere.
+#[test]
+fn a_clone_is_named_by_a_name() {
+    use notes_core::command::Command;
+    let mut app = App::new("clone-named");
+    let (_, url, _) = source(&app);
+    let parent = app.root.join("Into");
+    std::fs::create_dir(&parent).unwrap();
+    for (url, name) in [(url.as_str(), "."), (&url, " .. "), (&url, "../Out"), (&url, "a/b"), (&url, "a\\b"), ("https://example.invalid/..", ""), ("https://example.invalid/.", "")] {
+        let said = app.run(Command::GitClone { url: url.into(), parent: parent.clone(), name: name.into() });
+        assert!(said.len() == 1 && said[0].contains("Type the name of the folder"), "{name:?}: {said:?}");
+        assert!(app.core.git_doing().is_none());
+    }
+    assert!(std::fs::read_dir(&parent).unwrap().next().is_none() && !app.root.join("Out").exists());
+    // (so a new vault is: the same rule)
+    for name in [".", "..", " . "] {
+        assert_eq!(notes_core::vaults::folder_for(&parent, name), None);
+    }
+}
+
+/// The app is left while a clone is made: the clone is given up and waited for, a moment —
+/// its thread is over when the app's git is gone, and its folder is not left half made (it
+/// is gone, or it is the whole clone).
+#[test]
+fn a_clone_is_not_left_half_made_when_the_app_ends() {
+    use notes_core::command::Command;
+    let mut app = App::new("clone-quit");
+    let (_, url, _) = source(&app);
+    let (parent, into) = (app.root.clone(), app.root.join("Copy"));
+    let (reached, go) = held_at(&parent, "clone");
+    assert_eq!(app.run(Command::GitClone { url, parent, name: "Copy".into() }), [""; 0]);
+    reached.recv().unwrap();
+    // (what the clone's thread looks at to see that it is given up: held by the app's git
+    // and by that thread, so gone once both are)
+    let cancel = app.git().cancel.clone();
+    let held = std::sync::Arc::downgrade(&cancel);
+    // The clone goes on only once it is given up, and a moment later: a `drop` that does
+    // not wait for it is back long before its thread ends.
+    let lets_go = std::thread::spawn(move || {
+        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::yield_now();
+        }
+        drop(cancel);
+        std::thread::sleep(Duration::from_millis(100));
+        go.send(()).unwrap();
+    });
+    drop(app.core.git.take());
+    assert!(held.upgrade().is_none(), "the clone was not waited for");
+    lets_go.join().unwrap();
+    assert!(!into.exists() || Repository::open(&into).is_ok_and(|repo| repo.head().is_ok()), "half a clone is left");
+}
+
 mod agent;
 
 /// The agent of `app` talks to `stub` from now on.
