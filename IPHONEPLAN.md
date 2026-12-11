@@ -141,7 +141,10 @@ What it holds:
 2. **The exported object** (`App`, a UniFFI object, `Send + Sync`): it holds the sender of
    that channel. Each exported method sends a closure and waits for its answer. Calls are
    short (the desktop makes the same calls on its UI thread); what takes long (git) is a
-   worker's already.
+   worker's already. The exception is what asks nothing of the core and is a plain
+   function of what it is handed (`source_marks`, `key`, `format`): these run on the
+   caller's thread, with no tick. `typed`, `offer` and `take` read the preferences or the
+   vault's link names and go through the thread.
 3. **`Docs`**, implemented here in Rust: the open canvases (`canvas::Doc` with the state of
    R1) and bases (`bases::Base` with the state of R2). Swift holds none of it.
 4. **Flat data** for Swift (`uniffi::Record` / `Enum`): owned copies of what the core lends
@@ -158,14 +161,23 @@ What it holds:
    (SVG, `qoi`, `pnm`), and what `notes_core::sys` does elsewhere, handed to Swift as an
    effect (`OpenUrl`, `Share`).
 
-The shape of the API (names to be settled in N2, this is the cut):
+The shape of the API (settled in N2 as far as N2 goes; the lines of later phases are the
+cut still):
 
 ```
-App::new(data_dir, documents_dir, listener) -> App
-app.run(Command) -> Vec<Effect>            // Command and Effect as UniFFI enums, minus agent and scripts
-app.tree() / app.tabs() / app.git() / app.palette(query) / app.candidates(pool, query)
-app.note(rel) -> Note { text, mode, blocks, properties, folds, backlinks… }
-app.typed(rel, text, cursor) / app.key(rel, text, cursor, Key) -> Edited { text, cursor }   // notes_core::edit
+NotesApp(data_dir, documents_dir, listener) -> NotesApp   // `App` is SwiftUI's own name
+app.run(Command)                            // Command and Effect as UniFFI enums, minus agent and scripts;
+                                            // what came of it goes to the listener, before `run` returns
+app.vaults() / app.tree() / app.toggle_folder(rel) / app.tabs() / app.bookmarks()
+app.palette(query) / app.candidates(pool, query) / app.search(query)
+app.note(rel) -> Note { text, mode, blocks, properties, foldable, folds, outline, tags, backlinks }
+app.source_marks(text) / app.toggle_fold(rel, line) / app.fold_all(rel, folded)
+app.conflicts() / app.answer_conflict(rel, reload) / app.snapshots(rel) / app.snapshot_text(rel, id)
+app.prefs() -> Prefs
+app.typed(text, cursor) / app.key(text, cursor, Key) -> Edited { text, start, end }?        // notes_core::edit;
+app.offer(text, cursor) -> Offer? / app.take(text, cursor, index) / app.format(text, start, end, EditOp)
+                                            // on the text the text view holds (a note or a block's lines), UTF-16
+app.git()                                                                                   // N4
 app.canvas(rel) -> Canvas ; app.canvas_do(rel, CanvasOp)                                    // R1
 app.base(rel, view, search) -> BaseView ; app.base_do(rel, BaseOp)                          // R2
 app.graph_step(dt) -> Graph                                                                 // R3
@@ -450,4 +462,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1 and N2 are done.

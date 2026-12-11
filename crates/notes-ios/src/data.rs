@@ -1,0 +1,610 @@
+//! What the app shows, as flat data for Swift: owned copies of what the core lends (the
+//! file tree, the tabs, the palette, the pickers, the search, a note as blocks and spans).
+//! Made on the core's thread, each time it is asked for: nothing of it is kept in step by
+//! hand. A file is named by its path in the vault with `/` between the folders
+//! (`paths::rel_str`), a line by its number from 0, a place in a text in UTF-16 units
+//! (`crate::offsets`).
+use crate::command::{Command, Mode, PropertyKind};
+use crate::offsets::{line_starts, unit_of};
+use crate::thread::Host;
+use notes_core::command::{self, Pool as CorePool};
+use notes_core::i18n;
+use notes_core::md::{self, doc};
+use notes_core::paths::{rel_str, vault_name};
+use notes_core::props;
+use notes_core::vault::Vault;
+use notes_core::workspace::{Tab, tab_title};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+/// A row of the file tree, as it is in sight: a folder, or a note or file in an open one.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    pub rel: String,
+    /// the name shown: a folder's, a note's without `.md`, a file's without its ending
+    pub name: String,
+    /// what a file that is no note is marked with (its ending, in capitals); else empty
+    pub badge: String,
+    /// how many folders it is inside
+    pub depth: u32,
+    pub folder: bool,
+    /// a folder whose rows are shown (`NotesApp::toggle_folder`)
+    pub open: bool,
+}
+
+/// The rows of the file tree that are in sight (inside open folders), in the order the
+/// window shows them (`Vault::tree`).
+pub(crate) fn tree(host: &Host) -> Vec<TreeRow> {
+    // depth first: a folder's own folders, then its notes and files
+    fn walk(tree: &HashMap<PathBuf, notes_core::note::Folder>, collapsed: &BTreeSet<PathBuf>, folder: &Path, depth: u32, out: &mut Vec<TreeRow>) {
+        let Some(held) = tree.get(folder) else { return };
+        for f in &held.folders {
+            let open = !collapsed.contains(f);
+            out.push(TreeRow { rel: rel_str(f), name: f.file_name().unwrap_or_default().to_string_lossy().into_owned(), badge: String::new(), depth, folder: true, open });
+            if open {
+                walk(tree, collapsed, f, depth + 1, out);
+            }
+        }
+        for (name, rel, badge) in &held.items {
+            out.push(TreeRow { rel: rel_str(rel), name: name.clone(), badge: badge.clone(), depth, folder: false, open: false });
+        }
+    }
+    let mut out = vec![];
+    walk(&host.core.vault.tree(), &host.core.ws.collapsed, Path::new(""), 0, &mut out);
+    out
+}
+
+/// What a tab shows.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabKind {
+    Empty,
+    Note,
+    Canvas,
+    Base,
+    /// a file that is none of these (a script is one: shown as text, never run)
+    File,
+    /// what the app has no view of
+    Other,
+}
+
+/// One tab: what it shows, and how.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct TabRow {
+    /// which tab this is, whatever it shows and wherever it stands
+    pub id: u64,
+    pub title: String,
+    pub kind: TabKind,
+    /// the file it shows
+    pub rel: Option<String>,
+    pub mode: Mode,
+}
+
+/// The tabs of the open vault.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Tabs {
+    pub tabs: Vec<TabRow>,
+    /// the tab shown, as it stands in `tabs`
+    pub active: u32,
+    /// `Command::Back` leads somewhere
+    pub can_back: bool,
+    pub can_forward: bool,
+}
+
+pub(crate) fn tabs(host: &Host) -> Tabs {
+    let ws = &host.core.ws;
+    let row = |t: &notes_core::workspace::TabS| {
+        let kind = match &t.tab {
+            Tab::Empty => TabKind::Empty,
+            Tab::Note(_) => TabKind::Note,
+            Tab::Canvas(_) => TabKind::Canvas,
+            Tab::Base(_) => TabKind::Base,
+            Tab::File(_) | Tab::Script(_) => TabKind::File,
+            Tab::Output(_) | Tab::Diff { .. } | Tab::Agent | Tab::Graph | Tab::Web(_) => TabKind::Other,
+        };
+        TabRow { id: t.id, title: tab_title(&t.tab), kind, rel: t.tab.file().map(|p| rel_str(p)), mode: t.mode.into() }
+    };
+    Tabs { tabs: ws.tabs.iter().map(row).collect(), active: ws.active as u32, can_back: ws.hist_pos > 0, can_forward: ws.hist_pos + 1 < ws.hist.len() }
+}
+
+/// A command as the palette lists it: its name in the language of the interface, and what
+/// it runs.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct PaletteRow {
+    pub name: String,
+    pub command: Command,
+}
+
+/// The palette's list for the search `query` (`command::rank` over `command::catalogue`):
+/// the commands the app can say (`Command::listed`), the best match first.
+pub(crate) fn palette(query: &str) -> Vec<PaletteRow> {
+    let entries = command::catalogue().into_iter().filter_map(|e| Command::listed(&e.command).map(|c| (e.name, e.keys, c))).collect();
+    command::rank(entries, vec![], query).into_iter().map(|(name, _, command)| PaletteRow { name, command }).collect()
+}
+
+/// The files a picker offers (`notes_core::command::Pool`).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pool {
+    /// notes and files
+    Files,
+    /// notes, each also by its aliases (shown as `alias → name`), and files: the quick switcher
+    Switcher,
+    /// the templates
+    Templates,
+    /// the notes
+    Notes,
+}
+
+/// A file a picker lists: the name shown, and the file.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub name: String,
+    pub rel: String,
+}
+
+/// What a picker lists for the search `query`, the best match first (`command::candidates`).
+pub(crate) fn candidates(host: &Host, pool: Pool, query: &str) -> Vec<Candidate> {
+    let pool = match pool {
+        Pool::Files => CorePool::Files,
+        Pool::Switcher => CorePool::Switcher,
+        Pool::Templates => CorePool::Templates,
+        Pool::Notes => CorePool::Notes,
+    };
+    command::candidates(&host.core.vault, pool, query).into_iter().map(|(name, rel)| Candidate { name, rel: rel_str(&rel) }).collect()
+}
+
+/// A line of a note that a search found.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SearchLine {
+    /// the line of the note (`Command::OpenAt`)
+    pub line: u32,
+    /// the line as it is shown: trimmed, its start
+    pub text: String,
+}
+
+/// A note a search found: by its name, or by these lines.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub rel: String,
+    pub name: String,
+    pub lines: Vec<SearchLine>,
+}
+
+/// The notes a search for `query` finds, each with its matching lines
+/// (`Vault::search_lines`); none for an empty search.
+pub(crate) fn search(host: &Host, query: &str) -> Vec<SearchHit> {
+    let q = query.to_lowercase();
+    if q.is_empty() {
+        return vec![];
+    }
+    let vault = &host.core.vault;
+    let found = vault.search_lines(&q);
+    found
+        .iter()
+        .map(|(i, hits)| {
+            let n = &vault.notes()[*i];
+            SearchHit { rel: rel_str(&n.rel), name: n.name.clone(), lines: hits.iter().map(|(line, text)| SearchLine { line: *line as u32, text: text.clone() }).collect() }
+        })
+        .collect()
+}
+
+/// A piece of one line of inline Markdown (`notes_core::md::Span`).
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum Span {
+    Text { text: String },
+    Bold { text: String },
+    Italic { text: String },
+    Code { text: String },
+    Strike { text: String },
+    Highlight { text: String },
+    /// A wiki link: what `Command::OpenLink` follows, the text shown, and the file it
+    /// means (none: none yet, following it makes the note).
+    Wiki { target: String, label: String, rel: Option<String> },
+    Url { label: String, url: String },
+    /// a tag, with its `#`
+    Tag { tag: String },
+    /// inline math: its source, and as readable text (`mathtext::to_text`)
+    Math { source: String, text: String },
+    /// `[^id]`: a reference to the footnote `id`, and its number (0: it has no text)
+    Footnote { id: String, number: u32 },
+    /// `^[text]`: a footnote written in place, and its number among those
+    InlineNote { text: String, number: u32 },
+}
+
+/// The inline pieces of the line `s` of the note at `rel`, whose lines are `all`.
+fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str) -> Vec<Span> {
+    let t = |s: &str| s.to_string();
+    md::spans(s)
+        .into_iter()
+        .filter_map(|span| {
+            Some(match span {
+                // (a comment, `%%..%%`, is shown only while editing)
+                md::Span::Text("") => return None,
+                md::Span::Text(x) => Span::Text { text: t(x) },
+                md::Span::Bold(x) => Span::Bold { text: t(x) },
+                md::Span::Italic(x) => Span::Italic { text: t(x) },
+                md::Span::Code(x) => Span::Code { text: t(x) },
+                md::Span::Strike(x) => Span::Strike { text: t(x) },
+                md::Span::Mark(x) => Span::Highlight { text: t(x) },
+                md::Span::Wiki(target, label) => {
+                    // (`[[#Heading]]` is of this note)
+                    let file = target.split_once('#').map_or(target.as_str(), |(file, _)| file);
+                    let to = if file.trim().is_empty() { Some(rel.to_path_buf()) } else { vault.resolve(file) };
+                    Span::Wiki { rel: to.as_deref().map(rel_str), target, label }
+                }
+                md::Span::Url(label, url) => Span::Url { label: t(label), url: t(url) },
+                md::Span::Tag(x) => Span::Tag { tag: t(x) },
+                md::Span::Math(x) => Span::Math { source: t(x), text: notes_core::mathtext::to_text(x) },
+                md::Span::Foot(id) => match id.strip_prefix('\u{1}') {
+                    Some(text) => Span::InlineNote { text: t(text), number: md::inline_note_index(all, text) as u32 },
+                    None => Span::Footnote { number: md::footnote_num(all, &id) as u32, id },
+                },
+            })
+        })
+        .collect()
+}
+
+/// What a list item begins with.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum ListMarker {
+    Bullet,
+    /// `1.`, as written
+    Ordered { label: String },
+    /// a task: done or not (`Command::ToggleTask` with the line of its block)
+    Task { done: bool },
+}
+
+/// What an embed shows, by the file its target means (`notes_core::md::doc::Embedded`).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Embedded {
+    Base,
+    Image,
+    Pdf,
+    Audio,
+    /// a text file that is no note
+    Text,
+    /// a workbook
+    Sheets,
+    /// a document of a word processor, or a presentation
+    Document,
+    /// a note: its text, or the section the target names, shown in place
+    Note,
+    Canvas,
+    /// a file nothing is shown of
+    Other,
+    /// no file of the vault has that name
+    Missing,
+}
+
+/// A line of the front matter as it is written: its key, and what stands behind the colon.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct FrontRow {
+    pub key: String,
+    pub value: String,
+}
+
+/// The kinds of blocks (`notes_core::md::doc::Kind`). Inline Markdown is read already
+/// (`Span`).
+#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
+pub enum BlockKind {
+    /// The front matter as its lines show it; what it means is `Note::properties`.
+    FrontMatter { rows: Vec<FrontRow> },
+    /// A fenced code block: its language (may be empty) and its text.
+    Code { lang: String, text: String },
+    /// A ```` ```base ```` block: the YAML of a base embedded in the note.
+    Base { source: String },
+    /// A ```` ```mermaid ```` block that parses.
+    Mermaid { source: String },
+    /// Display math: its source, and as readable text.
+    Math { source: String, text: String },
+    Heading { level: u8, spans: Vec<Span> },
+    Rule,
+    /// `[^id]: text`, and its number (0: nothing refers to it)
+    Footnote { id: String, number: u32, spans: Vec<Span> },
+    /// An embed on a line of its own: its target as written, what that shows, the file it
+    /// means, the section named after a `#`, and the width asked for.
+    Embed { target: String, shows: Embedded, rel: Option<String>, fragment: Option<String>, width: Option<f32> },
+    /// The rows of a table, the header first, each cell as its spans.
+    Table { rows: Vec<Vec<Vec<Span>>> },
+    /// A callout: its kind, its title, whether it is shown closed (as written, turned by a
+    /// fold on its line: `NotesApp::toggle_fold`), and the lines below it.
+    Callout { kind: String, title: Vec<Span>, folded: bool, body: Vec<Vec<Span>> },
+    /// one line of a quote
+    Quote { spans: Vec<Span> },
+    /// A list item: its nesting level, what it begins with, and its text.
+    Item { level: u32, marker: ListMarker, spans: Vec<Span> },
+    /// an empty line: space between blocks
+    Blank,
+    /// any other line (each line its own paragraph)
+    Text { spans: Vec<Span> },
+}
+
+/// One block of a note, and the line of the note it starts on: what a link to a heading,
+/// the outline, a search and a fold find it by.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct Block {
+    pub line: u32,
+    pub kind: BlockKind,
+}
+
+/// The blocks of the note at `rel`, whose lines are `lines` (`doc::parse`).
+fn blocks(vault: &Vault, rel: &Path, lines: &[&str], folds: &[usize]) -> Vec<Block> {
+    let sp = |s: &str| spans(vault, rel, lines, s);
+    let t = |s: &str| s.to_string();
+    doc::parse(lines, 0)
+        .into_iter()
+        .map(|b| {
+            let kind = match b.kind {
+                doc::Kind::FrontMatter(rows) => BlockKind::FrontMatter { rows: rows.into_iter().map(|(key, value)| FrontRow { key, value: t(value) }).collect() },
+                doc::Kind::Code { lang, lines } => BlockKind::Code { lang: t(lang), text: lines.join("\n") },
+                doc::Kind::Base(source) => BlockKind::Base { source },
+                doc::Kind::Mermaid(source) => BlockKind::Mermaid { source },
+                doc::Kind::Math(source) => BlockKind::Math { text: notes_core::mathtext::to_text(&source), source },
+                doc::Kind::Heading { level, text } => BlockKind::Heading { level: level as u8, spans: sp(text) },
+                doc::Kind::Rule => BlockKind::Rule,
+                doc::Kind::Footnote { id, text } => BlockKind::Footnote { id: t(id), number: md::footnote_num(lines, id) as u32, spans: sp(text) },
+                doc::Kind::Embed { target, file, frag, width } => {
+                    let to = vault.resolve(&file);
+                    let shows = match doc::embedded(&file, to.as_deref()) {
+                        doc::Embedded::Base => Embedded::Base,
+                        doc::Embedded::Image => Embedded::Image,
+                        doc::Embedded::Pdf => Embedded::Pdf,
+                        doc::Embedded::Audio => Embedded::Audio,
+                        doc::Embedded::Text => Embedded::Text,
+                        doc::Embedded::Sheets => Embedded::Sheets,
+                        doc::Embedded::Document => Embedded::Document,
+                        doc::Embedded::Note => Embedded::Note,
+                        doc::Embedded::Canvas => Embedded::Canvas,
+                        doc::Embedded::Other => Embedded::Other,
+                        doc::Embedded::Missing => Embedded::Missing,
+                    };
+                    BlockKind::Embed { target, shows, rel: to.as_deref().map(rel_str), fragment: frag, width }
+                }
+                doc::Kind::Table(rows) => BlockKind::Table { rows: rows.iter().map(|row| row.iter().map(|cell| sp(cell)).collect()).collect() },
+                // (its line among the folds turns it the other way, as in the window)
+                doc::Kind::Callout { kind, title, folded, body } => BlockKind::Callout { kind: t(kind), title: sp(&title), folded: folded != folds.contains(&b.line), body: body.into_iter().map(sp).collect() },
+                doc::Kind::Quote(q) => BlockKind::Quote { spans: sp(q) },
+                doc::Kind::Item { level, marker, text } => {
+                    let marker = match marker {
+                        doc::Marker::Bullet => ListMarker::Bullet,
+                        doc::Marker::Ordered(label) => ListMarker::Ordered { label: t(label) },
+                        doc::Marker::Task(done) => ListMarker::Task { done },
+                    };
+                    BlockKind::Item { level: level as u32, marker, spans: sp(text) }
+                }
+                doc::Kind::Blank => BlockKind::Blank,
+                doc::Kind::Text(line) => BlockKind::Text { spans: sp(line) },
+            };
+            Block { line: b.line as u32, kind }
+        })
+        .collect()
+}
+
+/// A property of a note, as its editor shows it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Property {
+    pub key: String,
+    pub kind: PropertyKind,
+    /// its value as one line of text to edit (`Command::SetProperty` takes it back): a list
+    /// as its items between commas. None for what the editor has no form for.
+    pub text: Option<String>,
+    /// the items of a list or of tags (a tag without its `#`); else none
+    pub items: Vec<String>,
+}
+
+fn properties(text: &str) -> Vec<Property> {
+    let Some((held, _)) = props::parse(text) else { return vec![] };
+    held.into_iter()
+        .map(|p| {
+            let kind = props::kind(&p);
+            let items = if matches!(kind, props::Kind::List | props::Kind::Tags) { props::listed(&p.val, kind == props::Kind::Tags).into_iter().map(|(item, _)| item).collect() } else { vec![] };
+            Property { text: props::edit_text(&p), kind: kind.into(), items, key: p.key }
+        })
+        .collect()
+}
+
+/// A heading of a note, for its outline.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Heading {
+    pub level: u8,
+    pub text: String,
+    pub line: u32,
+}
+
+/// What is folded at a line: the lines after it, up to `end` (not included), are hidden.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fold {
+    pub line: u32,
+    pub end: u32,
+}
+
+/// A note that links to another, with its lines that do.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Backlink {
+    pub rel: String,
+    pub name: String,
+    pub lines: Vec<String>,
+}
+
+/// A note as the app shows it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct Note {
+    pub rel: String,
+    pub name: String,
+    /// its whole text, front matter included, its lines ending in `\n` alone
+    pub text: String,
+    /// how the tab that shows it shows it (a new tab's, where none does)
+    pub mode: Mode,
+    pub blocks: Vec<Block>,
+    pub properties: Vec<Property>,
+    /// the lines that fold something (a heading, a list item with lines below it)
+    pub foldable: Vec<u32>,
+    /// what is folded now (`NotesApp::toggle_fold`, `NotesApp::fold_all`)
+    pub folds: Vec<Fold>,
+    pub outline: Vec<Heading>,
+    /// its tags as `#tag`: from the properties, then from the body
+    pub tags: Vec<String>,
+    pub backlinks: Vec<Backlink>,
+}
+
+/// The note at `rel`; none where the vault has no such note.
+pub(crate) fn note(host: &Host, rel: &Path) -> Option<Note> {
+    let vault = &host.core.vault;
+    let n = vault.note(rel)?;
+    let lines: Vec<&str> = n.text.split('\n').collect();
+    let ws = &host.core.ws;
+    let shows = |t: &&notes_core::workspace::TabS| t.tab == Tab::Note(rel.to_path_buf());
+    let mode = ws.tabs.get(ws.active).filter(shows).or_else(|| ws.tabs.iter().find(shows)).map_or_else(|| ws.new_mode(), |t| t.mode);
+    let folded: &[usize] = host.folds.get(rel).map_or(&[], Vec::as_slice);
+    let mut folds: Vec<Fold> = folded.iter().filter(|l| **l < lines.len()).map(|l| Fold { line: *l as u32, end: md::fold_end(&lines, *l) as u32 }).collect();
+    folds.sort_by_key(|f| f.line);
+    Some(Note {
+        rel: rel_str(&n.rel),
+        name: n.name.clone(),
+        text: n.text.clone(),
+        mode: mode.into(),
+        blocks: blocks(vault, rel, &lines, folded),
+        properties: properties(&n.text),
+        foldable: md::foldable(&lines).into_iter().map(|l| l as u32).collect(),
+        folds,
+        outline: n.headings.iter().map(|(level, text, line)| Heading { level: *level as u8, text: text.clone(), line: *line as u32 }).collect(),
+        tags: n.tags.clone(),
+        backlinks: vault.backlinks(rel).into_iter().map(|from| Backlink { rel: rel_str(&from.rel), name: from.name.clone(), lines: vault.link_lines(from, rel).into_iter().map(str::to_string).collect() }).collect(),
+    })
+}
+
+/// What an editor of the source shows marked (`notes_core::md::Mark`).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    /// a heading of this level (the whole line)
+    Heading { level: u8 },
+    /// a wiki link or an embed, brackets and all
+    Link,
+    /// inline code, a code block, the front matter
+    Code,
+    Tag,
+}
+
+/// A marked range of a text, in UTF-16 units: from `start` to before `end`.
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceMark {
+    pub start: u32,
+    pub end: u32,
+    pub kind: MarkKind,
+}
+
+/// The marks of `text` for an editor of its source (`md::source_marks`), in the order of
+/// the text.
+pub(crate) fn source_marks(text: &str) -> Vec<SourceMark> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let starts = line_starts(text);
+    md::source_marks(text, 0..lines.len())
+        .into_iter()
+        .map(|(line, a, b, mark)| {
+            let kind = match mark {
+                md::Mark::Heading(level) => MarkKind::Heading { level: level as u8 },
+                md::Mark::Link => MarkKind::Link,
+                md::Mark::Code => MarkKind::Code,
+                md::Mark::Tag => MarkKind::Tag,
+            };
+            SourceMark { start: starts[line] + unit_of(lines[line], a), end: starts[line] + unit_of(lines[line], b), kind }
+        })
+        .collect()
+}
+
+/// A snapshot of a note (file recovery).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    /// what `NotesApp::snapshot_text` reads it by
+    pub id: String,
+    /// when it was taken, as shown: a line of its own among those of the note
+    pub label: String,
+}
+
+/// The snapshots of the note at `rel`, newest first, each with the file it is.
+fn snaps(host: &Host, rel: &Path) -> Vec<(Snapshot, PathBuf)> {
+    let held = host.core.vault.snapshots(rel);
+    let seconds: Vec<i64> = held.iter().map(|s| s.ts).collect();
+    let labels = notes_core::snapshots::snap_labels(&seconds);
+    // (two of one second are told apart by their place among those of that second)
+    let mut seen: HashMap<i64, usize> = HashMap::new();
+    held.into_iter()
+        .zip(labels)
+        .map(|(snap, label)| {
+            let n = seen.entry(snap.ts).or_default();
+            *n += 1;
+            let id = if *n == 1 { snap.ts.to_string() } else { format!("{}#{n}", snap.ts) };
+            (Snapshot { id, label }, snap.path)
+        })
+        .collect()
+}
+
+pub(crate) fn snapshots(host: &Host, rel: &Path) -> Vec<Snapshot> {
+    snaps(host, rel).into_iter().map(|(snap, _)| snap).collect()
+}
+
+/// The text of the snapshot `id` of the note at `rel`; none where it is gone or cannot be
+/// read.
+pub(crate) fn snapshot_text(host: &Host, rel: &Path, id: &str) -> Option<String> {
+    let (_, path) = snaps(host, rel).into_iter().find(|(snap, _)| snap.id == id)?;
+    notes_core::snapshots::read_snap(&path).ok()
+}
+
+/// The preferences (`Command::SetPref`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    /// new tabs open in Reading view
+    pub reading: bool,
+    /// new tabs are edited in Source mode (else Live Preview)
+    pub source_mode: bool,
+    /// the note is shown in a column of a readable width
+    pub readable: bool,
+    pub smart_quotes: bool,
+    pub smart_dashes: bool,
+    pub text_replace: bool,
+    /// the language of the interface, among `languages`
+    pub language: u32,
+    pub languages: Vec<String>,
+    /// the folders of the open vault
+    pub template_folder: String,
+    pub attachment_folder: String,
+    pub unique_folder: String,
+    pub snapshot_minutes: u32,
+    pub snapshot_days: u32,
+}
+
+pub(crate) fn prefs(host: &Host) -> Prefs {
+    let (core, config) = (&host.core, &host.core.vault.config);
+    Prefs {
+        reading: core.ws.default_reading,
+        source_mode: core.ws.default_mode == notes_core::workspace::Mode::Source,
+        readable: core.stored.readable,
+        smart_quotes: core.stored.smart_quotes,
+        smart_dashes: core.stored.smart_dashes,
+        text_replace: core.stored.text_replace,
+        language: i18n::lang() as u32,
+        languages: i18n::LANGUAGES.iter().map(|l| l.to_string()).collect(),
+        template_folder: config.template_folder.clone(),
+        attachment_folder: config.attach_folder.clone(),
+        unique_folder: config.unique_folder.clone(),
+        snapshot_minutes: config.snap_minutes,
+        snapshot_days: config.snap_days,
+    }
+}
+
+/// A vault the app knows: a folder in Documents.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct VaultRow {
+    /// its folder in Documents: what `Command::SwitchVault` and `ForgetVault` name it by
+    pub dir: String,
+    /// the name it is shown by
+    pub name: String,
+    /// it is the open one
+    pub open: bool,
+}
+
+/// The known vaults, in the order of their names.
+pub(crate) fn vaults(host: &Host) -> Vec<VaultRow> {
+    let core = &host.core;
+    // (every vault of the app is in Documents: D3)
+    core.vaults.iter().filter_map(|v| Some(VaultRow { dir: rel_str(v.strip_prefix(&host.documents).ok()?), name: vault_name(v), open: core.vault.root.as_deref() == Some(v.as_path()) })).collect()
+}

@@ -460,7 +460,101 @@ fileprivate final class UniffiHandleMap<T>: @unchecked Sendable {
 
 
 // Public interface members begin here.
+// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+private let IDX_CALLBACK_FREE: Int32 = 0
+// Callback return codes
+private let UNIFFI_CALLBACK_SUCCESS: Int32 = 0
+private let UNIFFI_CALLBACK_ERROR: Int32 = 1
+private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt8: FfiConverterPrimitive {
+    typealias FfiType = UInt8
+    typealias SwiftType = UInt8
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt8 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: UInt8, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
+    typealias FfiType = UInt32
+    typealias SwiftType = UInt32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
+    typealias FfiType = UInt64
+    typealias SwiftType = UInt64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
+    typealias FfiType = Float
+    typealias SwiftType = Float
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Float {
+        return try lift(readFloat(&buf))
+    }
+
+    public static func write(_ value: Float, into buf: inout [UInt8]) {
+        writeFloat(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterBool : FfiConverter {
+    typealias FfiType = Int8
+    typealias SwiftType = Bool
+
+    public static func lift(_ value: Int8) throws -> Bool {
+        return value != 0
+    }
+
+    public static func lower(_ value: Bool) -> Int8 {
+        return value ? 1 : 0
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Bool {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Bool, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
 
 #if swift(>=5.8)
 @_documentation(visibility: private)
@@ -508,6 +602,4743 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+
+
+
+/**
+ * The app, as far as it is Rust: the core on a thread of its own, the vault it has open,
+ * its tabs, and what Swift is told and can ask of them.
+ *
+ * Every method may be called from any thread, and returns once the core has done what
+ * was asked and the listener was told what came of it. Three methods ask nothing of the
+ * core and are plain functions of what they are handed (`source_marks`, `key`, `format`):
+ * they run on the caller's thread, make no turn of the core's, and work also where the
+ * core's thread is gone. The listener is called on the
+ * core's thread: it hands the effects on and returns (`Listener`). A call made from
+ * inside the listener is taken at once, on that thread.
+ *
+ * Dropping the app saves what is pending and ends the thread. If the core's thread
+ * panics, every call panics as well, at once and from then on: none hangs.
+ */
+public protocol NotesAppProtocol: AnyObject, Sendable {
+    
+    /**
+     * The answer to the conflict about `rel`: take what the file holds now (`reload`), or
+     * keep what was typed here and write it over the file.
+     */
+    func answerConflict(rel: String, reload: Bool) 
+    
+    /**
+     * The app leaves the foreground, and may be ended without another word: everything
+     * is saved at once, the edits, the tabs and the settings. An edit that cannot be
+     * written (a conflict about its file waits for an answer) is kept in a copy beside
+     * the file. Call it inside a background task, and wait for it.
+     */
+    func background() 
+    
+    /**
+     * The bookmarked files of the open vault, in the order they were marked
+     * (`Command::ToggleBookmark`).
+     */
+    func bookmarks()  -> [String]
+    
+    /**
+     * What a picker lists for what was typed, the best match first, at most 60.
+     */
+    func candidates(pool: Pool, query: String)  -> [Candidate]
+    
+    /**
+     * The files that changed on disk and here at once, in the order they were noticed
+     * (`Effect::Conflict`): each waits for its answer, and is not saved before.
+     */
+    func conflicts()  -> [String]
+    
+    /**
+     * Fold all that folds in the note (`folded`), or nothing.
+     */
+    func foldAll(rel: String, folded: Bool) 
+    
+    /**
+     * The app is in the foreground again. Nothing but the app writes its vaults, so
+     * there is nothing to take in: the core looks at what is due, as after every call.
+     */
+    func foreground() 
+    
+    /**
+     * A Format or Insert action on what is selected (`start` to `end`). A plain
+     * function of the text: run on the caller's thread, not the core's.
+     */
+    func format(text: String, start: UInt32, end: UInt32, op: EditOp)  -> Edited
+    
+    /**
+     * Before the text view acts on Enter, Tab or Shift+Tab with nothing selected: what
+     * the key does to a list, a task or a quote. None: the key is the text view's. A
+     * plain function of the text: run on the caller's thread, not the core's.
+     */
+    func key(text: String, cursor: UInt32, key: Key)  -> Edited?
+    
+    /**
+     * The note at `rel` as it is shown; none where the vault has no such note.
+     */
+    func note(rel: String)  -> Note?
+    
+    /**
+     * What can be completed at the cursor: a link after `[[`, a slash command after a `/`.
+     */
+    func offer(text: String, cursor: UInt32)  -> Offer?
+    
+    /**
+     * The command palette's list for what was typed, the best match first.
+     */
+    func palette(query: String)  -> [PaletteRow]
+    
+    /**
+     * The preferences as they are (`Command::SetPref`).
+     */
+    func prefs()  -> Prefs
+    
+    /**
+     * Run a command. What came of it is told to the listener, before this returns.
+     */
+    func run(command: Command) 
+    
+    /**
+     * The notes a search finds, each with its matching lines.
+     */
+    func search(query: String)  -> [SearchHit]
+    
+    /**
+     * The text of a snapshot (`Snapshot::id`), to show and to put back
+     * (`Command::RestoreSnapshot`); none where it is gone.
+     */
+    func snapshotText(rel: String, id: String)  -> String?
+    
+    /**
+     * The snapshots of the note, newest first (file recovery).
+     */
+    func snapshots(rel: String)  -> [Snapshot]
+    
+    /**
+     * What an editor of the source marks in `text` (headings, links, code, tags). A
+     * plain function of the text: run on the caller's thread, not the core's.
+     */
+    func sourceMarks(text: String)  -> [SourceMark]
+    
+    /**
+     * The tabs of the open vault.
+     */
+    func tabs()  -> Tabs
+    
+    /**
+     * Take entry `index` of what `offer` lists for this text and cursor.
+     */
+    func take(text: String, cursor: UInt32, index: UInt32)  -> Edited?
+    
+    /**
+     * Fold what is below line `line` of the note, or show it again. A line that folds
+     * nothing (`Note::foldable`) is left alone.
+     */
+    func toggleFold(rel: String, line: UInt32) 
+    
+    /**
+     * Close the folder `rel` of the file tree, or open it. Kept with the tabs of the vault.
+     */
+    func toggleFolder(rel: String) 
+    
+    /**
+     * The rows of the file tree that are in sight.
+     */
+    func tree()  -> [TreeRow]
+    
+    /**
+     * After a character was typed, the cursor behind it: curly quotes, em dashes and
+     * replacements like (c) → ©, as the preferences say. None: the text stays as it is.
+     */
+    func typed(text: String, cursor: UInt32)  -> Edited?
+    
+    /**
+     * The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`).
+     */
+    func vaults()  -> [VaultRow]
+    
+}
+/**
+ * The app, as far as it is Rust: the core on a thread of its own, the vault it has open,
+ * its tabs, and what Swift is told and can ask of them.
+ *
+ * Every method may be called from any thread, and returns once the core has done what
+ * was asked and the listener was told what came of it. Three methods ask nothing of the
+ * core and are plain functions of what they are handed (`source_marks`, `key`, `format`):
+ * they run on the caller's thread, make no turn of the core's, and work also where the
+ * core's thread is gone. The listener is called on the
+ * core's thread: it hands the effects on and returns (`Listener`). A call made from
+ * inside the listener is taken at once, on that thread.
+ *
+ * Dropping the app saves what is pending and ends the thread. If the core's thread
+ * panics, every call panics as well, at once and from then on: none hangs.
+ */
+open class NotesApp: NotesAppProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_notes_ios_fn_clone_notesapp(self.handle, $0) }
+    }
+    /**
+     * Start the core: its settings are kept in `data_dir` (Application Support of the
+     * app's container), its vaults are the folders in `documents_dir` (Documents). The
+     * vault open last is opened with its tabs. Returns once that is done; `listener` has
+     * been told what came of it by then, and is told all that follows.
+     *
+     * One app per program: the folders are named once (`settings::name_data_dir`).
+     */
+public convenience init(dataDir: String, documentsDir: String, listener: Listener) {
+    let handle =
+        try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_constructor_notesapp_new(
+        FfiConverterString.lower(dataDir),
+        FfiConverterString.lower(documentsDir),
+        FfiConverterCallbackInterfaceListener_lower(listener),uniffiCallStatus
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_notes_ios_fn_free_notesapp(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * The answer to the conflict about `rel`: take what the file holds now (`reload`), or
+     * keep what was typed here and write it over the file.
+     */
+open func answerConflict(rel: String, reload: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_answer_conflict(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterBool.lower(reload),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The app leaves the foreground, and may be ended without another word: everything
+     * is saved at once, the edits, the tabs and the settings. An edit that cannot be
+     * written (a conflict about its file waits for an answer) is kept in a copy beside
+     * the file. Call it inside a background task, and wait for it.
+     */
+open func background()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_background(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The bookmarked files of the open vault, in the order they were marked
+     * (`Command::ToggleBookmark`).
+     */
+open func bookmarks() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_bookmarks(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What a picker lists for what was typed, the best match first, at most 60.
+     */
+open func candidates(pool: Pool, query: String) -> [Candidate]  {
+    return try!  FfiConverterSequenceTypeCandidate.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_candidates(
+            self.uniffiCloneHandle(),
+        FfiConverterTypePool_lower(pool),
+        FfiConverterString.lower(query),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The files that changed on disk and here at once, in the order they were noticed
+     * (`Effect::Conflict`): each waits for its answer, and is not saved before.
+     */
+open func conflicts() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_conflicts(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Fold all that folds in the note (`folded`), or nothing.
+     */
+open func foldAll(rel: String, folded: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_fold_all(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterBool.lower(folded),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The app is in the foreground again. Nothing but the app writes its vaults, so
+     * there is nothing to take in: the core looks at what is due, as after every call.
+     */
+open func foreground()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_foreground(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * A Format or Insert action on what is selected (`start` to `end`). A plain
+     * function of the text: run on the caller's thread, not the core's.
+     */
+open func format(text: String, start: UInt32, end: UInt32, op: EditOp) -> Edited  {
+    return try!  FfiConverterTypeEdited_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_format(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterUInt32.lower(start),
+        FfiConverterUInt32.lower(end),
+        FfiConverterTypeEditOp_lower(op),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Before the text view acts on Enter, Tab or Shift+Tab with nothing selected: what
+     * the key does to a list, a task or a quote. None: the key is the text view's. A
+     * plain function of the text: run on the caller's thread, not the core's.
+     */
+open func key(text: String, cursor: UInt32, key: Key) -> Edited?  {
+    return try!  FfiConverterOptionTypeEdited.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterUInt32.lower(cursor),
+        FfiConverterTypeKey_lower(key),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The note at `rel` as it is shown; none where the vault has no such note.
+     */
+open func note(rel: String) -> Note?  {
+    return try!  FfiConverterOptionTypeNote.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_note(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What can be completed at the cursor: a link after `[[`, a slash command after a `/`.
+     */
+open func offer(text: String, cursor: UInt32) -> Offer?  {
+    return try!  FfiConverterOptionTypeOffer.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_offer(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterUInt32.lower(cursor),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The command palette's list for what was typed, the best match first.
+     */
+open func palette(query: String) -> [PaletteRow]  {
+    return try!  FfiConverterSequenceTypePaletteRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_palette(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The preferences as they are (`Command::SetPref`).
+     */
+open func prefs() -> Prefs  {
+    return try!  FfiConverterTypePrefs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_prefs(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Run a command. What came of it is told to the listener, before this returns.
+     */
+open func run(command: Command)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_run(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeCommand_lower(command),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The notes a search finds, each with its matching lines.
+     */
+open func search(query: String) -> [SearchHit]  {
+    return try!  FfiConverterSequenceTypeSearchHit.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_search(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The text of a snapshot (`Snapshot::id`), to show and to put back
+     * (`Command::RestoreSnapshot`); none where it is gone.
+     */
+open func snapshotText(rel: String, id: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_snapshot_text(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterString.lower(id),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The snapshots of the note, newest first (file recovery).
+     */
+open func snapshots(rel: String) -> [Snapshot]  {
+    return try!  FfiConverterSequenceTypeSnapshot.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_snapshots(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What an editor of the source marks in `text` (headings, links, code, tags). A
+     * plain function of the text: run on the caller's thread, not the core's.
+     */
+open func sourceMarks(text: String) -> [SourceMark]  {
+    return try!  FfiConverterSequenceTypeSourceMark.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_source_marks(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The tabs of the open vault.
+     */
+open func tabs() -> Tabs  {
+    return try!  FfiConverterTypeTabs_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_tabs(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Take entry `index` of what `offer` lists for this text and cursor.
+     */
+open func take(text: String, cursor: UInt32, index: UInt32) -> Edited?  {
+    return try!  FfiConverterOptionTypeEdited.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_take(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterUInt32.lower(cursor),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Fold what is below line `line` of the note, or show it again. A line that folds
+     * nothing (`Note::foldable`) is left alone.
+     */
+open func toggleFold(rel: String, line: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_toggle_fold(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterUInt32.lower(line),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Close the folder `rel` of the file tree, or open it. Kept with the tabs of the vault.
+     */
+open func toggleFolder(rel: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_toggle_folder(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The rows of the file tree that are in sight.
+     */
+open func tree() -> [TreeRow]  {
+    return try!  FfiConverterSequenceTypeTreeRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_tree(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * After a character was typed, the cursor behind it: curly quotes, em dashes and
+     * replacements like (c) → ©, as the preferences say. None: the text stays as it is.
+     */
+open func typed(text: String, cursor: UInt32) -> Edited?  {
+    return try!  FfiConverterOptionTypeEdited.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_typed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterUInt32.lower(cursor),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`).
+     */
+open func vaults() -> [VaultRow]  {
+    return try!  FfiConverterSequenceTypeVaultRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_vaults(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNotesApp: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = NotesApp
+
+    public static func lift(_ handle: UInt64) throws -> NotesApp {
+        return NotesApp(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: NotesApp) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NotesApp {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: NotesApp, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNotesApp_lift(_ handle: UInt64) throws -> NotesApp {
+    return try FfiConverterTypeNotesApp.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNotesApp_lower(_ value: NotesApp) -> UInt64 {
+    return FfiConverterTypeNotesApp.lower(value)
+}
+
+
+
+
+/**
+ * A note that links to another, with its lines that do.
+ */
+public struct Backlink: Equatable, Hashable {
+    public var rel: String
+    public var name: String
+    public var lines: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, name: String, lines: [String]) {
+        self.rel = rel
+        self.name = name
+        self.lines = lines
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Backlink: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBacklink: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Backlink {
+        return
+            try Backlink(
+                rel: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                lines: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Backlink, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceString.write(value.lines, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBacklink_lift(_ buf: RustBuffer) throws -> Backlink {
+    return try FfiConverterTypeBacklink.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBacklink_lower(_ value: Backlink) -> RustBuffer {
+    return FfiConverterTypeBacklink.lower(value)
+}
+
+
+/**
+ * One block of a note, and the line of the note it starts on: what a link to a heading,
+ * the outline, a search and a fold find it by.
+ */
+public struct Block: Equatable, Hashable {
+    public var line: UInt32
+    public var kind: BlockKind
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(line: UInt32, kind: BlockKind) {
+        self.line = line
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Block: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBlock: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Block {
+        return
+            try Block(
+                line: FfiConverterUInt32.read(from: &buf), 
+                kind: FfiConverterTypeBlockKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Block, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterTypeBlockKind.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBlock_lift(_ buf: RustBuffer) throws -> Block {
+    return try FfiConverterTypeBlock.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBlock_lower(_ value: Block) -> RustBuffer {
+    return FfiConverterTypeBlock.lower(value)
+}
+
+
+/**
+ * A file a picker lists: the name shown, and the file.
+ */
+public struct Candidate: Equatable, Hashable {
+    public var name: String
+    public var rel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, rel: String) {
+        self.name = name
+        self.rel = rel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Candidate: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCandidate: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Candidate {
+        return
+            try Candidate(
+                name: FfiConverterString.read(from: &buf), 
+                rel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Candidate, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.rel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCandidate_lift(_ buf: RustBuffer) throws -> Candidate {
+    return try FfiConverterTypeCandidate.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCandidate_lower(_ value: Candidate) -> RustBuffer {
+    return FfiConverterTypeCandidate.lower(value)
+}
+
+
+/**
+ * A text after an edit, and what is selected in it (`start` to `end`, in UTF-16 units;
+ * the same: the cursor).
+ */
+public struct Edited: Equatable, Hashable {
+    public var text: String
+    public var start: UInt32
+    public var end: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(text: String, start: UInt32, end: UInt32) {
+        self.text = text
+        self.start = start
+        self.end = end
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Edited: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEdited: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Edited {
+        return
+            try Edited(
+                text: FfiConverterString.read(from: &buf), 
+                start: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Edited, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEdited_lift(_ buf: RustBuffer) throws -> Edited {
+    return try FfiConverterTypeEdited.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEdited_lower(_ value: Edited) -> RustBuffer {
+    return FfiConverterTypeEdited.lower(value)
+}
+
+
+/**
+ * What is folded at a line: the lines after it, up to `end` (not included), are hidden.
+ */
+public struct Fold: Equatable, Hashable {
+    public var line: UInt32
+    public var end: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(line: UInt32, end: UInt32) {
+        self.line = line
+        self.end = end
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Fold: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFold: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Fold {
+        return
+            try Fold(
+                line: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Fold, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFold_lift(_ buf: RustBuffer) throws -> Fold {
+    return try FfiConverterTypeFold.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFold_lower(_ value: Fold) -> RustBuffer {
+    return FfiConverterTypeFold.lower(value)
+}
+
+
+/**
+ * A line of the front matter as it is written: its key, and what stands behind the colon.
+ */
+public struct FrontRow: Equatable, Hashable {
+    public var key: String
+    public var value: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, value: String) {
+        self.key = key
+        self.value = value
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FrontRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFrontRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FrontRow {
+        return
+            try FrontRow(
+                key: FfiConverterString.read(from: &buf), 
+                value: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FrontRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterString.write(value.value, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFrontRow_lift(_ buf: RustBuffer) throws -> FrontRow {
+    return try FfiConverterTypeFrontRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFrontRow_lower(_ value: FrontRow) -> RustBuffer {
+    return FfiConverterTypeFrontRow.lower(value)
+}
+
+
+/**
+ * A heading of a note, for its outline.
+ */
+public struct Heading: Equatable, Hashable {
+    public var level: UInt8
+    public var text: String
+    public var line: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(level: UInt8, text: String, line: UInt32) {
+        self.level = level
+        self.text = text
+        self.line = line
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Heading: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeHeading: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Heading {
+        return
+            try Heading(
+                level: FfiConverterUInt8.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                line: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Heading, into buf: inout [UInt8]) {
+        FfiConverterUInt8.write(value.level, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterUInt32.write(value.line, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeading_lift(_ buf: RustBuffer) throws -> Heading {
+    return try FfiConverterTypeHeading.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeHeading_lower(_ value: Heading) -> RustBuffer {
+    return FfiConverterTypeHeading.lower(value)
+}
+
+
+/**
+ * A note as the app shows it.
+ */
+public struct Note: Equatable, Hashable {
+    public var rel: String
+    public var name: String
+    /**
+     * its whole text, front matter included, its lines ending in `\n` alone
+     */
+    public var text: String
+    /**
+     * how the tab that shows it shows it (a new tab's, where none does)
+     */
+    public var mode: Mode
+    public var blocks: [Block]
+    public var properties: [Property]
+    /**
+     * the lines that fold something (a heading, a list item with lines below it)
+     */
+    public var foldable: [UInt32]
+    /**
+     * what is folded now (`NotesApp::toggle_fold`, `NotesApp::fold_all`)
+     */
+    public var folds: [Fold]
+    public var outline: [Heading]
+    /**
+     * its tags as `#tag`: from the properties, then from the body
+     */
+    public var tags: [String]
+    public var backlinks: [Backlink]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, name: String, 
+        /**
+         * its whole text, front matter included, its lines ending in `\n` alone
+         */text: String, 
+        /**
+         * how the tab that shows it shows it (a new tab's, where none does)
+         */mode: Mode, blocks: [Block], properties: [Property], 
+        /**
+         * the lines that fold something (a heading, a list item with lines below it)
+         */foldable: [UInt32], 
+        /**
+         * what is folded now (`NotesApp::toggle_fold`, `NotesApp::fold_all`)
+         */folds: [Fold], outline: [Heading], 
+        /**
+         * its tags as `#tag`: from the properties, then from the body
+         */tags: [String], backlinks: [Backlink]) {
+        self.rel = rel
+        self.name = name
+        self.text = text
+        self.mode = mode
+        self.blocks = blocks
+        self.properties = properties
+        self.foldable = foldable
+        self.folds = folds
+        self.outline = outline
+        self.tags = tags
+        self.backlinks = backlinks
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Note: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNote: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Note {
+        return
+            try Note(
+                rel: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf), 
+                mode: FfiConverterTypeMode.read(from: &buf), 
+                blocks: FfiConverterSequenceTypeBlock.read(from: &buf), 
+                properties: FfiConverterSequenceTypeProperty.read(from: &buf), 
+                foldable: FfiConverterSequenceUInt32.read(from: &buf), 
+                folds: FfiConverterSequenceTypeFold.read(from: &buf), 
+                outline: FfiConverterSequenceTypeHeading.read(from: &buf), 
+                tags: FfiConverterSequenceString.read(from: &buf), 
+                backlinks: FfiConverterSequenceTypeBacklink.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Note, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+        FfiConverterTypeMode.write(value.mode, into: &buf)
+        FfiConverterSequenceTypeBlock.write(value.blocks, into: &buf)
+        FfiConverterSequenceTypeProperty.write(value.properties, into: &buf)
+        FfiConverterSequenceUInt32.write(value.foldable, into: &buf)
+        FfiConverterSequenceTypeFold.write(value.folds, into: &buf)
+        FfiConverterSequenceTypeHeading.write(value.outline, into: &buf)
+        FfiConverterSequenceString.write(value.tags, into: &buf)
+        FfiConverterSequenceTypeBacklink.write(value.backlinks, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNote_lift(_ buf: RustBuffer) throws -> Note {
+    return try FfiConverterTypeNote.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNote_lower(_ value: Note) -> RustBuffer {
+    return FfiConverterTypeNote.lower(value)
+}
+
+
+/**
+ * What an editor offers at its cursor (`notes_core::edit::Offer`): the names a link typed
+ * after `[[` can complete to, or the slash commands for what was typed after a `/`.
+ */
+public struct Offer: Equatable, Hashable {
+    /**
+     * where what was typed starts (after the `[[` or the `/`), in UTF-16 units
+     */
+    public var start: UInt32
+    /**
+     * what was typed: an editor that closed the offer for it offers nothing more until
+     * it changes
+     */
+    public var query: String
+    /**
+     * the names shown, in their order (`NotesApp::take` takes one by its place)
+     */
+    public var items: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * where what was typed starts (after the `[[` or the `/`), in UTF-16 units
+         */start: UInt32, 
+        /**
+         * what was typed: an editor that closed the offer for it offers nothing more until
+         * it changes
+         */query: String, 
+        /**
+         * the names shown, in their order (`NotesApp::take` takes one by its place)
+         */items: [String]) {
+        self.start = start
+        self.query = query
+        self.items = items
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Offer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOffer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Offer {
+        return
+            try Offer(
+                start: FfiConverterUInt32.read(from: &buf), 
+                query: FfiConverterString.read(from: &buf), 
+                items: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Offer, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterString.write(value.query, into: &buf)
+        FfiConverterSequenceString.write(value.items, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOffer_lift(_ buf: RustBuffer) throws -> Offer {
+    return try FfiConverterTypeOffer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOffer_lower(_ value: Offer) -> RustBuffer {
+    return FfiConverterTypeOffer.lower(value)
+}
+
+
+/**
+ * A command as the palette lists it: its name in the language of the interface, and what
+ * it runs.
+ */
+public struct PaletteRow: Equatable, Hashable {
+    public var name: String
+    public var command: Command
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, command: Command) {
+        self.name = name
+        self.command = command
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PaletteRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePaletteRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PaletteRow {
+        return
+            try PaletteRow(
+                name: FfiConverterString.read(from: &buf), 
+                command: FfiConverterTypeCommand.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PaletteRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeCommand.write(value.command, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePaletteRow_lift(_ buf: RustBuffer) throws -> PaletteRow {
+    return try FfiConverterTypePaletteRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePaletteRow_lower(_ value: PaletteRow) -> RustBuffer {
+    return FfiConverterTypePaletteRow.lower(value)
+}
+
+
+/**
+ * The preferences (`Command::SetPref`).
+ */
+public struct Prefs: Equatable, Hashable {
+    /**
+     * new tabs open in Reading view
+     */
+    public var reading: Bool
+    /**
+     * new tabs are edited in Source mode (else Live Preview)
+     */
+    public var sourceMode: Bool
+    /**
+     * the note is shown in a column of a readable width
+     */
+    public var readable: Bool
+    public var smartQuotes: Bool
+    public var smartDashes: Bool
+    public var textReplace: Bool
+    /**
+     * the language of the interface, among `languages`
+     */
+    public var language: UInt32
+    public var languages: [String]
+    /**
+     * the folders of the open vault
+     */
+    public var templateFolder: String
+    public var attachmentFolder: String
+    public var uniqueFolder: String
+    public var snapshotMinutes: UInt32
+    public var snapshotDays: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * new tabs open in Reading view
+         */reading: Bool, 
+        /**
+         * new tabs are edited in Source mode (else Live Preview)
+         */sourceMode: Bool, 
+        /**
+         * the note is shown in a column of a readable width
+         */readable: Bool, smartQuotes: Bool, smartDashes: Bool, textReplace: Bool, 
+        /**
+         * the language of the interface, among `languages`
+         */language: UInt32, languages: [String], 
+        /**
+         * the folders of the open vault
+         */templateFolder: String, attachmentFolder: String, uniqueFolder: String, snapshotMinutes: UInt32, snapshotDays: UInt32) {
+        self.reading = reading
+        self.sourceMode = sourceMode
+        self.readable = readable
+        self.smartQuotes = smartQuotes
+        self.smartDashes = smartDashes
+        self.textReplace = textReplace
+        self.language = language
+        self.languages = languages
+        self.templateFolder = templateFolder
+        self.attachmentFolder = attachmentFolder
+        self.uniqueFolder = uniqueFolder
+        self.snapshotMinutes = snapshotMinutes
+        self.snapshotDays = snapshotDays
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Prefs: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePrefs: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Prefs {
+        return
+            try Prefs(
+                reading: FfiConverterBool.read(from: &buf), 
+                sourceMode: FfiConverterBool.read(from: &buf), 
+                readable: FfiConverterBool.read(from: &buf), 
+                smartQuotes: FfiConverterBool.read(from: &buf), 
+                smartDashes: FfiConverterBool.read(from: &buf), 
+                textReplace: FfiConverterBool.read(from: &buf), 
+                language: FfiConverterUInt32.read(from: &buf), 
+                languages: FfiConverterSequenceString.read(from: &buf), 
+                templateFolder: FfiConverterString.read(from: &buf), 
+                attachmentFolder: FfiConverterString.read(from: &buf), 
+                uniqueFolder: FfiConverterString.read(from: &buf), 
+                snapshotMinutes: FfiConverterUInt32.read(from: &buf), 
+                snapshotDays: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Prefs, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.reading, into: &buf)
+        FfiConverterBool.write(value.sourceMode, into: &buf)
+        FfiConverterBool.write(value.readable, into: &buf)
+        FfiConverterBool.write(value.smartQuotes, into: &buf)
+        FfiConverterBool.write(value.smartDashes, into: &buf)
+        FfiConverterBool.write(value.textReplace, into: &buf)
+        FfiConverterUInt32.write(value.language, into: &buf)
+        FfiConverterSequenceString.write(value.languages, into: &buf)
+        FfiConverterString.write(value.templateFolder, into: &buf)
+        FfiConverterString.write(value.attachmentFolder, into: &buf)
+        FfiConverterString.write(value.uniqueFolder, into: &buf)
+        FfiConverterUInt32.write(value.snapshotMinutes, into: &buf)
+        FfiConverterUInt32.write(value.snapshotDays, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrefs_lift(_ buf: RustBuffer) throws -> Prefs {
+    return try FfiConverterTypePrefs.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrefs_lower(_ value: Prefs) -> RustBuffer {
+    return FfiConverterTypePrefs.lower(value)
+}
+
+
+/**
+ * A property of a note, as its editor shows it.
+ */
+public struct Property: Equatable, Hashable {
+    public var key: String
+    public var kind: PropertyKind
+    /**
+     * its value as one line of text to edit (`Command::SetProperty` takes it back): a list
+     * as its items between commas. None for what the editor has no form for.
+     */
+    public var text: String?
+    /**
+     * the items of a list or of tags (a tag without its `#`); else none
+     */
+    public var items: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, kind: PropertyKind, 
+        /**
+         * its value as one line of text to edit (`Command::SetProperty` takes it back): a list
+         * as its items between commas. None for what the editor has no form for.
+         */text: String?, 
+        /**
+         * the items of a list or of tags (a tag without its `#`); else none
+         */items: [String]) {
+        self.key = key
+        self.kind = kind
+        self.text = text
+        self.items = items
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Property: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProperty: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Property {
+        return
+            try Property(
+                key: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypePropertyKind.read(from: &buf), 
+                text: FfiConverterOptionString.read(from: &buf), 
+                items: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Property, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterTypePropertyKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.text, into: &buf)
+        FfiConverterSequenceString.write(value.items, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProperty_lift(_ buf: RustBuffer) throws -> Property {
+    return try FfiConverterTypeProperty.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProperty_lower(_ value: Property) -> RustBuffer {
+    return FfiConverterTypeProperty.lower(value)
+}
+
+
+/**
+ * A note a search found: by its name, or by these lines.
+ */
+public struct SearchHit: Equatable, Hashable {
+    public var rel: String
+    public var name: String
+    public var lines: [SearchLine]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, name: String, lines: [SearchLine]) {
+        self.rel = rel
+        self.name = name
+        self.lines = lines
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SearchHit: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSearchHit: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SearchHit {
+        return
+            try SearchHit(
+                rel: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                lines: FfiConverterSequenceTypeSearchLine.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SearchHit, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceTypeSearchLine.write(value.lines, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSearchHit_lift(_ buf: RustBuffer) throws -> SearchHit {
+    return try FfiConverterTypeSearchHit.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSearchHit_lower(_ value: SearchHit) -> RustBuffer {
+    return FfiConverterTypeSearchHit.lower(value)
+}
+
+
+/**
+ * A line of a note that a search found.
+ */
+public struct SearchLine: Equatable, Hashable {
+    /**
+     * the line of the note (`Command::OpenAt`)
+     */
+    public var line: UInt32
+    /**
+     * the line as it is shown: trimmed, its start
+     */
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the line of the note (`Command::OpenAt`)
+         */line: UInt32, 
+        /**
+         * the line as it is shown: trimmed, its start
+         */text: String) {
+        self.line = line
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SearchLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSearchLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SearchLine {
+        return
+            try SearchLine(
+                line: FfiConverterUInt32.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SearchLine, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.line, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSearchLine_lift(_ buf: RustBuffer) throws -> SearchLine {
+    return try FfiConverterTypeSearchLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSearchLine_lower(_ value: SearchLine) -> RustBuffer {
+    return FfiConverterTypeSearchLine.lower(value)
+}
+
+
+/**
+ * A snapshot of a note (file recovery).
+ */
+public struct Snapshot: Equatable, Hashable {
+    /**
+     * what `NotesApp::snapshot_text` reads it by
+     */
+    public var id: String
+    /**
+     * when it was taken, as shown: a line of its own among those of the note
+     */
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * what `NotesApp::snapshot_text` reads it by
+         */id: String, 
+        /**
+         * when it was taken, as shown: a line of its own among those of the note
+         */label: String) {
+        self.id = id
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Snapshot: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSnapshot: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Snapshot {
+        return
+            try Snapshot(
+                id: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Snapshot, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSnapshot_lift(_ buf: RustBuffer) throws -> Snapshot {
+    return try FfiConverterTypeSnapshot.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSnapshot_lower(_ value: Snapshot) -> RustBuffer {
+    return FfiConverterTypeSnapshot.lower(value)
+}
+
+
+/**
+ * A marked range of a text, in UTF-16 units: from `start` to before `end`.
+ */
+public struct SourceMark: Equatable, Hashable {
+    public var start: UInt32
+    public var end: UInt32
+    public var kind: MarkKind
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: UInt32, end: UInt32, kind: MarkKind) {
+        self.start = start
+        self.end = end
+        self.kind = kind
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SourceMark: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSourceMark: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SourceMark {
+        return
+            try SourceMark(
+                start: FfiConverterUInt32.read(from: &buf), 
+                end: FfiConverterUInt32.read(from: &buf), 
+                kind: FfiConverterTypeMarkKind.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SourceMark, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.end, into: &buf)
+        FfiConverterTypeMarkKind.write(value.kind, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSourceMark_lift(_ buf: RustBuffer) throws -> SourceMark {
+    return try FfiConverterTypeSourceMark.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSourceMark_lower(_ value: SourceMark) -> RustBuffer {
+    return FfiConverterTypeSourceMark.lower(value)
+}
+
+
+/**
+ * One tab: what it shows, and how.
+ */
+public struct TabRow: Equatable, Hashable {
+    /**
+     * which tab this is, whatever it shows and wherever it stands
+     */
+    public var id: UInt64
+    public var title: String
+    public var kind: TabKind
+    /**
+     * the file it shows
+     */
+    public var rel: String?
+    public var mode: Mode
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * which tab this is, whatever it shows and wherever it stands
+         */id: UInt64, title: String, kind: TabKind, 
+        /**
+         * the file it shows
+         */rel: String?, mode: Mode) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.rel = rel
+        self.mode = mode
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TabRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTabRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TabRow {
+        return
+            try TabRow(
+                id: FfiConverterUInt64.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeTabKind.read(from: &buf), 
+                rel: FfiConverterOptionString.read(from: &buf), 
+                mode: FfiConverterTypeMode.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TabRow, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.id, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterTypeTabKind.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.rel, into: &buf)
+        FfiConverterTypeMode.write(value.mode, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTabRow_lift(_ buf: RustBuffer) throws -> TabRow {
+    return try FfiConverterTypeTabRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTabRow_lower(_ value: TabRow) -> RustBuffer {
+    return FfiConverterTypeTabRow.lower(value)
+}
+
+
+/**
+ * The tabs of the open vault.
+ */
+public struct Tabs: Equatable, Hashable {
+    public var tabs: [TabRow]
+    /**
+     * the tab shown, as it stands in `tabs`
+     */
+    public var active: UInt32
+    /**
+     * `Command::Back` leads somewhere
+     */
+    public var canBack: Bool
+    public var canForward: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tabs: [TabRow], 
+        /**
+         * the tab shown, as it stands in `tabs`
+         */active: UInt32, 
+        /**
+         * `Command::Back` leads somewhere
+         */canBack: Bool, canForward: Bool) {
+        self.tabs = tabs
+        self.active = active
+        self.canBack = canBack
+        self.canForward = canForward
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Tabs: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTabs: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Tabs {
+        return
+            try Tabs(
+                tabs: FfiConverterSequenceTypeTabRow.read(from: &buf), 
+                active: FfiConverterUInt32.read(from: &buf), 
+                canBack: FfiConverterBool.read(from: &buf), 
+                canForward: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Tabs, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeTabRow.write(value.tabs, into: &buf)
+        FfiConverterUInt32.write(value.active, into: &buf)
+        FfiConverterBool.write(value.canBack, into: &buf)
+        FfiConverterBool.write(value.canForward, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTabs_lift(_ buf: RustBuffer) throws -> Tabs {
+    return try FfiConverterTypeTabs.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTabs_lower(_ value: Tabs) -> RustBuffer {
+    return FfiConverterTypeTabs.lower(value)
+}
+
+
+/**
+ * A row of the file tree, as it is in sight: a folder, or a note or file in an open one.
+ */
+public struct TreeRow: Equatable, Hashable {
+    public var rel: String
+    /**
+     * the name shown: a folder's, a note's without `.md`, a file's without its ending
+     */
+    public var name: String
+    /**
+     * what a file that is no note is marked with (its ending, in capitals); else empty
+     */
+    public var badge: String
+    /**
+     * how many folders it is inside
+     */
+    public var depth: UInt32
+    public var folder: Bool
+    /**
+     * a folder whose rows are shown (`NotesApp::toggle_folder`)
+     */
+    public var `open`: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(rel: String, 
+        /**
+         * the name shown: a folder's, a note's without `.md`, a file's without its ending
+         */name: String, 
+        /**
+         * what a file that is no note is marked with (its ending, in capitals); else empty
+         */badge: String, 
+        /**
+         * how many folders it is inside
+         */depth: UInt32, folder: Bool, 
+        /**
+         * a folder whose rows are shown (`NotesApp::toggle_folder`)
+         */`open`: Bool) {
+        self.rel = rel
+        self.name = name
+        self.badge = badge
+        self.depth = depth
+        self.folder = folder
+        self.`open` = `open`
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TreeRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTreeRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TreeRow {
+        return
+            try TreeRow(
+                rel: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                badge: FfiConverterString.read(from: &buf), 
+                depth: FfiConverterUInt32.read(from: &buf), 
+                folder: FfiConverterBool.read(from: &buf), 
+                open: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TreeRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.rel, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.badge, into: &buf)
+        FfiConverterUInt32.write(value.depth, into: &buf)
+        FfiConverterBool.write(value.folder, into: &buf)
+        FfiConverterBool.write(value.`open`, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTreeRow_lift(_ buf: RustBuffer) throws -> TreeRow {
+    return try FfiConverterTypeTreeRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTreeRow_lower(_ value: TreeRow) -> RustBuffer {
+    return FfiConverterTypeTreeRow.lower(value)
+}
+
+
+/**
+ * A vault the app knows: a folder in Documents.
+ */
+public struct VaultRow: Equatable, Hashable {
+    /**
+     * its folder in Documents: what `Command::SwitchVault` and `ForgetVault` name it by
+     */
+    public var dir: String
+    /**
+     * the name it is shown by
+     */
+    public var name: String
+    /**
+     * it is the open one
+     */
+    public var `open`: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * its folder in Documents: what `Command::SwitchVault` and `ForgetVault` name it by
+         */dir: String, 
+        /**
+         * the name it is shown by
+         */name: String, 
+        /**
+         * it is the open one
+         */`open`: Bool) {
+        self.dir = dir
+        self.name = name
+        self.`open` = `open`
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension VaultRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVaultRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VaultRow {
+        return
+            try VaultRow(
+                dir: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                open: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VaultRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.dir, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.`open`, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVaultRow_lift(_ buf: RustBuffer) throws -> VaultRow {
+    return try FfiConverterTypeVaultRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVaultRow_lower(_ value: VaultRow) -> RustBuffer {
+    return FfiConverterTypeVaultRow.lower(value)
+}
+
+
+/**
+ * The kinds of blocks (`notes_core::md::doc::Kind`). Inline Markdown is read already
+ * (`Span`).
+ */
+
+public enum BlockKind: Equatable, Hashable {
+    
+    /**
+     * The front matter as its lines show it; what it means is `Note::properties`.
+     */
+    case frontMatter(rows: [FrontRow]
+    )
+    /**
+     * A fenced code block: its language (may be empty) and its text.
+     */
+    case code(lang: String, text: String
+    )
+    /**
+     * A ```` ```base ```` block: the YAML of a base embedded in the note.
+     */
+    case base(source: String
+    )
+    /**
+     * A ```` ```mermaid ```` block that parses.
+     */
+    case mermaid(source: String
+    )
+    /**
+     * Display math: its source, and as readable text.
+     */
+    case math(source: String, text: String
+    )
+    case heading(level: UInt8, spans: [Span]
+    )
+    case rule
+    /**
+     * `[^id]: text`, and its number (0: nothing refers to it)
+     */
+    case footnote(id: String, number: UInt32, spans: [Span]
+    )
+    /**
+     * An embed on a line of its own: its target as written, what that shows, the file it
+     * means, the section named after a `#`, and the width asked for.
+     */
+    case embed(target: String, shows: Embedded, rel: String?, fragment: String?, width: Float?
+    )
+    /**
+     * The rows of a table, the header first, each cell as its spans.
+     */
+    case table(rows: [[[Span]]]
+    )
+    /**
+     * A callout: its kind, its title, whether it is shown closed (as written, turned by a
+     * fold on its line: `NotesApp::toggle_fold`), and the lines below it.
+     */
+    case callout(kind: String, title: [Span], folded: Bool, body: [[Span]]
+    )
+    /**
+     * one line of a quote
+     */
+    case quote(spans: [Span]
+    )
+    /**
+     * A list item: its nesting level, what it begins with, and its text.
+     */
+    case item(level: UInt32, marker: ListMarker, spans: [Span]
+    )
+    /**
+     * an empty line: space between blocks
+     */
+    case blank
+    /**
+     * any other line (each line its own paragraph)
+     */
+    case text(spans: [Span]
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BlockKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBlockKind: FfiConverterRustBuffer {
+    typealias SwiftType = BlockKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BlockKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .frontMatter(rows: try FfiConverterSequenceTypeFrontRow.read(from: &buf)
+        )
+        
+        case 2: return .code(lang: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .base(source: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .mermaid(source: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .math(source: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .heading(level: try FfiConverterUInt8.read(from: &buf), spans: try FfiConverterSequenceTypeSpan.read(from: &buf)
+        )
+        
+        case 7: return .rule
+        
+        case 8: return .footnote(id: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt32.read(from: &buf), spans: try FfiConverterSequenceTypeSpan.read(from: &buf)
+        )
+        
+        case 9: return .embed(target: try FfiConverterString.read(from: &buf), shows: try FfiConverterTypeEmbedded.read(from: &buf), rel: try FfiConverterOptionString.read(from: &buf), fragment: try FfiConverterOptionString.read(from: &buf), width: try FfiConverterOptionFloat.read(from: &buf)
+        )
+        
+        case 10: return .table(rows: try FfiConverterSequenceSequenceSequenceTypeSpan.read(from: &buf)
+        )
+        
+        case 11: return .callout(kind: try FfiConverterString.read(from: &buf), title: try FfiConverterSequenceTypeSpan.read(from: &buf), folded: try FfiConverterBool.read(from: &buf), body: try FfiConverterSequenceSequenceTypeSpan.read(from: &buf)
+        )
+        
+        case 12: return .quote(spans: try FfiConverterSequenceTypeSpan.read(from: &buf)
+        )
+        
+        case 13: return .item(level: try FfiConverterUInt32.read(from: &buf), marker: try FfiConverterTypeListMarker.read(from: &buf), spans: try FfiConverterSequenceTypeSpan.read(from: &buf)
+        )
+        
+        case 14: return .blank
+        
+        case 15: return .text(spans: try FfiConverterSequenceTypeSpan.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BlockKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .frontMatter(rows):
+            writeInt(&buf, Int32(1))
+            FfiConverterSequenceTypeFrontRow.write(rows, into: &buf)
+            
+        
+        case let .code(lang,text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(lang, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .base(source):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(source, into: &buf)
+            
+        
+        case let .mermaid(source):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(source, into: &buf)
+            
+        
+        case let .math(source,text):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(source, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .heading(level,spans):
+            writeInt(&buf, Int32(6))
+            FfiConverterUInt8.write(level, into: &buf)
+            FfiConverterSequenceTypeSpan.write(spans, into: &buf)
+            
+        
+        case .rule:
+            writeInt(&buf, Int32(7))
+        
+        
+        case let .footnote(id,number,spans):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterUInt32.write(number, into: &buf)
+            FfiConverterSequenceTypeSpan.write(spans, into: &buf)
+            
+        
+        case let .embed(target,shows,rel,fragment,width):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(target, into: &buf)
+            FfiConverterTypeEmbedded.write(shows, into: &buf)
+            FfiConverterOptionString.write(rel, into: &buf)
+            FfiConverterOptionString.write(fragment, into: &buf)
+            FfiConverterOptionFloat.write(width, into: &buf)
+            
+        
+        case let .table(rows):
+            writeInt(&buf, Int32(10))
+            FfiConverterSequenceSequenceSequenceTypeSpan.write(rows, into: &buf)
+            
+        
+        case let .callout(kind,title,folded,body):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(kind, into: &buf)
+            FfiConverterSequenceTypeSpan.write(title, into: &buf)
+            FfiConverterBool.write(folded, into: &buf)
+            FfiConverterSequenceSequenceTypeSpan.write(body, into: &buf)
+            
+        
+        case let .quote(spans):
+            writeInt(&buf, Int32(12))
+            FfiConverterSequenceTypeSpan.write(spans, into: &buf)
+            
+        
+        case let .item(level,marker,spans):
+            writeInt(&buf, Int32(13))
+            FfiConverterUInt32.write(level, into: &buf)
+            FfiConverterTypeListMarker.write(marker, into: &buf)
+            FfiConverterSequenceTypeSpan.write(spans, into: &buf)
+            
+        
+        case .blank:
+            writeInt(&buf, Int32(14))
+        
+        
+        case let .text(spans):
+            writeInt(&buf, Int32(15))
+            FfiConverterSequenceTypeSpan.write(spans, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBlockKind_lift(_ buf: RustBuffer) throws -> BlockKind {
+    return try FfiConverterTypeBlockKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBlockKind_lower(_ value: BlockKind) -> RustBuffer {
+    return FfiConverterTypeBlockKind.lower(value)
+}
+
+
+
+/**
+ * Something the user asked for (`NotesApp::run`). A file is named by its path in the open
+ * vault, with `/` between the folders; a vault by its folder in Documents (`VaultRow::dir`);
+ * a line by its number from 0; a place in a text in UTF-16 units.
+ */
+
+public enum Command: Equatable, Hashable {
+    
+    /**
+     * Show a file of the vault, in a new tab or in the active one.
+     */
+    case `open`(rel: String, newTab: Bool
+    )
+    /**
+     * Show the note at its line `line` (`Effect::ShowLine`): a search result.
+     */
+    case openAt(rel: String, line: UInt32, newTab: Bool
+    )
+    /**
+     * Follow a link: `Note`, `Note#Heading`, `Note#^block`, `#Heading`. Where it means no
+     * note, a note of that name is made.
+     */
+    case openLink(target: String
+    )
+    /**
+     * A new note in this folder (empty: the vault's own).
+     */
+    case newNote(folder: String
+    )
+    /**
+     * A new folder in this one (empty: the vault's own).
+     */
+    case newFolder(parent: String
+    )
+    case newTab
+    /**
+     * Today's daily note.
+     */
+    case daily
+    case randomNote
+    /**
+     * A note named by the current time.
+     */
+    case uniqueNote
+    case rename(rel: String, name: String
+    )
+    /**
+     * Move a file or folder into another folder (empty: the vault's own).
+     */
+    case move(from: String, toFolder: String
+    )
+    /**
+     * Move a file or folder to the vault's trash.
+     */
+    case trash(rel: String
+    )
+    /**
+     * Check or uncheck the task in line `line` of the note.
+     */
+    case toggleTask(rel: String, line: UInt32
+    )
+    /**
+     * The note holds `text` now, as typed: saved shortly after the last of these.
+     */
+    case setText(rel: String, text: String
+    )
+    /**
+     * Insert `text` into the note before line `at` (none: at the end).
+     */
+    case insertText(rel: String, at: UInt32?, text: String
+    )
+    /**
+     * Insert the template into the note shown, before line `at` (none: at the end).
+     */
+    case insertTemplate(template: String, at: UInt32?
+    )
+    /**
+     * Append the file shown to this note, point links at it, and trash the file shown.
+     */
+    case mergeInto(target: String
+    )
+    /**
+     * Move what is selected of the note (`start` to `end`, in UTF-16 units of its text as
+     * `NotesApp::note` gives it) into a new note, linked from where it was.
+     */
+    case extract(rel: String, start: UInt32, end: UInt32
+    )
+    /**
+     * Bookmark this file, or take the bookmark away; none: the file shown.
+     */
+    case toggleBookmark(rel: String?
+    )
+    case selectTab(index: UInt32
+    )
+    /**
+     * Close this tab; none: the active one.
+     */
+    case closeTab(index: UInt32?
+    )
+    /**
+     * Put the tab at `from` into slot `to` (before the tab now at that index).
+     */
+    case moveTab(from: UInt32, to: UInt32
+    )
+    case back
+    case forward
+    case toggleReading
+    case toggleLiveSource
+    case setMode(mode: Mode
+    )
+    /**
+     * Leave the open vault for the one in this folder of Documents, with the tabs it had.
+     * A folder that was copied there and is no known vault yet becomes one.
+     */
+    case switchVault(dir: String
+    )
+    /**
+     * The vault is no longer listed; its tabs are forgotten. Its folder stays.
+     */
+    case forgetVault(dir: String
+    )
+    /**
+     * Make a vault folder `name` in Documents and open it.
+     */
+    case createVault(name: String
+    )
+    /**
+     * Read the whole vault again (nothing watches it: IPHONEPLAN.md, D4).
+     */
+    case reload
+    /**
+     * The property `key` of the note is what `text` says, typed as its editor shows it
+     * (`Property::text`; a list as its items between commas), or is removed (none). What
+     * the property editor does not understand stays as it is.
+     */
+    case setProperty(rel: String, key: String, text: String?
+    )
+    /**
+     * Add the property `key` to the note, empty.
+     */
+    case addProperty(rel: String, key: String
+    )
+    /**
+     * Give the property `key` another type.
+     */
+    case retypeProperty(rel: String, key: String, to: PropertyKind
+    )
+    /**
+     * Put this text (a snapshot's, `NotesApp::snapshot_text`) in place of the note.
+     */
+    case restoreSnapshot(rel: String, text: String
+    )
+    /**
+     * Change a preference, and save the settings.
+     */
+    case setPref(pref: Pref
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Command: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCommand: FfiConverterRustBuffer {
+    typealias SwiftType = Command
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Command {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .`open`(rel: try FfiConverterString.read(from: &buf), newTab: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 2: return .openAt(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf), newTab: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .openLink(target: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .newNote(folder: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .newFolder(parent: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .newTab
+        
+        case 7: return .daily
+        
+        case 8: return .randomNote
+        
+        case 9: return .uniqueNote
+        
+        case 10: return .rename(rel: try FfiConverterString.read(from: &buf), name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .move(from: try FfiConverterString.read(from: &buf), toFolder: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .trash(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 13: return .toggleTask(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 14: return .setText(rel: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .insertText(rel: try FfiConverterString.read(from: &buf), at: try FfiConverterOptionUInt32.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 16: return .insertTemplate(template: try FfiConverterString.read(from: &buf), at: try FfiConverterOptionUInt32.read(from: &buf)
+        )
+        
+        case 17: return .mergeInto(target: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 18: return .extract(rel: try FfiConverterString.read(from: &buf), start: try FfiConverterUInt32.read(from: &buf), end: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 19: return .toggleBookmark(rel: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 20: return .selectTab(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 21: return .closeTab(index: try FfiConverterOptionUInt32.read(from: &buf)
+        )
+        
+        case 22: return .moveTab(from: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 23: return .back
+        
+        case 24: return .forward
+        
+        case 25: return .toggleReading
+        
+        case 26: return .toggleLiveSource
+        
+        case 27: return .setMode(mode: try FfiConverterTypeMode.read(from: &buf)
+        )
+        
+        case 28: return .switchVault(dir: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 29: return .forgetVault(dir: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 30: return .createVault(name: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 31: return .reload
+        
+        case 32: return .setProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf), text: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 33: return .addProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 34: return .retypeProperty(rel: try FfiConverterString.read(from: &buf), key: try FfiConverterString.read(from: &buf), to: try FfiConverterTypePropertyKind.read(from: &buf)
+        )
+        
+        case 35: return .restoreSnapshot(rel: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 36: return .setPref(pref: try FfiConverterTypePref.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Command, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .`open`(rel,newTab):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterBool.write(newTab, into: &buf)
+            
+        
+        case let .openAt(rel,line,newTab):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterUInt32.write(line, into: &buf)
+            FfiConverterBool.write(newTab, into: &buf)
+            
+        
+        case let .openLink(target):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(target, into: &buf)
+            
+        
+        case let .newNote(folder):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(folder, into: &buf)
+            
+        
+        case let .newFolder(parent):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(parent, into: &buf)
+            
+        
+        case .newTab:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .daily:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .randomNote:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .uniqueNote:
+            writeInt(&buf, Int32(9))
+        
+        
+        case let .rename(rel,name):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case let .move(from,toFolder):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(from, into: &buf)
+            FfiConverterString.write(toFolder, into: &buf)
+            
+        
+        case let .trash(rel):
+            writeInt(&buf, Int32(12))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case let .toggleTask(rel,line):
+            writeInt(&buf, Int32(13))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterUInt32.write(line, into: &buf)
+            
+        
+        case let .setText(rel,text):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .insertText(rel,at,text):
+            writeInt(&buf, Int32(15))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterOptionUInt32.write(at, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .insertTemplate(template,at):
+            writeInt(&buf, Int32(16))
+            FfiConverterString.write(template, into: &buf)
+            FfiConverterOptionUInt32.write(at, into: &buf)
+            
+        
+        case let .mergeInto(target):
+            writeInt(&buf, Int32(17))
+            FfiConverterString.write(target, into: &buf)
+            
+        
+        case let .extract(rel,start,end):
+            writeInt(&buf, Int32(18))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterUInt32.write(start, into: &buf)
+            FfiConverterUInt32.write(end, into: &buf)
+            
+        
+        case let .toggleBookmark(rel):
+            writeInt(&buf, Int32(19))
+            FfiConverterOptionString.write(rel, into: &buf)
+            
+        
+        case let .selectTab(index):
+            writeInt(&buf, Int32(20))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .closeTab(index):
+            writeInt(&buf, Int32(21))
+            FfiConverterOptionUInt32.write(index, into: &buf)
+            
+        
+        case let .moveTab(from,to):
+            writeInt(&buf, Int32(22))
+            FfiConverterUInt32.write(from, into: &buf)
+            FfiConverterUInt32.write(to, into: &buf)
+            
+        
+        case .back:
+            writeInt(&buf, Int32(23))
+        
+        
+        case .forward:
+            writeInt(&buf, Int32(24))
+        
+        
+        case .toggleReading:
+            writeInt(&buf, Int32(25))
+        
+        
+        case .toggleLiveSource:
+            writeInt(&buf, Int32(26))
+        
+        
+        case let .setMode(mode):
+            writeInt(&buf, Int32(27))
+            FfiConverterTypeMode.write(mode, into: &buf)
+            
+        
+        case let .switchVault(dir):
+            writeInt(&buf, Int32(28))
+            FfiConverterString.write(dir, into: &buf)
+            
+        
+        case let .forgetVault(dir):
+            writeInt(&buf, Int32(29))
+            FfiConverterString.write(dir, into: &buf)
+            
+        
+        case let .createVault(name):
+            writeInt(&buf, Int32(30))
+            FfiConverterString.write(name, into: &buf)
+            
+        
+        case .reload:
+            writeInt(&buf, Int32(31))
+        
+        
+        case let .setProperty(rel,key,text):
+            writeInt(&buf, Int32(32))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterOptionString.write(text, into: &buf)
+            
+        
+        case let .addProperty(rel,key):
+            writeInt(&buf, Int32(33))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterString.write(key, into: &buf)
+            
+        
+        case let .retypeProperty(rel,key,to):
+            writeInt(&buf, Int32(34))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterTypePropertyKind.write(to, into: &buf)
+            
+        
+        case let .restoreSnapshot(rel,text):
+            writeInt(&buf, Int32(35))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .setPref(pref):
+            writeInt(&buf, Int32(36))
+            FfiConverterTypePref.write(pref, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCommand_lift(_ buf: RustBuffer) throws -> Command {
+    return try FfiConverterTypeCommand.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCommand_lower(_ value: Command) -> RustBuffer {
+    return FfiConverterTypeCommand.lower(value)
+}
+
+
+
+/**
+ * A Format or Insert action on the selection (`notes_core::edit::EditOp`).
+ */
+
+public enum EditOp: Equatable, Hashable {
+    
+    case bold
+    case italic
+    case strike
+    case highlight
+    case code
+    case math
+    /**
+     * `%%..%%`: shown only while editing
+     */
+    case comment
+    /**
+     * `[selection]()`
+     */
+    case link
+    /**
+     * `[[selection]]`
+     */
+    case wikiLink
+    /**
+     * line formatting for every selected line; the same again takes it off
+     */
+    case line(op: LineOp
+    )
+    /**
+     * replace the selection; a `\u{0}` in the text marks where the cursor goes
+     */
+    case insert(text: String
+    )
+    /**
+     * strip inline markers from the selection
+     */
+    case clear
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EditOp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEditOp: FfiConverterRustBuffer {
+    typealias SwiftType = EditOp
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EditOp {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .bold
+        
+        case 2: return .italic
+        
+        case 3: return .strike
+        
+        case 4: return .highlight
+        
+        case 5: return .code
+        
+        case 6: return .math
+        
+        case 7: return .comment
+        
+        case 8: return .link
+        
+        case 9: return .wikiLink
+        
+        case 10: return .line(op: try FfiConverterTypeLineOp.read(from: &buf)
+        )
+        
+        case 11: return .insert(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .clear
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EditOp, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .bold:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .italic:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .strike:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .highlight:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .code:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .math:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .comment:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .link:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .wikiLink:
+            writeInt(&buf, Int32(9))
+        
+        
+        case let .line(op):
+            writeInt(&buf, Int32(10))
+            FfiConverterTypeLineOp.write(op, into: &buf)
+            
+        
+        case let .insert(text):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case .clear:
+            writeInt(&buf, Int32(12))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditOp_lift(_ buf: RustBuffer) throws -> EditOp {
+    return try FfiConverterTypeEditOp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditOp_lower(_ value: EditOp) -> RustBuffer {
+    return FfiConverterTypeEditOp.lower(value)
+}
+
+
+
+/**
+ * What came of a command, a save or a look at the vault (`Listener::effects`), in the
+ * order it happened. The core is up to date already: these are for what the app shows
+ * beside it, which it asks for again (`NotesApp::tabs`, `NotesApp::note`, …).
+ */
+
+public enum Effect: Equatable, Hashable {
+    
+    /**
+     * Something failed that the user must know about. `file`: the file whose save failed;
+     * the message is over once that file is written (`Written`).
+     */
+    case error(message: String, file: String?
+    )
+    /**
+     * The file holds what the vault has now: a message about a failed save of it is over.
+     */
+    case written(rel: String
+    )
+    /**
+     * The settings and the tabs could not be written; `SettingsWritten` ends the message.
+     */
+    case settingsError(message: String
+    )
+    case settingsWritten
+    /**
+     * A save wrote this note.
+     */
+    case noteSaved(rel: String
+    )
+    /**
+     * The file changed on disk and here at once: it waits for the user's answer
+     * (`NotesApp::answer_conflict`, in the order of `NotesApp::conflicts`); no save writes it before.
+     */
+    case conflict(rel: String
+    )
+    /**
+     * The note took the text its file holds now: an editor of it follows.
+     */
+    case noteReloaded(rel: String
+    )
+    /**
+     * A file that is no note, canvas or base changed on disk: what is shown of it is read
+     * anew.
+     */
+    case fileChanged(rel: String
+    )
+    /**
+     * The vault was read again: what is shown of notes and files that are gone goes.
+     */
+    case rescanned
+    /**
+     * The file or folder `from`, and all inside it, is at `to` now.
+     */
+    case moved(from: String, to: String
+    )
+    /**
+     * The file or folder at this path went to the trash.
+     */
+    case trashed(rel: String
+    )
+    /**
+     * A note was changed by a command (not typed), or the tab shown is another one now: a
+     * block being edited on its own is left; an editor of the whole text shows the new one.
+     */
+    case stopEditing
+    /**
+     * Another vault is open and read: nothing shown of the last one stays. `first` is the
+     * note shown first; none: an empty tab.
+     */
+    case opened(first: String?
+    )
+    /**
+     * The note `rel`, shown now, is to be scrolled to its line `line`; what was folded
+     * over it is open (`Note::folds`).
+     */
+    case showLine(rel: String, line: UInt32
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Effect: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEffect: FfiConverterRustBuffer {
+    typealias SwiftType = Effect
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Effect {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .error(message: try FfiConverterString.read(from: &buf), file: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 2: return .written(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .settingsError(message: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .settingsWritten
+        
+        case 5: return .noteSaved(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .conflict(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .noteReloaded(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 8: return .fileChanged(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 9: return .rescanned
+        
+        case 10: return .moved(from: try FfiConverterString.read(from: &buf), to: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .trashed(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 12: return .stopEditing
+        
+        case 13: return .opened(first: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 14: return .showLine(rel: try FfiConverterString.read(from: &buf), line: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Effect, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .error(message,file):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(message, into: &buf)
+            FfiConverterOptionString.write(file, into: &buf)
+            
+        
+        case let .written(rel):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case let .settingsError(message):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case .settingsWritten:
+            writeInt(&buf, Int32(4))
+        
+        
+        case let .noteSaved(rel):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case let .conflict(rel):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case let .noteReloaded(rel):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case let .fileChanged(rel):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case .rescanned:
+            writeInt(&buf, Int32(9))
+        
+        
+        case let .moved(from,to):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(from, into: &buf)
+            FfiConverterString.write(to, into: &buf)
+            
+        
+        case let .trashed(rel):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case .stopEditing:
+            writeInt(&buf, Int32(12))
+        
+        
+        case let .opened(first):
+            writeInt(&buf, Int32(13))
+            FfiConverterOptionString.write(first, into: &buf)
+            
+        
+        case let .showLine(rel,line):
+            writeInt(&buf, Int32(14))
+            FfiConverterString.write(rel, into: &buf)
+            FfiConverterUInt32.write(line, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEffect_lift(_ buf: RustBuffer) throws -> Effect {
+    return try FfiConverterTypeEffect.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEffect_lower(_ value: Effect) -> RustBuffer {
+    return FfiConverterTypeEffect.lower(value)
+}
+
+
+
+/**
+ * What an embed shows, by the file its target means (`notes_core::md::doc::Embedded`).
+ */
+
+public enum Embedded: Equatable, Hashable {
+    
+    case base
+    case image
+    case pdf
+    case audio
+    /**
+     * a text file that is no note
+     */
+    case text
+    /**
+     * a workbook
+     */
+    case sheets
+    /**
+     * a document of a word processor, or a presentation
+     */
+    case document
+    /**
+     * a note: its text, or the section the target names, shown in place
+     */
+    case note
+    case canvas
+    /**
+     * a file nothing is shown of
+     */
+    case other
+    /**
+     * no file of the vault has that name
+     */
+    case missing
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Embedded: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEmbedded: FfiConverterRustBuffer {
+    typealias SwiftType = Embedded
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Embedded {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .base
+        
+        case 2: return .image
+        
+        case 3: return .pdf
+        
+        case 4: return .audio
+        
+        case 5: return .text
+        
+        case 6: return .sheets
+        
+        case 7: return .document
+        
+        case 8: return .note
+        
+        case 9: return .canvas
+        
+        case 10: return .other
+        
+        case 11: return .missing
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Embedded, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .base:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .image:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .pdf:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .audio:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .text:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .sheets:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .document:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .note:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .canvas:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .missing:
+            writeInt(&buf, Int32(11))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEmbedded_lift(_ buf: RustBuffer) throws -> Embedded {
+    return try FfiConverterTypeEmbedded.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEmbedded_lower(_ value: Embedded) -> RustBuffer {
+    return FfiConverterTypeEmbedded.lower(value)
+}
+
+
+
+/**
+ * A key the text view asks about before it acts on it (`NotesApp::key`).
+ */
+
+public enum Key: Equatable, Hashable {
+    
+    case enter
+    case tab
+    /**
+     * Shift+Tab
+     */
+    case backTab
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Key: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKey: FfiConverterRustBuffer {
+    typealias SwiftType = Key
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Key {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .enter
+        
+        case 2: return .tab
+        
+        case 3: return .backTab
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Key, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .enter:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .tab:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .backTab:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKey_lift(_ buf: RustBuffer) throws -> Key {
+    return try FfiConverterTypeKey.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKey_lower(_ value: Key) -> RustBuffer {
+    return FfiConverterTypeKey.lower(value)
+}
+
+
+
+/**
+ * The line formatting of `EditOp::Line` (`notes_core::edit::LineOp`).
+ */
+
+public enum LineOp: Equatable, Hashable {
+    
+    /**
+     * a heading of this level (1 to 6); 0: no heading
+     */
+    case heading(level: UInt8
+    )
+    case bullet
+    case number
+    case task
+    case quote
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LineOp: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLineOp: FfiConverterRustBuffer {
+    typealias SwiftType = LineOp
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LineOp {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .heading(level: try FfiConverterUInt8.read(from: &buf)
+        )
+        
+        case 2: return .bullet
+        
+        case 3: return .number
+        
+        case 4: return .task
+        
+        case 5: return .quote
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LineOp, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .heading(level):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt8.write(level, into: &buf)
+            
+        
+        case .bullet:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .number:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .task:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .quote:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLineOp_lift(_ buf: RustBuffer) throws -> LineOp {
+    return try FfiConverterTypeLineOp.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLineOp_lower(_ value: LineOp) -> RustBuffer {
+    return FfiConverterTypeLineOp.lower(value)
+}
+
+
+
+/**
+ * What a list item begins with.
+ */
+
+public enum ListMarker: Equatable, Hashable {
+    
+    case bullet
+    /**
+     * `1.`, as written
+     */
+    case ordered(label: String
+    )
+    /**
+     * a task: done or not (`Command::ToggleTask` with the line of its block)
+     */
+    case task(done: Bool
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ListMarker: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeListMarker: FfiConverterRustBuffer {
+    typealias SwiftType = ListMarker
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ListMarker {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .bullet
+        
+        case 2: return .ordered(label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .task(done: try FfiConverterBool.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ListMarker, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .bullet:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .ordered(label):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(label, into: &buf)
+            
+        
+        case let .task(done):
+            writeInt(&buf, Int32(3))
+            FfiConverterBool.write(done, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeListMarker_lift(_ buf: RustBuffer) throws -> ListMarker {
+    return try FfiConverterTypeListMarker.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeListMarker_lower(_ value: ListMarker) -> RustBuffer {
+    return FfiConverterTypeListMarker.lower(value)
+}
+
+
+
+/**
+ * What an editor of the source shows marked (`notes_core::md::Mark`).
+ */
+
+public enum MarkKind: Equatable, Hashable {
+    
+    /**
+     * a heading of this level (the whole line)
+     */
+    case heading(level: UInt8
+    )
+    /**
+     * a wiki link or an embed, brackets and all
+     */
+    case link
+    /**
+     * inline code, a code block, the front matter
+     */
+    case code
+    case tag
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension MarkKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMarkKind: FfiConverterRustBuffer {
+    typealias SwiftType = MarkKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MarkKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .heading(level: try FfiConverterUInt8.read(from: &buf)
+        )
+        
+        case 2: return .link
+        
+        case 3: return .code
+        
+        case 4: return .tag
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MarkKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .heading(level):
+            writeInt(&buf, Int32(1))
+            FfiConverterUInt8.write(level, into: &buf)
+            
+        
+        case .link:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .code:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .tag:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkKind_lift(_ buf: RustBuffer) throws -> MarkKind {
+    return try FfiConverterTypeMarkKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMarkKind_lower(_ value: MarkKind) -> RustBuffer {
+    return FfiConverterTypeMarkKind.lower(value)
+}
+
+
+
+/**
+ * How a note is shown (`notes_core::workspace::Mode`).
+ */
+
+public enum Mode: Equatable, Hashable {
+    
+    case live
+    case source
+    case reading
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Mode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMode: FfiConverterRustBuffer {
+    typealias SwiftType = Mode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Mode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .live
+        
+        case 2: return .source
+        
+        case 3: return .reading
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Mode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .live:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .source:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .reading:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMode_lift(_ buf: RustBuffer) throws -> Mode {
+    return try FfiConverterTypeMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMode_lower(_ value: Mode) -> RustBuffer {
+    return FfiConverterTypeMode.lower(value)
+}
+
+
+
+/**
+ * The files a picker offers (`notes_core::command::Pool`).
+ */
+
+public enum Pool: Equatable, Hashable {
+    
+    /**
+     * notes and files
+     */
+    case files
+    /**
+     * notes, each also by its aliases (shown as `alias → name`), and files: the quick switcher
+     */
+    case switcher
+    /**
+     * the templates
+     */
+    case templates
+    /**
+     * the notes
+     */
+    case notes
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Pool: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePool: FfiConverterRustBuffer {
+    typealias SwiftType = Pool
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Pool {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .files
+        
+        case 2: return .switcher
+        
+        case 3: return .templates
+        
+        case 4: return .notes
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Pool, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .files:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .switcher:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .templates:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .notes:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePool_lift(_ buf: RustBuffer) throws -> Pool {
+    return try FfiConverterTypePool.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePool_lower(_ value: Pool) -> RustBuffer {
+    return FfiConverterTypePool.lower(value)
+}
+
+
+
+/**
+ * A preference (`notes_core::settings::Pref`): set with `Command::SetPref`, read with
+ * `NotesApp::prefs`.
+ */
+
+public enum Pref: Equatable, Hashable {
+    
+    /**
+     * new tabs open in Reading view
+     */
+    case reading(on: Bool
+    )
+    /**
+     * new tabs are edited in Source mode (else Live Preview)
+     */
+    case sourceMode(on: Bool
+    )
+    /**
+     * the note is shown in a column of a readable width
+     */
+    case readable(on: Bool
+    )
+    case smartQuotes(on: Bool
+    )
+    case smartDashes(on: Bool
+    )
+    case textReplace(on: Bool
+    )
+    /**
+     * an entry of `Prefs::languages`
+     */
+    case language(index: UInt32
+    )
+    case templateFolder(folder: String
+    )
+    case attachmentFolder(folder: String
+    )
+    case uniqueFolder(folder: String
+    )
+    /**
+     * minutes between two snapshots of a note (1 to 120)
+     */
+    case snapshotMinutes(minutes: UInt32
+    )
+    /**
+     * days a snapshot is kept (1 to 365)
+     */
+    case snapshotDays(days: UInt32
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Pref: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePref: FfiConverterRustBuffer {
+    typealias SwiftType = Pref
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Pref {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .reading(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 2: return .sourceMode(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .readable(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 4: return .smartQuotes(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 5: return .smartDashes(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 6: return .textReplace(on: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 7: return .language(index: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 8: return .templateFolder(folder: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 9: return .attachmentFolder(folder: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 10: return .uniqueFolder(folder: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .snapshotMinutes(minutes: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 12: return .snapshotDays(days: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Pref, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .reading(on):
+            writeInt(&buf, Int32(1))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .sourceMode(on):
+            writeInt(&buf, Int32(2))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .readable(on):
+            writeInt(&buf, Int32(3))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .smartQuotes(on):
+            writeInt(&buf, Int32(4))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .smartDashes(on):
+            writeInt(&buf, Int32(5))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .textReplace(on):
+            writeInt(&buf, Int32(6))
+            FfiConverterBool.write(on, into: &buf)
+            
+        
+        case let .language(index):
+            writeInt(&buf, Int32(7))
+            FfiConverterUInt32.write(index, into: &buf)
+            
+        
+        case let .templateFolder(folder):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(folder, into: &buf)
+            
+        
+        case let .attachmentFolder(folder):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(folder, into: &buf)
+            
+        
+        case let .uniqueFolder(folder):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(folder, into: &buf)
+            
+        
+        case let .snapshotMinutes(minutes):
+            writeInt(&buf, Int32(11))
+            FfiConverterUInt32.write(minutes, into: &buf)
+            
+        
+        case let .snapshotDays(days):
+            writeInt(&buf, Int32(12))
+            FfiConverterUInt32.write(days, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePref_lift(_ buf: RustBuffer) throws -> Pref {
+    return try FfiConverterTypePref.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePref_lower(_ value: Pref) -> RustBuffer {
+    return FfiConverterTypePref.lower(value)
+}
+
+
+
+/**
+ * The type of a property, as its editor shows and edits it (`notes_core::props::Kind`).
+ */
+
+public enum PropertyKind: Equatable, Hashable {
+    
+    case text
+    case list
+    case tags
+    case number
+    case checkbox
+    case date
+    case dateTime
+    /**
+     * what the editor has no form for: shown, and kept as it is
+     */
+    case raw
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PropertyKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePropertyKind: FfiConverterRustBuffer {
+    typealias SwiftType = PropertyKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PropertyKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text
+        
+        case 2: return .list
+        
+        case 3: return .tags
+        
+        case 4: return .number
+        
+        case 5: return .checkbox
+        
+        case 6: return .date
+        
+        case 7: return .dateTime
+        
+        case 8: return .raw
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PropertyKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .text:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .list:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .tags:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .number:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .checkbox:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .date:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .dateTime:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .raw:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePropertyKind_lift(_ buf: RustBuffer) throws -> PropertyKind {
+    return try FfiConverterTypePropertyKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePropertyKind_lower(_ value: PropertyKind) -> RustBuffer {
+    return FfiConverterTypePropertyKind.lower(value)
+}
+
+
+
+/**
+ * A piece of one line of inline Markdown (`notes_core::md::Span`).
+ */
+
+public enum Span: Equatable, Hashable {
+    
+    case text(text: String
+    )
+    case bold(text: String
+    )
+    case italic(text: String
+    )
+    case code(text: String
+    )
+    case strike(text: String
+    )
+    case highlight(text: String
+    )
+    /**
+     * A wiki link: what `Command::OpenLink` follows, the text shown, and the file it
+     * means (none: none yet, following it makes the note).
+     */
+    case wiki(target: String, label: String, rel: String?
+    )
+    case url(label: String, url: String
+    )
+    /**
+     * a tag, with its `#`
+     */
+    case tag(tag: String
+    )
+    /**
+     * inline math: its source, and as readable text (`mathtext::to_text`)
+     */
+    case math(source: String, text: String
+    )
+    /**
+     * `[^id]`: a reference to the footnote `id`, and its number (0: it has no text)
+     */
+    case footnote(id: String, number: UInt32
+    )
+    /**
+     * `^[text]`: a footnote written in place, and its number among those
+     */
+    case inlineNote(text: String, number: UInt32
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Span: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSpan: FfiConverterRustBuffer {
+    typealias SwiftType = Span
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Span {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .bold(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 3: return .italic(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .code(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 5: return .strike(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 6: return .highlight(text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .wiki(target: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), rel: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 8: return .url(label: try FfiConverterString.read(from: &buf), url: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 9: return .tag(tag: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 10: return .math(source: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .footnote(id: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 12: return .inlineNote(text: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Span, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .text(text):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .bold(text):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .italic(text):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .code(text):
+            writeInt(&buf, Int32(4))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .strike(text):
+            writeInt(&buf, Int32(5))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .highlight(text):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .wiki(target,label,rel):
+            writeInt(&buf, Int32(7))
+            FfiConverterString.write(target, into: &buf)
+            FfiConverterString.write(label, into: &buf)
+            FfiConverterOptionString.write(rel, into: &buf)
+            
+        
+        case let .url(label,url):
+            writeInt(&buf, Int32(8))
+            FfiConverterString.write(label, into: &buf)
+            FfiConverterString.write(url, into: &buf)
+            
+        
+        case let .tag(tag):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(tag, into: &buf)
+            
+        
+        case let .math(source,text):
+            writeInt(&buf, Int32(10))
+            FfiConverterString.write(source, into: &buf)
+            FfiConverterString.write(text, into: &buf)
+            
+        
+        case let .footnote(id,number):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(id, into: &buf)
+            FfiConverterUInt32.write(number, into: &buf)
+            
+        
+        case let .inlineNote(text,number):
+            writeInt(&buf, Int32(12))
+            FfiConverterString.write(text, into: &buf)
+            FfiConverterUInt32.write(number, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpan_lift(_ buf: RustBuffer) throws -> Span {
+    return try FfiConverterTypeSpan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpan_lower(_ value: Span) -> RustBuffer {
+    return FfiConverterTypeSpan.lower(value)
+}
+
+
+
+/**
+ * What a tab shows.
+ */
+
+public enum TabKind: Equatable, Hashable {
+    
+    case empty
+    case note
+    case canvas
+    case base
+    /**
+     * a file that is none of these (a script is one: shown as text, never run)
+     */
+    case file
+    /**
+     * what the app has no view of
+     */
+    case other
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension TabKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTabKind: FfiConverterRustBuffer {
+    typealias SwiftType = TabKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TabKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .empty
+        
+        case 2: return .note
+        
+        case 3: return .canvas
+        
+        case 4: return .base
+        
+        case 5: return .file
+        
+        case 6: return .other
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TabKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .empty:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .note:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .canvas:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .base:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .file:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTabKind_lift(_ buf: RustBuffer) throws -> TabKind {
+    return try FfiConverterTypeTabKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTabKind_lower(_ value: TabKind) -> RustBuffer {
+    return FfiConverterTypeTabKind.lower(value)
+}
+
+
+
+
+
+/**
+ * What the app is told came of its commands, of the saves and of what else the core does
+ * by itself. Called on the core's thread, never on the one that called `NotesApp`: hand the
+ * effects to the main actor and return (`Task { @MainActor in … }`); do not wait for it.
+ * What is shown is asked for afterwards with the getters of `NotesApp`.
+ */
+public protocol Listener: AnyObject, Sendable {
+    
+    func effects(effects: [Effect]) 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceListener = UniffiVTableCallbackInterfaceListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface Listener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface Listener: handle missing in uniffiClone")
+            }
+        },
+        effects: { (
+            uniffiHandle: UInt64,
+            effects: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.effects(
+                     effects: try FfiConverterSequenceTypeEffect.lift(effects)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceListener> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceListener>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitListener() {
+    uniffi_notes_ios_fn_init_callback_vtable_listener(UniffiCallbackInterfaceListener.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceListener {
+    fileprivate static let handleMap = UniffiHandleMap<Listener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceListener : FfiConverter {
+    typealias SwiftType = Listener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceListener_lift(_ handle: UInt64) throws -> Listener {
+    return try FfiConverterCallbackInterfaceListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceListener_lower(_ v: Listener) -> UInt64 {
+    return FfiConverterCallbackInterfaceListener.lower(v)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = UInt32?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterUInt32.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterUInt32.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionFloat: FfiConverterRustBuffer {
+    typealias SwiftType = Float?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterFloat.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterFloat.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
@@ -529,6 +5360,603 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         case 1: return try FfiConverterString.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeEdited: FfiConverterRustBuffer {
+    typealias SwiftType = Edited?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeEdited.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeEdited.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeNote: FfiConverterRustBuffer {
+    typealias SwiftType = Note?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNote.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNote.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeOffer: FfiConverterRustBuffer {
+    typealias SwiftType = Offer?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeOffer.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeOffer.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt32]
+
+    public static func write(_ value: [UInt32], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt32.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt32] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt32]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt32.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBacklink: FfiConverterRustBuffer {
+    typealias SwiftType = [Backlink]
+
+    public static func write(_ value: [Backlink], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBacklink.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Backlink] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Backlink]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBacklink.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBlock: FfiConverterRustBuffer {
+    typealias SwiftType = [Block]
+
+    public static func write(_ value: [Block], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBlock.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Block] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Block]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBlock.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeCandidate: FfiConverterRustBuffer {
+    typealias SwiftType = [Candidate]
+
+    public static func write(_ value: [Candidate], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeCandidate.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Candidate] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Candidate]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeCandidate.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFold: FfiConverterRustBuffer {
+    typealias SwiftType = [Fold]
+
+    public static func write(_ value: [Fold], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFold.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Fold] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Fold]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFold.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFrontRow: FfiConverterRustBuffer {
+    typealias SwiftType = [FrontRow]
+
+    public static func write(_ value: [FrontRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFrontRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FrontRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FrontRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFrontRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeHeading: FfiConverterRustBuffer {
+    typealias SwiftType = [Heading]
+
+    public static func write(_ value: [Heading], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeHeading.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Heading] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Heading]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeHeading.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePaletteRow: FfiConverterRustBuffer {
+    typealias SwiftType = [PaletteRow]
+
+    public static func write(_ value: [PaletteRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePaletteRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PaletteRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PaletteRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePaletteRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeProperty: FfiConverterRustBuffer {
+    typealias SwiftType = [Property]
+
+    public static func write(_ value: [Property], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeProperty.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Property] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Property]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeProperty.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSearchHit: FfiConverterRustBuffer {
+    typealias SwiftType = [SearchHit]
+
+    public static func write(_ value: [SearchHit], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSearchHit.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SearchHit] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SearchHit]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSearchHit.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSearchLine: FfiConverterRustBuffer {
+    typealias SwiftType = [SearchLine]
+
+    public static func write(_ value: [SearchLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSearchLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SearchLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SearchLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSearchLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSnapshot: FfiConverterRustBuffer {
+    typealias SwiftType = [Snapshot]
+
+    public static func write(_ value: [Snapshot], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSnapshot.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Snapshot] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Snapshot]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSnapshot.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSourceMark: FfiConverterRustBuffer {
+    typealias SwiftType = [SourceMark]
+
+    public static func write(_ value: [SourceMark], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSourceMark.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SourceMark] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SourceMark]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSourceMark.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTabRow: FfiConverterRustBuffer {
+    typealias SwiftType = [TabRow]
+
+    public static func write(_ value: [TabRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTabRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TabRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TabRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTabRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTreeRow: FfiConverterRustBuffer {
+    typealias SwiftType = [TreeRow]
+
+    public static func write(_ value: [TreeRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTreeRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TreeRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TreeRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTreeRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeVaultRow: FfiConverterRustBuffer {
+    typealias SwiftType = [VaultRow]
+
+    public static func write(_ value: [VaultRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeVaultRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [VaultRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [VaultRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeVaultRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeEffect: FfiConverterRustBuffer {
+    typealias SwiftType = [Effect]
+
+    public static func write(_ value: [Effect], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEffect.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Effect] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Effect]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEffect.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSpan: FfiConverterRustBuffer {
+    typealias SwiftType = [Span]
+
+    public static func write(_ value: [Span], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSpan.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Span] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Span]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSpan.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceSequenceTypeSpan: FfiConverterRustBuffer {
+    typealias SwiftType = [[Span]]
+
+    public static func write(_ value: [[Span]], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterSequenceTypeSpan.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [[Span]] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [[Span]]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterSequenceTypeSpan.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceSequenceSequenceTypeSpan: FfiConverterRustBuffer {
+    typealias SwiftType = [[[Span]]]
+
+    public static func write(_ value: [[[Span]]], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterSequenceSequenceTypeSpan.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [[[Span]]] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [[[Span]]]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterSequenceSequenceTypeSpan.read(from: &buf))
+        }
+        return seq
     }
 }
 /**
@@ -575,7 +6003,89 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_welcome() != 487) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_answer_conflict() != 16528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_background() != 38923) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_bookmarks() != 27576) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_candidates() != 17950) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_conflicts() != 51106) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_fold_all() != 4227) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_foreground() != 24799) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_format() != 7858) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_key() != 12301) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_note() != 65081) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_offer() != 55113) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_palette() != 59816) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_prefs() != 3927) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_run() != 2832) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_search() != 48145) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_snapshot_text() != 40031) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_snapshots() != 1444) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_source_marks() != 46904) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_tabs() != 59674) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_take() != 26992) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_toggle_fold() != 36285) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_toggle_folder() != 14333) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_tree() != 13959) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_typed() != 7789) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_vaults() != 47122) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_constructor_notesapp_new() != 65127) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_listener_effects() != 59793) {
+        return InitializationResult.apiChecksumMismatch
+    }
 
+    uniffiCallbackInitListener()
     return InitializationResult.ok
 }()
 

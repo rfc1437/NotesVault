@@ -1,6 +1,27 @@
 //! Notes Vault for iPhone and iPad, as far as it is Rust: what the Swift app calls, and the
 //! only crate it calls (UniFFI writes the Swift side, `apple/Generated`). No other crate
 //! knows of Swift.
+//!
+//! The core runs on a thread of its own (`thread`), which the app reaches through one
+//! object (`app::NotesApp`): commands in (`command::Command`), what came of them told to a
+//! listener (`command::Effect`), and what is shown asked for as flat data (`data`). Places
+//! in a text cross in UTF-16 units (`offsets`), as the text views of UIKit count them
+//! (`edit`).
+mod app;
+mod command;
+mod data;
+mod edit;
+mod offsets;
+#[cfg(test)]
+mod tests;
+mod thread;
+
+pub use app::NotesApp;
+pub use command::{Command, Effect, Mode, Pref, PropertyKind};
+pub use data::{Backlink, Block, BlockKind, Candidate, Embedded, Fold, FrontRow, Heading, MarkKind, ListMarker, Note, PaletteRow, Pool, Property, SearchHit, SearchLine, Prefs, Snapshot, SourceMark, Span, TabKind, TabRow, Tabs, TreeRow, VaultRow};
+pub use edit::{EditOp, Edited, Key, LineOp, Offer};
+pub use thread::Listener;
+
 use notes_core::i18n::tr;
 use std::sync::OnceLock;
 
@@ -22,23 +43,4 @@ pub fn start() -> Option<String> {
 #[uniffi::export]
 pub fn welcome() -> String {
     tr("Welcome").to_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_greeting_is_the_cores() {
-        assert_eq!(welcome(), "Welcome");
-        notes_core::i18n::set_lang(1);
-        assert_eq!(welcome(), "Willkommen");
-        notes_core::i18n::set_lang(0);
-    }
-
-    #[test]
-    fn git_starts_and_says_the_same_again() {
-        assert_eq!(start(), None);
-        assert_eq!(start(), None);
-    }
 }

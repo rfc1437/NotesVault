@@ -4,19 +4,42 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: the build stands, the app does not yet.** The app that is built (N1 of the plan)
-> shows one word from the core, in the iPhone and iPad simulator (`apple/sim.bash`); nothing
-> of a vault. Every row below is what the plan decides, not what an app was seen to do. Each
-> phase of the plan replaces the rows it touches with what the app does, checked by running
-> it, and moves the area from *Planned* to *Built*.
+> **Status: the build stands and the core runs behind it; the app does not yet.** The app
+> that is built (N2 of the plan) starts the core on its thread, makes a vault in its
+> Documents folder and shows the vault's name and the tab the core opened, in the iPhone and
+> iPad simulator (`apple/sim.bash`); nothing else of a vault. Every row under *Planned* is
+> what the plan decides, not what an app was seen to do. Each phase of the plan replaces the
+> rows it touches with what the app does, checked by running it, and moves the area from
+> *Planned* to *Built*.
 
 **Supported** works as in the window. **Different** works, but in another way: the row says
 how. **Not supported** is not there: the row says what is shown instead and why.
 
 ## Built
 
-Nothing of a vault yet. The app links the core and git (libgit2 over the system's
+Nothing of a vault to use yet. The app links the core and git (libgit2 over the system's
 SecureTransport) and runs in the simulator; it was built for a device, not run on one.
+
+### The layer under the app (`crates/notes-ios`)
+
+What the Swift code can ask of the core so far, tested on the host: vaults (create, switch,
+forget), the file tree, tabs, back and forward, bookmarks, the command palette, the pickers
+of the quick switcher, search, a note as blocks and spans with its properties, outline,
+tags, backlinks and folds, the editing aids (lists on Enter, indent, typing fixes, `[[` and
+slash completion, Format and Insert), file recovery, conflicts, the preferences. Where this
+differs from the window already:
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts, and until their phases none of canvas, bases, graph (N3) and git (N4); no keys are listed yet (A11) |
+| Vault list | known vaults, and any folder can be opened | the vaults the app made or opened; a folder copied into Documents is opened by its name and listed from then on, the app does not look for such folders by itself yet (A1) |
+| Saving the tabs and the settings | every half minute, and on quitting | when the app leaves the foreground, and when a preference is changed; notes are saved shortly after the last keystroke as in the window |
+| Layouts (saved workspaces) | **Save layout**, **Load layout** | not there |
+| Recent files | listed, **Clear recent files** | kept, not shown |
+| Folders of a vault that is not open | set in the vault manager | the folders of the open vault only |
+| Limits for large files | in the settings | the defaults (N5) |
+| Completion while typing | links after `[[`, slash commands after `/` | the same; a tag after `#` is not completed: the core offers none (A3) |
+| Outgoing links, unlinked mentions | in the right sidebar | the core has both; a note as the app gets it carries its backlinks only (A5) |
 
 ## Planned
 

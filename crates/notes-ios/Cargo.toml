@@ -30,6 +30,10 @@ notes-git.workspace = true
 uniffi = "=0.32.2"
 uniffi_bindgen = { version = "=0.32.2", optional = true }
 
+[dev-dependencies]
+# vaults and a data folder of a test's own, and a password store that is none
+notes-core = { workspace = true, features = ["test-hooks"] }
+
 [[bin]]
 name = "uniffi-bindgen"
 required-features = ["bindgen"]
