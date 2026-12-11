@@ -1095,12 +1095,11 @@ fn a_merge_is_given_up_while_the_agent_settles_it() {
     app.until(|app| app.state().repo().is_some_and(|repo| !repo.merging));
     assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\nours\n", "what the agent wrote into it is gone with the merge");
     assert!(!dir.join(".git/MERGE_HEAD").exists());
-    // the question that was open is taken back — there is nothing to mark any more —
-    // and the model is told
-    assert!(app.agent().session.asking.is_none());
-    app.turn_asked(&[]);
+    // the question stays open; a yes to it marks nothing — there is nothing to mark any
+    // more — and the model is told
+    app.turn_on(&[Answer::Allow]);
     let gave = app.gave(0);
-    assert!(app.agent().session.state == Turn::Idle && app.agent().session.asking.is_none() && gave[1].as_ref().is_err_and(|why| why.contains("the user is not asked any more")), "{gave:?}");
+    assert!(app.agent().session.state == Turn::Idle && app.agent().session.asking.is_none() && gave[1].as_ref().is_err_and(|why| why.contains("No merge is in progress any more")), "{gave:?}");
     // (what the note held with both sides marked is the file recovery's still)
     assert!(app.core.vault.snapshots(Path::new("Note.md")).first().is_some_and(|snap| notes_core::snapshots::read_snap(&snap.path).is_ok_and(|was| was == text)));
 }
@@ -1108,7 +1107,7 @@ fn a_merge_is_given_up_while_the_agent_settles_it() {
 /// A yes is for what was asked: the conclusion of this merge. Where the merge is over by
 /// the time the user answers — given up with another program, and other work done since —
 /// nothing is committed: git's worker looks where the repository stands right before it
-/// acts. And where the app knows of it, the question is taken back.
+/// acts.
 #[test]
 fn a_yes_to_conclude_a_merge_commits_nothing_else() {
     use notes_core::git::Outcome;
@@ -1147,18 +1146,6 @@ fn a_yes_to_conclude_a_merge_commits_nothing_else() {
     assert!(gave[0].as_ref().is_err_and(|why| why.contains("The commit was not made.") && why.contains("not as it was when this was asked for")) && problems(&told).is_empty(), "{gave:?} {told:?}");
     assert!(repo.head().unwrap().target().unwrap() == before && dir.join("Other.md").exists() && !repo.head().unwrap().peel_to_tree().unwrap().get_name("Other.md").is_some());
     std::fs::remove_file(dir.join("Other.md")).unwrap();
-
-    // given up in the app while the user is asked: the question is taken back
-    let _stub = asked_to_conclude(&mut app, 1);
-    let (outcome, _) = app.does(Command::GitAbortMerge { expect: None });
-    assert_eq!(outcome, Outcome::Aborted);
-    // (once the repository is read without that merge, the question is gone)
-    app.until(|app| app.state().repo().is_some_and(|repo| !repo.merging));
-    assert!(app.agent().session.asking.is_none());
-    app.turn_asked(&[]);
-    let gave = app.gave(0);
-    assert!(app.agent().session.asking.is_none() && app.agent().session.state == Turn::Idle && gave[0].as_ref().is_err_and(|why| why.contains("the user is not asked any more")), "{gave:?}");
-    assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().parent_count(), 1, "no merge was committed");
 }
 
 /// What the agent's tools do not take is the user's to settle, and stays that: a file in

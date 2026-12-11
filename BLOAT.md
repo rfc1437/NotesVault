@@ -42,7 +42,8 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `0237a11` | Terminal: file recovery restores and copies a snapshot without a frame check |
 | `5900254` | Vault identity: no record of whose a path's data is, no own key for a folder in a link's place, nothing looked for under other spellings |
 | `18cdc95` | Commit messages are suggested only when asked for (command, button, `s`); no setting, no staleness tracking |
-| the one after | Merge: files in the way are the safe checkout's to find (staged changes still checked here); files are not put back after a race |
+| `ce69444` | Merge: files in the way are the safe checkout's to find (staged changes still checked here); files are not put back after a race |
+| the one after | A question of the agent's git tools is not taken back when the repository changes; a yes is refused then (the other approval guards stay, by the owner's word) |
 
 ## Simplifications that trade a guarantee for less code
 
@@ -51,10 +52,6 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 About 1,300 lines of code and 3,500 of tests. The largest item, and the one with the most
 behaviour the owner chose on purpose. Take it in parts, one commit each.
 
-- **Approval guards for the agent's git tools:** what a fetch, pull or push would do is
-  worked out first, shown to the user, and checked again when they answer.
-  `crates/notes-agent/src/lib.rs` (`Pending::GitPlan`, `Pending::GitAsk`, `outdated`),
-  `crates/notes-git/src/tests/agent.rs`.
 - **Commit pipeline in memory:** a commit is built without touching the working tree or the
   index on disk. `crates/notes-git/src/repo.rs`, `work.rs`.
 - **Redaction:** secrets are cut out of what git and the remote say before it is shown.

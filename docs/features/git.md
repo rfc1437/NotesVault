@@ -550,10 +550,9 @@ app counts the files it would take in; if they cannot be read at that moment, yo
 asked and the agent is told to try again.
 A question to mark a file, to conclude the merge or to abort it is for the merge that was
 in progress when it was asked. If that merge is over by the time you answer (aborted,
-concluded, or another commit checked out), the question disappears; and if you answer
-before the app has noticed, nothing is done and the agent is told that the repository
-changed. The same holds for the dialog itself: it is shown for the merge that stopped,
-and goes away when that merge ends.
+concluded, or another commit checked out), the question stays, but a yes does nothing
+then: the agent is told that the repository changed. The dialog itself is shown for the
+merge that stopped, and goes away when that merge ends.
 
 This is one rule for everything that is decided first and done later: it is done for the
 repository as it stood when it was decided — the branch checked out, its commit, and the

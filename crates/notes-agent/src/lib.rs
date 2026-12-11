@@ -374,9 +374,10 @@ enum Pending {
     /// the user's word on this change of the repository; `plan`: where it goes, as they
     /// are shown it — it is done as that, or not at all. `bound`: where the repository
     /// stood when they were asked, as git's worker read it — a commit, a file marked, a
-    /// merge given up is done only where it stands so still. `seen`: where it stood then
-    /// as the app knew it: once that is another, the question is taken back.
-    GitAsk { change: tools::GitChange, plan: Option<u64>, bound: Option<notes_core::git::Standing>, seen: Option<notes_core::git::Standing> },
+    /// merge given up is done only where it stands so still.
+    // ponytail: the question stays while the repository changes under it; the yes is
+    // refused by git's worker then (`bound`)
+    GitAsk { change: tools::GitChange, plan: Option<u64>, bound: Option<notes_core::git::Standing> },
     /// what becomes of the thing git was asked to do, by its number
     /// (`notes_core::git::Host::op`): its end is waited for, and nobody else's
     Git { op: u64 },
@@ -1329,22 +1330,7 @@ impl Agent {
         };
         self.session.asking = Some(Asking::of(kinds, change.what(), detail, change.most()));
         self.session.rev += 1;
-        let seen = core.git.as_ref().and_then(|git| git.state().repo()).map(|repo| repo.standing());
-        self.pending = Some(Pending::GitAsk { change, plan, bound, seen });
-    }
-
-    /// The user is asked for something that was for the repository as it stood
-    /// (`Pending::GitAsk`), and it stands otherwise by now — the merge was given up or
-    /// concluded, another commit is checked out: the question is taken back, and the
-    /// model told. (Answered all the same in that moment, git's worker would refuse it.)
-    fn outdated(&mut self, core: &Core) {
-        let Some(Pending::GitAsk { seen: Some(seen), bound: Some(_), plan, .. }) = &self.pending else { return };
-        let now = core.git.as_ref().and_then(|git| git.state().repo()).map(|repo| repo.standing());
-        if now.as_ref() == Some(seen) {
-            return;
-        }
-        self.unread.extend(*plan);
-        self.answer_tool(Err("Not done, and the user is not asked any more: the repository changed while they were asked (the merge is over or another one, or another commit is checked out). Look at git_status before you go on.".into()));
+        self.pending = Some(Pending::GitAsk { change, plan, bound });
     }
 
     /// Changes of this kind are made without asking, as it stands at this moment: also
@@ -1526,7 +1512,6 @@ impl Agent {
         }
         self.planned(core, docs, out);
         self.checked(core, docs, out);
-        self.outdated(core);
         self.watch(core);
         // (one tool at a time: the next thing the turn tells waits for the answer to this one)
         while self.pending.is_none()
