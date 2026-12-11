@@ -455,45 +455,6 @@ fn a_long_path_is_snapshotted_only_into_a_folder_that_says_it_is_its_own() {
     forget_snapshots(&v);
 }
 
-/// The one who writes a snapshot and the one who lists them need not agree whose folder it
-/// is: an edit's only copy is kept (`snap_kept`) under the names the list reads back as its
-/// file, and nowhere else. A name of the usual kind and a shortened one that says its note
-/// are read back; a name that is no shortened one and looks like one to the list (it asks
-/// such a folder which note it is for, and this one says nothing), and a path that leads
-/// out of the vault, are not. There nothing is written, though a snapshot could be
-/// (`snap_new` writes one, which no list shows).
-#[test]
-fn a_copy_is_kept_with_the_snapshots_only_under_a_name_the_file_recovery_reads_back() {
-    use crate::snapshots::{read_snap, snap_key};
-    let dir = Dir::new("c-kept-names", &[("N.md", "n")]);
-    let v = opened(&dir);
-    let listed = |rel: &Path| v.snapshot_files().iter().filter(|e| e.dests == [rel] && !e.legacy).count();
-    let long = PathBuf::from("a".repeat(160)).join(format!("{}.md", "b".repeat(120)));
-    for rel in [Path::new("N.md"), Path::new("Sub/N.md"), &long] {
-        let at = v.snap_kept(rel, b"typed").expect("kept");
-        assert_eq!((listed(rel), v.snapshots(rel).len(), read_snap(&at).unwrap().as_str()), (1, 1, "typed"), "{rel:?}");
-        assert_eq!(v.snapshots(rel)[0].path, at, "{rel:?}");
-        // the same text again: that copy stands for it
-        assert_eq!((v.snap_kept(rel, b"typed"), v.snapshots(rel).len()), (Some(at), 1), "{rel:?}");
-        assert!(v.snap_kept(rel, b"typed more").is_some() && v.snapshots(rel).len() == 2, "{rel:?}");
-    }
-    // not shortened, and taken for a shortened one by the list; out of the vault
-    let alike = PathBuf::from(format!("{}~0123456789abcdef", "a".repeat(210)));
-    assert_eq!((snap_key(&alike).1, snap_key(&long).1), (false, true));
-    for rel in [&alike, Path::new("../Out.md")] {
-        let folder = v.snap_dir(rel).unwrap();
-        for round in 0..2 {
-            assert_eq!(v.snap_kept(rel, b"typed"), None, "{rel:?} ({round})");
-            assert_eq!((held_in(&folder), listed(rel)), (vec![], 0), "{rel:?} ({round})");
-        }
-        // (written all the same by the one who only writes, and shown by no list)
-        assert!(v.snap_new(rel, b"typed").is_some() && listed(rel) == 0 && held_in(&folder).len() == 1, "{rel:?}");
-        assert_eq!(v.snap_kept(rel, b"typed"), None, "{rel:?}");
-        assert_eq!(held_in(&folder).len(), 1, "{rel:?}");
-    }
-    forget_snapshots(&v);
-}
-
 /// A template brings its properties along: they go to the top of the note with the note's
 /// own, which keep their values; its text goes where it was asked for.
 #[test]

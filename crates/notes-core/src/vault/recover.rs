@@ -33,10 +33,15 @@ impl Spare {
     /// followed and nothing that is no file is read (`fs::open_regular`); such a name, one
     /// that is gone and one that cannot be read keep nothing.
     pub fn holds(&self) -> bool {
-        use std::io::Read as _;
-        let mut bytes = vec![];
-        crate::fs::open_regular(&self.at, fs::OpenOptions::new().read(true), false).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == self.text.as_bytes()
+        file_holds(&self.at, self.text.as_bytes())
     }
+}
+
+/// What stands at `at` is a regular file with exactly these bytes (`Spare::holds`).
+fn file_holds(at: &Path, text: &[u8]) -> bool {
+    use std::io::Read as _;
+    let mut bytes = vec![];
+    crate::fs::open_regular(at, fs::OpenOptions::new().read(true), false).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == text
 }
 
 /// The folder of the snapshots of the vault kept under the path `root`.
@@ -165,28 +170,19 @@ impl Vault {
     }
 
     /// Keep `text` with the snapshots of the note as the only copy there is of it (an edit
-    /// that can be saved nowhere else, `copy_pending`): where it is, and only where the file recovery finds exactly that
-    /// file for this note and reads `text` from it (`snap_found`). A snapshot can be written
-    /// where it is never found again: into a folder that takes files and does not list them,
-    /// or under a list of the vault's folders that cannot be read. Such a copy is none: the
-    /// next start shows nothing of it, and the caller must go on holding the text.
-    ///
-    /// Asked before anything is written: where the file recovery does not find the folder
-    /// for this note as it stands, or cannot list it, no snapshot is written into it, however
-    /// often this is asked (nothing piles up where no one sees it). Where the newest one
-    /// listed there holds `text` already, it stands for it and no second one is written.
+    /// that can be saved nowhere else, `copy_pending`): where it is. Where the newest
+    /// snapshot of the note holds `text` already, it stands for it and no second one is
+    /// written.
+    // ponytail: a snapshot that was written counts as kept; that the file recovery lists
+    // it afterwards is not asked
     pub(crate) fn snap_kept(&self, rel: &Path, text: &[u8]) -> Option<PathBuf> {
         let dir = self.snap_folder(rel)?;
-        if !self.snap_folder_found(rel, &dir) {
-            return None;
-        }
         if let Some(last) = snaps_in(std::slice::from_ref(&dir)).first()
             && snap_holds(&last.path, text)
         {
             return Some(last.path.clone());
         }
-        let at = self.snap_write(&dir, rel, text)?;
-        self.snap_found(rel, &at, text).then_some(at)
+        self.snap_write(&dir, rel, text)
     }
 
     /// Keep `text` — what the note at `rel` holds now — as a snapshot of it, whenever the
@@ -255,30 +251,6 @@ impl Vault {
         dirs
     }
 
-    /// The file recovery finds the folder `dir` for the note at `rel`, as the disk is now:
-    /// its own list (`snapshot_files`, of this one name) has it for exactly this file, which
-    /// takes that the folders of the vault's snapshots can be listed, that the folder is
-    /// one of its own among them and that its name, or what it says where the name is a
-    /// shortened one, is read back as this note by the one who lists (not by the one who
-    /// writes: the two need not agree); and the folder itself can be listed to its end, which
-    /// is how its snapshots are found (`snaps_in`). That it can be written to, or what its
-    /// metadata says, tells none of this: it is listed.
-    fn snap_folder_found(&self, rel: &Path, dir: &Path) -> bool {
-        // (among its folders: one kept under another spelling of the vault may be listed with it)
-        let found = self.snap_entries(Some(&snap_key(rel).0)).iter().any(|e| !e.legacy && e.dests == [rel] && e.dirs.iter().any(|d| d == dir));
-        found && fs::read_dir(dir).is_ok_and(|mut all| all.all(|e| e.is_ok()))
-    }
-
-    /// The copy at `at` is a snapshot the file recovery finds for the note at `rel` and
-    /// reads `text` from: its folder is found for that note (`snap_folder_found`), the list
-    /// of that folder has this very file as a snapshot (`snaps_in`), and the file holds
-    /// `text`, opened as a snapshot is (`snap_holds`). Asked of the disk as it is now: the
-    /// folder may say another note by now, or be one that cannot be listed any more.
-    fn snap_found(&self, rel: &Path, at: &Path, text: &[u8]) -> bool {
-        let Some(dir) = self.recovery_dir().map(|d| d.join(snap_key(rel).0)) else { return false };
-        at.parent() == Some(&dir) && self.snap_folder_found(rel, &dir) && snaps_in(&[dir]).iter().any(|s| s.path == at) && snap_holds(at, text)
-    }
-
     /// Snapshots of a note, newest first.
     pub fn snapshots(&self, rel: &Path) -> Vec<Snap> {
         snaps_in(&self.snap_dirs(rel))
@@ -313,16 +285,9 @@ impl Vault {
     /// snapshots belong, the user says so before one is restored. A folder that says nothing
     /// about its note, or leads out of the vault, is left out, and left alone.
     pub fn snapshot_files(&self) -> Vec<SnapEntry> {
-        self.snap_entries(None)
-    }
-
-    /// What `snapshot_files` lists; with `only`, what it lists of the folder of that name
-    /// alone (`snap_folder_found`: the same list, asked about one folder).
-    fn snap_entries(&self, only: Option<&str>) -> Vec<SnapEntry> {
         let shortened = |name: &str| name.len() > 200 && name.rsplit_once('~').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()));
         let mut files: Vec<SnapEntry> = vec![];
         for e in self.recovery_dirs().into_iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
-            if only.is_some_and(|only| e.file_name() != only) { continue; }
             if !e.file_type().is_ok_and(|t| t.is_dir()) { continue; }
             let Ok(name) = e.file_name().into_string() else { continue };
             // a shortened name says nothing: the folder holds the path
@@ -392,51 +357,19 @@ impl Vault {
         dests
     }
 
-    /// The draft at `at` is a file of the open vault that a user who looks for it finds, and
-    /// that holds `text`: every folder from the vault down to it lists the next one, and the
-    /// last one lists the draft as a file (`note::reached`, which asks as the scan of the
-    /// vault does: what it leaves out, the file tree does not show), and the file is read
-    /// back as exactly these bytes (`Spare::holds`). A draft can be written where it is never
-    /// seen again: into a folder that takes files and does not list them, or below one that
-    /// cannot be listed. Such a copy is none.
-    fn draft_found(&self, at: &Path, text: &[u8]) -> bool {
-        use std::io::Read as _;
-        let Some(rel) = self.folder().and_then(|v| at.strip_prefix(v).ok()) else { return false };
-        let mut bytes = vec![];
-        let v = self.folder().unwrap_or(Path::new(""));
-        // (read first: the folders are listed only for a file that holds the text)
-        crate::fs::open_regular(at, fs::OpenOptions::new().read(true), false).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == text && crate::note::reached(v, rel) == Some(false)
-    }
-
-    /// The file tree shows the folder `folder` of the open vault and what a file written
-    /// into it now would be listed in: it is reached from the vault (`note::reached`; the
-    /// vault itself is) and can be listed whole. Asked before a draft is written there.
-    fn folder_shown(&self, folder: &Path) -> bool {
-        let Some(v) = self.folder() else { return false };
-        (folder.as_os_str().is_empty() || crate::note::reached(v, folder) == Some(true)) && fs::read_dir(v.join(folder)).is_ok_and(|mut all| all.all(|e| e.is_ok()))
-    }
-
-    /// Keep `text` as a draft next to the file at `rel`, under a free name: where it is, and
-    /// only where it is found there afterwards (`draft_found`). Asked before anything is
-    /// written: into a folder the file tree does not show, or cannot list, no draft is
-    /// written, however often this is asked (no copy piles up where no one sees it); the
-    /// caller keeps the text elsewhere (`snap_kept`) or goes on holding it. Where a draft of
-    /// the file that is found there holds `text` already (one made before, which did not
-    /// count while its folder could not be listed), it stands for it and no second one is
-    /// written.
+    /// Keep `text` as a draft next to the file at `rel`, under a free name: where it is.
+    /// Where a draft of the file holds `text` already, it stands for it and no second one
+    /// is written.
+    // ponytail: a draft that was written counts as kept; that the file tree shows it
+    // afterwards is not asked
     fn draft_kept(&self, rel: &Path, text: &[u8]) -> std::io::Result<PathBuf> {
-        let unseen = || std::io::Error::other(tr("a draft next to it would not be shown in the vault"));
-        let v = self.dir().ok_or_else(unseen)?;
-        let name = self.spare(rel, "unsaved draft");
-        if !self.folder_shown(name.parent().unwrap_or(Path::new(""))) {
-            return Err(unseen());
-        }
-        if let Some(there) = self.spares_taken(rel, "unsaved draft").into_iter().map(|taken| v.join(taken)).find(|at| self.draft_found(at, text)) {
+        let v = self.dir().ok_or_else(|| std::io::Error::other("no vault is open"))?;
+        if let Some(there) = self.spares_taken(rel, "unsaved draft").into_iter().map(|taken| v.join(taken)).find(|at| file_holds(at, text)) {
             return Ok(there);
         }
-        let draft = v.join(name);
+        let draft = v.join(self.spare(rel, "unsaved draft"));
         write_new(&draft, text)?;
-        if self.draft_found(&draft, text) { Ok(draft) } else { Err(unseen()) }
+        Ok(draft)
     }
 
     /// Last resort for the edits that cannot be saved before their vault is left (the save
@@ -502,12 +435,7 @@ impl Vault {
     ///
     /// `have`: the copies made before. One of this vault whose file still holds the text
     /// pending now (`Spare::holds`) stands for it, and no second one is made; where its file
-    /// was changed, replaced or removed since, a new copy is written under a free name. So
-    /// it is where a copy kept with the snapshots is no longer one the file recovery finds
-    /// for this file and can read (`snap_found`: its folder says another note by now, or
-    /// nothing, or cannot be listed any more); and where no new one can be kept that is found
-    /// for it (`snap_kept`, which writes none where it would not be found), the edit counts
-    /// as kept nowhere: it stays pending, as every edit does here.
+    /// was changed, replaced or removed since, a new copy is written under a free name.
     /// Nothing is ever removed or written over here. The copies that stand for the pending
     /// edits now, and false (with why, for the user) when an edit could be kept nowhere.
     pub fn copy_pending(&self, docs: &dyn Docs, have: &[Spare]) -> (bool, Vec<Spare>, Vec<Effect>) {
@@ -518,11 +446,7 @@ impl Vault {
         for rel in rels {
             let Some(text) = self.pending_text(&rel, docs) else { continue };
             // (of this very vault: the same path in one inside or around it is another file)
-            // (and one kept with the snapshots only while the file recovery still finds it
-            // for this file and reads this text from it: `snap_found`)
-            // (a draft only while the file tree still shows it and it is read back as this text:
-            // `draft_found`)
-            let stands = |s: &Spare| if s.draft { self.draft_found(&s.at, text.as_bytes()) } else { self.snap_found(&rel, &s.at, text.as_bytes()) };
+            let stands = |s: &Spare| if s.draft { s.holds() } else { snap_holds(&s.at, text.as_bytes()) };
             if let Some(s) = have.iter().find(|s| s.vault == v && s.rel == rel && s.text == text && stands(s)) {
                 spares.push(s.clone());
                 continue;

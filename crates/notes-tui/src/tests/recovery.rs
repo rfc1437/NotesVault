@@ -649,28 +649,6 @@ fn supervisor_a_legend_alone_does_not_authorize_restore() {
     assert_eq!(fs::read_to_string(d.vault().join("Welcome.md")).unwrap(), "original", "{display}");
 }
 
-#[cfg(unix)]
-#[test]
-fn supervisor_backup_folder_that_recovery_cannot_list() {
-    use std::os::unix::fs::PermissionsExt;
-    let rel = Path::new("Sub/Welcome.md");
-    let (d, mut app) = app("rec-no-list", &[("Sub/Welcome.md", "original")], 90, 22);
-    app.run(Command::Open { rel: rel.into(), new_tab: false });
-    typ(&mut app, "eA edit<Esc>");
-    let sub = d.vault().join("Sub");
-    fs::rename(&sub, d.vault().join("moved")).unwrap();
-    fs::write(&sub, "busy").unwrap();
-    let folder = app.core.vault.snap_dir(rel).unwrap();
-    fs::create_dir_all(&folder).unwrap();
-    let mode = fs::metadata(&folder).unwrap().permissions();
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0o300)).unwrap();
-    let can_list = fs::read_dir(&folder).is_ok();
-    let (kept, copies, _) = app.core.vault.copy_pending(&app.docs, &[]);
-    let shown = app.core.vault.snapshots(rel);
-    fs::set_permissions(&folder, mode).unwrap();
-    assert!(!kept || (can_list && copies.iter().all(|c| shown.iter().any(|s| s.path == c.at))), "kept={kept}, listed={}, copies={copies:?}", shown.len());
-}
-
 /// The file recovery in a terminal of 46×7 with no sidebar: its pane for the snapshot has
 /// two rows. `text` is the newest snapshot of `Welcome.md` (which holds `now`); opened by
 /// keys that came in one turn, nothing drawn yet.

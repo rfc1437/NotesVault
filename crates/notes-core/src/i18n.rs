@@ -1243,7 +1243,6 @@ static DE: &[(&str, &str)] = &[
     ("Zoom out", "Verkleinern"),
     ("Zoom to fit", "Alles zeigen"),
     ("a date: YYYY-MM-DD", "ein Datum: JJJJ-MM-TT"),
-    ("a draft next to it would not be shown in the vault", "ein Entwurf daneben würde im Tresor nicht angezeigt"),
     ("a: ask the agent to help with the conflicts", "a: den Agenten bei den Konflikten helfen lassen"),
     ("always on", "immer an"),
     ("another address", "eine andere Adresse"),

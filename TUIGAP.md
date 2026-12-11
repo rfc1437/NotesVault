@@ -437,10 +437,7 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
   cannot be caught, the status bar says `"Signals cannot be caught: a lost connection may lose the last edits."`
 - **Supported — quitting.** `q` (or `Ctrl-c`) saves all first, as closing the window does;
   an edit a save cannot write (a conflict waits for its answer, the write fails) is kept in
-  a draft next to its file, else with the snapshots: there only where the file recovery
-  finds that very copy for the file at the next start and reads it (a folder that takes
-  files and cannot be listed keeps nothing that is found again, and nothing is written
-  into it). The same holds for `Ctrl-z` and for closing the window. Where an edit can be kept nowhere,
+  a draft next to its file, else with the snapshots. The same holds for `Ctrl-z` and for closing the window. Where an edit can be kept nowhere,
   the settings and the tabs cannot be written, or what was said to the agent cannot be kept
   (its sessions are written at once on quitting, also that of a vault that was left), the
   program does not quit: it asks, over all

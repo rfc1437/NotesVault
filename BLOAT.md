@@ -35,7 +35,9 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `5310670` | `fs.rs`: plain two-step fallbacks for move and copy |
 | `2373cbd` | Unix-only tests compile and pass again; a damaged settings file is kept private |
 | `cdd101b` | Small items: dead code in `opencode.rs`, the key table in `TUIGAP.md`, seven `#[allow]`, `edtui` named a fork |
-| the one after | The window code uses egui's new names; `#![allow(deprecated)]` is gone |
+| `080e5ff` | The window code uses egui's new names; `#![allow(deprecated)]` is gone |
+| `439a298` | Quit: no kinds of hold, no second look on "Quit anyway", no frame check |
+| the one after | A draft or snapshot that was written counts as a copy; that it is found again is not asked |
 
 ## Simplifications that trade a guarantee for less code
 
@@ -74,25 +76,6 @@ behaviour the owner chose on purpose. Take it in parts, one commit each.
   `crates/notes-git/src/net.rs`.
 - Shared state lives in `crates/notes-core/src/git.rs`; `crates/notes-git/src/test_hooks.rs`
   has 361 lines of hooks of its own.
-
-### 3. Quit protocol (audit no. 7)
-
-About 700 lines of code and 3,000 of tests.
-
-Quitting saves everything first and holds the quit back, with a question, for each kind of
-thing that could not be saved. Both frontends also accept an answer only to a question that
-a drawn frame actually showed.
-
-- Start in `crates/notes-core/src/app.rs` (`Quit`, `Loss`, `shutdown`, `at_stake`,
-  `quit_held`, `leave`, `end`), then `src/watch.rs`, `src/main.rs`,
-  `crates/notes-tui/src/app.rs`, `crates/notes-tui/src/draw.rs`.
-- Tests: `src/extras/review_tests/quitting.rs`, `crates/notes-tui/src/tests/quitting.rs`,
-  `crates/notes-core/src/app/tests.rs`, `crates/notes-tui/tests/shutdown_signal.rs`
-  (Linux only).
-- The settings commit already removed the state "waiting for another program that writes
-  the settings".
-- Question for the owner: may one question ("Some things could not be saved: …") replace
-  the question per kind of loss, and may the frame check go?
 
 ## Structural costs
 
