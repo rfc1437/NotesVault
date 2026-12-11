@@ -83,10 +83,10 @@ pub fn bold(r: RichText) -> RichText {
 
 // ---------- parsing ----------
 
-pub use notes_core::md::{Task, blocks, find_ranges, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, section, task, unfold_over};
+pub use notes_core::md::{blocks, find_ranges, fold_end, fold_step, foldable, fuzzy, heading, is_image, is_media, is_tag_char, section, unfold_over};
 #[cfg(test)]
 pub use notes_core::md::toggle_task;
-use notes_core::md::{Span, display_math, embed, footnote_def, footnote_num, inline_note_index, list_level, spans, strip_block_id, table_rows};
+use notes_core::md::{Span, footnote_def, footnote_num, inline_note_index, spans, strip_block_id};
 #[cfg(test)]
 pub use notes_core::md::{embeds, wikilinks};
 
@@ -552,28 +552,11 @@ fn indent_guides(ui: &egui::Ui, row: egui::Rect, level: usize, p: &Pal) {
     }
 }
 
-/// Render `lines`; the first one has index `first` in the note.
+/// Render `lines`; the first one has index `first` in the note. The blocks are the core's
+/// (`notes_core::md::doc::parse`), as the terminal's reading view draws them too.
 pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mut Vec<Click>) {
+    use notes_core::md::doc::{Kind, Marker};
     let (p, size) = (rx.p, rx.size);
-    let mut i = 0;
-    if lines.first() == Some(&"---") && first == 0
-        && let Some(e) = lines[1..].iter().position(|l| *l == "---") {
-            // front matter shown as properties
-            egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(crate::i18n::tr("Properties")).size(size * 0.8).color(p.muted));
-                for l in &lines[1..e + 1] {
-                    // the key as YAML reads it: `"order:status": next` is named order:status
-                    let (k, v) = crate::props::key_of(l).map_or((l.to_string(), ""), |(k, at)| (k, &l[at + 1..]));
-                    ui.horizontal(|ui| {
-                        ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new(k.trim()).size(size * 0.85).color(p.muted)));
-                        ui.add(egui::Label::new(RichText::new(v.trim()).size(size * 0.85)).wrap());
-                    });
-                }
-            });
-            ui.add_space(8.0);
-            i = e + 2;
-        }
     // scroll to rx.scroll_line once the element holding it is drawn
     let mut prev: Option<(usize, f32)> = None;
     let scroll = |ui: &mut egui::Ui, prev: Option<(usize, f32)>, end: usize| {
@@ -583,286 +566,267 @@ pub fn render(ui: &mut egui::Ui, lines: &[&str], first: usize, rx: &Rx, out: &mu
                 ui.scroll_to_rect(r, Some(Align::TOP));
             }
     };
-    while i < lines.len() {
-        scroll(ui, prev, first + i);
-        prev = Some((first + i, ui.cursor().top()));
-        let line = lines[i];
-        let t = line.trim_start();
-        let level = list_level(line);
-        let indent = level as f32 * LIST_STEP;
-        let li = first + i;
+    // code in its box; `src`: where it is written in the note (none: not as it is shown)
+    let code_box = |ui: &mut egui::Ui, lang: &str, code: String, src: Option<(usize, usize)>| {
+        egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !lang.is_empty() {
+                ui.label(RichText::new(lang).size(size * 0.7).color(p.faint));
+            }
+            let label = egui::Label::new(RichText::new(code).monospace().size(size * 0.88));
+            match src {
+                Some((src, len)) => drop(lbl_at(ui, label, src, len)),
+                None => drop(ui.add(label)),
+            }
+        });
+        ui.add_space(4.0);
+    };
+    let blocks = notes_core::md::doc::parse(lines, first);
+    // (what a fold hides is not drawn: up to this line of the note)
+    let mut hidden_to = 0;
+    for (n, b) in blocks.iter().enumerate() {
+        let li = b.line;
+        if li < hidden_to {
+            continue;
+        }
+        scroll(ui, prev, li);
+        prev = Some((li, ui.cursor().top()));
         // folded: skip what the fold hides (needs the whole note)
         let folded = rx.folded.contains(&li);
-        let skip_to = if folded && !rx.lines.is_empty() { Some(fold_end(rx.lines, li).saturating_sub(first).max(i + 1)) } else { None };
         let foldable = rx.depth == 0 && !rx.lines.is_empty() && fold_end(rx.lines, li) > li + 1;
-        if let Some(end) = notes_core::md::Fence::end(lines, i) {
-            let lang = notes_core::md::Fence::lang(t).to_string();
-            // (the line that closes it is no code; one that is not closed runs to the end)
-            let closed = !notes_core::md::Fence::open_after(lines[i..end].iter().copied());
-            let code = lines[i + 1..end - closed as usize].to_vec();
-            i = end - 1;
-            if lang == "base"
-                && let Some(b) = rx.base {
-                    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        b(ui, &code.join("\n"), None, out);
-                    });
-                    ui.add_space(4.0);
-                    i += 1;
-                    continue;
-                }
-            if lang == "mermaid" {
-                let src = code.join("\n");
-                let ok = egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| crate::mermaid::draw(ui, &src, p)).inner;
-                if ok {
-                    ui.add_space(4.0);
-                    i += 1;
-                    continue;
-                }
-            }
-            if lang == "math" {
-                ui.vertical_centered(|ui| ui.label(RichText::new(crate::mathtext::to_text(&code.join(" "))).size(size * 1.15).italics()));
-                i += 1;
-                continue;
-            }
-            egui::Frame::new().fill(p.code_bg).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if !lang.is_empty() {
-                    ui.label(RichText::new(lang).size(size * 0.7).color(p.faint));
-                }
-                // (the lines of a note follow each other in its text, a line break between them)
-                let (src, len) = (code.first().map_or(0, |l| l.as_ptr() as usize), code.iter().map(|l| l.len() + 1).sum::<usize>().saturating_sub(1));
-                lbl_at(ui, egui::Label::new(RichText::new(code.join("\n")).monospace().size(size * 0.88)), src, len);
-            });
-            ui.add_space(4.0);
-        } else if let Some((src, end)) = display_math(lines, i) {
-            i = end;
-            ui.add_space(4.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new(crate::mathtext::to_text(&src)).size(size * 1.15).italics()));
-            ui.add_space(4.0);
-        } else if let Some((lvl, h)) = heading(line) {
-            ui.add_space(size * 0.5);
-            let r = ui.scope(|ui| inline(ui, h, size * HSCALE[lvl], true, rx, out)).response;
+        let mut fold = |ui: &mut egui::Ui, row: egui::Rect, out: &mut Vec<Click>| {
             if foldable {
-                fold_arrow(ui, r.rect, li, folded, rx, out);
+                fold_arrow(ui, row, li, folded, rx, out);
             }
-            if let Some(k) = skip_to {
-                i = k;
-                continue;
+            if folded && !rx.lines.is_empty() {
+                hidden_to = fold_end(rx.lines, li);
             }
-        } else if t == "---" || t == "***" || t == "___" {
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
-        } else if let Some(def) = t.strip_prefix("[^").and_then(|x| x.split_once("]:")) {
-            // footnote definition
-            let n = footnote_num(rx.lines, def.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}.", if n > 0 { n.to_string() } else { def.0.to_string() })).size(size * 0.85).color(p.muted));
-                inline(ui, def.1.trim(), size * 0.85, false, rx, out);
-            });
-        } else if let Some((target, w)) = embed(t) {
-            // ![[File.base]] or ![[File.base#View]], ![[Note#Heading]], ![[Note#^block]]
-            let (file_part, frag) = target.split_once('#').map(|(a, b)| (a.to_string(), Some(b.to_string()))).unwrap_or((target.clone(), None));
-            if file_part.to_lowercase().ends_with(".base") {
-                match ((rx.resolve)(&file_part), rx.base) {
-                    (Some(rel), Some(b)) => {
-                        let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
-                        egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            b(ui, &text, frag.as_deref(), out);
+        };
+        match b.kind.clone() {
+            Kind::FrontMatter(rows) => {
+                // front matter shown as properties
+                egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(crate::i18n::tr("Properties")).size(size * 0.8).color(p.muted));
+                    for (k, v) in rows {
+                        ui.horizontal(|ui| {
+                            ui.add_sized([140.0, 20.0], egui::Label::new(RichText::new(k).size(size * 0.85).color(p.muted)));
+                            ui.add(egui::Label::new(RichText::new(v).size(size * 0.85)).wrap());
                         });
                     }
-                    _ => {
-                        ui.label(RichText::new(format!("“{file_part}” could not be found.")).size(size * 0.9).color(p.muted).italics());
-                    }
-                }
-                i += 1;
-                continue;
+                });
+                ui.add_space(8.0);
             }
-            if let Some(uri) = rx.pictures.and_then(|f| f(&file_part)) {
-                ui.add(picture(ui, uri, w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
-                i += 1;
-                continue;
-            }
-            match (rx.resolve)(&file_part) {
-                Some(rel) if is_image(&rel.to_string_lossy()) => {
-                    ui.add(picture(ui, file_uri(&rx.vault.join(&rel)), w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
-                }
-                Some(rel) if is_media(&rel.to_string_lossy()) => {
-                    crate::media::embed(ui, &rx.vault.join(&rel), p);
-                }
-                Some(rel) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Sheets => {
-                    crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
-                }
-                Some(rel) if notes_core::content::is_document(&rel) => {
-                    crate::files::document_embed(ui, &rx.vault.join(&rel), rx, out);
-                }
-                Some(rel) if notes_core::content::text_lang(&rel).is_some() => {
-                    if let Some(lang) = notes_core::content::text_lang(&rel) {
-                        crate::files::text_embed(ui, &rx.vault.join(&rel), lang, size, p);
-                    }
-                }
-                Some(rel) if rel.extension().is_some_and(|e| e == "md") && rx.depth < 1 => {
-                    let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
-                    let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
-                        let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                        let title = match &frag {
-                            Some(f) => format!("{name} > {}", f.trim_start_matches('^')),
-                            None => name,
-                        };
-                        if ui.add(egui::Label::new(bold(RichText::new(title).size(size * 1.1).color(p.accent))).sense(Sense::click())).clicked() {
-                            out.push(Click::Link(target.clone()));
-                        }
-                        let ls: Vec<&str> = text.split('\n').collect();
-                        // a heading or block embeds just that part
-                        let body = crate::props::parse(&text).map_or(0, |(_, s)| s).min(ls.len());
-                        let (s, e) = frag.as_deref().and_then(|f| section(&ls, f)).unwrap_or((body, ls.len()));
-                        let sub = Rx { depth: rx.depth + 1, lines: &ls, folded: &[], scroll_line: None, local: rx.local.map(|(_, link)| (rel.as_path(), link)), ..*rx };
-                        render(ui, &ls[s..e], s, &sub, &mut vec![]);
+            Kind::Base(yaml) => match rx.base {
+                Some(base) => {
+                    egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        base(ui, &yaml, None, out);
                     });
-                    let r = r.response.rect;
-                    ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
+                    ui.add_space(4.0);
                 }
-                _ => {
-                    ui.label(RichText::new(format!("“{target}” could not be found.")).size(size * 0.9).color(p.muted).italics());
+                None => code_box(ui, "base", yaml, None),
+            },
+            Kind::Mermaid(src) => {
+                egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| crate::mermaid::draw(ui, &src, p));
+                ui.add_space(4.0);
+            }
+            Kind::Code { lang, lines: code } => {
+                // (the lines of a note follow each other in its text, a line break between them)
+                let src = (code.first().map_or(0, |l| l.as_ptr() as usize), code.iter().map(|l| l.len() + 1).sum::<usize>().saturating_sub(1));
+                code_box(ui, lang, code.join("\n"), Some(src));
+            }
+            Kind::Math(src) => {
+                ui.add_space(4.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new(crate::mathtext::to_text(&src)).size(size * 1.15).italics()));
+                ui.add_space(4.0);
+            }
+            Kind::Heading { level, text } => {
+                ui.add_space(size * 0.5);
+                let r = ui.scope(|ui| inline(ui, text, size * HSCALE[level], true, rx, out)).response;
+                fold(ui, r.rect, out);
+            }
+            Kind::Rule => {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+            }
+            Kind::Footnote { id, text } => {
+                let n = footnote_num(rx.lines, id);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}.", if n > 0 { n.to_string() } else { id.to_string() })).size(size * 0.85).color(p.muted));
+                    inline(ui, text, size * 0.85, false, rx, out);
+                });
+            }
+            Kind::Embed { target, file, frag, width: w } => {
+                // ![[File.base]] or ![[File.base#View]], ![[Note#Heading]], ![[Note#^block]]
+                let file_part = file;
+                if file_part.to_lowercase().ends_with(".base") {
+                    match ((rx.resolve)(&file_part), rx.base) {
+                        (Some(rel), Some(b)) => {
+                            let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
+                            egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                b(ui, &text, frag.as_deref(), out);
+                            });
+                        }
+                        _ => {
+                            ui.label(RichText::new(format!("“{file_part}” could not be found.")).size(size * 0.9).color(p.muted).italics());
+                        }
+                    }
+                    continue;
+                }
+                if let Some(uri) = rx.pictures.and_then(|f| f(&file_part)) {
+                    ui.add(picture(ui, uri, w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
+                    continue;
+                }
+                match (rx.resolve)(&file_part) {
+                    Some(rel) if is_image(&rel.to_string_lossy()) => {
+                        ui.add(picture(ui, file_uri(&rx.vault.join(&rel)), w.unwrap_or(f32::INFINITY)).corner_radius(4.0));
+                    }
+                    Some(rel) if is_media(&rel.to_string_lossy()) => {
+                        crate::media::embed(ui, &rx.vault.join(&rel), p);
+                    }
+                    Some(rel) if notes_core::content::kind_of(&rel) == notes_core::content::Kind::Sheets => {
+                        crate::files::book_embed(ui, &rx.vault.join(&rel), size, p);
+                    }
+                    Some(rel) if notes_core::content::is_document(&rel) => {
+                        crate::files::document_embed(ui, &rx.vault.join(&rel), rx, out);
+                    }
+                    Some(rel) if notes_core::content::text_lang(&rel).is_some() => {
+                        if let Some(lang) = notes_core::content::text_lang(&rel) {
+                            crate::files::text_embed(ui, &rx.vault.join(&rel), lang, size, p);
+                        }
+                    }
+                    Some(rel) if rel.extension().is_some_and(|e| e == "md") && rx.depth < 1 => {
+                        let text = crate::read_text(&rx.vault.join(&rel)).unwrap_or_default();
+                        let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 0, top: 4, bottom: 4 }).show(ui, |ui| {
+                            let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                            let title = match &frag {
+                                Some(f) => format!("{name} > {}", f.trim_start_matches('^')),
+                                None => name,
+                            };
+                            if ui.add(egui::Label::new(bold(RichText::new(title).size(size * 1.1).color(p.accent))).sense(Sense::click())).clicked() {
+                                out.push(Click::Link(target.clone()));
+                            }
+                            let ls: Vec<&str> = text.split('\n').collect();
+                            // a heading or block embeds just that part
+                            let body = crate::props::parse(&text).map_or(0, |(_, s)| s).min(ls.len());
+                            let (s, e) = frag.as_deref().and_then(|f| section(&ls, f)).unwrap_or((body, ls.len()));
+                            let sub = Rx { depth: rx.depth + 1, lines: &ls, folded: &[], scroll_line: None, local: rx.local.map(|(_, link)| (rel.as_path(), link)), ..*rx };
+                            render(ui, &ls[s..e], s, &sub, &mut vec![]);
+                        });
+                        let r = r.response.rect;
+                        ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
+                    }
+                    _ => {
+                        ui.label(RichText::new(format!("“{target}” could not be found.")).size(size * 0.9).color(p.muted).italics());
+                    }
                 }
             }
-        } else if t.starts_with('|') {
-            // the rows and their cells are the core's, as the terminal reads them (`\|` is a `|` of a cell)
-            let (rows, n) = table_rows(&lines[i..]);
-            // where each cell is written: looked for in the order the cells come in
-            // ponytail: a cell with `\|` is not found as written; a click on it goes by its place on the screen
-            let table = &lines[i..i + n];
-            let mut next = (0, 0);
-            let mut written = |c: &str| {
-                let (mut k, mut off) = next;
-                while k < table.len() && !c.is_empty() {
-                    let line: &str = table[k];
-                    if let Some(a) = line[off..].find(c).map(|j| off + j) {
-                        next = (k, a + c.len());
-                        return Some(&line[a..a + c.len()]);
-                    }
-                    (k, off) = (k + 1, 0);
-                }
-                None
-            };
-            i += n - 1;
-            egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
-                let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
-                let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);
-                egui::Grid::new(("table", first + i)).spacing([18.0, 8.0]).min_col_width(colw).show(ui, |ui| {
-                    for (r, row) in rows.iter().enumerate() {
-                        for c in row {
-                            let drawn = hit_count();
-                            ui.scope(|ui| inline(ui, c, size * 0.95, r == 0, rx, out));
-                            if let Some(w) = written(c) {
-                                rebase_hits(drawn, c, w);
-                            }
+            Kind::Table(rows) => {
+                // where each cell is written: looked for in the order the cells come in
+                // ponytail: a cell with `\|` is not found as written; a click on it goes by its place on the screen
+                let table = &lines[li - first..blocks.get(n + 1).map_or(lines.len(), |next| next.line - first)];
+                let mut next = (0, 0);
+                let mut written = |c: &str| {
+                    let (mut k, mut off) = next;
+                    while k < table.len() && !c.is_empty() {
+                        let line: &str = table[k];
+                        if let Some(a) = line[off..].find(c).map(|j| off + j) {
+                            next = (k, a + c.len());
+                            return Some(&line[a..a + c.len()]);
                         }
-                        ui.end_row();
+                        (k, off) = (k + 1, 0);
+                    }
+                    None
+                };
+                egui::Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(4.0).inner_margin(8.0).show(ui, |ui| {
+                    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1) as f32;
+                    let colw = ((ui.available_width() - 18.0 * cols) / cols).clamp(60.0, 240.0);
+                    egui::Grid::new(("table", li)).spacing([18.0, 8.0]).min_col_width(colw).show(ui, |ui| {
+                        for (r, row) in rows.iter().enumerate() {
+                            for c in row {
+                                let drawn = hit_count();
+                                ui.scope(|ui| inline(ui, c, size * 0.95, r == 0, rx, out));
+                                if let Some(w) = written(c) {
+                                    rebase_hits(drawn, c, w);
+                                }
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+            Kind::Callout { title, folded: start_folded, body, .. } => {
+                // "[!note]-" starts it folded, "+" open; its line in the folds turns it the other way
+                let closed = start_folded != folded;
+                egui::Frame::new().fill(p.accent.gamma_multiply(0.12)).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let r = ui.label(bold(RichText::new(title).size(size).color(p.accent)));
+                    if !body.is_empty() && rx.depth == 0 {
+                        let ar = egui::Rect::from_min_size(egui::pos2(r.rect.right() + 6.0, r.rect.center().y - 8.0), Vec2::splat(16.0));
+                        let resp = ui.interact(ar, ui.scope_id().with(("callout", li)), Sense::click());
+                        crate::icons::draw(ui.painter(), ar, if closed { "chev-right" } else { "chev-down" }, p.accent);
+                        if resp.clicked() {
+                            out.push(Click::Fold(li));
+                        }
+                    }
+                    if !closed {
+                        for b in body {
+                            inline(ui, b, size, false, rx, out);
+                        }
                     }
                 });
-            });
-            ui.add_space(4.0);
-        } else if let Some(q) = t.strip_prefix('>').map(|q| q.strip_prefix(' ').unwrap_or(q)).filter(|q| q.starts_with("[!")) {
-            // callout: > [!note] Title; "[!note]-" starts it folded, "+" open
-            let (kind, title) = q[2..].split_once(']').unwrap_or((&q[2..], ""));
-            let (title, start_folded) = match title.strip_prefix('-') {
-                Some(t) => (t, true),
-                None => (title.strip_prefix('+').unwrap_or(title), false),
-            };
-            let title = if title.trim().is_empty() { kind.to_string() } else { title.trim().to_string() };
-            let mut body = vec![];
-            while i + 1 < lines.len() && lines[i + 1].trim_start().starts_with('>') {
-                i += 1;
-                body.push(lines[i].trim_start()[1..].trim_start());
+                ui.add_space(4.0);
             }
-            let closed = start_folded != folded;
-            egui::Frame::new().fill(p.accent.gamma_multiply(0.12)).corner_radius(4.0).inner_margin(12.0).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let r = ui.label(bold(RichText::new(title).size(size).color(p.accent)));
-                if !body.is_empty() && rx.depth == 0 {
-                    let ar = egui::Rect::from_min_size(egui::pos2(r.rect.right() + 6.0, r.rect.center().y - 8.0), Vec2::splat(16.0));
-                    let resp = ui.interact(ar, ui.scope_id().with(("callout", li)), Sense::click());
-                    crate::icons::draw(ui.painter(), ar, if closed { "chev-right" } else { "chev-down" }, p.accent);
-                    if resp.clicked() {
-                        out.push(Click::Fold(li));
+            Kind::Quote(q) => {
+                let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 4, top: 2, bottom: 2 }).show(ui, |ui| {
+                    inline(ui, q, size, false, rx, out);
+                });
+                let r = r.response.rect;
+                ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
+            }
+            Kind::Item { level, marker, text } => {
+                let indent = level as f32 * LIST_STEP;
+                // (how far in the item's own mark begins)
+                let lead = match marker {
+                    Marker::Task(_) => 0.0,
+                    Marker::Bullet => 8.0,
+                    Marker::Ordered(_) => 4.0,
+                };
+                let r = ui.horizontal(|ui| {
+                    ui.add_space(indent + lead);
+                    match marker {
+                        Marker::Task(done) => {
+                            let mut c = done;
+                            if ui.checkbox(&mut c, "").changed() {
+                                out.push(Click::Task(li));
+                            }
+                            if done {
+                                inline_styled(ui, text, size, false, true, rx, out);
+                            } else {
+                                inline(ui, text, size, false, rx, out);
+                            }
+                        }
+                        Marker::Bullet => {
+                            let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, size * 1.5), Sense::hover());
+                            ui.painter().circle_filled(r.left_center() + Vec2::new(3.0, 0.0), 2.5, if folded { p.accent } else { p.faint });
+                            inline(ui, text, size, false, rx, out);
+                        }
+                        Marker::Ordered(number) => {
+                            ui.add_sized([20.0, size * 1.5], egui::Label::new(RichText::new(number).size(size).color(p.muted)));
+                            inline(ui, text, size, false, rx, out);
+                        }
                     }
-                }
-                if !closed {
-                    for b in body {
-                        inline(ui, b, size, false, rx, out);
-                    }
-                }
-            });
-            ui.add_space(4.0);
-        } else if let Some(q) = t.strip_prefix('>') {
-            let q = q.strip_prefix(' ').unwrap_or(q);
-            let r = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 4, top: 2, bottom: 2 }).show(ui, |ui| {
-                inline(ui, q, size, false, rx, out);
-            });
-            let r = r.response.rect;
-            ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, p.accent));
-        } else if let Some(Task { done, body, .. }) = task(t) {
-            let body = body.trim_start();
-            let r = ui.horizontal(|ui| {
-                ui.add_space(indent);
-                let mut c = done;
-                if ui.checkbox(&mut c, "").changed() {
-                    out.push(Click::Task(li));
-                }
-                if done {
-                    inline_styled(ui, body, size, false, true, rx, out);
-                } else {
-                    inline(ui, body, size, false, rx, out);
-                }
-            });
-            indent_guides(ui, r.response.rect, level, p);
-            if foldable {
-                fold_arrow(ui, r.response.rect.with_min_x(r.response.rect.left() + indent), li, folded, rx, out);
+                });
+                indent_guides(ui, r.response.rect, level, p);
+                fold(ui, r.response.rect.with_min_x(r.response.rect.left() + indent + lead), out);
             }
-            if let Some(k) = skip_to {
-                i = k;
-                continue;
-            }
-        } else if let Some(body) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
-            let r = ui.horizontal(|ui| {
-                ui.add_space(indent + 8.0);
-                let (r, _) = ui.allocate_exact_size(Vec2::new(14.0, size * 1.5), Sense::hover());
-                ui.painter().circle_filled(r.left_center() + Vec2::new(3.0, 0.0), 2.5, if folded { p.accent } else { p.faint });
-                inline(ui, body, size, false, rx, out);
-            });
-            indent_guides(ui, r.response.rect, level, p);
-            if foldable {
-                fold_arrow(ui, r.response.rect.with_min_x(r.response.rect.left() + indent + 8.0), li, folded, rx, out);
-            }
-            if let Some(k) = skip_to {
-                i = k;
-                continue;
-            }
-        } else if let Some(dot) = t.find(". ").filter(|d| *d > 0 && *d < 4 && t[..*d].bytes().all(|b| b.is_ascii_digit())) {
-            let r = ui.horizontal(|ui| {
-                ui.add_space(indent + 4.0);
-                ui.add_sized([20.0, size * 1.5], egui::Label::new(RichText::new(&t[..dot + 1]).size(size).color(p.muted)));
-                inline(ui, &t[dot + 2..], size, false, rx, out);
-            });
-            indent_guides(ui, r.response.rect, level, p);
-            if foldable {
-                fold_arrow(ui, r.response.rect.with_min_x(r.response.rect.left() + indent + 4.0), li, folded, rx, out);
-            }
-            if let Some(k) = skip_to {
-                i = k;
-                continue;
-            }
-        } else if t.is_empty() {
-            ui.add_space(size * 0.6);
-        } else if t.starts_with('^') && t.len() > 1 && t[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-            // a lone block id belongs to the block above; nothing to show
-        } else {
-            inline(ui, line, size, false, rx, out);
+            Kind::Blank => ui.add_space(size * 0.6),
+            Kind::Text(line) => inline(ui, line, size, false, rx, out),
         }
-        i += 1;
     }
     scroll(ui, prev, first + lines.len());
 }

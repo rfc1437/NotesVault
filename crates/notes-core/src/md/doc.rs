@@ -1,6 +1,5 @@
-//! A note as blocks, for a frontend that draws them itself (the terminal): the very decisions
-//! the window's reading view makes line by line while it draws (`render` in the GUI's md.rs),
-//! made once and kept as data. Each block says which line of the note it starts on, so a link
+//! A note as blocks, for both frontends to draw (`render` in the GUI's md.rs, `Reader::blocks`
+//! in the terminal's read.rs): what each line is, decided once and kept as data. Each block says which line of the note it starts on, so a link
 //! to a heading or block, the outline and a search can find it. Inline Markdown stays text:
 //! `md::spans` reads it, as the window does.
 use super::{Task, embed, heading, list_level, task};

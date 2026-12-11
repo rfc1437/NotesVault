@@ -45,7 +45,8 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `ce69444` | Merge: files in the way are the safe checkout's to find (staged changes still checked here); files are not put back after a race |
 | `8dc27a4` | A question of the agent's git tools is not taken back when the repository changes; a yes is refused then (the other approval guards stay, by the owner's word) |
 | `29f1772` | A commit stages the vault in git's index on disk before it is made, as git does; a submodule is committed as it is staged |
-| the one after | Quit tests: the frontends no longer repeat the core's test of a settings lock held by another program, nor the second "control" test of a start |
+| `73cbd14` | Quit tests: the frontends no longer repeat the core's test of a settings lock held by another program, nor the second "control" test of a start |
+| the one after | The window draws a note from the core's block model (`md::doc::parse`), as the terminal does; its own line-by-line classification is gone |
 
 ## Looked at and left, by the owner's word
 
@@ -67,11 +68,7 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 
 ## Structural costs
 
-- **One Markdown block model.** The window (`src/md.rs`) and the terminal's reader
-  (`crates/notes-tui/src/read.rs`) each walk a note's blocks themselves, over the core's
-  helpers (`md::blocks`, `md::fenced`, `md::table_rows`). A block tree in `notes-core` that
-  both draw from. Editing a base cell and undo exist in the GUI alone; `TUIGAP.md` lists
-  that.
+- Editing a base cell and undo exist in the GUI alone; `TUIGAP.md` lists that.
 
 ## Smaller items
 

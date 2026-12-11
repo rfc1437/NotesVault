@@ -327,11 +327,11 @@ fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
     let tasks = [("- [ ] dash", false), ("* [X] star", true), ("+ [x] plus", true), ("  + [-] nested", true), ("\t* [ ] tabbed", false)];
     let others = ["- [a](url) link", "- [[Note]] wiki", "- [x]close", "+ plain", "1. [ ] numbered", "[ ] bare"];
     for (line, done) in tasks {
-        let task = md::task(line).unwrap_or_else(|| panic!("{line:?}"));
+        let task = notes_core::md::task(line).unwrap_or_else(|| panic!("{line:?}"));
         let body = line.rsplit(' ').next().unwrap();
         assert_eq!((task.done, task.body), (done, body), "{line:?}");
         let ticked = md::toggle_task(line).unwrap();
-        assert_eq!((md::task(&ticked).unwrap().done, ticked.len()), (!done, line.len()), "{line:?}");
+        assert_eq!((notes_core::md::task(&ticked).unwrap().done, ticked.len()), (!done, line.len()), "{line:?}");
         // Enter at the end of the item: the next one begins with an open box of the same marker
         let mut text = line.to_string();
         complete::on_enter(&mut text, line.chars().count());
@@ -346,7 +346,7 @@ fn tasks_are_the_same_lines_to_the_box_the_click_enter_and_the_pdf() {
         assert!(pdf.contains(&format!("({} {body}) Tj", if done { "[x]" } else { "[  ]" })), "{line:?}");
     }
     for line in others {
-        assert!(md::task(line).is_none() && md::toggle_task(line).is_none(), "{line:?}");
+        assert!(notes_core::md::task(line).is_none() && md::toggle_task(line).is_none(), "{line:?}");
         let mut text = line.to_string();
         complete::on_enter(&mut text, line.chars().count());
         assert!(!text.ends_with("[ ] "), "{line:?}: {text:?}");

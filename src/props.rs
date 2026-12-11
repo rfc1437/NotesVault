@@ -1,7 +1,6 @@
 //! The typed property editor of a note. Reading and writing back the front matter, and the
 //! model it reads into, are the core's.
 use super::*;
-pub(crate) use notes_core::props::key_of;
 pub use notes_core::props::{Kind, Prop, Val, flow_item, kind, parse, replace};
 #[cfg(test)]
 pub use notes_core::props::tags;
