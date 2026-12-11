@@ -52,7 +52,7 @@ impl eframe::App for App {
         // No try waits for another program that is writing the settings just now: the window
         // stays for that too, drawn and answering as ever, and closes once they are written
         // (`quit_ui`).
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway && self.try_quit() != Quit::Saved {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_anyway && !self.try_quit().is_empty() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
 
@@ -662,59 +662,42 @@ impl eframe::App for App {
 impl App {
     /// The window is asked to close: save all there is to save, as the terminal app does
     /// when it is quit (`Core::shutdown`: the edits, a copy of each that cannot be saved, the
-    /// window's settings, the core's and the tabs). Anything but `Quit::Saved`: the user is
-    /// told why, and the window stays for a choice (`quit_ui`, which asks about what this
-    /// try left: `quit_ask`, `quit_settings`), with all it held.
-    pub(crate) fn try_quit(&mut self) -> Quit {
-        let quit = if self.shot.is_some() {
+    /// window's settings, the core's and the tabs). What could not be saved: where that is
+    /// anything, the user is told why, and the window stays for a choice (`quit_ui`), with
+    /// all it held.
+    pub(crate) fn try_quit(&mut self) -> notes_core::app::Loss {
+        if self.shot.is_some() {
             // (a screenshot run writes no settings: those are the user's, and it changed
             // them for its pictures; an edit made in it is saved, else kept in a draft, as always)
-            if self.stash_draft() { Quit::Saved } else { Quit::Edits }
+            self.stash_draft();
         } else {
             self.keep_settings();
-            self.core_call(|c, d| c.shutdown(d), None)
-        };
-        self.quit_ask = quit != Quit::Saved;
+            self.core_call(|c, d| c.shutdown(d), None);
+        }
         let loss = self.at_stake();
-        self.ask_about(loss);
-        quit
+        self.quit_ask = !loss.is_empty();
+        loss
     }
 
     /// What closing the window now would lose (`Core::at_stake`). A screenshot run writes no
     /// settings and so loses none: only its edits.
-    fn at_stake(&mut self) -> notes_core::app::Loss {
+    pub(crate) fn at_stake(&mut self) -> notes_core::app::Loss {
         let mut loss = self.with_core(|c, d| c.at_stake(d));
         loss.settings &= self.shot.is_none();
         loss
     }
 
-    /// The question before quitting is about `loss` from here on (`quit_ui`): it is drawn
-    /// with that, and no click answers it that began before it was (`quit_armed`).
-    fn ask_about(&mut self, loss: notes_core::app::Loss) {
-        self.quit_settings = loss.settings.then(|| self.core.settings_error().unwrap_or_default().to_string());
-        (self.quit_loss, self.quit_armed) = (loss, false);
-    }
-
-    /// "Quit anyway" was clicked on the question as it showed `agreed`: all is tried once
-    /// more, and the window closes only where nothing would be lost by now beyond that
-    /// (`Core::leave`: the edits and the settings each for itself, the window's settings
-    /// with them; a screenshot run writes none). Else it stays and asks about what would be
-    /// lost now (an edit that had a copy when the question was asked and has none any more,
-    /// another file, the settings too): to be read, and answered anew. Whether it closes.
-    pub(crate) fn quit_anyway(&mut self, agreed: &notes_core::app::Loss) -> bool {
-        let left = if self.shot.is_some() {
+    /// "Quit anyway" was clicked: all is tried once more (`Core::end`: the edits and the
+    /// settings each for itself, the window's settings with them; a screenshot run writes
+    /// none), and the window closes whatever came of it.
+    pub(crate) fn quit_anyway(&mut self) {
+        if self.shot.is_some() {
             self.stash_draft();
-            let now = self.at_stake();
-            if now.within(agreed) { Ok(()) } else { Err(now) }
         } else {
             self.keep_settings();
-            self.core_call(|c, d| c.leave(agreed, d), None)
-        };
-        match left {
-            Ok(()) => self.quit_anyway = true,
-            Err(now) => self.ask_about(now),
+            self.core_call(|c, d| ((), c.end(notes_core::settings::LOCK_MOMENT, d).1), None);
         }
-        self.quit_anyway
+        self.quit_anyway = true;
     }
 
     /// Take the shared settings loaded at the start (`notes_core::settings`): the window's,

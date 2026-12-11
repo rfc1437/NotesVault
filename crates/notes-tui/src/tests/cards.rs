@@ -231,7 +231,7 @@ fn a_held_quit_keeps_the_card_of_a_closed_canvas_for_the_answer_to_its_conflict(
         fs::create_dir_all(d.0.join("data/settings.json.lock")).unwrap();
         for round in 0..2 {
             typ(&mut app, "<C-c>");
-            assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Settings), "{round}");
+            assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| l.edits.is_empty() && l.settings), "{round}");
             // the question is asked over the conflict's, and takes its keys first
             let s = screen(&app);
             assert!(s.contains("Not quit: not all could be saved") && s.contains("y Quit anyway"), "{s}");

@@ -456,17 +456,8 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
   the agent since its session was last kept. That and
   every key are on the screen down to 30×6, in either language: below 56×14 the question
   has the whole screen, and what the system said went wrong takes the rows that are left,
-  cut where they end. `y` answers the question a frame has drawn, and only what that frame
-  named: a `y` the program received before that frame was written (typed ahead with the
-  key to quit, or after `q` before its outcome was drawn; while the frame was drawn; on a
-  terminal too small to show it, which says `"Not quit"` beside `"Terminal too small"`, or
-  resized since and not drawn again) gives nothing up, whenever it is taken in: the keys
-  are told apart by their order in the input, with no wait and none dropped. Where more
-  would be lost by now than was named (an edit whose draft went meanwhile, another file,
-  the settings too) the program saves what it can, stays, and asks about that. The
-  window's "Quit anyway" is held to what its question showed in the same way, and names
-  the files too. (A `y` that reaches the program after the frame was written counts as
-  its answer, also where a slow line had not shown the frame yet.)
+  cut where they end. `y` saves once more what can be saved and quits whatever came of it,
+  as the window's "Quit anyway" does.
   While another program (the window, a second terminal) is writing the settings, `q` does not
   wait for it: a box titled `"Saving the settings"` says so, the program takes its keys as
   ever (`Esc` stays, `y` quits without the settings, any other key stays and does what it

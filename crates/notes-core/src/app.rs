@@ -84,22 +84,8 @@ struct Shown {
     own: Option<PathBuf>,
 }
 
-/// What came of quitting (`Core::shutdown`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quit {
-    /// all is saved: the frontend ends
-    Saved,
-    /// an edit could be saved nowhere, not even as a draft: the frontend stays, and holds it
-    Edits,
-    /// the edits are safe, but the settings and the tabs could not be written (`Core::settings_error`)
-    Settings,
-    /// all else is safe, but what was said to the agent could not be kept (`agent::Host::keep`)
-    Sessions,
-}
-
 /// What ending the frontend now would lose (`Core::at_stake`): what the user is shown before
-/// they say to quit all the same, and all that this word is given for (`Core::leave`). A
-/// loss of the same kind in another file is another loss, and so is one that came to it.
+/// they say to quit all the same. Empty: all is saved, and the frontend ends.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Loss {
     /// the files with a pending edit that could be kept nowhere, in the order of their paths
@@ -113,26 +99,6 @@ pub struct Loss {
 impl Loss {
     pub fn is_empty(&self) -> bool {
         self.edits.is_empty() && !self.settings && !self.sessions
-    }
-
-    /// Nothing is lost by this that is not lost by `agreed` as well.
-    pub fn within(&self, agreed: &Loss) -> bool {
-        (!self.settings || agreed.settings) && (!self.sessions || agreed.sessions) && self.edits.iter().all(|rel| agreed.edits.contains(rel))
-    }
-
-    /// As what a quit is held back for it: for the edits where there are any (the settings
-    /// and the sessions of the agent may be lost beside them), else for the settings, else
-    /// for the sessions.
-    pub fn held_as(&self) -> Quit {
-        if !self.edits.is_empty() {
-            Quit::Edits
-        } else if self.settings {
-            Quit::Settings
-        } else if self.sessions {
-            Quit::Sessions
-        } else {
-            Quit::Saved
-        }
     }
 }
 
@@ -388,7 +354,7 @@ impl Core {
 
     /// Quit: all is saved (`save`), and what a save cannot write (the write fails, or a
     /// conflict about the file waits for its answer) is kept in a copy that outlasts the
-    /// program (`keep_pending`). Anything but `Quit::Saved` is told to the user, and the
+    /// program (`keep_pending`). What is left unsaved (`Loss`) is told to the user, and the
     /// frontend stays: an edit could be kept nowhere (the settings are not written then), or
     /// the settings and the tabs could not be written. Nothing is
     /// given up by a quit that is held back: every edit is pending as it was, with its
@@ -398,23 +364,14 @@ impl Core {
     ///
     /// What was said to the agent is kept with it, whatever comes of the rest (its sessions,
     /// also those of vaults that were left: `agent::Host::keep`, which does not wait for its
-    /// next try): where it cannot be, and all else is safe, that is what the quit is held
-    /// back for (`Quit::Sessions`).
-    pub fn shutdown(&mut self, docs: &mut dyn Docs) -> (Quit, Vec<Effect>) {
+    /// next try): where it cannot be, the quit is held back for that too.
+    pub fn shutdown(&mut self, docs: &mut dyn Docs) -> (Loss, Vec<Effect>) {
         let (kept, mut out) = self.keep_pending(docs);
-        let sessions = self.keep_sessions(&mut out);
-        if !kept {
-            return (Quit::Edits, out);
+        self.keep_sessions(&mut out);
+        if kept {
+            out.extend(self.save(docs));
         }
-        out.extend(self.save(docs));
-        let quit = if self.settings_error.is_some() {
-            Quit::Settings
-        } else if sessions.is_some() {
-            Quit::Sessions
-        } else {
-            Quit::Saved
-        };
-        (quit, out)
+        (self.at_stake(&*docs), out)
     }
 
     /// The frontend ends whatever comes of it, with no one to ask (the terminal is gone, a
@@ -448,7 +405,7 @@ impl Core {
     }
 
     /// What ending the frontend now would lose, from what the core holds (the disk is not
-    /// read, as for `quit_held`): the files whose pending edit has no copy that outlasts the
+    /// read): the files whose pending edit has no copy that outlasts the
     /// program, as the last try to keep them left it (`shutdown`, `end`, `keep_pending`),
     /// whether the settings and the tabs are unwritten (their last save failed), and whether what was said to the agent is not kept (its
     /// last try failed). What a frontend shows with the question about a quit held back.
@@ -458,21 +415,6 @@ impl Core {
 
     fn sessions_unkept(&self) -> bool {
         self.agent.as_ref().is_some_and(|a| a.unkept())
-    }
-
-    /// The user said to quit all the same, and said so to `agreed`: what they were shown
-    /// that it loses. All of it is tried once more (`end`, which waits for a lock on the
-    /// settings no longer than two saves that meet need: it is the user's word), and what
-    /// is lost now is held against what they agreed to. Only where nothing is lost beyond
-    /// that (`Loss::within`: less is fine, the obstacle may be gone) may the frontend end.
-    /// Else it stays (`Err`: what would be lost now, to ask about anew): an edit that was
-    /// safe when the question was asked and is not any more (its copy went, and no new one
-    /// can be made), another file than the one named, settings that could not be written
-    /// after all. Nothing is given up by a leave that is refused: every edit stays pending.
-    pub fn leave(&mut self, agreed: &Loss, docs: &mut dyn Docs) -> (Result<(), Loss>, Vec<Effect>) {
-        let (_, out) = self.end(settings::LOCK_MOMENT, docs);
-        let now = self.at_stake(&*docs);
-        (if now.within(agreed) { Ok(()) } else { Err(now) }, out)
     }
 
     /// The pending edits saved (`flush`), and of each one a save cannot write a copy kept
@@ -486,21 +428,6 @@ impl Core {
             c.settle_into(fx, docs, out);
             kept
         })
-    }
-
-    /// A quit that was held back is still held for its reason: a pending edit has no copy
-    /// that outlasts the program (`Quit::Edits`: `Vault::uncopied`, from what is held here,
-    /// without reading the disk), the settings are not written (`Quit::Settings`), or what was
-    /// said to the agent is not kept (`Quit::Sessions`). False once
-    /// that is over (the save went through meanwhile, the edit was saved or answered):
-    /// there is nothing left to ask about.
-    pub fn quit_held(&self, quit: Quit, docs: &dyn Docs) -> bool {
-        match quit {
-            Quit::Saved => false,
-            Quit::Edits => self.vault.uncopied(docs),
-            Quit::Settings => self.settings_error.is_some(),
-            Quit::Sessions => self.sessions_unkept(),
-        }
     }
 
     /// Once a frame: what other programs changed in the vault (once a burst has settled), a

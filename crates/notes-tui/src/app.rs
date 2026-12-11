@@ -20,7 +20,7 @@ use crate::theme::Theme;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
 use edtui::actions::{Motion, Move, SwitchMode};
 use edtui::{EditorMode, Index2};
-use notes_core::app::{Core, Loss, Quit};
+use notes_core::app::{Core, Loss};
 use notes_core::clock::Seen;
 use notes_core::command::Command;
 use notes_core::edit::{self, Offer};
@@ -277,33 +277,15 @@ pub struct App {
     pub views: HashMap<u64, View>,
     pub overlay: Option<Overlay>,
     pub msg: Option<Msg>,
-    /// quitting was held back for this (an edit could be kept nowhere, or the settings could
-    /// not be written): the question is asked over all else (`Ctx::QuitAsk`, `draw`) until
-    /// it is answered (y quits all the same, q tries again, Esc stays), any other input is
-    /// made, or what held it is over (`tick`: `Core::quit_held`). `Quit::Waiting`: another
-    /// program is writing the settings just now; the app takes input as ever, the core looks
-    /// again by itself, and once the settings are written the app leaves as it was asked to
-    /// (`tick`), unless that was answered otherwise meanwhile (the same keys).
-    pub quit_ask: Option<Quit>,
+    /// quitting was held back because not all could be saved: what quitting now would lose,
+    /// as the last try left it (`Core::at_stake`). The question is asked over all else
+    /// (`Ctx::QuitAsk`, `draw`) until it is answered (y quits all the same, q tries again,
+    /// Esc stays), any other input is made, or nothing is left unsaved (`tick`).
+    pub quit_ask: Option<Loss>,
     /// why the quit was held back, as the last try found it: shown with the question
     pub quit_why: Vec<String>,
-    /// what quitting now would lose, as the last try left it (`Core::at_stake`): the files
-    /// named with the question, and whether the settings and the tabs go with them
-    pub quit_loss: Loss,
-    /// which asking of the question this is. Counted on whenever what the screen shows may
-    /// no longer be the question as it stands (`hold_quit`, `resize`): asked, asked anew, ended,
-    /// the terminal resized. What is said of an earlier asking says nothing of this one.
-    quit_no: u64,
-    /// the asking the last frame showed, with what is lost and its keys (`quit_presented`):
-    /// only the drawing says so, and a frame that does not show the question (the terminal
-    /// is too small for anything) shows none.
-    pub(crate) quit_drawn: Cell<Option<u64>>,
-    /// the asking `y` answers (`quit_key`): the one whose frame was out on the terminal
-    /// before the key was received (`quit_shown`, `quit_answerable`). It stays the one
-    /// through frames that show it again.
-    quit_open: Option<u64>,
     /// the conflict the last frame asked about (`draw::conflict`), and the one `r`/`o` answer:
-    /// as with the quit, only a key received after the frame that showed the question was
+    /// only a key received after the frame that showed the question was
     /// out answers it (`conflict_shown`, `conflict_answerable`). A key typed ahead (into the
     /// note, while the file changed on disk) is no answer.
     /// the backlinks of the note shown with the line each links from (`backlinks`), for the
@@ -403,10 +385,6 @@ impl App {
             msg: None,
             quit_ask: None,
             quit_why: vec![],
-            quit_loss: Loss::default(),
-            quit_no: 0,
-            quit_drawn: Cell::new(None),
-            quit_open: None,
             back_cache: RefCell::new(None),
             conflict_drawn: RefCell::new(None),
             conflict_open: None,
@@ -974,18 +952,9 @@ impl App {
     /// tells that it is held; from one that does not, a held q tries again and again, and
     /// never gives anything up; no try waits for a lock on the settings, so a burst of them
     /// is over as fast as it came). Any other key ends the question and is taken as usual.
-    /// Whether the key was the question's.
-    ///
-    /// `y` answers what was on the screen when it was typed, and only that. A `y` received
-    /// before the frame that shows the question as it stands was out (typed ahead with the
-    /// key to quit, or after a try whose outcome was not drawn yet; while that frame was
-    /// drawn or written; on a terminal too small to show it, or resized since) is no
-    /// answer: the question stays, and is drawn. What came first is told by the order of
-    /// the input, not by the moment a key is taken in (`quit_shown`). A `y` that follows
-    /// the frame is held to what that frame named as lost (`Core::leave`): all is tried
-    /// once more, and where more would be lost by now than the user agreed to (an edit
-    /// whose copy went meanwhile, another file, the settings too), the app stays and asks
-    /// about that, to be read and answered anew.
+    /// Whether the key was the question's. `y` tries all once more (`Core::end`, which waits
+    /// for a lock on the settings no longer than two saves that meet need) and quits
+    /// whatever came of it.
     fn quit_key(&mut self, k: &KeyEvent) -> bool {
         if self.quit_ask.is_none() {
             return false;
@@ -1002,25 +971,10 @@ impl App {
         match a {
             Act::Quit => self.quit_app(),
             Act::QuitAnyway => {
-                let no = Some(self.quit_no);
-                if self.quit_open != no || self.quit_drawn.get() != no {
-                    return true;
-                }
-                // (what that asking named: it is asked anew whenever this changes, `hold_quit`)
-                let agreed = self.quit_loss.clone();
-                // (all that can be saved now is, the edits and the settings each for itself:
-                // the obstacle may be gone. Nothing is waited for but the moment two saves
-                // that meet need: it is the user's word.)
-                let (left, fx) = self.core.leave(&agreed, &mut self.docs);
-                let why = told(&fx);
+                let (_, fx) = self.core.end(notes_core::settings::LOCK_MOMENT, &mut self.docs);
                 self.take_in(fx);
-                match left {
-                    Ok(()) => {
-                        self.end_quit_ask();
-                        self.quit = true;
-                    }
-                    Err(now) => self.hold_quit(now.held_as(), why),
-                }
+                self.end_quit_ask();
+                self.quit = true;
             }
             _ => self.end_quit_ask(),
         }
@@ -1032,50 +986,18 @@ impl App {
     fn end_quit_ask(&mut self) {
         if self.quit_ask.take().is_some() {
             self.quit_why.clear();
-            self.quit_loss = Loss::default();
-            self.quit_no += 1;
             self.dirty = true;
         }
     }
 
-    /// The quit is held back as `quit`, for `why`: asked about with what quitting now would
-    /// lose (`Core::at_stake`, as the try just made left it). Asked anew each time, also
-    /// where the same was asked before: nothing of it is on the screen yet, and no answer
-    /// is taken until it is (`quit_no`).
-    fn hold_quit(&mut self, quit: Quit, why: Vec<String>) {
-        (self.quit_ask, self.quit_why, self.quit_loss) = (Some(quit), why, self.core.at_stake(&self.docs));
-        self.quit_no += 1;
-        self.dirty = true;
-    }
-
-    /// The frame that is being drawn shows the question about the quit held back: what is
-    /// lost, as it stands now, and its keys (`draw::quit_ask` says so, once it has put them
-    /// where they are seen).
-    pub(crate) fn quit_presented(&self) {
-        self.quit_drawn.set(Some(self.quit_no));
-    }
-
-    /// The asking the frame just drawn showed, where `y` does not answer it yet: asked for
-    /// once that frame is out on the terminal, by who has the input. All that was received
-    /// until then was typed without it, and what is received from then on, with it on the
-    /// screen: the two are told apart by a mark put into the input at this point, behind
-    /// the one and before the other, and taken in with it in its order
-    /// (`quit_answerable`). The moment a key is taken in tells nothing: it may have waited.
-    pub(crate) fn quit_shown(&self) -> Option<u64> {
-        self.quit_drawn.get().filter(|no| self.quit_open != Some(*no))
-    }
-
-    /// All the input received before the frame that showed the asking `no` was out is taken
-    /// in (`quit_shown`): from here on `y` answers it, if it is still the one that stands
-    /// (not asked anew meanwhile, the terminal as it was).
-    pub(crate) fn quit_answerable(&mut self, no: u64) {
-        if no == self.quit_no {
-            self.quit_open = Some(no);
-        }
+    /// The quit is held back for `why`: asked about with what quitting now would lose
+    /// (`loss`, as the try just made left it).
+    fn hold_quit(&mut self, loss: Loss, why: Vec<String>) {
+        (self.quit_ask, self.quit_why, self.dirty) = (Some(loss), why, true);
     }
 
     /// The conflict the frame just drawn asked about, where its keys do not answer it yet
-    /// (as `quit_shown`: the loop puts a mark into the input once that frame is out).
+    /// (the loop puts a mark into the input once that frame is out).
     pub(crate) fn conflict_shown(&self) -> Option<PathBuf> {
         self.conflict_drawn.borrow().clone().filter(|rel| self.conflict_open.as_ref() != Some(rel))
     }
@@ -1211,12 +1133,9 @@ impl App {
     }
 
     /// The terminal has another size (or is the app's again after a stop, `Term::suspend`).
-    /// What it showed of a question about a quit is not what it shows now, until a frame
-    /// drew it for this size: no key answers it before (`quit_no`).
     pub fn resize(&mut self, w: u16, h: u16) {
         let shown = self.sides_shown();
         self.size = (w, h);
-        self.quit_no += 1;
         self.conflict_open = None;
         self.revealed(shown);
         self.dirty = true;
@@ -2473,16 +2392,11 @@ impl App {
     /// conflict as it was, and asks over all else (`quit_ask`, `Ctx::QuitAsk`): y quits all
     /// the same, q tries again (this), Esc stays. Quitting is never given up for by the key
     /// to quit alone, however often it comes.
-    ///
-    /// Where another program is writing the settings just now (`Quit::Waiting`), nothing
-    /// waits here: the app says so, takes input as before (the same keys), and leaves once
-    /// they are written (`tick`); a try made meanwhile is this one again, and none of them
-    /// takes longer for the lock being held.
     fn quit_app(&mut self) {
-        let (quit, fx) = self.core.shutdown(&mut self.docs);
+        let (loss, fx) = self.core.shutdown(&mut self.docs);
         let mut why = told(&fx);
         self.take_in(fx);
-        if quit == Quit::Saved {
+        if loss.is_empty() {
             self.end_quit_ask();
             self.quit = true;
             return;
@@ -2490,7 +2404,7 @@ impl App {
         if why.is_empty() {
             why.extend(self.settings_why());
         }
-        self.hold_quit(quit, why);
+        self.hold_quit(loss, why);
     }
 
     /// Why the settings are not written, as the question about a quit held back says it.
@@ -2626,7 +2540,7 @@ impl App {
         self.core.release(&mut self.docs);
         // a quit held back for what is over now (saved meanwhile, answered, a copy made):
         // nothing is left to ask about (from what the core holds, the disk is not read)
-        if self.quit_ask.is_some_and(|q| !self.core.quit_held(q, &self.docs)) {
+        if self.quit_ask.is_some() && self.core.at_stake(&self.docs).is_empty() {
             self.end_quit_ask();
         }
         // What another program changed is shown without a key, also where no effect names it:

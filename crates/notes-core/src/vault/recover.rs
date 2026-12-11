@@ -467,17 +467,10 @@ impl Vault {
         &self.spares
     }
 
-    /// A pending edit of the open vault has no copy that outlasts the program: none was made
-    /// of the text pending now (`keep_copies`, `spares`). Asked of what is held here only,
-    /// the disk is not read (a copy that went from it since counts until the next
-    /// `keep_copies`): cheap enough to ask at every frame while a quit is held back.
-    pub fn uncopied(&self, docs: &dyn Docs) -> bool {
-        self.folder().is_some_and(|v| self.dirty.keys().any(|rel| self.lacks_copy(v, rel, docs)))
-    }
-
-    /// The files `uncopied` is about, in the order of their paths: each has a pending edit
-    /// that ending the program now would lose. What a frontend names before the user says
-    /// to quit all the same, and what that word is held to (`crate::app::Loss`).
+    /// The files with a pending edit that has no copy that outlasts the program (none was
+    /// made of the text pending now: `keep_copies`, `spares`), in the order of their paths.
+    /// Asked of what is held here only, the disk is not read. What a frontend names before
+    /// the user says to quit all the same (`crate::app::Loss`).
     pub fn uncopied_files(&self, docs: &dyn Docs) -> Vec<PathBuf> {
         let Some(v) = self.folder() else { return vec![] };
         let mut rels: Vec<PathBuf> = self.dirty.keys().filter(|rel| self.lacks_copy(v, rel, docs)).cloned().collect();
@@ -485,7 +478,7 @@ impl Vault {
         rels
     }
 
-    /// The edit pending for `rel` in the vault `v` has no copy of its text (`uncopied`).
+    /// The edit pending for `rel` in the vault `v` has no copy of its text (`uncopied_files`).
     fn lacks_copy(&self, v: &Path, rel: &Path, docs: &dyn Docs) -> bool {
         self.pending_text(rel, docs).is_some_and(|text| !self.spares.iter().any(|s| s.vault == v && s.rel == rel && s.text == text))
     }

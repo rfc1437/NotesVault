@@ -503,12 +503,11 @@ fn a_switch_that_fails_ends_nothing_of_the_session() {
 
 /// Quitting keeps what was said and is not in a file yet, without waiting for the next try.
 /// Where that cannot be done the
-/// quit is held back for it, the user is told what is lost, and only their word for that
-/// loss ends the app.
+/// quit is held back for it, and the user is told what is lost.
 #[cfg(unix)]
 #[test]
 fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
-    use notes_core::app::{Loss, Quit};
+    use notes_core::app::Loss;
     let stub = Stub::start((1..=4).map(|n| answer(Kind::OpenAi, &format!("Answer {n}."))).collect());
     let mut app = App::new("quit");
     app.talk_to(&stub, Kind::OpenAi, Effort::Default);
@@ -524,7 +523,7 @@ fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
     kept(2);
     writable(&dir, true);
     let (quit, fx) = app.core.shutdown(&mut ());
-    assert_eq!(quit, Quit::Saved, "{fx:?}");
+    assert_eq!(quit, Loss::default(), "{fx:?}");
     kept(4);
     assert!(app.core.at_stake(&()).is_empty());
 
@@ -532,16 +531,11 @@ fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
     writable(&dir, false);
     app.ask("Third");
     let (quit, fx) = app.core.shutdown(&mut ());
-    assert_eq!(quit, Quit::Sessions, "{fx:?}");
+    assert_eq!(quit, Loss { sessions: true, ..Loss::default() }, "{fx:?}");
     assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("could not be kept") && msg.contains("Quitting now loses"))), "{fx:?}");
-    let loss = app.core.at_stake(&());
-    assert_eq!((loss.clone(), loss.held_as()), (Loss { sessions: true, ..Loss::default() }, Quit::Sessions));
-    assert!(app.core.quit_held(Quit::Sessions, &()));
+    assert_eq!(app.core.at_stake(&()), quit);
     // (no one to ask: said for whoever started the program)
     assert!(app.core.end(Duration::ZERO, &mut ()).0.sessions.is_some());
-    // quit all the same: only by the word for this loss
-    assert_eq!(app.core.leave(&Loss::default(), &mut ()).0, Err(loss.clone()));
-    assert_eq!(app.core.leave(&loss, &mut ()).0, Ok(()));
     kept(4);
 }
 
@@ -551,7 +545,7 @@ fn quitting_keeps_what_was_said_or_says_that_it_cannot() {
 #[cfg(unix)]
 #[test]
 fn quitting_while_an_answer_comes_keeps_what_was_shown_of_it() {
-    use notes_core::app::Quit;
+    use notes_core::app::Loss;
     let stream = Reply::Stream(vec![Part::Send(openai::open()), Part::Hold, Part::Send(openai::text("Half an ")), Part::Hold, Part::Send(openai::text("answer.") + &openai::close("stop", 10, 2))]);
     let stub = Stub::start(vec![stream]);
     let mut app = App::new("quit-stream");
@@ -566,7 +560,7 @@ fn quitting_while_an_answer_comes_keeps_what_was_shown_of_it() {
     app.until(Instant::now(), |a| a.session.items.len() == 2);
     assert!(!app.agent().unsaved && store::load(&vault, &id).unwrap().items.len() == 1);
     let (quit, fx) = app.core.shutdown(&mut ());
-    assert_eq!(quit, Quit::Saved, "{fx:?}");
+    assert_eq!(quit, Loss::default(), "{fx:?}");
     let kept = store::load(&vault, &id).unwrap();
     assert_eq!(kept.items, [Item::User("First".into()), Item::Text("Half an ".into())]);
     let said = |history: &[Message]| serde_json::to_string(history).unwrap().matches("Half an ").count();

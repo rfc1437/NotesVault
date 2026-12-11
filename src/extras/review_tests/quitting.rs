@@ -4,6 +4,7 @@
 //! final, and a window that stays holds every edit and conflict it held.
 use super::merge_and_move::{BOARD, board};
 use super::*;
+use notes_core::app::Loss;
 use egui::ViewportCommand as Cmd;
 
 /// The window as eframe runs it: frames with input, and what each asks of the system.
@@ -176,7 +177,7 @@ fn the_question_before_quitting_is_asked_only_while_something_is_unsaved() {
     assert!(!app.quit_ask);
     // closed: it stays, and asks
     assert!(!win.close(&mut app));
-    assert!(app.quit_ask && app.quit_settings.is_some() && !app.quit_anyway);
+    assert!(app.quit_ask && app.at_stake().settings && !app.quit_anyway);
     assert_eq!(fs::read_to_string(vault.0.join("N.md")).unwrap(), "typed", "the edit is saved all the same");
     let at = win.quit_buttons(&mut app);
     win.idle(&mut app, 5);
@@ -198,7 +199,7 @@ fn the_question_before_quitting_is_asked_only_while_something_is_unsaved() {
     app.core_call(|c, d| ((), c.save_in_background(d)), None);
     assert_eq!(app.core.settings_error(), None);
     win.idle(&mut app, 3);
-    assert!(!app.quit_ask && app.quit_settings.is_none(), "the question stays though all is saved");
+    assert!(!app.quit_ask && !app.at_stake().settings, "the question stays though all is saved");
     assert_eq!(app.shown_error(), None, "the message of the failure stays though the settings are saved");
     // nothing is left to ask: the close closes
     assert!(win.close(&mut app));
@@ -218,14 +219,14 @@ fn try_again_closes_once_the_settings_can_be_saved() {
         let cmds = win.choose(&mut app, at, Choice::TryAgain);
         assert!(cmds.contains(&Cmd::Close) && !app.quit_anyway, "{cmds:?}");
         assert!(!win.close(&mut app), "closed with the settings not saved");
-        assert!(app.quit_ask && app.quit_settings.is_some());
+        assert!(app.quit_ask && app.at_stake().settings);
         assert!(!data.join("settings.json").exists());
     }
     unblock(&data);
     let cmds = win.choose(&mut app, at, Choice::TryAgain);
     assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
     assert!(win.close(&mut app), "the window stays though the settings can be saved");
-    assert!(!app.quit_ask && app.quit_settings.is_none());
+    assert!(!app.quit_ask && !app.at_stake().settings);
     assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("N.md"));
     // (eframe's last save and the end of the app change nothing of that, and fail nowhere)
     app.error = None;
@@ -307,7 +308,7 @@ fn a_window_that_stays_keeps_the_card_of_a_closed_canvas_for_overwrite() {
 
     let mut win = Win::new();
     assert!(!win.close(&mut app));
-    assert!(app.quit_ask && app.quit_settings.is_some());
+    assert!(app.quit_ask && app.at_stake().settings);
     assert!(app.canvases.contains_key(rel) && app.core.vault.dirty().contains_key(rel), "the canvas was let go by a close that did not happen");
     assert_eq!(app.core.vault.conflicts(), [rel]);
     assert_eq!(board(&fs::read(&path).unwrap()), theirs, "theirs is as they wrote it");
@@ -453,7 +454,7 @@ fn a_window_closed_right_after_the_start_saves_nothing_and_keeps_the_recent_file
         assert_eq!(app.recent_items().into_iter().map(|(_, name)| name).collect::<Vec<_>>(), ["B", "C", "A"]);
         eframe_saves(&mut app);
         assert_eq!((app.core.settings_error(), app.shown_error()), (None, None), "a save with nothing changed had something to write ({round})");
-        assert!(win.close(&mut app), "held back with nothing changed ({round}): {:?}", app.quit_settings);
+        assert!(win.close(&mut app), "held back with nothing changed ({round}): {:?}", app.core.settings_error());
         assert!(!app.quit_ask && app.shown_error().is_none());
         eframe_saves(&mut app);
         eframe::App::on_exit(&mut app);
@@ -482,7 +483,7 @@ fn what_is_done_after_the_start_is_saved_and_holds_the_close() {
     let opened = ["C.md", "B.md", "A.md"].map(|f| v.join(f));
     assert_eq!(app.core.ws.recent, opened);
     assert!(!win.close(&mut app), "closed with the tabs and the recent files not saved");
-    assert!(app.quit_ask && app.quit_settings.is_some());
+    assert!(app.quit_ask && app.at_stake().settings);
     assert_eq!(fs::read(&file).unwrap(), before);
     unblock(&data);
     assert!(win.close(&mut app));
@@ -498,7 +499,7 @@ fn what_is_done_after_the_start_is_saved_and_holds_the_close() {
     assert!(win.close(&mut app));
     let mut app = started(&data);
     app.dark = !app.dark;
-    assert!(!win.close(&mut app) && app.quit_settings.is_some());
+    assert!(!win.close(&mut app) && app.at_stake().settings);
     unblock(&data);
     assert!(win.close(&mut app));
     assert!(settings::Store::at(&data).load().0.dark);
@@ -555,7 +556,7 @@ fn a_window_that_shows_less_than_the_settings_hold_closes_without_a_save() {
             assert_eq!((app.theme, app.hotkeys.len()), (md::THEMES.len() - 1, 1));
             eframe_saves(&mut app);
             assert_eq!((app.core.settings_error(), app.shown_error()), (None, None), "a save with nothing changed had something to write ({i} {round})");
-            assert!(win.close(&mut app), "held back with nothing changed ({i} {round}): {:?}", app.quit_settings);
+            assert!(win.close(&mut app), "held back with nothing changed ({i} {round}): {:?}", app.core.settings_error());
             assert!(!app.quit_ask && app.shown_error().is_none());
             eframe_saves(&mut app);
             eframe::App::on_exit(&mut app);
@@ -587,7 +588,7 @@ fn what_is_done_in_such_a_window_is_saved_and_holds_the_close() {
     win.idle(&mut app, 2);
     app.open("C.md".into(), false);
     assert!(!win.close(&mut app), "closed with the tabs and the recent files not saved");
-    assert!(app.quit_ask && app.quit_settings.is_some());
+    assert!(app.quit_ask && app.at_stake().settings);
     assert_eq!(fs::read(&file).unwrap(), before);
     unblock(&data);
     assert!(win.close(&mut app));
@@ -606,7 +607,7 @@ fn what_is_done_in_such_a_window_is_saved_and_holds_the_close() {
     assert!(win.close(&mut app), "(nothing changed again)");
     let mut app = started(&data);
     (app.theme, app.accent) = (0, None);
-    assert!(!win.close(&mut app) && app.quit_settings.is_some());
+    assert!(!win.close(&mut app) && app.at_stake().settings);
     assert_eq!(fs::read(&file).unwrap(), saved);
     unblock(&data);
     assert!(win.close(&mut app));
@@ -680,7 +681,7 @@ fn a_close_held_for_an_edit_kept_nowhere_is_over_once_it_is_written() {
     let (vault, _snaps, mut app) = kept_nowhere("quit-nowhere");
     let mut win = Win::new();
     assert!(!win.close(&mut app));
-    assert!(app.quit_ask && app.quit_settings.is_none());
+    assert!(app.quit_ask && !app.at_stake().settings);
     assert!(app.shown_error().is_some_and(|e| e.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.shown_error());
     assert_eq!(fs::read_to_string(vault.0.join("A (unsaved draft).md")).unwrap(), "mine");
     win.idle(&mut app, 3);
@@ -708,12 +709,12 @@ fn a_screenshot_run_keeps_its_edits_and_writes_no_settings() {
     let data = vault.0.join(".data");
     app.core.store = Some(settings::Store::at(&data));
     app.shot = Some((vault.0.join("shot.png"), 0));
-    assert_eq!(app.try_quit(), notes_core::app::Quit::Edits);
+    assert!(!app.try_quit().edits.is_empty());
     assert!(app.quit_ask && app.core.vault.dirty().contains_key(Path::new("Sub/N.md")));
     assert_eq!(fs::read_to_string(vault.0.join("A (unsaved draft).md")).unwrap(), "mine");
     // the snapshots can be written: N goes into one, and the window closes
     fs::remove_file(&snaps.0).unwrap();
-    assert_eq!(app.try_quit(), notes_core::app::Quit::Saved);
+    assert_eq!(app.try_quit(), Loss::default());
     assert!(!app.quit_ask);
     let kept = app.core.vault.spares().iter().find(|s| s.rel == Path::new("Sub/N.md")).expect("no copy of the edit").at.clone();
     assert_eq!(fs::read_to_string(kept).unwrap(), "typed");
@@ -749,7 +750,7 @@ fn a_close_is_held_while_the_file_recovery_could_not_list_the_copy_of_an_edit() 
     if fs::read_dir(&folder).is_err() {
         for round in 0..2 {
             assert!(!win.close(&mut app), "{round}");
-            assert!(app.quit_ask && app.quit_settings.is_none(), "{round}");
+            assert!(app.quit_ask && !app.at_stake().settings, "{round}");
             assert!(app.shown_error().is_some_and(|e| e.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.shown_error());
             assert!(app.core.vault.spares().is_empty() && app.core.vault.dirty().contains_key(rel), "{round}");
             assert_eq!(app.core.vault.note(rel).unwrap().text, "typed", "{round}");
@@ -794,16 +795,6 @@ fn drafts_only(name: &str, files: &[&str]) -> (Vault, Vault, PathBuf, App) {
     (vault, Vault(snaps), data, app)
 }
 
-/// The note `rel` changed here (to `mine`) and by another program: a conflict that waits
-/// for its answer. A close keeps such an edit in a draft next to the file.
-fn conflict_on(app: &mut App, vault: &Vault, rel: &str, mine: &str) {
-    app.set_text(Path::new(rel), mine.into());
-    fs::write(vault.0.join(rel), "theirs").unwrap();
-    app.flush();
-    assert!(app.core.vault.conflicts().contains(&PathBuf::from(rel)));
-    app.error = None;
-}
-
 /// The folder `dir` moved aside, and a file put where it was: nothing can be written into
 /// it by its path. Where it is now.
 fn away(dir: &Path) -> PathBuf {
@@ -819,97 +810,6 @@ fn back(dir: &Path, moved: &Path) {
 }
 
 const KEPT_NOWHERE: &str = "Some changes could not be saved, neither in the vault nor as a draft.";
-const NO_SETTINGS: &str = "The settings and the open tabs could not be saved.";
-
-/// "Quit anyway" on a question that is about the settings gives up the settings and the
-/// tabs, and no note. Here the edit of `Sub/N.md` (it waits for the answer to a conflict)
-/// had its draft when the question was drawn; by the click the draft is gone, and no other
-/// can be written. The click, on the button where it is drawn, closes nothing: the window
-/// stays, holds the edit, and asks about the note by its name. With the
-/// folder back, "Try again" keeps the edit in a new draft, the question is about the
-/// settings alone again, and "Quit anyway" closes: the draft is on disk.
-#[test]
-fn quit_anyway_for_the_settings_gives_up_no_note_that_lost_its_copy_since() {
-    let (vault, _snaps, data, mut app) = drafts_only("quit-consent-settings", &["Sub/N.md"]);
-    conflict_on(&mut app, &vault, "Sub/N.md", "mine");
-    let mut win = Win::new();
-    assert!(!win.close(&mut app));
-    win.idle(&mut app, 2);
-    assert!(app.quit_ask && app.quit_settings.is_some());
-    assert!(win.says(NO_SETTINGS) && !win.says(KEPT_NOWHERE) && !win.names("Sub/N.md"), "{:?}", win.texts);
-    let draft = vault.0.join("Sub/N (unsaved draft).md");
-    assert_eq!(fs::read_to_string(&draft).unwrap(), "mine");
-    // the copy goes, and no other can be made
-    fs::remove_file(&draft).unwrap();
-    let moved = away(&vault.0.join("Sub"));
-    let cmds = win.press(&mut app, "Quit anyway");
-    assert!(!cmds.contains(&Cmd::Close) && !app.quit_anyway, "closed without the edit of a note the question did not name: {cmds:?}");
-    assert!(app.quit_ask && app.core.vault.note(Path::new("Sub/N.md")).unwrap().text == "mine");
-    win.idle(&mut app, 2);
-    assert!(win.says(KEPT_NOWHERE) && win.names("Sub/N.md") && win.says(NO_SETTINGS), "{:?}", win.texts);
-    // the folder is back: tried again, the edit has its draft, and the settings alone are asked about
-    back(&vault.0.join("Sub"), &moved);
-    let cmds = win.press(&mut app, "Try again");
-    assert!(cmds.contains(&Cmd::Close), "{cmds:?}");
-    assert!(!win.close(&mut app));
-    win.idle(&mut app, 2);
-    assert!(win.says(NO_SETTINGS) && !win.says(KEPT_NOWHERE) && !win.names("Sub/N.md"), "{:?}", win.texts);
-    let cmds = win.press(&mut app, "Quit anyway");
-    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
-    assert!(win.close(&mut app), "the window stays after “Quit anyway”");
-    // (eframe's last save and the end of the app)
-    app.core_call(|c, d| ((), c.save_in_background(d)), None);
-    eframe::App::on_exit(&mut app);
-    assert_eq!((fs::read_to_string(&draft).unwrap(), fs::read_to_string(vault.0.join("Sub/N.md")).unwrap()), ("mine".to_string(), "theirs".to_string()));
-    assert!(!data.join("settings.json").exists());
-}
-
-/// "Quit anyway" gives up the files the question named, and no other, though the loss is
-/// of the same kind: asked about `One/A.md` (kept nowhere) while `Two/B.md` was safe in
-/// its draft, and by the click A can be saved and B has lost its copy. The click saves A
-/// and closes nothing; the question then names B. A click whose button went down before
-/// that was drawn (the second of a double click) is no answer to it; one made on the
-/// question as it stands is the user's word.
-#[test]
-fn quit_anyway_gives_up_only_the_files_the_question_named() {
-    let (vault, _snaps, data, mut app) = drafts_only("quit-consent-files", &["One/A.md", "Two/B.md"]);
-    fs::remove_dir(data.join("settings.json.lock")).unwrap();
-    conflict_on(&mut app, &vault, "Two/B.md", "b mine");
-    app.set_text(Path::new("One/A.md"), "a mine".into());
-    let one = away(&vault.0.join("One"));
-    let mut win = Win::new();
-    assert!(!win.close(&mut app));
-    win.idle(&mut app, 2);
-    assert!(app.quit_ask && app.quit_settings.is_none());
-    assert!(win.says(KEPT_NOWHERE) && win.names("One/A.md") && !win.names("Two/B.md") && !win.says(NO_SETTINGS), "{:?}", win.texts);
-    let draft = vault.0.join("Two/B (unsaved draft).md");
-    assert_eq!(fs::read_to_string(&draft).unwrap(), "b mine");
-    back(&vault.0.join("One"), &one);
-    fs::remove_file(&draft).unwrap();
-    let two = away(&vault.0.join("Two"));
-    let cmds = win.press(&mut app, "Quit anyway");
-    assert!(!cmds.contains(&Cmd::Close) && !app.quit_anyway && app.quit_ask, "closed without the edit of a file the question did not name: {cmds:?}");
-    assert_eq!(fs::read_to_string(vault.0.join("One/A.md")).unwrap(), "a mine", "what could be saved by now was not");
-    assert_eq!(app.core.vault.note(Path::new("Two/B.md")).unwrap().text, "b mine");
-    // a second click right behind the first (a double click): its button goes down before
-    // any frame drew the question as it stands now, on the same button in the same place.
-    // It answers nothing.
-    let at = win.button("Quit anyway");
-    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    let mut cmds = win.run(&mut app, vec![button(true)], false);
-    assert!(win.names("Two/B.md") && win.button("Quit anyway") == at, "{:?}", win.texts);
-    cmds.extend(win.run(&mut app, vec![button(false)], false));
-    assert!(!cmds.contains(&Cmd::Close) && !app.quit_anyway && app.quit_ask, "answered by a click that began before the question was drawn: {cmds:?}");
-    win.idle(&mut app, 2);
-    assert!(win.says(KEPT_NOWHERE) && win.names("Two/B.md") && !win.names("One/A.md"), "{:?}", win.texts);
-    // the answer to that question is the user's word for B; the tabs are saved as the window closes
-    let cmds = win.press(&mut app, "Quit anyway");
-    assert!(cmds.contains(&Cmd::Close) && app.quit_anyway, "{cmds:?}");
-    assert!(win.close(&mut app));
-    back(&vault.0.join("Two"), &two);
-    assert_eq!(fs::read_to_string(vault.0.join("Two/B.md")).unwrap(), "theirs");
-    assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("Welcome.md"), "the tabs were not saved because an edit could not be");
-}
 
 /// Forty files whose changes can be kept nowhere: the question names them (the list
 /// scrolls), and its buttons stay in the window, where they can be clicked. "Quit anyway"
@@ -926,7 +826,7 @@ fn the_question_keeps_its_buttons_in_the_window_however_many_files_are_lost() {
     let mut win = Win::new();
     assert!(!win.close(&mut app));
     win.idle(&mut app, 2);
-    assert_eq!(app.quit_loss.edits.len(), 40);
+    assert_eq!(app.at_stake().edits.len(), 40);
     assert!(win.says(KEPT_NOWHERE) && win.names("Sub/N00.md"), "{:?}", win.texts);
     for label in ["Stay", "Try again", "Quit anyway"] {
         let at = win.button(label);
@@ -1235,7 +1135,7 @@ fn a_close_while_another_program_holds_the_settings_is_asked_about() {
     let from = Instant::now();
     assert!(!win.close(&mut app), "closed with the settings not saved");
     assert!(from.elapsed() < SOON, "the close waited for the lock: {:?}", from.elapsed());
-    assert!(app.quit_ask && app.quit_settings.as_deref() == Some(settings::BUSY), "{:?}", app.quit_settings);
+    assert!(app.quit_ask && app.core.settings_error() == Some(settings::BUSY), "{:?}", app.core.settings_error());
     assert!(peer.holds());
     assert_eq!(fs::read(data.join("settings.json")).unwrap(), before, "written without the lock");
     peer.release(THEIRS);

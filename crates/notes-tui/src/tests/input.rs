@@ -256,7 +256,7 @@ fn a_held_quit_asks_and_y_quits_without_what_could_not_be_saved() {
     let (_d, mut app) = held_edit("quit-held-y");
     assert_eq!(app.ctx(), Ctx::Editor(crate::editor::Vim::Normal));
     typ(&mut app, "<C-c>");
-    assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Edits));
+    assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| !l.edits.is_empty()));
     assert!(app.quit_why.iter().any(|w| w.contains("“Sub/N.md” could not be saved anywhere")), "{:?}", app.quit_why);
     assert!(asked_on_screen(&app), "{}", screen(&app));
     assert!(screen(&app).contains("could not be saved anywhere") && screen(&app).contains("Quitting now loses the changes to “Sub/N.md”."), "{}", screen(&app));
@@ -378,7 +378,7 @@ fn settings_that_cannot_be_saved_hold_the_quit() {
     fs::create_dir_all(data.join("settings.json.lock")).unwrap();
     app.run(Command::Open { rel: "Sample.md".into(), new_tab: true });
     typ(&mut app, "q");
-    assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Settings));
+    assert!(!app.quit && app.quit_ask.as_ref().is_some_and(|l| l.edits.is_empty() && l.settings));
     let m = app.msg.clone().expect("why");
     assert!(m.error && m.text.starts_with("The settings could not be saved."), "{m:?}");
     let s = screen(&app);
@@ -420,23 +420,6 @@ fn app_again(name: &str) -> (Dir, App) {
     app.core.store = Some(notes_core::settings::Store::at(d.0.join("data")));
     fs::create_dir_all(d.0.join("data/settings.json.lock")).unwrap();
     (d, app)
-}
-
-/// Typed ahead of the screen, `y` is no answer: Ctrl-c and `y` in one go, before a frame
-/// showed that the edit can be kept nowhere, leave nothing behind. The question stands, and
-/// once it was drawn `y` is the user's word.
-#[test]
-fn y_before_the_question_was_drawn_gives_nothing_up() {
-    let (_d, mut app) = held_edit("quit-typed-ahead");
-    typ(&mut app, "<C-c>y");
-    assert!(!app.quit && app.quit_ask == Some(notes_core::app::Quit::Edits), "the edit was given up before a frame asked about it");
-    assert_eq!(held_text(&app), "n typed");
-    // (tried again, with a y ahead of its outcome: no answer either)
-    typ(&mut app, "qy");
-    assert!(!app.quit && app.quit_ask.is_some());
-    assert!(asked_on_screen(&app), "{}", screen(&app));
-    typ(&mut app, "y");
-    assert!(app.quit && app.left_unsaved.is_none());
 }
 
 /// Three notes of long names in a folder that is gone: none of their edits can be kept.
@@ -514,22 +497,4 @@ fn the_question_of_a_held_quit_is_whole_on_a_small_terminal() {
             set_lang(0);
         }
     }
-}
-
-/// A screen below the smallest the app draws on shows no question: `y` gives nothing up
-/// there, and the screen says that the app has not quit. Made larger, it asks and is answered.
-#[test]
-fn a_held_quit_is_not_answered_on_a_terminal_too_small_to_ask() {
-    let (_d, mut app) = held_edit("quit-too-small");
-    app.resize(29, 6);
-    typ(&mut app, "<C-c>");
-    let s = screen(&app).replace('\n', " ");
-    assert!(s.contains("Terminal too small") && s.contains("Not quit") && !s.contains("Quit anyway"), "{s}");
-    typ(&mut app, "y");
-    assert!(!app.quit && app.quit_ask.is_some(), "answered a question that was not on the screen");
-    assert_eq!(held_text(&app), "n typed");
-    app.resize(30, 6);
-    assert!(screen(&app).contains("y Quit anyway"), "{}", screen(&app));
-    typ(&mut app, "y");
-    assert!(app.quit);
 }

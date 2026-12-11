@@ -469,49 +469,26 @@ impl App {
         self.apply_effects(fx, None);
     }
 
-    /// Quitting was held back because changes could be saved nowhere, because the settings
-    /// and the tabs could not be written (`quit_settings`; the reason is shown here and by
-    /// `error_ui`), or because what was said to the agent could not be kept (the reason is
-    /// shown by `error_ui`): stay, try to save and quit again, or quit and lose them. Asked only while
-    /// that still holds (`Core::quit_held`, from what the core holds: no disk is read at a
-    /// frame): once a save went through meanwhile (the storage is back, the autosave or
-    /// another try wrote what was left) or every pending edit has its copy, there is nothing
-    /// to ask about, and the question goes; no frame brings it back but a close that fails
-    /// anew (`try_quit`).
-    ///
-    /// The question says what is lost (`quit_loss`): the files whose changes could be kept
-    /// nowhere by their names, and the settings with the tabs. "Quit anyway" is the answer
-    /// to that as it was drawn, and to nothing else (`answers`, `App::quit_anyway`).
+    /// Quitting was held back because not all could be saved: stay, try to save and quit
+    /// again, or quit and lose it. The question says what is lost as it stands in this frame
+    /// (`at_stake`, from what the core holds: no disk is read): the files whose changes could
+    /// be kept nowhere by their names, the settings with the tabs, what was said to the
+    /// agent. Once nothing is (a save went through meanwhile), the question goes; no frame
+    /// brings it back but a close that fails anew (`try_quit`).
     pub(crate) fn quit_ui(&mut self, ctx: &egui::Context, p: &Pal) {
-        // (what the frame before this one showed: over with this one, which says its own)
-        let seen = self.quit_shown.take();
         if !self.quit_ask {
             return;
         }
-        let held = self.quit_loss.held_as();
-        if !self.with_core(|c, d| c.quit_held(held, d)) {
-            (self.quit_ask, self.quit_settings) = (false, None);
+        let loss = self.at_stake();
+        if loss.is_empty() {
+            self.quit_ask = false;
             return;
         }
-        // (why they cannot be written now: a later save may have failed otherwise)
-        if let (Some(shown), Some(now)) = (&mut self.quit_settings, self.core.settings_error()) {
-            *shown = now.to_string();
-        }
         let tr = crate::i18n::tr;
-        let loss = self.quit_loss.clone();
-        let title = if !loss.edits.is_empty() {
-            tr("Unsaved changes")
-        } else if loss.settings {
-            tr("Settings not saved")
-        } else {
-            tr("Session of the agent not saved")
-        };
-        let said = loss.sessions.then(said_lost);
-        let settings = self.quit_settings.as_ref().map(|e| format!("{} ({e})", tr("The settings and the open tabs could not be saved. Quitting now loses the changes to them.")));
-        let armed = self.answers(ctx, &seen, &loss);
+        let settings = loss.settings.then(|| format!("{} ({})", tr("The settings and the open tabs could not be saved. Quitting now loses the changes to them."), self.core.settings_error().unwrap_or_default()));
         egui::Modal::new(Id::unique("quit")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(bold(RichText::new(title).size(17.0)));
+            ui.label(bold(RichText::new(tr("Not quit: not all could be saved")).size(17.0)));
             ui.add_space(8.0);
             if !loss.edits.is_empty() {
                 ui.label(tr("Some changes could not be saved, neither in the vault nor as a draft. Quitting now loses them."));
@@ -528,11 +505,11 @@ impl App {
             if let Some(text) = &settings {
                 ui.label(text);
             }
-            if let Some(text) = said {
+            if loss.sessions {
                 if settings.is_some() || !loss.edits.is_empty() {
                     ui.add_space(8.0);
                 }
-                ui.label(text);
+                ui.label(said_lost());
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -543,29 +520,13 @@ impl App {
                 if ui.button(tr("Try again")).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if ui.button(tr("Quit anyway")).clicked() && armed && self.quit_anyway(&loss) {
+                if ui.button(tr("Quit anyway")).clicked() {
+                    self.quit_anyway();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
         });
-        self.quit_shown = Some(loss);
     }
-
-    /// Whether a click that ends in this frame answers the question as it stands, with
-    /// `loss`: the frame before this one showed it so (`seen`), and where the click is the
-    /// mouse's, its button went down on it so as well (`quit_armed`, said here when it goes
-    /// down). A click begun while the question said something else (it is asked anew where
-    /// more would be lost than was agreed to: `App::quit_anyway`), or before it was drawn
-    /// at all, is no answer to what stands there now.
-    fn answers(&mut self, ctx: &egui::Context, seen: &Option<notes_core::app::Loss>, loss: &notes_core::app::Loss) -> bool {
-        let shown = seen.as_ref() == Some(loss);
-        let (pressed, released) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released()));
-        if pressed {
-            self.quit_armed = shown;
-        }
-        shown && (self.quit_armed || !released)
-    }
-
 }
 
 /// What the question before quitting says of a session of the agent that could not be kept.

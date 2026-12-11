@@ -1078,7 +1078,7 @@ mod tests {
         };
         for _ in 0..2 {
             assert!(run(&mut app, true).contains(&egui::ViewportCommand::CancelClose));
-            assert!(app.quit_ask && app.quit_settings.is_some() && !app.quit_anyway);
+            assert!(app.quit_ask && app.at_stake().settings && !app.quit_anyway);
             assert!(app.shown_error().is_some_and(|e| e.starts_with("The settings could not be saved.")), "{:?}", app.shown_error());
             run(&mut app, false);
             assert!(ctx.memory(|m| m.area_rect(Id::unique("quit"))).is_some(), "the question is not shown");
@@ -1093,7 +1093,7 @@ mod tests {
         // what was in the way is gone: closing again saves, and closes
         fs::remove_dir(data.join("settings.json.lock")).unwrap();
         assert!(!run(&mut app, true).contains(&egui::ViewportCommand::CancelClose));
-        assert!(!app.quit_ask && app.quit_settings.is_none());
+        assert!(!app.quit_ask && !app.at_stake().settings);
         assert!(fs::read_to_string(data.join("settings.json")).unwrap().contains("N.md"));
         let _ = fs::remove_dir_all(dir);
     }

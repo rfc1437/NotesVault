@@ -98,12 +98,9 @@ pub fn list_area(panel: Rect, left: bool) -> Rect {
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
-    // (said anew by each frame that shows the question, `quit_ask`: this one has not yet)
-    app.quit_drawn.set(None);
     app.conflict_drawn.replace(None);
     let Some(a) = layout(area, app) else {
-        // (a quit held back is said, as far as there is room; its question is not shown,
-        // and so not answered, until the terminal can show it: `App::quit_key`)
+        // (a quit held back is said, as far as there is room)
         let mut msg = format!("{} ({MIN_W}×{MIN_H})", tr("Terminal too small"));
         if app.quit_ask.is_some() {
             msg = format!("{msg}. {}", tr("Not quit: not all could be saved"));
@@ -925,13 +922,12 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
 }
 
 /// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses
-/// (`App::quit_loss`: the files by their names, the settings and the tabs), and its keys
+/// (the files by their names, the settings and the tabs), and its keys
 /// (`Ctx::QuitAsk`). Over all else, a conflict too: its keys come first.
 ///
 /// What is lost and the keys are on the screen whatever else is (`quit_rows`), down to the
 /// smallest terminal anything is drawn on (`MIN_W`, `MIN_H`): on a small one the question
-/// has the whole screen, without a frame around it. The frame that shows them says so
-/// (`App::quit_presented`): only then is `y` an answer.
+/// has the whole screen, without a frame around it.
 fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
     let th = app.theme;
     let boxed = area.width >= QUIT_BOX.0 && area.height >= QUIT_BOX.1;
@@ -939,10 +935,9 @@ fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
     let inner = if boxed { w.saturating_sub(4) } else { w }.max(1) as usize;
     let (title, border) = (tr("Not quit: not all could be saved"), th.error());
     let why = app.quit_why.clone();
+    let loss = app.quit_ask.clone().unwrap_or_default();
     let keys = [("y", tr("Quit anyway")), ("q", tr("Try again")), ("Esc", tr("Stay"))];
-    let rows = quit_rows(&QuitText { title: (!boxed).then_some(title), why: &why, loss: [quit_loss(&app.quit_loss, false), quit_loss(&app.quit_loss, true)], keys: &keys }, inner, h as usize);
-    // (so it is wherever anything is drawn at all: every key, and what is lost)
-    let shown = rows.len() <= h as usize && rows.iter().any(|r| matches!(r, QuitRow::Loss(_)));
+    let rows = quit_rows(&QuitText { title: (!boxed).then_some(title), why: &why, loss: [quit_loss(&loss, false), quit_loss(&loss, true)], keys: &keys }, inner, h as usize);
     let text: Vec<Line> = rows
         .into_iter()
         .map(|r| match r {
@@ -964,9 +959,6 @@ fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
     if !boxed {
         f.render_widget(Clear, area);
         f.render_widget(Paragraph::new(text), area);
-        if shown {
-            app.quit_presented();
-        }
         return;
     }
     let h = text.len() as u16 + 2;
@@ -974,9 +966,6 @@ fn quit_ask(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Clear, b);
     let block = Block::bordered().title(Span::styled(format!(" {title} "), th.bold())).border_style(border).padding(ratatui::widgets::Padding::horizontal(1));
     f.render_widget(Paragraph::new(text).block(block), b);
-    if shown {
-        app.quit_presented();
-    }
 }
 
 /// From this size on (columns, rows) the question about a quit held back stands in a box

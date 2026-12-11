@@ -5,6 +5,7 @@
 //! window's own ways (the menu entry, the link handler) from another tab, from another
 //! vault and in a window started anew: the note that is shown is read, with its text.
 use super::*;
+use notes_core::app::Loss;
 
 /// `One`, `Two` (each `A.md` and `C.md`, with texts of their own) and `Third` (`T.md`), a
 /// link `Chosen` to `One`, and the settings of a last run in the vault known as `Chosen`.
@@ -137,7 +138,7 @@ fn a_recent_file_and_a_copied_link_open_the_folder_they_were_made_in() {
     // One under its own path now: listed once in File ▸ Open Recent
     assert_eq!(app.core.vault.root, Some(w.one.clone()));
     assert_eq!(app.recent_items().iter().filter(|(_, name)| name == "C").count(), 2, "C of One, C of Two: {:?}", app.recent_items());
-    assert_eq!(app.try_quit(), Quit::Saved, "{:?}", app.shown_error());
+    assert_eq!(app.try_quit(), Loss::default(), "{:?}", app.shown_error());
     for (dir, rel) in [(&w.one, "C.md"), (&w.two, "C.md"), (&w.one, "A.md"), (&w.two, "A.md")] {
         assert_eq!(Some(fs::read_to_string(dir.join(rel)).unwrap()), note_of(dir, rel).2);
     }
@@ -158,7 +159,7 @@ fn a_window_started_anew_opens_what_was_written_down_in_the_folder_it_was_of() {
         app.apply(Act::ToggleBookmark("C.md".into()), &egui::Context::default());
         let (recent, uri) = (app.core.ws.recent[0].clone(), app.uri_for(Path::new("C.md")));
         assert_eq!(app.core.marks(), [Path::new("C.md")]);
-        assert_eq!(app.try_quit(), Quit::Saved, "{:?}", app.shown_error());
+        assert_eq!(app.try_quit(), Loss::default(), "{:?}", app.shown_error());
         drop(app);
         w.point(&w.two);
         if !same_name {
@@ -221,7 +222,7 @@ fn a_folder_in_the_place_of_the_link_and_the_vault_the_link_led_to_are_two_vault
     assert_eq!((old_recent.clone(), old_uri.as_str()), (w.link.join(c), "notesvault://open?vault=Chosen&file=C&exact=C.md"));
     let tabs_of_one = tabs_of(&app);
     assert_eq!(tabs_of_one, (vec![PathBuf::from("A.md"), PathBuf::from("C.md")], 1));
-    assert_eq!(app.try_quit(), Quit::Saved, "{:?}", app.shown_error());
+    assert_eq!(app.try_quit(), Loss::default(), "{:?}", app.shown_error());
     drop(app);
 
     fs::remove_file(&w.link).unwrap();
@@ -276,7 +277,7 @@ fn a_folder_in_the_place_of_the_link_and_the_vault_the_link_led_to_are_two_vault
         go(&mut app, false, by_link, "from One again");
     }
     assert_eq!(tabs_of(&app), tabs_of_folder);
-    assert_eq!(app.try_quit(), Quit::Saved, "{:?}", app.shown_error());
+    assert_eq!(app.try_quit(), Loss::default(), "{:?}", app.shown_error());
     drop(app);
 
     // the settings as saved hold the tabs of both, each under its own path
@@ -319,7 +320,7 @@ fn a_folder_in_the_place_of_the_link_and_the_vault_the_link_led_to_are_two_vault
     assert!(app.switch_vault(w.one.clone()));
     *app.core.vault.watch_mut() = None;
     assert_eq!((tabs_of(&app), shown(&app)), (tabs_of_one.clone(), of_one.clone()));
-    assert_eq!(app.try_quit(), Quit::Saved, "{:?}", app.shown_error());
+    assert_eq!(app.try_quit(), Loss::default(), "{:?}", app.shown_error());
     drop(app);
     let mut app = w.start();
     assert_eq!((app.core.vault.root.clone(), tabs_of(&app), shown(&app)), (Some(w.one.clone()), tabs_of_one.clone(), of_one.clone()));
