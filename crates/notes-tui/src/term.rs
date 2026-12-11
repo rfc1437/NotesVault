@@ -319,8 +319,7 @@ pub(crate) fn begin<T>(vault: Option<PathBuf>, wake: fn(), enter: impl FnOnce() 
     use notes_core::vault::Effect;
     let vault = match vault {
         Some(d) if !d.is_dir() => return Err(io::Error::new(io::ErrorKind::NotFound, format!("“{}” is no folder", d.display()))),
-        // (a whole path as it is spelled: Windows would take a `..` out of it by the text alone,
-        // and what was kept under that spelling is found by it, `Core::aliases_of`)
+        // (a whole path as it is spelled: Windows would take a `..` out of it by the text alone)
         Some(d) if cfg!(windows) && d.is_absolute() => Some(d),
         Some(d) => Some(std::path::absolute(&d).unwrap_or(d)),
         None => None,

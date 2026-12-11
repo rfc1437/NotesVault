@@ -39,25 +39,10 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `439a298` | Quit: no kinds of hold, no second look on "Quit anyway", no frame check |
 | `7f03221` | A draft or snapshot that was written counts as a copy; that it is found again is not asked |
 | `5876af0` | Terminal: `r`/`o` answer the question about a file changed on disk without a frame check |
-| the one after | Terminal: file recovery restores and copies a snapshot without a frame check |
+| `0237a11` | Terminal: file recovery restores and copies a snapshot without a frame check |
+| the one after | Vault identity: no record of whose a path's data is, no own key for a folder in a link's place, nothing looked for under other spellings |
 
 ## Simplifications that trade a guarantee for less code
-
-### 1. Vault identity (audit no. 2)
-
-About 450 lines of code and 2,000 of tests.
-
-A vault is recognised as the same one across different spellings of its path: through
-symbolic links, aliases, and records that "bind" data (snapshots, sessions, grants) to a
-vault that was moved. Much of the test weight simulates a vault reached under two names at
-once.
-
-- Start in `crates/notes-core/src/vaults.rs`, `crates/notes-core/src/paths.rs` (`path_key`)
-  and `src/vaults.rs`.
-- Tests: `src/extras/review_tests/alias_identity.rs`, `recovery_identity.rs`,
-  `restore_binding.rs`, `settings_paths.rs`.
-- Question for the owner: is a vault opened through a symbolic link, or moved to another
-  folder, allowed to look like a new vault (no recent-files list, no snapshots carried over)?
 
 ### 2. Git (audit no. 6)
 

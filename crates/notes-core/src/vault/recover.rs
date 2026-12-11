@@ -44,11 +44,6 @@ fn file_holds(at: &Path, text: &[u8]) -> bool {
     crate::fs::open_regular(at, fs::OpenOptions::new().read(true), false).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok() && bytes == text
 }
 
-/// The folder of the snapshots of the vault kept under the path `root`.
-fn recovery_of(root: &Path) -> Option<PathBuf> {
-    crate::vaults::kept_of(root)
-}
-
 /// What came of keeping a snapshot that was asked for (`Vault::keep_snapshot`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keeping {
@@ -64,42 +59,8 @@ impl Vault {
     /// Where the snapshots of this vault are kept, in the app's data folder
     /// (`settings::data_dir`): named after the path the vault is kept under (`root`, the same
     /// for every spelling of its folder: `Core::vault_at`). Every snapshot is written here.
-    ///
-    /// Where what is kept under that path is another folder's (`foreign`: a link stood here
-    /// once, and its history is the history of the folder it led to), this vault keeps its
-    /// own under a name of its own, which no path has, and the other one's stays apart.
     pub fn recovery_dir(&self) -> Option<PathBuf> {
-        let root = self.root.as_ref()?;
-        if self.foreign() { recovery_of(&crate::vaults::own_key(root)) } else { recovery_of(root) }
-    }
-
-    /// Where snapshots of this vault are read from: its own folder (`recovery_dir`) first,
-    /// then those kept under another path that is, or was, a spelling of the vault's folder
-    /// (`set_aliases`). Those are listed and restored from, and stay as they are: nothing is
-    /// written into them, moved out of them or removed from them, so two histories of one
-    /// vault are both there, side by side, and neither takes the place of the other.
-    pub fn recovery_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = self.recovery_dir().into_iter().collect();
-        for dir in self.aliases.iter().filter_map(|a| recovery_of(a)) {
-            if !dirs.contains(&dir) {
-                dirs.push(dir);
-            }
-        }
-        dirs
-    }
-
-    /// The other paths what is kept of this vault's folder is found under (`Core::aliases_of`:
-    /// those written down as this folder's, and those that lead to it and are no other
-    /// folder's): what was kept under them is read with its own (`recovery_dirs`). Over when
-    /// another vault is opened (`reset`).
-    pub fn set_aliases(&mut self, aliases: Vec<PathBuf>) {
-        self.aliases = aliases;
-        self.snaps_made.set(self.snaps_made.get() + 1); // (what is shown of the snapshots is listed anew)
-    }
-
-    /// The paths `set_aliases` was told.
-    pub fn aliases(&self) -> &[PathBuf] {
-        &self.aliases
+        crate::vaults::kept_of(self.root.as_ref()?)
     }
 
     /// The folder of the snapshots of the note at `rel`.
@@ -237,8 +198,7 @@ impl Vault {
     fn snap_dirs(&self, rel: &Path) -> Vec<PathBuf> {
         let ((key, shortened), (old, cut)) = (snap_key(rel), short_key(legacy_name(rel)));
         let mut dirs = vec![];
-        // (the vault's own folder, then what was kept under other spellings of it: `recovery_dirs`)
-        for root in self.recovery_dirs() {
+        if let Some(root) = self.recovery_dir() {
             let own = root.join(&key);
             if !shortened || snap_said(&own).is_some_and(|b| b == path_bytes(rel)) {
                 dirs.push(own);
@@ -287,7 +247,7 @@ impl Vault {
     pub fn snapshot_files(&self) -> Vec<SnapEntry> {
         let shortened = |name: &str| name.len() > 200 && name.rsplit_once('~').is_some_and(|(_, n)| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit()));
         let mut files: Vec<SnapEntry> = vec![];
-        for e in self.recovery_dirs().into_iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
+        for e in self.recovery_dir().into_iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
             if !e.file_type().is_ok_and(|t| t.is_dir()) { continue; }
             let Ok(name) = e.file_name().into_string() else { continue };
             // a shortened name says nothing: the folder holds the path

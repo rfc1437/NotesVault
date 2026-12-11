@@ -830,7 +830,6 @@ impl App {
                 // the path as it is on disk, in the vault that holds it most closely: an inner
                 // vault before the one around it
                 let path = text_path(&r["recent:".len()..]).unwrap_or_default();
-                // (in the folder its vault was in when it was opened: `Core::recent_place`)
                 if let Some((folder, rel)) = self.core.recent_place(&path)
                     && (self.core.is_open(&folder) || self.switch_vault(folder)) {
                         acts.push(Act::Open(rel, false));
@@ -1161,7 +1160,7 @@ impl App {
     /// The entries of that menu: what `menu_command` is given for one (the path as it is on
     /// disk, `path_text`), and the name it is shown with.
     fn recent_items(&self) -> Vec<(String, String)> {
-        self.core.ws.recent.iter().filter(|p| self.core.recent_file(p).exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
+        self.core.ws.recent.iter().filter(|p| p.exists()).map(|p| (format!("recent:{}", path_text(p)), p.file_stem().unwrap_or_default().to_string_lossy().into_owned())).collect()
     }
 
     /// The pane or window that is drawn now, or, between frames, the one commands go to.

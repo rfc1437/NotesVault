@@ -190,24 +190,6 @@ fn frame(ctx: &egui::Context, events: Vec<egui::Event>, label: &str, draw: &mut 
     })
 }
 
-/// The data folder of the app is `data` while this lives (`settings::data_dir`: where the
-/// snapshots of the vaults are kept, and the records of whose they are), as it is the
-/// folder of the settings in the program: nothing of the test is kept with other tests'.
-pub(crate) struct DataIn;
-
-impl DataIn {
-    pub(crate) fn new(data: &Path) -> DataIn {
-        notes_core::test_hooks::DATA_DIR.set(Some(data.to_path_buf()));
-        DataIn
-    }
-}
-
-impl Drop for DataIn {
-    fn drop(&mut self) {
-        notes_core::test_hooks::DATA_DIR.set(None);
-    }
-}
-
 /// The selection of the file recovery as a click on a row of its list leaves it: the entry
 /// `id`, and the file of its snapshot of second `ts` (the first one listed where two
 /// histories of the vault hold one of that second). Where the list has no such snapshot,
@@ -350,7 +332,6 @@ mod quitting;
 mod restore_binding;
 // what was written down of a vault opened through a link is of the folder it was opened in
 #[cfg(unix)]
-mod alias_identity;
 // what git tells of the vault, in the file tree
 mod git_tree;
 #[test]
