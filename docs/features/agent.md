@@ -5,10 +5,10 @@ questions, edits notes, and runs Python on the vault for everything else. It tal
 at an endpoint **you** name, such as a local Ollama or llama.cpp server, or a hosted API.
 
 Until you set an endpoint there is no agent, and nothing of your vault is sent anywhere. With
-one set, nothing is sent before you send a message — with one exception that is off until
-you turn it on: [suggested commit messages](git.md#a-suggested-message), for which the
-changes of your notes are sent when the Git panel shows them. The agent is asked for those
-beside its session: nothing of it shows up in the conversation or counts to its context.
+one set, nothing is sent before you send a message or ask for a
+[suggested commit message](git.md#a-suggested-message), for which the changes of your
+notes are sent. The agent is asked for that beside its session: nothing of it shows up in
+the conversation or counts to its context.
 
 > [!note]
 > This page describes the window. In the terminal app the agent is a tab with a prompt for
@@ -29,7 +29,6 @@ Open **Settings → AI agent** (or run **Agent: Settings**).
 | Context size | How many tokens the model's context holds (32 000 where empty). The app goes by it for what the panel shows as used. It is never sent. Picking a model from the list fills it in where the endpoint tells it |
 | Summarise after | How many tokens a conversation may fill before its older turns are [summarised](#long-conversations). Four fifths of the context size where empty |
 | Reasoning effort | **Default** sends nothing about it. **Low**, **Medium**, **High** and **Extra high** ask the model to reason that much, in the way the kind of endpoint takes it. Which levels a server knows is the server's: one it does not know it refuses, and the session says so (some know *Extra high* and no *High*) |
-| Suggest commit messages | Off unless you turn it on. On: whenever the Git panel shows changes and no message is typed, the changed files and their diffs are sent to the endpoint for a one-line [commit message](git.md#a-suggested-message). Off: only when you run **Git: Suggest commit message** |
 | Test connection | Asks the model to call a tool, with the settings as they stand: it tells whether the address answers, the key and the model are accepted, and the model can call tools, which the agent needs |
 | Always allowed in this vault | The kinds of change you allowed for good (see below), each with **Take back** |
 

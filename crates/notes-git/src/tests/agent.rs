@@ -1363,7 +1363,7 @@ fn a_reading_that_fails_in_passing_keeps_what_was_known() {
         readable(0o000);
         crate::repo::PASSING.lock().unwrap().push(notes_core::vaults::real(&dir).unwrap());
         go.send(()).unwrap();
-        while app.git().readings <= read || app.git().suggest.reading.is_some() {
+        while app.git().readings <= read {
             app.woken();
             app.frame_at(start);
         }
@@ -1391,11 +1391,6 @@ fn a_reading_that_fails_in_passing_keeps_what_was_known() {
     app.reread();
 
     // failing again and again, it is told as what it is — and a command says why not
-    // (no reading is on its way that would come in between, and go well)
-    while app.git().suggest.reading.is_some() {
-        app.woken();
-        app.frame_at(start);
-    }
     // (the third in a row, `READ_TRIES`; the two before it leave what was known)
     for _ in 0..2 {
         failing(&mut app);

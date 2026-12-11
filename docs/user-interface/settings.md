@@ -80,10 +80,6 @@ snapshots themselves. See [File recovery](../features/file-recovery.md).
 
 The endpoint the [agent](../features/agent.md) talks to, its key and model, and what it is
 always allowed to change in this vault. The page is described [there](../features/agent.md#set-it-up).
-**Suggest commit messages** (off unless you turn it on) lets the agent be asked for a
-[commit message](../features/git.md#a-suggested-message) whenever the Git panel shows
-changes and no message is typed: the changed files and their diffs are sent to the endpoint
-for it.
 Empty **Base URL**: there is no agent.
 
 ## Git
@@ -93,7 +89,6 @@ Empty **Base URL**: there is no agent.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Show changes side by side | off | A [diff tab](../features/git.md#the-changes-of-a-file) shows what was beside what is, in two columns. |
-| Suggest commit messages | off | The same switch as on the page **AI agent**. |
 | Stored sign-ins | none | The hosts a [sign-in](../features/git.md#sign-in) at a git remote is kept for. **Forget** removes one. |
 
 See [Git](../features/git.md#settings).

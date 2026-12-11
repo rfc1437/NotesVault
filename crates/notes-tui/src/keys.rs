@@ -535,6 +535,7 @@ pub static KEYS: &[Bind] = &[
     b(R, Enter, NONE, Act::Enter, "Open the entry (a tag: search for it)"),
     ch(R, 't', Act::EnterNewTab, "Open the note in a new tab"),
     ch(R, 'c', Act::GitCommit, "Git: commit all changes (asks for the message)"),
+    ch(R, 's', Act::Cmd(Command::GitSuggest), "Git: suggest a commit message (asks the agent)"),
     ch(R, 'r', Act::GitResolve, "Git: mark the file selected as resolved"),
     ch(R, 'A', Act::GitAbort, "Git: abort the merge (asks first)"),
     ch(R, 'a', Act::Cmd(Command::GitConflictChat), "Git: let the agent help with the conflicts"),

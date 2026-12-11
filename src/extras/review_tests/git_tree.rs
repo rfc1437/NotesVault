@@ -92,10 +92,8 @@ fn read(dir: &Path) -> (App, notes_git::test_hooks::Woken) {
     (app, woken)
 }
 
-/// A turn of the core, as a frame begins with one: the panel's wish for a suggestion is
-/// said first.
+/// A turn of the core, as a frame begins with one.
 fn frame(app: &mut App) {
-    app.git_wish();
     app.core_call(|c, d| ((), c.tick(Instant::now(), d)), None);
 }
 
@@ -1028,9 +1026,6 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     assert!(click_label(&ctx, "Show changes side by side", |ui| app.git_settings_ui(ui, &p, &mut acts)));
     assert!(matches!(&acts[..], [Act::Cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(true)))]));
     acts.clear();
-    assert!(click_label(&ctx, "Suggest commit messages", |ui| app.git_settings_ui(ui, &p, &mut acts)));
-    assert!(matches!(&acts[..], [Act::Cmd(Command::SetPref(notes_core::settings::Pref::GitSuggest(true)))]));
-    acts.clear();
     assert!(click_label(&ctx, "Forget", |ui| app.git_settings_ui(ui, &p, &mut acts)));
     assert!(matches!(&acts[..], [Act::Cmd(Command::GitSignOut { host: Some(at) })] if *at == host));
     acts.drain(..).for_each(|act| app.apply(act, &ctx));
@@ -1043,16 +1038,15 @@ fn a_remote_that_asks_who_is_there_is_signed_in_at() {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// The agent suggests a message for the next commit in the Git panel: where the user set
-/// that up, the panel is in sight with changes and nothing is typed. The message stands in
-/// the field, to be changed like any other, and is committed only by the commit. What
-/// the user typed is never replaced: a suggestion that comes after it is let go. Asked for
-/// from the palette, it replaces an empty field or the last suggestion as it came.
+/// The agent suggests a message for the next commit when the user asks for one: by the
+/// command of the palette, or by the button in the Git panel, which is that command. The
+/// message stands in the field, to be changed like any other, and is committed only by the
+/// commit. What the user typed is never replaced: a suggestion that comes after it is let
+/// go. Nothing is asked unasked.
 #[test]
 fn a_commit_message_is_suggested_in_the_git_panel() {
     use notes_agent::stub::{Reply, Stub, openai};
     use notes_core::git::Outcome;
-    use notes_core::settings::Pref;
     use notes_git::test_hooks::known;
     let root = notes_core::test_hooks::temp_dir().join(format!("nv-review-git-suggest-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -1063,7 +1057,7 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     known(&vault.0);
     commit(&vault.0);
     fs::write(vault.0.join("Welcome.md"), "welcome, and pears\n").unwrap();
-    let stub = Stub::start(["\"Add pears to the welcome.\"", "Come too late", "Asked for now", "Asked for again", "For the changes after those", "Asked for after it was typed at", "Asked for with the panel closed", "Come while the panel was closed", "For the notes as they are now"].map(|text| Reply::Json(200, openai::whole(text))).into());
+    let stub = Stub::start(["\"Add pears to the welcome.\"", "Come too late", "Asked for again"].map(|text| Reply::Json(200, openai::whole(text))).into());
     let (mut app, woken) = read(&vault.0);
     let endpoint = notes_agent::Endpoint { kind: notes_agent::Kind::OpenAi, base_url: format!("{}/v1", stub.url), model: "stub-model".into(), ..Default::default() };
     notes_agent::agent_mut(&mut app.core).unwrap().configure(endpoint, "sk-test".into());
@@ -1084,121 +1078,54 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     let suggested = |app: &mut App, n: u64| until(app, &|app| app.core.git_suggestion().is_some_and(|told| told.text.as_ref().is_some_and(|(at, _)| *at == n)));
     assert!(commands().iter().any(|(name, _, _)| *name == "Git: Suggest commit message"));
 
-    // not set up to ask unasked: the panel asks nothing
+    // not asked for: the panel asks nothing
     (app.right, app.right_view) = (true, RightView::Git);
     frame(&mut app);
     assert!(!texts(&mut app).iter().any(|t| t.starts_with("Suggest")) && stub.asked().is_empty());
-    app.apply(Act::Cmd(Command::SetPref(Pref::GitSuggest(true))), &ctx);
+    // the button beside “Commit” is the command (an icon: found by where it is drawn)
+    let at = |app: &mut App, events: Vec<egui::Event>, acts: &mut Vec<Act>| super::frame(&ctx, events, "Commit", &mut |ui| app.git_view(ui, &p, acts)).unwrap();
+    let commit = at(&mut app, vec![], &mut vec![]);
+    let mut acts = vec![];
+    for dx in (30..160).step_by(6) {
+        let pos = commit + Vec2::new(dx as f32, 0.0);
+        at(&mut app, vec![egui::Event::PointerMoved(pos)], &mut acts);
+        for pressed in [true, false] {
+            at(&mut app, vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }], &mut acts);
+        }
+        if !acts.is_empty() {
+            break;
+        }
+    }
+    assert!(matches!(&acts[..], [Act::Cmd(Command::GitSuggest)]), "the button is not found beside “Commit”");
+    acts.into_iter().for_each(|act| app.apply(act, &ctx));
     frame(&mut app);
     assert!(texts(&mut app).contains(&"Suggesting a commit message…".to_string()));
     suggested(&mut app, 1);
     let shown = texts(&mut app);
     assert!(shown.contains(&"Add pears to the welcome".to_string()) && shown.contains(&"Suggested by the agent: change it as you like.".to_string()), "{shown:?}");
-    assert_eq!((app.git_ui.message.as_str(), app.git_ui.touched), ("Add pears to the welcome", false));
+    assert_eq!(app.git_ui.message, "Add pears to the welcome");
     let sent = stub.asked()[0].body.to_string();
     assert!(sent.contains("M Welcome.md") && sent.contains("+welcome, and pears"), "{sent}");
-    // (shown again and again: not asked again)
+    // (shown again and again, the notes changed and read: not asked again)
+    fs::write(vault.0.join("Welcome.md"), "welcome, pears and quinces\n").unwrap();
     for _ in 0..3 {
+        frame(&mut app);
         texts(&mut app);
     }
     assert_eq!(stub.asked().len(), 1);
 
-    // changed by the user: theirs from then on — a suggestion that comes after is let go
-    (app.git_ui.message, app.git_ui.touched) = ("Add pears, as I say it".into(), true);
+    // changed by the user: theirs — a suggestion that comes after is let go
+    app.git_ui.message = "Add pears, as I say it".into();
     app.apply(Act::Cmd(Command::GitSuggest), &ctx);
     suggested(&mut app, 2);
     let shown = texts(&mut app);
     assert!(app.git_ui.message == "Add pears, as I say it" && !shown.iter().any(|t| t == "Come too late" || t.starts_with("Suggested by")), "{shown:?}");
-    // an empty field, asked for from the palette: put there; and again, in its place
+    // an empty field, asked for again: put there
     app.git_ui.message.clear();
-    texts(&mut app);
-    assert_eq!(stub.asked().len(), 2, "nothing is asked unasked once the user typed");
-    for (n, text) in [(3, "Asked for now"), (4, "Asked for again")] {
-        app.apply(Act::Cmd(Command::GitSuggest), &ctx);
-        suggested(&mut app, n);
-        texts(&mut app);
-        assert_eq!(app.git_ui.message, text);
-    }
-
-    // the field holds the suggestion as it came, and the changes are others by now:
-    // another one takes its place
-    let refresh = |app: &mut App| {
-        let mut git = app.core.git.take().unwrap();
-        git.refresh(&app.core);
-        app.core.git = Some(git);
-    };
-    // frames in which the panel is in sight, until the suggestion number `n` is there
-    let shown_until = |app: &mut App, n: u64| {
-        while !app.core.git_suggestion().is_some_and(|told| told.text.as_ref().is_some_and(|(at, _)| *at == n)) {
-            painted(|ui| app.git_view(ui, &p, &mut vec![]));
-            woken.wait();
-            frame(app);
-        }
-        painted(|ui| app.git_view(ui, &p, &mut vec![]));
-    };
-    fs::write(vault.0.join("Welcome.md"), "welcome, pears and quinces\n").unwrap();
-    refresh(&mut app);
-    shown_until(&mut app, 5);
-    assert_eq!((app.git_ui.message.as_str(), stub.asked().len()), ("For the changes after those", 5));
-    assert!(stub.asked()[4].body.to_string().contains("pears and quinces"));
-
-    // Typed at while the changes are being said for another: the panel wants none any
-    // more, and the first turn after that — the one the worker wakes the app for — sends
-    // nothing. Emptied again, the field stays as the user left it.
-    fs::write(vault.0.join("Welcome.md"), "welcome, pears, quinces and plums\n").unwrap();
-    let (reached, go) = notes_git::test_hooks::held_at(&vault.0, "describe");
-    refresh(&mut app);
-    until(&mut app, &|app| app.core.git_suggestion().is_some_and(|told| told.asking));
-    reached.recv().unwrap();
-    assert!(click_label(&ctx, "For the changes after those", |ui| app.git_view(ui, &p, &mut vec![])), "the field has the keys");
-    let input = egui::RawInput { focused: true, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), events: vec![egui::Event::Text(" and".into())], ..Default::default() };
-    let mut out = ctx.run_ui(input, |ui| app.git_view(ui, &p, &mut vec![]));
-    out.textures_delta.clear();
-    assert!(app.git_ui.message.contains(" and") && app.git_ui.touched, "{}", app.git_ui.message);
-    app.git_ui.message.clear();
-    go.send(()).unwrap();
-    woken.wait();
-    frame(&mut app);
-    texts(&mut app);
-    assert!(app.git_ui.message.is_empty() && !app.core.git_suggestion().is_some_and(|told| told.asking));
-    // (what the user asks for after it is the next thing the agent hears of)
     app.apply(Act::Cmd(Command::GitSuggest), &ctx);
-    suggested(&mut app, 6);
+    suggested(&mut app, 3);
     texts(&mut app);
-    assert_eq!((app.git_ui.message.as_str(), stub.asked().len()), ("Asked for after it was typed at", 6));
-
-    // The same where the panel is closed while the changes are being said for it.
-    fs::write(vault.0.join("Welcome.md"), "welcome, pears, quinces, plums and figs\n").unwrap();
-    let (reached, go) = notes_git::test_hooks::held_at(&vault.0, "describe");
-    refresh(&mut app);
-    until(&mut app, &|app| app.core.git_suggestion().is_some_and(|told| told.asking));
-    reached.recv().unwrap();
-    app.right = false;
-    go.send(()).unwrap();
-    woken.wait();
-    frame(&mut app);
-    assert!(!app.core.git_suggestion().is_some_and(|told| told.asking));
-    app.apply(Act::Cmd(Command::GitSuggest), &ctx);
-    suggested(&mut app, 7);
-    app.right = true;
-    texts(&mut app);
-    assert_eq!((app.git_ui.message.as_str(), stub.asked().len()), ("Asked for with the panel closed", 7));
-
-    // An answer that comes while the panel is closed, and the notes change before it is
-    // opened again: that answer was for other changes, and is not put into the field.
-    app.right = false;
-    frame(&mut app);
-    app.apply(Act::Cmd(Command::GitSuggest), &ctx);
-    suggested(&mut app, 8);
-    fs::write(vault.0.join("Welcome.md"), "welcome, to all the fruit\n").unwrap();
-    refresh(&mut app);
-    app.right = true;
-    texts(&mut app);
-    assert_eq!(app.git_ui.message, "Asked for with the panel closed");
-    shown_until(&mut app, 9);
-    assert_eq!((app.git_ui.message.as_str(), stub.asked().len()), ("For the notes as they are now", 9));
-    assert!(stub.asked()[8].body.to_string().contains("to all the fruit"));
-    app.git_ui.message = "Asked for again".into();
+    assert_eq!((app.git_ui.message.as_str(), stub.asked().len()), ("Asked for again", 3));
 
     // committed by the commit, and by nothing else; the next message is nobody's again
     let acts = click(&mut app, "Commit");
@@ -1206,7 +1133,7 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     acts.into_iter().for_each(|act| app.apply(act, &ctx));
     until(&mut app, &|app| app.core.git_doing().is_none() && app.core.git_outcome().is_some_and(|(_, outcome)| matches!(outcome, Outcome::Committed { .. })));
     texts(&mut app);
-    assert!(app.git_ui.message.is_empty() && app.git_ui.suggested.is_none() && !app.git_ui.touched && app.error.is_none());
+    assert!(app.git_ui.message.is_empty() && app.git_ui.suggested.is_none() && app.error.is_none());
 
     // a message is for the repository of its vault: typed or suggested, it is gone with
     // another vault
@@ -1215,9 +1142,9 @@ fn a_commit_message_is_suggested_in_the_git_panel() {
     fs::write(other.join("Note.md"), "n\n").unwrap();
     for suggested in [false, true] {
         app.git_ui.message = "A message for the vault that is left".into();
-        (app.git_ui.suggested, app.git_ui.touched) = (suggested.then(|| app.git_ui.message.clone()), !suggested);
+        app.git_ui.suggested = suggested.then(|| app.git_ui.message.clone());
         app.open_vault(if suggested { vault.0.clone() } else { other.clone() });
-        assert!(app.git_ui.message.is_empty() && app.git_ui.suggested.is_none() && !app.git_ui.touched, "suggested: {suggested}");
+        assert!(app.git_ui.message.is_empty() && app.git_ui.suggested.is_none(), "suggested: {suggested}");
     }
     drop(app);
     let _ = fs::remove_dir_all(&root);

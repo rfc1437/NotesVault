@@ -1136,17 +1136,11 @@ pub trait Host: std::any::Any {
     fn pull(&mut self, core: &Core);
     /// Give up what is being fetched or sent, as soon as git can be told.
     fn cancel(&mut self, core: &Core);
-    /// Have the agent suggest a message for the next commit (`Suggestion`): it is told the
-    /// changed files of the vault and what changed in them, up to a bound, and asked for
-    /// one line. Asked only where the changes are others than those it was last asked
-    /// for, unless `anew` (the user asks now). Not while a merge is going on, which has
-    /// git's message. Silent where it comes to nothing.
-    fn suggest(&mut self, core: &Core, anew: bool);
-    /// No suggestion is wanted unasked any more (the panel is out of sight, something was
-    /// typed): taken back at once — what was on its way for it is not sent to the agent,
-    /// and an answer to it is told to nobody. (`suggest`, unasked, is the wish; it is said
-    /// with every frame it holds, and this the moment it does not.)
-    fn unwanted(&mut self);
+    /// Have the agent suggest a message for the next commit (`Suggestion`), as the user
+    /// asks now: it is told the changed files of the vault and what changed in them, up
+    /// to a bound, and asked for one line. Not while a merge is going on, which has git's
+    /// message. Silent where it comes to nothing.
+    fn suggest(&mut self, core: &Core);
     /// The message that is suggested, and whether one is being asked for.
     fn suggestion(&self) -> Option<&Suggestion>;
     /// Keep `user` and `secret` as what signs in at the remote at `host` (as
@@ -1371,22 +1365,6 @@ impl Core {
     /// refused it when it was last offered. Never what signs in.
     pub fn git_signins(&self) -> Vec<(String, bool)> {
         self.stored.git_signins.iter().map(|(host, refused)| (host.clone(), *refused)).collect()
-    }
-
-    /// The Git panel is in sight with changes to commit and nothing typed for them: where
-    /// the user set it up so (`Settings::git_suggest`), the agent is asked for a message.
-    /// Called by a frontend with every such frame; asked once for the same changes.
-    pub fn git_suggest_due(&mut self) {
-        if self.stored.git_suggest {
-            self.with_git(|git, c| git.suggest(c, false));
-        }
-    }
-
-    /// The Git panel wants no suggestion any more: it is out of sight, or the user typed
-    /// (`Host::unwanted`). Called by a frontend with every frame in which
-    /// `git_suggest_due` is not.
-    pub fn git_suggest_over(&mut self) {
-        self.with_git(|git, _| git.unwanted());
     }
 
     /// Read `query` of the repository for the agent (`Host::read`).

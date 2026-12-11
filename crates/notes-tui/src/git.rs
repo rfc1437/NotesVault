@@ -270,7 +270,7 @@ impl App {
                         said.push((Tone::Muted, tr("Suggesting a commit message…").to_string()));
                     } else if !self.git_message.is_empty() && Some(&self.git_message) == self.git_suggested.as_ref() {
                         said.push((Tone::Muted, format!("{} {}", tr("Suggested:"), self.git_message)));
-                    } else if told.no_agent && self.core.stored.git_suggest && self.git_message.is_empty() {
+                    } else if told.no_agent && self.git_message.is_empty() {
                         said.push((Tone::Muted, tr("Commit messages are suggested once the agent is set up.").to_string()));
                     }
                 }

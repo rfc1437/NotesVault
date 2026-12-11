@@ -634,7 +634,7 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         ("Smart dashes", on(s.smart_dashes), set(Pref::SmartDashes(!s.smart_dashes))),
         ("Text Replacement", on(s.text_replace), set(Pref::TextReplace(!s.text_replace))),
         ("Git: Show changes side by side", on(s.diff_split), set(Pref::DiffSplit(!s.diff_split))),
-        ("Git: Suggest commit messages", on(s.git_suggest), set(Pref::GitSuggest(!s.git_suggest))),
+
         ("Language", notes_core::i18n::LANGUAGES[notes_core::i18n::lang()].to_string(), Act::Palette(PKind::Language)),
     ];
     // (the folders for templates, attachments and unique notes are each vault's own)

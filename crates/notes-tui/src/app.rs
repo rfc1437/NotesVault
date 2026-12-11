@@ -247,10 +247,6 @@ pub struct App {
     /// nothing of it), and the last suggestion that was taken in, by its number
     pub git_suggested: Option<String>,
     pub git_suggestion: u64,
-    /// how often the user changed the message (in its prompt), and how often they had when
-    /// a suggestion was last asked for: one that comes after another change is let go
-    pub git_edits: u64,
-    pub git_asked_at: u64,
     /// a remote asked who is there while a prompt or a picker was open: the user is asked
     /// to sign in at this host once that is closed (nothing typed there is taken away)
     pub git_sign_in_due: Option<String>,
@@ -358,8 +354,6 @@ impl App {
             git_seen: 0,
             git_suggested: None,
             git_suggestion: 0,
-            git_edits: 0,
-            git_asked_at: 0,
             git_sign_in_due: None,
             git_problem_due: None,
             git_conflicts_due: false,
@@ -1032,9 +1026,6 @@ impl App {
             Some(Overlay::Prompt(p)) => {
                 if f(&mut p.field) {
                     p.error = None;
-                    // (every change of a commit message counts, also one that is taken
-                    // back: a suggestion asked for before it is not taken after it)
-                    self.git_edits += u64::from(p.ask == Ask::GitCommit);
                 }
             }
             Some(_) => {}
@@ -2041,9 +2032,6 @@ impl App {
         let p = p.clone();
         match a {
             Act::Escape => {
-                // (a commit message that was typed at and let go: changed by the user all
-                // the same — a suggestion asked for before that is not taken after it)
-                self.git_edits += u64::from(p.ask == Ask::GitCommit && p.field.text != self.git_message);
                 self.overlay = None;
             }
             Act::Enter => {
@@ -2078,7 +2066,6 @@ impl App {
                     // (one thing at a time: what is typed stays in the prompt until it can be taken)
                     Ask::GitCommit | Ask::GitEmail(_) | Ask::GitRemote if self.core.git_doing().is_some() => Err(tr("Something else is being done with the repository. Try again when it is finished.").to_string()),
                     Ask::GitCommit => {
-                        self.git_edits += u64::from(self.git_message != text);
                         self.git_message = text.clone();
                         Ok(self.core.run(Command::GitCommit { message: text }, &mut self.docs))
                     }
@@ -2396,20 +2383,6 @@ impl App {
         if self.clock_seen().is_some_and(|s| s.due()) {
             self.dirty = true;
         }
-        // A message for the next commit, as the agent suggests it: wanted while the
-        // Git panel is in sight with no message kept (and the user set it up so: the core
-        // looks at that), and not while the prompt for the message is open, where they
-        // may be typing. Said before the core's turn, so that the first turn after the
-        // wish is over knows it, and sends nothing for it.
-        let typing = matches!(&self.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit, .. })));
-        // (wanted also while the message kept is the last suggestion as it came: another
-        // is suggested where the changes are others by now)
-        let unchanged = Some(&self.git_message) == self.git_suggested.as_ref();
-        if self.right && self.right_view == RightView::Git && (self.git_message.is_empty() || unchanged) && !typing {
-            self.core.git_suggest_due();
-        } else {
-            self.core.git_suggest_over();
-        }
         let fx = self.core.tick(now, &mut self.docs);
         self.take_in(fx);
         // what became of the last thing that changed the repository, taken in once
@@ -2423,15 +2396,10 @@ impl App {
         let told = self.core.git_suggestion().cloned().unwrap_or_default();
         if let Some((n, text)) = told.text.filter(|(n, _)| *n != self.git_suggestion) {
             self.git_suggestion = n;
-            // (not where the user changed the message since it was asked for, whatever
-            // is kept of it by now)
-            if !typing && self.git_edits == self.git_asked_at && (self.git_message.is_empty() || unchanged) {
+            if !typing && (self.git_message.is_empty() || unchanged) {
                 (self.git_message, self.git_suggested) = (text.clone(), Some(text));
                 self.dirty = true;
             }
-        }
-        if !told.asking {
-            self.git_asked_at = self.git_edits;
         }
         if self.overlay.is_none()
             && let Some(host) = self.git_sign_in_due.take()
@@ -2644,7 +2612,7 @@ impl App {
                         self.overlay = None;
                     }
                     // (the message that was typed or suggested was for its repository)
-                    (self.git_message, self.git_suggested, self.git_asked_at) = (String::new(), None, self.git_edits);
+                    (self.git_message, self.git_suggested) = (String::new(), None);
                     if matches!(&self.overlay, Some(Overlay::Prompt(Prompt { ask: Ask::GitCommit | Ask::GitName | Ask::GitEmail(_) | Ask::GitRemote | Ask::GitUser(_) | Ask::GitSecret { .. }, .. }))) {
                         self.overlay = None;
                     }

@@ -113,8 +113,8 @@ names the pages with the details.
   a vault that has none.
 - Fetch, pull and push over `https://` or SSH from the Git panel, with progress and cancel; a push
   the remote does not take offers the pull that comes first.
-- Let the agent suggest the commit message from the changes (on request, or by itself
-  where you turn that on); it stays yours to edit.
+- Let the agent suggest the commit message from the changes, when you ask for one (a
+  button in the Git panel, or the command); it stays yours to edit.
 - When git cannot do something, a dialog says what and why, and **Start chat** asks the
   agent about it in a new session. The agent has git tools of its own: it reads status,
   diffs, history and the sides of a conflict without asking, and asks before it commits,
@@ -137,8 +137,7 @@ names the pages with the details.
 - A diff tab shows what changed in a file, against the last commit or in one commit, line
   by line in one column or side by side.
 - Every git action is in the command palette (**Git: …**), and the settings have a page
-  **Git**: the diff layout, suggested commit messages, and the stored sign-ins with
-  **Forget**.
+  **Git**: the diff layout and the stored sign-ins with **Forget**.
 
 ![The Git panel beside the changes of a note](docs/images/git-diff.png)
 

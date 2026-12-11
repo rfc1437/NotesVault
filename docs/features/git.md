@@ -129,17 +129,13 @@ While a merge is in progress, the commit [concludes it](#conclude-the-merge).
 
 ### A suggested message
 
-The [agent](agent.md) can suggest the message. Run **Git: Suggest commit message** from the
-command palette, or turn on **Suggest commit messages** in the [settings](#settings) (on
-the pages **Git** and **AI agent**; it is the same switch) to have one suggested by itself whenever the Git panel shows changes and the message field is
-empty.
+The [agent](agent.md) can suggest the message, when you ask for one: click the agent
+button beside **Commit** in the Git panel (in the terminal: `s` in the Git panel), or run
+**Git: Suggest commit message** from the command palette. Nothing is suggested unasked.
 
 The suggestion is put into the message field like text you typed: change it, replace it, or
-commit with it. It is never committed by itself, and what you typed is never replaced: a
-suggestion that arrives after you changed the field is dropped, also when you emptied the
-field again. It replaces only an empty field or an earlier suggestion you did not change;
-while such an unchanged suggestion stands there and you go on editing notes, a new one
-takes its place.
+commit with it. It is never committed by itself, and what you typed is never replaced: it
+is put only into an empty field, or in place of an earlier suggestion you did not change.
 
 The message field belongs to the vault: when you open another vault, what was typed or
 suggested for the last one is cleared, since it was a message for another repository. While the agent
@@ -159,28 +155,11 @@ folder of a larger repository, only commits that changed the vault lend their fi
 nothing of the projects beside it is sent. Nothing of it becomes part of the agent's
 session.
 
-What was gathered is sent only while it is still wanted and still true. It is dropped
-at once — and an answer that is already on its way is ignored — as soon as you turn the
-setting off, close the Git panel or switch it to another view, type in the message field,
-open another vault, or start a commit, merge, pull or abort; and as soon as a change in the
-vault is noticed or the repository is read again, since the gathered diffs may no longer be
-what is on disk. After that the app starts over for things as they are: by itself if the
-setting is on and the panel still shows an untouched message field, and once more if you
-asked with **Git: Suggest commit message** (if that second try is overtaken too, ask
-again).
-
-By itself the app waits for quiet: while files in the vault keep changing (a program
-that writes a log there, say), nothing is gathered or sent until no change was noticed
-for a moment; then the changes are sent once. Changes the agent has answered for are not
-sent again by themselves: when you close the Git panel and come back to the same changes,
-the suggestion it gave is shown again without a new request. Only a request that was
-dropped before its answer came is made again when you come back.
-
-With the setting **off** (as it is until you turn it on) this happens only when you run
-**Git: Suggest commit message**. With it **on** it happens without your asking, each time
-the set of changes is another one — not on every refresh of the same changes — while the
-panel is shown with an empty message field. Nothing is suggested while a merge is in
-progress: a merge has git's own message.
+The suggestion is for the changes as they were when you asked. If you edit notes while
+the agent is asked, ask again for a message that covers them. What is on its way is
+dropped when you open another vault or start a commit, merge, pull or push, and when you
+ask again. Nothing is suggested while a merge is in progress: a merge has git's own
+message.
 
 ### Your name and e-mail address
 
@@ -742,7 +721,7 @@ The page **Git** of the [settings](../user-interface/settings.md#git):
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Show changes side by side | off | A [diff tab](#the-changes-of-a-file) shows what was beside what is, in two columns. Off: one column. The same as **Side by side** / **One column** in a diff tab |
-| Suggest commit messages | off | The agent is asked for a [commit message](#a-suggested-message) whenever the Git panel shows changes and no message is typed: the changed files and their diffs are sent to its endpoint. Off: only when you run **Git: Suggest commit message** |
+
 | Stored sign-ins | none | The hosts a [sign-in](#sign-in) is kept for (never the name or the password), and whether the remote refused it when it was last offered. **Forget** removes the sign-in of that host from the password store; the remote asks again the next time |
 
 **Forget** needs an open vault, and waits its turn like every git action: while something
@@ -757,7 +736,7 @@ else is being done with the repository, the app says so and you select it again 
 | Git: Toggle changes side by side, Git: Open the file of these changes | In a diff tab: its two buttons |
 | Git: Show file history, Git: Show more of the file history | Opens the [History panel](#the-history-of-a-file); reads on while there is more |
 | Git: Commit… | Opens the Git panel with the cursor in the message ([Commit](#commit)) |
-| Git: Suggest commit message | Asks the agent for [a message](#a-suggested-message) now |
+| Git: Suggest commit message | Asks the agent for [a message](#a-suggested-message) |
 | Git: Initialise repository | [Starts a repository](#start-a-repository) in a vault that has none |
 | Git: Set remote… | Asks for [the remote's address](#the-remote) |
 | Git: Fetch, Git: Pull, Git: Push, Git: Cancel | [Fetch, pull and push](#fetch-pull-and-push), and give up what is being fetched or sent |
@@ -801,8 +780,8 @@ by side needs a terminal at least 100 columns wide for the tab, and a narrower o
 column. Long lines are wrapped, as everywhere in the terminal. Where colours are switched off
 (`NO_COLOR`), the letter of the table stands after the name in the file list and the
 bookmarks instead: `Plan M`. In the Git panel the letter always stands before the name.
-The settings list (**Open settings**) has the same three settings as the page **Git**:
-**Git: Show changes side by side**, **Git: Suggest commit messages**, and a **Git: Forget
+The settings list (**Open settings**) has the same settings as the page **Git**:
+**Git: Show changes side by side**, and a **Git: Forget
 the sign-in** for each host a sign-in is kept for. A vault's
 [own sign-in](#a-sign-in-for-one-vault) is in its preferences: **Vault preferences…**, or
 **Preferences…: name** in **Manage vaults**, has **Git: Sign in for this vault…** and, once

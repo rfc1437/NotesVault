@@ -89,8 +89,6 @@ pub struct Git {
     keeping_elsewhere: bool,
     /// how often the repository was read
     readings: u64,
-    /// how often it was asked to be read: the number of the last reading asked for
-    asked_readings: u64,
     /// what the tools of the agent asked to be read (`Host::read`): the tickets that are
     /// not answered yet, the answers that are not taken yet, and the last ticket given
     reads: Vec<(u64, work::Cancel)>,
@@ -125,68 +123,26 @@ pub struct Git {
     unasked: Vec<u64>,
 }
 
-/// A commit message the agent suggests, on its way: the changes are said on the worker's
-/// thread (`suggest::describe`), the agent is asked on a thread of its own
-/// (`agent::Host::ask_once`), and what it answers is put before the frontend (`told`).
-///
-/// The changed notes are sent to the agent's endpoint for it, so nothing that was prepared
-/// may outlive what it was prepared for. One rule says when that is: `generation`. It moves
-/// on whenever something is seen or asked for that could make what was said of the changes
-/// untrue, or unwanted (`Git::moved`). Every piece of work — the changes being said, said
-/// and waiting to be sent, a question at the agent — is of the generation it was begun in
-/// (`Work`), and is sent or told only while that is the one there is; else it is let go.
-/// What the user asked for themselves is then begun once more, for things as they are.
+/// A commit message the agent suggests, on its way: asked for by the user (the command),
+/// the changes are said on the worker's thread (`suggest::describe`), the agent is asked
+/// on a thread of its own (`agent::Host::ask_once`), and what it answers is put before the
+/// frontend (`told`).
+// ponytail: the answer is for the changes as they were when the user asked; it is let go
+// only where the vault is left or git begins something (`Git::drop_suggestion`)
 #[derive(Default)]
 struct Suggest {
     told: notes_core::git::Suggestion,
-    generation: u64,
     /// which request for the changes the worker is at: an earlier one's answer is not taken
     serial: u64,
+    /// the user asked, and the changes are not being said yet
+    asked: bool,
     /// the changes are being said
-    describing: Option<Work>,
+    describing: bool,
     /// the changes as they were said, to ask the agent for with the next frame (or once
     /// it is ready: its key may be being read)
-    described: Option<(suggest::Described, Work)>,
-    /// the question the agent has not answered yet: (its ticket, the changes it is asked
-    /// for — `suggest::Described::signature` —, what it is for)
-    ticket: Option<(u64, u64, Work)>,
-    /// the changes the agent last answered for, and what it suggested (the suggestion as
-    /// it was told, with its number; none: it failed, or said nothing to keep). The same
-    /// changes are not sent again unasked, however often they are said: what it
-    /// suggested for them is told again. A question that was let go before its answer
-    /// came is not this: its changes are asked for again where a suggestion is wanted.
-    answered: Option<(u64, Option<(u64, String)>)>,
-    /// the generation the changes were last said for unasked: said again only for another
-    auto: Option<u64>,
-    /// the user asked for a suggestion (the command), which is not begun yet: (it is a
-    /// second try, after the first was overtaken — there is no third)
-    explicit: Option<bool>,
-    /// a frontend wants a suggestion unasked: its panel is in sight with nothing of the
-    /// user's in the message field. Said with every such frame (`Host::suggest`), and
-    /// taken back the moment it is no longer so (`Host::unwanted`).
-    wanted: bool,
-    /// what was last seen of what moves the generation: the setting, what git is doing
-    setting: bool,
-    doing: Option<Doing>,
-    /// the repository is to be read, and that reading (the last that was asked for:
-    /// `Git::asked_readings`) has not come yet: the changes are not said meanwhile (it
-    /// would be of a state that is known to be over)
-    reading: Option<u64>,
-    /// when a change below the vault was last seen, while that is less than `SETTLE` ago:
-    /// nothing is begun unasked until it is quiet. (The repository is read at the latest
-    /// `SETTLE_AT_MOST` after a first change, however many follow: something that writes
-    /// without end would have the changes sent with every such reading.)
-    stirred: Option<Instant>,
-}
-
-/// What a piece of work for a suggestion was begun for.
-#[derive(Clone, Copy)]
-struct Work {
-    generation: u64,
-    /// the user asked for it now (the command), whatever is set up to be asked unasked
-    explicit: bool,
-    /// it is the second try of that
-    again: bool,
+    described: Option<String>,
+    /// the question the agent has not answered yet
+    ticket: Option<u64>,
 }
 
 /// What is being done that changes the repository, and what is kept for it.
@@ -327,8 +283,8 @@ impl Git {
         // is no longer told here. The message typed for it is the frontend's to keep.)
         self.change = Change::default();
         // (nor is a message suggested for it any more)
-        self.moved();
-        self.suggest = Suggest { serial: self.suggest.serial, generation: self.suggest.generation, ..Suggest::default() };
+        self.drop_suggestion();
+        self.suggest = Suggest { serial: self.suggest.serial, ..Suggest::default() };
         // (and what was fetched or sent for it is given up)
         self.cancel.store(true, Ordering::Relaxed);
         (self.cancel, self.progress) = (Arc::default(), None);
@@ -398,32 +354,12 @@ impl Git {
     /// Ask the worker to read the repository of the vault again.
     fn ask(&mut self, wake: fn()) {
         let (Some(folder), visit) = (self.folder.clone(), self.visit) else { return };
-        // (what is known of the changes is about to be other)
-        self.asked_readings += 1;
-        let serial = self.asked_readings;
-        self.suggest.reading = Some(serial);
-        self.moved();
         if let Some(worker) = self.worker(wake) {
-            worker.ask(Job::Status { folder, visit, serial });
+            worker.ask(Job::Status { folder, visit });
         }
     }
 
     fn take(&mut self, done: Done, wake: fn()) {
-        // Something that changes the repository ended, or the repository was read: what
-        // was said of the changes for a suggestion is of another state (`moved`). (What
-        // the user asked for stays asked for: whether there are changes left for it is
-        // seen once the repository is read — `begin`.)
-        match &done {
-            Done::Changed { visit, .. } if *visit == self.visit => self.moved(),
-            Done::Status { visit, serial, .. } if *visit == self.visit => {
-                // (an earlier reading, with a later one asked for: that one is waited for)
-                if self.suggest.reading == Some(*serial) {
-                    self.suggest.reading = None;
-                }
-                self.moved();
-            }
-            _ => {}
-        }
         // (a kept sign-in the remote refused is marked as that, whichever vault is open)
         if let Done::Changed { made: Err(Problem::NeedsAuth { host, rejected: true }), .. } = &done {
             let own = self.own.as_ref().filter(|(_, at)| at == host).map(|(vault, _)| vault.clone());
@@ -566,11 +502,10 @@ impl Git {
             Done::Went { visit, went } if visit == self.visit => self.change.went = went,
             Done::Went { .. } => {}
             // The changes as the agent is told them: asked for a message with the next
-            // frame (`pump`), unless they are the ones it was asked for last.
+            // frame (`pump`).
             Done::Described { visit, serial, read } if visit == self.visit && serial == self.suggest.serial => {
-                let Some(work) = self.suggest.describing.take() else { return };
-                if let Ok(described) = read {
-                    self.suggest.described = Some((described, work));
+                if std::mem::take(&mut self.suggest.describing) {
+                    self.suggest.described = read.ok();
                 }
                 self.rev += 1;
             }
@@ -682,86 +617,46 @@ impl Git {
         }
     }
 
-    /// The generation of suggestions moves on: something was seen or asked for that could
-    /// make what was said of the changes untrue (a change below the vault, a reading of
-    /// the repository asked for or come, git beginning or ending something, another vault)
-    /// or unwanted (the setting switched off, a frontend that wants none any more). All
-    /// work that was on its way is of the generation before, and is let go: the changes
-    /// being said are not taken, those said are not sent, the question at the agent is
-    /// ended and its answer told to nobody — nor is an answer that came and that no
-    /// frontend took yet. What the user asked for themselves is begun once more
-    /// (`Suggest::explicit`), for things as they are — once.
-    fn moved(&mut self) {
-        self.suggest.generation += 1;
-        let on_its_way = [self.suggest.describing.take(), self.suggest.described.take().map(|(_, work)| work), self.suggest.ticket.take().map(|(ticket, _, work)| {
-            self.unasked.push(ticket);
-            work
-        })];
+    /// What is on its way for a suggestion is let go (another vault, or git begins
+    /// something: the message would be for changes that are over): the changes being said
+    /// are not taken, those said are not sent, the question at the agent is ended, and an
+    /// answer no frontend took yet is told to nobody.
+    fn drop_suggestion(&mut self) {
+        (self.suggest.asked, self.suggest.describing, self.suggest.described) = (false, false, None);
+        self.unasked.extend(self.suggest.ticket.take());
         if self.suggest.told.text.take().is_some() {
             self.rev += 1;
         }
         // (what the worker says of the changes now is not taken)
         self.suggest.serial += 1;
-        if on_its_way.iter().flatten().any(|work| work.explicit && !work.again) {
-            self.suggest.explicit = Some(true);
-        }
         self.told_asking();
-    }
-
-    /// The setting that has suggestions asked for unasked, looked at: switched off, the
-    /// generation moves on.
-    fn setting_seen(&mut self, core: &Core) {
-        if std::mem::replace(&mut self.suggest.setting, core.stored.git_suggest) && !core.stored.git_suggest {
-            self.moved();
-        }
     }
 
     /// Whether a suggestion is on its way, as the frontend is told.
     fn told_asking(&mut self) {
-        let asking = self.suggest.describing.is_some() || self.suggest.described.is_some() || self.suggest.ticket.is_some() || self.suggest.explicit.is_some();
+        let asking = self.suggest.asked || self.suggest.describing || self.suggest.described.is_some() || self.suggest.ticket.is_some();
         if std::mem::replace(&mut self.suggest.told.asking, asking) != asking {
             self.rev += 1;
         }
     }
 
-    /// Begin a suggestion, where one is wanted and none is on its way: the changes are
-    /// said on the worker's thread, from what the status listed (which is not read again
-    /// for it). Wanted: the user asked for it now; or it is set up to be asked unasked, a
-    /// frontend wants it, and the changes were not said for this generation yet. Not while
-    /// the repository is about to be read again (a change was seen, a reading is asked
-    /// for) or git is at something: what is known of the changes is over then. Nor while a merge is going on (it
-    /// has git's message), or with nothing changed.
+    /// Begin the suggestion the user asked for: the changes are said on the worker's
+    /// thread, from what the status listed (which is not read again for it). Not while
+    /// the repository is about to be read again or git is at something. Nor while a merge
+    /// is going on (it has git's message), or with nothing changed: then it is over.
     fn begin(&mut self, core: &Core) {
-        let idle = self.suggest.describing.is_none() && self.suggest.described.is_none() && self.suggest.ticket.is_none();
-        // (nor while git is at something: it is not known what will be there after it)
-        let settled = self.due.is_none() && self.suggest.reading.is_none() && self.change.doing.is_none();
-        let changed = self.folder.is_some() && self.state.repo().is_some_and(|repo| !repo.merging && !repo.changes.is_empty());
-        if idle && settled && changed {
-            let generation = self.suggest.generation;
-            let work = match self.suggest.explicit.take() {
-                Some(again) => Some(Work { generation, explicit: true, again }),
-                // (unasked: only once it is quiet below the vault)
-                None if core.stored.git_suggest && self.suggest.wanted && self.suggest.stirred.is_none() && self.suggest.auto != Some(generation) => {
-                    self.suggest.auto = Some(generation);
-                    Some(Work { generation, explicit: false, again: false })
-                }
-                None => None,
-            };
-            if let (Some(work), Some(folder), Some(repo)) = (work, self.folder.clone(), self.state.repo()) {
+        let settled = self.due.is_none() && self.change.doing.is_none();
+        if self.suggest.asked && settled {
+            self.suggest.asked = false;
+            if let (Some(folder), Some(repo)) = (self.folder.clone(), self.state.repo().filter(|repo| !repo.merging && !repo.changes.is_empty())) {
                 let (prefix, files) = (repo.prefix.clone(), repo.changes.files().to_vec());
                 self.suggest.serial += 1;
-                self.suggest.describing = Some(work);
-                let (visit, serial, head) = (self.visit, self.suggest.serial, self.head.clone());
-                // (the changes the agent answered for are not read again unasked; what
-                // the user asks for is)
-                let asked = self.suggest.answered.as_ref().map(|(signature, _)| *signature).filter(|_| !work.explicit);
+                self.suggest.describing = true;
+                let (visit, serial) = (self.visit, self.suggest.serial);
                 if let Some(worker) = self.worker(core.wake) {
-                    worker.ask(Job::Describe { folder, visit, serial, prefix, files, head, asked });
+                    worker.ask(Job::Describe { folder, visit, serial, prefix, files });
                 }
             }
-        } else if idle && settled {
-            // (nothing to suggest for: what the user asked for is over too)
-            self.suggest.explicit = None;
         }
         self.told_asking();
     }
@@ -953,81 +848,37 @@ impl Host for Git {
         // A commit message the agent suggests. It is asked on a thread of its own, beside
         // its session and whatever turn runs there; what it is told was said on the
         // worker's thread, and is what the status lists, up to a bound (`suggest`).
-        //
-        // First, what moves the generation and is seen here: a change below the vault's
-        // folder (seen at once: long before the repository is read again for it), the
-        // setting switched off, git beginning something.
-        self.setting_seen(core);
-        // (quiet: no change was seen for `SETTLE` — looked at again when that is over)
-        if stirred {
-            self.suggest.stirred = Some(now);
+        // (git begins something: a message for the changes before it is wanted no more)
+        if self.change.doing.is_some() {
+            self.drop_suggestion();
         }
-        match self.suggest.stirred {
-            Some(at) if now >= at + SETTLE => self.suggest.stirred = None,
-            // (where the repository is not read then anyway, which wakes the app)
-            Some(at) if self.due.is_none() => out.push(Effect::WakeAfter(at + SETTLE - now)),
-            _ => {}
-        }
-        if stirred || (self.change.doing.is_some() && self.change.doing != self.suggest.doing) {
-            self.moved();
-        }
-        self.suggest.doing = self.change.doing;
         let mut agent = core.agent.take();
         if let Some(agent) = &mut agent {
             for ticket in self.unasked.drain(..) {
                 agent.drop_once(ticket);
             }
         }
-        // The changes are said, and wait to be sent. Looked at again, right before they
-        // are: they are of the generation there is, and the suggestion is wanted — the
-        // user asked for it, or set it up and a frontend wants it at this moment.
-        if let Some((described, work)) = self.suggest.described.take() {
-            let wanted = work.generation == self.suggest.generation && (work.explicit || (core.stored.git_suggest && self.suggest.wanted));
-            match (described.prompt.clone(), &mut agent) {
-                // (not wanted any more, which no frame saw happen: seen now)
-                _ if !wanted && work.generation == self.suggest.generation => self.moved(),
-                _ if !wanted => {}
-                // The changes the agent answered for last: what it suggested for them is
-                // told again, as the suggestion it was (a frontend that has it does
-                // nothing; one that never took it — its panel was not in sight — does).
-                (None, _) => {
-                    let again = self.suggest.answered.as_ref().filter(|(signature, _)| *signature == described.signature).and_then(|(_, suggested)| suggested.clone());
-                    if again.is_some() && self.suggest.told.text != again {
-                        self.suggest.told.text = again;
-                        self.rev += 1;
-                    }
-                }
-                (Some(_), None) => self.suggest.told.no_agent = true,
-                (Some(prompt), Some(agent)) => match agent.ask_once(core, suggest::SYSTEM.to_string(), prompt) {
-                    Ok(ticket) => {
-                        (self.suggest.ticket, self.suggest.told.no_agent) = (Some((ticket, described.signature, work)), false);
-                    }
-                    // (the agent is getting ready: asked with a later frame, where all of
-                    // the above holds still — the frame its key is read in wakes the app)
-                    Err(notes_core::agent::Unasked::NotYet) => self.suggest.described = Some((described, work)),
-                    // (nobody to ask: said, and tried again for the next changes)
-                    Err(notes_core::agent::Unasked::Nobody) => self.suggest.told.no_agent = true,
-                },
+        // The changes are said, and wait to be sent.
+        if let Some(prompt) = self.suggest.described.take() {
+            match agent.as_mut().map(|agent| agent.ask_once(core, suggest::SYSTEM.to_string(), prompt.clone())) {
+                Some(Ok(ticket)) => (self.suggest.ticket, self.suggest.told.no_agent) = (Some(ticket), false),
+                // (the agent is getting ready: asked with a later frame — the frame its
+                // key is read in wakes the app)
+                Some(Err(notes_core::agent::Unasked::NotYet)) => self.suggest.described = Some(prompt),
+                // (nobody to ask: said)
+                Some(Err(notes_core::agent::Unasked::Nobody)) | None => self.suggest.told.no_agent = true,
             }
         }
-        // The agent answered: told. (The question is of the generation there is: one
-        // that is not was let go when the generation moved — `moved`.) These changes are
-        // answered for now, whatever the answer: not sent again unasked.
+        // The agent answered: told. (No answer, or none to keep: nothing is said of it.)
         #[cfg(test)]
         let waits = self.answers_wait;
         #[cfg(not(test))]
         let waits = false;
-        let answered = self.suggest.ticket.filter(|_| !waits).and_then(|(ticket, signature, _)| Some((agent.as_mut()?.take_once(ticket)?, signature)));
-        if let Some((answer, signature)) = answered {
+        if let Some(answer) = self.suggest.ticket.filter(|_| !waits).and_then(|ticket| agent.as_mut()?.take_once(ticket)) {
             self.suggest.ticket = None;
-            // (no answer, or none to keep: nothing is said of it)
-            let suggested = answer.ok().and_then(|answer| suggest::tidy(&answer)).map(|text| {
+            if let Some(text) = answer.ok().and_then(|answer| suggest::tidy(&answer)) {
                 self.suggested += 1;
-                (self.suggested, text)
-            });
-            self.suggest.answered = Some((signature, suggested.clone()));
-            if suggested.is_some() {
-                self.suggest.told.text = suggested;
+                self.suggest.told.text = Some((self.suggested, text));
             }
         }
         core.agent = agent;
@@ -1274,25 +1125,11 @@ impl Host for Git {
         repo::site_at(folder)
     }
 
-    fn suggest(&mut self, core: &Core, anew: bool) {
-        // (switched off before this was asked: not what overtakes it)
-        self.setting_seen(core);
-        if anew {
-            // (asked now: also for the changes it was asked for before, and in place of
-            // whatever is on its way for them unasked)
-            self.moved();
-            self.suggest.explicit = Some(false);
-        } else {
-            self.suggest.wanted = true;
-        }
+    fn suggest(&mut self, core: &Core) {
+        // (asked now: in place of whatever is on its way)
+        self.drop_suggestion();
+        self.suggest.asked = true;
         self.begin(core);
-    }
-
-    fn unwanted(&mut self) {
-        // (taken back at once: what is on its way unasked is not sent)
-        if std::mem::take(&mut self.suggest.wanted) {
-            self.moved();
-        }
     }
 
     fn read(&mut self, core: &Core, query: notes_core::git::Query) -> Option<u64> {

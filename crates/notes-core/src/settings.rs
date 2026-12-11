@@ -208,10 +208,6 @@ pub struct Settings {
     /// the changes of a file (`workspace::Tab::Diff`) are shown side by side: what was
     /// beside what is. Else in one column.
     pub diff_split: bool,
-    /// the agent is asked for a commit message when the Git panel shows changes and its
-    /// message field is empty: the changed notes are sent to the agent's endpoint for it,
-    /// without the user sending anything. Off unless they turn it on.
-    pub git_suggest: bool,
     /// new tabs open in Source mode (else Live Preview), and in Reading view
     pub source_mode: bool,
     pub reading: bool,
@@ -273,7 +269,6 @@ impl Default for Settings {
             font_size: 16.0,
             readable: true,
             diff_split: false,
-            git_suggest: false,
             source_mode: false,
             reading: false,
             ribbon: true,
@@ -313,7 +308,6 @@ pub enum Pref {
     Readable(bool),
     /// the changes of a file are shown side by side (else in one column)
     DiffSplit(bool),
-    GitSuggest(bool),
     SmartQuotes(bool),
     SmartDashes(bool),
     TextReplace(bool),

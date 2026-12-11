@@ -40,7 +40,8 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `7f03221` | A draft or snapshot that was written counts as a copy; that it is found again is not asked |
 | `5876af0` | Terminal: `r`/`o` answer the question about a file changed on disk without a frame check |
 | `0237a11` | Terminal: file recovery restores and copies a snapshot without a frame check |
-| the one after | Vault identity: no record of whose a path's data is, no own key for a folder in a link's place, nothing looked for under other spellings |
+| `5900254` | Vault identity: no record of whose a path's data is, no own key for a folder in a link's place, nothing looked for under other spellings |
+| the one after | Commit messages are suggested only when asked for (command, button, `s`); no setting, no staleness tracking |
 
 ## Simplifications that trade a guarantee for less code
 
@@ -55,8 +56,6 @@ behaviour the owner chose on purpose. Take it in parts, one commit each.
   `crates/notes-git/src/tests/agent.rs`.
 - **Commit pipeline in memory:** a commit is built without touching the working tree or the
   index on disk. `crates/notes-git/src/repo.rs`, `work.rs`.
-- **Suggested commit messages:** a state machine decides when to ask the model on its own.
-  `crates/notes-git/src/suggest.rs`.
 - **Stacked guards before a merge:** several independent checks refuse a pull or merge.
   `crates/notes-git/src/repo.rs`.
 - **Redaction:** secrets are cut out of what git and the remote say before it is shown.

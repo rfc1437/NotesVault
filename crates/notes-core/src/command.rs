@@ -157,8 +157,7 @@ pub enum Command {
     GitPull,
     /// Give up what is being fetched or sent (`Host::cancel`).
     GitCancel,
-    /// Ask the agent now for a message for the next commit (`Host::suggest`), whatever the
-    /// setting for asking unasked says: the user asks.
+    /// Ask the agent for a message for the next commit (`Host::suggest`).
     GitSuggest,
     /// Keep `user` and `secret` as what signs in at the git remote at `host` (none: the
     /// one of the repository's remote), and do again what failed for the want of it

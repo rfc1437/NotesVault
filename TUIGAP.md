@@ -218,9 +218,10 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — settings.** The settings list has the agent's: **Import from opencode**,
   endpoint kind, base URL, API key, model, **List models** (asks the endpoint and offers what
   it lists), context size, reasoning effort, **Test connection**, and what is always allowed,
-  to take back. **Git: Suggest commit messages** in the same list turns the suggested
-  commit message on: the Git panel then names it (`Suggested: …`), and `c` offers it in the
-  prompt to change and to commit with (**Git: Suggest commit message** asks for one now).
+  to take back. A commit message is suggested when asked for: `s` in the Git panel, or
+  **Git: Suggest commit message** (the window has a button beside **Commit**). The panel
+  then names it (`Suggested: …`), and `c` offers it in the prompt to change and to commit
+  with.
 - **Supported — git tools and problems.** The agent's git tools ask in the same picker as
   its other changes (`y` on the tab): **Allow for session** and **Always allow** are listed
   only where they apply (fetch, pull and push: for the session at most; aborting a merge:
@@ -280,9 +281,9 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
 - **Different — colours.** The terminal's own 16 colours (a conflict is magenta, where the
   window has pink). With `NO_COLOR` the letter (`M`, `A`, `!`) stands after the name in the
   file list and the bookmarks.
-- **Different — settings.** The window has a settings page **Git**; here its three settings
-  are entries of the settings list: **Git: Show changes side by side**, **Git: Suggest
-  commit messages**, and one **Git: Forget the sign-in** for each host a sign-in is kept
+- **Different — settings.** The window has a settings page **Git**; here its settings
+  are entries of the settings list: **Git: Show changes side by side**, and one
+  **Git: Forget the sign-in** for each host a sign-in is kept
   for (the host, and whether it was refused, stand beside it). A list without sign-ins has
   no such entry, where the window's page says that none is kept.
 
