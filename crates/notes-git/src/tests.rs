@@ -2813,7 +2813,7 @@ fn a_merge_is_of_the_whole_repository() {
     write(&work, "Beside.md", "mine\n");
     let before = (standing(&repo), on_disk(&work, &[".git"]));
     let said = app.refused(Command::GitMerge, Doing::Merge);
-    assert!(said.contains("stands where the merge would put one") && said.contains("Beside.md"), "{said}");
+    assert!(said.contains("would be overwritten by merge"), "{said}");
     assert_eq!((standing(&repo), on_disk(&work, &[".git"])), before);
     std::fs::remove_file(work.join("Beside.md")).unwrap();
 
@@ -2886,8 +2886,8 @@ fn a_merge_that_was_interrupted_is_gone_on_with() {
 }
 
 /// A branch that another program moves while it is merged stays where that program put it:
-/// it is moved from where it stood, or not at all. Before a file was written, nothing is
-/// changed; after, the files are as the merge left them, and that is said.
+/// it is moved from where it stood, or not at all. The files are as the merge left them,
+/// and that is said.
 #[test]
 fn a_merge_leaves_a_branch_that_was_moved_meanwhile() {
     use notes_core::command::Command;
@@ -2906,43 +2906,14 @@ fn a_merge_leaves_a_branch_that_was_moved_meanwhile() {
         meanwhile(&dir, at, move || drop(Repository::open(at_dir).unwrap().reference("refs/heads/trunk", other, true, "another program").unwrap()));
     };
 
-    // moved right before the first file is written: nothing is
-    moves("looked");
-    let before = on_disk(&dir, &[".git"]);
-    let index = std::fs::read(dir.join(".git/index")).unwrap();
-    let said = app.refused(Command::GitMerge, Doing::Merge);
-    assert!(said.contains("changed meanwhile") && said.contains("Nothing was merged"), "{said}");
-    assert!(repo.refname_to_id("refs/heads/trunk").unwrap() == other && on_disk(&dir, &[".git"]) == before && std::fs::read(dir.join(".git/index")).unwrap() == index);
-
     // moved while the files were written (a branch that is moved on: the upstream's files
-    // by then): the files the merge wrote are put back to what is checked out now, in the
-    // worktree and in git's index, so that the next commit takes nothing of the merge
-    repo.reference("refs/heads/trunk", first, true, "back").unwrap();
-    app.refresh();
-    app.settle();
+    // by then): they stay, and show as changes against the branch
     moves("checked out");
     let said = app.refused(Command::GitMerge, Doing::Merge);
-    assert!(said.contains("was moved by another program") && said.contains("Nothing was merged") && said.contains("look at it"), "{said}");
+    assert!(said.contains("was moved by another program") && said.contains("as the merge left them"), "{said}");
     assert_eq!(repo.refname_to_id("refs/heads/trunk").unwrap(), other);
-    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n");
-    let held = repo.find_commit(other).unwrap().tree().unwrap().get_path(Path::new("Note.md")).unwrap().id();
-    assert_eq!(entry(&repo, "Note.md").map(|entry| entry.id), Some(held), "git's index has the file as the branch has it");
+    assert_eq!(std::fs::read_to_string(dir.join("Note.md")).unwrap(), "# Note\n\ntheirs\n");
     assert!(!repo.path().join("MERGE_HEAD").exists());
-
-    // two sides that conflict: looked at again right before the merge is begun
-    repo.reference("refs/heads/trunk", first, true, "back").unwrap();
-    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force())).unwrap();
-    write(&dir, "Note.md", "# Note\n\nours\n");
-    let ours = commit(&repo);
-    let other = theirs(&repo, ours, &[("Else.md", Some("# Else\n"))]);
-    app.refresh();
-    app.settle();
-    let at_dir = dir.clone();
-    meanwhile(&dir, "looked", move || drop(Repository::open(at_dir).unwrap().reference("refs/heads/trunk", other, true, "another program").unwrap()));
-    let before = on_disk(&dir, &[".git"]);
-    let said = app.refused(Command::GitMerge, Doing::Merge);
-    assert!(said.contains("changed meanwhile") && said.contains("Nothing was merged"), "{said}");
-    assert!(repo.refname_to_id("refs/heads/trunk").unwrap() == other && !repo.path().join("MERGE_HEAD").exists() && on_disk(&dir, &[".git"]) == before);
 }
 
 /// The notes a merge wrote are read again right after it, also in a vault whose folder
@@ -3010,17 +2981,17 @@ fn a_merge_writes_no_file_that_holds_something_of_the_users() {
     let refused = |app: &mut App, why: &str| {
         let before = (standing(&repo), on_disk(&work, &[".git"]));
         let said = app.refused(Command::GitMerge, Doing::Merge);
-        assert!(said.contains(why) && said.contains("Outside.md"), "{said}");
+        assert!(said.contains(why), "{said}");
         assert_eq!((standing(&repo), on_disk(&work, &[".git"])), before, "{why}");
     };
 
     // a file the merge would write, outside the vault, changed and not committed
     write(&work, "Outside.md", "mine\n");
-    refused(&mut app, "has changes the merge would overwrite");
+    refused(&mut app, "would be overwritten by merge");
     // staged, with the file as the commit has it
     write(&work, "Outside.md", "base\n");
     stage_as(&repo, "Outside.md", "staged\n");
-    refused(&mut app, "staged changes of their own");
+    refused(&mut app, "staged changes of their own (Outside.md)");
     let mut index = repo.index().unwrap();
     index.add_path(Path::new("Outside.md")).unwrap();
     index.write().unwrap();

@@ -1354,43 +1354,20 @@ fn written(repo: &Repository, ours: Option<&git2::Tree<'_>>, merged: &git2::Inde
     Ok(paths)
 }
 
-/// Not where one of `paths`, which a merge would write, holds something the repository
-/// does not have, anywhere in it: a change that is staged (`staged`: git's index) or not,
-/// or — where the commit checked out (`ours`) has no file there — a file git knows nothing
-/// of, an ignored one as well, at the path or in place of a folder on the way to it. Said
-/// with the names of the first of them. Looked at before a file is written, for all three
-/// ways a merge goes; so every one of `paths` is as the commit has it when the merge begins.
-fn free(repo: &Repository, root: &Path, ours: Option<&git2::Tree<'_>>, staged: &git2::Index, paths: &[PathBuf]) -> Result<(), Problem> {
+/// Not where one of `paths`, which a merge would write, has a staged change (`staged`:
+/// git's index, against the commit checked out, `ours`): the worktree may be as the commit
+/// has it all the same, so the checkout would see nothing in its way, and the index would
+/// be written over. Said with the names of the first of them.
+// ponytail: all else that stands in a merge's way (a changed file, one git knows nothing
+// of) is the safe checkout's to find (`safely`), which writes nothing where it does
+fn unstaged(repo: &Repository, ours: Option<&git2::Tree<'_>>, staged: &git2::Index, paths: &[PathBuf]) -> Result<(), Problem> {
     let among = |path: Option<&Path>| path.filter(|path| paths.binary_search_by(|of| of.as_path().cmp(path)).is_ok()).map(notes_core::paths::rel_str);
-    // (what is staged of one of them — the worktree may be as the commit has it all the
-    // same — would be written over with the index, and is no file a checkout looks at)
     let diff = repo.diff_tree_to_index(ours, Some(staged), None).map_err(told)?;
     let held: Vec<String> = diff.deltas().filter_map(|delta| among(delta.new_file().path()).or_else(|| among(delta.old_file().path()))).collect();
     if !held.is_empty() {
         return Err(Problem::Other(notes_core::i18n::tr("Files the merge would change have staged changes of their own ({}). Commit or unstage them with your git tool first.").replace("{}", &some(held.iter().map(String::as_str)))));
     }
-    let mut way: Vec<String> = vec![];
-    // the files git has: changed, gone, or become something else (asked for those paths alone)
-    if !paths.is_empty() {
-        let mut options = DiffOptions::new();
-        options.disable_pathspec_match(true);
-        for path in paths {
-            options.pathspec(path);
-        }
-        let diff = repo.diff_index_to_workdir(Some(staged), Some(&mut options)).map_err(told)?;
-        way.extend(diff.deltas().filter_map(|delta| among(delta.new_file().path()).or_else(|| among(delta.old_file().path()))));
-    }
-    // and where the commit has no file: whatever stands there, or in place of a folder above
-    for path in paths.iter().filter(|path| ours.is_none_or(|ours| ours.get_path(path).is_err())) {
-        let stands = std::fs::symlink_metadata(root.join(path)).is_ok();
-        let blocked = path.ancestors().skip(1).filter(|above| !above.as_os_str().is_empty()).any(|above| std::fs::symlink_metadata(root.join(above)).is_ok_and(|above| !above.is_dir()));
-        if stands || blocked {
-            way.push(notes_core::paths::rel_str(path));
-        }
-    }
-    way.sort();
-    way.dedup();
-    if way.is_empty() { Ok(()) } else { Err(in_the_way(&way)) }
+    Ok(())
 }
 
 /// How files are checked out here: none is written over that has something the repository
@@ -1431,9 +1408,7 @@ fn check_out(repo: &Repository, target: &git2::Object<'_>) -> Result<(), Problem
 /// The files at `paths` — those a merge wrote (`written`) — are made those of `commit`
 /// again, in git's index and in the worktree, whatever they hold: as it has them, and gone
 /// where it has none. No other path is touched. This is what writes over a file without a
-/// look at what it holds: for a merge that is given up (the user was asked), and for one
-/// whose files were written when its branch turned out to have been moved (they held
-/// nothing of the user's: `free`).
+/// look at what it holds: for a merge that is given up (the user was asked).
 ///
 /// The files are libgit2's to write and to take away, not this code's, by their paths: a
 /// folder on the way that was made a link meanwhile is not followed out of the worktree.
@@ -1794,15 +1769,16 @@ pub(crate) fn without_changes(repo: &Repository, index: &git2::Index, root: &Pat
 /// branch follows none or nothing was fetched of that one, a merge or another operation is
 /// going on, a file is in conflict already, the two share no history, a file the merge
 /// writes goes through a filter that cannot be run here (Git LFS, by the rules the merged
-/// files will have), or — anywhere in the repository — holds something the repository does
-/// not have (`free`): all of that is looked at before the first file is written.
+/// files will have), or has a staged change (`unstaged`): all of that is looked at before
+/// the first file is written. A file with a change that is not staged, or one git knows
+/// nothing of, is the checkout's to find, which writes nothing then (`safely`).
 ///
 /// The files are brought up to date first, the branch is moved after, from where it stood
 /// or not at all (as `commit` moves it). Were the program to end in between, the new files
 /// would show as changes against the old commit, which loses nothing; the other order would
 /// show the old files as changes that undo what was merged. Where the branch was moved by
-/// another program in between, the files that were written are put back to what is checked
-/// out by then (`restore`), and nothing was merged.
+/// another program in between, it stays where that program put it, and the files stay as
+/// the merge wrote them: changes against the branch, which is said.
 ///
 /// `pull`: the merge is the second half of a pull, which names the branch and what is
 /// merged into it. Where the branch checked out, or what it follows, is another than the
@@ -1879,19 +1855,11 @@ fn merge_of(folder: &Path, now: i64, pull: Option<&Pulled>) -> Result<Outcome, P
     probe.set_index(&mut merged).map_err(told)?;
     fit(&probe, &root, &prefix, &there, git2::AttrCheckFlags::INDEX_ONLY, "These files are kept through a git filter the app cannot run ({}), and the merge would write them unfiltered. Merge with your git tool:")?;
     drop(probe);
-    free(&repo, &root, our_tree.as_ref(), &index, &written)?;
-    between(folder, "looked");
-    // (looked at once more, right before the first file is written)
-    if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) || repo.refname_to_id(&branch).ok() != tip {
-        return Err(meanwhile());
-    }
-    // The branch was moved while the files were written: those are put back to what is
-    // checked out now, so that nothing of the merge is left. Where that cannot be done,
-    // they stay, and that is said.
-    let moved = || match repo.head().and_then(|head| head.peel_to_commit()).map_err(told).and_then(|now| restore(&repo, &now, &written)) {
-        Ok(()) => refused("The branch was moved by another program while the merge wrote its files. Nothing was merged, and the files are put back. If that program made a commit just then, look at it: it may hold files of the merge."),
-        Err(_) => refused("The branch was moved by another program while the files were brought up to date. The files are as the merge left them, and show as changes against the branch now; nothing is lost. Look at the repository with your git tool."),
-    };
+    unstaged(&repo, our_tree.as_ref(), &index, &written)?;
+    // ponytail: the branch is moved only from where it stood (`published`); where another
+    // program moved it while the files were written, they stay as the merge left them,
+    // and that is said — they are not put back
+    let moved = || refused("The branch was moved by another program while the files were brought up to date. The files are as the merge left them, and show as changes against the branch now; nothing is lost. Look at the repository with your git tool.");
 
     if ours.is_none() || (analysis.is_fast_forward() && !wish.is_no_fast_forward()) {
         check_out(&repo, theirs.as_object())?;

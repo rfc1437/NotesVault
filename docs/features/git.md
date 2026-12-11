@@ -435,8 +435,10 @@ is changed, when:
 - the two branches share no history
 - a file the merge would write holds something the repository does not have: changes of
   its own, staged or not, or — where the merge brings a new file — a file git does not know
-  (also one your `.gitignore` names) in its place. The app names it. No file is ever
-  written over by a merge. The files a merge writes are those that differ between your
+  (also one your `.gitignore` names) in its place. The app says so (a staged change by
+  its file's name; the others in git's words, such as “1 uncommitted change would be
+  overwritten by merge”). No file is ever written over by a merge. The files a merge
+  writes are those that differ between your
   last commit and the merged result; a file both sides changed in the same way is not
   one of them, and may have changes.
 - a file the merge would write is kept with Git LFS or another git filter, or in another
@@ -636,12 +638,10 @@ close the app, or let it crash, and the panel shows the merge in progress again 
 vault is opened. Settle, conclude or abort it from there. The same holds for a merge that
 you began with another git tool.
 
-If another program moves the branch at the very moment of a merge, the branch stays where
-that program put it and nothing is merged: the app says **the repository changed
-meanwhile**, or that the branch was moved. Files the merge had already written are put back
-to what is checked out then, so that the next commit takes nothing of the merge. If the
-other program made a commit in that very moment, look at that commit: it may have taken
-files of the merge along.
+If another program moves the branch while a merge is writing its files, the branch stays
+where that program put it and the app says that the branch was moved. The files stay as
+the merge wrote them and show as changes against the branch; nothing is lost. Look at the
+repository with your git tool then.
 
 ## The history of a file
 
