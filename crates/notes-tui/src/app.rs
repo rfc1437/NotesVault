@@ -284,15 +284,9 @@ pub struct App {
     pub quit_ask: Option<Loss>,
     /// why the quit was held back, as the last try found it: shown with the question
     pub quit_why: Vec<String>,
-    /// the conflict the last frame asked about (`draw::conflict`), and the one `r`/`o` answer:
-    /// only a key received after the frame that showed the question was
-    /// out answers it (`conflict_shown`, `conflict_answerable`). A key typed ahead (into the
-    /// note, while the file changed on disk) is no answer.
     /// the backlinks of the note shown with the line each links from (`backlinks`), for the
     /// state of the vault they were made from: the sidebar is drawn on every frame
     back_cache: RefCell<Option<BackCache>>,
-    pub(crate) conflict_drawn: RefCell<Option<PathBuf>>,
-    conflict_open: Option<PathBuf>,
     /// the app ended without all of it saved, and not by the user's word (`hangup`): what
     /// was left, for whoever started the program (`crate::term::run`)
     pub left_unsaved: Option<String>,
@@ -386,8 +380,6 @@ impl App {
             quit_ask: None,
             quit_why: vec![],
             back_cache: RefCell::new(None),
-            conflict_drawn: RefCell::new(None),
-            conflict_open: None,
             left_unsaved: None,
             quit: false,
             dirty: true,
@@ -996,26 +988,6 @@ impl App {
         (self.quit_ask, self.quit_why, self.dirty) = (Some(loss), why, true);
     }
 
-    /// The conflict the frame just drawn asked about, where its keys do not answer it yet
-    /// (the loop puts a mark into the input once that frame is out).
-    pub(crate) fn conflict_shown(&self) -> Option<PathBuf> {
-        self.conflict_drawn.borrow().clone().filter(|rel| self.conflict_open.as_ref() != Some(rel))
-    }
-
-    /// All the input received before the frame that asked about the conflict of `rel` was
-    /// out is taken in: from here on `r` and `o` answer it, while it is the one asked.
-    pub(crate) fn conflict_answerable(&mut self, rel: PathBuf) {
-        if self.core.vault.conflicts().first() == Some(&rel) {
-            self.conflict_open = Some(rel);
-        }
-    }
-
-    /// Whether the conflict asked about now is the one on the screen since before this key.
-    fn conflict_seen(&self) -> bool {
-        let first = self.core.vault.conflicts().first();
-        first.is_some() && first == self.conflict_open.as_ref() && first == self.conflict_drawn.borrow().as_ref()
-    }
-
     /// Whether the right sidebar and the search of the left one are on the screen.
     fn sides_shown(&self) -> (bool, bool, bool) {
         (self.right_shown(), self.search_shown(), self.main_shown())
@@ -1136,7 +1108,6 @@ impl App {
     pub fn resize(&mut self, w: u16, h: u16) {
         let shown = self.sides_shown();
         self.size = (w, h);
-        self.conflict_open = None;
         self.revealed(shown);
         self.dirty = true;
     }
@@ -1155,11 +1126,7 @@ impl App {
         if !self.core.vault.conflicts().is_empty() {
             // the dialog asks (`Ctx::Conflict`): nothing else until it has its answer
             match a {
-                Act::Answer { reload } if self.conflict_seen() => {
-                    // (the next conflict, also of the same file, is asked and answered anew)
-                    self.conflict_open = None;
-                    self.answer(reload)
-                }
+                Act::Answer { reload } => self.answer(reload),
                 Act::Quit => self.quit_app(),
                 _ => {}
             }

@@ -133,14 +133,7 @@ pub fn key(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
 
 /// Type the keys: each character a key, `<…>` a named one (`<Enter>`, `<Tab>`, `<Esc>`,
 /// `<C-w>`, `<S-Tab>`, `<A-Left>`, `<F2>`, `<Del>`, `<BS>`).
-///
-/// Typed now, by a user who has the last drawing (`screen`) before them: a question about
-/// a file changed on disk that it showed is one these keys answer, as the loop says of the
-/// keys it receives once a frame is out (`crate::term`, `App::conflict_shown`).
 pub fn typ(app: &mut App, keys: &str) {
-    if let Some(rel) = app.conflict_shown() {
-        app.conflict_answerable(rel);
-    }
     let mut rest = keys;
     while let Some(c) = rest.chars().next() {
         if c == '<' {

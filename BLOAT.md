@@ -37,7 +37,8 @@ For orientation, so that nothing here is done twice. Each is one commit on `main
 | `cdd101b` | Small items: dead code in `opencode.rs`, the key table in `TUIGAP.md`, seven `#[allow]`, `edtui` named a fork |
 | `080e5ff` | The window code uses egui's new names; `#![allow(deprecated)]` is gone |
 | `439a298` | Quit: no kinds of hold, no second look on "Quit anyway", no frame check |
-| the one after | A draft or snapshot that was written counts as a copy; that it is found again is not asked |
+| `7f03221` | A draft or snapshot that was written counts as a copy; that it is found again is not asked |
+| the one after | Terminal: `r`/`o` answer the question about a file changed on disk without a frame check |
 
 ## Simplifications that trade a guarantee for less code
 

@@ -98,7 +98,6 @@ pub fn list_area(panel: Rect, left: bool) -> Rect {
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
-    app.conflict_drawn.replace(None);
     let Some(a) = layout(area, app) else {
         // (a quit held back is said, as far as there is room)
         let mut msg = format!("{} ({MIN_W}×{MIN_H})", tr("Terminal too small"));
@@ -918,7 +917,6 @@ fn conflict(f: &mut Frame, app: &App, area: Rect, rel: &std::path::Path) {
     f.render_widget(Clear, b);
     let block = Block::bordered().title(Span::styled(title, th.bold())).border_style(th.error()).padding(ratatui::widgets::Padding::horizontal(1));
     f.render_widget(Paragraph::new(text).block(block).wrap(ratatui::widgets::Wrap { trim: false }), b);
-    app.conflict_drawn.replace(Some(rel.to_path_buf()));
 }
 
 /// The question when a quit was held back (`App::quit_ask`): why, what quitting now loses

@@ -41,10 +41,6 @@ enum Ev {
     Lost(io::Error),
     /// a signal, or an event of the console
     Signal(Sig),
-    /// the loop's own mark in the input: the frame that showed the question about a file
-    /// changed on disk (`App::conflict_shown`) was out on the terminal here. What stands
-    /// before the mark was received without that frame, what stands behind it, with it.
-    Asked(std::path::PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,7 +385,7 @@ pub fn run(vault: Option<PathBuf>) -> io::Result<()> {
             }
         }
     });
-    let ran = event_loop(&mut app, &mut term, &rx, &tx);
+    let ran = event_loop(&mut app, &mut term, &rx);
     // (an error ended the loop, the input ended: what can be saved is saved all the same)
     app.hangup();
     drop(term);
@@ -436,15 +432,7 @@ impl Screen for Term {
 
 /// The loop: a frame where something changed, then a turn (`turn`: all the input that
 /// came, taken in at once), until the app is done.
-///
-/// The question about a file changed on disk is answered only by a key received after
-/// the frame that shows it was out on the terminal. Input is received all the time, also
-/// while a frame is drawn and written, and waits in the queue `rx` in the order it came.
-/// So the loop puts a mark into that queue (`queue`, its sending end) once such a frame is
-/// out: the keys before the mark were typed without the question on the screen, whenever
-/// they are taken in, and those behind it with it (`Ev::Asked`). Nothing waits for that
-/// and no input is dropped.
-fn event_loop(app: &mut App, term: &mut impl Screen, rx: &Receiver<Ev>, queue: &Sender<Ev>) -> io::Result<()> {
+fn event_loop(app: &mut App, term: &mut impl Screen, rx: &Receiver<Ev>) -> io::Result<()> {
     loop {
         if app.repaint {
             term.wipe()?;
@@ -453,10 +441,6 @@ fn event_loop(app: &mut App, term: &mut impl Screen, rx: &Receiver<Ev>, queue: &
         if app.dirty {
             term.frame(app)?;
             app.dirty = false;
-            if let Some(rel) = app.conflict_shown() {
-                // (never fails: `rx` is here)
-                let _ = queue.send(Ev::Asked(rel));
-            }
         }
         // what was yanked, to the system clipboard (OSC 52)
         let out = app.clip.take_out();
@@ -523,7 +507,6 @@ fn take(app: &mut App, e: Ev) -> io::Result<()> {
         Ev::Term(Event::Paste(text)) => app.paste(text),
         Ev::Term(_) => {}
         Ev::Wake => {}
-        Ev::Asked(rel) => app.conflict_answerable(rel),
         Ev::Signal(Sig::End) => app.hangup(),
         Ev::Signal(Sig::Stop) => app.suspend = true,
         Ev::Lost(e) => return Err(e),
@@ -772,7 +755,7 @@ mod tests {
             }
         })));
         app.dirty = true;
-        let ran = event_loop(app, &mut term, &rx, &tx);
+        let ran = event_loop(app, &mut term, &rx);
         WAITS.set(None);
         (ran, term.frames)
     }
