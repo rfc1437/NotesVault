@@ -65,6 +65,7 @@ clippy commit gate, README and `docs/` kept current.
 | D11 | Minimum system: **iOS / iPadOS 17.0**, as the sibling project IronStorage ships with on the App Store. It has all the plan needs (`NavigationSplitView`, `.inspector`, Observation, TextKit 2). Newer systems would add conveniences, none of them needed: iOS 18 a scroll position API and text selection bindings in SwiftUI; iOS 26 a SwiftUI `TextEditor` for attributed text and the iPad menu bar. The look of the current system comes with the SDK the app is built with, whatever the floor. Use a newer API behind `if #available` where it pays. |
 | D13 | The Apple build is set up as IronStorage's (`../IronStorage/apple`), which is known to work with the App Store tools: **XcodeGen** (`project.yml` committed, the `.xcodeproj` ignored), a pre-build script that builds the Rust static library for each of `$ARCHS` into `$DERIVED_FILE_DIR` and joins them with `lipo`, a bridging header for the generated FFI header, the generated Swift file committed under `Generated/`, **UniFFI 0.32** with `uniffi_bindgen` pinned exactly. No XCFramework, no Swift package. |
 | D12 | The app's gaps and differences are kept in `IPHONEGAP.md`, updated in the phase that creates or closes each. |
+| D14 | **No device until everything is built.** Every N and A phase is proven in the **simulator**, and automatically: nobody is asked to tap through anything by hand. `apple/sim.bash` generates the project (XcodeGen), builds, boots a simulator if none runs (`xcrun simctl`), and runs the tests with `xcodebuild test` against it (an iPhone and an iPad destination); it exits non-zero when one fails, and whoever implements a phase runs it as part of the phase's check. What a phase adds to the app it also adds as a test: XCTest for what needs no screen, XCUITest for what a user does, screenshots for `docs/` taken by the tests (`XCTAttachment` / `simctl io screenshot`). Tests in the simulator use vaults and a data folder of their own, never the user's, and no network beyond a server the test starts itself. What only a device can show (A12) is collected in A12's list as phases come upon it, not asked for along the way. |
 
 ## 3. What was verified
 
@@ -284,9 +285,10 @@ named (desktop, terminal) nothing changes and the file is byte for byte what it 
 Covers `vaults`, `recent`, `sessions`, the per-vault settings, bookmarks if absolute. (c)
 `notes_core::sys::open`, `reveal`, `speak`: on a system that starts no programs they report
 that they did nothing, so a frontend can do it its own way; no `Command::new` is compiled
-for iOS. (d) `secrets`: the iOS branch of the dependency (`protected`), and a check on a
-device that `keyring::Entry` reads back what it wrote there; if it does not, a `Store`
-on `security-framework` directly, in `notes-core`, for iOS only.
+for iOS. (d) `secrets`: the iOS branch of the dependency (`protected`). Done, R7. Whether
+`keyring::Entry` reads back what it wrote is checked automatically in the simulator in N4
+(D14), and on a device in A12; if it does not, a `Store` on `security-framework` directly,
+in `notes-core`, for iOS only.
 
 **R8. Git: clone, and https alone where there is no ssh.** (a) `Command::GitClone { url,
 parent, name }` in the core, `Doing::Clone` with the progress and cancel of a fetch, the
@@ -307,10 +309,11 @@ notes-git` links into a test binary's static library without OpenSSL on the mach
 
 **N1. The crate and the build.** `crates/notes-ios` with UniFFI 0.32 (proc-macro mode, no
 UDL), the build of D13 (`apple/project.yml`, `apple/build_rust_core.bash`, bridging
-header), an app that shows one string that came from Rust (`i18n::tr`) in the simulator and
-on a device. This is where linking is proven (libgit2, SecureTransport, iconv, Security,
-CoreFoundation) and the size of the binary first seen. `.gitignore` for the build
-products.
+header), an app that shows one string that came from Rust (`i18n::tr`) in the simulator,
+and `apple/sim.bash` (D14) with a first UI test that reads that string off the screen. This
+is where linking is proven (libgit2, SecureTransport, iconv, Security, CoreFoundation; for
+the simulator's targets here, for the device's by building `aarch64-apple-ios` without
+running it) and the size of the binary first seen. `.gitignore` for the build products.
 
 **N2. The core's thread and the notes.** The thread, the channel, wake and `WakeAfter`,
 the listener; `Command` and `Effect` as UniFFI enums (without agent and script variants:
@@ -328,7 +331,8 @@ file on disk after the save is what the desktop would have written.
 **N4. Git.** The git host installed on the core's thread (`notes_git::init` first thing,
 before any other thread), state, changes, log, diff, progress, problems and conflicts as
 flat data; clone; sign-in through `secrets` to the Keychain. Tests with repositories of a
-test's own (`notes-git/test-hooks`).
+test's own (`notes-git/test-hooks`). In the simulator (D14), a test of the app writes a
+secret of a test's own name to the Keychain, reads it back and removes it (R7d).
 
 **N5. Content.** Kinds (`notes_content::Kind`), text and data files as the core formats
 them, pictures as pixels for what ImageIO does not read, SVG through `resvg` at a size
@@ -338,7 +342,9 @@ asked for.
 
 Each phase updates IPHONEGAP.md, and `docs/` and README where a user would look (a page
 `docs/advanced/iphone.md`, as `terminal.md` is for the terminal; screenshots from the
-simulator).
+simulator). Each phase is done when `apple/sim.bash` passes with UI tests for what the phase
+added, on the iPhone and the iPad simulator (D14); none waits for a device or for a person
+to try it.
 
 **A1. Shell.** The split view and its three columns, vault list (create, clone comes in
 A6, forget, switch), file tree with new, rename, move, trash, bookmarks; tabs and
@@ -387,7 +393,24 @@ link cards, new canvas; Pencil and pointer on iPad.
 
 **A11. iPad and finish.** Sidebars folded out, keyboard shortcuts overlay, pointer hover,
 drag and drop between tree, tabs and other apps, `notesvault://` links (`Core::uri_for`,
-a URL scheme), app icon, launch, a pass over IPHONEGAP.md against the app as it runs.
+a URL scheme), app icon, launch, a pass over IPHONEGAP.md against the app as it runs in
+the simulator.
+
+**A12. On a device.** The first and only phase that needs one, after all others: the app
+installed on an iPhone and an iPad, and one pass by hand over what the simulator cannot
+show. The list, added to by the phases before:
+
+- the Keychain reads back a sign-in after the app was quit and started again (R7d);
+- clone, fetch, pull and push against a real `https://` host, over Wi-Fi and mobile data,
+  and a transfer that goes on while the app is left for a moment (A6);
+- saving when the app is sent to the background and killed there (A1);
+- the software keyboard with Live Preview: avoidance, scroll position (A4);
+- Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
+- the vault in the Files app, a folder copied in there (D3);
+- speed and memory with a large vault, the size of the installed app;
+- the build as the App Store tools want it (archive, signing, upload).
+
+What it finds is fixed and, where the simulator can show it, pinned with a test there.
 
 ## 6. Things to watch
 
@@ -404,7 +427,8 @@ a URL scheme), app icon, launch, a pass over IPHONEGAP.md against the app as it 
 - **Certificates and proxies** are the system's through SecureTransport; `notes_core::proxy`
   hands libgit2 nothing on iOS. Say so in IPHONEGAP.md if a proxy setting is asked for.
 - **Tests never touch real storage** (project rule): `notes-ios` tests use the test hooks
-  of the core and git; the Keychain is only ever exercised by hand on a device (R7d).
+  of the core and git. The Keychain is exercised only in the simulator, with entries of a
+  test's own name that the test removes (N4), and by hand on a device in A12.
 - **Size.** `calamine`, `zip`, `quick-xml` come with `notes-content`. If Quick Look shows
   workbooks and documents (D8), look at whether those parsers can be left out of the iOS
   build behind a feature; they are still what an embed of a sheet in a note would use.
@@ -422,8 +446,8 @@ R5 ─┘
 R6, R7 ─► N1 ─► N2 ─► A1 ─► A2 ─► A3 ─► A4 ─► A5
 R8 ───────────► N4 ─► A6
                 N5 ─► A7
-                              all ─► A11
+                              all ─► A11 ─► A12 (device)
 ```
 
-R1–R5 are independent of each other and of R6–R8. The shortest path to something on a
-phone is R6, R7, N1, N2, A1, A2.
+R1–R5 are independent of each other and of R6–R8. The shortest path to something that
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 are done.
