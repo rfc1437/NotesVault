@@ -912,6 +912,8 @@ const PAGE_SCHEME: &str = "nvfile";
 /// What a page of the vault may do, told with every file it gets: load pictures, styles,
 /// fonts and sound from the vault and from itself. No scripts, no frames, no forms, and
 /// nothing from the web: a saved page calls nobody.
+// (only a system with a web view serves pages: see `PAGES`)
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 const PAGE_POLICY: &str = "default-src 'none'; img-src 'self' nvfile: data: blob:; media-src 'self' nvfile: data:; style-src 'self' nvfile: 'unsafe-inline'; font-src 'self' nvfile: data:; form-action 'none'";
 
 /// The address of the vault for a web view; the path of a file in the vault follows it.
@@ -930,6 +932,8 @@ fn page_address(vault: &Path, rel: &Path) -> String {
 
 /// What a page gets for the path `path` of an address in the vault: the file there and its
 /// media type. None: no file inside the vault.
+// (only a system with a web view serves pages: see `PAGES`)
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn page_file(vault: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
     let path = path.split(['?', '#']).next().unwrap_or_default().trim_start_matches('/');
     // (a `+` in an address path is a plus)
