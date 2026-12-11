@@ -1,0 +1,66 @@
+# Notes Vault on iPhone and iPad: what it does and what it does not
+
+The iOS app is a SwiftUI frontend over the same core as the window and the terminal
+(`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
+window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
+
+> **Status: nothing is built yet.** Every row below is what the plan decides, not what an
+> app was seen to do. Each phase of the plan replaces the rows it touches with what the app
+> does, checked by running it, and moves the area from *Planned* to *Built*.
+
+**Supported** works as in the window. **Different** works, but in another way: the row says
+how. **Not supported** is not there: the row says what is shown instead and why.
+
+## Built
+
+Nothing yet.
+
+## Planned
+
+### Not supported, by decision
+
+| Area | What is not there | Instead |
+| --- | --- | --- |
+| Agent | the agent, its panel and commands, its help in git (commit message, conflict chat) | nothing is shown of it |
+| Scripts | running Python scripts, the script editor, output tabs | a `.py` file is shown as text |
+| Git over SSH | `ssh://` and `user@host:path` remotes | the address is refused with a message; use `https://` |
+| Vault location | vaults in iCloud Drive or another file provider, or anywhere outside the app | vaults are folders in the app's Documents folder (visible in Files); they arrive by clone, by creating one, or by copying a folder in |
+| Changes by other programs | a file changed behind the app's back (for example in the Files app) is not noticed by itself | **Reload** reads the vault again; changes that git makes are taken in at once |
+| Windows | several windows on iPad, split panes, stacked tabs, pop-out windows | one content area with tabs |
+| Web viewer | web pages in a tab | a web link opens in the system's browser |
+| Menu bar | | the command palette, toolbars and keyboard shortcuts |
+
+### Different, because a native part replaces the Rust one
+
+| Area | Window | iOS | What follows |
+| --- | --- | --- | --- |
+| PDF | pages drawn by `hayro` | PDFKit | text can be selected and searched; how a page looks may differ in details between the two |
+| Pictures | the `image` crate | ImageIO for png, jpg, gif, webp, bmp, tiff, ico; Rust for `qoi` and `pnm`/`pbm`/`pgm`/`ppm` | AVIF and HEIC pictures, which the window does not show, may show here; animated GIFs: to be decided in A7 |
+| SVG | `resvg` | `resvg`, as pixels | the same: shapes only, no scripts or animations |
+| Audio | `rodio` | AVFoundation | the formats are the system's: `ogg`, `flac` in `webm` and others the window plays may not play; checked in A7 |
+| Workbooks, documents, presentations | the core's own tables, text and outline | Quick Look | the file is shown as the system shows it; embeds of them in a note: to be decided in A7 |
+| Other files | **Open in default app** | Quick Look and the share sheet | |
+| Map layout of a base | web map tiles | MapKit | Apple's map in place of the tiles; no tile server setting |
+| Strings | `i18n` | `i18n` | none |
+| Secrets | the system's store | the Keychain of the device | not shared with the desktop |
+
+### Different, because of the device
+
+| Area | How |
+| --- | --- |
+| Layout | iPhone: file tree, content and side panels are pushed views and sheets. iPad: the same app with the sidebars beside the content |
+| Tabs | iPad: a tab strip. iPhone: a tab switcher sheet |
+| Quitting | there is no question about unsaved work: everything is saved when the app leaves the foreground |
+| Keys | the window's hotkeys work with a hardware keyboard; custom hotkeys: not supported |
+| Hover previews | iPad with a pointer only; a long press elsewhere |
+| Git transfers | a fetch, pull or push that is running when the app is left goes on for as long as the system allows (about half a minute), then ends as cancelled |
+| Proxy | the system's; no setting of the app's own |
+
+### Not supported, left for later
+
+| Area | Note |
+| --- | --- |
+| Export to PDF | the core can write it (`export`); no command in the app yet |
+| Slides | |
+| Speech | |
+| Background sync | git runs only while the app is open |

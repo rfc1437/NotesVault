@@ -1,0 +1,429 @@
+# Notes Vault for iPhone and iPad: the plan
+
+A native SwiftUI app for iPhone and iPad on top of the existing Rust crates. The Swift code
+draws and takes input; what a vault is and what happens to it stays in Rust.
+
+This document is written for whoever implements it, phase by phase. It holds the decisions
+made, what was verified in the code, what has to change where, and what each phase is done
+with. What the iOS app does not do, or does differently, is kept in
+[IPHONEGAP.md](IPHONEGAP.md), as [TUIGAP.md](TUIGAP.md) does for the terminal.
+
+The rules of [AGENTS.md](AGENTS.md) hold for all of it: Obsidian compatibility, separation
+of core and UI through the command interface, the command palette for every command, the
+clippy commit gate, README and `docs/` kept current.
+
+## 1. Scope
+
+### In
+
+- Notes with all three modes of the desktop app: **Live Preview**, **Source mode**,
+  **Reading view** (`notes_core::workspace::Mode`), with the editing aids of
+  `notes_core::edit` (lists on Enter, indent, smart quotes, slash commands, `[[` completion),
+  properties, folding, find and replace, templates, note composer (merge, extract).
+- File tree, tabs, back/forward, bookmarks, quick switcher, command palette, search,
+  backlinks, outgoing links, tags, outline, daily/unique/random notes.
+- **Bases**, fully: all five layouts (table, cards, list, kanban, map), editing cells,
+  filters, views, sorting, grouping, properties; embedded bases.
+- **Canvas**, fully: showing and editing cards, groups and arrows.
+- **Graph view.**
+- Attachments: every picture format of the desktop (`notes_content::IMAGES`), **SVG**,
+  **PDF**, audio; embeds of them in notes.
+- **Git**, fully, over `https://` only: status colours, the Git panel, commit, identity,
+  init, set remote, **clone** (new), fetch, pull, push with progress and cancel, sign-in
+  (user name and password or token, kept in the Keychain), merge, resolve conflicts, abort,
+  history of a file, diffs.
+- File recovery (snapshots), settings, vault management, the languages of the core
+  (`notes_core::i18n`).
+
+### Out
+
+| Out | Why | What the app does instead |
+| --- | --- | --- |
+| The agent (`notes-agent`) | decided | `Core::agent` stays `None`; every agent command, panel and button is absent, also the agent's help in git (`GitSuggest`, `GitChat`, `GitConflictChat`) |
+| Python scripts (`notes-script`, `notes-script-runner`) | decided; iOS also starts no second program | `Core::scripts` stays `None`; a `.py` file is shown as text, never run |
+| SSH remotes | decided for now | a remote that is no `https://` address is refused with a message that says so |
+| Watching the vault for changes of other programs | decided: nothing else writes the vault; sync is git alone | the vault is read again after every git action that wrote files, and on **Reload** |
+| Vaults outside the app's own folder (iCloud Drive, other file providers) | decided | vaults live in the app's Documents folder |
+| Several windows on iPad | decided | one scene |
+| Split panes, stacked tabs, pop-out windows, the web viewer, the menu bar | GUI-only on the desktop (`src/panes.rs`, `src/menu.rs`), not the core's | one content area; web links open in the system's browser |
+| Export to PDF, slides, speech | not asked for; left for later | listed in IPHONEGAP.md |
+
+## 2. Decisions
+
+| # | Decision |
+| --- | --- |
+| D1 | The app is SwiftUI, with UIKit where SwiftUI has no fit (the text editors: `UITextView`). No web views for content. |
+| D2 | One codebase and one target for iPhone and iPad. The iPad is the same single scene with more room: the sidebars that are sheets or pushed views on the iPhone are folded out beside the content. |
+| D3 | Vaults are folders in the app's **Documents** folder, shown in the Files app (`UIFileSharingEnabled`, `LSSupportsOpeningDocumentsInPlace`). A vault gets there by **Clone**, **Create vault**, or by copying a folder in with the Files app. |
+| D4 | No file watcher on iOS. What is on disk changes only through the app itself and through its git. |
+| D5 | Git speaks `https://` only on iOS. `notes-git/src/ssh.rs` is not compiled for iOS. |
+| D6 | Rust reaches Swift through one new crate, `crates/notes-ios`, with **UniFFI**. No other crate knows of Swift. Swift calls no crate but this one. |
+| D7 | What is toolkit-free in the desktop's `src/` and needed by the iOS app moves to `notes-core` **first**, in phases of its own (R1–R7), with the desktop (and the terminal, where it gains) switched over. These phases ship on their own and never mention iOS. |
+| D8 | Where iOS has a native implementation it replaces the Rust one: PDFKit for PDFs (not `hayro`), ImageIO for the pictures it reads, AVFoundation for audio, MapKit for the map layout of a base, Quick Look for office documents. Each difference that follows is written to IPHONEGAP.md. |
+| D9 | SVG is rasterised in Rust with `resvg` (in the build already, through `egui_extras`): iOS has no public SVG renderer, and this keeps the desktop's rule that scripts and animations in an SVG are not run. |
+| D10 | Strings come from `notes_core::i18n::tr`, also the ones only the iOS app shows (added to the core's tables). No `Localizable.strings`. One source of words for all frontends. |
+| D11 | Minimum system: **iOS / iPadOS 17.0**, as the sibling project IronStorage ships with on the App Store. It has all the plan needs (`NavigationSplitView`, `.inspector`, Observation, TextKit 2). Newer systems would add conveniences, none of them needed: iOS 18 a scroll position API and text selection bindings in SwiftUI; iOS 26 a SwiftUI `TextEditor` for attributed text and the iPad menu bar. The look of the current system comes with the SDK the app is built with, whatever the floor. Use a newer API behind `if #available` where it pays. |
+| D13 | The Apple build is set up as IronStorage's (`../IronStorage/apple`), which is known to work with the App Store tools: **XcodeGen** (`project.yml` committed, the `.xcodeproj` ignored), a pre-build script that builds the Rust static library for each of `$ARCHS` into `$DERIVED_FILE_DIR` and joins them with `lipo`, a bridging header for the generated FFI header, the generated Swift file committed under `Generated/`, **UniFFI 0.32** with `uniffi_bindgen` pinned exactly. No XCFramework, no Swift package. |
+| D12 | The app's gaps and differences are kept in `IPHONEGAP.md`, updated in the phase that creates or closes each. |
+
+## 3. What was verified
+
+Checked on 2026-12-11, at version 0.4.2 (`ffc1007`), with `cargo check --target
+aarch64-apple-ios`. Type-checked only: nothing was linked or run on a device or simulator.
+
+| Crate | Result |
+| --- | --- |
+| `notes-content` (with `render`), `notes-core` | compile for iOS unchanged |
+| `notes-core` with `system-secrets` | **fails**: `keyring` 4.2 enables `apple-native-keyring-store` with `keychain` only, and that crate demands its `protected` feature on iOS (`compile_error!`). With `apple-native-keyring-store = { version = "1", features = ["protected"] }` added for `cfg(target_os = "ios")` it compiles. |
+| `notes-git` | **fails**: `git2` (`cfg(all(unix, not(target_os = "macos")))`) and the vendored `libgit2-sys` (`cfg(unix)`) depend on `openssl-sys` for iOS, whose build script finds no OpenSSL. libgit2 itself needs none there: `vendor/libgit2-sys/build.rs` picks `GIT_SECURE_TRANSPORT` and CommonCrypto for every `apple` target. With OpenSSL headers handed in (`OPENSSL_DIR`), the crate and libgit2's C code compile against the iOS SDK. |
+
+Read in the code:
+
+- `Core::agent`, `Core::scripts`, `Core::git` are `Option<Box<dyn Host>>` installed by the
+  frontend (`crates/notes-core/src/app.rs`). Not installing the first two is all it takes to
+  leave them out; `notes-agent`, `notes-script` and the runner are not linked.
+- `Core::run(Command, &mut dyn Docs) -> Vec<Effect>` is plain data in and out
+  (`command.rs`, `vault/write.rs`).
+- `Core::tick` expects to be called "once a frame": it takes in changes, saves what is due
+  (autosave) and pumps the hosts; `Effect::WakeAfter` says when to call again. `Core::wake`
+  is a plain `fn()` called from worker threads.
+- A vault that is not watched is a state the core knows (`Vault::is_watched`,
+  `Command::Reload`). After git wrote files, `notes-git` asks for `Core::rescan` itself
+  ("a folder that nothing watches tells of no change", `crates/notes-git/src/lib.rs`).
+- **But** `notes-git` reads the repository again only when `Vault::stirred()` changed, and
+  that number is raised by the watcher alone (`vault/write.rs`, `take_changes`). Without a
+  watcher the Git panel and the colours would not follow the app's own saves. See R6.
+- `notes-git` has no clone: every job works on the repository the open vault is in.
+- `settings::storage_dir` has no branch for iOS and returns `None`.
+- `settings.json` keeps vaults, recent files and sessions by absolute path
+  (`Settings::vaults`, `recent`, `sessions`). The path of an app's container on iOS is
+  another after a restore, and may be after an update.
+- `notes_core::sys` (`open`, `reveal`, `speak`) starts programs: none of that runs on iOS.
+- `notify` 9 would use kqueue on iOS (one open file per watched file). Not used: D4.
+- Toolkit-free logic that lives in the desktop's `src/` today, tied into egui code:
+  canvas editing (`src/canvas.rs`), bases editing and its history (`src/bases/ui.rs`,
+  `src/bases/filter_ui.rs`, `src/base_glue.rs`), map coordinates (`src/bases/map.rs`), the
+  layered layout of Mermaid flowcharts (`src/mermaid.rs`), the graph and its forces
+  (`src/main.rs`, `struct Graph`, `repulsion`, `fn graph`), the block that Live Preview
+  edits (`live_edit` in `src/main.rs`), find hits (`src/md.rs`).
+
+## 4. Architecture
+
+```
+┌──────────────────────────────────────────────┐
+│ apple/ (Swift, SwiftUI + UIKit)              │  draws, takes input, native viewers
+├──────────────────────────────────────────────┤
+│ libnotes_ios.a + generated Swift (UniFFI)    │  built from crates/notes-ios
+├──────────────────────────────────────────────┤
+│ crates/notes-ios                             │  owns Core, implements Docs, flat data
+├───────────────┬───────────────┬──────────────┤
+│ notes-core    │ notes-content │ notes-git    │  unchanged in what they are for
+└───────────────┴───────────────┴──────────────┘
+```
+
+### `crates/notes-ios`
+
+A workspace member, `crate-type = ["staticlib", "lib"]`, depending on `notes-core`
+(`system-secrets`), `notes-content` (without `render`), `notes-git`, `resvg`, `image`
+(only the formats ImageIO does not read: `qoi`, `pnm`), `uniffi`. It is **not** a default
+member (a desktop `cargo build` does not make it), but it builds and is tested on the host:
+`cargo clippy --workspace` and `cargo test -p notes-ios` cover it on macOS and Linux. Only
+what cannot exist elsewhere is behind `cfg(target_os = "ios")`.
+
+What it holds:
+
+1. **The core's thread.** `Core` is not `Send` (its hosts are plain boxes) and wants a tick.
+   The crate starts one thread that owns `Core`, the git host and the documents, and loops
+   on a channel: a request from Swift, a wake from a worker (`Core::wake` sends into the
+   same channel), or the timeout of the last `WakeAfter`. After each it calls `Core::tick`
+   and hands the effects on. This replaces the frame loop of the desktop; Swift never ticks.
+2. **The exported object** (`App`, a UniFFI object, `Send + Sync`): it holds the sender of
+   that channel. Each exported method sends a closure and waits for its answer. Calls are
+   short (the desktop makes the same calls on its UI thread); what takes long (git) is a
+   worker's already.
+3. **`Docs`**, implemented here in Rust: the open canvases (`canvas::Doc` with the state of
+   R1) and bases (`bases::Base` with the state of R2). Swift holds none of it.
+4. **Flat data** for Swift (`uniffi::Record` / `Enum`): owned copies of what the core lends
+   (`md::doc::Block<'a>`, `md::Span<'a>`, `git::State`, `bases::Results`, tree rows, tabs).
+   Paths cross as vault-relative strings with `/` (`paths::rel_str`).
+5. **Offsets.** The core counts bytes (and lines); UIKit counts UTF-16 units. Every cursor,
+   selection and range is converted here, in one module with its own tests (astral
+   characters, CRLF, combining marks). Swift never sees a byte offset.
+6. **One listener** (UniFFI callback interface) that Swift installs: `effects(Vec<Effect>)`
+   as they come from `run` and `tick`, called on the core's thread; Swift hops to the main
+   actor. What Swift shows it pulls afterwards with getters (tree, tabs, the blocks of a
+   note, git state, results of a base): no state is mirrored by hand.
+7. **iOS specifics of the crates:** the data folder, the Keychain store, pictures as pixels
+   (SVG, `qoi`, `pnm`), and what `notes_core::sys` does elsewhere, handed to Swift as an
+   effect (`OpenUrl`, `Share`).
+
+The shape of the API (names to be settled in N2, this is the cut):
+
+```
+App::new(data_dir, documents_dir, listener) -> App
+app.run(Command) -> Vec<Effect>            // Command and Effect as UniFFI enums, minus agent and scripts
+app.tree() / app.tabs() / app.git() / app.palette(query) / app.candidates(pool, query)
+app.note(rel) -> Note { text, mode, blocks, properties, folds, backlinks… }
+app.typed(rel, text, cursor) / app.key(rel, text, cursor, Key) -> Edited { text, cursor }   // notes_core::edit
+app.canvas(rel) -> Canvas ; app.canvas_do(rel, CanvasOp)                                    // R1
+app.base(rel, view, search) -> BaseView ; app.base_do(rel, BaseOp)                          // R2
+app.graph_step(dt) -> Graph                                                                 // R3
+app.picture(rel, max_px) -> Pixels          // only what ImageIO cannot read
+app.background() / app.foreground()         // save at once; nothing to take in
+```
+
+### The Swift app (`apple/`)
+
+- Laid out as `../IronStorage/apple` is (D13): `apple/project.yml` for XcodeGen with one
+  app target for iPhone and iPad (`TARGETED_DEVICE_FAMILY: "1,2"`, deployment target 17.0),
+  `apple/Sources`, `apple/Generated` (the Swift file and FFI header UniFFI writes,
+  committed), a bridging header, `apple/Info.plist`.
+- `apple/build_rust_core.bash`, run as a pre-build script: `cargo build --locked -p
+  notes-ios --lib` for the target of each of `$ARCHS` (`aarch64-apple-ios`,
+  `aarch64-apple-ios-sim`, `x86_64-apple-ios`), debug or release by `$CONFIGURATION`, into
+  `$DERIVED_FILE_DIR/cargo`, then `lipo` into `$DERIVED_FILE_DIR/rust/libnotes_ios.a`,
+  linked with `OTHER_LDFLAGS`. Copy IronStorage's script and take out its watch branches.
+- One `@Observable` store per area (workspace, note, git, base, canvas) that holds what the
+  getters returned and asks again when an effect says so. Views read stores and call
+  `app.run`. No logic about notes, links, paths or git in Swift: if Swift needs to decide
+  something about a vault, that is a missing function of `notes-ios` or the core.
+
+### How the desktop's parts map
+
+| Desktop | iOS |
+| --- | --- |
+| Window with ribbon and two sidebars | `NavigationSplitView`: file tree (sidebar), content (detail), and an `.inspector` for backlinks, outline, tags, properties, Git. iPhone: the tree is the root of the stack, the inspector a sheet. iPad: both fold out beside the content. |
+| Tabs (`Workspace::tabs`) | iPad: a tab strip above the content. iPhone: a tab switcher sheet (a count button, as Safari has), and the core's Back/Forward. Same core state on both. |
+| Command palette, quick switcher | a searchable sheet over `command::catalogue`, `rank`, `candidates`; on a hardware keyboard `⌘P` / `⌘O`, and every command with a key gets `.keyboardShortcut`. |
+| Source mode | one `UITextView` (TextKit 2) over the whole text, coloured from `md::source_marks`. |
+| Reading view | a lazy list of blocks from `md::doc::parse`, each drawn with native text (`AttributedString` from `md::spans`), `Grid` for tables, native images. |
+| Live Preview | the same list; the block that was tapped is a `UITextView` on its lines (R5). |
+| Canvas | a custom pan-and-zoom view: cards as views, arrows as `Path`s, gestures become `CanvasOp`s. |
+| Bases | table: a grid in a two-way scroll view (`Table` collapses to one column on iPhone); cards: `LazyVGrid`; list: `List`; kanban: columns with drag and drop; map: MapKit. Toolbar menus become `BaseOp`s. |
+| Graph | SwiftUI `Canvas`, positions from `graph_step`, pinch and drag. |
+| PDF | `PDFView` (PDFKit). |
+| Pictures | `UIImage` / ImageIO; SVG, `qoi`, `pnm` as pixels from `notes-ios`. |
+| Audio | `AVPlayer`. |
+| docx, xlsx, pptx, unknown files | Quick Look (`QLPreviewController`), and the share sheet in place of **Open in default app**. |
+| txt, json, xml, yaml, csv | the core's own views (`notes_content::text::Doc`), drawn natively. |
+| File dialogs (`rfd`) | none needed: vaults are in Documents. Import of attachments: the photo picker, the document picker, paste, drag and drop on iPad. |
+| Quit with unsaved work (`Core::shutdown`, `at_stake`) | the app is never asked: on `scenePhase` leaving `.active`, `app.background()` saves at once inside a background task. |
+
+## 5. Phases
+
+Three groups, in this order: **R** (refactorings in the existing crates, no iOS anywhere),
+**N** (`notes-ios` and the build), **A** (the app). Each phase ends in a state that can be
+committed and released on its own. Every R phase leaves the desktop and the terminal
+behaving as before, proven by the existing tests plus new ones for what moved.
+
+### R: refactorings (benefit every frontend)
+
+For each: the logic moves to `notes-core` with tests there; the desktop's file keeps the
+drawing and calls the core; no behaviour changes; clippy passes; where the terminal gains
+something cheaply, TUIGAP.md is updated.
+
+**R1. Canvas editing in the core.** From `src/canvas.rs` (`View`, `show`) into
+`notes_core::canvas`: the state of an open canvas that is not drawing (selection, the card
+being edited, the arrow being drawn, dirty) and its operations as data: add card (text,
+file, link, group), move, resize, edit text, set colour, delete, connect (with the sides,
+`auto_sides`), delete arrow, plus `bounds`, hit testing of cards and arrows in board
+coordinates, and the colour a card names (`named_color`, as RGB). `show` becomes: turn
+pointer input into those operations, draw. Done when the canvas tests of the desktop pass
+unchanged and each operation has a core test that round-trips through JSON Canvas untouched
+where nothing was changed.
+
+**R2. Bases editing in the core.** From `src/bases/ui.rs`, `filter_ui.rs`, `base_glue.rs`,
+`map.rs`: the state of a shown base (`BaseUi` without its egui parts: view index, search,
+selection, the undo history of property changes, `Change`), the operations of the toolbar
+as data (add, rename, delete, reorder a view; layout; sort; group; filter with `compose` and
+`split`; property order, labels and widths; row height; limit; summaries), the cell edit
+(`edit_text`, `list_item`, `bases::typed`), the history step (`history_note_prop`), CSV and
+Markdown export, the coordinates of a row (`coords`, `zooms`). `bases::table` already gives
+the cells as text; extend it to what cards, list and kanban need (cover image, the column a
+card is in, the move between columns as a property change). Done when `src/bases` only
+draws, `list_regressions.rs` passes, and the terminal can edit a cell through the same
+operations (optional there; if not done, say so in TUIGAP.md).
+
+**R3. Graph in the core.** From `src/main.rs` (`struct Graph`, `repulsion`, the body of
+`fn graph`): nodes and edges from the vault (`Vault::notes`, `targets`, `made_of(LINKS)`),
+positions kept across rebuilds, one step of the forces, settled or not. Plain `[f32; 2]`,
+no egui types. The desktop draws and pans. Done when the layout of a fixed vault after N
+steps is the same before and after the move (a test with the old numbers).
+
+**R4. Mermaid layout in the core.** From `src/mermaid.rs`: the layered layout of a parsed
+flowchart (`notes_core::mermaid`) as boxes with positions and edges with points, in units
+of text size the frontend supplies through a measure callback or as cell counts. The
+desktop draws. The terminal may draw it too later.
+
+**R5. Live Preview's model in the core.** What a frontend needs to know to edit one block
+of a rendered note, without drawing: which lines a block is (`md::blocks` has it), which
+block a line belongs to, how the edited range follows edits and a reload
+(`live_edit: (rel, start, count)` and its handling in `src/main.rs`), moving into the
+neighbouring block at its edge, extending over the next block, where the cursor lands for
+a tap at an offset of the rendered text (source offset of a rendered position: `lbl_at`,
+`hit_at` in `src/md.rs`). Also the find hits over a note (`record_hits`, `rebase_hits`) as
+ranges of the source. Done when the desktop's Live Preview and find run on it with their
+tests unchanged.
+
+**R6. A vault without a watcher.** (a) Whether a vault is watched becomes a choice of the
+frontend when it opens one (`Core` field or argument through to `Vault::watch_folder`);
+the desktop and terminal keep watching. (b) `Vault::stirred` is raised by the vault's own
+writes as well (every save, rename, move, trash, create) when nothing watches, so that
+`notes-git` reads the repository again after them; today only the watcher raises it
+(`stir` exists for tests only). (c) A test in `notes-git` (`test-hooks`): an unwatched
+vault, a save, the changed file is in `git::State` without anything else poking it; a pull
+that wrote files is followed by `Rescanned`. Done when those pass and the watched path is
+untouched.
+
+**R7. The core on a system that is none of the three.** (a) `settings::storage_dir` and
+`data_dir`: a data folder the frontend names at start takes precedence (iOS:
+`Application Support` of the container), in place of `None`. (b) **Paths that survive a
+moved home.** Settings write a path below a base folder the frontend names (iOS:
+Documents) relative to it, and read it back against the base as it is now; with no base
+named (desktop, terminal) nothing changes and the file is byte for byte what it was.
+Covers `vaults`, `recent`, `sessions`, the per-vault settings, bookmarks if absolute. (c)
+`notes_core::sys::open`, `reveal`, `speak`: on a system that starts no programs they report
+that they did nothing, so a frontend can do it its own way; no `Command::new` is compiled
+for iOS. (d) `secrets`: the iOS branch of the dependency (`protected`), and a check on a
+device that `keyring::Entry` reads back what it wrote there; if it does not, a `Store`
+on `security-framework` directly, in `notes-core`, for iOS only.
+
+**R8. Git: clone, and https alone where there is no ssh.** (a) `Command::GitClone { url,
+parent, name }` in the core, `Doing::Clone` with the progress and cancel of a fetch, the
+sign-in question of a fetch (`Problem::NeedsAuth`, then `GitSignIn` and again), and on
+success the folder is a known vault and is opened. In the palette of the desktop and the
+terminal too (AGENTS.md), with the dialogs they need, and in `docs/features/git.md`. (b)
+`ssh.rs` behind `cfg(not(target_os = "ios"))`; where it is absent, `net.rs` refuses an SSH
+address with a message of its own (`i18n`), and `init` registers nothing. (c) The build:
+no `openssl-sys` for Apple targets that are not macOS. Preferred: the condition in
+`vendor/libgit2-sys/Cargo.toml` becomes `cfg(all(unix, not(target_vendor = "apple")))`
+with its uses in `lib.rs`, recorded in `VENDORED.md`; `git2` asks for `openssl-sys` and
+`openssl-probe` itself on iOS, so either vendor `git2` the same way or, simpler, enable
+`git2/vendored-openssl` for iOS alone in `notes-git` and accept the longer build. Decide
+by trying the second first. Done when `cargo build --target aarch64-apple-ios -p
+notes-git` links into a test binary's static library without OpenSSL on the machine.
+
+### N: the layer
+
+**N1. The crate and the build.** `crates/notes-ios` with UniFFI 0.32 (proc-macro mode, no
+UDL), the build of D13 (`apple/project.yml`, `apple/build_rust_core.bash`, bridging
+header), an app that shows one string that came from Rust (`i18n::tr`) in the simulator and
+on a device. This is where linking is proven (libgit2, SecureTransport, iconv, Security,
+CoreFoundation) and the size of the binary first seen. `.gitignore` for the build
+products.
+
+**N2. The core's thread and the notes.** The thread, the channel, wake and `WakeAfter`,
+the listener; `Command` and `Effect` as UniFFI enums (without agent and script variants:
+they cannot be said from Swift at all); tree, tabs, palette, candidates, search; a note as
+blocks and spans; the offset module; `edit` (Enter, Tab, typing fixes, slash commands,
+completion, `EditOp`, `LineOp`); properties; folds; snapshots; settings (`Pref`). Tests on
+the host against vaults of a test's own (`notes-core/test-hooks`, never a real data
+folder or keychain): a command in, effects and getters out; typing saved by autosave
+through the thread's own timing; `background()` leaves nothing unsaved.
+
+**N3. Documents.** `Docs` in Rust; canvas (R1), base (R2), graph (R3), Mermaid (R4), the
+Live Preview model (R5) exported as operations and flat data. Tests: an operation, the
+file on disk after the save is what the desktop would have written.
+
+**N4. Git.** The git host installed on the core's thread (`notes_git::init` first thing,
+before any other thread), state, changes, log, diff, progress, problems and conflicts as
+flat data; clone; sign-in through `secrets` to the Keychain. Tests with repositories of a
+test's own (`notes-git/test-hooks`).
+
+**N5. Content.** Kinds (`notes_content::Kind`), text and data files as the core formats
+them, pictures as pixels for what ImageIO does not read, SVG through `resvg` at a size
+asked for.
+
+### A: the app
+
+Each phase updates IPHONEGAP.md, and `docs/` and README where a user would look (a page
+`docs/advanced/iphone.md`, as `terminal.md` is for the terminal; screenshots from the
+simulator).
+
+**A1. Shell.** The split view and its three columns, vault list (create, clone comes in
+A6, forget, switch), file tree with new, rename, move, trash, bookmarks; tabs and
+back/forward; command palette and quick switcher; settings; errors and conflicts
+(`Effect::Error`, `Conflict`) as alerts; saving on background. Dynamic Type, dark and
+light, VoiceOver labels from the start.
+
+**A2. Reading view.** Every block kind of `md::doc::Kind`: headings, emphasis, lists,
+tasks (tappable), quotes, callouts, code, tables, rules, links, tags, footnotes, math
+(`mathtext`), Mermaid (R4), embeds of notes, pictures, PDFs, audio and bases (a base embed
+waits for A8 and shows its name until then), folding, backlinks in document, outline and
+`ShowLine` scrolling.
+
+**A3. Source mode.** The text view with marks, the edit functions wired to the delegate
+(`shouldChangeTextIn` → `app.key` / `app.typed`), completion popup for `[[`, `#` and `/`,
+a keyboard accessory bar for the Format and Insert commands, undo and redo of the text
+view, find and replace, hardware keyboard shortcuts.
+
+**A4. Live Preview.** The block list of A2 with one block as a text view (R5): tap to
+edit at the tapped place, leave on tap elsewhere, arrow keys across block edges on a
+hardware keyboard, selection across blocks, the properties editor above the text, typing
+at the end. This is the phase with the most risk: plan a spike at its start for keyboard
+avoidance and scroll position while a block changes height.
+
+**A5. Search and the inspector.** Full-text search (`OpenAt`), backlinks, unlinked
+mentions, outgoing links, tags, outline, properties; file recovery; templates; daily,
+unique and random notes; note composer.
+
+**A6. Git.** Colours in the tree, the Git panel, commit and identity, init, remote, clone
+(with the sign-in sheet), fetch, pull, push with progress and cancel (inside a background
+task, so that a transfer survives the app being left for a moment), merge, conflicts and
+resolve, abort, history, diff tabs (unified on iPhone, side by side on iPad from a width
+on), the git settings.
+
+**A7. Attachments.** Picture, SVG, PDF, audio tabs and embeds; Quick Look and share for
+the rest; text and data files; adding attachments (photo picker, document picker, paste,
+drop) by the vault's attachment rules (`docs/editing/attachments.md`).
+
+**A8. Bases.** The five layouts, the toolbar as menus and sheets, cell editing, undo,
+embedded bases, new base, insert base.
+
+**A9. Canvas.** Pan, zoom, select, drag, resize, edit, connect, colours, groups, file and
+link cards, new canvas; Pencil and pointer on iPad.
+
+**A10. Graph.**
+
+**A11. iPad and finish.** Sidebars folded out, keyboard shortcuts overlay, pointer hover,
+drag and drop between tree, tabs and other apps, `notesvault://` links (`Core::uri_for`,
+a URL scheme), app icon, launch, a pass over IPHONEGAP.md against the app as it runs.
+
+## 6. Things to watch
+
+- **Never block the main actor on git.** Exported calls return at once; what git does
+  arrives as effects.
+- **Autosave and the keyboard.** Text goes to the core as it is typed (`SetText`, as the
+  desktop does), not when editing ends: the app may be gone a second after it was left.
+- **A file changed under an editor.** Without a watcher this happens only after a pull or
+  a restore of a snapshot: `NoteReloaded`, `DocReloaded` and `StopEditing` must reach an
+  open text view (cursor kept where it can be).
+- **SecureTransport** is deprecated by Apple and still shipped. libgit2 has no other Apple
+  backend. If a build ever refuses it, the fallback is libgit2 with OpenSSL
+  (`vendored-openssl`); note it in `VENDORED.md` then.
+- **Certificates and proxies** are the system's through SecureTransport; `notes_core::proxy`
+  hands libgit2 nothing on iOS. Say so in IPHONEGAP.md if a proxy setting is asked for.
+- **Tests never touch real storage** (project rule): `notes-ios` tests use the test hooks
+  of the core and git; the Keychain is only ever exercised by hand on a device (R7d).
+- **Size.** `calamine`, `zip`, `quick-xml` come with `notes-content`. If Quick Look shows
+  workbooks and documents (D8), look at whether those parsers can be left out of the iOS
+  build behind a feature; they are still what an embed of a sheet in a note would use.
+- **Parity rule.** A command added for iOS (clone) goes into the palette of all three
+  frontends in the phase that adds it.
+
+## 7. Order and dependencies
+
+```
+R1 ─┐
+R2 ─┤
+R3 ─┼──────────────► N3 ──► A8, A9, A10, A2 (Mermaid), A4
+R4 ─┤
+R5 ─┘
+R6, R7 ─► N1 ─► N2 ─► A1 ─► A2 ─► A3 ─► A4 ─► A5
+R8 ───────────► N4 ─► A6
+                N5 ─► A7
+                              all ─► A11
+```
+
+R1–R5 are independent of each other and of R6–R8. The shortest path to something on a
+phone is R6, R7, N1, N2, A1, A2.
