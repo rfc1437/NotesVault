@@ -391,7 +391,7 @@ impl Prompt {
             Ask::GitCommit if app.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.merging) => tr("Concludes the merge. Empty: git's own message for it.").to_string(),
             Ask::GitCommit => tr("All changes of the vault are committed with it.").to_string(),
             Ask::GitName | Ask::GitEmail(_) => format!("{} {}", notes_core::git::Problem::NoIdentity.text(), tr("They are kept in this repository's settings.")),
-            Ask::GitRemote => tr("Remote address (https://…)").to_string(),
+            Ask::GitRemote => tr("Remote address (https://… or git@host:path)").to_string(),
             Ask::VaultFolder(_, which) => tr(which.hint()).to_string(),
             Ask::GitUser(host) | Ask::VaultUser { host, .. } => format!("{} {}", tr("User name at {} (may stay empty with a token).").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),
             Ask::GitSecret { host, .. } | Ask::VaultSecret { host, .. } => format!("{} {}", tr("Password or token for {}: not shown, and kept in the system's password store.").replace("{}", host), tr(notes_core::git::sign_in_hint(host))),

@@ -80,6 +80,8 @@ pub fn own_settings() {
             // and waits here until this is done.
             unsafe { git2::opts::set_search_path(level, &none) }.unwrap();
         }
+        // SAFETY: as above.
+        unsafe { crate::ssh::register() }.unwrap();
     });
 }
 
@@ -171,6 +173,32 @@ pub fn remote_at(dir: &Path, at: &Path) {
     own_settings();
     Repository::init_bare(at).unwrap();
     Repository::open(dir).unwrap().remote("origin", &local_address(at)).unwrap();
+}
+
+/// From now on, for the whole run, a program of the test's stands in the place of `ssh`:
+/// never the real one, which would read the keys of whoever runs the tests. The host
+/// `denied.invalid` takes no key and `unknown.invalid` has a key nobody knows, each in the
+/// words of `ssh`; at any other host, what `ssh` would run there is run on this machine
+/// (git's own `git-upload-pack` and `git-receive-pack`, where git is installed: `has_git`),
+/// with none of the user's git settings.
+#[cfg(unix)]
+pub fn ssh_stand_in() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let home = notes_core::test_hooks::temp_dir().join(format!("nv-ssh-stand-in-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let script = home.join("ssh.sh");
+        // (the last word is what runs at the other end, the one before it is where)
+        let text = "for word; do at=$run; run=$word; done\ncase \"$at\" in\n*denied.invalid) echo \"$at: Permission denied (publickey).\" >&2; exit 255;;\n*unknown.invalid) echo 'Host key verification failed.' >&2; exit 255;;\nesac\nHOME=$(dirname \"$0\") GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null exec sh -c \"$run\"\n";
+        std::fs::write(&script, text).unwrap();
+        *crate::ssh::STAND_IN.lock().unwrap_or_else(PoisonError::into_inner) = vec!["sh".to_string(), script.to_str().unwrap().to_string()];
+    });
+}
+
+/// Whether git's own programs for the other end of a line are on this machine.
+#[cfg(unix)]
+pub fn has_git() -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("git-upload-pack").is_file() && dir.join("git-receive-pack").is_file()))
 }
 
 /// The folder `at` as the address of a remote, written with `/` on every system — as git

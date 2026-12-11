@@ -10,9 +10,9 @@ it one.
 ![The Git panel with the changed files of a vault](../images/git-panel.png)
 
 > [!note]
-> The app fetches, pulls and pushes over `https://` and signs in with a user name and
-> password or a token; SSH remotes are not supported. What else is left to your git tool
-> is listed under [Not in the app](#not-in-the-app).
+> The app fetches, pulls and pushes over `https://`, where it signs in with a user name and
+> password or a token, and over [SSH](#ssh-remotes), with the keys your `ssh` program
+> offers. What else is left to your git tool is listed under [Not in the app](#not-in-the-app).
 
 Every git action is in the [command palette](../user-interface/command-palette.md) under
 **Git: …**, and the [settings](#settings) have a page for git.
@@ -201,7 +201,8 @@ A vault that is a folder of an existing repository is not made a repository of i
 
 While a repository has no remote, the panel says so and **Set remote…** (also
 **Git: Set remote…** in the palette) takes the address of one, which is kept as `origin`.
-Only `https://` addresses are taken in this version; SSH remotes are not supported yet.
+It takes `https://` addresses and SSH addresses (`ssh://git@host/path`, `git@host:path`:
+see [SSH remotes](#ssh-remotes)).
 Wherever the app shows the address (the panel, messages, what the agent is told) it shows
 scheme, host and path only: a user name or token in it, and anything after a `?` or `#`,
 is left out.
@@ -243,7 +244,7 @@ changes nothing, and leaves that to your git tool.
 
 | Setting | What the app does |
 | --- | --- |
-| `remote.<name>.url`, `.pushurl` | Used (the push address for a push). Only `https://` and folders; an address that cannot be read is refused |
+| `remote.<name>.url`, `.pushurl` | Used (the push address for a push). Only `https://`, SSH and folders; an address that cannot be read is refused |
 | `remote.<name>.fetch` | Used as it is. Refused for fetch, pull and push when it fetches into anything else than `refs/remotes/<name>/…` or tags (a mirror, `+refs/heads/*:refs/heads/*`): a fetch could move the branch you have checked out and drop commits you never pushed. Also refused: a rule that leaves branches out (`^refs/heads/…`) or names no place to fetch into |
 | `fetch.prune`, `remote.<name>.prune`, `remote.<name>.tagopt` | Followed, as git does |
 | `branch.<name>.remote`, `.merge` | Used: what is pulled, and where a push goes. Refused when only one of the two is set, when the branch follows a branch of the same repository (`remote = .`), and for a pull when the repository does not fetch that branch. A branch of the same name is never taken in its place |
@@ -316,9 +317,33 @@ computer.
 (`https://user:token@host/…`) is never shown: not in the panel, not in messages, not in
 what the remote says.
 
-**Only `https://`.** A remote with an SSH address (`git@host:…`, `ssh://…`) that was set up
-with another tool is not tried: the app says that SSH remotes are not supported in this
-version. A remote in a folder of this computer (a path or `file://`) works.
+**Other addresses.** A remote in a folder of this computer (a path or `file://`) works. One
+at a `git://` or `http://` address is not tried: nothing on such a line is encrypted.
+
+### SSH remotes
+
+A remote at an SSH address (`ssh://git@host/path`, `ssh://git@host:2222/path`,
+`git@host:path`) is spoken to by the `ssh` program of your computer (OpenSSH, which macOS,
+Linux and Windows 10 and later come with). The app starts it and leaves everything of SSH
+to it:
+
+- **Keys.** `ssh` offers what it would offer in a terminal: the keys of your SSH agent
+  (also the agent of a password manager), and the ones `~/.ssh/config` names. The app
+  never asks for a passphrase and keeps none: a key with a passphrase works once your
+  agent holds it (`ssh-add`, or the keychain on macOS).
+- **Known hosts.** A host is trusted when `ssh` knows its key (`~/.ssh/known_hosts`). The
+  app cannot answer the question `ssh` asks about a new host: connect once in a terminal
+  (`ssh -T git@host`) and answer it there. A host whose key changed is refused, as in a
+  terminal.
+- **Your settings.** Host aliases, ports, `IdentityFile`, `ProxyJump` and the rest of
+  `~/.ssh/config` apply. `core.sshCommand` and `GIT_SSH_COMMAND` are not followed: the
+  program is always the `ssh` found on your `PATH`.
+
+Nothing is asked of you while a transfer runs. When `ssh` cannot sign in or does not know
+the host, the transfer ends and the app says which of the two it was, with what `ssh`
+said and the command to try in a terminal. A connection that does not come about is given
+up after 30 seconds, one that went silent after about 2 minutes. The sign-in of the app
+(below) and its proxy are for `https://` remotes only.
 
 After a fetch or a pull the History panel and open diff tabs show the new state.
 
@@ -749,7 +774,7 @@ commit needs them.
 ## Not in the app
 
 Left to your git tool: switching and creating branches, staging single files or parts of
-one, discarding changes, stash, rebase, cloning, SSH remotes, git's credential helpers,
+one, discarding changes, stash, rebase, cloning, git's credential helpers,
 signing in at GitHub in the browser, submodules, Git LFS, following renames in a file's
 history, and highlighting the changed words inside a line.
 

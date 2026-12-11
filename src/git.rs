@@ -792,7 +792,7 @@ impl App {
                     });
                 }
                 Some(url) => {
-                    let field = ui.add(egui::TextEdit::singleline(url).hint_text(tr("Remote address (https://…)")).desired_width(f32::INFINITY));
+                    let field = ui.add(egui::TextEdit::singleline(url).hint_text(tr("Remote address (https://… or git@host:path)")).desired_width(f32::INFINITY));
                     if std::mem::take(&mut form.focus) {
                         field.request_focus();
                     }

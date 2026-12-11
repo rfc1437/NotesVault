@@ -7,6 +7,7 @@
 mod net;
 mod query;
 mod repo;
+mod ssh;
 mod suggest;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_hooks;
@@ -1392,8 +1393,9 @@ pub fn install(core: &mut Core) {
 }
 
 /// How long a remote may take is libgit2's from now on (`net::limits`: it has that once
-/// for the whole program). Err: what could not be set — the app works all the same, and
-/// waits for a remote that does not answer as long as git does.
+/// for the whole program), and SSH remotes are spoken to (`ssh::register`). Err: what could
+/// not be set — the app works all the same, and waits for a remote that does not answer as
+/// long as git does, or speaks to no SSH remote.
 ///
 /// # Safety
 ///
@@ -1401,7 +1403,8 @@ pub fn install(core: &mut Core) {
 /// thing in the `main` of a program, before the program has a second thread.
 pub unsafe fn init() -> Result<(), String> {
     // SAFETY: the caller's (see above).
-    unsafe { net::limits() }
+    let (limits, ssh) = unsafe { (net::limits(), ssh::register()) };
+    limits.and(ssh)
 }
 
 impl Drop for Git {

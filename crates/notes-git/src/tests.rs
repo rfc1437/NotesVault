@@ -1685,8 +1685,8 @@ fn a_commit_saves_what_was_typed_first() {
 }
 
 /// A vault in no repository is made one, with no commit, and its files are all new; a
-/// folder that is in a repository is not made another. A remote is set to an https
-/// address, and to nothing else.
+/// folder that is in a repository is not made another. A remote is set to an https or an
+/// SSH address, and to nothing else.
 #[test]
 fn a_repository_is_made_and_given_a_remote() {
     use notes_core::command::Command;
@@ -1716,7 +1716,7 @@ fn a_repository_is_made_and_given_a_remote() {
     assert!(!dir.join("Inner/.git").exists());
 
     app.read(&dir);
-    for url in ["git@example.invalid:notes.git", "http://example.invalid/notes.git", "https://", "https:///notes.git", "https://:443/notes.git", "https://ann@/notes.git", "https://ann@:443/notes.git", "https://example.invalid/a b"] {
+    for url in ["git://example.invalid/notes.git", "ssh://-oProxyCommand=x/notes.git", "git@example.invalid:a b", "ssh://example.invalid", "http://example.invalid/notes.git", "https://", "https:///notes.git", "https://:443/notes.git", "https://ann@/notes.git", "https://ann@:443/notes.git", "https://example.invalid/a b"] {
         app.run(Command::GitSetRemote { url: url.into() });
         app.settle();
         assert!(matches!(app.outcome(), Outcome::Failed(Doing::Remote, _)), "{url}: {:?}", app.outcome());
@@ -1728,6 +1728,12 @@ fn a_repository_is_made_and_given_a_remote() {
         // (told without who signs in there)
         assert_eq!(app.settle().repo().unwrap().remote.as_deref(), Some(url.replace("ann@", "").as_str()));
         assert_eq!(Repository::discover(app.core.vault.folder().unwrap()).unwrap().find_remote("origin").unwrap().url(), Ok(url));
+    }
+    for (url, shown) in [("ssh://git@example.invalid:2222/notes.git", "ssh://example.invalid:2222/notes.git"), ("git@example.invalid:notes.git", "git@example.invalid:notes.git")] {
+        app.run(Command::GitSetRemote { url: url.into() });
+        app.settle();
+        assert_eq!(app.outcome(), Outcome::RemoteSet);
+        assert_eq!(app.settle().repo().unwrap().remote.as_deref(), Some(shown));
     }
 }
 
@@ -3253,6 +3259,36 @@ impl App {
     }
 }
 
+/// A remote at an SSH address, in either way of writing one, is pushed to and fetched from
+/// through the program that stands in for `ssh` (`ssh_stand_in`), which nobody signs in at.
+#[cfg(unix)]
+#[test]
+fn a_remote_is_spoken_to_over_ssh() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    if !crate::test_hooks::has_git() {
+        return;
+    }
+    crate::test_hooks::ssh_stand_in();
+    let mut app = App::new("ssh");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    known(&repo);
+    let first = commit(&repo);
+    app.read(&dir);
+    let bare = remote(&app, &repo, "Remote.git");
+    let at = crate::test_hooks::local_address(bare.path());
+    assert_eq!(app.done(Command::GitSetRemote { url: format!("ssh://git@example.invalid{at}") }, Doing::Remote), Outcome::RemoteSet);
+    assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "origin/trunk".into(), upstream_set: true });
+    assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), first);
+    // somebody else pushes; it is fetched over the other way of writing the address
+    crate::test_hooks::pushed_by_another(bare.path(), "Theirs.md", "theirs\n");
+    assert_eq!(app.done(Command::GitSetRemote { url: format!("git@example.invalid:{at}") }, Doing::Remote), Outcome::RemoteSet);
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    assert_eq!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), bare.refname_to_id("refs/heads/trunk").unwrap());
+    assert_ne!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), first);
+}
+
 /// A push sends the branch checked out to the remote: the first to the branch of its name
 /// at `origin`, which it follows from then on; later ones to the branch it follows. What is
 /// not committed is no part of it. Where the remote has all there is, that is said.
@@ -3548,8 +3584,9 @@ fn a_transfer_holds_nothing_up_and_is_given_up() {
     assert!(app.core.git_doing().is_none());
 }
 
-/// A remote that is spoken to over SSH is not tried, one that does not answer is told as
-/// that, and one that asks who is there ends what was asked at once, with the host that
+/// A remote that is spoken to in a way the app does not speak is not tried, one over SSH
+/// that takes no key or has a key nobody knows is told as that (asked nothing: the app
+/// keeps no key), one that does not answer is told as that, and one that asks who is there ends what was asked at once, with the host that
 /// asked: nobody signs in yet, and nothing is asked twice.
 #[test]
 fn a_remote_that_cannot_be_spoken_to_is_told() {
@@ -3562,12 +3599,16 @@ fn a_remote_that_cannot_be_spoken_to_is_told() {
     known(&repo);
     commit(&repo);
     app.read(&dir);
-    for url in ["git@example.invalid:notes.git", "ssh://git@example.invalid/notes.git"] {
+    #[cfg(unix)]
+    crate::test_hooks::ssh_stand_in();
+    // (where the test has no program in the place of `ssh`, none is run at all)
+    let stands_in = |said: &'static str| if cfg!(unix) { said } else { "could not be started" };
+    for (url, why) in [("git://example.invalid/notes.git", "Only https:// and SSH addresses"), ("git@denied.invalid:notes.git", stands_in("“denied.invalid” took none of your SSH keys (git@denied.invalid: Permission denied (publickey).)")), ("ssh://git@unknown.invalid:2222/notes.git", stands_in("Connect once in a terminal (“ssh -T -p 2222 git@unknown.invalid”)"))] {
         let _ = repo.remote_delete("origin");
         repo.remote("origin", url).unwrap();
         for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPush, Doing::Push), (Command::GitPull, Doing::Pull)] {
             let said = app.not_done(command, doing);
-            assert!(said.contains("SSH remotes are not supported"), "{url}: {said}");
+            assert!(said.contains(why), "{url}: {said}");
         }
     }
 

@@ -506,6 +506,8 @@ impl<'a> Wire<'a> {
         match (e.code(), e.class()) {
             (ErrorCode::Auth, _) => Err(self.unsigned_at(site(url).unwrap_or_else(|| host(url).to_string()))),
             (ErrorCode::Certificate, _) | (_, ErrorClass::Ssl) => said("The connection to the remote is not trusted: its certificate could not be verified ({}). Where your organisation signs its servers with a certificate authority of its own, that one has to be known to this computer."),
+            // (what `ssh` said of a line of its own)
+            (_, ErrorClass::Net) if crate::ssh::place(url).is_some() => Err(Problem::Other(crate::ssh::why(&why, url))),
             // (also what the system says of a line that is not there: no route, nobody listening)
             (_, ErrorClass::Net | ErrorClass::Http | ErrorClass::Os) => said("The remote could not be reached, or stopped answering ({})."),
             _ => Err(match told(e) {
@@ -567,7 +569,7 @@ fn blanked(text: &str, secrets: &[Vec<u8>]) -> String {
     String::from_utf8_lossy(&clean).into_owned()
 }
 
-fn unescaped(part: &str) -> String {
+pub(crate) fn unescaped(part: &str) -> String {
     let (bytes, mut read, mut at) = (part.as_bytes(), vec![], 0);
     while at < bytes.len() {
         let hex = (bytes[at] == b'%').then(|| part.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
@@ -577,22 +579,21 @@ fn unescaped(part: &str) -> String {
     String::from_utf8_lossy(&read).into_owned()
 }
 
-/// Not where the remote at `url` is spoken to in a way the app does not speak: `https://`
-/// alone, and a folder of this machine (a path, or `file://`). An SSH remote that was set
-/// up by other means is not tried: it would ask for a key the app cannot give.
+/// Not where the remote at `url` is spoken to in a way the app does not speak: `https://`,
+/// SSH (`crate::ssh`), and a folder of this machine (a path, or `file://`).
 fn spoken(url: &str) -> Result<(), Problem> {
-    if signed_in_at(url) {
+    if signed_in_at(url) || crate::ssh::place(url).is_some() {
         return Ok(());
     }
     let local = match url.split_once("://") {
         Some((scheme, _)) => scheme.eq_ignore_ascii_case("file"),
-        // (`host:path`, as `git@example.org:notes.git`: SSH. A drive of Windows has one letter.)
+        // (`host:path` that is no SSH address the app speaks to. A drive of Windows has one letter.)
         None => !url.split('/').next().is_some_and(|first| first.find(':').is_some_and(|colon| colon > 1)),
     };
     if local {
         return Ok(());
     }
-    Err(refused("Only https:// addresses can be used as a remote in this version (SSH remotes are not supported yet)."))
+    Err(refused("Only https:// and SSH addresses (ssh://…, user@host:path) can be used as a remote."))
 }
 
 /// The branch checked out in `repo`, by its whole name (`refs/heads/…`); none: there is none.
@@ -1129,11 +1130,11 @@ mod tests {
 
     /// Which addresses of a remote are spoken to, and the host of one.
     #[test]
-    fn only_https_and_folders_are_spoken_to() {
-        for url in ["https://example.org/notes.git", "HTTPS://example.org/n", "file:///srv/notes.git", "/srv/notes.git", "../notes.git", "C:/notes.git", "notes.git"] {
+    fn only_https_ssh_and_folders_are_spoken_to() {
+        for url in ["https://example.org/notes.git", "HTTPS://example.org/n", "file:///srv/notes.git", "/srv/notes.git", "../notes.git", "C:/notes.git", "notes.git", "ssh://git@example.org/notes.git", "git@example.org:notes.git", "example.org:notes.git"] {
             assert!(spoken(url).is_ok(), "{url}");
         }
-        for url in ["ssh://git@example.org/notes.git", "git@example.org:notes.git", "example.org:notes.git", "git://example.org/notes.git", "http://example.org/notes.git"] {
+        for url in ["ssh://-oProxyCommand=x/notes.git", "-oProxyCommand=x:notes.git", "git+ssh://example.org/notes.git", "git://example.org/notes.git", "http://example.org/notes.git"] {
             assert!(spoken(url).is_err(), "{url}");
         }
         assert_eq!(host("https://ann:secret@example.org:8443/notes.git"), "example.org");
