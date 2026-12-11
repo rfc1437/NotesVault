@@ -999,8 +999,8 @@ pub(crate) fn message_of(repo: &Repository, message: &str) -> Result<(String, bo
 ///
 /// Everything of the vault that the status tells as changed is in it — new files, changed
 /// ones, and those that are gone — and nothing else: no ignored file, nothing the status
-/// leaves alone (`left_alone`, and every submodule), and of a larger repository nothing
-/// outside the vault's folder. What was staged of those by other means stays staged, and is
+/// leaves alone (`left_alone`, and every submodule, which is committed as it is staged),
+/// and of a larger repository nothing outside the vault's folder. What was staged of those by other means stays staged, and is
 /// in no commit made here. So the commit holds the vault as it is on disk at this moment:
 /// what changed since the status was shown is in it.
 ///
@@ -1016,18 +1016,14 @@ pub(crate) fn message_of(repo: &Repository, message: &str) -> Result<(String, bo
 /// LFS: its file would be committed whole, where git keeps a pointer). Git's hooks are not
 /// run: libgit2 has none.
 ///
-/// The order of its steps is what keeps another program's work safe, and the user's index:
+/// The order of its steps, which is git's own:
 /// 1. the branch that is checked out and the commit it stands at are taken together;
-/// 2. the vault is staged in memory alone (`staging`): git's index on disk is not written;
+/// 2. the vault is staged, in git's index on disk, once nothing keeps it from being
+///    committed (a commit that is not made after that leaves its files staged);
 /// 3. the tree — the last commit's, with the vault's folder as it is staged — and the commit
 ///    are written as objects no branch names yet (which harms nothing where the rest fails);
 /// 4. that branch is moved from that commit to the new one, or not at all: where it stands
-///    elsewhere by now, or another branch is checked out, nothing is committed and nothing
-///    was changed;
-/// 5. only then git's index on disk is told what was committed (`tell_index`): by git's own
-///    writing of it, and of each file only where the index still has what it had when the
-///    vault was staged. Where that cannot be done, the commit stands, and that is told with
-///    it (`Made::note`): the status reads the truth either way.
+///    elsewhere by now, or another branch is checked out, nothing is committed.
 pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Problem> {
     let (repo, root, prefix) = place(folder)?;
     // (the vault's folder was taken away and something else put in its place: no folder to commit)
@@ -1072,7 +1068,7 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
         None => held(&root, path).starts_with(&prefix),
     };
 
-    // 2. Staged in memory: this index is read from disk and not written back here.
+    // 2. Staged: in this index, which is written once nothing keeps the commit from being made.
     let mut index = repo.index().map_err(told)?;
     index.read(true).map_err(told)?;
     // A merge is concluded once nothing of it is in conflict any more, in the vault or
@@ -1090,23 +1086,10 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     }
     // what the index has of the vault now, to tell afterwards what the staging changed
     let before: HashMap<Vec<u8>, (git2::Oid, u32)> = index.iter().filter(|entry| in_vault(&git_path(&entry.path))).map(|entry| (entry.path, (entry.id, entry.mode))).collect();
-    // Every submodule of the vault is left alone, by the entry git has for it — in the index
-    // or in the last commit (one that is gone from the folder has one still): its pointer
-    // is committed as the last commit has it, whatever was staged of it by other means.
-    let gitlink = u32::from(git2::FileMode::Commit);
-    let mut links: Vec<PathBuf> = index.iter().filter(|entry| entry.mode == gitlink).map(|entry| git_path(&entry.path)).filter(|path| in_vault(path)).collect();
-    if let Ok(of_vault) = if spelled.as_os_str().is_empty() { Ok(base.clone()) } else { base.get_path(&spelled).and_then(|folder| repo.find_tree(folder.id())) } {
-        of_vault
-            .walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
-                if entry.filemode() == i32::from(git2::FileMode::Commit) {
-                    links.push(spelled.join(dir).join(entry.name().unwrap_or_default()));
-                }
-                git2::TreeWalkResult::Ok
-            })
-            .map_err(told)?;
-    }
-    let linked = |path: &Path| links.iter().any(|link| path.starts_with(link));
-    let ours = |path: &Path| in_vault(path) && !linked(path) && !left_alone(&root, path);
+    // ponytail: a submodule is committed as git's index has it (also where its folder is
+    // gone, which is no deletion to commit), not put back to what the last commit had
+    let links: Vec<PathBuf> = index.iter().filter(|entry| entry.mode == u32::from(git2::FileMode::Commit)).map(|entry| git_path(&entry.path)).collect();
+    let ours = |path: &Path| in_vault(path) && !links.iter().any(|link| path.starts_with(link)) && !left_alone(&root, path);
     // The vault's files: what git has and the folder has changed or has no more, then what
     // git was never told of. Git's own matching narrows that to the folder where its name
     // can be no pattern; which paths are taken is said here in every case.
@@ -1120,14 +1103,10 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     index.update_all([spec], Some(&mut take)).map_err(told)?;
     index.add_all([spec], flags, Some(&mut take)).map_err(told)?;
     // What that changed in the index: the files that are staged anew, and (none) those it
-    // has no more. This is what is committed beyond the last commit, and what git's index is
-    // told afterwards (step 5); a submodule is none of it.
+    // has no more. This is what is committed beyond the last commit.
     let mut staged: Vec<(Vec<u8>, Option<git2::IndexEntry>)> = index.iter().filter(|entry| before.get(&entry.path) != Some(&(entry.id, entry.mode))).map(|entry| (entry.path.clone(), Some(entry))).collect();
     staged.extend(before.keys().filter(|path| index.get_path(&git_path(path), 0).is_none()).map(|path| (path.clone(), None)));
-    staged.retain(|(path, _)| {
-        let path = git_path(path);
-        in_vault(&path) && !linked(&path)
-    });
+    staged.retain(|(path, _)| in_vault(&git_path(path)));
     // A file that git is told to change on its way in — through a filter (`filter=lfs`, or
     // any other program), or into another encoding (`working-tree-encoding`) — would be
     // committed as it is on disk, since none of that is done here: where git keeps a small
@@ -1153,15 +1132,7 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     }
     let taken: Vec<PathBuf> = staged.iter().filter(|(_, entry)| entry.is_some()).map(|(path, _)| git_path(path)).collect();
     fit(&repo, &root, &prefix, &taken, git2::AttrCheckFlags::FILE_THEN_INDEX, "These files are kept through a git filter the app cannot run ({}), and would be committed as they are, unfiltered. Commit them with your git tool, or leave them out with .gitignore:")?;
-    // (a submodule's pointer as the last commit has it, in this index: in the tree below.
-    // Not in a merge: there it is as the merge left it)
-    for link in links.iter().filter(|_| !merging) {
-        let zero = git2::IndexTime::new(0, 0);
-        match base.get_path(link) {
-            Ok(entry) if entry.filemode() == i32::from(git2::FileMode::Commit) => index.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: gitlink, uid: 0, gid: 0, file_size: 0, id: entry.id(), flags: 0, flags_extended: 0, path: git_bytes(link) }).map_err(told)?,
-            _ => drop(index.remove_path(link)),
-        }
-    }
+    index.write().map_err(told)?;
     // 3. The tree: the last commit's, with the vault's folder as it is staged now. Nothing
     // that git has outside the vault is in this index any more when its tree is written:
     // whatever is staged there, or in conflict, is not read for the commit, nor changed.
@@ -1210,68 +1181,8 @@ pub(crate) fn commit(folder: &Path, message: &str, now: i64) -> Result<Made, Pro
     // (the merge is concluded: what git kept of it below `.git` is taken away)
     let kept = if merging { repo.cleanup_state().err() } else { None };
 
-    // 5. Git's index, for what was committed.
-    let note = tell_index(&repo, folder, &branch, id, &before, &staged).err().map(|why| notes_core::i18n::tr("The commit was made, but git's list of staged files could not be brought up to date ({}). Other git tools show the committed files as staged until that is done; nothing is lost.").replace("{}", &why.text()));
-    let note = note.or(kept.map(|why| notes_core::i18n::tr("The merge was committed, but what git kept of it could not be cleared away ({}): git still tells a merge in progress. Abort that one; the commit stands.").replace("{}", why.message())));
+    let note = kept.map(|why| notes_core::i18n::tr("The merge was committed, but what git kept of it could not be cleared away ({}): git still tells a merge in progress. Abort that one; the commit stands.").replace("{}", why.message()));
     Ok(Made { id: id.to_string(), short: short(&repo, id), note })
-}
-
-/// Git's index on disk is told what the commit `id` on `branch` committed: each file of
-/// `staged` gets the entry that was committed (none: it has no entry any more) — where the
-/// index still has for it what it had when the vault was staged (`before`). A file that
-/// another program staged meanwhile stays as that program put it, and no other file is
-/// touched. Not at all where the branch is no longer checked out at that commit: the index
-/// is then for something else.
-///
-/// The index is read again from disk, changed in memory (nothing is read of any file), and
-/// written by git's own writing of it: under its lock, with what else it holds kept. Where
-/// the file changed between that reading and the writing, it is read and changed again.
-/// ponytail: between the last look at the file and git taking its lock, another program can
-/// still write the index, and that writing is lost — the moment every program built on
-/// libgit2 has. Closing it needs the lock held from the reading on, which libgit2 does not
-/// offer: write the index file here, under git's lock protocol, if that ever matters.
-fn tell_index(repo: &Repository, folder: &Path, branch: &str, id: git2::Oid, before: &HashMap<Vec<u8>, (git2::Oid, u32)>, staged: &[(Vec<u8>, Option<git2::IndexEntry>)]) -> Result<(), Problem> {
-    let mut index = repo.index().map_err(told)?;
-    let at = index.path().map(Path::to_path_buf).ok_or_else(|| refused("This vault is not a git repository."))?;
-    // (which index it is: all of it. Its length and the checksum at its end would do, were
-    // there always one: `index.skipHash` leaves that zero)
-    let stamp = || std::fs::read(&at).ok();
-    for _ in 0..3 {
-        let read = stamp();
-        index.read(true).map_err(told)?;
-        // What is gone first, then what is new or changed: a file that takes the place of a
-        // folder (or a folder of a file) finds the place empty, unless another program
-        // staged something there since — then it is left alone like any path that program
-        // changed, and the index never holds a file and a file below it at once (git cannot
-        // write a tree of that).
-        let ours = |index: &git2::Index, path: &[u8]| index.get_path(&git_path(path), 0).map(|has| (has.id, has.mode)).as_ref() == before.get(path);
-        for (path, _) in staged.iter().filter(|(_, entry)| entry.is_none()) {
-            if ours(&index, path) {
-                drop(index.remove_path(&git_path(path)));
-            }
-        }
-        for (path, entry) in staged {
-            let Some(entry) = entry.as_ref().filter(|_| ours(&index, path)) else { continue };
-            let at_path = git_path(path);
-            let above = at_path.ancestors().skip(1).filter(|above| !above.as_os_str().is_empty()).any(|above| index.get_path(above, 0).is_some());
-            let below = [path.as_slice(), b"/"].concat();
-            let under = index.find_prefix(git_path(&below)).ok().is_some_and(|first| index.get(first).is_some_and(|has| has.path.starts_with(&below)));
-            if !(above || under) {
-                index.add(&git2::IndexEntry { path: entry.path.clone(), ..*entry }).map_err(told)?;
-            }
-        }
-        between(folder, "index read");
-        // The index is for what is checked out: only where that is still the commit just
-        // made, on its branch, is it told of it — looked at with every try, right before
-        // the writing.
-        if repo.find_reference("HEAD").map_err(told)?.symbolic_target_bytes() != Some(branch.as_bytes()) || repo.refname_to_id(branch).ok() != Some(id) {
-            return Err(refused("Another commit or branch was checked out right after it"));
-        }
-        if stamp() == read {
-            return index.write().map_err(told);
-        }
-    }
-    Err(refused("Another git program is working on this repository (its index is locked). Try again when it is done."))
 }
 
 /// The tree `base` (none: an empty one) with the tree `folder` at the path `parts` below it

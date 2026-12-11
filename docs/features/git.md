@@ -90,8 +90,8 @@ renamed or deleted, exactly as the panel lists them. There is no staging of sing
 - The commit holds the files as they are on disk at that moment. A file that changes
   between your look at the panel and the commit is committed as it then is.
 - Left out are: files your `.gitignore` names, a git repository inside the vault (a
-  submodule or a folder with a `.git` of its own, which stays exactly as the last commit
-  has it), and the app's own temporary folders beside a file while it is being saved. The vault's `.trash` and `.obsidian` folders are
+  submodule or a folder with a `.git` of its own; a submodule is committed as it is
+  staged, which the app never changes), and the app's own temporary folders beside a file while it is being saved. The vault's `.trash` and `.obsidian` folders are
   files like any other: add them to `.gitignore` if you do not want them committed.
 - In a vault that is a folder of a larger repository, only the vault's files are
   committed. What is staged elsewhere in that repository stays staged and is in no commit
@@ -115,15 +115,12 @@ changed, while another git program is working on the repository, while a git ope
 merge is unfinished (a rebase, a revert, a cherry-pick: finish it with your git tool), and
 while no branch is checked out (a detached HEAD: a commit made then would belong to no
 branch), and while a file of the vault has a conflict that is not settled (also one left by
-a stash or cherry-pick: the file holds both sides, and is not committed like that). A commit that is not made changes nothing, also not what you staged with another
-tool.
+a stash or cherry-pick: the file holds both sides, and is not committed like that). A
+commit that is not made changes no file and no commit.
 
 If another program commits or switches the branch at the very moment of your commit, the app
-says that **the repository changed meanwhile** and commits nothing: try again. If that
-happens just after your commit was made, or another program holds git's list of staged files
-then, your commit stands and the app says that the list could not be brought up to date;
-other git tools then show the committed files as staged, and nothing is lost. A file that
-another program staged while your commit was made keeps what that program staged.
+says that **the repository changed meanwhile** and commits nothing: try again. The vault's
+changes are staged by then, as after `git add`, and other git tools show them so.
 
 While a merge is in progress, the commit [concludes it](#conclude-the-merge).
 

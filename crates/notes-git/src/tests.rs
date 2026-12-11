@@ -1802,8 +1802,6 @@ fn a_commit_leaves_what_another_program_does_meanwhile() {
     write(&work, "Partly.md", "one\ntwo\nthree\n");
     write(&dir, "Note.md", "# Note, changed\n");
     app.read(&dir);
-    let index_file = work.join(".git/index");
-    let staged = std::fs::read(&index_file).unwrap();
     let changed = |app: &mut App, repo: &Repository, tip: git2::Oid| {
         assert_eq!(app.commit("a commit"), [""; 0]);
         let said = app.said();
@@ -1822,7 +1820,6 @@ fn a_commit_leaves_what_another_program_does_meanwhile() {
     let theirs = { assert_eq!(app.commit("a commit"), [""; 0]); app.said(); repo.refname_to_id("refs/heads/trunk").unwrap() };
     assert!(matches!(app.outcome(), Outcome::Failed(Doing::Commit, problem) if problem.text().contains("changed meanwhile")), "{:?}", app.outcome());
     assert!(theirs != first && repo.find_commit(theirs).unwrap().message() == Ok("by another program"));
-    assert_eq!(std::fs::read(&index_file).unwrap(), staged, "the index is as the user left it");
     assert_eq!(repo.status_file(Path::new("Partly.md")).unwrap(), git2::Status::INDEX_MODIFIED | git2::Status::WT_MODIFIED);
 
     // another branch at the same commit is checked out while this one is staged
@@ -1831,7 +1828,6 @@ fn a_commit_leaves_what_another_program_does_meanwhile() {
     repo.reference("refs/heads/other", theirs, true, "to the same commit").unwrap();
     changed(&mut app, &repo, theirs);
     assert_eq!(repo.refname_to_id("refs/heads/other").unwrap(), theirs, "nor did the other branch move");
-    assert_eq!(std::fs::read(&index_file).unwrap(), staged);
     repo.set_head("refs/heads/trunk").unwrap();
 
     // another program stages a file once the commit is published: kept
@@ -1850,24 +1846,6 @@ fn a_commit_leaves_what_another_program_does_meanwhile() {
     assert_eq!(repo.status_file(Path::new("V/Note.md")).unwrap(), git2::Status::CURRENT, "the vault's file is as committed, to git too");
     let held = committed_files(&repo, &id, "");
     assert!(held.contains(&("Partly.md".to_string(), b"one\n".to_vec())) && !held.iter().any(|(path, _)| path == "Staged meanwhile.md"));
-
-    // another program holds the index once the commit is published: the commit stands, and
-    // says that the index is not up to date; the lock is the other program's still
-    write(&dir, "Note.md", "# Note, changed again\n");
-    app.refresh();
-    app.settle();
-    let lock = work.join(".git/index.lock");
-    let theirs = lock.clone();
-    meanwhile(&dir, "published", move || std::fs::write(&theirs, "").unwrap());
-    let before = std::fs::read(&index_file).unwrap();
-    assert_eq!(app.commit("a commit under a lock"), [""; 0]);
-    app.settle();
-    let Outcome::Committed { id, note: Some(note), .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
-    assert!(note.contains("index is locked") && lock.exists() && std::fs::read(&index_file).unwrap() == before, "{note}");
-    assert_eq!(repo.refname_to_id("refs/heads/trunk").unwrap().to_string(), id);
-    std::fs::remove_file(&lock).unwrap();
-    // (and the status tells the truth all the same: nothing of the vault is changed)
-    assert_eq!(changes(&app.settle()), []);
     crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
 }
 
@@ -1891,7 +1869,6 @@ fn a_first_commit_is_not_made_over_another() {
     app.settle();
     assert!(matches!(app.outcome(), Outcome::Failed(Doing::Commit, problem) if problem.text().contains("changed meanwhile")), "{:?}", app.outcome());
     assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().message(), Ok("theirs, the first"));
-    assert!(repo.index().unwrap().is_empty(), "nothing was staged");
     crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
 }
 
@@ -1942,11 +1919,10 @@ fn a_file_kept_with_lfs_is_not_committed_whole() {
     assert!(!committed_files(&repo, &id, "").iter().any(|(path, _)| path == "Large.bin"));
 }
 
-/// A submodule is left alone by a commit, by the entry git has for it: its pointer as the
-/// last commit has it, also where another one was staged by other means (which stays
-/// staged), and where its folder is gone.
+/// A submodule is left alone by a commit, by the entry git's index has for it: it is
+/// committed as it is staged, also where its folder is gone.
 #[test]
-fn a_commit_leaves_a_submodule_as_it_was_committed() {
+fn a_commit_leaves_a_submodule_as_it_is_staged() {
     let mut app = App::new("commit-submodule");
     let dir = app.vault("V");
     let repo = app.init("V");
@@ -1971,10 +1947,10 @@ fn a_commit_leaves_a_submodule_as_it_was_committed() {
     assert_eq!(changes(&state), [("Note.md".to_string(), Kind::Modified)]);
     let id = app.committed("a note");
     let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap().tree().unwrap();
-    assert_eq!(made.get_name("Lib").map(|entry| entry.id()), Some(was), "as the last commit had it");
+    assert_eq!(made.get_name("Lib").map(|entry| entry.id()), Some(staged), "as it is staged");
     let mut index = repo.index().unwrap();
     index.read(true).unwrap();
-    assert_eq!(index.get_path(Path::new("Lib"), 0).map(|entry| entry.id), Some(staged), "and what was staged of it is staged");
+    assert_eq!(index.get_path(Path::new("Lib"), 0).map(|entry| entry.id), Some(staged), "and stays so");
     assert_eq!(changes(app.state()), []);
 }
 
@@ -2002,84 +1978,6 @@ fn entry(repo: &Repository, path: &str) -> Option<git2::IndexEntry> {
     let mut index = repo.index().unwrap();
     index.read(true).unwrap();
     index.get_path(Path::new(path), 0)
-}
-
-/// Git's index is told what was committed file by file, and only where it still has what
-/// it had when the vault was staged: a file of the vault that another program staged
-/// meanwhile keeps what that program staged. Where the index is written by another program
-/// between the reading and the writing of it, it is read again, and both are in it.
-#[test]
-fn what_another_program_stages_in_the_vault_meanwhile_is_kept() {
-    let mut app = App::new("commit-staged-meanwhile");
-    let dir = app.vault("V");
-    let repo = app.init("V");
-    known(&repo);
-    write(&dir, "Other.md", "# Other\n");
-    commit(&repo);
-    write(&dir, "Note.md", "# Note, as the app commits it\n");
-    write(&dir, "Other.md", "# Other, changed\n");
-    app.read(&dir);
-    // another program stages its own text for the note while the commit is made, ...
-    let at = dir.clone();
-    meanwhile(&dir, "made", move || {
-        let other = Repository::open(&at).unwrap();
-        let theirs = other.blob(b"# Note, as another program staged it\n").unwrap();
-        let mut index = other.index().unwrap();
-        let mut note = index.get_path(Path::new("Note.md"), 0).unwrap();
-        note.id = theirs;
-        index.add(&note).unwrap();
-        index.write().unwrap();
-    });
-    // ... and a new file between the reading of the index and its writing
-    let at = dir.clone();
-    meanwhile(&dir, "index read", move || {
-        if at.join("Late.md").exists() {
-            return;
-        }
-        std::fs::write(at.join("Late.md"), "# Late\n").unwrap();
-        let other = Repository::open(&at).unwrap();
-        let mut index = other.index().unwrap();
-        index.add_path(Path::new("Late.md")).unwrap();
-        index.write().unwrap();
-    });
-    let id = app.committed("a commit");
-    let held = committed_files(&repo, &id, "");
-    assert!(held.contains(&("Note.md".to_string(), b"# Note, as the app commits it\n".to_vec())) && !held.iter().any(|(path, _)| path == "Late.md"));
-    let staged = repo.find_blob(entry(&repo, "Note.md").unwrap().id).unwrap().content().to_vec();
-    assert_eq!(String::from_utf8_lossy(&staged), "# Note, as another program staged it\n", "theirs is staged still");
-    assert_eq!(repo.status_file(Path::new("Late.md")).unwrap(), git2::Status::INDEX_NEW);
-    assert_eq!(repo.status_file(Path::new("Other.md")).unwrap(), git2::Status::CURRENT, "what nobody else touched is as committed");
-    crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
-}
-
-/// Where another program moves the branch once the commit is made, git's index is not
-/// touched for it: it is for what is checked out now. The commit stands, and says so.
-#[test]
-fn the_index_is_left_alone_where_the_branch_moved_on() {
-    use notes_core::git::Outcome;
-    let mut app = App::new("commit-moved-on");
-    let dir = app.vault("V");
-    let repo = app.init("V");
-    known(&repo);
-    commit(&repo);
-    write(&dir, "Note.md", "# Note, changed\n");
-    app.read(&dir);
-    let index_file = dir.join(".git/index");
-    let before = std::fs::read(&index_file).unwrap();
-    let at = dir.clone();
-    meanwhile(&dir, "published", move || {
-        let other = Repository::open(&at).unwrap();
-        let tip = other.head().unwrap().peel_to_commit().unwrap();
-        other.commit(Some("HEAD"), &who(), &who(), "on top, by another program", &tip.tree().unwrap(), &[&tip]).unwrap();
-    });
-    assert_eq!(app.commit("ours"), [""; 0]);
-    app.settle();
-    let Outcome::Committed { id, note: Some(note), .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
-    assert!(note.contains("could not be brought up to date"), "{note}");
-    assert_eq!(std::fs::read(&index_file).unwrap(), before, "the index is as it was");
-    let tip = repo.head().unwrap().peel_to_commit().unwrap();
-    assert_eq!((tip.message(), tip.parent_id(0).unwrap().to_string()), (Ok("on top, by another program"), id));
-    crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
 }
 
 /// What git's index holds beside its entries stays in it through a commit: the record of a
@@ -2199,84 +2097,6 @@ fn stage_as(repo: &Repository, path: &str, text: &str) {
     let mut index = repo.index().unwrap();
     index.add(&git2::IndexEntry { ctime: zero, mtime: zero, dev: 0, ino: 0, mode: 0o100_644, uid: 0, gid: 0, file_size: 0, id: repo.blob(text.as_bytes()).unwrap(), flags: 0, flags_extended: 0, path: path.as_bytes().to_vec() }).unwrap();
     index.write().unwrap();
-}
-
-/// What another program stages below a file the commit made, or as a file above one, while
-/// the commit is made, stays staged: git's index is not told of a path that would take it away.
-#[test]
-fn what_is_staged_around_a_committed_path_meanwhile_is_kept() {
-    let mut app = App::new("commit-around");
-    let dir = app.vault("V");
-    let repo = app.init("V");
-    known(&repo);
-    commit(&repo);
-    write(&dir, "New", "a new file without an ending\n");
-    write(&dir, "Folder/Child.md", "# Child\n");
-    write(&dir, "Plain.md", "# Plain\n");
-    app.read(&dir);
-    let at = dir.clone();
-    meanwhile(&dir, "made", move || {
-        let other = Repository::open(&at).unwrap();
-        stage_as(&other, "New/child.md", "below what the commit has as a file\n");
-        stage_as(&other, "Folder", "a file where the commit has a folder\n");
-    });
-    let id = app.committed("a commit");
-    let held = committed_files(&repo, &id, "");
-    assert_eq!(held.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["Folder/Child.md", "New", "Note.md", "Plain.md"]);
-    assert!(entry(&repo, "New/child.md").is_some() && entry(&repo, "New").is_none(), "theirs below the file is staged, the file is not put over it");
-    assert!(entry(&repo, "Folder").is_some() && entry(&repo, "Folder/Child.md").is_none(), "theirs above the file is staged");
-    assert!(entry(&repo, "Plain.md").is_some(), "what nothing stands against is told");
-    crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
-}
-
-/// A file the commit has in the place of a folder is not put into git's index beside a file
-/// of that folder another program staged again meanwhile: an index with both is one git
-/// can write no tree of.
-#[test]
-fn a_file_is_not_staged_beside_what_is_staged_below_it() {
-    let mut app = App::new("commit-file-and-child");
-    let dir = app.vault("V");
-    let repo = app.init("V");
-    known(&repo);
-    write(&dir, "New/child.md", "# Child\n");
-    commit(&repo);
-    std::fs::remove_dir_all(dir.join("New")).unwrap();
-    write(&dir, "New", "a file where the folder was\n");
-    app.read(&dir);
-    let at = dir.clone();
-    meanwhile(&dir, "made", move || stage_as(&Repository::open(&at).unwrap(), "New/child.md", "staged again, with other text\n"));
-    let id = app.committed("a commit");
-    assert_eq!(committed_files(&repo, &id, "").iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["New", "Note.md"]);
-    assert!(entry(&repo, "New/child.md").is_some() && entry(&repo, "New").is_none(), "theirs is staged, the file is not put beside it");
-    let mut index = repo.index().unwrap();
-    index.read(true).unwrap();
-    index.write_tree().expect("an index git can write a tree of");
-    crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
-}
-
-/// Git's index is not told of the commit where another branch is checked out by the time it
-/// is written, at any try: it is that branch's then.
-#[test]
-fn the_index_is_not_written_for_a_branch_that_is_left() {
-    use notes_core::git::Outcome;
-    let mut app = App::new("commit-left");
-    let dir = app.vault("V");
-    let repo = app.init("V");
-    known(&repo);
-    let first = commit(&repo);
-    repo.branch("other", &repo.find_commit(first).unwrap(), false).unwrap();
-    write(&dir, "Note.md", "# Note, changed\n");
-    app.read(&dir);
-    let before = std::fs::read(dir.join(".git/index")).unwrap();
-    let at = dir.clone();
-    meanwhile(&dir, "index read", move || Repository::open(&at).unwrap().set_head("refs/heads/other").unwrap());
-    assert_eq!(app.commit("on trunk"), [""; 0]);
-    app.settle();
-    let Outcome::Committed { id, note: Some(note), .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
-    assert!(note.contains("checked out right after"), "{note}");
-    assert_eq!(std::fs::read(dir.join(".git/index")).unwrap(), before, "the index is as the other branch finds it");
-    assert_eq!((repo.refname_to_id("refs/heads/trunk").unwrap().to_string(), repo.refname_to_id("refs/heads/other").unwrap()), (id, first));
-    crate::repo::BETWEEN.lock().unwrap().retain(|(of, _)| *of != notes_core::vaults::real(&dir).unwrap());
 }
 
 /// A file that git holds in conflict is not committed with both sides in it, also where no
