@@ -2,25 +2,40 @@
 //! how it is read and written are the core's; here it is drawn and edited.
 use crate::md::{self, Pal, Rx};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2, epaint::CubicBezierShape};
-pub use notes_core::canvas::{Doc, Edge, Node, new_id};
-use notes_core::canvas::by_id;
+pub use notes_core::canvas::{Board, Card, Doc, Node, Op};
+use notes_core::canvas::{self as board, SIDES, by_id};
+// (what only the tests below make by hand)
+#[cfg(test)]
+use notes_core::canvas::{Edge, new_id};
+#[cfg(test)]
 use serde_json::Map;
 
+/// An open canvas (`Board`, which it stands in for: its document, selection and changes),
+/// and where it is looked at.
 pub struct View {
-    pub doc: Doc,
+    board: Board,
     pub pan: Vec2,
     pub zoom: f32,
-    pub sel: Option<String>,
-    pub editing: Option<String>,
-    pub linking: Option<(String, &'static str)>,
-    pub dirty: bool,
     fit: bool,
+}
+
+impl std::ops::Deref for View {
+    type Target = Board;
+    fn deref(&self) -> &Board {
+        &self.board
+    }
+}
+
+impl std::ops::DerefMut for View {
+    fn deref_mut(&mut self) -> &mut Board {
+        &mut self.board
+    }
 }
 
 impl View {
     pub fn new(doc: Doc) -> Self {
         // centre the existing cards
-        let mut v = View { doc, pan: Vec2::ZERO, zoom: 1.0, sel: None, editing: None, linking: None, dirty: false, fit: true };
+        let mut v = View { board: Board::new(doc), pan: Vec2::ZERO, zoom: 1.0, fit: true };
         if let Some(b) = v.bounds() {
             v.pan = -b.center().to_vec2();
         }
@@ -36,7 +51,7 @@ impl View {
         }
     }
     fn bounds(&self) -> Option<Rect> {
-        self.doc.nodes.iter().map(rect_of).reduce(|a, b| a.union(b))
+        self.doc.bounds().map(of_board)
     }
 }
 
@@ -45,69 +60,33 @@ pub enum Out {
     AddNote(Vec2),
 }
 
-fn rect_of(n: &Node) -> Rect {
-    Rect::from_min_size(Pos2::new(n.x, n.y), Vec2::new(n.width, n.height))
+fn of_board(r: board::Rect) -> Rect {
+    Rect::from_min_max(r.min.into(), r.max.into())
 }
 
-/// The color a card or arrow names: a preset `1`–`6` or `#rrggbb`. `None` for anything else,
-/// so the caller draws what it draws without a color.
+fn to_board(r: Rect) -> board::Rect {
+    board::Rect { min: r.min.into(), max: r.max.into() }
+}
+
+fn rect_of(n: &Node) -> Rect {
+    of_board(n.rect())
+}
+
 fn named_color(c: Option<&str>) -> Option<Color32> {
-    Some(match c? {
-        "1" => Color32::from_rgb(0xe9, 0x31, 0x47),
-        "2" => Color32::from_rgb(0xec, 0x75, 0x00),
-        "3" => Color32::from_rgb(0xe0, 0xac, 0x00),
-        "4" => Color32::from_rgb(0x08, 0xb9, 0x4e),
-        "5" => Color32::from_rgb(0x00, 0xbf, 0xbc),
-        "6" => Color32::from_rgb(0x78, 0x52, 0xee),
-        h => {
-            // six ASCII hex digits: only then is slicing by byte safe and every pair a number
-            let h = h.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
-            let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or_default();
-            Color32::from_rgb(v(0), v(2), v(4))
-        }
-    })
+    board::named_color(c).map(|[r, g, b]| Color32::from_rgb(r, g, b))
 }
 
 pub fn color_of(c: &Option<String>, p: &Pal) -> Color32 {
     named_color(c.as_deref()).unwrap_or(p.faint)
 }
 
-
-const SIDES: [&str; 4] = ["top", "right", "bottom", "left"];
-
 fn side_pt(r: Rect, side: &str) -> Pos2 {
-    match side {
-        "top" => r.center_top(),
-        "bottom" => r.center_bottom(),
-        "left" => r.left_center(),
-        _ => r.right_center(),
-    }
+    board::side_pt(to_board(r), side).into()
 }
 
-fn normal(side: &str) -> Vec2 {
-    match side {
-        "top" => -Vec2::Y,
-        "bottom" => Vec2::Y,
-        "left" => -Vec2::X,
-        _ => Vec2::X,
-    }
-}
-
-fn auto_sides(a: Rect, b: Rect) -> (&'static str, &'static str) {
-    let d = b.center() - a.center();
-    if d.x.abs() > d.y.abs() {
-        if d.x > 0.0 { ("right", "left") } else { ("left", "right") }
-    } else if d.y > 0.0 {
-        ("bottom", "top")
-    } else {
-        ("top", "bottom")
-    }
-}
-
-fn curve(painter: &egui::Painter, a: Pos2, an: Vec2, b: Pos2, bn: Vec2, stroke: Stroke, arrow: bool) {
-    let k = ((b - a).length() * 0.4).clamp(20.0, 150.0);
-    let c1 = a + an * k;
-    let c2 = b + bn * k;
+/// Draw an arrow along the four points of its curve (`board::curve`).
+fn curve(painter: &egui::Painter, pts: [[f32; 2]; 4], stroke: Stroke, arrow: bool) {
+    let [a, c1, c2, b] = pts.map(Pos2::from);
     painter.add(CubicBezierShape::from_points_stroke([a, c1, c2, b], false, Color32::TRANSPARENT, stroke));
     if arrow {
         let dir = (b - c2).normalized();
@@ -173,29 +152,22 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
 
     if bg.double_clicked() {
         if let Some(m) = bg.interact_pointer_pos() {
-            let n = Node { text: Some(String::new()), ..Node::new("text", to_w(m).to_vec2() - Vec2::new(125.0, 30.0), Vec2::new(250.0, 60.0)) };
-            v.sel = Some(n.id.clone());
-            v.editing = Some(n.id.clone());
-            v.doc.nodes.push(n);
-            v.dirty = true;
+            v.apply(Op::Add { card: Card::Text(String::new()), center: to_w(m).into() });
         }
     } else if bg.clicked() {
-        v.sel = None;
-        v.editing = None;
+        v.apply(Op::Select(None));
     }
 
     // edges
     let ids = by_id(&v.doc.nodes);
     for e in &v.doc.edges {
         let (Some(&a), Some(&b)) = (ids.get(e.from_node.as_str()), ids.get(e.to_node.as_str())) else { continue };
-        let (ra, rb) = (srect(a), srect(b));
-        let (sa, sb) = auto_sides(ra, rb);
-        let sa = e.from_side.as_deref().unwrap_or(sa);
-        let sb = e.to_side.as_deref().unwrap_or(sb);
+        // (as shown: how far an arrow bends does not grow with the zoom)
+        let pts = board::edge_curve(e, to_board(srect(a)), to_board(srect(b)));
         let col = named_color(e.color.as_deref()).unwrap_or(p.muted);
-        curve(&painter, side_pt(ra, sa), normal(sa), side_pt(rb, sb), normal(sb), Stroke::new(2.0 * z.sqrt(), col), true);
+        curve(&painter, pts, Stroke::new(2.0 * z.sqrt(), col), true);
         if let Some(l) = &e.label {
-            let mid = side_pt(ra, sa).lerp(side_pt(rb, sb), 0.5);
+            let mid = Pos2::from(pts[0]).lerp(pts[3].into(), 0.5);
             let g = painter.layout_no_wrap(l.clone(), FontId::proportional(13.0 * z), p.text);
             painter.rect_filled(Rect::from_center_size(mid, g.size() + Vec2::splat(6.0)), 4.0, p.bg);
             painter.galley(mid - g.size() / 2.0, g, p.text);
@@ -206,7 +178,6 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
     let mut order: Vec<usize> = (0..v.doc.nodes.len()).collect();
     order.sort_by_key(|&i| v.doc.nodes[i].kind != "group");
     let mut remove: Option<String> = None;
-    let mut new_edge: Option<Edge> = None;
     for i in order {
         let n = v.doc.nodes[i].clone();
         let r = srect(&n);
@@ -270,53 +241,45 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
         }
 
         // interaction (registered after the background, so cards win)
-        let resp = ui.interact(if n.kind == "group" { Rect::from_min_size(r.min, Vec2::new(r.width(), 28.0 * z)) } else { r }, Id::unique(("cnode", &n.id)), Sense::click_and_drag());
+        let resp = ui.interact(if n.kind == "group" { Rect::from_min_size(r.min, Vec2::new(r.width(), board::GROUP_GRIP * z)) } else { r }, Id::unique(("cnode", &n.id)), Sense::click_and_drag());
         if resp.clicked() || resp.drag_started() {
-            v.sel = Some(n.id.clone());
-            if v.editing.as_ref() != Some(&n.id) {
-                v.editing = None;
-            }
+            v.apply(Op::Select(Some(n.id.clone())));
         }
         if resp.double_clicked() {
             match n.kind.as_str() {
-                "text" => v.editing = Some(n.id.clone()),
+                "text" => {
+                    v.apply(Op::Edit(n.id.clone()));
+                }
                 "file" => out.push(Out::OpenFile(n.file.clone().unwrap_or_default())),
                 "link" => ui.ctx().open_url(egui::OpenUrl::new_tab(n.url.clone().unwrap_or_default())),
                 _ => {}
             }
         }
-        if resp.dragged() && v.editing.as_ref() != Some(&n.id) {
-            let d = resp.drag_delta() / z;
-            let node = &mut v.doc.nodes[i];
-            node.x += d.x;
-            node.y += d.y;
-            v.dirty = true;
+        if resp.dragged() {
+            v.apply(Op::Move { card: i, by: (resp.drag_delta() / z).into() });
         }
         resp.context_menu(|ui| {
             ui.horizontal(|ui| {
                 for c in ["1", "2", "3", "4", "5", "6"] {
                     let cc = color_of(&Some(c.into()), p);
                     if ui.add(egui::Button::new(RichText::new("●").color(cc)).frame(false)).clicked() {
-                        v.doc.nodes[i].color = Some(c.into());
-                        v.dirty = true;
+                        v.apply(Op::Color { card: i, color: Some(c.into()) });
                         ui.close();
                     }
                 }
                 let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                 crate::icons::draw(ui.painter(), xr, "close", if xresp.hovered() { p.text } else { p.muted });
                 if xresp.on_hover_text(crate::i18n::tr("Remove color")).clicked() {
-                    v.doc.nodes[i].color = None;
-                    v.dirty = true;
+                    v.apply(Op::Color { card: i, color: None });
                     ui.close();
                 }
             });
             if n.kind == "text" && ui.button(crate::i18n::tr("Edit")).clicked() {
-                v.editing = Some(n.id.clone());
+                v.apply(Op::Edit(n.id.clone()));
                 ui.close();
             }
             if ui.button(crate::i18n::tr("Remove connections")).clicked() {
-                v.doc.edges.retain(|e| e.from_node != n.id && e.to_node != n.id);
-                v.dirty = true;
+                v.apply(Op::Disconnect(n.id.clone()));
                 ui.close();
             }
             if ui.button(crate::i18n::tr("Delete")).clicked() {
@@ -342,17 +305,11 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                 te.request_focus();
             }
             if te.changed() {
-                let node = &mut v.doc.nodes[i];
-                node.text = Some(t);
                 // grow to fit the text
-                let need = te.rect.height() / z + 24.0;
-                if need > node.height {
-                    node.height = need;
-                }
-                v.dirty = true;
+                v.apply(Op::Text { card: i, text: t, needs: te.rect.height() / z + 24.0 });
             }
             if te.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                v.editing = None;
+                v.apply(Op::EndEdit);
             }
         }
 
@@ -362,11 +319,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
             let h = ui.interact(hr, Id::unique(("cresize", &n.id)), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeNwSe);
             painter.line_segment([hr.center() + Vec2::new(-5.0, 3.0), hr.center() + Vec2::new(3.0, -5.0)], Stroke::new(1.5, p.muted));
             if h.dragged() {
-                let d = h.drag_delta() / z;
-                let node = &mut v.doc.nodes[i];
-                node.width = (node.width + d.x).max(60.0);
-                node.height = (node.height + d.y).max(40.0);
-                v.dirty = true;
+                v.apply(Op::Resize { card: i, by: (h.drag_delta() / z).into() });
             }
         }
 
@@ -378,34 +331,23 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
                 let h = ui.interact(hr, Id::unique(("clink", &n.id, s)), Sense::drag());
                 painter.circle(c, if h.hovered() { 6.0 } else { 4.5 }, p.bg, Stroke::new(1.5, p.accent));
                 if h.drag_started() {
-                    v.linking = Some((n.id.clone(), s));
+                    v.apply(Op::StartLink { from: n.id.clone(), side: s });
                 }
                 if h.dragged()
                     && let Some(m) = ui.input(|i| i.pointer.hover_pos()) {
-                        curve(&painter, c, normal(s), m, Vec2::ZERO, Stroke::new(2.0, p.accent), true);
+                        curve(&painter, board::curve(c.into(), board::normal(s), m.into(), [0.0; 2]), Stroke::new(2.0, p.accent), true);
                     }
-                if h.drag_stopped()
-                    && let (Some((from, fs)), Some(m)) = (v.linking.take(), ui.input(|i| i.pointer.hover_pos()))
-                        && let Some(t) = v.doc.nodes.iter().find(|t| t.id != from && t.kind != "group" && srect(t).contains(m)) {
-                            let tr = srect(t);
-                            let ts = SIDES.iter().min_by(|a, b| side_pt(tr, a).distance(m).total_cmp(&side_pt(tr, b).distance(m))).unwrap();
-                            new_edge = Some(Edge { id: new_id(), from_node: from, to_node: t.id.clone(), from_side: Some(fs.into()), to_side: Some((*ts).into()), color: None, label: None, extra: Map::new() });
-                        }
+                if h.drag_stopped() {
+                    v.apply(Op::EndLink(ui.input(|i| i.pointer.hover_pos()).map(|m| to_w(m).into())));
+                }
             }
         }
-    }
-    if let Some(e) = new_edge {
-        v.doc.edges.push(e);
-        v.dirty = true;
     }
     if v.editing.is_none() && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) && !ui.ctx().egui_wants_keyboard_input() {
         remove = remove.or(v.sel.clone());
     }
     if let Some(id) = remove {
-        v.doc.nodes.retain(|n| n.id != id);
-        v.doc.edges.retain(|e| e.from_node != id && e.to_node != id);
-        v.sel = None;
-        v.dirty = true;
+        v.apply(Op::Delete(id));
     }
 
     if v.dirty || v.sel.is_some() {
@@ -417,11 +359,7 @@ pub fn show(ui: &mut egui::Ui, v: &mut View, rx: &Rx, note_text: &dyn Fn(&str) -
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(Layout::left_to_right(Align::Center)));
     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(6.0).show(&mut bui, |ui| {
         if ui.button(crate::i18n::tr("+ Card")).on_hover_text(crate::i18n::tr("Add a text card (or double-click the canvas)")).clicked() {
-            let n = Node { text: Some(String::new()), ..Node::new("text", center_w - Vec2::new(125.0, 30.0), Vec2::new(250.0, 60.0)) };
-            v.sel = Some(n.id.clone());
-            v.editing = Some(n.id.clone());
-            v.doc.nodes.push(n);
-            v.dirty = true;
+            v.apply(Op::Add { card: Card::Text(String::new()), center: center_w.into() });
         }
         if ui.button(crate::i18n::tr("+ Note")).on_hover_text(crate::i18n::tr("Add a note from the vault as a card")).clicked() {
             out.push(Out::AddNote(center_w));

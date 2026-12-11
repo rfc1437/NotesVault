@@ -62,13 +62,14 @@ fn add(core: &mut Core, call: &Call, docs: &mut dyn Docs, out: &mut Vec<Effect>)
         listed(core, file)?;
     }
     // what the card is, and how large where the script does not say
-    let (kind, size) = match (text, &file, url, label) {
-        (Some(_), None, None, _) => ("text", [250.0, 60.0]),
-        (None, Some(_), None, _) => ("file", [400.0, 400.0]),
-        (None, None, Some(_), _) => ("link", [400.0, 400.0]),
-        (None, None, None, Some(_)) => ("group", [400.0, 300.0]),
+    let kind = match (text, &file, url, label) {
+        (Some(_), None, None, _) => "text",
+        (None, Some(_), None, _) => "file",
+        (None, None, Some(_), _) => "link",
+        (None, None, None, Some(_)) => "group",
         _ => return Err(("ValueError", "canvas_add(): one of text, file and url, or a label alone for a group".to_string())),
     };
+    let size = notes_core::canvas::default_size(kind);
     let num = |name: &str, or: f32| a.opt_num(name).map(|n| n.map_or(or, |n| n as f32));
     // (where it does not say where: under all the cards, at their left edge)
     let left = doc.nodes.iter().map(|n| n.x).reduce(f32::min).unwrap_or(0.0);

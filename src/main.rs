@@ -1337,10 +1337,7 @@ impl App {
                         return; // not shown, and never written
                     }
                     if let Some(view) = self.canvases.get_mut(&c) {
-                        let n = canvas::Node { file: Some(rel_str(&note)), ..canvas::Node::new("file", self.canvas_pos - Vec2::new(200.0, 200.0), Vec2::new(400.0, 400.0)) };
-                        view.sel = Some(n.id.clone());
-                        view.doc.nodes.push(n);
-                        view.dirty = true;
+                        view.apply(canvas::Op::Add { card: canvas::Card::File { file: rel_str(&note), subpath: String::new() }, center: self.canvas_pos.into() });
                     }
                 }
             }
