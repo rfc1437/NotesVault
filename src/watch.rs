@@ -304,10 +304,8 @@ impl App {
         rekey(&mut self.folds, &remap);
         rekey(&mut self.doc_ids, &remap);
         // the dots of the graph stay where they are under their new names
-        for rel in self.graph.iter_mut().flat_map(|g| &mut g.rels) {
-            if let Some(n) = remap(rel) {
-                *rel = n;
-            }
+        if let Some(g) = &mut self.graph {
+            g.moved(from, to);
         }
     }
 

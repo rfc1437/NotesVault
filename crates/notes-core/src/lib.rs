@@ -15,6 +15,7 @@ pub mod edit;
 pub mod export;
 pub mod fs;
 pub mod git;
+pub mod graph;
 pub mod i18n;
 pub mod index;
 pub mod mathtext;

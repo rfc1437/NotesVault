@@ -322,7 +322,8 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
 
 - **Not supported** (terminal limit; a text graph is not built). "Open graph view" opens a tab
   that shows a box `▢ Graph view` with `"The terminal cannot show this yet."` and
-  `"Open it in the window: notes-vault without --tui."`
+  `"Open it in the window: notes-vault without --tui."` The layout itself (dots, links, the
+  forces) is in the core now (`notes_core::graph`); the terminal does not draw it.
 
 ## Media and PDF
 

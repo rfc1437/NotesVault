@@ -46,7 +46,8 @@ use notes_core::paths::rel_text;
 use notes_core::canvas::canvas_doc;
 #[cfg(test)]
 use notes_core::canvas::file_reads;
-use notes_core::vault::{LINKS, LinkTo, Made};
+use notes_core::graph::Graph;
+use notes_core::vault::LinkTo;
 use notes_core::command::{Command, key_hint};
 use notes_core::workspace::{Mode, Tab, TabS};
 use notes_core::{demo, export, i18n, mathtext, settings};
@@ -57,119 +58,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 // ---------- notes ----------
-
-/// The graph view: one dot per note, where it stands, and the links between them. Made once
-/// for a state of the notes and their links, then only moved: nothing is looked up by path
-/// or searched for while it is drawn.
-struct Graph {
-    made: Made,
-    /// the notes, in the order of the list: so a dot keeps its place when the list changes
-    rels: Vec<PathBuf>,
-    pos: Vec<Vec2>,
-    vel: Vec<Vec2>,
-    /// one per link, by the positions of its two notes
-    edges: Vec<(u32, u32)>,
-    /// how many links each note has
-    deg: Vec<f32>,
-    /// nothing moves any more: no forces are worked out until the graph is made anew
-    settled: bool,
-}
-
-/// How strongly the dot at `p` is pushed away by `mass` dots at `from`.
-fn push(p: Vec2, from: Vec2, mass: f32) -> Vec2 {
-    let d = p - from;
-    let dist2 = d.length_sq().max(25.0);
-    d / dist2.sqrt() * (2500.0 / dist2) * mass
-}
-
-/// The force that pushes each dot away from all the others. Up to a good thousand dots
-/// every pair is worked out. Beyond that the plane is divided into squares within squares
-/// (Barnes and Hut): a square that is far away, for its size, pushes as one dot of its
-/// weight, which makes n·log n of n².
-fn repulsion(pos: &[Vec2]) -> Vec<Vec2> {
-    let mut force = vec![Vec2::ZERO; pos.len()];
-    if pos.len() <= 1200 {
-        for i in 0..pos.len() {
-            for j in i + 1..pos.len() {
-                let f = push(pos[i], pos[j], 1.0);
-                force[i] += f;
-                force[j] -= f;
-            }
-        }
-        return force;
-    }
-    // a square: its middle and half its side, the dots in it (their sum, their number), its
-    // four quarters once it is divided (0: not there), and the dot that is alone in it
-    struct Cell {
-        mid: Vec2,
-        half: f32,
-        sum: Vec2,
-        mass: f32,
-        kids: [u32; 4],
-        dot: u32,
-    }
-    const NONE: u32 = u32::MAX;
-    fn cell(mid: Vec2, half: f32) -> Cell {
-        Cell { mid, half, sum: Vec2::ZERO, mass: 0.0, kids: [0; 4], dot: NONE }
-    }
-    /// The quarter of the square `at` that `q` lies in, made if it is not there yet.
-    fn quarter(cells: &mut Vec<Cell>, at: usize, q: Vec2) -> usize {
-        let (mid, half) = (cells[at].mid, cells[at].half / 2.0);
-        let (right, low) = (q.x > mid.x, q.y > mid.y);
-        let k = right as usize + 2 * low as usize;
-        if cells[at].kids[k] == 0 {
-            cells.push(cell(mid + Vec2::new(if right { half } else { -half }, if low { half } else { -half }), half));
-            cells[at].kids[k] = (cells.len() - 1) as u32;
-        }
-        cells[at].kids[k] as usize
-    }
-    let (lo, hi) = pos.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
-    let mut cells = vec![cell((lo + hi) / 2.0, ((hi - lo).max_elem() / 2.0).max(1.0))];
-    for (i, p) in pos.iter().enumerate() {
-        let mut at = 0;
-        loop {
-            cells[at].sum += *p;
-            cells[at].mass += 1.0;
-            if cells[at].mass == 1.0 {
-                cells[at].dot = i as u32; // alone in this square
-                break;
-            }
-            if cells[at].half < 0.01 {
-                break; // dots on one spot: they stay one weight
-            }
-            // the square is divided: the dot that was alone in it goes one step down first
-            let alone = std::mem::replace(&mut cells[at].dot, NONE);
-            if alone != NONE {
-                let q = pos[alone as usize];
-                let k = quarter(&mut cells, at, q);
-                cells[k].sum += q;
-                cells[k].mass += 1.0;
-                cells[k].dot = alone;
-            }
-            at = quarter(&mut cells, at, *p);
-        }
-    }
-    let mut todo = vec![];
-    for (i, p) in pos.iter().enumerate() {
-        todo.push(0u32);
-        while let Some(at) = todo.pop() {
-            let c = &cells[at as usize];
-            let weight = c.sum / c.mass;
-            if c.dot == i as u32 {
-                // the dot itself
-            } else if c.dot != NONE || c.half * 2.0 < 0.8 * (*p - weight).length() {
-                force[i] += push(*p, weight, c.mass); // one other dot, or a square far away
-            } else if c.kids == [0; 4] {
-                // dots on one spot; this one may be among them
-                let among = (c.mid - *p).abs().max_elem() <= c.half;
-                force[i] += push(*p, weight, c.mass - among as u8 as f32);
-            } else {
-                todo.extend(c.kids.iter().filter(|k| **k != 0));
-            }
-        }
-    }
-    force
-}
 
 // ---------- app state ----------
 
@@ -1844,45 +1732,12 @@ impl App {
 
     fn graph(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>, p: &Pal) {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        // made anew when the notes or their links changed; the dots stay where they stood
-        let made = self.core.vault.made_of(LINKS);
-        if self.graph.as_ref().is_none_or(|g| g.made != made) {
-            let stood: HashMap<PathBuf, Vec2> = self.graph.take().map(|g| g.rels.into_iter().zip(g.pos).collect()).unwrap_or_default();
-            let n = self.core.vault.notes().len().max(1);
-            let pos: Vec<Vec2> = self.core.vault.notes().iter().enumerate().map(|(i, note)| stood.get(&note.rel).copied().unwrap_or_else(|| Vec2::angled(i as f32 / n as f32 * std::f32::consts::TAU) * (60.0 + 8.0 * i as f32))).collect();
-            let (mut edges, mut deg) = (vec![], vec![0.0; pos.len()]);
-            for (i, note) in self.core.vault.notes().iter().enumerate() {
-                for j in self.core.vault.targets(note).iter().filter_map(|to| self.core.vault.note_at(to)).filter(|j| *j != i) {
-                    edges.push((i as u32, j as u32));
-                    deg[i] += 1.0;
-                    deg[j] += 1.0;
-                }
-            }
-            self.graph = Some(Graph { made, rels: self.core.vault.notes().iter().map(|n| n.rel.clone()).collect(), vel: vec![Vec2::ZERO; pos.len()], pos, edges, deg, settled: false });
-        }
         let cur = self.current().and_then(|c| self.core.vault.note_at(&c));
-        let g = self.graph.as_mut().unwrap();
-        if !g.settled {
-            let mut force = repulsion(&g.pos);
-            for (f, pos) in force.iter_mut().zip(&g.pos) {
-                *f -= *pos * 0.01; // towards the middle
-            }
-            for &(a, b) in &g.edges {
-                let d = g.pos[b as usize] - g.pos[a as usize];
-                let f = d * 0.02 * (1.0 - 70.0 / d.length().max(1.0));
-                force[a as usize] += f;
-                force[b as usize] -= f;
-            }
-            let mut moving = false;
-            for ((v, pos), f) in g.vel.iter_mut().zip(&mut g.pos).zip(force) {
-                *v = (*v + f) * 0.6;
-                moving |= v.length() > 0.05;
-                *pos += *v;
-            }
-            g.settled = !moving;
-            if moving {
-                ui.ctx().request_repaint();
-            }
+        // made anew when the notes or their links changed; the dots stay where they stood
+        let was = self.graph.take();
+        let g = self.graph.insert(Graph::of(&self.core.vault, was));
+        if g.step() {
+            ui.ctx().request_repaint();
         }
         if resp.dragged() {
             self.graph_pan += resp.drag_delta();
@@ -1896,7 +1751,7 @@ impl App {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bg);
         // where each dot is on the screen, worked out once; only what is in sight is drawn
-        let at: Vec<Pos2> = g.pos.iter().map(|v| (center + *v * zoom).to_pos2()).collect();
+        let at: Vec<Pos2> = g.pos.iter().map(|v| (center + Vec2::from(*v) * zoom).to_pos2()).collect();
         let sight = rect.expand(60.0);
         let hover = resp.hover_pos().and_then(|m| at.iter().position(|pt| (*pt - m).length() < 8.0 * zoom.max(0.7)));
         // the dots linked with the one under the pointer: marked in one pass over the links
