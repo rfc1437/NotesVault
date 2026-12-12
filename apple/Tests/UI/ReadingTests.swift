@@ -219,7 +219,7 @@ final class ReadingTests: XCTestCase {
 
         let line = long.firstIndex(of: "## Far away")!
         let far = drawn(app, "heading-\(line)")
-        XCTAssertFalse(far.exists)
+        XCTAssertFalse(far.isHittable)
         app.buttons["outline"].tap()
         let entry = app.buttons["outline-\(line)"]
         XCTAssertTrue(entry.waitForExistence(timeout: 30))
@@ -238,7 +238,7 @@ final class ReadingTests: XCTestCase {
 
         // the outline is a command of the palette too
         let top = drawn(app, "heading-0")
-        XCTAssertFalse(top.exists)
+        XCTAssertFalse(top.isHittable)
         app.buttons["palette"].tap()
         pick(app, "outline", "Outline")
         pick(app, "top", "Top")

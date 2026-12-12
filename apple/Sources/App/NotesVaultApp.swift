@@ -34,9 +34,7 @@ struct Shell: View {
 
     var body: some View {
         #if DEBUG
-        // (below the app, not laid over it: what stands on the keyboard stays in reach. No
-        // stack of the two: one around the app asks the lazy stack of a note for its size
-        // again and again, and the reading view then did not come out of its layout)
+        // (below the app, not laid over it: what stands on the keyboard stays in reach)
         if let hooks = store.hooks {
             shell
                 .padding(.bottom, panel)

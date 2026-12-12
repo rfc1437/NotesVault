@@ -14,7 +14,7 @@ struct Reading: View {
         }
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                Blocks {
                     ForEach(blocks, id: \.line) { block in
                         BlockView(
                             store: store, rel: note.rel, block: block,
@@ -42,6 +42,27 @@ struct Reading: View {
             }
         }
         .environment(\.openURL, OpenURLAction(handler: store.tapped))
+    }
+}
+
+/// The blocks of a note, one below the other: made as they come in sight, and all at once
+/// where an assistive technology is on (VoiceOver; a UI test). For those SwiftUI keeps the
+/// blocks of a lazy stack that are out of sight below drawn as far as the note goes on
+/// from where it is scrolled to, and how long the note is, is its guess from the blocks
+/// that are drawn: where the guess was another with those blocks than without them, they
+/// came and went without an end, and the app hung in a scroll.
+// ponytail: a long note is drawn whole for assistive technology; a list of the system
+// (`List`) in place of both stacks if that is slow
+struct Blocks<Content: View>: View {
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityEnabled) private var assisted
+
+    var body: some View {
+        if assisted {
+            VStack(alignment: .leading, spacing: 0) { content }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 0) { content }
+        }
     }
 }
 

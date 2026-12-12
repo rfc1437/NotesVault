@@ -79,8 +79,7 @@ extension XCTestCase {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
-    /// Scroll the note down until `element` can be tapped (the blocks of a note are made
-    /// as they come in sight).
+    /// Scroll the note down until `element` can be tapped.
     func reach(_ app: XCUIApplication, _ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         for _ in 0..<25 where !(element.exists && element.isHittable) {
             app.scrollViews["reading"].swipeUp(velocity: .slow)

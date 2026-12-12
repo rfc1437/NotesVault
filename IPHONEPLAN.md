@@ -505,7 +505,8 @@ waits for A8 and shows its name until then), folding, backlinks in document, out
 `ShowLine` scrolling. Done. What it settled:
 
 - *The blocks* are `Note.blocks`, one view each (`BlockView`, `apple/Sources/App/Reading.swift`)
-  in a lazy stack, found by the line they start on. What a fold hides is left out by
+  in a lazy stack (`Blocks`; a plain one where an assistive technology is on: see A3),
+  found by the line they start on. What a fold hides is left out by
   `Note.folds`. A4 puts a text view in the place of one of them.
 - *Inline text* is one `Text` of an `AttributedString` made from the spans. A link in it
   carries what a tap does as an address of the app's own (`Tap`), read back by the
@@ -531,8 +532,8 @@ waits for A8 and shows its name until then), folding, backlinks in document, out
   again takes its room at once; dropped when the vault is read again.
 - *A PDF inside a note is its first page as a picture, not a `PDFView`.* A `PDFView` in
   the lazy stack hung the app at the first scroll in the simulator (the main thread never
-  left the stack's layout; without the PDF embed it did not happen). Why was not found
-  out. A7 shows a PDF in its tab, where nothing scrolls around it.
+  left the stack's layout; without the PDF embed it did not happen). Why was found
+  later (A3, "the cause of these hangs"). A7 shows a PDF in its tab, where nothing scrolls around it.
 - *`ShowLine`* is kept by the store until the reading view of that note has scrolled to
   the block of the line (`ScrollViewReader`); the outline menu says `Command.openAt`, so
   the outline, a link to a heading and later the search go one way.
@@ -585,9 +586,19 @@ view, find and replace, hardware keyboard shortcuts. Done. What it settled:
   out of laying out its blocks at the next scroll on an iPhone (the main thread stayed in
   the lazy stack of SwiftUI, as with the PDF of A2); the scroll view is made anew when all
   is folded or unfolded. The panel of the test hooks lay over what stands on the keyboard:
-  it is below the app now, not an inset of it, and the app padded by its height. (A
-  `VStack` of the two made the reading view hang now and then at a scroll, in debug builds:
-  the stack asks the lazy stack of the note for its size again and again.)
+  it is below the app now, not an inset of it, and the app padded by its height.
+- *The cause of these hangs,* found after A4 with a debugger in an app that hung: where an
+  assistive technology is on (`accessibilityEnabled`; a UI test is one), SwiftUI (iOS 26.5)
+  keeps the blocks of a lazy stack that are out of sight drawn, and below the screen as
+  far as the content goes on beyond where it is scrolled to. How long the content is, is
+  the stack's guess from the blocks that are drawn. Where the last blocks of a note are
+  small beside the others, the guess is longer without them than with them: they were
+  drawn, dropped and drawn again inside one update, without end (the test note: 1884 and
+  2084 points in turn). Without an assistive technology the stack keeps what is in sight
+  alone, and its guess does not move what it keeps. So the blocks are in a plain stack
+  where one is on, and in the lazy one else (`Blocks`); a long note is then drawn whole
+  for VoiceOver and for the UI tests, which no longer run the lazy stack. The scroll view
+  made anew and the picture of the PDF stay: not shown to be unneeded without them.
 - *Tests:* `EditingTests`. Keys with a modifier (`typeKey`) now and then arrive in the
   simulator without it; the tests ask again where nothing came of one.
 

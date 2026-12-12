@@ -59,7 +59,7 @@ struct Live: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
+            Blocks {
                 ForEach(rows) { row in
                     switch row {
                     case .block(let block, _):
