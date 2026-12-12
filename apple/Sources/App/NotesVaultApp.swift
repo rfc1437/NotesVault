@@ -1,3 +1,5 @@
+import PhotosUI
+import QuickLook
 import SwiftUI
 
 @main
@@ -25,6 +27,8 @@ struct NotesVaultApp: App {
 struct Shell: View {
     @Bindable var store: Workspace
     @State private var visibility = NavigationSplitViewVisibility.all
+    /// what the photo picker gave, until it is taken
+    @State private var photos: [PhotosPickerItem] = []
     @Environment(\.horizontalSizeClass) private var width
     #if DEBUG
     /// the height of the panel of the test hooks
@@ -132,6 +136,9 @@ struct Shell: View {
                 }
                 .modifier(Asks(store: store, sheet: true))
             case .history(let rel): History(store: store, rel: rel)
+            case .share(let path):
+                ShareSheet(path: path)
+                    .presentationDetents([.medium, .large])
             case .move(let rel):
                 Pick(title: tr("Move file to…"), prompt: tr("Folder")) { query in
                     store.app.moveTargets(from: rel, query: query).map { folder in
@@ -141,6 +148,20 @@ struct Shell: View {
             }
         }
         .modifier(Asks(store: store, sheet: false))
+        // An attachment for the note shown: a file of the Files app, a picture of the
+        // photo library (the picker of the system: the app asks for no access to either).
+        .fileImporter(isPresented: $store.importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { chosen in
+            if case .success(let files) = chosen {
+                store.attach(files)
+            }
+        }
+        .photosPicker(isPresented: $store.picking, selection: $photos, matching: .images)
+        .onChange(of: photos) {
+            guard !photos.isEmpty else { return }
+            store.picked(photos)
+            photos = []
+        }
+        .quickLookPreview($store.preview)
     }
 }
 
@@ -397,6 +418,12 @@ struct Detail: View {
                         }
                         .accessibilityIdentifier("git-panel")
                     }
+                    if store.path != nil {
+                        Button { store.share() } label: {
+                            Label(tr("Share"), systemImage: "square.and.arrow.up")
+                        }
+                        .accessibilityIdentifier("share")
+                    }
                     let marked = store.bookmarks.contains { $0.rel == store.tab?.rel }
                     Button { store.run(.toggleBookmark(rel: nil)) } label: {
                         Label(tr(marked ? "Remove bookmark" : "Bookmark"), systemImage: marked ? "bookmark.fill" : "bookmark")
@@ -443,8 +470,12 @@ struct Detail: View {
                     DiffView(store: store, rel: rel, rev: store.tab?.rev)
                         .id([rel, store.tab?.rev ?? ""])
                 }
-            // A canvas, a base, the graph, a file that is no note: each gets its view in
-            // its phase (A7 to A10 of IPHONEPLAN.md), and its name until then.
+            case .file?:
+                if let rel = store.tab?.rel {
+                    FileTab(store: store, rel: rel)
+                }
+            // A canvas, a base, the graph: each gets its view in its phase (A8 to A10 of
+            // IPHONEPLAN.md), and its name until then.
             default:
                 ContentUnavailableView(store.tab?.title ?? "", systemImage: "doc.richtext")
             }
@@ -459,6 +490,11 @@ struct NoteText: View {
     let store: Workspace
 
     var body: some View {
+        // (a file or a picture dropped on the note becomes an attachment of the vault)
+        text.onDrop(of: [.item], isTargeted: nil) { store.dropped($0) }
+    }
+
+    @ViewBuilder private var text: some View {
         if store.tab?.mode == .reading, let note = store.note {
             Reading(store: store, note: note)
         } else if store.tab?.mode == .live, let note = store.note {

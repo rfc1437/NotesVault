@@ -12,14 +12,15 @@ extension XCTestCase {
     /// `files`: put into its Documents folder before it looks there, as the Files app
     /// would copy them in: each by its path (its first part the folder that becomes a
     /// vault), with its text, or its bytes in Base64 after `base64:`.
-    func launched(hooks: Bool = false, folders: String? = nil, files: [String: String] = [:]) -> XCUIApplication {
+    /// `fileHooks`: with the hooks of the attachments in their place.
+    func launched(hooks: Bool = false, fileHooks: Bool = false, folders: String? = nil, files: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["NOTESVAULT_TEST_FOLDERS"] = folders ?? ownFolders()
         if !files.isEmpty, let said = try? JSONEncoder().encode(files) {
             app.launchEnvironment["NOTESVAULT_TEST_FILES"] = String(decoding: said, as: UTF8.self)
         }
-        if hooks {
-            app.launchEnvironment["NOTESVAULT_TEST_HOOKS"] = "1"
+        if hooks || fileHooks {
+            app.launchEnvironment["NOTESVAULT_TEST_HOOKS"] = fileHooks ? "files" : "1"
         }
         app.launch()
         return app

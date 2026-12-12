@@ -759,7 +759,57 @@ on), the git settings. Done. What it settled:
 
 **A7. Attachments.** Picture, SVG, PDF, audio tabs and embeds; Quick Look and share for
 the rest; text and data files; adding attachments (photo picker, document picker, paste,
-drop) by the vault's attachment rules (`docs/editing/attachments.md`).
+drop) by the vault's attachment rules (`docs/editing/attachments.md`). Done. What it
+settled:
+
+- *The tab of a file* is `FileTab` (`apple/Sources/App/Files.swift`), chosen by
+  `file_kind` alone. Where the file is, is asked with everything else
+  (`Workspace.path`, `file_path`).
+- *A picture* (also `qoi`, `pnm`, SVG) is decoded off the main actor by the code of the
+  embed (`PictureView.decode`), with 4096 pixels on its longer side at most, and shown in
+  a `UIScrollView` that zooms and pans. An animated GIF stands still.
+- *A PDF* is a `PDFView` that is the whole tab: no stack of SwiftUI around it. Its
+  document is opened off the main actor. In a note it stays its first page.
+- *A sound* has a player of the app's own over `AVPlayer` (play, pause, a slider):
+  `VideoPlayer` of AVKit was not tried, its controls are not the app's to name for a test.
+- *A text or data file* is `text_file`, asked in a detached task: its text with the marks
+  as colours in a `UITextView` that is not edited (TextKit lays out what is in sight), its
+  table in a `List` inside a sideways scroll view; **Formatted**/**Table** and **As in
+  file** as the window names them; the notices and **Load the whole file** above it.
+- *Every other file* (a workbook, a document, anything) is a page with its name, **Quick
+  Look** (`quickLookPreview` of the system, over the app) and **Share**. No table of a
+  workbook from the core: none of `calamine`, `zip`, `quick-xml` is called (section 6).
+  An embed of such a file, and of a text or data file, stays its name, which opens the tab.
+- *Share* is a `UIActivityViewController` in a sheet of the shell (`Sheet.share`), for the
+  button above every file and for the palette: `ShareLink` cannot be taken from the palette.
+- *Adding an attachment* is `NotesApp::attach(path, pasted)`: `Vault::attach` (the
+  window's Insert ▸ Attachment) for a file, `Vault::save_pasted` for a PNG from the
+  pasteboard, each with the embed to insert. Only a path crosses: the photo picker hands
+  a file (`Transferable`, `FileRepresentation`), a drop too (`loadFileRepresentation`),
+  copied to a temporary folder under its name while it is there; a pasted picture is
+  written there as a PNG; a file of the document picker is read in place, inside its
+  security scope. The copy runs in a detached task. The embed goes in at the cursor
+  (`EditOp::Insert`), or at the end of the note where nothing is edited.
+  The note it is meant for is the one shown when the user began (`Workspace.Target`): where
+  another is shown once the file has arrived, the embed goes to the end of that note by
+  the core (`Command::InsertText`); where another vault is open, nothing is copied and
+  the user is told, as for a file that could not be loaded. A drop that offers an address
+  is a link and no file. The temporary copy is removed on every path.
+- *Load the whole file* holds for the file in its tab of its vault (`Workspace.shownIn`).
+- *Added to the layer:* `NotesApp::attach`, and the rows of the palette **Insert
+  Attachment…**, **Insert Photo…** (a note), **Share**, **Quick Look** (any file), **Load
+  the whole file** (a text file): `Ask::Attach`, `Photo`, `Share`, `QuickLook`,
+  `LoadWhole`. Words the core had not: "Insert Photo…", "Quick Look".
+- *No permission is asked for:* `PhotosPicker` and the document picker run outside the
+  app; the pasteboard is read where the user said Paste.
+- *Tests:* `FileTests`, with hooks of their own (`NOTESVAULT_TEST_HOOKS=files`): the
+  folder for attachments and a megabyte shown are set, a long CSV is written, a picture
+  is handed to `Workspace.attach` as a picker or a drop hands one, and one is put on the
+  pasteboard and pasted by the text view's own `paste`. Seen in the simulator: the share
+  sheet (`ActivityListView`), Quick Look over the app (its **Done**), the document picker
+  come up for **Insert Attachment…** (its **Cancel**). Not driven: the photo picker,
+  choosing a file in the document picker, a drop, Paste from the menu of the text view, a
+  pinch (two taps zoom).
 
 **A8. Bases.** The five layouts, the toolbar as menus and sheets, cell editing, undo,
 embedded bases, new base, insert base.
@@ -813,6 +863,15 @@ show. The list, added to by the phases before:
   typing in a block of a long note (the note is read again after each keystroke); the
   arrows, ⇧ with them, ⌘↑ and ⌘↓ on a keyboard that is attached; a keyboard that composes;
   VoiceOver over the blocks, the editor and the properties;
+- attachments (A7): a picture taken from the photo picker (HEIC, a Live Photo, one that
+  is in iCloud alone), a file from the Files app (one of another app, one in iCloud Drive
+  that is not loaded yet), a drop from another app on an iPad (a file, and that dragged
+  text, a link and a picture of a web page with its link are not taken for files), a
+  photo that takes long to load while another note or vault is opened, one that fails, Paste of a picture from the
+  menu of the editor (and that no paste banner is shown), the share sheet's targets
+  (AirDrop, Mail, Save to Files), Quick Look of a workbook and a document, a large
+  picture and a long PDF zoomed and scrolled, a sound heard and its slider, a table of
+  many columns at the largest text sizes, VoiceOver over the table and the player;
 - Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
 - the text of an SVG is drawn: the app may read the fonts in `/System/Library/Fonts` (N5);
@@ -867,4 +926,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A6 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A7 are done.

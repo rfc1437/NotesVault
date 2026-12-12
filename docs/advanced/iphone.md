@@ -35,9 +35,13 @@ describes what the app does today; it grows with the app.
   Keychain, merge with its conflicts, the history and the changes of a file. See
   [below](#git).
 
-Still to come, in this order: pictures
-and other attachments, bases, the canvas, the graph. Until its part is built, a canvas, a
-base, a picture or another file that is no note opens as a page with its name.
+- **Pictures, PDFs, sounds, text and data files** in tabs of their own, the preview of
+  the system (Quick Look) and the share sheet for every other file, and **attachments**
+  added from the Files app, the photo library, the pasteboard or by a drop. See
+  [below](#pictures-and-other-files).
+
+Still to come, in this order: bases, the canvas, the graph. Until its part is built, a
+canvas, a base or the graph opens as a page with its name.
 
 What will stay different from the window (no agent, no scripts, git over `https://` only)
 is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
@@ -271,6 +275,49 @@ All of these are in the command palette.
 | **Note composer: Merge current file with another file…** | Appends the note to the one you choose, points the links at that one and moves the note to the trash ([Note composer](../features/note-composer.md)) |
 | **File recovery: Open saved snapshots** | Lists the snapshots of the note, newest first. Tap one to read it; **Restore** puts its text in place of the note ([File recovery](../features/file-recovery.md)) |
 
+## Pictures and other files
+
+A file that is no note opens in a tab, as in the window
+([Attachments](../editing/attachments.md), [Accepted file formats](../files/accepted-file-formats.md)).
+
+| iPhone | iPad |
+| --- | --- |
+| ![A picture in its tab](../images/ios-iphone-picture.png) | ![A CSV file as a table](../images/ios-ipad-table.png) |
+
+| File | Its tab |
+| --- | --- |
+| A picture, an SVG | The picture. Two fingers zoom it, one moves it, two taps zoom in and back out. An animated picture stands still |
+| A PDF | Its pages, to scroll and zoom; its text can be selected |
+| A sound | A player: play and pause, and a slider through it |
+| A text or data file (`txt`, `json`, `xml`, `yaml`, `csv`, a script…) | Its text in colours. JSON and XML also **Formatted**, a CSV or TSV file as a **Table**; **As in file** shows it as it is written. Of a long file the first megabytes are shown (4, or what **Text files: megabytes shown** in the settings says); **Load the whole file** (also in the command palette) shows it as far as the app reads a text file at all: its first 64 MB. It holds for the file in that tab, until the tab is closed |
+| Anything else (a workbook, a document, an archive…) | Its name, with **Quick Look** (the preview of the system) and **Share** |
+
+**Share** (the button above every file, and in the command palette) opens the share sheet
+of the system for the file: this is what **Open in default app** is in the window.
+**Quick Look** is in the command palette for every file.
+
+Inside a note, an embedded picture is drawn, of a PDF its first page, a sound can be
+played; any other embedded file is its name, and a tap opens its tab.
+
+### Add an attachment
+
+While a note is shown:
+
+| Way | What happens |
+| --- | --- |
+| **Insert Attachment…** (the **Insert** menu of the editor's bar, or the command palette) | Choose files in the Files app; each is copied into the vault and embedded |
+| **Insert Photo…** (the same two places) | Choose a picture of the photo library; the app sees only what you choose |
+| **Paste** in the editor, with a picture on the pasteboard | It is saved as `Pasted image 2026-12-01 14.30.png` and embedded |
+| Drop a file or a picture on the note (iPad) | It is copied and embedded. A link, or a picture of a web page that comes with its link, is not taken for a file |
+
+Where the file goes, what it is named when that name is taken, and how the note names it
+are the vault's rules, as in the window: [Attachments](../editing/attachments.md). The
+embed goes in at the cursor, or at the end of the note when nothing is being edited. It
+goes into the note that was shown when you chose the file, also when you have opened
+another one before a large file has arrived; where another vault is open by then, nothing
+is added and the app says so. A file that cannot be loaded is told too. The original stays
+where it was.
+
 ## Git
 
 What git does and means is described in [Git](../features/git.md); this is how the app
@@ -331,7 +378,7 @@ tabs, readable line length, smart quotes, smart dashes and text replacement, how
 megabytes of a text file are shown, and for the open vault the folders for templates,
 attachments and unique notes and how often and how long snapshots are kept. They mean what
 they mean in the window: see [Settings](../user-interface/settings.md). The folder for
-attachments only takes effect once attachments are built.
+attachments is where a file you [add to a note](#add-an-attachment) is copied to.
 
 The text follows the text size set in the system's settings, and the app follows the
 system's light or dark appearance.

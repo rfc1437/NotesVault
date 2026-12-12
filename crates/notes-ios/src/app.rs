@@ -379,6 +379,34 @@ impl NotesApp {
         })
     }
 
+    /// A file from outside becomes an attachment of the open vault, as in the window
+    /// (`docs/editing/attachments.md`): `path` (anywhere: a file a picker or a drop handed
+    /// over, copied to a temporary place) is copied into the folder for new attachments
+    /// under its own name, or the next that is free (`Vault::attach`); `pasted`: the file
+    /// is a PNG from the pasteboard and gets the name of a pasted picture
+    /// (`Vault::save_pasted`). The embed that shows it, for the editor to insert at the
+    /// cursor. None where it could not be added: the listener is told why. The source is
+    /// left as it is (the caller removes its temporary file).
+    ///
+    /// The copy is made on the core's thread: call it off the main thread for a large file.
+    pub fn attach(&self, path: String, pasted: bool) -> Option<String> {
+        self.call(move |host| {
+            let from = std::path::Path::new(&path);
+            if !pasted {
+                let (embed, fx) = host.core.vault.attach(from, &mut host.docs);
+                host.take_in(fx);
+                return embed;
+            }
+            let (rel, fx) = host.core.vault.save_pasted(|| std::fs::read(from));
+            host.take_in(fx);
+            let rel = rel?;
+            // (listed, so that the link names it as briefly as it may)
+            let fx = host.core.rescan(&mut host.docs);
+            host.take_in(fx);
+            Some(format!("![[{}]]", host.core.vault.link_to(&rel)))
+        })
+    }
+
     // ---------- the graph ----------
 
     /// The graph of the notes (`Command::ShowGraph`) after `steps` more steps of its

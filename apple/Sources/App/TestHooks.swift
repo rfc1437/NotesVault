@@ -132,6 +132,34 @@ final class Hooks {
         disk = try? String(contentsOf: file, encoding: .utf8)
     }
 
+    /// What the tests of the attachments need: the folder for new attachments is
+    /// `assets`, a megabyte of a text file is shown, and a table of more than that is in
+    /// the vault (`big.csv`).
+    func setUpFiles() {
+        app.run(command: .setPref(pref: .attachmentFolder(folder: "assets")))
+        app.run(command: .setPref(pref: .viewTextMb(megabytes: 1)))
+        let rows = (1...60_000).map { "\($0),row \($0),some text to fill the line" }
+        try? ("n,name,text\n" + rows.joined(separator: "\n") + "\n").write(to: file("big.csv") ?? documents, atomically: true, encoding: .utf8)
+        app.run(command: .reload)
+    }
+
+    /// A picture outside the vault, as a picker or a drop hands one over: `Photo.png` in
+    /// a temporary folder.
+    func aPicture() -> [URL] {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("attach-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("Photo.png")
+        try? Self.picture.pngData()?.write(to: file)
+        return [file]
+    }
+
+    static var picture: UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).image { context in
+            UIColor.systemOrange.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }
+    }
+
     /// The Keychain keeps a secret and gives it back, asked through the store a sign-in
     /// at a git remote is kept in: an entry of the test's own name, removed again.
     func checkTheKeychain() {
@@ -285,6 +313,20 @@ struct HooksPanel: View {
 
     var body: some View {
         VStack(spacing: 2) {
+            // (the tests of the attachments have buttons of their own: a row is as wide as
+            // an iPhone)
+            if ProcessInfo.processInfo.environment["NOTESVAULT_TEST_HOOKS"] == "files" {
+                HStack(spacing: 0) {
+                    button("files-setup", "gearshape.2", hooks.setUpFiles)
+                    // (the way of the pickers and of a drop: `Workspace.attach`)
+                    button("attach", "paperclip") { store.attach(hooks.aPicture(), borrowed: true) }
+                    // (a picture on the pasteboard, and Paste of the text view)
+                    button("paste", "doc.on.clipboard") {
+                        UIPasteboard.general.image = Hooks.picture
+                        store.editor.paste()
+                    }
+                }
+            } else {
             HStack(spacing: 0) {
                 button("canvas", "rectangle.on.rectangle", hooks.newCanvasWithACard)
                 button("git", "arrow.triangle.branch", hooks.commitTheVault)
@@ -293,6 +335,7 @@ struct HooksPanel: View {
                 button("keychain-check", "key", hooks.checkTheKeychain)
                 button("disk", "internaldrive", hooks.readTheFile)
                 button("other-side", "person.2", hooks.otherSide)
+            }
             }
             text("vault", store.vault?.name)
             text("tab", store.tab?.title)

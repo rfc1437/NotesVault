@@ -679,6 +679,20 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func answerConflict(rel: String, reload: Bool) 
     
     /**
+     * A file from outside becomes an attachment of the open vault, as in the window
+     * (`docs/editing/attachments.md`): `path` (anywhere: a file a picker or a drop handed
+     * over, copied to a temporary place) is copied into the folder for new attachments
+     * under its own name, or the next that is free (`Vault::attach`); `pasted`: the file
+     * is a PNG from the pasteboard and gets the name of a pasted picture
+     * (`Vault::save_pasted`). The embed that shows it, for the editor to insert at the
+     * cursor. None where it could not be added: the listener is told why. The source is
+     * left as it is (the caller removes its temporary file).
+     *
+     * The copy is made on the core's thread: call it off the main thread for a large file.
+     */
+    func attach(path: String, pasted: Bool)  -> String?
+    
+    /**
      * The app leaves the foreground, and may be ended without another word: everything
      * is saved at once, the edits, the tabs and the settings. An edit that cannot be
      * written (a conflict about its file waits for an answer) is kept in a copy beside
@@ -1086,6 +1100,29 @@ open func answerConflict(rel: String, reload: Bool)  {try! rustCall() {
         FfiConverterBool.lower(reload),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * A file from outside becomes an attachment of the open vault, as in the window
+     * (`docs/editing/attachments.md`): `path` (anywhere: a file a picker or a drop handed
+     * over, copied to a temporary place) is copied into the folder for new attachments
+     * under its own name, or the next that is free (`Vault::attach`); `pasted`: the file
+     * is a PNG from the pasteboard and gets the name of a pasted picture
+     * (`Vault::save_pasted`). The embed that shows it, for the editor to insert at the
+     * cursor. None where it could not be added: the listener is told why. The source is
+     * left as it is (the caller removes its temporary file).
+     *
+     * The copy is made on the core's thread: call it off the main thread for a large file.
+     */
+open func attach(path: String, pasted: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_attach(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterBool.lower(pasted),uniffiCallStatus
+    )
+})
 }
     
     /**
@@ -8602,6 +8639,26 @@ public enum Ask: Equatable, Hashable {
      * the commits that changed the file shown (`NotesApp::git_log`)
      */
     case gitHistory
+    /**
+     * a file for the note shown, from the document picker (`NotesApp::attach`)
+     */
+    case attach
+    /**
+     * a picture for the note shown, from the photo picker (`NotesApp::attach`)
+     */
+    case photo
+    /**
+     * the share sheet for the file shown (`NotesApp::file_path`)
+     */
+    case share
+    /**
+     * the preview of the system for the file shown (Quick Look, `NotesApp::file_path`)
+     */
+    case quickLook
+    /**
+     * all of the text file shown, not its first megabytes (`NotesApp::text_file`, `whole`)
+     */
+    case loadWhole
 
 
 
@@ -8666,6 +8723,16 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         case 21: return .gitClone
         
         case 22: return .gitHistory
+        
+        case 23: return .attach
+        
+        case 24: return .photo
+        
+        case 25: return .share
+        
+        case 26: return .quickLook
+        
+        case 27: return .loadWhole
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8761,6 +8828,26 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .gitHistory:
             writeInt(&buf, Int32(22))
+        
+        
+        case .attach:
+            writeInt(&buf, Int32(23))
+        
+        
+        case .photo:
+            writeInt(&buf, Int32(24))
+        
+        
+        case .share:
+            writeInt(&buf, Int32(25))
+        
+        
+        case .quickLook:
+            writeInt(&buf, Int32(26))
+        
+        
+        case .loadWhole:
+            writeInt(&buf, Int32(27))
         
         }
     }
@@ -18551,6 +18638,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_answer_conflict() != 16528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_attach() != 44206) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_background() != 38923) {

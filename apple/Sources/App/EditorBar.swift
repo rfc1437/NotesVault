@@ -59,6 +59,11 @@ struct EditorBar: View {
                     Button(command.name) { editor.run(command.act) }
                 }
             }
+            // (what the app asks the system for: a file, a picture)
+            if menu == .insert {
+                Button(tr("Insert Attachment…")) { editor.picks?(false) }
+                Button(tr("Insert Photo…")) { editor.picks?(true) }
+            }
         }
         .frame(minHeight: 40)
         .padding(.horizontal, 6)

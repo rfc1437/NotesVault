@@ -4,16 +4,18 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: the shell of the app, a note in its three views, and the search and the
-> inspector stand (A1 to A5 of the plan: Reading view, Source mode, Live Preview with the
-> properties editor; search, backlinks, outgoing links, tags, outline, file recovery,
-> templates, the note composer); what a file that is no note shows does not yet.**
+> **Status: the shell of the app, a note in its three views, the search and the
+> inspector, git, and the files that are no notes stand (A1 to A7 of the plan: Reading
+> view, Source mode, Live Preview with the properties editor; search, backlinks, outgoing
+> links, tags, outline, file recovery, templates, the note composer; git; pictures, PDFs,
+> sounds, text and data files, Quick Look, sharing, attachments); a base, a canvas and
+> the graph do not yet.**
 > The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
 > tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
 > with the way back and forward, the command palette, the quick switcher and the settings,
 > says what the core could not do, asks about a file that changed on disk and here, and
 > saves everything when it is left. A note is read in the reading view and edited in Live Preview or as its
-> Markdown, with the editing aids of the window; every other file is a page with its name. All of it was run in the iPhone and iPad simulator
+> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs; a base, a canvas and the graph are a page with their name. All of it was run in the iPhone and iPad simulator
 > (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
 > decides, not what an app was seen to do. Each phase of the plan replaces the rows it
 > touches with what the app does, checked by running it, and moves the area from *Planned*
@@ -34,7 +36,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Area | Window | iOS |
 | --- | --- | --- |
 | A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
-| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below); the others a page with the name of the tab, until their phase (A7 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
+| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a canvas, a base and the graph a page with the name of the tab, until their phase (A8 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
 | Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); the Git panel is a sheet of its own (A6, below) |
 | Search in all files | left sidebar | a sheet (A5, below) |
 | Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (A6, below) |
@@ -73,12 +75,12 @@ appearance.
 | Math | drawn as text (`mathtext`) | the same |
 | A table | columns share the width of the note, cells wrap | columns as wide as their text; a table wider than the note scrolls sideways |
 | A Mermaid flowchart | made smaller to fit the note | drawn in the text size of the system; one wider than the note scrolls sideways. Another kind of diagram is shown as its source, as in the window |
-| An embedded picture | at its own size or the width asked for, no wider than the note | the same. Decoded no larger than 2048 pixels on its longer side. An animated GIF stands still (A7) |
-| An embedded PDF | its pages, to scroll and zoom | its first page; a tap opens the file in the tab (A7 gives that tab its view) |
+| An embedded picture | at its own size or the width asked for, no wider than the note | the same. Decoded no larger than 2048 pixels on its longer side. An animated GIF stands still |
+| An embedded PDF | its pages, to scroll and zoom | its first page; a tap opens the file in its tab, with all of its pages |
 | An embedded sound | a player with a position | its name with play and pause; no position. The formats are the system's |
 | An embedded note | its text or section in place; links and tasks inside it do nothing | the same in place, and links and tasks inside it work. A note embedded in that one is named, not shown |
 | An embedded base, a ```` ```base ```` block | the base, in place | the name of the file, to open, and the source of the block: A8 |
-| An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file, to open: A7 |
+| An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file; a tap opens it in its tab (a canvas: A9) |
 | Backlinks in document | a setting; off at first | always shown below the note: the notes that link here, each with up to three of its lines |
 | Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. In every view: the inspector (A5) |
 | An embed of a section of the note itself (`![[#Heading]]`, `![[#^block]]`) | "could not be found" | the section, in place |
@@ -99,7 +101,7 @@ key does, what is offered, what a command does and what is found are the core's
 | A long note | laid out anew each frame | marked by attributes of the text that is there: after a change only the marks that are others now are set. A note of more than 50,000 characters is marked anew a third of a second after the last keystroke, not after each |
 | Completion | a list at the cursor; `↑` `↓`, Enter or Tab, Esc | a list above the bar, a tap takes a row, the cross closes it; with a keyboard the same keys |
 | Completion of a tag after `#` | none | the tags of the vault that fit what was typed (`edit::offer_tag`, in the core: the window and the terminal do not ask it yet) |
-| Format and Insert | menus of the menu bar, the right-click menu | two menus of the bar above the keyboard, and the palette (**Format: Bold**…), from one list of the core (`edit::commands`). **Clear formatting** is in Format. No **Insert Attachment…** (A7) |
+| Format and Insert | menus of the menu bar, the right-click menu | two menus of the bar above the keyboard, and the palette (**Format: Bold**…), from one list of the core (`edit::commands`). **Clear formatting** is in Format. **Insert Attachment…** and **Insert Photo…** are in Insert and in the palette (A7, below) |
 | Indent and outdent of a list item | Tab, Shift+Tab | the same keys, and two buttons of the bar (a screen keyboard has no Tab) |
 | Delete the line (`Ctrl+Shift+K`); cut and copy of the whole line without a selection | in the editor | not there |
 | Undo and redo | the editor's | the text view's own (`⌘Z`, `⇧⌘Z`, the bar, a shake); a command of the core is one step. Forgotten when the note is read again from its file, and when another note is shown |
@@ -178,6 +180,27 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#git).
 | Progress | a bar in the panel | the same above the panel's list, with **Cancel** for a transfer; outside the panel nothing tells that a transfer runs |
 | A transfer while the app is left | goes on | goes on inside a background task for as long as the system allows, then is cancelled |
 
+### Files and attachments (A7)
+
+For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#pictures-and-other-files).
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| A picture in its tab | zoomed with the wheel, moved with the pointer | zoomed with two fingers or two taps, moved with one finger. Decoded no larger than 4096 pixels on its longer side. An animated GIF stands still |
+| A PDF in its tab | pages drawn by the core | PDFKit: pages to scroll and zoom, text to select. No search in it, no page number to go to |
+| A sound in its tab | a player | play, pause and a slider (AVFoundation); it stops when its tab is left. No row in the palette for play and pause: the window's palette has none either |
+| A text or data file | its text in colours; **Formatted** or **Table**, **As in file**; **Load the whole file** | the same, read to copy and select, not to edit. A script is shown as text and is not edited here either. A changed file is shown anew when its tab is opened again |
+| A table (`csv`, `tsv`) | columns as wide as their text, to drag wider | columns of one width that grows with the text size; a cell shows one line; a row is read by VoiceOver as one element |
+| A workbook, a document, a presentation | the core's table, text and outline in the tab | a page with the name of the file, **Quick Look** (the system's preview, over the app) and **Share** |
+| Any other file | name, type, size, date, folder; **Open in default app** | name and folder; **Quick Look** and **Share** |
+| Open in default app | hands the file to its program | **Share**: the share sheet of the system, for every file (the button above it, the palette) |
+| Insert Attachment… | a file dialog | the document picker of the system (the Files app), several files at once |
+| A picture of the photo library | none | **Insert Photo…**: the photo picker of the system; the app has no access to the library |
+| Paste a picture | `Ctrl+V` | **Paste** in the editor (Source mode, or the open block of Live Preview) where the pasteboard holds a picture and no text |
+| Drop a file | onto the window; onto a canvas a card | onto a note (iPad); written, not tried: a drop cannot be made in the tests. What offers an address (a link, a picture dragged from a web page) is no file and is not taken. Nothing on a canvas yet (A9) |
+| Where an attachment's embed goes | at the cursor, else at the end of the note | the same |
+| Open File… with a file outside the vault | copied and opened in a tab | not there: files come in through the Files app or as attachments of a note |
+
 ## The layer under the app (`crates/notes-ios`)
 
 What the Swift code can ask of the core so far, tested on the host: vaults (create, switch,
@@ -196,7 +219,8 @@ and sign-out, merge, conflicts with resolve and abort, the history of a file, an
 changed in it in one column or side by side; the files that are no notes: what kind each
 is and which view shows it (also for an embed in a note), where a file is for the views of
 the system, a text or data file formatted, coloured and as a table as the window shows it,
-and a `qoi`, `pnm` or SVG picture as pixels. Where this differs from the window already:
+and a `qoi`, `pnm` or SVG picture as pixels; a file from outside made an attachment by the
+vault's rules, with the embed for the note (`attach`). Where this differs from the window already:
 
 | Area | Window | iOS |
 | --- | --- | --- |
@@ -246,11 +270,11 @@ and a `qoi`, `pnm` or SVG picture as pixels. Where this differs from the window 
 | Area | Window | iOS | What follows |
 | --- | --- | --- | --- |
 | PDF | pages drawn by `hayro` | PDFKit | text can be selected and searched; how a page looks may differ in details between the two |
-| Pictures | the `image` crate | ImageIO for png, jpg, gif, webp, bmp, tiff, ico; Rust for `qoi` and `pnm`/`pbm`/`pgm`/`ppm` | AVIF and HEIC pictures, which the window does not show, may show here; animated GIFs: to be decided in A7 |
+| Pictures | the `image` crate | ImageIO for png, jpg, gif, webp, bmp, tiff, ico; Rust for `qoi` and `pnm`/`pbm`/`pgm`/`ppm` | AVIF and HEIC pictures, which the window does not show, may show here; an animated GIF shows its first picture |
 | SVG | `resvg` | `resvg`, as pixels | the same: shapes and text, no pictures inside it, no scripts or animations. Text is drawn with the system's fonts, read from the system's font folder (seen in the simulator; on a device: A12 of the plan). A font family the system has not is replaced by another |
-| Audio | `rodio` | AVFoundation | the formats are the system's: `ogg`, `flac` in `webm` and others the window plays may not play; checked in A7 |
-| Workbooks, documents, presentations | the core's own tables, text and outline | Quick Look | the file is shown as the system shows it; embeds of them in a note: to be decided in A7 |
-| Other files | **Open in default app** | Quick Look and the share sheet | |
+| Audio | `rodio` | AVFoundation | the formats are the system's: `ogg`, `flac` in `webm` and others the window plays may not play (a `wav` was played in the simulator; no other format was tried) |
+| Workbooks, documents, presentations | the core's own tables, text and outline | Quick Look | the file is shown as the system shows it, behind **Quick Look** in its tab; an embed of one in a note is its name |
+| Other files | **Open in default app** | Quick Look and the share sheet | **Share** is above every file and in the palette |
 | Map layout of a base | web map tiles | MapKit | Apple's map in place of the tiles; no tile server setting |
 | Strings | `i18n` | `i18n` | none |
 | Secrets | the system's store | the Keychain of the device | not shared with the desktop; the app's own items, not synchronised with iCloud, readable while the device is unlocked. Written, read back and removed in the simulator |

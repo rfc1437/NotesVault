@@ -175,6 +175,16 @@ pub enum Ask {
     GitClone,
     /// the commits that changed the file shown (`NotesApp::git_log`)
     GitHistory,
+    /// a file for the note shown, from the document picker (`NotesApp::attach`)
+    Attach,
+    /// a picture for the note shown, from the photo picker (`NotesApp::attach`)
+    Photo,
+    /// the share sheet for the file shown (`NotesApp::file_path`)
+    Share,
+    /// the preview of the system for the file shown (Quick Look, `NotesApp::file_path`)
+    QuickLook,
+    /// all of the text file shown, not its first megabytes (`NotesApp::text_file`, `whole`)
+    LoadWhole,
 }
 
 /// What taking a row of the palette does.
@@ -225,7 +235,10 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
         own.push(("Git: Show file history", ask(Ask::GitHistory)));
     }
     if let Some(shown) = host.core.ws.current() {
-        own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash))]);
+        own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash)), ("Share", ask(Ask::Share)), ("Quick Look", ask(Ask::QuickLook))]);
+        if FileKind::of(&shown) == FileKind::Text {
+            own.push(("Load the whole file", ask(Ask::LoadWhole)));
+        }
     }
     // a note: read, it has headings to go to and to fold (the editor of its text shows no
     // folds); edited, the commands of its editor, which the window has in its menus
@@ -238,6 +251,8 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
             ("Insert template", ask(Ask::Template)),
             ("Note composer: Merge current file with another file…", ask(Ask::Merge)),
             ("File recovery: Open saved snapshots", ask(Ask::Recovery)),
+            ("Insert Attachment…", ask(Ask::Attach)),
+            ("Insert Photo…", ask(Ask::Photo)),
         ]);
         if mode == notes_core::workspace::Mode::Reading {
             own.extend([("Outline", ask(Ask::Outline)), ("Fold all headings and lists", ask(Ask::FoldAll)), ("Unfold all headings and lists", ask(Ask::UnfoldAll))]);

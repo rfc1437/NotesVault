@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The longer side of a picture as it is decoded, in pixels: a column of a note at three
 /// pixels a point.
-private let most = 2048
+private let column = 2048
 
 /// A picture of the vault inside a note: read by the system from its file (ImageIO), or
 /// handed over as pixels by the core where the system has no reader (`qoi`, `pnm`, SVG:
@@ -77,7 +77,8 @@ struct PictureView: View {
         }
     }
 
-    private nonisolated static func decode(_ app: NotesApp, _ rel: String, _ path: String?, _ kind: FileKind?) -> Held? {
+    /// `most`: the longer side of what is made of it, in pixels (in its tab, more than in a note).
+    nonisolated static func decode(_ app: NotesApp, _ rel: String, _ path: String?, _ kind: FileKind?, most: Int = column) -> Held? {
         if kind == .pdf {
             guard let path, let page = PDFDocument(url: URL(fileURLWithPath: path))?.page(at: 0) else { return nil }
             let size = page.bounds(for: .mediaBox).size

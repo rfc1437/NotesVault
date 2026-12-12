@@ -279,6 +279,11 @@ uint64_t uniffi_notes_ios_fn_constructor_notesapp_new(RustBuffer data_dir, RustB
 void uniffi_notes_ios_fn_method_notesapp_answer_conflict(uint64_t ptr, RustBuffer rel, int8_t reload, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_ATTACH
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_ATTACH
+RustBuffer uniffi_notes_ios_fn_method_notesapp_attach(uint64_t ptr, RustBuffer path, int8_t pasted, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_BACKGROUND
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_BACKGROUND
 void uniffi_notes_ios_fn_method_notesapp_background(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -1049,6 +1054,12 @@ uint16_t uniffi_notes_ios_checksum_func_mermaid_layout(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_ANSWER_CONFLICT
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_ANSWER_CONFLICT
 uint16_t uniffi_notes_ios_checksum_method_notesapp_answer_conflict(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_ATTACH
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_ATTACH
+uint16_t uniffi_notes_ios_checksum_method_notesapp_attach(void
     
 );
 #endif

@@ -417,7 +417,7 @@ struct BlockView: View {
 }
 
 /// What an embed shows: a picture, the first page of a PDF, a sound, a note in place; any
-/// other file as its name, to open (the views of those come with A7 and A8 of IPHONEPLAN.md).
+/// other file as its name, to open in its tab (`FileTab`; a base with A8 of IPHONEPLAN.md).
 struct EmbedView: View {
     let store: Workspace
     let target: String
@@ -432,7 +432,7 @@ struct EmbedView: View {
         switch (shows, rel) {
         case (.image, let rel?):
             PictureView(store: store, rel: rel, name: target, kind: kind, width: width)
-        // (its first page; all of it in its tab, with A7 of IPHONEPLAN.md)
+        // (its first page; all of it in its tab: `PDFTab`)
         case (.pdf, let rel?):
             Button { store.open(rel) } label: {
                 PictureView(store: store, rel: rel, name: target, kind: .pdf, width: width)

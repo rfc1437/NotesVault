@@ -374,7 +374,9 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // and while it is edited the selection made a note of its own)
     // (and what asks first in git: the panel, a commit, the remote, giving a merge up,
     // signing in, a clone, and the history of the file shown)
-    assert_eq!(names.len(), 48 + editor.len());
+    // (and what A7 shows: the share sheet and Quick Look for the file shown, and for a note
+    // an attachment and a photo to insert)
+    assert_eq!(names.len(), 52 + editor.len());
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
@@ -405,6 +407,9 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // what A6 shows of git: its panel, and what is asked before git is told
     assert_eq!((own(&run, "Git: Show changes"), own(&run, "Git: Commit…"), own(&run, "Git: Show file history")), (Some(PaletteAct::Ask { ask: Ask::Git }), Some(PaletteAct::Ask { ask: Ask::Git }), Some(PaletteAct::Ask { ask: Ask::GitHistory })));
     assert_eq!((own(&run, "Git: Set remote…"), own(&run, "Git: Abort merge"), own(&run, "Git: Sign in…"), own(&run, "Git: Clone repository…")), (Some(PaletteAct::Ask { ask: Ask::GitRemote }), Some(PaletteAct::Ask { ask: Ask::GitAbort }), Some(PaletteAct::Ask { ask: Ask::GitSignIn }), Some(PaletteAct::Ask { ask: Ask::GitClone })));
+    // what A7 shows: a file is shared and previewed, a note gets attachments
+    assert_eq!((own(&run, "Share"), own(&run, "Quick Look")), (Some(PaletteAct::Ask { ask: Ask::Share }), Some(PaletteAct::Ask { ask: Ask::QuickLook })));
+    assert_eq!((own(&run, "Insert Attachment…"), own(&run, "Insert Photo…"), own(&run, "Load the whole file")), (Some(PaletteAct::Ask { ask: Ask::Attach }), Some(PaletteAct::Ask { ask: Ask::Photo }), None));
     assert_eq!(git_mark(GitKind::Renamed), GitMark { letter: "R".into(), name: "Changes".into() });
     assert_eq!(git_mark(GitKind::Conflicted), GitMark { letter: "!".into(), name: "Conflicts".into() });
     assert!(editor.iter().all(|c| names.iter().filter(|n| n.ends_with(&format!(": {}", c.name))).count() == 1 || matches!(c.act, EditAct::Find | EditAct::Replace)), "{names:?}");
@@ -417,6 +422,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     run.app.run(Command::NewTab);
     assert_eq!(own(&run, "Open in new tab"), None);
     assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file"), own(&run, "Add file property")), (None, None, None, None));
+    assert_eq!((own(&run, "Share"), own(&run, "Quick Look"), own(&run, "Insert Attachment…"), own(&run, "Insert Photo…")), (None, None, None, None));
     assert_eq!((own(&run, "Insert template"), own(&run, "Toggle right sidebar"), own(&run, "File recovery: Open saved snapshots")), (None, None, None));
     assert_eq!((own(&run, "Git: Show file history"), own(&run, "Git: Show changes")), (None, Some(PaletteAct::Ask { ask: Ask::Git })));
     run.app.run(Command::CloseTab { index: None });

@@ -479,3 +479,44 @@ fn an_embed_tells_the_kind_of_its_file() {
     );
     run.end();
 }
+
+/// A file from outside becomes an attachment as in the window: copied into the folder the
+/// vault names for them, under a name that is free there, and the embed for the note names
+/// it as briefly as it may. A pasted picture gets the name of one. What cannot be added
+/// is told, and nothing is made. A text file has its whole loaded from the palette.
+#[test]
+fn a_file_is_attached_by_the_rules_of_the_vault() {
+    let run = vault("attach", &[("Note.md", "n\n"), ("assets/photo.png", "old"), ("data.csv", "a,b\n")], &[]);
+    let outside = run.root.join("picked");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("photo.png"), "new").unwrap();
+    let picked = outside.join("photo.png").to_string_lossy().into_owned();
+    // (nothing is set: the top folder of the vault)
+    assert_eq!(run.app.attach(picked.clone(), false).as_deref(), Some("![[/photo.png]]"));
+    run.app.run(Command::SetPref { pref: Pref::AttachmentFolder { folder: "assets".into() } });
+    assert_eq!(run.app.attach(picked.clone(), false).as_deref(), Some("![[photo 1.png]]"));
+    assert_eq!((run.file("assets/photo.png"), run.file("assets/photo 1.png"), run.file("photo.png")), ("old".into(), "new".into(), "new".into()));
+    assert!(run.app.tree().iter().any(|row| row.rel == "assets/photo 1.png"));
+    // the source stays where it was
+    assert!(outside.join("photo.png").exists());
+    let pasted = run.app.attach(picked.clone(), true).unwrap();
+    assert!(pasted.starts_with("![[Pasted image ") && pasted.ends_with(".png]]"), "{pasted}");
+    assert_eq!(run.file(&format!("assets/{}", &pasted[3..pasted.len() - 2])), "new");
+    assert!(run.app.file_path(format!("assets/{}", &pasted[3..pasted.len() - 2])).is_some());
+    // a file that is not there, and a folder for attachments outside the vault
+    let _ = run.heard();
+    assert_eq!(run.app.attach(outside.join("gone.png").to_string_lossy().into_owned(), false), None);
+    assert!(matches!(run.heard().as_slice(), [Effect::Error { .. }]));
+    run.app.run(Command::SetPref { pref: Pref::AttachmentFolder { folder: "../elsewhere".into() } });
+    let _ = run.heard();
+    assert_eq!((run.app.attach(picked.clone(), false), run.app.attach(picked, true)), (None, None));
+    assert_eq!(run.heard().iter().filter(|e| matches!(e, Effect::Error { .. })).count(), 2);
+    assert!(!run.root.join("Documents/elsewhere").exists());
+    // the palette: all of a text file while one is shown
+    let whole = |run: &Run| run.app.palette("Load the whole file".into()).into_iter().any(|row| row.act == PaletteAct::Ask { ask: Ask::LoadWhole });
+    run.open("Note.md");
+    assert!(!whole(&run));
+    run.open("data.csv");
+    assert!(whole(&run));
+    run.end();
+}

@@ -38,6 +38,8 @@ enum Sheet: Hashable, Identifiable {
     case git
     /// the commits that changed this file
     case history(String)
+    /// the share sheet of the system, for the file at this path
+    case share(String)
 
     var id: Self { self }
 }
@@ -129,6 +131,17 @@ final class Workspace {
     /// the background task a transfer runs in, so that it goes on while the app is left
     @ObservationIgnored private var transfer = UIBackgroundTaskIdentifier.invalid
     var sheet: Sheet?
+    /// where the file the tab shows is, for the views of the system that read it
+    /// themselves (`NotesApp.filePath`): asked again with everything else
+    private(set) var path: String?
+    /// the file the preview of the system shows (Quick Look)
+    var preview: URL?
+    /// the text file that is shown whole, not its first megabytes alone: in this tab of
+    /// this vault (`shownIn`), so no other file of its name is, and none in a tab made later
+    var whole: [String]?
+    /// the photo picker and the document picker are shown, for an attachment
+    var picking = false
+    var importing = false
     /// what is searched for in all files (`Search`)
     var query = ""
     /// the inspector is shown beside the file, where there is room for it (iPad)
@@ -190,6 +203,14 @@ final class Workspace {
         ears.workspace = self
         editor.key = { [weak self] in self?.blockKey($0, $1) ?? false }
         editor.reach = { [weak self] in self?.grow($0) }
+        editor.pasted = { [weak self] in self?.paste($0) }
+        editor.picks = { [weak self] photo in
+            if photo {
+                self?.picking = true
+            } else {
+                self?.importing = true
+            }
+        }
         refresh()
         // (the app starts where it was left: in the file its tab shows)
         if tab?.rel != nil {
@@ -202,6 +223,12 @@ final class Workspace {
 
     /// the tab shown
     var tab: TabRow? { tabs.tabs.indices.contains(Int(tabs.active)) ? tabs.tabs[Int(tabs.active)] : nil }
+
+    /// The file shown, in its tab and its vault: what a view keeps for it alone is kept by this.
+    var shownIn: [String]? {
+        guard let tab, let rel = tab.rel, let vault = vault?.dir else { return nil }
+        return [vault, String(tab.id), rel]
+    }
 
     var asked: Asked? {
         question.map(Asked.question) ?? conflicts.first.map(Asked.conflict) ?? messages.first.map(Asked.message)
@@ -295,6 +322,17 @@ final class Workspace {
         }
     }
 
+    /// The share sheet for the file shown.
+    func share() {
+        guard let path else { return }
+        leave { [self] in sheet = .share(path) }
+    }
+
+    /// The preview of the system for the file shown (Quick Look).
+    func quickLook() {
+        preview = path.map { URL(fileURLWithPath: $0) }
+    }
+
     /// A sheet that asks and tells by itself (`Asks`): the shell's alert would wait for it
     /// to go.
     var sheetAsks: Bool {
@@ -378,6 +416,11 @@ final class Workspace {
                 case .gitAbort: self.ask(.abort(merge?.standing))
                 case .gitSignIn: askSignIn()
                 case .gitClone: self.ask(.clone)
+                case .attach: importing = true
+                case .photo: picking = true
+                case .share: share()
+                case .quickLook: quickLook()
+                case .loadWhole: whole = shownIn
                 case .gitHistory:
                     if let rel {
                         sheet = .history(rel)
@@ -563,6 +606,10 @@ final class Workspace {
         gitBusy = app.gitProgress()
         merge = app.gitConflicts()
         hold()
+        let at = tab?.rel.flatMap { app.filePath(rel: $0) }
+        if at != path {
+            path = at
+        }
         var shown: Note?
         if let tab, tab.kind == .note, let rel = tab.rel {
             shown = app.note(rel: rel)

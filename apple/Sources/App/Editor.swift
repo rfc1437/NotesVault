@@ -109,6 +109,22 @@ final class EditorView: UITextView {
         super.deleteBackward()
     }
 
+    // A picture on the pasteboard, and no text with it, becomes an attachment of the vault.
+    // The pasteboard is read where the user said Paste, and not before.
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        if board.hasImages, !board.hasStrings, let pasted = editor?.pasted, let image = board.image {
+            pasted(image)
+        } else {
+            super.paste(sender)
+        }
+    }
+
     override func selectAll(_ sender: Any?) {
         editor?.reach?(.all)
         super.selectAll(sender)
@@ -187,6 +203,11 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
     /// the note, before the key that asks for it acts
     @ObservationIgnored var key: ((UIKeyboardHIDUsage, UIKeyModifierFlags) -> Bool)?
     @ObservationIgnored var reach: ((Reach) -> Void)?
+    /// a picture was pasted into the text: an attachment
+    @ObservationIgnored var pasted: ((UIImage) -> Void)?
+    /// Insert Attachment and Insert Photo of the bar: the picker for a file, or (true)
+    /// for a picture of the photo library
+    @ObservationIgnored var picks: ((Bool) -> Void)?
 
     /// A text longer than this (in UTF-16 units) is marked anew a moment after the last
     /// keystroke, not after each.
@@ -457,6 +478,11 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
     }
 
     // ---------- commands ----------
+
+    /// Paste what is on the pasteboard at the cursor, as the text view's menu does.
+    func paste() {
+        view?.paste(nil)
+    }
 
     /// Do a command of the editor (`editCommands`): from the bar, the palette, a key.
     func run(_ act: EditAct) {
