@@ -9,7 +9,7 @@ use crate::content::{self, Picture, TextFile};
 use crate::git::{self, GitConflicts, GitDiff, GitLog, GitProgress, GitSignIn, GitView};
 use crate::graph::{self, Graph};
 use notes_core::command::Command as CoreCommand;
-use crate::data::{self, Candidate, Note, PaletteRow, Pool, SearchHit, Prefs, Snapshot, SourceMark, Tabs, TreeRow, VaultRow};
+use crate::data::{self, Candidate, Note, NoteEmbed, PaletteRow, Pool, SearchHit, Prefs, Snapshot, SourceMark, Tabs, TreeRow, VaultRow};
 use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::thread::{self, Host, Listener, Msg, turn};
 use notes_core::md::{doc, fold_end, foldable};
@@ -167,6 +167,12 @@ impl NotesApp {
     /// The note at `rel` as it is shown; none where the vault has no such note.
     pub fn note(&self, rel: String) -> Option<Note> {
         self.call(move |host| data::note(host, &path(&rel)))
+    }
+
+    /// The note at `rel` as another note shows it in place (`BlockKind::Embed`): without
+    /// its front matter, or its section `fragment` alone. None: no such note.
+    pub fn note_embed(&self, rel: String, fragment: Option<String>) -> Option<NoteEmbed> {
+        self.call(move |host| data::note_embed(host, &path(&rel), fragment.as_deref()))
     }
 
     /// What an editor of the source marks in `text` (headings, links, code, tags). A

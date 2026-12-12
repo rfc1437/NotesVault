@@ -9,9 +9,15 @@ extension XCTestCase {
     /// The app with a data folder and a Documents folder of this test's own, inside its
     /// container: never a vault of a user's. `hooks`: with what the tests of the core
     /// drive (`Hooks` of the app). `folders`: those of an earlier launch, as it left them.
-    func launched(hooks: Bool = false, folders: String? = nil) -> XCUIApplication {
+    /// `files`: put into its Documents folder before it looks there, as the Files app
+    /// would copy them in: each by its path (its first part the folder that becomes a
+    /// vault), with its text, or its bytes in Base64 after `base64:`.
+    func launched(hooks: Bool = false, folders: String? = nil, files: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["NOTESVAULT_TEST_FOLDERS"] = folders ?? ownFolders()
+        if !files.isEmpty, let said = try? JSONEncoder().encode(files) {
+            app.launchEnvironment["NOTESVAULT_TEST_FILES"] = String(decoding: said, as: UTF8.self)
+        }
         if hooks {
             app.launchEnvironment["NOTESVAULT_TEST_HOOKS"] = "1"
         }
@@ -32,6 +38,44 @@ extension XCTestCase {
         answer(app, name)
         XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 30))
         XCTAssertTrue(app.buttons["tree-Welcome.md"].waitForExistence(timeout: 30))
+    }
+
+    /// Open the folder `name` of Documents as a vault (one a test put there: `launched`).
+    func openFolder(_ app: XCUIApplication, _ name: String) {
+        let vaults = app.buttons["vaults"]
+        XCTAssertTrue(vaults.waitForExistence(timeout: 30))
+        vaults.tap()
+        let folder = app.buttons["folder-\(name)"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 30))
+        folder.tap()
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 30))
+    }
+
+    /// Show the note `rel` of the open vault in the reading view.
+    func read(_ app: XCUIApplication, _ rel: String, title: String) {
+        showTree(app)
+        let row = app.buttons["tree-\(rel)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.tap()
+        shows(app, title)
+        if !app.scrollViews["reading"].exists {
+            app.buttons["reading"].tap()
+        }
+        XCTAssertTrue(app.scrollViews["reading"].waitForExistence(timeout: 30))
+    }
+
+    /// What the reading view draws under this identifier, whatever kind of element it is.
+    func drawn(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    /// Scroll the note down until `element` can be tapped (the blocks of a note are made
+    /// as they come in sight).
+    func reach(_ app: XCUIApplication, _ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<25 where !(element.exists && element.isHittable) {
+            app.scrollViews["reading"].swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(element.exists && element.isHittable, "\(element) is not reached", file: file, line: line)
     }
 
     /// Type `text` in place of what the question that is asked holds, and say OK.

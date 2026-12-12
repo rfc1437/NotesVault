@@ -20,6 +20,8 @@ struct Message: Equatable {
 /// What is shown over the app, one at a time.
 enum Sheet: Hashable, Identifiable {
     case vaults, settings, palette, switcher, tabs
+    /// the headings of the note shown, to go to one
+    case outline
     /// the folders the file or folder can go into
     case move(String)
 
@@ -44,6 +46,14 @@ enum Asked: Equatable {
     case message(Message)
 }
 
+/// A line of a note that is to be brought in sight (`Effect.showLine`): each is another,
+/// also where the line is the same again.
+struct Jump: Equatable {
+    var rel: String
+    var line: UInt32
+    var count: Int
+}
+
 /// What is shown of the core: asked of it again after each command and whenever it tells
 /// of something (`Listener`). Nothing of a vault is decided here.
 @MainActor
@@ -56,6 +66,13 @@ final class Workspace {
     private(set) var prefs: Prefs
     /// the text of the note the tab shows, as the core holds it
     private(set) var text = ""
+    /// the note the tab shows, as the core gives it: its blocks, folds, outline, backlinks
+    private(set) var note: Note?
+    /// counted up each time the core was asked again: what asks the core for more than
+    /// is held here (a note inside another) asks again with it
+    private(set) var stamp = 0
+    /// the line the reading view scrolls to next, and forgets once it did
+    var jump: Jump?
     /// the files that wait for an answer (`NotesApp.conflicts`)
     private(set) var conflicts: [String] = []
     private(set) var messages: [Message] = []
@@ -85,6 +102,16 @@ final class Workspace {
             let root = files.temporaryDirectory.appendingPathComponent(test)
             data = root.appendingPathComponent("data")
             documents = root.appendingPathComponent("Documents")
+            // The files the test puts into Documents before the app looks there, as the
+            // Files app would: each by its path, with its text, or its bytes in Base64
+            // after `base64:`. One that is there is left (the app is started again).
+            let seed = environment["NOTESVAULT_TEST_FILES"].flatMap { try? JSONDecoder().decode([String: String].self, from: Data($0.utf8)) }
+            for (rel, text) in seed ?? [:] where !files.fileExists(atPath: documents.appendingPathComponent(rel).path) {
+                let file = documents.appendingPathComponent(rel)
+                try? files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let bytes = text.hasPrefix("base64:") ? Data(base64Encoded: String(text.dropFirst(7))) : Data(text.utf8)
+                try? bytes?.write(to: file)
+            }
         }
         #endif
         try? files.createDirectory(at: documents, withIntermediateDirectories: true)
@@ -164,6 +191,11 @@ final class Workspace {
         refresh()
     }
 
+    /// Say this to the user (the text of a footnote).
+    func tell(_ message: Message) {
+        messages.append(message)
+    }
+
     func acknowledge(_ message: Message) {
         messages.removeAll { $0 == message }
     }
@@ -195,6 +227,7 @@ final class Workspace {
                 case .switcher: sheet = .switcher
                 case .settings: sheet = .settings
                 case .vaults: sheet = .vaults
+                case .outline: sheet = .outline
                 case .rename:
                     if let rel {
                         self.ask(.rename(rel), answer: tree.first { $0.rel == rel }?.name ?? tab?.title ?? "")
@@ -240,6 +273,13 @@ final class Workspace {
                 messages.removeAll(where: \.settings)
             case .gitProblem(let title, let detail):
                 messages.append(Message(title: title, detail: detail))
+            case .showLine(let rel, let line):
+                jump = Jump(rel: rel, line: line, count: (jump?.count ?? 0) + 1)
+                changed = true
+            // (the files may be others now: the pictures are read again)
+            case .rescanned, .opened, .fileChanged, .moved, .trashed:
+                PictureView.kept.removeAllObjects()
+                changed = true
             // (a save of what was typed: nothing that is shown is another thing for it)
             case .noteSaved:
                 break
@@ -265,13 +305,17 @@ final class Workspace {
         bookmarks = app.bookmarks()
         prefs = app.prefs()
         conflicts = app.conflicts()
-        var held = ""
+        var shown: Note?
         if let tab, tab.kind == .note, let rel = tab.rel {
-            held = app.note(rel: rel)?.text ?? ""
+            shown = app.note(rel: rel)
         }
-        if held != text {
-            text = held
+        if shown != note {
+            note = shown
         }
+        if shown?.text ?? "" != text {
+            text = shown?.text ?? ""
+        }
+        stamp += 1
     }
 }
 

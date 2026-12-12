@@ -383,6 +383,10 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!(own(&run, "Create new folder"), Some(PaletteAct::Run { command: Command::NewFolder { parent: String::new() } }));
     assert_eq!(own(&run, "Read the vault again"), Some(PaletteAct::Run { command: Command::Reload }));
     assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file")), (Some(PaletteAct::Ask { ask: Ask::Rename }), Some(PaletteAct::Ask { ask: Ask::Move }), Some(PaletteAct::Ask { ask: Ask::Trash })));
+    assert_eq!(own(&run, "Outline"), None);
+    run.app.run(Command::SetMode { mode: Mode::Reading });
+    assert_eq!(own(&run, "Outline"), Some(PaletteAct::Ask { ask: Ask::Outline }));
+    run.app.run(Command::SetMode { mode: Mode::Live });
     assert_eq!(own(&run, "Open in new tab"), Some(PaletteAct::Run { command: Command::Open { rel: "Note.md".into(), new_tab: true } }));
     run.app.run(Command::NewTab);
     assert_eq!(own(&run, "Open in new tab"), None);
@@ -464,10 +468,10 @@ fn a_note_as_blocks_and_spans() {
             Span::Wiki { target: "Other".into(), label: "link".into(), rel: Some("Other.md".into()) },
             Span::Wiki { target: "Missing".into(), label: "Missing".into(), rel: None },
             Span::Wiki { target: "#Überschrift 😀".into(), label: "Überschrift 😀".into(), rel: Some("Note.md".into()) },
-            Span::Url { label: "web".into(), url: "https://example.org".into() },
+            Span::Url { label: "web".into(), url: "https://example.org".into(), link: None },
             Span::Tag { tag: "#tag".into() },
             Span::Math { source: "x^2".into(), text: "x²".into() },
-            Span::Footnote { id: "1".into(), number: 1 },
+            Span::Footnote { id: "1".into(), number: 1, text: Some("The footnote.".into()) },
         ]
     );
     assert_eq!(spans[0], text("Text with "));
@@ -493,6 +497,83 @@ fn a_note_as_blocks_and_spans() {
     assert_eq!(note.outline, [Heading { level: 1, text: "Überschrift 😀".into(), line: 5 }, Heading { level: 2, text: "Second".into(), line: 36 }]);
     assert_eq!(note.tags, ["#idea", "#größe", "#tag"]);
     assert_eq!(note.backlinks, [Backlink { rel: "Other.md".into(), name: "Other".into(), lines: vec!["see [[Note]] here".into(), "and [[Note#Second]]".into()] }]);
+    run.end();
+}
+
+/// What the reading view asks beyond the blocks of the note shown: a Markdown link that
+/// means a file of the vault is followed as a wiki link is, footnotes are numbered as the
+/// window numbers them (those written in place among the others), and a note embedded in
+/// another is its body, or the section the embed names.
+#[test]
+fn links_footnotes_and_a_note_inside_another() {
+    let part = "---\nkind: part\n---\nintro\n\n## Section\n- [ ] inside\n\n## Other\nlast ^mark\n";
+    let run = Run::start("reading", &[("Note.md", "[doc](sub/Part.md), [out](https://example.org)\nfirst[^a], second^[in place], third[^none]\n\n[^a]: The *text*.\n"), ("sub/Part.md", part)]);
+    let note = run.app.note("Note.md".into()).unwrap();
+    let spans = |i: usize| match &note.blocks[i].kind {
+        BlockKind::Text { spans } => spans.iter().filter(|s| !matches!(s, Span::Text { .. })).cloned().collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let [Span::Url { link: Some(link), .. }, Span::Url { link: None, .. }] = &spans(0)[..] else { panic!("{:?}", spans(0)) };
+    run.app.run(Command::OpenLink { target: link.clone() });
+    assert_eq!(run.app.tabs().tabs[run.app.tabs().active as usize].rel.as_deref(), Some("sub/Part.md"));
+    assert_eq!(spans(1), [Span::Footnote { id: "a".into(), number: 1, text: Some("The *text*.".into()) }, Span::InlineNote { text: "in place".into(), number: 2 }, Span::Footnote { id: "none".into(), number: 3, text: None }]);
+
+    let whole = run.app.note_embed("sub/Part.md".into(), None).unwrap();
+    assert_eq!(whole.title, "Part");
+    assert_eq!(whole.blocks.first().map(|b| (b.line, &b.kind)), Some((3, &BlockKind::Text { spans: vec![Span::Text { text: "intro".into() }] })));
+    assert_eq!(whole.blocks.len(), 8);
+    let section = run.app.note_embed("sub/Part.md".into(), Some("Section".into())).unwrap();
+    assert_eq!(section.title, "Part > Section");
+    assert_eq!(section.blocks.iter().map(|b| b.line).collect::<Vec<_>>(), [5, 6, 7]);
+    assert_eq!(section.blocks[1].kind, BlockKind::Item { level: 0, marker: ListMarker::Task { done: false }, spans: vec![Span::Text { text: "inside".into() }] });
+    // (a tap on what is drawn of it finds its place in the embedded note's own text)
+    assert_eq!(section.blocks[1].places, [Some(part.find("inside").unwrap() as u32)]);
+    let block = run.app.note_embed("sub/Part.md".into(), Some("^mark".into())).unwrap();
+    assert_eq!((block.title.as_str(), block.blocks.len(), block.blocks[0].line), ("Part > mark", 1, 9));
+    // (a section it has not: all of it, as the window shows it)
+    assert_eq!(run.app.note_embed("sub/Part.md".into(), Some("Nowhere".into())).unwrap().blocks, whole.blocks);
+    assert_eq!(run.app.note_embed("Nothing.md".into(), None), None);
+    run.end();
+}
+
+/// A link and an embed that name a section of the note they stand in: followed in that
+/// note, also where the note is shown inside another; the embed shows the section.
+#[test]
+fn a_section_of_the_note_itself_is_linked_and_embedded() {
+    let part = "[[#Sec Two]] and [down](#Sec%20Two)\n\n## Sec Two\nbody ^mark\n";
+    let run = Run::start("own", &[("Note.md", "[down](#Summary), [[#Summary]]\n![[#Summary]]\n![[#^mark]]\n![[]]\n\n## Summary\nshort ^mark\n"), ("sub/Part.md", part)]);
+    let links = |blocks: &[Block]| match &blocks[0].kind {
+        BlockKind::Text { spans } => spans
+            .iter()
+            .filter_map(|s| match s {
+                Span::Url { link, .. } => link.clone(),
+                Span::Wiki { target, .. } => Some(target.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let note = run.app.note("Note.md".into()).unwrap();
+    assert_eq!(links(&note.blocks), ["#Summary", "#Summary"]);
+    let embed = |i: usize| match &note.blocks[i].kind {
+        BlockKind::Embed { shows, rel, fragment, .. } => (*shows, rel.clone(), fragment.clone()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(embed(1), (Embedded::Note, Some("Note.md".into()), Some("Summary".into())));
+    assert_eq!(embed(2), (Embedded::Note, Some("Note.md".into()), Some("^mark".into())));
+    assert_eq!(embed(3).0, Embedded::Missing);
+    let shown = run.app.note_embed("Note.md".into(), Some("Summary".into())).unwrap();
+    assert_eq!(shown.blocks.iter().map(|b| b.line).collect::<Vec<_>>(), [5, 6, 7]);
+
+    // inside another note the links name their own note: followed, they lead there
+    let inner = run.app.note_embed("sub/Part.md".into(), None).unwrap();
+    let targets = links(&inner.blocks);
+    assert_eq!(targets.len(), 2);
+    for target in targets {
+        run.app.run(Command::Open { rel: "Note.md".into(), new_tab: false });
+        run.app.run(Command::OpenLink { target });
+        assert_eq!(run.app.tabs().tabs[run.app.tabs().active as usize].rel.as_deref(), Some("sub/Part.md"));
+    }
     run.end();
 }
 

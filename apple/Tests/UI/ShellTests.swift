@@ -219,41 +219,75 @@ final class ShellTests: XCTestCase {
         if onAnIPad {
             XCUIDevice.shared.orientation = .landscapeLeft
         }
+        // (a vault as it is copied in with the Files app: a note with something of
+        // every kind to read, and a few around it)
+        let garden = """
+            ---
+            tags: [garden, plan]
+            status: growing
+            ---
+            # Garden planner
+
+            What goes where this year. The books are on the [[Reading list]], the rest under #garden.
+
+            ## This week
+            - [x] Order the seeds
+            - [ ] Build the raised bed
+            - [ ] Ask the neighbours about **compost**
+
+            > [!tip] Rule of thumb
+            > Sow after the last frost, ==never before==.
+
+            ## Beds
+            | Bed | Crop | Sown |
+            | --- | --- | --- |
+            | North | Beans | May |
+            | South | Tomatoes | April |
+
+            ```mermaid
+            graph LR
+              A[Sow] --> B{Frost?}
+              B -->|no| C(Plant out)
+            ```
+
+            ![[beds.svg]]
+
+            """
+        let beds = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="320" height="120">
+            <rect width="320" height="120" rx="8" fill="#e8f1e4"/>
+            <rect x="16" y="16" width="136" height="88" rx="6" fill="#7fb069"/>
+            <rect x="168" y="16" width="136" height="88" rx="6" fill="#d9773c"/>
+            <text x="84" y="66" font-size="18" font-family="sans-serif" text-anchor="middle" fill="#fff">North</text>
+            <text x="236" y="66" font-size="18" font-family="sans-serif" text-anchor="middle" fill="#fff">South</text>
+            </svg>
+            """
+        let files = [
+            "Notes/Welcome.md": "# Welcome\n\nStart with the [[Garden planner]].\n",
+            "Notes/Projects/Garden planner.md": garden,
+            "Notes/Projects/beds.svg": beds,
+            "Notes/Reading list.md": "# Reading list\n\n- [ ] The Well-Tempered Garden\n\nFor the [[Garden planner]].\n",
+            "Notes/Journal/2026-12-12.md": "Sowed the beans: [[Garden planner#This week]].\n",
+        ]
         let folders = ownFolders()
-        var app = launched(folders: folders)
-        createVault(app, "Notes")
-        for name in ["Projects", "Journal"] {
-            app.buttons["new-folder"].tap()
-            menu(app, "tree-Untitled folder", "Rename…")
-            answer(app, name)
-        }
-        for (name, folder) in [("Garden planner", "pro"), ("Reading list", "")] {
-            app.buttons["new-note"].tap()
-            shows(app, "Untitled")
-            let text = app.textViews["note-text"]
-            text.tap()
-            text.typeText("# \(name)\n\nSee [[Welcome]].")
-            showTree(app)
-            menu(app, "tree-Untitled.md", "Rename…")
-            answer(app, name)
-            if !folder.isEmpty {
-                menu(app, "tree-\(name).md", "Move file to…")
-                pick(app, folder, "Projects")
-            }
-        }
+        var app = launched(folders: folders, files: files)
+        openFolder(app, "Notes")
         menu(app, "tree-Projects/Garden planner.md", "Bookmark")
-        app.buttons["tree-Projects/Garden planner.md"].tap()
-        shows(app, "Garden planner")
-        // (started anew, the app shows the note it was left in, and no keyboard over it)
+        read(app, "Projects/Garden planner.md", title: "Garden planner")
+        // (started anew, the app shows the note it was left in, as it was shown)
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 30))
         app.terminate()
         app = launched(folders: folders)
         shows(app, "Garden planner")
+        XCTAssertTrue(app.scrollViews["reading"].waitForExistence(timeout: 30))
         if onAnIPad {
             try shoot("main")
         } else {
             try shoot("note")
+            // (further down: the table, the chart and the picture)
+            reach(app, app.images["beds.svg"])
+            try shoot("blocks")
             showTree(app)
             try shoot("files")
         }

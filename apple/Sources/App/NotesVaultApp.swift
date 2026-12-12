@@ -62,6 +62,12 @@ struct Shell: View {
                         store.column = .detail
                     }
                 }
+            case .outline:
+                Pick(title: tr("Outline"), prompt: tr("Outline")) { query in
+                    (store.note?.outline ?? []).filter { query.isEmpty || $0.text.localizedCaseInsensitiveContains(query) }.map { heading in
+                        (heading.text, "", { store.leave { store.run(.openAt(rel: store.note?.rel ?? "", line: heading.line, newTab: false)) } })
+                    }
+                }
             case .move(let rel):
                 Pick(title: tr("Move file to…"), prompt: tr("Folder")) { query in
                     store.app.moveTargets(from: rel, query: query).map { folder in
@@ -297,7 +303,28 @@ struct Detail: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if store.vault != nil {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if store.tab?.kind == .note {
+                        let reading = store.tab?.mode == .reading
+                        // (the headings of the note, to go to: the reading view scrolls there)
+                        if reading, let note = store.note, !note.outline.isEmpty {
+                            Menu {
+                                ForEach(note.outline, id: \.line) { heading in
+                                    Button(String(repeating: "    ", count: Int(heading.level) - 1) + heading.text) {
+                                        store.run(.openAt(rel: note.rel, line: heading.line, newTab: false))
+                                    }
+                                    .accessibilityIdentifier("outline-\(heading.line)")
+                                }
+                            } label: {
+                                Label(tr("Outline"), systemImage: "list.bullet.indent")
+                            }
+                            .accessibilityIdentifier("outline")
+                        }
+                        Button { store.run(.toggleReading) } label: {
+                            Label(tr(reading ? "Switch to editing view" : "Switch to reading view"), systemImage: reading ? "pencil" : "book")
+                        }
+                        .accessibilityIdentifier("reading")
+                    }
                     let marked = store.bookmarks.contains { $0.rel == store.tab?.rel }
                     Button { store.run(.toggleBookmark(rel: nil)) } label: {
                         Label(tr(marked ? "Remove bookmark" : "Bookmark"), systemImage: marked ? "bookmark.fill" : "bookmark")
@@ -348,30 +375,23 @@ struct Detail: View {
     }
 }
 
-/// The note the tab shows, as its plain text: to read in the reading view, else to type
-/// into. The reading view, Source mode and Live Preview take its place (A2 to A4 of
-/// IPHONEPLAN.md).
+/// The note the tab shows: in the reading view as the core reads it (`Reading`), else as
+/// its plain text, to type into. Source mode and Live Preview take the place of that (A3
+/// and A4 of IPHONEPLAN.md).
 struct NoteText: View {
     let store: Workspace
 
     var body: some View {
-        Group {
-            if store.tab?.mode == .reading {
-                ScrollView {
-                    Text(store.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("note-text")
-                }
-            } else {
-                TextEditor(text: Binding(get: { store.text }, set: store.typed))
-                    // (the keyboard goes when the text is drawn down: the bar below is under it)
-                    .scrollDismissesKeyboard(.interactively)
-                    .accessibilityIdentifier("note-text")
-            }
+        if store.tab?.mode == .reading, let note = store.note {
+            Reading(store: store, note: note)
+        } else {
+            TextEditor(text: Binding(get: { store.text }, set: store.typed))
+                // (the keyboard goes when the text is drawn down: the bar below is under it)
+                .scrollDismissesKeyboard(.interactively)
+                .accessibilityIdentifier("note-text")
+                .frame(maxWidth: store.prefs.readable ? 700 : .infinity)
+                .padding(.horizontal)
         }
-        .frame(maxWidth: store.prefs.readable ? 700 : .infinity)
-        .padding(.horizontal)
     }
 }
 

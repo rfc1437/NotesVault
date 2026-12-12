@@ -4,13 +4,14 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: the shell of the app stands (A1 of the plan); what a file shows does not yet.**
+> **Status: the shell of the app and the reading view of a note stand (A1 and A2 of the
+> plan); editing with its aids, and what a file that is no note shows, do not yet.**
 > The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
 > tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
 > with the way back and forward, the command palette, the quick switcher and the settings,
 > says what the core could not do, asks about a file that changed on disk and here, and
-> saves everything when it is left. A note is shown as its plain text, to type into; every
-> other file as a page with its name. All of it was run in the iPhone and iPad simulator
+> saves everything when it is left. A note is read in the reading view and edited as its
+> plain text; every other file is a page with its name. All of it was run in the iPhone and iPad simulator
 > (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
 > decides, not what an app was seen to do. Each phase of the plan replaces the rows it
 > touches with what the app does, checked by running it, and moves the area from *Planned*
@@ -30,7 +31,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 
 | Area | Window | iOS |
 | --- | --- | --- |
-| A note | Live Preview, Source mode, Reading view | its Markdown as plain text: typed into, or (reading view) read. No formatting, no links to follow, no editing aids, no properties editor: A2 to A4 |
+| A note | Live Preview, Source mode, Reading view | the Reading view (below), and for editing its Markdown as plain text: no formatting, no editing aids, no properties editor (A3, A4). A button above the note switches between the two |
 | A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a page with the name of the tab, until its phase (A6 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
 | Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | not there yet: the inspector comes with A5 and A6 |
 | Search in all files | left sidebar | not there yet (A5) |
@@ -40,16 +41,48 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Git colours in the file tree | shown | the core tells them, the tree does not show them yet (A6) |
 | Bookmarks | a panel of the left sidebar | a section above the file tree; a swipe removes one |
 | Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered yet (A11) |
-| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**. Not listed until their phase: search, find and replace, folding, templates, the note composer, file recovery, add property, copy URL (A3, A5, A11), and what asks for something first in git (A6). No keys are listed (A11) |
+| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**. Not listed until their phase: search, find and replace, folding, templates, the note composer, file recovery, add property, copy URL (A3, A5, A11), and what asks for something first in git (A6). No keys are listed (A11) |
 | Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended otherwise (committed, fetched, a sign-in or a name is needed) is not said yet, and there is nothing to answer with: A6 |
 | Quick switcher | Enter opens the first match or creates the note | the same with Return; a tap opens a match; each file with its path below its name |
 | Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent; git comes with A6. A folder is kept as it is typed |
-| Readable line length | a column of a readable width | the same, as a fixed width, for the plain text |
+| Readable line length | a column of a readable width | the same, as a fixed width |
 | Errors | a message in the window | an alert, one at a time. The message about a save that failed goes by itself once the file is written |
 | A file changed on disk and here | a dialog: **Reload** or **Overwrite** | an alert with the same two answers and the core's words |
 | Keys | hotkeys for everything, set by the user | with a keyboard attached `⌘O` (quick switcher) and `⌘P` (command palette); the rest with A11 |
 | Where the app starts | the tabs of the last session | the same; on an iPhone in the file that was shown, with the file tree one step back |
 | Quitting with unsaved work | asked | never asked: everything is saved when the app leaves the foreground (the notes, the tabs, the settings) |
+
+### The reading view (A2)
+
+Every kind of block the core reads is drawn (`md::doc::Kind`): front matter, headings,
+paragraphs with bold, italic, code, strike-through, highlight, links, tags, math and
+footnotes, lists, tasks, quotes, callouts, code, tables, rules, footnotes, display math,
+Mermaid flowcharts, embeds. The text follows the system's text size and its light or dark
+appearance.
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| Title of the note | above the text, to type a new name into | in the bar above the note; renamed from the file's menu or the palette |
+| Properties | the properties editor above the text | the lines of the front matter in a box, to read. The editor comes with A4 |
+| Folding | an arrow left of a heading or list item, shown when the pointer is over it | the arrow stands behind the heading or item, always. **Fold all** and its relatives are not in the palette yet (A3) |
+| A link to a note, a Markdown link to a file of the vault | followed on a click; a preview of the page while the pointer rests on it | followed on a tap; no preview (A11) |
+| A tag | a click searches for it | drawn as a tag; a tap does nothing until there is a search (A5) |
+| A footnote | its text is shown while the pointer rests on its number | a tap on its number shows its text in a message, as it is written (its Markdown is not drawn) |
+| Math | drawn as text (`mathtext`) | the same |
+| A table | columns share the width of the note, cells wrap | columns as wide as their text; a table wider than the note scrolls sideways |
+| A Mermaid flowchart | made smaller to fit the note | drawn in the text size of the system; one wider than the note scrolls sideways. Another kind of diagram is shown as its source, as in the window |
+| An embedded picture | at its own size or the width asked for, no wider than the note | the same. Decoded no larger than 2048 pixels on its longer side. An animated GIF stands still (A7) |
+| An embedded PDF | its pages, to scroll and zoom | its first page; a tap opens the file in the tab (A7 gives that tab its view) |
+| An embedded sound | a player with a position | its name with play and pause; no position. The formats are the system's |
+| An embedded note | its text or section in place; links and tasks inside it do nothing | the same in place, and links and tasks inside it work. A note embedded in that one is named, not shown |
+| An embedded base, a ```` ```base ```` block | the base, in place | the name of the file, to open, and the source of the block: A8 |
+| An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file, to open: A7 |
+| Backlinks in document | a setting; off at first | always shown below the note: the notes that link here, each with up to three of its lines |
+| Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. The panel comes with A5 |
+| An embed of a section of the note itself (`![[#Heading]]`, `![[#^block]]`) | "could not be found" | the section, in place |
+| A footnote written in place twice with the same text (`^[same]`) | both carry the number of the first | the same: the core finds one by its text |
+| Selecting and copying text | with the pointer | not in the reading view; in the plain text |
+| Find in the note | a bar, with its hits marked | not there yet (A3) |
 
 ### The layer under the app (`crates/notes-ios`)
 
@@ -98,6 +131,7 @@ and a `qoi`, `pnm` or SVG picture as pixels. Where this differs from the window 
 | A web page saved in the vault (`html`) | the page, in the web viewer | its source, as text |
 | Completion while typing | links after `[[`, slash commands after `/` | the same; a tag after `#` is not completed: the core offers none (A3) |
 | Outgoing links, unlinked mentions | in the right sidebar | the core has both; a note as the app gets it carries its backlinks only (A5) |
+| A note inside another | read from its file | as the vault holds it: what was typed into it and is not saved yet is shown too |
 
 ## Planned
 

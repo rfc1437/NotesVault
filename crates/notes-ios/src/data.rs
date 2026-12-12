@@ -142,6 +142,8 @@ pub enum Ask {
     Vaults,
     /// the settings (`NotesApp::prefs`)
     Settings,
+    /// the headings of the note shown (`Note::outline`), to go to one (`Command::OpenAt`)
+    Outline,
 }
 
 /// What taking a row of the palette does.
@@ -179,6 +181,11 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     ];
     if let Some(shown) = host.core.ws.current() {
         own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash))]);
+    }
+    // (the reading view scrolls to a heading; the plain text of the other modes does not yet)
+    let ws = &host.core.ws;
+    if ws.tabs.get(ws.active).is_some_and(|t| matches!(t.tab, Tab::Note(_)) && t.mode == notes_core::workspace::Mode::Reading) {
+        own.push(("Outline", ask(Ask::Outline)));
     }
     entries.extend(own.into_iter().map(|(name, act)| (name, String::new(), act)));
     let more = command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))).collect();
@@ -267,17 +274,23 @@ pub enum Span {
     Code { text: String },
     Strike { text: String },
     Highlight { text: String },
-    /// A wiki link: what `Command::OpenLink` follows, the text shown, and the file it
-    /// means (none: none yet, following it makes the note).
+    /// A wiki link: what `Command::OpenLink` follows (as written; `[[#Heading]]` of a
+    /// note shown inside another names that note), the text shown, and the file it means
+    /// (none: none yet, following it makes the note).
     Wiki { target: String, label: String, rel: Option<String> },
-    Url { label: String, url: String },
+    /// A Markdown link `[label](url)`. `link`: it means a file of the vault
+    /// (`Vault::url_link`) or a section of the note itself (`#Heading`), and this is what
+    /// `Command::OpenLink` follows to it; none: an address for the system to open.
+    Url { label: String, url: String, link: Option<String> },
     /// a tag, with its `#`
     Tag { tag: String },
     /// inline math: its source, and as readable text (`mathtext::to_text`)
     Math { source: String, text: String },
-    /// `[^id]`: a reference to the footnote `id`, and its number (0: it has no text)
-    Footnote { id: String, number: u32 },
-    /// `^[text]`: a footnote written in place, and its number among those
+    /// `[^id]`: a reference to the footnote `id`, its number (0: nothing counts it), and
+    /// the text of the footnote as it is written (none: the note has no such footnote)
+    Footnote { id: String, number: u32, text: Option<String> },
+    /// `^[text]`: a footnote written in place, and its number among all footnotes of the
+    /// note, in the order they are referred to (`md::footnote_num`)
     InlineNote { text: String, number: u32 },
 }
 
@@ -313,9 +326,12 @@ impl<'a> Places<'a> {
 }
 
 /// The inline pieces of the line `s` of the note at `rel`, whose lines are `all`. Where
-/// each is written is noted in `places`, one for each piece, in their order.
-fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places) -> Vec<Span> {
+/// each is written is noted in `places`, one for each piece, in their order. `inner`: the
+/// note is shown inside another, so a link to a section of the note itself names the note
+/// (followed, it would else be looked for in the note the tab shows).
+fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places, inner: bool) -> Vec<Span> {
     let t = |s: &str| s.to_string();
+    let here = |section: &str| if inner { format!("{}{section}", notes_core::paths::exact_link(rel)) } else { t(section) };
     md::spans(s)
         .into_iter()
         .filter_map(|span| {
@@ -338,15 +354,21 @@ fn spans(vault: &Vault, rel: &Path, all: &[&str], s: &str, places: &Places) -> V
                 md::Span::Wiki(target, label) => {
                     // (`[[#Heading]]` is of this note)
                     let file = target.split_once('#').map_or(target.as_str(), |(file, _)| file);
-                    let to = if file.trim().is_empty() { Some(rel.to_path_buf()) } else { vault.resolve(file) };
-                    Span::Wiki { rel: to.as_deref().map(rel_str), target, label }
+                    let own = file.trim().is_empty();
+                    let to = if own { Some(rel.to_path_buf()) } else { vault.resolve(file) };
+                    Span::Wiki { rel: to.as_deref().map(rel_str), target: if own { here(&target) } else { target }, label }
                 }
-                md::Span::Url(label, url) => Span::Url { label: t(label), url: t(url) },
+                md::Span::Url(label, url) => {
+                    // (`[label](#Heading)` is of this note)
+                    let section = || url.trim().strip_prefix('#').map(|f| here(&format!("#{}", notes_core::paths::pct_decode_path(f))));
+                    Span::Url { label: t(label), link: vault.url_link(rel, url).or_else(section), url: t(url) }
+                }
                 md::Span::Tag(x) => Span::Tag { tag: t(x) },
                 md::Span::Math(x) => Span::Math { source: t(x), text: notes_core::mathtext::to_text(x) },
                 md::Span::Foot(id) => match id.strip_prefix('\u{1}') {
-                    Some(text) => Span::InlineNote { text: t(text), number: md::inline_note_index(all, text) as u32 },
-                    None => Span::Footnote { number: md::footnote_num(all, &id) as u32, id },
+                    // (counted with the others, as the window numbers it)
+                    Some(text) => Span::InlineNote { text: t(text), number: md::footnote_num(all, &format!("^{}", md::inline_note_index(all, text))) as u32 },
+                    None => Span::Footnote { number: md::footnote_num(all, &id) as u32, text: md::footnote_def(all, &id).map(t), id },
                 },
             })
         })
@@ -448,13 +470,13 @@ pub struct Block {
     pub places: Vec<Option<u32>>,
 }
 
-/// The blocks of the note at `rel`, whose text is `text` and whose lines are `lines`
-/// (`doc::parse`).
-fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], folds: &[usize]) -> Vec<Block> {
+/// The blocks of the lines `part` of the note at `rel`, whose text is `text` and whose
+/// lines are `lines` (`doc::parse`). `inner`: the note is shown inside another (`spans`).
+fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], part: std::ops::Range<usize>, folds: &[usize], inner: bool) -> Vec<Block> {
     let places = Places::new(text, lines);
-    let sp = |s: &str| spans(vault, rel, lines, s, &places);
+    let sp = |s: &str| spans(vault, rel, lines, s, &places, inner);
     let t = |s: &str| s.to_string();
-    doc::parse(lines, 0)
+    doc::parse(&lines[part.clone()], part.start)
         .into_iter()
         .map(|b| {
             let kind = match b.kind {
@@ -471,7 +493,8 @@ fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], folds: &[usize]
                 doc::Kind::Rule => BlockKind::Rule,
                 doc::Kind::Footnote { id, text } => BlockKind::Footnote { id: t(id), number: md::footnote_num(lines, id) as u32, spans: sp(text) },
                 doc::Kind::Embed { target, file, frag, width } => {
-                    let to = vault.resolve(&file);
+                    // (`![[#Heading]]`, `![[#^block]]`: a section of this note)
+                    let to = if file.trim().is_empty() && frag.is_some() { Some(rel.to_path_buf()) } else { vault.resolve(&file) };
                     let shows = match doc::embedded(&file, to.as_deref()) {
                         doc::Embedded::Base => Embedded::Base,
                         doc::Embedded::Image => Embedded::Image,
@@ -590,7 +613,7 @@ pub(crate) fn note(host: &Host, rel: &Path) -> Option<Note> {
         name: n.name.clone(),
         text: n.text.clone(),
         mode: mode.into(),
-        blocks: blocks(vault, rel, &n.text, &lines, folded),
+        blocks: blocks(vault, rel, &n.text, &lines, 0..lines.len(), folded, false),
         properties: properties(&n.text),
         foldable: md::foldable(&lines).into_iter().map(|l| l as u32).collect(),
         folds,
@@ -598,6 +621,32 @@ pub(crate) fn note(host: &Host, rel: &Path) -> Option<Note> {
         tags: n.tags.clone(),
         backlinks: vault.backlinks(rel).into_iter().map(|from| Backlink { rel: rel_str(&from.rel), name: from.name.clone(), lines: vault.link_lines(from, rel).into_iter().map(str::to_string).collect() }).collect(),
     })
+}
+
+/// A note shown inside another (`BlockKind::Embed` that shows `Embedded::Note`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct NoteEmbed {
+    /// what stands above it: the name of the note, and the section where one is named
+    pub title: String,
+    /// the blocks of the note without its front matter, or of the section alone; their
+    /// lines and places are those of the embedded note
+    pub blocks: Vec<Block>,
+}
+
+/// The note at `rel` as another note shows it in place: all of it but its front matter,
+/// or the section `fragment` names (`Heading`, `^block`; all of it where it has none of
+/// that name), as the window shows it. None where the vault has no such note.
+pub(crate) fn note_embed(host: &Host, rel: &Path, fragment: Option<&str>) -> Option<NoteEmbed> {
+    let vault = &host.core.vault;
+    let n = vault.note(rel)?;
+    let lines: Vec<&str> = n.text.split('\n').collect();
+    let body = props::parse(&n.text).map_or(0, |(_, start)| start).min(lines.len());
+    let (start, end) = fragment.and_then(|f| md::section(&lines, f)).unwrap_or((body, lines.len()));
+    let title = match fragment {
+        Some(f) => format!("{} > {}", n.name, f.trim_start_matches('^')),
+        None => n.name.clone(),
+    };
+    Some(NoteEmbed { title, blocks: blocks(vault, rel, &n.text, &lines, start..end, &[], true) })
 }
 
 /// What an editor of the source shows marked (`notes_core::md::Mark`).

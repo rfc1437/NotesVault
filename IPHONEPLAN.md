@@ -180,6 +180,7 @@ app.palette(query) / app.candidates(pool, query) / app.search(query)
                                             // move, trash, under the window's names)
 app.move_targets(from, query)               // A1: the folders a file can go into (`command::move_targets`)
 app.note(rel) -> Note { text, mode, blocks, properties, foldable, folds, outline, tags, backlinks }
+app.note_embed(rel, fragment?) -> NoteEmbed { title, blocks }?    // A2: a note shown inside another, or its section
 app.source_marks(text) / app.toggle_fold(rel, line) / app.fold_all(rel, folded)
 app.conflicts() / app.answer_conflict(rel, reload) / app.snapshots(rel) / app.snapshot_text(rel, id)
 app.prefs() -> Prefs                        // with `diff_split` (`Pref::DiffSplit`)
@@ -494,7 +495,44 @@ light, VoiceOver labels from the start. Done. What it settled:
 tasks (tappable), quotes, callouts, code, tables, rules, links, tags, footnotes, math
 (`mathtext`), Mermaid (R4), embeds of notes, pictures, PDFs, audio and bases (a base embed
 waits for A8 and shows its name until then), folding, backlinks in document, outline and
-`ShowLine` scrolling.
+`ShowLine` scrolling. Done. What it settled:
+
+- *The blocks* are `Note.blocks`, one view each (`BlockView`, `apple/Sources/App/Reading.swift`)
+  in a lazy stack, found by the line they start on. What a fold hides is left out by
+  `Note.folds`. A4 puts a text view in the place of one of them.
+- *Inline text* is one `Text` of an `AttributedString` made from the spans. A link in it
+  carries what a tap does as an address of the app's own (`Tap`), read back by the
+  `openURL` of the view: the core follows a link (`Command.openLink`), the app shows a
+  footnote; any other address is the system's to open. XCUITest finds such a link as a
+  link, by its label.
+- *Added to the layer:* a Markdown link that means a file of the vault says so
+  (`Span::Url.link`, `Vault::url_link`), a footnote reference carries its text, a footnote
+  written in place is numbered with the others as the window numbers it (it was counted
+  among its own kind alone), and a note inside another is asked for by itself
+  (`NotesApp::note_embed`: its body or the section, with the title the window gives it).
+  A link to a section of the note itself (`[[#Heading]]`, `[label](#Heading)`) is told as
+  one to follow, and names its note where that is shown inside another; an embed of such a
+  section (`![[#Heading]]`) shows it, which the window does not. The palette has
+  **Outline** while a note is read (`Ask::Outline`).
+  Words the core had not: "Fold", "Unfold", "Play", "Pause".
+- *Math* is the core's text for it (`mathtext::to_text`, in `Span::Math.text` and
+  `BlockKind::Math.text`), as the window draws it: no layout of its own.
+- *Mermaid:* `mermaid_chart`, the labels measured with the system's font for the text
+  style (`UIFont.preferredFont`), `mermaid_layout`, drawn in a `Canvas`.
+- *Pictures* are decoded off the main actor (ImageIO, or `NotesApp.picture` for what the
+  core draws) and kept while memory allows (`NSCache`), so that one that comes in sight
+  again takes its room at once; dropped when the vault is read again.
+- *A PDF inside a note is its first page as a picture, not a `PDFView`.* A `PDFView` in
+  the lazy stack hung the app at the first scroll in the simulator (the main thread never
+  left the stack's layout; without the PDF embed it did not happen). Why was not found
+  out. A7 shows a PDF in its tab, where nothing scrolls around it.
+- *`ShowLine`* is kept by the store until the reading view of that note has scrolled to
+  the block of the line (`ScrollViewReader`); the outline menu says `Command.openAt`, so
+  the outline, a link to a heading and later the search go one way.
+- *Tests* put a vault into the app's Documents before it starts
+  (`NOTESVAULT_TEST_FILES`, a debug build under `NOTESVAULT_TEST_FOLDERS` alone), as the
+  Files app would, and open the folder as a vault: `ReadingTests`. The pictures of the
+  documentation are taken of such a vault too.
 
 **A3. Source mode.** The text view with marks, the edit functions wired to the delegate
 (`shouldChangeTextIn` → `app.key` / `app.typed`), completion popup for `[[`, `#` and `/`,
@@ -547,6 +585,10 @@ show. The list, added to by the phases before:
 - saving when the app is sent to the background and killed there (A1);
 - VoiceOver through the shell (every control has a name; none was heard), the largest
   text sizes of Dynamic Type, and dark appearance, each looked at once (A1);
+- the reading view: VoiceOver through a note (links and footnotes inside a line by the
+  rotor), the largest text sizes with a table and a flowchart, dark appearance, a long
+  note scrolled by hand and jumped in from the outline, an embedded sound heard, also with
+  the silent switch on (A2);
 - the bars of the shell with the software keyboard up, and with a hardware keyboard
   `⌘O` and `⌘P` (A1);
 - the software keyboard with Live Preview: avoidance, scroll position (A4);
@@ -604,4 +646,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5, A1 and A2 are done.

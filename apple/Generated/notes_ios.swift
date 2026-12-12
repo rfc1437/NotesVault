@@ -856,6 +856,12 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func note(rel: String)  -> Note?
     
     /**
+     * The note at `rel` as another note shows it in place (`BlockKind::Embed`): without
+     * its front matter, or its section `fragment` alone. None: no such note.
+     */
+    func noteEmbed(rel: String, fragment: String?)  -> NoteEmbed?
+    
+    /**
      * What can be completed at the cursor: a link after `[[`, a slash command after a `/`.
      */
     func offer(text: String, cursor: UInt32)  -> Offer?
@@ -1456,6 +1462,21 @@ open func note(rel: String) -> Note?  {
     uniffi_notes_ios_fn_method_notesapp_note(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The note at `rel` as another note shows it in place (`BlockKind::Embed`): without
+     * its front matter, or its section `fragment` alone. None: no such note.
+     */
+open func noteEmbed(rel: String, fragment: String?) -> NoteEmbed?  {
+    return try!  FfiConverterOptionTypeNoteEmbed.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_note_embed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),
+        FfiConverterOptionString.lower(fragment),uniffiCallStatus
     )
 })
 }
@@ -6481,6 +6502,77 @@ public func FfiConverterTypeNote_lower(_ value: Note) -> RustBuffer {
 
 
 /**
+ * A note shown inside another (`BlockKind::Embed` that shows `Embedded::Note`).
+ */
+public struct NoteEmbed: Equatable, Hashable {
+    /**
+     * what stands above it: the name of the note, and the section where one is named
+     */
+    public var title: String
+    /**
+     * the blocks of the note without its front matter, or of the section alone; their
+     * lines and places are those of the embedded note
+     */
+    public var blocks: [Block]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * what stands above it: the name of the note, and the section where one is named
+         */title: String, 
+        /**
+         * the blocks of the note without its front matter, or of the section alone; their
+         * lines and places are those of the embedded note
+         */blocks: [Block]) {
+        self.title = title
+        self.blocks = blocks
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension NoteEmbed: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNoteEmbed: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NoteEmbed {
+        return
+            try NoteEmbed(
+                title: FfiConverterString.read(from: &buf), 
+                blocks: FfiConverterSequenceTypeBlock.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NoteEmbed, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceTypeBlock.write(value.blocks, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNoteEmbed_lift(_ buf: RustBuffer) throws -> NoteEmbed {
+    return try FfiConverterTypeNoteEmbed.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNoteEmbed_lower(_ value: NoteEmbed) -> RustBuffer {
+    return FfiConverterTypeNoteEmbed.lower(value)
+}
+
+
+/**
  * What an editor offers at its cursor (`notes_core::edit::Offer`): the names a link typed
  * after `[[` can complete to, or the slash commands for what was typed after a `/`.
  */
@@ -8025,6 +8117,10 @@ public enum Ask: Equatable, Hashable {
      * the settings (`NotesApp::prefs`)
      */
     case settings
+    /**
+     * the headings of the note shown (`Note::outline`), to go to one (`Command::OpenAt`)
+     */
+    case outline
 
 
 
@@ -8058,6 +8154,8 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case 6: return .settings
         
+        case 7: return .outline
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -8088,6 +8186,10 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .settings:
             writeInt(&buf, Int32(6))
+        
+        
+        case .outline:
+            writeInt(&buf, Int32(7))
         
         }
     }
@@ -14015,12 +14117,18 @@ public enum Span: Equatable, Hashable {
     case highlight(text: String
     )
     /**
-     * A wiki link: what `Command::OpenLink` follows, the text shown, and the file it
-     * means (none: none yet, following it makes the note).
+     * A wiki link: what `Command::OpenLink` follows (as written; `[[#Heading]]` of a
+     * note shown inside another names that note), the text shown, and the file it means
+     * (none: none yet, following it makes the note).
      */
     case wiki(target: String, label: String, rel: String?
     )
-    case url(label: String, url: String
+    /**
+     * A Markdown link `[label](url)`. `link`: it means a file of the vault
+     * (`Vault::url_link`) or a section of the note itself (`#Heading`), and this is what
+     * `Command::OpenLink` follows to it; none: an address for the system to open.
+     */
+    case url(label: String, url: String, link: String?
     )
     /**
      * a tag, with its `#`
@@ -14033,12 +14141,14 @@ public enum Span: Equatable, Hashable {
     case math(source: String, text: String
     )
     /**
-     * `[^id]`: a reference to the footnote `id`, and its number (0: it has no text)
+     * `[^id]`: a reference to the footnote `id`, its number (0: nothing counts it), and
+     * the text of the footnote as it is written (none: the note has no such footnote)
      */
-    case footnote(id: String, number: UInt32
+    case footnote(id: String, number: UInt32, text: String?
     )
     /**
-     * `^[text]`: a footnote written in place, and its number among those
+     * `^[text]`: a footnote written in place, and its number among all footnotes of the
+     * note, in the order they are referred to (`md::footnote_num`)
      */
     case inlineNote(text: String, number: UInt32
     )
@@ -14084,7 +14194,7 @@ public struct FfiConverterTypeSpan: FfiConverterRustBuffer {
         case 7: return .wiki(target: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), rel: try FfiConverterOptionString.read(from: &buf)
         )
         
-        case 8: return .url(label: try FfiConverterString.read(from: &buf), url: try FfiConverterString.read(from: &buf)
+        case 8: return .url(label: try FfiConverterString.read(from: &buf), url: try FfiConverterString.read(from: &buf), link: try FfiConverterOptionString.read(from: &buf)
         )
         
         case 9: return .tag(tag: try FfiConverterString.read(from: &buf)
@@ -14093,7 +14203,7 @@ public struct FfiConverterTypeSpan: FfiConverterRustBuffer {
         case 10: return .math(source: try FfiConverterString.read(from: &buf), text: try FfiConverterString.read(from: &buf)
         )
         
-        case 11: return .footnote(id: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt32.read(from: &buf)
+        case 11: return .footnote(id: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt32.read(from: &buf), text: try FfiConverterOptionString.read(from: &buf)
         )
         
         case 12: return .inlineNote(text: try FfiConverterString.read(from: &buf), number: try FfiConverterUInt32.read(from: &buf)
@@ -14144,10 +14254,11 @@ public struct FfiConverterTypeSpan: FfiConverterRustBuffer {
             FfiConverterOptionString.write(rel, into: &buf)
             
         
-        case let .url(label,url):
+        case let .url(label,url,link):
             writeInt(&buf, Int32(8))
             FfiConverterString.write(label, into: &buf)
             FfiConverterString.write(url, into: &buf)
+            FfiConverterOptionString.write(link, into: &buf)
             
         
         case let .tag(tag):
@@ -14161,10 +14272,11 @@ public struct FfiConverterTypeSpan: FfiConverterRustBuffer {
             FfiConverterString.write(text, into: &buf)
             
         
-        case let .footnote(id,number):
+        case let .footnote(id,number,text):
             writeInt(&buf, Int32(11))
             FfiConverterString.write(id, into: &buf)
             FfiConverterUInt32.write(number, into: &buf)
+            FfiConverterOptionString.write(text, into: &buf)
             
         
         case let .inlineNote(text,number):
@@ -15371,6 +15483,30 @@ fileprivate struct FfiConverterOptionTypeNote: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeNote.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeNoteEmbed: FfiConverterRustBuffer {
+    typealias SwiftType = NoteEmbed?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNoteEmbed.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNoteEmbed.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -17420,6 +17556,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_note() != 65081) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_note_embed() != 24753) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_offer() != 55113) {

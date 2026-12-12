@@ -16,10 +16,13 @@ describes what the app does today; it grows with the app.
 - **Tabs**, and back and forward through what you looked at.
 - **The command palette** and **the quick switcher**.
 - **Settings**.
-- **Notes as plain text**: you see the Markdown as it is written and can type into it. What
-  you type is saved by itself.
+- **The reading view** of a note: headings, lists, tasks to tick, quotes, callouts, code,
+  tables, links, tags, footnotes, math, Mermaid flowcharts, embedded pictures, PDFs, sounds
+  and notes, folding, and the notes that link here. See [below](#reading-a-note).
+- **Notes as plain text** to edit: you see the Markdown as it is written and can type into
+  it. What you type is saved by itself.
 
-Still to come, in this order: the reading view, Source mode with its editing aids, Live
+Still to come, in this order: Source mode with its editing aids, Live
 Preview, search and the side panels (backlinks, outline, tags, properties), git, pictures
 and other attachments, bases, the canvas, the graph. Until its part is built, a canvas, a
 base, a picture or another file that is no note opens as a page with its name.
@@ -60,6 +63,8 @@ back to the tree.
 | Magnifying glass | Quick switcher: type part of a name, tap the file (its path stands below its name). Return opens the first one, or creates a note of the name you typed if there is none |
 | ⌘ | Command palette: every command, to search by name |
 | `‹` `›` below the file | Back and forward |
+| Book or pencil, top right of a note | Switches between the reading view and editing |
+| List, top right of a note in the reading view | The outline: the headings of the note; tap one to go there. **Outline** in the command palette lists them to search |
 | Bookmark, top right of the file | Bookmarks the file, or removes the bookmark. Bookmarks are listed above the file tree |
 | Number in a square (iPhone) | The tabs: tap one to show it, the cross closes it, `+` opens a new one. On an iPad the tabs are above the file |
 
@@ -68,9 +73,37 @@ With a keyboard attached, `⌘O` opens the quick switcher and `⌘P` the command
 A new note is called "Untitled" and a new folder "Untitled folder"; rename it from its menu
 (a file that is shown also with **Rename file** in the command palette).
 
-| The command palette | A note |
+![The command palette](../images/ios-iphone-palette.png)
+
+## Reading a note
+
+The book at the top right of a note shows it in the reading view, the pencil brings back
+the text to type into. **Toggle reading view** in the command palette does the same, and
+the settings say which of the two a new tab starts in.
+
+| A note in the reading view | Further down: a table, a diagram, a picture, the linked mentions |
 | --- | --- |
-| ![The command palette](../images/ios-iphone-palette.png) | ![A note as plain text](../images/ios-iphone-note.png) |
+| ![A note in the reading view](../images/ios-iphone-note.png) | ![A table, a flowchart, a picture and the linked mentions](../images/ios-iphone-blocks.png) |
+
+The note looks as it does in the window's [reading view](../editing/views-and-editing-mode.md).
+What you can do in it:
+
+| Tap | Does |
+| --- | --- |
+| The box of a task | Ticks the task or clears it, in the note's text |
+| A link to a note | Opens the note, at the heading the link names. A link to a note that does not exist yet (paler) creates it |
+| A web link | Opens it in the system's browser |
+| The number of a footnote | Shows the footnote's text |
+| The arrow beside a heading, a list item with items below it, or the title of a callout | Folds what is below it, or shows it again |
+| The name above an embedded note | Opens that note |
+| The first page of an embedded PDF, the name of an embedded base or other file | Opens the file in the tab |
+| An embedded sound | Plays it, or pauses |
+| A note under **Linked mentions**, below the text | Opens the note that links here |
+
+Embedded pictures are shown in the width the embed asks for (`![[photo.png|300]]`), and
+never wider than the note. A Mermaid flowchart that is wider than the note, and a wide
+table, scroll sideways. Tapping a tag does nothing yet: it will search for the tag once
+search is built.
 
 ## Saving
 
