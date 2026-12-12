@@ -9,7 +9,7 @@ use crate::content::{self, Picture, TextFile};
 use crate::git::{self, GitConflicts, GitDiff, GitLog, GitProgress, GitSignIn, GitView};
 use crate::graph::{self, Graph};
 use notes_core::command::Command as CoreCommand;
-use crate::data::{self, Candidate, Note, NoteEmbed, PaletteRow, Pool, SearchHit, Prefs, Snapshot, SourceMark, Tabs, TreeRow, VaultRow};
+use crate::data::{self, Candidate, Note, NoteEmbed, PaletteRow, Pool, SearchHit, Prefs, Snapshot, SourceMark, TagCount, Tabs, TreeRow, VaultRow};
 use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::thread::{self, Host, Listener, Msg, turn};
 use notes_core::md::{doc, fold_end, foldable};
@@ -160,6 +160,23 @@ impl NotesApp {
     /// The notes a search finds, each with its matching lines.
     pub fn search(&self, query: String) -> Vec<SearchHit> {
         self.call(move |host| data::search(host, &query))
+    }
+
+    /// Every tag of the vault with the number of notes that carry it (`tagged` lists them).
+    pub fn tags(&self) -> Vec<TagCount> {
+        self.call(|host| data::tags(host))
+    }
+
+    /// The notes that carry the tag `tag` (`#tag`), in their properties or their text,
+    /// each with its lines that write it.
+    pub fn tagged(&self, tag: String) -> Vec<SearchHit> {
+        self.call(move |host| data::tagged(host, &tag))
+    }
+
+    /// The notes that name the note at `rel` without linking to it. Every note of the
+    /// vault is read for it: asked for where it is shown, off the main thread.
+    pub fn mentions(&self, rel: String) -> Vec<Candidate> {
+        self.call(move |host| data::mentions(host, &path(&rel)))
     }
 
     // ---------- a note ----------

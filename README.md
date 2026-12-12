@@ -320,7 +320,10 @@ run `cargo build` (with the same profile) once, and again after changing
 In the making, by [IPHONEPLAN.md](IPHONEPLAN.md): so far the shell of the app (vaults, the
 file tree, tabs, the command palette, the quick switcher, settings) and a note in its three
 views: the reading view, Live Preview with the properties editor, and Source mode, with the
-editing aids of the window (lists, completion, Format and Insert, find and replace). [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
+editing aids of the window (lists, completion, Format and Insert, find and replace); the
+search in all files, the inspector (backlinks, unlinked mentions, outgoing links, outline,
+properties, tags), file recovery, templates, daily, unique and random notes and the note
+composer. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
 [IPHONEGAP.md](IPHONEGAP.md) what differs from the window.
 
 ![The iPad app: the file tree beside a note](docs/images/ios-ipad-main.png)

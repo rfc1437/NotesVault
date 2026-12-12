@@ -325,5 +325,19 @@ final class ShellTests: XCTestCase {
         app.buttons["palette"].tap()
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 30))
         try shoot("palette")
+        app.buttons["Cancel"].tap()
+        // the search in all files, and what is beside the note
+        app.buttons["search"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        field.typeText("garden")
+        XCTAssertTrue(app.buttons["hit-Projects/Garden planner.md"].waitForExistence(timeout: 30))
+        try shoot("search")
+        app.buttons["hit-Projects/Garden planner.md"].tap()
+        shows(app, "Garden planner")
+        app.buttons["inspector-toggle"].tap()
+        XCTAssertTrue(app.collectionViews["inspector"].waitForExistence(timeout: 30))
+        try shoot("inspector")
     }
 }

@@ -24,8 +24,14 @@ describes what the app does today; it grows with the app.
   the window: lists that continue, completion of links, tags and slash commands, the
   Format and Insert commands, undo and redo, find and replace; and the **properties** of
   a note. See [below](#editing-a-note). What you type is saved by itself.
+- **Search in all files**, and **the inspector** beside a note: the notes that link to it
+  or name it, its own links, its outline and properties, the tags of the vault. See
+  [below](#search-and-the-inspector).
+- **File recovery**, **templates**, the **daily**, **unique** and **random note**, and the
+  **note composer** (extract a selection, merge a note into another). See
+  [below](#more-commands-for-a-note).
 
-Still to come, in this order: search and the side panels (backlinks, outline, tags, properties), git, pictures
+Still to come, in this order: git, pictures
 and other attachments, bases, the canvas, the graph. Until its part is built, a canvas, a
 base, a picture or another file that is no note opens as a page with its name.
 
@@ -62,16 +68,18 @@ back to the tree.
 | Long press on a file | Its menu: open in new tab, bookmark, rename, move, delete |
 | Long press on a folder | Its menu: new note and new folder inside it, rename, move, delete |
 | Gear, below the file tree | Settings |
+| Magnifying glass over lines | Search in all files ([below](#search-and-the-inspector)) |
 | Magnifying glass | Quick switcher: type part of a name, tap the file (its path stands below its name). Return opens the first one, or creates a note of the name you typed if there is none |
 | ⌘ | Command palette: every command, to search by name |
 | `‹` `›` below the file | Back and forward |
 | Book or pencil, top right of a note | Switches between the reading view and editing |
 | `</>`, top right of a note that is edited | Switches between Live Preview and Source mode |
 | List, top right of a note in the reading view | The outline: the headings of the note; tap one to go there. **Outline** in the command palette lists them to search |
+| Sidebar at the right, top right of a note | The inspector ([below](#search-and-the-inspector)) |
 | Bookmark, top right of the file | Bookmarks the file, or removes the bookmark. Bookmarks are listed above the file tree |
 | Number in a square (iPhone) | The tabs: tap one to show it, the cross closes it, `+` opens a new one. On an iPad the tabs are above the file |
 
-With a keyboard attached, `⌘O` opens the quick switcher and `⌘P` the command palette; the
+With a keyboard attached, `⇧⌘F` opens the search, `⌘O` the quick switcher and `⌘P` the command palette; the
 keys of the editor are listed [below](#editing-a-note).
 
 A new note is called "Untitled" and a new folder "Untitled folder"; rename it from its menu
@@ -96,6 +104,7 @@ What you can do in it:
 | --- | --- |
 | The box of a task | Ticks the task or clears it, in the note's text |
 | A link to a note | Opens the note, at the heading the link names. A link to a note that does not exist yet (paler) creates it |
+| A tag | Lists the notes that carry the tag |
 | A web link | Opens it in the system's browser |
 | The number of a footnote | Shows the footnote's text |
 | The arrow beside a heading, a list item with items below it, or the title of a callout | Folds what is below it, or shows it again |
@@ -106,8 +115,7 @@ What you can do in it:
 
 Embedded pictures are shown in the width the embed asks for (`![[photo.png|300]]`), and
 never wider than the note. A Mermaid flowchart that is wider than the note, and a wide
-table, scroll sideways. Tapping a tag does nothing yet: it will search for the tag once
-search is built.
+table, scroll sideways.
 
 ## Editing a note
 
@@ -128,7 +136,7 @@ keyboard.
 
 | Do | To |
 | --- | --- |
-| Tap a block | Edit it. A link, the box of a task and a fold arrow still do what they do in the reading view |
+| Tap a block | Edit it. A link, a tag, the box of a task and a fold arrow still do what they do in the reading view |
 | Tap another block | Edit that one; the first is drawn again |
 | **Done** in the bar, or a tap on **Linked mentions** | Stop editing: every block is drawn |
 | Tap the empty space below the text | Write on at the end of the note |
@@ -210,6 +218,54 @@ With a keyboard attached:
 
 Drag the text down to put the keyboard away.
 
+## Search and the inspector
+
+**Search in all files** (the magnifying glass over lines, or the command of that name)
+finds the notes that hold what you type, upper and lower case alike, as the window's
+[search](../features/search.md) does. Each note is listed with its lines that match and
+their numbers. Tap a line to open the note at that line; tap the name to open the note.
+What you searched for is still there when you open the search again. A note that is
+edited as its Markdown switches to Live Preview when a line of it is opened, as in the
+window.
+
+A tap on a tag, in a note or in the inspector, lists the notes that carry it, whether the
+tag stands in their text or in their `tags` property, with the lines that write it.
+
+| iPhone | iPad |
+| --- | --- |
+| ![The search with its hits](../images/ios-iphone-search.png) | ![The search on an iPad](../images/ios-ipad-search.png) |
+
+**The inspector** (the button with the sidebar at the right, or **Toggle right sidebar** in
+the command palette) shows what belongs to the note. On an iPad it stands beside the note
+and stays while you go from note to note; on an iPhone it comes up over the note.
+
+| Section | Shows | A tap |
+| --- | --- | --- |
+| Linked mentions | The notes that link to this one, each with its lines that do ([Backlinks](../linking/backlinks.md)) | Opens the note |
+| Unlinked mentions | The notes that name this one without linking to it | Opens the note |
+| Outgoing links | The links of this note; one to a note that does not exist says so | Opens the note, or creates it |
+| Outline | The headings ([Outline](../features/outline.md)) | Goes to the heading; from Source mode the note switches to Live Preview |
+| Properties | The properties and their values; they are edited in Live Preview | **+ Add property** adds one |
+| Tags | Every tag of the vault with the number of notes that carry it ([Tags](../editing/tags.md)) | Lists those notes |
+
+| iPhone | iPad |
+| --- | --- |
+| ![The inspector over a note](../images/ios-iphone-inspector.png) | ![The inspector beside a note](../images/ios-ipad-inspector.png) |
+
+## More commands for a note
+
+All of these are in the command palette.
+
+| Command | Does |
+| --- | --- |
+| **Insert template** | Lists the notes of the template folder; the one you tap goes into the note at the line of the cursor, or at its end when nothing is being edited. See [Templates](../features/templates.md) |
+| **Open today's daily note** | Opens the note named by today's date, and creates it if there is none ([Daily notes](../features/daily-notes.md)) |
+| **Create new unique note** | A note named by the current time, in the folder the settings name |
+| **Open random note** | Another note of the vault, by chance |
+| **Note composer: Extract current selection** | While a note is edited: what is selected becomes a note of its own, and a link to it stands where it was |
+| **Note composer: Merge current file with another file…** | Appends the note to the one you choose, points the links at that one and moves the note to the trash ([Note composer](../features/note-composer.md)) |
+| **File recovery: Open saved snapshots** | Lists the snapshots of the note, newest first. Tap one to read it; **Restore** puts its text in place of the note ([File recovery](../features/file-recovery.md)) |
+
 ## Saving
 
 There is no save command. What you type is saved a moment after the last keystroke, and
@@ -225,8 +281,8 @@ The language of the interface (English, Deutsch), the default view and editing m
 tabs, readable line length, smart quotes, smart dashes and text replacement, how many
 megabytes of a text file are shown, and for the open vault the folders for templates,
 attachments and unique notes and how often and how long snapshots are kept. They mean what
-they mean in the window: see [Settings](../user-interface/settings.md). Some of them only
-take effect once the part they belong to is built.
+they mean in the window: see [Settings](../user-interface/settings.md). The folder for
+attachments only takes effect once attachments are built.
 
 The text follows the text size set in the system's settings, and the app follows the
 system's light or dark appearance.

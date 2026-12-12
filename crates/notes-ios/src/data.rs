@@ -150,6 +150,19 @@ pub enum Ask {
     UnfoldAll,
     /// the name of a property to add to the note shown (`Command::AddProperty`)
     AddProperty,
+    /// the search in all files (`NotesApp::search`, `Command::OpenAt`)
+    Search,
+    /// what is beside the note shown: the notes that link to it and name it, its links,
+    /// the tags, its headings and properties (`Note`, `NotesApp::mentions`, `NotesApp::tags`)
+    Inspector,
+    /// a template for the note shown (`Pool::Templates`, `Command::InsertTemplate`)
+    Template,
+    /// the note the file shown is merged into (`Pool::Notes`, `Command::MergeInto`)
+    Merge,
+    /// what is selected in the editor becomes a note of its own (`Command::Extract`)
+    Extract,
+    /// the snapshots of the note shown (`NotesApp::snapshots`, `Command::RestoreSnapshot`)
+    Recovery,
 }
 
 /// What taking a row of the palette does.
@@ -186,6 +199,7 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
         ("Read the vault again", run(Command::Reload)),
         ("Manage vaults", ask(Ask::Vaults)),
         ("Open settings", ask(Ask::Settings)),
+        ("Search in all files", ask(Ask::Search)),
     ];
     if let Some(shown) = host.core.ws.current() {
         own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash))]);
@@ -195,10 +209,18 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     let ws = &host.core.ws;
     let mut more: Vec<(String, String, PaletteAct)> = vec![];
     if let Some(mode) = ws.tabs.get(ws.active).filter(|t| matches!(t.tab, Tab::Note(_))).map(|t| t.mode) {
-        own.push(("Add file property", ask(Ask::AddProperty)));
+        own.extend([
+            ("Add file property", ask(Ask::AddProperty)),
+            ("Toggle right sidebar", ask(Ask::Inspector)),
+            ("Insert template", ask(Ask::Template)),
+            ("Note composer: Merge current file with another file…", ask(Ask::Merge)),
+            ("File recovery: Open saved snapshots", ask(Ask::Recovery)),
+        ]);
         if mode == notes_core::workspace::Mode::Reading {
             own.extend([("Outline", ask(Ask::Outline)), ("Fold all headings and lists", ask(Ask::FoldAll)), ("Unfold all headings and lists", ask(Ask::UnfoldAll))]);
         } else {
+            // (what is selected is the editor's to say)
+            own.push(("Note composer: Extract current selection", ask(Ask::Extract)));
             more.extend(crate::edit::edit_commands().into_iter().map(|c| {
                 let menu = match c.menu {
                     EditMenu::Edit => "Edit",
@@ -291,6 +313,29 @@ pub(crate) fn search(host: &Host, query: &str) -> Vec<SearchHit> {
             SearchHit { rel: rel_str(&n.rel), name: n.name.clone(), lines: hits.iter().map(|(line, text)| SearchLine { line: *line as u32, text: text.clone() }).collect() }
         })
         .collect()
+}
+
+/// The notes that carry the tag `tag` (`#tag`, in any case), in their properties or in
+/// their text, each with its lines that write it. Not a search for the text: a tag that
+/// stands in the `tags` property alone is found, one that only begins alike is not.
+pub(crate) fn tagged(host: &Host, tag: &str) -> Vec<SearchHit> {
+    let tag = tag.to_lowercase();
+    let carries = |t: &String| t.to_lowercase() == tag;
+    let notes = host.core.vault.notes().iter().filter(|n| n.tags.iter().any(carries));
+    notes
+        .map(|n| {
+            let lines = n.text.split('\n').enumerate().filter(|(_, l)| md::tags_in(l).iter().any(carries)).map(|(k, l)| SearchLine { line: k as u32, text: l.trim().chars().take(140).collect() }).collect();
+            SearchHit { rel: rel_str(&n.rel), name: n.name.clone(), lines }
+        })
+        .collect()
+}
+
+/// The notes that name the note at `rel` without linking to it (`Vault::unlinked_mentions`:
+/// every note is read for it, so it is asked for by itself, where it is shown).
+pub(crate) fn mentions(host: &Host, rel: &Path) -> Vec<Candidate> {
+    let vault = &host.core.vault;
+    let Some(n) = vault.note(rel) else { return vec![] };
+    vault.unlinked_mentions(rel, &n.name).iter().map(|i| &vault.notes()[*i]).map(|from| Candidate { name: from.name.clone(), rel: rel_str(&from.rel) }).collect()
 }
 
 /// A piece of one line of inline Markdown (`notes_core::md::Span`).
@@ -604,6 +649,36 @@ pub struct Backlink {
     pub lines: Vec<String>,
 }
 
+/// What a link of a note leads to (`notes_core::vault::LinkTo`).
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum LinkTo {
+    /// this file (`Command::Open`)
+    File { rel: String },
+    /// a folder: nothing to show
+    Folder,
+    /// no file yet: following the link makes the note (`Command::OpenLink`)
+    Missing,
+}
+
+/// A link of a note, as it is written, and what it leads to.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Outgoing {
+    pub link: String,
+    pub to: LinkTo,
+}
+
+/// A tag of the vault, as `#tag` in lower case, and how many notes carry it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct TagCount {
+    pub tag: String,
+    pub count: u32,
+}
+
+/// Every tag of the notes with its count, in the order of the tags (`Vault::tags`).
+pub(crate) fn tags(host: &Host) -> Vec<TagCount> {
+    host.core.vault.tags().into_iter().map(|(tag, count)| TagCount { tag, count: count as u32 }).collect()
+}
+
 /// A note as the app shows it.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct Note {
@@ -623,6 +698,8 @@ pub struct Note {
     /// its tags as `#tag`: from the properties, then from the body
     pub tags: Vec<String>,
     pub backlinks: Vec<Backlink>,
+    /// its links, each once, in the order it writes them (`Vault::outgoing`)
+    pub outgoing: Vec<Outgoing>,
 }
 
 /// The note at `rel`; none where the vault has no such note. `linked`: with the notes
@@ -650,6 +727,18 @@ pub(crate) fn note(host: &Host, rel: &Path, linked: bool) -> Option<Note> {
         tags: n.tags.clone(),
         // (not while it is typed into: each note that links here is read for its lines)
         backlinks: if linked { vault.backlinks(rel).into_iter().map(|from| Backlink { rel: rel_str(&from.rel), name: from.name.clone(), lines: vault.link_lines(from, rel).into_iter().map(str::to_string).collect() }).collect() } else { Vec::new() },
+        outgoing: vault
+            .outgoing(rel)
+            .into_iter()
+            .map(|(link, to)| {
+                let to = match to {
+                    notes_core::vault::LinkTo::File(to) => LinkTo::File { rel: rel_str(&to) },
+                    notes_core::vault::LinkTo::Folder(_) => LinkTo::Folder,
+                    notes_core::vault::LinkTo::Missing => LinkTo::Missing,
+                };
+                Outgoing { link, to }
+            })
+            .collect(),
     })
 }
 

@@ -20,6 +20,16 @@ struct Message: Equatable {
 /// What is shown over the app, one at a time.
 enum Sheet: Hashable, Identifiable {
     case vaults, settings, palette, switcher, tabs
+    /// the search in all files
+    case search
+    /// the notes that carry this tag
+    case tagged(String)
+    /// what is beside the note, where there is no room beside it (iPhone)
+    case inspector
+    /// the templates, to put one into the note shown; the notes, to merge it into one
+    case templates, merge
+    /// the snapshots of the note
+    case recovery(String)
     /// the headings of the note shown, to go to one
     case outline
     /// the folders the file or folder can go into
@@ -92,6 +102,12 @@ final class Workspace {
     /// what is typed into a question
     var answer = ""
     var sheet: Sheet?
+    /// what is searched for in all files (`Search`)
+    var query = ""
+    /// the inspector is shown beside the file, where there is room for it (iPad)
+    var inspecting = false
+    /// the columns are shown one at a time (iPhone): the inspector is a sheet
+    @ObservationIgnored var stacked = false
     /// the column on top where the columns are shown one at a time (iPhone)
     var column: NavigationSplitViewColumn = .sidebar
     /// what is done once the sheet is gone: an alert or another sheet cannot be shown before
@@ -251,6 +267,15 @@ final class Workspace {
                 case .settings: sheet = .settings
                 case .vaults: sheet = .vaults
                 case .outline: sheet = .outline
+                case .search: sheet = .search
+                case .inspector: inspect()
+                case .template: sheet = .templates
+                case .merge: sheet = .merge
+                case .extract: extract()
+                case .recovery:
+                    if let rel {
+                        sheet = .recovery(rel)
+                    }
                 case .foldAll, .unfoldAll:
                     if let rel {
                         app.foldAll(rel: rel, folded: ask == .foldAll)
@@ -276,6 +301,52 @@ final class Workspace {
                 }
             }
         }
+    }
+
+    /// Show what is beside the file, or put it away: beside it where there is room, over
+    /// it else.
+    func inspect() {
+        // (what was typed into the source since the note was last asked for is in it)
+        refresh()
+        if stacked {
+            sheet = .inspector
+        } else {
+            inspecting.toggle()
+        }
+    }
+
+    /// The inspector is in sight: what it lists follows what is typed, once that is saved.
+    private var inspected: Bool {
+        sheet == .inspector || (inspecting && !stacked)
+    }
+
+    /// List the notes that carry this tag (one that was tapped).
+    func tagged(_ tag: String) {
+        leave { [self] in sheet = .tagged(tag) }
+    }
+
+    /// Show the note at its line: a search result, a heading of the outline.
+    func go(_ rel: String, line: UInt32) {
+        leave { [self] in
+            run(.openAt(rel: rel, line: line, newTab: false))
+            column = .detail
+        }
+    }
+
+    /// The line a template goes in at: the one the cursor is in, in the editor of the
+    /// note or of its open block; none (the end of the note) where nothing is edited.
+    var cursorLine: UInt32? {
+        editor.line.map { UInt32($0) + (live?.start ?? 0) }
+    }
+
+    /// What is selected in the editor becomes a note of its own, linked from where it was
+    /// (`Command.extract`); nothing where nothing is selected.
+    func extract() {
+        guard let rel = tab?.rel, let selected = editor.selected, selected.length > 0 else { return }
+        // (the editor of a block holds its lines alone: where the first of them begins in
+        // the note, whatever block that line is of by now)
+        let from = live.map { Int(liveAt(text: text, edit: $0)) } ?? 0
+        run(.extract(rel: rel, start: UInt32(from + selected.location), end: UInt32(from + NSMaxRange(selected))))
     }
 
     /// The app leaves the foreground, and may be ended without another word: the core
@@ -321,9 +392,10 @@ final class Workspace {
             case .rescanned, .opened, .fileChanged, .moved, .trashed:
                 PictureView.kept.removeAllObjects()
                 changed = true
-            // (a save of what was typed: nothing that is shown is another thing for it)
+            // (a save of what was typed: nothing that is shown is another thing for it,
+            // but what the inspector lists of the note)
             case .noteSaved:
-                break
+                changed = changed || inspected
             // all else may have changed what is shown: `rescanned`, `noteReloaded` and
             // `docReloaded` among them
             default:

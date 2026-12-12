@@ -370,7 +370,9 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // folder, the trash)
     // (and, for a note, a property to add; while it is edited, the commands of its editor)
     let editor = edit_commands();
-    assert_eq!(names.len(), 35 + editor.len());
+    // (and the search; for a note the inspector, a template, the merge and the snapshots,
+    // and while it is edited the selection made a note of its own)
+    assert_eq!(names.len(), 41 + editor.len());
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
@@ -393,16 +395,22 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!(own(&run, "Edit: Outdent the list item"), Some(PaletteAct::Edit { act: EditAct::Key { key: Key::BackTab } }));
     assert_eq!((own(&run, "Search current file"), own(&run, "Search and replace in current file")), (Some(PaletteAct::Edit { act: EditAct::Find }), Some(PaletteAct::Edit { act: EditAct::Replace })));
     assert_eq!(own(&run, "Add file property"), Some(PaletteAct::Ask { ask: Ask::AddProperty }));
+    // what A5 shows: the search, and for a note what is beside it and what is done with it
+    assert_eq!(own(&run, "Search in all files"), Some(PaletteAct::Ask { ask: Ask::Search }));
+    assert_eq!((own(&run, "Toggle right sidebar"), own(&run, "Insert template")), (Some(PaletteAct::Ask { ask: Ask::Inspector }), Some(PaletteAct::Ask { ask: Ask::Template })));
+    assert_eq!((own(&run, "Note composer: Merge current file with another file…"), own(&run, "Note composer: Extract current selection")), (Some(PaletteAct::Ask { ask: Ask::Merge }), Some(PaletteAct::Ask { ask: Ask::Extract })));
+    assert_eq!(own(&run, "File recovery: Open saved snapshots"), Some(PaletteAct::Ask { ask: Ask::Recovery }));
     assert!(editor.iter().all(|c| names.iter().filter(|n| n.ends_with(&format!(": {}", c.name))).count() == 1 || matches!(c.act, EditAct::Find | EditAct::Replace)), "{names:?}");
     run.app.run(Command::SetMode { mode: Mode::Reading });
     assert_eq!(own(&run, "Outline"), Some(PaletteAct::Ask { ask: Ask::Outline }));
     assert_eq!((own(&run, "Fold all headings and lists"), own(&run, "Unfold all headings and lists")), (Some(PaletteAct::Ask { ask: Ask::FoldAll }), Some(PaletteAct::Ask { ask: Ask::UnfoldAll })));
-    assert_eq!((own(&run, "Format: Bold"), own(&run, "Search current file")), (None, None));
+    assert_eq!((own(&run, "Format: Bold"), own(&run, "Search current file"), own(&run, "Note composer: Extract current selection")), (None, None, None));
     run.app.run(Command::SetMode { mode: Mode::Live });
     assert_eq!(own(&run, "Open in new tab"), Some(PaletteAct::Run { command: Command::Open { rel: "Note.md".into(), new_tab: true } }));
     run.app.run(Command::NewTab);
     assert_eq!(own(&run, "Open in new tab"), None);
     assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file"), own(&run, "Add file property")), (None, None, None, None));
+    assert_eq!((own(&run, "Insert template"), own(&run, "Toggle right sidebar"), own(&run, "File recovery: Open saved snapshots")), (None, None, None));
     run.app.run(Command::CloseTab { index: None });
     // each runs as it is listed
     for row in run.app.palette("toggle reading".into()).into_iter().take(1) {
@@ -458,7 +466,7 @@ const NOTE: &str = "---\ntags: [idea, größe]\ndone: true\ndue: 2026-12-11\n---
 /// A note as blocks and spans, with its properties, outline, tags and backlinks.
 #[test]
 fn a_note_as_blocks_and_spans() {
-    let run = Run::start("note", &[("Note.md", NOTE), ("Other.md", "see [[Note]] here\nand [[Note#Second]]\n"), ("pic.png", "x")]);
+    let run = Run::start("note", &[("Note.md", NOTE), ("Other.md", "see [[Note]] here\nand [[Note#Second]]\n#Idea\n"), ("Third.md", "a note is named here\n"), ("pic.png", "x")]);
     let note = run.app.note("Note.md".into()).unwrap();
     assert_eq!((note.rel.as_str(), note.name.as_str(), note.text.as_str(), note.mode), ("Note.md", "Note", NOTE, Mode::Live));
     assert_eq!(run.app.note("Nothing.md".into()), None);
@@ -509,6 +517,20 @@ fn a_note_as_blocks_and_spans() {
     assert_eq!(note.outline, [Heading { level: 1, text: "Überschrift 😀".into(), line: 5 }, Heading { level: 2, text: "Second".into(), line: 36 }]);
     assert_eq!(note.tags, ["#idea", "#größe", "#tag"]);
     assert_eq!(note.backlinks, [Backlink { rel: "Other.md".into(), name: "Other".into(), lines: vec!["see [[Note]] here".into(), "and [[Note#Second]]".into()] }]);
+    // the notes that name it and do not link to it; its own links, each once, with what
+    // they lead to; the tags of the vault with the notes that carry them
+    assert_eq!(run.app.mentions("Note.md".into()), [Candidate { name: "Third".into(), rel: "Third.md".into() }]);
+    let out = |link: &str, to| Outgoing { link: link.into(), to };
+    assert_eq!(note.outgoing, [out("Other", LinkTo::File { rel: "Other.md".into() }), out("Missing", LinkTo::Missing), out("pic.png", LinkTo::File { rel: "pic.png".into() }), out("nothing.png", LinkTo::Missing)]);
+    let tag = |tag: &str, count| TagCount { tag: tag.into(), count };
+    assert_eq!(run.app.tags(), [tag("#größe", 1), tag("#idea", 2), tag("#tag", 1)]);
+    // the notes of a tag: by the property (no line writes it) and by the text; a tag that
+    // only begins alike is another one
+    let hit = |rel: &str, name: &str, lines: &[(u32, &str)]| SearchHit { rel: rel.into(), name: name.into(), lines: lines.iter().map(|(line, text)| SearchLine { line: *line, text: text.to_string() }).collect() };
+    assert_eq!(run.app.tagged("#IDEA".into()), [hit("Note.md", "Note", &[]), hit("Other.md", "Other", &[(2, "#Idea")])]);
+    assert_eq!((run.app.tagged("#ide".into()), run.app.mentions("Nothing.md".into())), (vec![], vec![]));
+    // where lines begin that an editor holds, behind an astral character
+    assert_eq!(live_at(NOTE.into(), LiveEdit { start: 7, count: 1 }), NOTE.split('\n').take(7).map(|l| l.encode_utf16().count() as u32 + 1).sum::<u32>());
     // as it is typed into: the same note, the notes that link to it not looked for
     assert_eq!(run.app.note_typed("Note.md".into()), Some(Note { backlinks: vec![], ..note }));
     run.end();

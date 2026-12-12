@@ -404,6 +404,11 @@ RustBuffer uniffi_notes_ios_fn_method_notesapp_graph_step(uint64_t ptr, uint32_t
 RustBuffer uniffi_notes_ios_fn_method_notesapp_key(uint64_t ptr, RustBuffer text, uint32_t cursor, RustBuffer key, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_MENTIONS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_MENTIONS
+RustBuffer uniffi_notes_ios_fn_method_notesapp_mentions(uint64_t ptr, RustBuffer rel, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_MOVE_TARGETS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_MOVE_TARGETS
 RustBuffer uniffi_notes_ios_fn_method_notesapp_move_targets(uint64_t ptr, RustBuffer from, RustBuffer query, RustCallStatus *_Nonnull out_status
@@ -472,6 +477,16 @@ RustBuffer uniffi_notes_ios_fn_method_notesapp_source_marks(uint64_t ptr, RustBu
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TABS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TABS
 RustBuffer uniffi_notes_ios_fn_method_notesapp_tabs(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TAGGED
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TAGGED
+RustBuffer uniffi_notes_ios_fn_method_notesapp_tagged(uint64_t ptr, RustBuffer tag, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TAGS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TAGS
+RustBuffer uniffi_notes_ios_fn_method_notesapp_tags(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_TAKE
@@ -571,6 +586,11 @@ uint32_t uniffi_notes_ios_fn_func_find_step(uint32_t current, uint32_t count, in
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_APPEND
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_APPEND
 RustBuffer uniffi_notes_ios_fn_func_live_append(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_AT
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_AT
+uint32_t uniffi_notes_ios_fn_func_live_at(RustBuffer text, RustBuffer edit, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_BELOW
@@ -949,6 +969,12 @@ uint16_t uniffi_notes_ios_checksum_func_live_append(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_AT
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_AT
+uint16_t uniffi_notes_ios_checksum_func_live_at(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_BELOW
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_BELOW
 uint16_t uniffi_notes_ios_checksum_func_live_below(void
@@ -1165,6 +1191,12 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_key(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_MENTIONS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_MENTIONS
+uint16_t uniffi_notes_ios_checksum_method_notesapp_mentions(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_MOVE_TARGETS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_MOVE_TARGETS
 uint16_t uniffi_notes_ios_checksum_method_notesapp_move_targets(void
@@ -1246,6 +1278,18 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_source_marks(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TABS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TABS
 uint16_t uniffi_notes_ios_checksum_method_notesapp_tabs(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TAGGED
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TAGGED
+uint16_t uniffi_notes_ios_checksum_method_notesapp_tagged(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TAGS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_TAGS
+uint16_t uniffi_notes_ios_checksum_method_notesapp_tags(void
     
 );
 #endif

@@ -4,9 +4,10 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: the shell of the app and a note in its three views stand (A1 to A4 of the
-> plan: Reading view, Source mode, Live Preview with the properties editor); what a file
-> that is no note shows does not yet.**
+> **Status: the shell of the app, a note in its three views, and the search and the
+> inspector stand (A1 to A5 of the plan: Reading view, Source mode, Live Preview with the
+> properties editor; search, backlinks, outgoing links, tags, outline, file recovery,
+> templates, the note composer); what a file that is no note shows does not yet.**
 > The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
 > tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
 > with the way back and forward, the command palette, the quick switcher and the settings,
@@ -34,22 +35,22 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | --- | --- | --- |
 | A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
 | A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a page with the name of the tab, until its phase (A6 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
-| Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | not there yet: the inspector comes with A5 and A6 |
-| Search in all files | left sidebar | not there yet (A5) |
+| Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); Git comes with A6 |
+| Search in all files | left sidebar | a sheet (A5, below) |
 | Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed. No clone yet (A6) |
 | Vault preferences of a vault that is not open | in the vault manager | the folders of the open vault only, in the settings |
 | File tree | drag and drop to move | a long press opens the menu of one row (open in new tab, bookmark, rename, move, delete; new note and new folder in a folder); **Move file to…** lists the folders to choose from. No drag and drop (A11) |
 | Git colours in the file tree | shown | the core tells them, the tree does not show them yet (A6) |
 | Bookmarks | a panel of the left sidebar | a section above the file tree; a swipe removes one |
 | Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered yet (A11) |
-| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**, for a note **Add file property**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. Not listed until their phase: search, templates, the note composer, file recovery, add property, copy URL (A5, A11), and what asks for something first in git (A6). No keys are listed (A11) |
+| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**, for a note **Add file property**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. With A5 **Search in all files**, and for a note **Toggle right sidebar** (the inspector), **Insert template**, **Note composer: Merge current file with another file…**, **File recovery: Open saved snapshots** and, while it is edited, **Note composer: Extract current selection**. Not listed until their phase: copy URL (A11), and what asks for something first in git (A6). No keys are listed (A11) |
 | Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended otherwise (committed, fetched, a sign-in or a name is needed) is not said yet, and there is nothing to answer with: A6 |
 | Quick switcher | Enter opens the first match or creates the note | the same with Return; a tap opens a match; each file with its path below its name |
 | Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent; git comes with A6. A folder is kept as it is typed |
 | Readable line length | a column of a readable width | the same, as a fixed width |
 | Errors | a message in the window | an alert, one at a time. The message about a save that failed goes by itself once the file is written |
 | A file changed on disk and here | a dialog: **Reload** or **Overwrite** | an alert with the same two answers and the core's words |
-| Keys | hotkeys for everything, set by the user | with a keyboard attached `⌘O` (quick switcher), `⌘P` (command palette) and the keys of the editor (below); the rest with A11 |
+| Keys | hotkeys for everything, set by the user | with a keyboard attached `⇧⌘F` (search), `⌘O` (quick switcher), `⌘P` (command palette) and the keys of the editor (below); the rest with A11 |
 | Where the app starts | the tabs of the last session | the same; on an iPhone in the file that was shown, with the file tree one step back |
 | Quitting with unsaved work | asked | never asked: everything is saved when the app leaves the foreground (the notes, the tabs, the settings) |
 
@@ -67,7 +68,7 @@ appearance.
 | Properties | the lines of the front matter in a box, to read | the same; they are edited in Live Preview (below) |
 | Folding | an arrow left of a heading or list item, shown when the pointer is over it | the arrow stands behind the heading or item, always. **Fold all** and **Unfold all** are in the palette and show the note from its top (the scroll view is made anew: without that the lazy layout of SwiftUI does not come to an end at the next scroll); **Fold More** and **Fold Less** are not there |
 | A link to a note, a Markdown link to a file of the vault | followed on a click; a preview of the page while the pointer rests on it | followed on a tap; no preview (A11) |
-| A tag | a click searches for it | drawn as a tag; a tap does nothing until there is a search (A5) |
+| A tag | a click searches for the text `#tag` | a tap lists the notes that carry the tag (A5, below) |
 | A footnote | its text is shown while the pointer rests on its number | a tap on its number shows its text in a message, as it is written (its Markdown is not drawn) |
 | Math | drawn as text (`mathtext`) | the same |
 | A table | columns share the width of the note, cells wrap | columns as wide as their text; a table wider than the note scrolls sideways |
@@ -79,7 +80,7 @@ appearance.
 | An embedded base, a ```` ```base ```` block | the base, in place | the name of the file, to open, and the source of the block: A8 |
 | An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file, to open: A7 |
 | Backlinks in document | a setting; off at first | always shown below the note: the notes that link here, each with up to three of its lines |
-| Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. The panel comes with A5 |
+| Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. In every view: the inspector (A5) |
 | An embed of a section of the note itself (`![[#Heading]]`, `![[#^block]]`) | "could not be found" | the section, in place |
 | A footnote written in place twice with the same text (`^[same]`) | both carry the number of the first | the same: the core finds one by its text |
 | Selecting and copying text | with the pointer | not in the reading view; in the editor |
@@ -105,7 +106,7 @@ key does, what is offered, what a command does and what is found are the core's
 | Find and replace | a bar above the note; Enter and Shift+Enter step | a bar above the keyboard; Return and the arrows step. The hits are marked, the one it is at is selected |
 | Keys | `Ctrl+B`, `Ctrl+I`, `Ctrl+/`, `Ctrl+K`, `Ctrl+L`, `Ctrl+F`, `Ctrl+Alt+F` (`Ctrl+H`) | the same with `⌘` (`⌥⌘F` to replace), while the cursor is in the text |
 | Smart quotes, dashes, text replacement | the settings | the same settings; the system's own smart punctuation is switched off in the editor |
-| A line a search or the outline leads to (`ShowLine`) | scrolled to | the reading view scrolls there, the editors do not yet (A5) |
+| A line a search or the outline leads to (`ShowLine`) | the tab goes over to Live Preview, which scrolls there (the core's `line_into`) | the same: the tab shows the note in Live Preview, scrolled to the line. Source mode itself never scrolls to a line |
 | Speech, spell check | the system's speech; none | the system's spell check and autocorrection, as the keyboard is set |
 
 ### Live Preview (A4)
@@ -119,7 +120,7 @@ key at their edge does and how the editor grows over the blocks beside it are th
 | --- | --- | --- |
 | Opening a block | a click; the cursor at the text that was clicked | a tap; the cursor at the text that was tapped, behind the marks of the Markdown. Where the tap hit is measured in the fonts and the width the text is drawn in; in a paragraph of several rows it may land a character beside. A tap on a table, a picture, a rule or beside the text opens the block with the cursor at its end |
 | Leaving a block | a click anywhere else; the editor loses the keyboard | a tap on another block opens that one; **Done** in the bar of the editor, a tap on the linked mentions or Escape leaves it (on an iPhone also a tap beside the text; on an iPad that tap goes to the block beside it). Putting the keyboard away (drag the note down) leaves the block open as Markdown |
-| A link, a tag, a task, a fold arrow | do what they say | a link, a task and a fold arrow do what they say; a tap on a tag opens the block (no search yet: A5) |
+| A link, a tag, a task, a fold arrow | do what they say | the same; a tag lists its notes (A5, below) |
 | An embed | a click opens its line; an embedded base on a double click | a picture and a note shown in place open their line on a tap, as does a ```` ```base ```` block. The first page of a PDF, a sound and the name of any other embedded file are buttons that open or play the file: their line is reached with the arrows, or in Source mode |
 | Arrow keys at the edge of a block | into the block beside; `Ctrl+↑` `Ctrl+↓` to the first and last line | the same with a keyboard attached (`⌘↑` `⌘↓`). Up and down keep the cursor as far right as it was, for one step |
 | A selection over several blocks | `Shift` with an arrow at the edge, dragging the pointer, `Ctrl+A` | `⇧` with an arrow at the edge (keyboard attached), and **Select All** of the text menu or `⌘A` for the whole note. Not by dragging: the handles of a selection end at the text of the open block |
@@ -129,16 +130,38 @@ key at their edge does and how the editor grows over the blocks beside it are th
 | Undo and redo | the editor's, of the block | the same: of the lines that are open. Forgotten when another block is opened, when the editor grows over a block, and when the note is read again |
 | Format and Insert | on the open block | the same: the bar is there while a block is open. **Insert: Footnote** puts the line of the footnote below the block, not at the end of the note |
 | Find and replace | through the whole note | through the lines of the open block only, and not at all while no block is open: to look through the whole note, switch to Source mode |
-| A line a search or the outline leads to | scrolled to, opened | not scrolled to in Live Preview yet (A5) |
+| A line a search or the outline leads to | scrolled to, opened | scrolled to; a block that was open is left, the block of the line is not opened. A line of the front matter is the properties |
 | Properties editor | a row for each: tags and lists as chips, a date picker, a link to the daily note of a date, **+ Add property** | a row for each: a line of text (a list or tags as its items between commas; a date typed as `YYYY-MM-DD`, refused with the core's words where it is none), a switch for a checkbox, what the editor has no form for as it is written. The name of a property opens a menu with its types and **Remove property**; **+ Add property** below them, **Add file property** in the palette. No chips, no date picker, no link to the daily note |
 | Typing in a long note | the block's lines alone change | the same for what is drawn, but the app asks the core for the whole note again after each keystroke (without its backlinks, which are not read for it): not measured in a long note (A12) |
+
+### Search and the inspector (A5)
+
+For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#search-and-the-inspector).
+What is found, what links where, what a template fills in, what a snapshot holds and what
+the composer moves are the core's, as in the window.
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| Search in all files | a panel of the left sidebar; each note with its first three matching lines | a sheet over the app (the button with the magnifying glass over lines, `⇧⌘F`, the palette); each note with every matching line and its number. A line opens the note at that line, the name opens the note. The core is asked off the main thread, a moment after the last keystroke; what was searched for is kept until the app ends |
+| Right sidebar | one view at a time: backlinks, outgoing links, tags, outline (and agent, Git, history) | the inspector: one list with all of them below each other, and the properties. iPad: a column beside the file (it lies over a narrow file, which is dimmed then, as the system does it). iPhone: a sheet, which goes when a row is taken |
+| Unlinked mentions | listed, to open | the same. No "link it": the core has none either |
+| Outgoing link to a folder | reveals the folder in the file list | named, with "is a folder"; a tap does nothing |
+| Properties in the sidebar | none (they are above the note) | listed to read, with **+ Add property**; edited in Live Preview |
+| Tags | the tags of the vault with their counts; a click searches for the text `#tag`, which misses a tag that stands in the `tags` property alone and finds `#tagging` too | the tags and their counts in the inspector. A tap there, or on a tag in a note, lists the notes that carry the tag, in their text or their properties, with the lines that write it: what the count counts. The tags of the note itself are among its properties and in its text |
+| The inspector while a note is typed into | drawn anew each frame | asked of the core again when it is opened, and while it is in sight after each save of what was typed (a moment after the last keystroke) |
+| Unlinked mentions, when they are looked for | while their view is shown | while the inspector is in sight, off the main thread; not when a note is merely shown |
+| File recovery | every note that has snapshots, also deleted ones; the text of a snapshot, what changed against the note, **Restore**, **Copy to clipboard** | the snapshots of the note shown (**File recovery: Open saved snapshots**): its text, **Restore**. No list of all notes, so a deleted note is not restored here; no comparison; the text is not selectable to copy |
+| Insert template | at the line of the cursor, else at the end | the same: the line of the cursor in Source mode once the cursor was put into the text, or in the open block of Live Preview; else the end |
+| Daily, unique, random note | palette, ribbon | palette |
+| Note composer | palette, the menu of the note; extract moves the selection | palette. Extract takes what is selected in the editor (Source mode, or the open block of Live Preview); with nothing selected it does nothing. After it the note is shown, not the selection of the new link |
+| Merge | a picker of the notes | the same, without the note itself |
 
 ### The layer under the app (`crates/notes-ios`)
 
 What the Swift code can ask of the core so far, tested on the host: vaults (create, switch,
 forget), the file tree, tabs, back and forward, bookmarks, the command palette, the pickers
 of the quick switcher, search, a note as blocks and spans with its properties, outline,
-tags, backlinks and folds, the editing aids (lists on Enter, indent, typing fixes, `[[`, tag
+tags, backlinks, outgoing links and folds, its unlinked mentions, the tags of the vault with their counts and the notes of a tag, the editing aids (lists on Enter, indent, typing fixes, `[[`, tag
 and slash completion, Format and Insert and the list of the editor's commands), file recovery, conflicts, the preferences; the
 documents: a canvas with every operation of the window's and what a touch hits, a base in
 its five layouts with views, options, filters, summaries, cells, undo and redo and its rows
@@ -179,7 +202,6 @@ and a `qoi`, `pnm` or SVG picture as pixels. Where this differs from the window 
 | An SVG that is gzip-compressed inside a `.svg` file | drawn | not shown: nothing bounds what it unpacks to |
 | A web page saved in the vault (`html`) | the page, in the web viewer | its source, as text |
 | Completion while typing | links after `[[`, slash commands after `/` | the same, and a tag after `#` |
-| Outgoing links, unlinked mentions | in the right sidebar | the core has both; a note as the app gets it carries its backlinks only (A5) |
 | A note inside another | read from its file | as the vault holds it: what was typed into it and is not saved yet is shown too |
 
 ## Planned

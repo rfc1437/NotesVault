@@ -5,6 +5,8 @@ import SwiftUI
 struct Pick: View {
     let title: String
     let prompt: String
+    /// what is said where there is nothing to list at all
+    var empty: String?
     /// the rows for what is typed: the name shown, what tells it from another of that
     /// name (a file's path; may be empty), and what taking it does
     let rows: (String) -> [(name: String, detail: String, take: () -> Void)]
@@ -29,6 +31,11 @@ struct Pick: View {
                 }
                 .tint(.primary)
                     .accessibilityIdentifier("pick-\(row.name)")
+            }
+            .overlay {
+                if let empty, found.isEmpty, query.isEmpty {
+                    ContentUnavailableView(empty, systemImage: "doc")
+                }
             }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
             .textInputAutocapitalization(.never)

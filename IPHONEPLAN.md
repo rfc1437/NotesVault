@@ -174,13 +174,15 @@ tr(text)                                    // A1: every word the app shows, by 
 app.vaults() / app.tree() / app.toggle_folder(rel) / app.tabs() / app.bookmarks()
                                             // A1: `vaults` also lists the folders of Documents that are no vault yet
                                             // (`VaultRow.known`); a bookmark is a name and a file
-app.palette(query) / app.candidates(pool, query) / app.search(query)
+app.palette(query) / app.candidates(pool, query) / app.search(query) / app.tags() / app.tagged(tag)
                                             // A1: a row of the palette runs a command (`PaletteAct::Run`) or is the
                                             // app's own to show (`PaletteAct::Ask`: switcher, settings, vaults, rename,
                                             // move, trash, under the window's names)
 app.move_targets(from, query)               // A1: the folders a file can go into (`command::move_targets`)
-app.note(rel) -> Note { text, mode, blocks, properties, foldable, folds, outline, tags, backlinks }
+app.note(rel) -> Note { text, mode, blocks, properties, foldable, folds, outline, tags, backlinks, outgoing }
 app.note_typed(rel) -> Note                          // A4: the same without backlinks, asked after each keystroke
+app.mentions(rel) -> [Candidate]                     // A5: the notes that name it unlinked; reads every note, so asked
+                                                     // by the inspector alone, off the main actor
 app.note_embed(rel, fragment?) -> NoteEmbed { title, blocks }?    // A2: a note shown inside another, or its section
 app.source_marks(text) / app.toggle_fold(rel, line) / app.fold_all(rel, folded)
 app.conflicts() / app.answer_conflict(rel, reload) / app.snapshots(rel) / app.snapshot_text(rel, id)
@@ -220,6 +222,7 @@ mermaid_chart(source) -> MermaidChart? ; mermaid_layout(source, sizes) -> Mermai
                                             // labels of the chart, in the order of its nodes, and hands the sizes back
 live_block(text, line) / live_typed(text, edit, buf, gone) / live_follow(edit, buf, old, text)   // R5, on the note's text,
 live_step(text, edit, to, folds) / live_grow(text, edit, up, down, all, folds)              // lines by number, UTF-16
+live_at(text, edit) -> where the editor's lines begin in the note (A5: a selection in them, for `Extract`)
 live_below(text) / live_append(text) / live_edge(buf, cursor) ; find(text, query) / find_step / find_replace
 live_tap(places, lens, span, into, start, end) -> cursor    // A4: a tap becomes a cursor through `Block.places`
                                             // (where in the note's text each span of a drawn block is written): the
@@ -664,7 +667,52 @@ avoidance and scroll position while a block changes height. Done. What it settle
 
 **A5. Search and the inspector.** Full-text search (`OpenAt`), backlinks, unlinked
 mentions, outgoing links, tags, outline, properties; file recovery; templates; daily,
-unique and random notes; note composer.
+unique and random notes; note composer. Done. What it settled:
+
+- *The search* is a sheet (`Search`, `apple/Sources/App/Inspect.swift`) with the system's
+  search field over a `List`. `NotesApp.search` waits for the core's thread, so it is
+  called in a detached task, a moment after the last keystroke, and what it found is
+  shown on the main actor; a search that was overtaken is dropped. What is searched for
+  is the store's (`Workspace.query`).
+- *A tag* in drawn text is a link of the app's own (`Tap.tag`), as a wiki link is: it
+  works in the reading view and in Live Preview alike. It lists the notes that carry the
+  tag (`NotesApp::tagged`, in the sheet of the search without its field), as a tag of the
+  inspector does: the core's search knows no tags, and a search for the text `#tag`, which
+  the window makes, misses a tag in the properties and finds `#tagging`.
+- *The inspector* (`Inspector`) is one `List`: linked and unlinked mentions, outgoing
+  links, outline, properties, the tags of the vault. On an iPad it is the system's
+  `.inspector` column of the detail; on an iPhone a sheet of the shell's
+  (`Sheet.inspector`), not the sheet `.inspector` makes of itself there: a sheet over a
+  sheet of another view was not to be had (A1, "one presentation at a time"). A row that
+  leads somewhere goes through `Workspace.leave`, which closes the sheet first where
+  there is one. In portrait, with the file tree in sight, the system lays the column over
+  the file and dims it.
+  What it lists of the note is asked again when it is opened and, while it is in sight,
+  after each save of what was typed (`Effect.noteSaved`): typing into the source asks the
+  core for nothing. The unlinked mentions are asked for by the inspector itself, in a
+  detached task (`NotesApp::mentions`): the core reads every note for them.
+- *Added to the layer:* `NotesApp::mentions` (`Vault::unlinked_mentions`), `Note.outgoing`
+  (`Vault::outgoing`, with what each link leads to), `NotesApp::tags` (`Vault::tags`),
+  `NotesApp::tagged`, `live_at`,
+  and the rows of the palette under the window's names: **Search in all files**,
+  **Toggle right sidebar**, **Insert template**, the two of the note composer, **File
+  recovery: Open saved snapshots** (`Ask`). The core needed nothing new; it has no
+  "link it" for an unlinked mention, so there is none.
+- *`ShowLine` in the editors:* Live Preview leaves the open block and scrolls to the
+  block of the line (the properties, for a line of the front matter). Source mode has
+  nothing to do: the core shows a line in Live Preview where the tab was in Source mode
+  (`Core::line_into`), in the window as here.
+- *File recovery* lists the snapshots of the note shown, shows one and puts it back
+  (`Recovery`). The list of all notes with snapshots, deleted ones among them, is not
+  exported by the layer: IPHONEGAP.md.
+- *Templates, merge:* the picker of A1 (`Pick`) over `Pool::Templates` and `Pool::Notes`.
+  A template goes in at the line of the cursor (`Workspace.cursorLine`), else at the end.
+- *Extract* takes the selection of the editor; in Live Preview that is counted from
+  where the first of the open lines begins in the note (`live_at`), not from the block
+  that line is read as by now.
+- *Tests:* `InspectTests`. A key with ⌘ that arrives without it is typed over a
+  selection: the test takes that back and selects again. The file tree is a lazy list:
+  a row far down is not there for a test while the keyboard is up.
 
 **A6. Git.** Colours in the tree, the Git panel, commit and identity, init, remote, clone
 (with the sign-in sheet), fetch, pull, push with progress and cancel (inside a background
@@ -715,6 +763,9 @@ show. The list, added to by the phases before:
   autocorrection and Return inside a list; typing in a note of a megabyte; VoiceOver over
   the bar and the offered rows; the largest text sizes; a keyboard attached: the keys of
   the editor, the arrows through what is offered, the ⌘ overlay;
+- search and the inspector (A5): the search in a large
+  vault while typing; the inspector beside the note in both orientations of an iPad and
+  in Split View; VoiceOver over the search results and the inspector;
 - Live Preview (A4): the cursor kept in sight above the screen keyboard of a device, in
   both orientations and with the iPad's floating and split keyboards; the keyboard drawn
   down by scrolling; a tap into a paragraph of several rows, a heading and a list item at

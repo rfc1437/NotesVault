@@ -21,8 +21,7 @@ struct NotesVaultApp: App {
 
 /// The shell of the app: the file tree beside what the tab shows (on an iPhone the tree,
 /// and the tab pushed over it), and what is shown over both: sheets, questions, messages.
-/// The inspector (backlinks, outline, tags, properties, git) comes beside them with A5 and
-/// A6 of IPHONEPLAN.md.
+/// The inspector (`Inspector`) is beside the file where there is room, and a sheet else.
 struct Shell: View {
     @Bindable var store: Workspace
     @State private var visibility = NavigationSplitViewVisibility.all
@@ -60,6 +59,7 @@ struct Shell: View {
             Detail(store: store, stacked: stacked)
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: stacked, initial: true) { _, stacked in store.stacked = stacked }
         // (another language: every word is asked for again)
         .id(store.prefs.language)
         .sheet(item: $store.sheet, onDismiss: store.dismissed) { sheet in
@@ -91,6 +91,33 @@ struct Shell: View {
                         (heading.text, "", { store.leave { store.run(.openAt(rel: store.note?.rel ?? "", line: heading.line, newTab: false)) } })
                     }
                 }
+            case .search: Search(store: store)
+            case .tagged(let tag): Search(store: store, tag: tag)
+            case .inspector:
+                NavigationStack {
+                    Inspector(store: store)
+                        .navigationTitle(store.tab?.title ?? "")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(tr("Done")) { store.sheet = nil }
+                                    .accessibilityIdentifier("inspector-done")
+                            }
+                        }
+                }
+            case .templates:
+                Pick(title: tr("Insert template"), prompt: tr("Templates"), empty: tr("No templates in folder “{}” — add notes there.").replacingOccurrences(of: "{}", with: store.prefs.templateFolder)) { query in
+                    store.app.candidates(pool: .templates, query: query).map { file in
+                        (file.name, file.rel, { store.leave { store.run(.insertTemplate(template: file.rel, at: store.cursorLine)) } })
+                    }
+                }
+            case .merge:
+                Pick(title: tr("Merge the current file into…"), prompt: tr("Find or create a note…")) { query in
+                    store.app.candidates(pool: .notes, query: query).filter { $0.rel != store.tab?.rel }.map { file in
+                        (file.name, file.rel, { store.leave { store.run(.mergeInto(target: file.rel)) } })
+                    }
+                }
+            case .recovery(let rel): Recovery(store: store, rel: rel)
             case .move(let rel):
                 Pick(title: tr("Move file to…"), prompt: tr("Folder")) { query in
                     store.app.moveTargets(from: rel, query: query).map { folder in
@@ -271,11 +298,16 @@ struct TreeLine: View {
     }
 }
 
-/// The quick switcher and the command palette: ⌘O and ⌘P on a keyboard.
+/// The search, the quick switcher and the command palette: ⇧⌘F, ⌘O and ⌘P on a keyboard.
 struct Finders: View {
     let store: Workspace
 
     var body: some View {
+        Button { store.sheet = .search } label: {
+            Label(tr("Search in all files"), systemImage: "text.magnifyingglass")
+        }
+        .keyboardShortcut("f", modifiers: [.command, .shift])
+        .accessibilityIdentifier("search")
         Button { store.sheet = .switcher } label: {
             Label(tr("Quick switcher"), systemImage: "magnifyingglass")
         }
@@ -318,6 +350,11 @@ struct Detail: View {
         }
         .navigationTitle(store.tab?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
+        // (beside the file where there is room; over it, a sheet of the shell's)
+        .inspector(isPresented: Binding(get: { store.inspecting && !stacked }, set: { store.inspecting = $0 })) {
+            Inspector(store: store)
+                .inspectorColumnWidth(min: 240, ideal: 300, max: 380)
+        }
         .toolbar {
             if store.vault != nil {
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -352,6 +389,10 @@ struct Detail: View {
                             .accessibilityAddTraits(source ? .isSelected : [])
                             .accessibilityIdentifier("source")
                         }
+                        Button { store.inspect() } label: {
+                            Label(tr("Toggle right sidebar"), systemImage: "sidebar.right")
+                        }
+                        .accessibilityIdentifier("inspector-toggle")
                     }
                     let marked = store.bookmarks.contains { $0.rel == store.tab?.rel }
                     Button { store.run(.toggleBookmark(rel: nil)) } label: {

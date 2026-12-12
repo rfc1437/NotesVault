@@ -845,6 +845,12 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func key(text: String, cursor: UInt32, key: Key)  -> Edited?
     
     /**
+     * The notes that name the note at `rel` without linking to it. Every note of the
+     * vault is read for it: asked for where it is shown, off the main thread.
+     */
+    func mentions(rel: String)  -> [Candidate]
+    
+    /**
      * The folders the file or folder `from` can be moved into, for what was typed: not
      * the one it is in, nor itself or what is inside it.
      */
@@ -926,6 +932,17 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
      * The tabs of the open vault.
      */
     func tabs()  -> Tabs
+    
+    /**
+     * The notes that carry the tag `tag` (`#tag`), in their properties or their text,
+     * each with its lines that write it.
+     */
+    func tagged(tag: String)  -> [SearchHit]
+    
+    /**
+     * Every tag of the vault with the number of notes that carry it (`tagged` lists them).
+     */
+    func tags()  -> [TagCount]
     
     /**
      * Take entry `index` of what `offer` lists for this text and cursor.
@@ -1446,6 +1463,20 @@ open func key(text: String, cursor: UInt32, key: Key) -> Edited?  {
 }
     
     /**
+     * The notes that name the note at `rel` without linking to it. Every note of the
+     * vault is read for it: asked for where it is shown, off the main thread.
+     */
+open func mentions(rel: String) -> [Candidate]  {
+    return try!  FfiConverterSequenceTypeCandidate.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_mentions(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The folders the file or folder `from` can be moved into, for what was typed: not
      * the one it is in, nor itself or what is inside it.
      */
@@ -1637,6 +1668,32 @@ open func tabs() -> Tabs  {
     return try!  FfiConverterTypeTabs_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_notes_ios_fn_method_notesapp_tabs(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The notes that carry the tag `tag` (`#tag`), in their properties or their text,
+     * each with its lines that write it.
+     */
+open func tagged(tag: String) -> [SearchHit]  {
+    return try!  FfiConverterSequenceTypeSearchHit.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_tagged(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(tag),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Every tag of the vault with the number of notes that carry it (`tagged` lists them).
+     */
+open func tags() -> [TagCount]  {
+    return try!  FfiConverterSequenceTypeTagCount.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_tags(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -6523,6 +6580,10 @@ public struct Note: Equatable, Hashable {
      */
     public var tags: [String]
     public var backlinks: [Backlink]
+    /**
+     * its links, each once, in the order it writes them (`Vault::outgoing`)
+     */
+    public var outgoing: [Outgoing]
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -6541,7 +6602,10 @@ public struct Note: Equatable, Hashable {
          */folds: [Fold], outline: [Heading], 
         /**
          * its tags as `#tag`: from the properties, then from the body
-         */tags: [String], backlinks: [Backlink]) {
+         */tags: [String], backlinks: [Backlink], 
+        /**
+         * its links, each once, in the order it writes them (`Vault::outgoing`)
+         */outgoing: [Outgoing]) {
         self.rel = rel
         self.name = name
         self.text = text
@@ -6553,6 +6617,7 @@ public struct Note: Equatable, Hashable {
         self.outline = outline
         self.tags = tags
         self.backlinks = backlinks
+        self.outgoing = outgoing
     }
 
     
@@ -6581,7 +6646,8 @@ public struct FfiConverterTypeNote: FfiConverterRustBuffer {
                 folds: FfiConverterSequenceTypeFold.read(from: &buf), 
                 outline: FfiConverterSequenceTypeHeading.read(from: &buf), 
                 tags: FfiConverterSequenceString.read(from: &buf), 
-                backlinks: FfiConverterSequenceTypeBacklink.read(from: &buf)
+                backlinks: FfiConverterSequenceTypeBacklink.read(from: &buf), 
+                outgoing: FfiConverterSequenceTypeOutgoing.read(from: &buf)
         )
     }
 
@@ -6597,6 +6663,7 @@ public struct FfiConverterTypeNote: FfiConverterRustBuffer {
         FfiConverterSequenceTypeHeading.write(value.outline, into: &buf)
         FfiConverterSequenceString.write(value.tags, into: &buf)
         FfiConverterSequenceTypeBacklink.write(value.backlinks, into: &buf)
+        FfiConverterSequenceTypeOutgoing.write(value.outgoing, into: &buf)
     }
 }
 
@@ -6767,6 +6834,63 @@ public func FfiConverterTypeOffer_lift(_ buf: RustBuffer) throws -> Offer {
 #endif
 public func FfiConverterTypeOffer_lower(_ value: Offer) -> RustBuffer {
     return FfiConverterTypeOffer.lower(value)
+}
+
+
+/**
+ * A link of a note, as it is written, and what it leads to.
+ */
+public struct Outgoing: Equatable, Hashable {
+    public var link: String
+    public var to: LinkTo
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(link: String, to: LinkTo) {
+        self.link = link
+        self.to = to
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Outgoing: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeOutgoing: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Outgoing {
+        return
+            try Outgoing(
+                link: FfiConverterString.read(from: &buf), 
+                to: FfiConverterTypeLinkTo.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Outgoing, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.link, into: &buf)
+        FfiConverterTypeLinkTo.write(value.to, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOutgoing_lift(_ buf: RustBuffer) throws -> Outgoing {
+    return try FfiConverterTypeOutgoing.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeOutgoing_lower(_ value: Outgoing) -> RustBuffer {
+    return FfiConverterTypeOutgoing.lower(value)
 }
 
 
@@ -7719,6 +7843,63 @@ public func FfiConverterTypeTabs_lower(_ value: Tabs) -> RustBuffer {
 
 
 /**
+ * A tag of the vault, as `#tag` in lower case, and how many notes carry it.
+ */
+public struct TagCount: Equatable, Hashable {
+    public var tag: String
+    public var count: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(tag: String, count: UInt32) {
+        self.tag = tag
+        self.count = count
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TagCount: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTagCount: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TagCount {
+        return
+            try TagCount(
+                tag: FfiConverterString.read(from: &buf), 
+                count: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TagCount, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.tag, into: &buf)
+        FfiConverterUInt32.write(value.count, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTagCount_lift(_ buf: RustBuffer) throws -> TagCount {
+    return try FfiConverterTypeTagCount.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTagCount_lower(_ value: TagCount) -> RustBuffer {
+    return FfiConverterTypeTagCount.lower(value)
+}
+
+
+/**
  * A text or data file as it is shown.
  */
 public struct TextDoc: Equatable, Hashable {
@@ -8303,6 +8484,31 @@ public enum Ask: Equatable, Hashable {
      * the name of a property to add to the note shown (`Command::AddProperty`)
      */
     case addProperty
+    /**
+     * the search in all files (`NotesApp::search`, `Command::OpenAt`)
+     */
+    case search
+    /**
+     * what is beside the note shown: the notes that link to it and name it, its links,
+     * the tags, its headings and properties (`Note`, `NotesApp::mentions`, `NotesApp::tags`)
+     */
+    case inspector
+    /**
+     * a template for the note shown (`Pool::Templates`, `Command::InsertTemplate`)
+     */
+    case template
+    /**
+     * the note the file shown is merged into (`Pool::Notes`, `Command::MergeInto`)
+     */
+    case merge
+    /**
+     * what is selected in the editor becomes a note of its own (`Command::Extract`)
+     */
+    case extract
+    /**
+     * the snapshots of the note shown (`NotesApp::snapshots`, `Command::RestoreSnapshot`)
+     */
+    case recovery
 
 
 
@@ -8343,6 +8549,18 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         case 9: return .unfoldAll
         
         case 10: return .addProperty
+        
+        case 11: return .search
+        
+        case 12: return .inspector
+        
+        case 13: return .template
+        
+        case 14: return .merge
+        
+        case 15: return .extract
+        
+        case 16: return .recovery
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8390,6 +8608,30 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .addProperty:
             writeInt(&buf, Int32(10))
+        
+        
+        case .search:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .inspector:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .template:
+            writeInt(&buf, Int32(13))
+        
+        
+        case .merge:
+            writeInt(&buf, Int32(14))
+        
+        
+        case .extract:
+            writeInt(&buf, Int32(15))
+        
+        
+        case .recovery:
+            writeInt(&buf, Int32(16))
         
         }
     }
@@ -13282,6 +13524,94 @@ public func FfiConverterTypeLineOp_lower(_ value: LineOp) -> RustBuffer {
 
 
 /**
+ * What a link of a note leads to (`notes_core::vault::LinkTo`).
+ */
+
+public enum LinkTo: Equatable, Hashable {
+    
+    /**
+     * this file (`Command::Open`)
+     */
+    case file(rel: String
+    )
+    /**
+     * a folder: nothing to show
+     */
+    case folder
+    /**
+     * no file yet: following the link makes the note (`Command::OpenLink`)
+     */
+    case missing
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension LinkTo: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLinkTo: FfiConverterRustBuffer {
+    typealias SwiftType = LinkTo
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LinkTo {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .file(rel: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 2: return .folder
+        
+        case 3: return .missing
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: LinkTo, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .file(rel):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(rel, into: &buf)
+            
+        
+        case .folder:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .missing:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkTo_lift(_ buf: RustBuffer) throws -> LinkTo {
+    return try FfiConverterTypeLinkTo.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLinkTo_lower(_ value: LinkTo) -> RustBuffer {
+    return FfiConverterTypeLinkTo.lower(value)
+}
+
+
+
+/**
  * What a list item begins with.
  */
 
@@ -17020,6 +17350,31 @@ fileprivate struct FfiConverterSequenceTypeMermaidNode: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeOutgoing: FfiConverterRustBuffer {
+    typealias SwiftType = [Outgoing]
+
+    public static func write(_ value: [Outgoing], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeOutgoing.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Outgoing] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Outgoing]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeOutgoing.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePaletteRow: FfiConverterRustBuffer {
     typealias SwiftType = [PaletteRow]
 
@@ -17262,6 +17617,31 @@ fileprivate struct FfiConverterSequenceTypeTabRow: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTabRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeTagCount: FfiConverterRustBuffer {
+    typealias SwiftType = [TagCount]
+
+    public static func write(_ value: [TagCount], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeTagCount.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [TagCount] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [TagCount]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeTagCount.read(from: &buf))
         }
         return seq
     }
@@ -17780,6 +18160,19 @@ public func liveAppend(text: String) -> LiveTyped  {
 })
 }
 /**
+ * Where the lines `edit` begin in the note `text`, in UTF-16 units: what a place in the
+ * editor's text is counted from, to be one in the note (`Command::Extract`).
+ */
+public func liveAt(text: String, edit: LiveEdit) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_at(
+        FfiConverterString.lower(text),
+        FfiConverterTypeLiveEdit_lower(edit),uniffiCallStatus
+    )
+})
+}
+/**
  * A tap below the text of the note `text`: its last line opens where that is blank.
  * None: a line is to be added first (`Command::InsertText` at the end).
  */
@@ -17980,6 +18373,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_live_append() != 35552) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_func_live_at() != 1006) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_func_live_below() != 41093) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -18088,6 +18484,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_key() != 12301) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_mentions() != 31154) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_move_targets() != 33100) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -18128,6 +18527,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_tabs() != 59674) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_tagged() != 18174) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_tags() != 8837) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_take() != 26992) {

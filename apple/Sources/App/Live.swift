@@ -58,6 +58,26 @@ struct Live: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            scroll
+                // (a search result, a heading: every block is drawn, and its block comes in sight)
+                .onChange(of: store.jump, initial: true) { _, jump in
+                    guard let jump, jump.rel == note.rel, let to = note.blocks.last(where: { $0.line <= jump.line }) else { return }
+                    store.jump = nil
+                    store.leaveBlock()
+                    // (the front matter is the row of the properties)
+                    var row = Int(to.line)
+                    if case .frontMatter = to.kind {
+                        row = -1
+                    }
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(row, anchor: .top)
+                    }
+                }
+        }
+    }
+
+    private var scroll: some View {
         ScrollView {
             Blocks {
                 ForEach(rows) { row in

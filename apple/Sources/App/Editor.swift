@@ -170,6 +170,8 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
     /// what was offered and closed: not offered again until another thing is typed
     @ObservationIgnored private var closed: Offer?
     @ObservationIgnored private var looking = false
+    /// the cursor was put into this text
+    @ObservationIgnored private var entered = false
     /// the change the text view is about to make is one typed character
     @ObservationIgnored private var typedOne = false
     /// the marks the text carries, moved along with what was typed since
@@ -204,7 +206,7 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
         view.delegate = self
         view.textStorage.delegate = self
         view.typingAttributes = base
-        (known, marks, dirty, offer, closed, finding, hits) = ("", [], nil, nil, nil, nil, [])
+        (known, marks, dirty, offer, closed, finding, hits, entered) = ("", [], nil, nil, nil, nil, [], false)
     }
 
     /// The core holds this text: shown where it is news (the note was read again, a command
@@ -270,6 +272,17 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
         let at = view.caretRect(for: atEnd ? selected.end : selected.start)
         let (top, bottom) = (view.caretRect(for: view.beginningOfDocument), view.caretRect(for: view.endOfDocument))
         return (view.selectedRange, at.midX, abs(at.midY - top.midY) < 1, abs(at.midY - bottom.midY) < 1)
+    }
+
+    /// What is selected in the text, in UTF-16 units of it; none where there is no text
+    /// view (a note that is read).
+    var selected: NSRange? { view?.selectedRange }
+
+    /// The line of the text the cursor is in, from 0; none where the text was never
+    /// edited: nothing says where in it the user is.
+    var line: Int? {
+        guard let view, entered else { return nil }
+        return (view.text as NSString).substring(to: view.selectedRange.location).reduce(0) { $1.isNewline ? $0 + 1 : $0 }
     }
 
     /// The keyboard goes.
@@ -372,6 +385,10 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         look()
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        entered = true
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {

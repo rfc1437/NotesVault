@@ -76,6 +76,11 @@ enum Tap {
         url("link", ["target": target])
     }
 
+    /// list the notes that carry this tag
+    static func tag(_ tag: String) -> URL? {
+        url("tag", ["tag": tag])
+    }
+
     /// show the text of a footnote
     static func footnote(_ number: String, _ text: String) -> URL? {
         url("footnote", ["number": number, "text": text])
@@ -100,6 +105,8 @@ extension Workspace {
         let value = { (name: String) in said.first { $0.name == name }?.value ?? "" }
         if url.host == "link" {
             run(.openLink(target: value("target")))
+        } else if url.host == "tag" {
+            tagged(value("tag"))
         } else {
             tell(Message(title: tr("Footnote") + " " + value("number"), detail: value("text")))
         }
@@ -146,6 +153,7 @@ func drawn(_ spans: [Span], font: Font = .body, done: Bool = false) -> Attribute
             piece.swiftUI.underlineStyle = .single
         case .tag(let tag):
             piece = AttributedString(tag)
+            piece.link = Tap.tag(tag)
             piece.swiftUI.foregroundColor = .accentColor
             piece.swiftUI.backgroundColor = .accentColor.opacity(0.15)
         case .math(_, let text):

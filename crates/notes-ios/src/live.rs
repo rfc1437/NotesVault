@@ -67,6 +67,13 @@ pub fn live_block(text: String, line: u32) -> LiveBlock {
     opened(&text, &lines, Edit::new(s, e - s))
 }
 
+/// Where the lines `edit` begin in the note `text`, in UTF-16 units: what a place in the
+/// editor's text is counted from, to be one in the note (`Command::Extract`).
+#[uniffi::export]
+pub fn live_at(text: String, edit: LiveEdit) -> u32 {
+    opened(&text, &lines_of(&text), edit.into()).start
+}
+
 /// A note after its editor changed.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct LiveTyped {
