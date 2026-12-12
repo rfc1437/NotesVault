@@ -718,7 +718,44 @@ unique and random notes; note composer. Done. What it settled:
 (with the sign-in sheet), fetch, pull, push with progress and cancel (inside a background
 task, so that a transfer survives the app being left for a moment), merge, conflicts and
 resolve, abort, history, diff tabs (unified on iPhone, side by side on iPad from a width
-on), the git settings.
+on), the git settings. Done. What it settled:
+
+- *The panel* is a sheet (`GitPanel`, `apple/Sources/App/Git.swift`), on an iPhone and on
+  an iPad: one `List` of what `NotesApp::git` tells, with what git is doing and how it
+  ended above it (`GitDoingRow`). It was built into the inspector's column of an iPad
+  first; there its rows lay under the keyboard and below the foot of the column, and the
+  tests could not reach them. A sheet is laid out by the system around the keyboard.
+- *The store* asks `git`, `git_progress` and `git_conflicts` again with everything else
+  (`Workspace.refresh`): `GitChanged` and `GitProgress` are effects like any other. What
+  an outcome says is kept (`gitSaid`); `NeedsIdentity` and `NeedsSignIn` become
+  questions, `GitConflicts` opens the panel.
+- *Questions over a sheet.* The alert of the shell became a modifier (`Asks`) that the
+  shell has and each sheet that asks while it is shown (the panel, the vault list, the
+  settings) has for itself: who commits, what signs in, the remote, the clone and the
+  abort are alerts with their fields, shown over the sheet that asked. What signs in is
+  typed into a `SecureField`, handed to the core with the answer and forgotten.
+- *A transfer* is held in a background task from the `GitProgress` that tells it to the
+  one that tells its end (`Workspace.hold`); where the system's time ends, `GitCancel`.
+- *Colours* are never alone: a row of the tree and of the panel has the letter of its
+  change, and says its kind (`git_mark`, added to the layer); a line of a diff has its
+  sign and says "Added" or "Deleted".
+- *A diff* is one `List` of the core's rows (`GitDiff.unified`, `.split`), asked for
+  again with every `Workspace.stamp`; side by side on an iPad where the tab is 600 points
+  wide and `Prefs.diff_split` says so.
+- *Added to the layer:* the rows of the palette that ask first (`Ask::Git`, `GitRemote`,
+  `GitAbort`, `GitSignIn`, `GitClone`, `GitHistory`, under the window's names),
+  `git_mark`, and the words of `NeedsIdentity`. One word for the core's table: "Remote
+  address (https://…)".
+- *Not there:* a history of the vault (the core has the history of a file), and taking
+  one side of a conflict as a whole (the core settles a file by its text).
+- *Tests:* `GitTests`. The remote is a repository without files in the test's folder,
+  cloned by its path; `Command::GitSetRemote` takes `https://` alone, so no test sets
+  such a remote. Somebody else is a second `NotesApp` on folders of its own
+  (`Hooks.otherSide`), driven through commands and effects as the app is. A transfer
+  between two folders is over before a test could see **Cancel**: that it is offered
+  while one runs is proven in the layer's tests (`a_transfer_is_told_and_cancelled`),
+  not in the simulator. A sign-in is not asked for by a folder: the question is not
+  reached in the simulator either (the layer's tests have a server for it).
 
 **A7. Attachments.** Picture, SVG, PDF, audio tabs and embeds; Quick Look and share for
 the rest; text and data files; adding attachments (photo picker, document picker, paste,
@@ -746,7 +783,10 @@ show. The list, added to by the phases before:
 - a sign-in read while the device is locked: the items are kept as "when unlocked", the
   store's default, which a transfer that goes on in the background may run into (A6);
 - clone, fetch, pull and push against a real `https://` host, over Wi-Fi and mobile data,
-  and a transfer that goes on while the app is left for a moment (A6);
+  and a transfer that goes on while the app is left for a moment (A6): the progress and
+  **Cancel** seen while it runs, the sign-in question with a token and a wrong one, **Sign
+  in for this vault**, **Forget** in the settings, the Keychain read while the device is
+  locked, the Git panel with VoiceOver and at the largest text sizes, a long diff;
 - saving when the app is sent to the background and killed there (A1);
 - VoiceOver through the shell (every control has a name; none was heard), the largest
   text sizes of Dynamic Type, and dark appearance, each looked at once (A1);
@@ -827,4 +867,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A4 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A6 are done.

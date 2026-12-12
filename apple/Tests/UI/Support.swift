@@ -141,6 +141,20 @@ extension XCTestCase {
         XCTAssertTrue(app.buttons["tab-0"].waitForExistence(timeout: 30))
     }
 
+    /// A picture of the screen for `docs/advanced/iphone.md`, where the run names a
+    /// folder for them (`NOTESVAULT_SHOTS`; `apple/sim.bash` hands it on): nothing else.
+    func shot(_ name: String) throws {
+        guard let shots = ProcessInfo.processInfo.environment["NOTESVAULT_SHOTS"] else { return }
+        // (what moves has come to rest)
+        sleep(1)
+        // (drawn upright, as the device is held, at two pixels a point)
+        let seen = XCUIScreen.main.screenshot().image
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 2
+        let upright = UIGraphicsImageRenderer(size: seen.size, format: format).pngData { _ in seen.draw(at: .zero) }
+        try upright.write(to: URL(fileURLWithPath: shots).appendingPathComponent("ios-\(onAnIPad ? "ipad" : "iphone")-\(name).png"))
+    }
+
     /// The file shown is the one of this name.
     func shows(_ app: XCUIApplication, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 30), "“\(title)” is not shown", file: file, line: line)

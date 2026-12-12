@@ -563,6 +563,11 @@ RustBuffer uniffi_notes_ios_fn_func_edit_commands(RustCallStatus *_Nonnull out_s
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_GIT_MARK
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_GIT_MARK
+RustBuffer uniffi_notes_ios_fn_func_git_mark(RustBuffer kind, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_KEYCHAIN_CHECK
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_KEYCHAIN_CHECK
 RustBuffer uniffi_notes_ios_fn_func_keychain_check(RustBuffer name, RustBuffer secret, RustCallStatus *_Nonnull out_status
@@ -936,6 +941,12 @@ uint16_t uniffi_notes_ios_checksum_func_file_kind(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_EDIT_COMMANDS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_EDIT_COMMANDS
 uint16_t uniffi_notes_ios_checksum_func_edit_commands(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_GIT_MARK
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_GIT_MARK
+uint16_t uniffi_notes_ios_checksum_func_git_mark(void
     
 );
 #endif

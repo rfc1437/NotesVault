@@ -3,7 +3,7 @@ import SwiftUI
 
 /// What the tests of the core drive in the simulator (`CoreTests`): a canvas with a card,
 /// a repository and a commit, an SVG as pixels, a file written behind the app's back, a
-/// secret in the Keychain. Only in a debug build, and only where a UI test launched it on
+/// secret in the Keychain, somebody else who pushes to the same remote. Only in a debug build, and only where a UI test launched it on
 /// folders of its own and asked for it (`NOTESVAULT_TEST_FOLDERS`, `NOTESVAULT_TEST_HOOKS`):
 /// never on a vault of a user's.
 @MainActor
@@ -23,6 +23,19 @@ final class Hooks {
     private(set) var keychain: String?
     /// what the file of the note shown holds, once all is saved
     private(set) var disk: String?
+    /// where the remote of the test is: a repository without files in the test's folder,
+    /// reached by its path
+    private(set) var remote: String?
+    /// what the other side did last (`otherSide`)
+    private(set) var other: String?
+    /// somebody else with a clone of their own: a second app on folders of its own
+    @ObservationIgnored private var side: NotesApp?
+    /// what the other side still does, one command after the other
+    @ObservationIgnored private var plan: [Command] = []
+    /// the other side waits for how git ended
+    @ObservationIgnored private var waits = false
+    /// how often the other side pushed a change
+    @ObservationIgnored private var turns = 0
     /// the note whose history is asked for, once it is committed
     @ObservationIgnored private var committed: String?
     /// the vault was made a repository, and is committed once that is read
@@ -125,6 +138,99 @@ final class Hooks {
         keychain = keychainCheck(name: name, secret: "s3cret of \(name) ✓") ?? "kept"
     }
 
+    /// Somebody else works on the same repository, through the core alone. The first
+    /// time: a remote is made in the test's folder (a repository without files, by its
+    /// path: no network), and a second app with folders of its own clones it, puts a
+    /// note into the clone, commits and pushes. Each time after: it pulls, writes the note anew, commits
+    /// and pushes. `other` tells when it has pushed.
+    func otherSide() {
+        let root = documents.deletingLastPathComponent()
+        let files = FileManager.default
+        if side == nil {
+            let bare = root.appendingPathComponent("remote.git")
+            for folder in ["objects/pack", "objects/info", "refs/heads"] {
+                try? files.createDirectory(at: bare.appendingPathComponent(folder), withIntermediateDirectories: true)
+            }
+            try? "ref: refs/heads/main\n".write(to: bare.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+            try? "[core]\n\trepositoryformatversion = 0\n\tbare = true\n".write(to: bare.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+            remote = bare.path
+            let home = root.appendingPathComponent("other")
+            try? files.createDirectory(at: home.appendingPathComponent("Documents"), withIntermediateDirectories: true)
+            let ears = OtherEars()
+            ears.hooks = self
+            side = NotesApp(dataDir: home.appendingPathComponent("data").path, documentsDir: home.appendingPathComponent("Documents").path, listener: ears)
+            // (a remote that is a folder is cloned from: none is set as one by hand)
+            plan = [.gitClone(url: bare.path, name: "Other"), .reload, .gitCommit(message: "first"), .gitPush]
+        } else {
+            turns += 1
+            plan = [.gitPull, .open(rel: "Welcome.md", newTab: false), .setText(rel: "Welcome.md", text: "from the other side \(turns)\n"), .gitCommit(message: "theirs \(turns)"), .gitPush]
+        }
+        other = "working"
+        waits = false
+        step()
+    }
+
+    /// The other side does what is next, up to something of git's, whose end it waits for.
+    private func step() {
+        guard let side else { return }
+        while let next = plan.first {
+            // (a commit is of a repository that was read: asked again when git tells more)
+            if case .gitCommit = next, side.git().status != .repo { return }
+            // (the first note of the clone of nothing, written as the Files app would)
+            if case .reload = next {
+                try? "# Welcome\n\nShared notes.\n".write(to: documents.deletingLastPathComponent().appendingPathComponent("other/Documents/Other/Welcome.md"), atomically: true, encoding: .utf8)
+            }
+            plan.removeFirst()
+            side.run(command: next)
+            switch next {
+            case .gitClone, .gitCommit, .gitPush, .gitPull:
+                waits = true
+                return
+            default:
+                break
+            }
+        }
+    }
+
+    /// What the core of the other side told, on the main actor.
+    fileprivate func otherHeard(_ effects: [Effect]) {
+        for effect in effects {
+            switch effect {
+            case .gitOutcome(let outcome, let text):
+                switch outcome {
+                case .needsIdentity:
+                    side?.run(command: .gitIdentity(name: "Other", email: "other@example.invalid"))
+                case .failed, .needsSignIn, .pushRejected, .conflicts, .cancelled:
+                    plan = []
+                    // (why was told before it, where git said why)
+                    if other?.hasPrefix("failed") != true {
+                        other = "failed: \(text)"
+                    }
+                case .pushed:
+                    waits = false
+                    // (the remote names the branch that was pushed as its first)
+                    if turns == 0, let remote, let branch = side?.git().branch {
+                        try? "ref: refs/heads/\(branch)\n".write(to: URL(fileURLWithPath: remote).appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+                    }
+                    other = "pushed \(turns)"
+                default:
+                    waits = false
+                }
+            case .gitProblem(let title, let detail):
+                plan = []
+                other = "failed: \(title) \(detail)"
+            case .error(let message, _):
+                plan = []
+                other = "failed: \(message)"
+            default:
+                break
+            }
+        }
+        if !waits {
+            step()
+        }
+    }
+
     /// What the core told, on the main actor.
     func heard(_ effects: [Effect]) {
         for effect in effects {
@@ -161,6 +267,17 @@ final class Hooks {
     }
 }
 
+/// The listener of the other side's core (`Hooks.otherSide`).
+private final class OtherEars: Listener, @unchecked Sendable {
+    weak var hooks: Hooks?
+
+    func effects(effects: [Effect]) {
+        Task { @MainActor in
+            self.hooks?.otherHeard(effects)
+        }
+    }
+}
+
 /// The buttons of the hooks and what they told, below the app.
 struct HooksPanel: View {
     let store: Workspace
@@ -175,6 +292,7 @@ struct HooksPanel: View {
                 button("elsewhere", "square.and.arrow.down", hooks.writeElsewhere)
                 button("keychain-check", "key", hooks.checkTheKeychain)
                 button("disk", "internaldrive", hooks.readTheFile)
+                button("other-side", "person.2", hooks.otherSide)
             }
             text("vault", store.vault?.name)
             text("tab", store.tab?.title)
@@ -185,6 +303,8 @@ struct HooksPanel: View {
             text("drawn", hooks.drawn)
             text("keychain", hooks.keychain)
             text("disk", hooks.disk)
+            text("remote", hooks.remote)
+            text("other", hooks.other)
         }
         .font(.caption)
         .frame(maxWidth: .infinity)

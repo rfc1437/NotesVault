@@ -78,7 +78,15 @@ impl Host {
     /// for as it stands (`Command::into_core`) is told as an error.
     pub fn run(&mut self, cmd: Command) {
         let fx = match cmd.into_core(self) {
-            Ok(cmd) => self.core.run(cmd, &mut self.docs),
+            Ok(cmd) => {
+                // (where a clone goes, should this begin one: `crate::data::vaults`)
+                let into = crate::git::clone_folder(&cmd).filter(|_| self.core.git_doing().is_none());
+                let fx = self.core.run(cmd, &mut self.docs);
+                if let Some(into) = into.filter(|_| self.core.git_doing() == Some(notes_core::git::Doing::Clone)) {
+                    self.git.cloning = Some(into);
+                }
+                fx
+            }
             Err(msg) => vec![CoreEffect::Error { msg, file: None }],
         };
         self.take_in(fx);

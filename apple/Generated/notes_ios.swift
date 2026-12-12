@@ -4936,6 +4936,75 @@ public func FfiConverterTypeGitLog_lower(_ value: GitLog) -> RustBuffer {
 
 
 /**
+ * How a change of a kind is marked where colour alone would say it (`git_mark`).
+ */
+public struct GitMark: Equatable, Hashable {
+    /**
+     * the letter git's own lists mark such a change with
+     */
+    public var letter: String
+    /**
+     * what it is called, in the language of the interface: the group the panel lists it in
+     */
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * the letter git's own lists mark such a change with
+         */letter: String, 
+        /**
+         * what it is called, in the language of the interface: the group the panel lists it in
+         */name: String) {
+        self.letter = letter
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension GitMark: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeGitMark: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> GitMark {
+        return
+            try GitMark(
+                letter: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: GitMark, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.letter, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitMark_lift(_ buf: RustBuffer) throws -> GitMark {
+    return try FfiConverterTypeGitMark.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeGitMark_lower(_ value: GitMark) -> RustBuffer {
+    return FfiConverterTypeGitMark.lower(value)
+}
+
+
+/**
  * What git is doing that changes the repository, one thing at a time, and how far a
  * transfer to or from the remote is (`NotesApp::git_progress`).
  */
@@ -8509,6 +8578,30 @@ public enum Ask: Equatable, Hashable {
      * the snapshots of the note shown (`NotesApp::snapshots`, `Command::RestoreSnapshot`)
      */
     case recovery
+    /**
+     * the Git panel (`NotesApp::git`): the changed files, the message of a commit
+     */
+    case git
+    /**
+     * the address of the remote (`Command::GitSetRemote`)
+     */
+    case gitRemote
+    /**
+     * whether the merge is given up (`GitConflicts::standing`, `Command::GitAbortMerge`)
+     */
+    case gitAbort
+    /**
+     * what signs in at the remote of the vault (`Command::GitSignIn`)
+     */
+    case gitSignIn
+    /**
+     * the address of a repository and the name of its folder (`Command::GitClone`)
+     */
+    case gitClone
+    /**
+     * the commits that changed the file shown (`NotesApp::git_log`)
+     */
+    case gitHistory
 
 
 
@@ -8561,6 +8654,18 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         case 15: return .extract
         
         case 16: return .recovery
+        
+        case 17: return .git
+        
+        case 18: return .gitRemote
+        
+        case 19: return .gitAbort
+        
+        case 20: return .gitSignIn
+        
+        case 21: return .gitClone
+        
+        case 22: return .gitHistory
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8632,6 +8737,30 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .recovery:
             writeInt(&buf, Int32(16))
+        
+        
+        case .git:
+            writeInt(&buf, Int32(17))
+        
+        
+        case .gitRemote:
+            writeInt(&buf, Int32(18))
+        
+        
+        case .gitAbort:
+            writeInt(&buf, Int32(19))
+        
+        
+        case .gitSignIn:
+            writeInt(&buf, Int32(20))
+        
+        
+        case .gitClone:
+            writeInt(&buf, Int32(21))
+        
+        
+        case .gitHistory:
+            writeInt(&buf, Int32(22))
         
         }
     }
@@ -18089,6 +18218,18 @@ public func editCommands() -> [EditCommand]  {
 })
 }
 /**
+ * The letter and the name of a change of this kind: what a row of the file tree shows
+ * and says beside its colour.
+ */
+public func gitMark(kind: GitKind) -> GitMark  {
+    return try!  FfiConverterTypeGitMark_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_git_mark(
+        FfiConverterTypeGitKind_lower(kind),uniffiCallStatus
+    )
+})
+}
+/**
  * The Keychain keeps a secret and gives it back: `secret` is written under an account
  * of the test's own (`test:` and `name`, which no sign-in is kept under), read back and
  * removed, through the store the sign-in at a remote uses (`notes_core::secrets`). None:
@@ -18356,6 +18497,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_edit_commands() != 5315) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_git_mark() != 56893) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_keychain_check() != 15570) {

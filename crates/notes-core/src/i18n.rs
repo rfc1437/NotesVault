@@ -828,6 +828,7 @@ static DE: &[(&str, &str)] = &[
     ("Reload takes the version on disk and drops the changes made here. Overwrite keeps the version shown here and drops the outside changes.", "Neu laden übernimmt die Version auf der Festplatte und verwirft die hier gemachten Änderungen. Überschreiben behält die hier gezeigte Version und verwirft die Änderungen von außen."),
     ("Reload: take the version on disk", "Neu laden: die Fassung auf der Festplatte nehmen"),
     ("Remote address (https://… or git@host:path)", "Remote-Adresse (https://… oder git@host:pfad)"),
+    ("Remote address (https://…)", "Remote-Adresse (https://…)"),
     ("Remote: {}", "Remote: {}"),
     ("Remove", "Entfernen"),
     ("Remove bookmark", "Lesezeichen entfernen"),

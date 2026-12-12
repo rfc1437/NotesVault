@@ -118,6 +118,20 @@ struct Shell: View {
                     }
                 }
             case .recovery(let rel): Recovery(store: store, rel: rel)
+            case .git:
+                NavigationStack {
+                    GitPanel(store: store)
+                        .navigationTitle(tr("Git: Show changes"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(tr("Done")) { store.sheet = nil }
+                                    .accessibilityIdentifier("git-done")
+                            }
+                        }
+                }
+                .modifier(Asks(store: store, sheet: true))
+            case .history(let rel): History(store: store, rel: rel)
             case .move(let rel):
                 Pick(title: tr("Move file to…"), prompt: tr("Folder")) { query in
                     store.app.moveTargets(from: rel, query: query).map { folder in
@@ -126,44 +140,7 @@ struct Shell: View {
                 }
             }
         }
-        .alert(title, isPresented: Binding(get: { store.asked != nil }, set: { _ in }), presenting: store.asked) { asked in
-            switch asked {
-            case .question(.createVault), .question(.rename), .question(.property):
-                TextField(tr("Name"), text: $store.answer)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button(tr("OK")) { store.answered(true) }
-                Button(tr("Cancel"), role: .cancel) { store.answered(false) }
-            case .question(.trash):
-                Button(tr("Delete"), role: .destructive) { store.answered(true) }
-                Button(tr("Cancel"), role: .cancel) { store.answered(false) }
-            case .conflict(let rel):
-                Button(tr("Reload")) { store.answerConflict(rel, reload: true) }
-                Button(tr("Overwrite")) { store.answerConflict(rel, reload: false) }
-            case .message(let message):
-                Button(tr("OK")) { store.acknowledge(message) }
-            }
-        } message: { asked in
-            switch asked {
-            case .question(.createVault): Text(tr("Type the name of the vault."))
-            case .question: EmptyView()
-            case .conflict(let rel):
-                Text(rel + "\n" + tr("Reload takes the version on disk and drops the changes made here. Overwrite keeps the version shown here and drops the outside changes."))
-            case .message(let message): Text(message.detail)
-            }
-        }
-    }
-
-    private var title: String {
-        switch store.asked {
-        case .question(.createVault): tr("Create new vault")
-        case .question(.rename): tr("Rename…")
-        case .question(.trash(let rel)): tr("Move “{}” to the vault's trash?").replacingOccurrences(of: "{}", with: rel)
-        case .question(.property): tr("Property name")
-        case .conflict: tr("File changed on disk")
-        case .message(let message): message.title
-        case nil: ""
-        }
+        .modifier(Asks(store: store, sheet: false))
     }
 }
 
@@ -222,6 +199,13 @@ struct Sidebar: View {
             }
             if store.vault != nil {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    // (beside the tab where both columns are in sight: `Detail`)
+                    if stacked {
+                        Button { store.showGit() } label: {
+                            Label(tr("Git: Show changes"), systemImage: "arrow.triangle.branch")
+                        }
+                        .accessibilityIdentifier("git-panel")
+                    }
                     Button { store.run(.newFolder(parent: "")) } label: {
                         Label(tr("New folder"), systemImage: "folder.badge.plus")
                     }
@@ -271,6 +255,18 @@ struct TreeLine: View {
                 Text(row.badge)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                // (how it differs from the last commit: a letter in the colour of its
+                // kind; a folder with such a file in it, a dot)
+                if let change = row.change {
+                    GitLetter(kind: change)
+                        .accessibilityIdentifier("change-\(row.rel)")
+                } else if row.changed {
+                    Image(systemName: "circle.fill")
+                        .imageScale(.small)
+                        .font(.caption2)
+                        .foregroundStyle(GitLetter.color(.modified))
+                        .accessibilityLabel(tr("Changes"))
+                }
             }
             // (a step for each folder it is inside)
             .padding(.leading, CGFloat(row.depth) * 16)
@@ -394,6 +390,13 @@ struct Detail: View {
                         }
                         .accessibilityIdentifier("inspector-toggle")
                     }
+                    // (on an iPhone it is beside the buttons of the file tree: `Sidebar`)
+                    if !stacked {
+                        Button { store.showGit() } label: {
+                            Label(tr("Git: Show changes"), systemImage: "arrow.triangle.branch")
+                        }
+                        .accessibilityIdentifier("git-panel")
+                    }
                     let marked = store.bookmarks.contains { $0.rel == store.tab?.rel }
                     Button { store.run(.toggleBookmark(rel: nil)) } label: {
                         Label(tr(marked ? "Remove bookmark" : "Bookmark"), systemImage: marked ? "bookmark.fill" : "bookmark")
@@ -435,8 +438,13 @@ struct Detail: View {
                 NoteText(store: store)
             case .empty?, nil:
                 ContentUnavailableView(tr("No file is open"), systemImage: "doc")
-            // A canvas, a base, the graph, a file that is no note, a comparison: each gets
-            // its view in its phase (A6 to A10 of IPHONEPLAN.md), and its name until then.
+            case .diff?:
+                if let rel = store.tab?.rel {
+                    DiffView(store: store, rel: rel, rev: store.tab?.rev)
+                        .id([rel, store.tab?.rev ?? ""])
+                }
+            // A canvas, a base, the graph, a file that is no note: each gets its view in
+            // its phase (A7 to A10 of IPHONEPLAN.md), and its name until then.
             default:
                 ContentUnavailableView(store.tab?.title ?? "", systemImage: "doc.richtext")
             }

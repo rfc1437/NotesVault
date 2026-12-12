@@ -56,6 +56,29 @@ impl From<Kind> for GitKind {
     }
 }
 
+/// How a change of a kind is marked where colour alone would say it (`git_mark`).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct GitMark {
+    /// the letter git's own lists mark such a change with
+    pub letter: String,
+    /// what it is called, in the language of the interface: the group the panel lists it in
+    pub name: String,
+}
+
+/// The letter and the name of a change of this kind: what a row of the file tree shows
+/// and says beside its colour.
+#[uniffi::export]
+pub fn git_mark(kind: GitKind) -> GitMark {
+    let kind = match kind {
+        GitKind::Added => Kind::Added,
+        GitKind::Modified => Kind::Modified,
+        GitKind::Deleted => Kind::Deleted,
+        GitKind::Renamed => Kind::Renamed,
+        GitKind::Conflicted => Kind::Conflicted,
+    };
+    GitMark { letter: kind.letter().to_string(), name: tr(git::GROUPS[kind.group()]).to_string() }
+}
+
 /// What git is doing, or was (`notes_core::git::Doing`).
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitDoing {
@@ -599,6 +622,8 @@ fn outcome(host: &Host, outcome: &Outcome) -> (GitOutcome, String) {
         Outcome::RemoteSet => tr("The remote is set.").to_string(),
         // (by its folder in Documents: where the app's container is says nothing to a user)
         Outcome::Cloned { dir } => tr("Cloned into “{}”.").replace("{}", &in_documents(host, dir)),
+        // (what the app asks with for who commits)
+        Outcome::NeedsIdentity { .. } => Problem::NoIdentity.text(),
         Outcome::Failed(doing, problem @ Problem::NeedsAuth { .. }) => format!("{} {}", tr(git::failure_title(*doing)), problem.text()),
         other => other.told().unwrap_or_default(),
     };
@@ -626,6 +651,23 @@ pub(crate) struct Seen {
     /// a merge stopped at conflicts (`CoreEffect::GitConflicts`): told once the repository
     /// is read with that merge in it
     pub conflicts_due: bool,
+    /// the folder of Documents the last clone that was begun goes into (`clone_folder`)
+    pub cloning: Option<String>,
+}
+
+/// The folder of its parent a clone goes into, by its name, as the core makes it of what
+/// was typed (`Core::git_clone`); none: `cmd` is no clone, or one the core refuses.
+pub(crate) fn clone_folder(cmd: &CoreCommand) -> Option<String> {
+    let CoreCommand::GitClone { url, parent, name } = cmd else { return None };
+    let name = if name.trim().is_empty() { git::clone_name(url.trim()) } else { name.clone() };
+    let dir = notes_core::vaults::folder_for(parent, &name)?;
+    Some(dir.file_name()?.to_string_lossy().into_owned())
+}
+
+/// The folder of Documents a clone is being made in right now: no vault yet, and none to
+/// open.
+pub(crate) fn being_cloned(host: &Host) -> Option<&str> {
+    host.git.cloning.as_deref().filter(|_| host.core.git_doing() == Some(Doing::Clone))
 }
 
 /// The look at git that ends each turn of the core's thread, in place of the frame of the

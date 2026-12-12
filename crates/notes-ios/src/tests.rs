@@ -372,7 +372,9 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     let editor = edit_commands();
     // (and the search; for a note the inspector, a template, the merge and the snapshots,
     // and while it is edited the selection made a note of its own)
-    assert_eq!(names.len(), 41 + editor.len());
+    // (and what asks first in git: the panel, a commit, the remote, giving a merge up,
+    // signing in, a clone, and the history of the file shown)
+    assert_eq!(names.len(), 48 + editor.len());
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
@@ -400,6 +402,11 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!((own(&run, "Toggle right sidebar"), own(&run, "Insert template")), (Some(PaletteAct::Ask { ask: Ask::Inspector }), Some(PaletteAct::Ask { ask: Ask::Template })));
     assert_eq!((own(&run, "Note composer: Merge current file with another file…"), own(&run, "Note composer: Extract current selection")), (Some(PaletteAct::Ask { ask: Ask::Merge }), Some(PaletteAct::Ask { ask: Ask::Extract })));
     assert_eq!(own(&run, "File recovery: Open saved snapshots"), Some(PaletteAct::Ask { ask: Ask::Recovery }));
+    // what A6 shows of git: its panel, and what is asked before git is told
+    assert_eq!((own(&run, "Git: Show changes"), own(&run, "Git: Commit…"), own(&run, "Git: Show file history")), (Some(PaletteAct::Ask { ask: Ask::Git }), Some(PaletteAct::Ask { ask: Ask::Git }), Some(PaletteAct::Ask { ask: Ask::GitHistory })));
+    assert_eq!((own(&run, "Git: Set remote…"), own(&run, "Git: Abort merge"), own(&run, "Git: Sign in…"), own(&run, "Git: Clone repository…")), (Some(PaletteAct::Ask { ask: Ask::GitRemote }), Some(PaletteAct::Ask { ask: Ask::GitAbort }), Some(PaletteAct::Ask { ask: Ask::GitSignIn }), Some(PaletteAct::Ask { ask: Ask::GitClone })));
+    assert_eq!(git_mark(GitKind::Renamed), GitMark { letter: "R".into(), name: "Changes".into() });
+    assert_eq!(git_mark(GitKind::Conflicted), GitMark { letter: "!".into(), name: "Conflicts".into() });
     assert!(editor.iter().all(|c| names.iter().filter(|n| n.ends_with(&format!(": {}", c.name))).count() == 1 || matches!(c.act, EditAct::Find | EditAct::Replace)), "{names:?}");
     run.app.run(Command::SetMode { mode: Mode::Reading });
     assert_eq!(own(&run, "Outline"), Some(PaletteAct::Ask { ask: Ask::Outline }));
@@ -411,6 +418,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!(own(&run, "Open in new tab"), None);
     assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file"), own(&run, "Add file property")), (None, None, None, None));
     assert_eq!((own(&run, "Insert template"), own(&run, "Toggle right sidebar"), own(&run, "File recovery: Open saved snapshots")), (None, None, None));
+    assert_eq!((own(&run, "Git: Show file history"), own(&run, "Git: Show changes")), (None, Some(PaletteAct::Ask { ask: Ask::Git })));
     run.app.run(Command::CloseTab { index: None });
     // each runs as it is listed
     for row in run.app.palette("toggle reading".into()).into_iter().take(1) {

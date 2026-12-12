@@ -46,7 +46,7 @@ pub use live::{LiveBlock, LiveEdge, LiveEdit, LiveFollow, LiveGrown, LiveTo, Liv
 pub use mermaid::{MermaidBox, MermaidChart, MermaidEdge, MermaidLayout, MermaidLine, MermaidNode, MermaidShape, Size, mermaid_chart, mermaid_layout};
 pub use data::{Ask, Backlink, Block, BlockKind, Candidate, Embedded, Fold, FrontRow, Heading, MarkKind, ListMarker, LinkTo, Note, NoteEmbed, Outgoing, PaletteAct, PaletteRow, Pool, Property, SearchHit, SearchLine, Prefs, Snapshot, SourceMark, Span, TagCount, TabKind, TabRow, Tabs, TreeRow, VaultRow};
 pub use edit::{EditAct, EditCommand, EditMenu, EditOp, Edited, Key, LineOp, Offer, edit_commands};
-pub use git::{GitChange, GitCommit, GitConflicts, GitDiff, GitDiffLine, GitDiffPair, GitDiffRow, GitDoing, GitGroup, GitKind, GitLine, GitLog, GitOutcome, GitProgress, GitSide, GitSignIn, GitStanding, GitStatus, GitTone, GitUpstream, GitView, Password, keychain_check};
+pub use git::{GitChange, GitCommit, GitConflicts, GitDiff, GitDiffLine, GitDiffPair, GitDiffRow, GitDoing, GitGroup, GitKind, GitLine, GitLog, GitMark, GitOutcome, GitProgress, GitSide, GitSignIn, GitStanding, GitStatus, GitTone, GitUpstream, GitView, Password, git_mark, keychain_check};
 pub use thread::Listener;
 
 use std::sync::OnceLock;

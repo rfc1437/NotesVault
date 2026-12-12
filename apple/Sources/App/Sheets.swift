@@ -89,6 +89,12 @@ struct VaultList: View {
                         }
                     }
                 }
+                // (a clone that is going on, and how it ended)
+                if store.gitBusy?.doing == .clone || !store.gitSaid.isEmpty {
+                    Section {
+                        GitDoingRow(store: store)
+                    }
+                }
                 let folders = store.vaults.filter { !$0.known }
                 if !folders.isEmpty {
                     Section(tr("Open folder as vault")) {
@@ -106,7 +112,11 @@ struct VaultList: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(tr("Done")) { dismiss() }
                 }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { store.ask(.clone) } label: {
+                        Label(tr("Clone a repository"), systemImage: "square.and.arrow.down.on.square")
+                    }
+                    .accessibilityIdentifier("clone")
                     Button { store.leave { store.ask(.createVault) } } label: {
                         Label(tr("Create new vault"), systemImage: "plus")
                     }
@@ -114,6 +124,7 @@ struct VaultList: View {
                 }
             }
         }
+        .modifier(Asks(store: store, sheet: true))
     }
 
     private func open(_ vault: VaultRow) {
@@ -150,8 +161,8 @@ struct TabList: View {
 }
 
 /// The settings: the preferences of the core (`NotesApp.prefs`), each changed by its
-/// command and kept at once (`Command.setPref`). Those of git come with A6 of
-/// IPHONEPLAN.md.
+/// command and kept at once (`Command.setPref`); of git, how a comparison is laid
+/// out and the sign-ins that are kept.
 struct Settings: View {
     let store: Workspace
     @Environment(\.dismiss) private var dismiss
@@ -190,6 +201,11 @@ struct Settings: View {
                         FolderField(name: tr("Default location for new attachments"), folder: prefs.attachmentFolder) { set(.attachmentFolder(folder: $0)) }
                         FolderField(name: tr("Folder for unique notes"), folder: prefs.uniqueFolder) { set(.uniqueFolder(folder: $0)) }
                     }
+                    Section(tr("Git")) {
+                        Toggle(tr("Show changes side by side"), isOn: Binding(get: { prefs.diffSplit }, set: { set(.diffSplit(on: $0)) }))
+                            .accessibilityIdentifier("pref-diff-split")
+                    }
+                    SignIns(store: store)
                     Section(tr("File recovery")) {
                         Stepper("\(tr("Snapshot interval (minutes)")): \(prefs.snapshotMinutes)", value: Binding(get: { prefs.snapshotMinutes }, set: { set(.snapshotMinutes(minutes: $0)) }), in: 1...120)
                         Stepper("\(tr("Keep for (days)")): \(prefs.snapshotDays)", value: Binding(get: { prefs.snapshotDays }, set: { set(.snapshotDays(days: $0)) }), in: 1...365)
@@ -205,6 +221,7 @@ struct Settings: View {
                 }
             }
         }
+        .modifier(Asks(store: store, sheet: true))
     }
 }
 

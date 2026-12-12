@@ -34,6 +34,10 @@ enum Sheet: Hashable, Identifiable {
     case outline
     /// the folders the file or folder can go into
     case move(String)
+    /// the Git panel
+    case git
+    /// the commits that changed this file
+    case history(String)
 
     var id: Self { self }
 }
@@ -48,6 +52,17 @@ enum Question: Equatable {
     case trash(String)
     /// the name of a property to add to the note
     case property(String)
+    /// the address of the vault's remote
+    case remote
+    /// who makes the commits: a name and an e-mail address
+    case identity
+    /// what signs in at this host (none: the one of the vault's remote), what the core
+    /// says of signing in there, and what waits for it (none: the user asked to sign in)
+    case signIn(host: String?, hint: String, doing: GitDoing?)
+    /// whether the merge is given up, where the repository stood as this was asked
+    case abort(GitStanding?)
+    /// the address of a repository to clone, and the name of its folder
+    case clone
 }
 
 /// What an alert shows: one at a time, a question before a conflict before a message.
@@ -99,8 +114,20 @@ final class Workspace {
     private(set) var conflicts: [String] = []
     private(set) var messages: [Message] = []
     private(set) var question: Question?
-    /// what is typed into a question
+    /// what is typed into a question, and into its second field (an e-mail address, a
+    /// folder's name, what signs in: forgotten with the answer)
     var answer = ""
+    var second = ""
+    /// the repository the vault is in, what git is doing, the merge that is going on
+    private(set) var git: GitView
+    private(set) var gitBusy: GitProgress?
+    private(set) var merge: GitConflicts?
+    /// how the last thing ended that git did, in the core's words
+    private(set) var gitSaid = ""
+    /// the message of the next commit, as it is typed
+    var commitMessage = ""
+    /// the background task a transfer runs in, so that it goes on while the app is left
+    @ObservationIgnored private var transfer = UIBackgroundTaskIdentifier.invalid
     var sheet: Sheet?
     /// what is searched for in all files (`Search`)
     var query = ""
@@ -151,6 +178,7 @@ final class Workspace {
         app = NotesApp(dataDir: data.path, documentsDir: documents.path, listener: ears)
         editor = Editor(app: app)
         prefs = app.prefs()
+        git = app.git()
         if let problem {
             messages.append(Message(title: problem))
         }
@@ -209,8 +237,27 @@ final class Workspace {
     func answered(_ yes: Bool) {
         guard let question else { return }
         self.question = nil
-        guard yes else { return }
+        // (what signed in is not kept here)
+        defer { second = "" }
+        guard yes else {
+            // (what waited for the sign-in is given up with it: a clone would else be
+            // made when somebody signs in at that host later)
+            if case .signIn(_, _, .some) = question {
+                run(.gitCancel)
+            }
+            return
+        }
         switch question {
+        case .remote:
+            run(.gitSetRemote(url: answer))
+        case .identity:
+            run(.gitIdentity(name: answer, email: second))
+        case .signIn(let host, _, _):
+            run(.gitSignIn(host: host, user: answer, secret: second))
+        case .abort(let standing):
+            run(.gitAbortMerge(expect: standing))
+        case .clone:
+            run(.gitClone(url: answer, name: second))
         case .createVault:
             run(.createVault(name: answer))
             column = .sidebar
@@ -221,6 +268,60 @@ final class Workspace {
         case .property(let rel):
             run(.addProperty(rel: rel, key: answer))
         }
+    }
+
+    /// What was typed signs in for the open vault alone (`Command.vaultSignIn`).
+    func signInForVault() {
+        guard case .signIn = question, let dir = vault?.dir else { return }
+        question = nil
+        run(.vaultSignIn(dir: dir, user: answer, secret: second))
+        second = ""
+    }
+
+    /// The Git panel, over the app.
+    func showGit() {
+        refresh()
+        if sheet != .git {
+            leave { [self] in sheet = .git }
+        }
+    }
+
+    /// Ask what signs in at the vault's remote.
+    func askSignIn() {
+        if git.remoteHost == nil {
+            tell(Message(title: tr("This vault has no remote to sign in at (only https:// remotes are signed in at).")))
+        } else {
+            ask(.signIn(host: nil, hint: "", doing: nil))
+        }
+    }
+
+    /// A sheet that asks and tells by itself (`Asks`): the shell's alert would wait for it
+    /// to go.
+    var sheetAsks: Bool {
+        sheet == .git || sheet == .vaults || sheet == .settings
+    }
+
+    /// A transfer goes on inside a background task, so that it is not cut off where the
+    /// app is left for a moment; where the system's patience ends, it is given up.
+    private func hold() {
+        // (not for one that is being given up: its time was up, or the user said so)
+        let remote = gitBusy?.remote == true && gitBusy?.cancelling != true
+        if remote, transfer == .invalid {
+            transfer = UIApplication.shared.beginBackgroundTask { [weak self] in
+                Task { @MainActor in
+                    self?.app.run(command: .gitCancel)
+                    self?.letGo()
+                }
+            }
+        } else if !remote {
+            letGo()
+        }
+    }
+
+    private func letGo() {
+        guard transfer != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(transfer)
+        transfer = .invalid
     }
 
     func answerConflict(_ rel: String, reload: Bool) {
@@ -272,6 +373,15 @@ final class Workspace {
                 case .template: sheet = .templates
                 case .merge: sheet = .merge
                 case .extract: extract()
+                case .git: showGit()
+                case .gitRemote: self.ask(.remote, answer: git.remote ?? "")
+                case .gitAbort: self.ask(.abort(merge?.standing))
+                case .gitSignIn: askSignIn()
+                case .gitClone: self.ask(.clone)
+                case .gitHistory:
+                    if let rel {
+                        sheet = .history(rel)
+                    }
                 case .recovery:
                     if let rel {
                         sheet = .recovery(rel)
@@ -370,6 +480,11 @@ final class Workspace {
     fileprivate func heard(_ effects: [Effect]) {
         var changed = false
         for effect in effects {
+            // (another vault: what git said last was said of the one before)
+            if case .opened = effect {
+                gitSaid = ""
+                commitMessage = ""
+            }
             switch effect {
             case .error(let message, let file):
                 messages.append(Message(title: message, file: file))
@@ -381,6 +496,28 @@ final class Workspace {
                 messages.removeAll(where: \.settings)
             case .gitProblem(let title, let detail):
                 messages.append(Message(title: title, detail: detail))
+                changed = true
+            case .gitOutcome(let outcome, let text):
+                gitSaid = text
+                changed = true
+                switch outcome {
+                case .needsIdentity(let name, let email):
+                    ask(.identity, answer: name)
+                    second = email
+                case .needsSignIn(let doing, let host, _, let hint):
+                    ask(.signIn(host: host, hint: hint, doing: doing))
+                case .committed:
+                    commitMessage = ""
+                // (the clone is the open vault: its files are shown)
+                case .cloned:
+                    leave { [self] in column = .sidebar }
+                default:
+                    break
+                }
+            // (a merge stopped: the panel lists the files in conflict)
+            case .gitConflicts:
+                showGit()
+                changed = true
             // (another tab, another file: nothing is typed into what was shown)
             case .stopEditing:
                 leaveBlock()
@@ -419,6 +556,13 @@ final class Workspace {
         prefs = app.prefs()
         editor.speaks(prefs.language)
         conflicts = app.conflicts()
+        let repository = app.git()
+        if repository != git {
+            git = repository
+        }
+        gitBusy = app.gitProgress()
+        merge = app.gitConflicts()
+        hold()
         var shown: Note?
         if let tab, tab.kind == .note, let rel = tab.rel {
             shown = app.note(rel: rel)

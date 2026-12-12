@@ -17,6 +17,10 @@ it one.
 Every git action is in the [command palette](../user-interface/command-palette.md) under
 **Git: …**, and the [settings](#settings) have a page for git.
 
+The window, the [terminal](#in-the-terminal) and the
+[iPhone and iPad app](../advanced/iphone.md#git) all have it; the iPhone and iPad app
+speaks to a remote over `https://` alone.
+
 ## Which vaults
 
 A vault whose folder is a repository, and a vault that is a folder inside a larger

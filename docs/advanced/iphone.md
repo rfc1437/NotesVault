@@ -30,8 +30,12 @@ describes what the app does today; it grows with the app.
 - **File recovery**, **templates**, the **daily**, **unique** and **random note**, and the
   **note composer** (extract a selection, merge a note into another). See
   [below](#more-commands-for-a-note).
+- **Git**: the changed files marked in the file tree, the Git panel, commit, a repository
+  begun or cloned, fetch, pull and push over `https://` with a sign-in kept in the
+  Keychain, merge with its conflicts, the history and the changes of a file. See
+  [below](#git).
 
-Still to come, in this order: git, pictures
+Still to come, in this order: pictures
 and other attachments, bases, the canvas, the graph. Until its part is built, a canvas, a
 base, a picture or another file that is no note opens as a page with its name.
 
@@ -41,13 +45,14 @@ is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
 ## Where the vaults are
 
 A vault is a folder in the app's own folder, which the Files app shows under **On My
-iPhone › Notes Vault**. There are two ways to get one today:
+iPhone › Notes Vault**. There are three ways to get one:
 
 - **Create new vault** makes an empty one with a welcome note.
+- **Clone a repository** (the second button of the vault list, or **Git: Clone
+  repository…** in the command palette) asks for the `https://` address of a git
+  repository and a name for its folder, and opens the clone as a vault. See [Git](#git).
 - Copy a folder of Markdown files into the app's folder with the Files app. It then appears
   in the vault list under **Open folder as vault**; tap it to open it.
-
-Cloning a vault from a git remote comes with the git part.
 
 **Forget** takes a vault off the list. Its folder and files stay, and the folder is offered
 under **Open folder as vault** again.
@@ -265,6 +270,50 @@ All of these are in the command palette.
 | **Note composer: Extract current selection** | While a note is edited: what is selected becomes a note of its own, and a link to it stands where it was |
 | **Note composer: Merge current file with another file…** | Appends the note to the one you choose, points the links at that one and moves the note to the trash ([Note composer](../features/note-composer.md)) |
 | **File recovery: Open saved snapshots** | Lists the snapshots of the note, newest first. Tap one to read it; **Restore** puts its text in place of the note ([File recovery](../features/file-recovery.md)) |
+
+## Git
+
+What git does and means is described in [Git](../features/git.md); this is how the app
+shows it. Git is built in, and speaks to a remote over `https://` alone (no SSH).
+
+![The Git panel on an iPhone](../images/ios-iphone-git.png)
+
+- **In the file tree** a file that differs from the last commit carries the letter git
+  marks it with, in a colour: `A` added, `M` changed, `D` deleted, `R` renamed, `!` in
+  conflict. A folder with such a file in it carries a dot. VoiceOver says the kind.
+- **The Git panel** is a sheet behind the branch button (above the file tree on an iPhone,
+  above the file on an iPad), or **Git: Show changes** in the command palette. From top
+  to bottom: where the vault stands (the branch, how far it is from the branch it
+  follows), a merge that is going on, the remote with **Fetch**, **Pull** and **Push**,
+  **Set remote…** and **Sign in…**, the message of the next commit with **Commit**, the
+  changed files by their groups, and **Git: Show file history** for the file shown. What
+  git is doing and how the last thing ended stands above the list; a transfer shows how
+  far it is and has **Cancel**.
+- **A vault without a repository** has **Initialise repository** there.
+- **The first commit** asks for your name and e-mail address, which are kept in the
+  repository's settings.
+- **A remote that asks who you are** makes the app ask for a user name and a password or
+  token (shown as dots). **Sign in** keeps it in the Keychain for that host and does again
+  what had failed; **Sign in for this vault** keeps it for the open vault alone. The
+  settings list the sign-ins that are kept, each with **Forget**; **Git: Sign out**
+  forgets the one of the vault's remote.
+- **A merge that stops at conflicts** opens the panel with the files in conflict. Tap a
+  file to open it, edit it until no conflict markers are left, and select **Mark
+  resolved**; **Commit** concludes the merge (an empty message takes git's). **Abort
+  merge** gives the merge up, after a question. There is no button that takes one side as
+  a whole.
+- **A changed file** of the panel opens its changes in a tab: the lines that were removed
+  and added, each with its sign and its line numbers. On an iPad whose tab is wide enough
+  **Side by side** shows what was beside what is (also **Show changes side by side** in
+  the settings); an iPhone shows one column. **Open file** goes to the file.
+- **The history of a file** lists the commits that changed it, the newest first; a commit
+  opens what it changed in a tab, **Show more** reads on.
+- After a pull, a merge or an abort wrote files, the vault is read again, and a note that
+  is open shows what its file holds now.
+- A transfer that is running when you leave the app goes on for as long as the system
+  allows, about half a minute, and is given up then.
+
+![The changes of a note side by side on an iPad](../images/ios-ipad-diff.png)
 
 ## Saving
 

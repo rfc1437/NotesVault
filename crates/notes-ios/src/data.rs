@@ -163,6 +163,18 @@ pub enum Ask {
     Extract,
     /// the snapshots of the note shown (`NotesApp::snapshots`, `Command::RestoreSnapshot`)
     Recovery,
+    /// the Git panel (`NotesApp::git`): the changed files, the message of a commit
+    Git,
+    /// the address of the remote (`Command::GitSetRemote`)
+    GitRemote,
+    /// whether the merge is given up (`GitConflicts::standing`, `Command::GitAbortMerge`)
+    GitAbort,
+    /// what signs in at the remote of the vault (`Command::GitSignIn`)
+    GitSignIn,
+    /// the address of a repository and the name of its folder (`Command::GitClone`)
+    GitClone,
+    /// the commits that changed the file shown (`NotesApp::git_log`)
+    GitHistory,
 }
 
 /// What taking a row of the palette does.
@@ -200,7 +212,18 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
         ("Manage vaults", ask(Ask::Vaults)),
         ("Open settings", ask(Ask::Settings)),
         ("Search in all files", ask(Ask::Search)),
+        // what asks first in git, under the window's names
+        ("Git: Show changes", ask(Ask::Git)),
+        ("Git: Commit…", ask(Ask::Git)),
+        ("Git: Set remote…", ask(Ask::GitRemote)),
+        ("Git: Abort merge", ask(Ask::GitAbort)),
+        ("Git: Sign in…", ask(Ask::GitSignIn)),
+        ("Git: Clone repository…", ask(Ask::GitClone)),
     ];
+    // (the history of a file is also that of the file whose changes are shown)
+    if host.core.git_file().is_some() {
+        own.push(("Git: Show file history", ask(Ask::GitHistory)));
+    }
     if let Some(shown) = host.core.ws.current() {
         own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash))]);
     }
@@ -909,7 +932,8 @@ pub struct VaultRow {
 }
 
 /// The known vaults, in the order of their names, and after them the other folders of
-/// Documents (none whose name begins with a dot: those are the system's).
+/// Documents (none whose name begins with a dot: those are the system's; and not the one
+/// a clone is being made in).
 pub(crate) fn vaults(host: &Host) -> Vec<VaultRow> {
     let core = &host.core;
     // (every vault of the app is in Documents: D3)
@@ -920,7 +944,7 @@ pub(crate) fn vaults(host: &Host) -> Vec<VaultRow> {
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.') && !rows.iter().any(|row| row.dir == *name))
+        .filter(|name| !name.starts_with('.') && !rows.iter().any(|row| row.dir == *name) && crate::git::being_cloned(host) != Some(name.as_str()))
         .collect();
     found.sort_by_key(|name| name.to_lowercase());
     rows.extend(found.into_iter().map(|name| VaultRow { dir: name.clone(), name, open: false, known: false }));

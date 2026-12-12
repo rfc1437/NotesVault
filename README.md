@@ -323,7 +323,8 @@ views: the reading view, Live Preview with the properties editor, and Source mod
 editing aids of the window (lists, completion, Format and Insert, find and replace); the
 search in all files, the inspector (backlinks, unlinked mentions, outgoing links, outline,
 properties, tags), file recovery, templates, daily, unique and random notes and the note
-composer. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
+composer; and git: the changed files in the tree, the Git panel, commit, clone, fetch, pull
+and push over `https://`, merge with its conflicts, history and diffs. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
 [IPHONEGAP.md](IPHONEGAP.md) what differs from the window.
 
 ![The iPad app: the file tree beside a note](docs/images/ios-ipad-main.png)

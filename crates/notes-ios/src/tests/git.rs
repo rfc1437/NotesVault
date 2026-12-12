@@ -119,7 +119,7 @@ fn a_vault_is_initialised_and_committed() {
     run.app.run(Command::GitCommit { message: "  ".into() });
     assert!(matches!(&run.heard()[..], [Effect::Error { message, .. }] if message.contains("needs a message")));
     run.app.run(Command::GitCommit { message: "Erste Fassung ✓".into() });
-    assert_eq!(run.outcome(), (GitOutcome::NeedsIdentity { name: String::new(), email: String::new() }, String::new()));
+    assert_eq!(run.outcome(), (GitOutcome::NeedsIdentity { name: String::new(), email: String::new() }, "Git does not know your name and e-mail address yet: a commit says who made it.".into()));
     run.app.run(Command::GitIdentity { name: "Änne".into(), email: "aenne@example.invalid".into() });
     let (GitOutcome::Committed { id, short }, said) = run.outcome() else { panic!("not committed") };
     assert!(id.len() == 40 && id.starts_with(&short) && said == format!("Committed {short}."));
@@ -348,7 +348,14 @@ fn a_clone_ends_in_the_opened_vault() {
     run.app.run(Command::GitClone { url: String::new(), name: "Copy".into() });
     assert!(matches!(&run.heard()[..], [Effect::Error { message, .. }] if message.contains("Type the address")));
 
+    // while it is made, the folder of the clone is no folder to open as a vault
+    fs::create_dir(run.root.join("Documents/Geklont ✓")).unwrap();
+    assert!(run.app.vaults().iter().any(|row| row.dir == "Geklont ✓" && !row.known));
+    let (reached, go) = hooks::held_at(&run.root.join("Documents"), "clone");
     run.app.run(Command::GitClone { url, name: "Geklont ✓".into() });
+    reached.recv().unwrap();
+    assert_eq!(run.app.vaults().iter().map(|row| row.dir.as_str()).collect::<Vec<_>>(), ["Vault"]);
+    go.send(()).unwrap();
     let heard = run.gather("the clone ended", |all| all.iter().any(|e| matches!(e, Effect::GitOutcome { .. })));
     assert!(heard.contains(&Effect::Opened { first: Some("Grüße 😀.md".into()) }), "{heard:?}");
     assert_eq!(heard.last(), Some(&Effect::GitOutcome { outcome: GitOutcome::Cloned { dir: "Geklont ✓".into(), opened: true }, text: "Cloned into “Geklont ✓”.".into() }));
@@ -399,6 +406,8 @@ fn the_history_and_the_changes_of_a_file() {
     // while a diff tab is shown, the palette has what its buttons do
     let names: Vec<String> = run.app.palette("Git:".into()).into_iter().map(|row| row.name).collect();
     assert!(names.contains(&"Git: Toggle changes side by side".to_string()) && names.contains(&"Git: Open the file of these changes".to_string()), "{names:?}");
+    // (and the history of the file whose changes are shown)
+    assert!(names.contains(&"Git: Show file history".to_string()), "{names:?}");
     assert!(!run.app.prefs().diff_split);
     for row in run.app.palette("Git: Toggle changes side by side".into()).into_iter().take(1) {
         let PaletteAct::Run { command } = row.act else { panic!("{row:?}") };
@@ -490,7 +499,10 @@ fn every_git_command_is_the_cores() {
     assert_eq!(listed("Git: Mark file resolved (keep conflict markers)"), Some(Command::GitResolve { rel: None, anyway: true }));
     assert_eq!(listed("Git: Sign out"), Some(Command::GitSignOut { host: None }));
     assert_eq!(listed("Git: Show changes of current file"), Some(Command::GitChanges { rel: None }));
-    assert_eq!(rows.len(), 10, "{:?}", rows.iter().map(|row| &row.name).collect::<Vec<_>>());
+    // (with what asks first, under the window's names: the panel twice, the remote, the
+    // abort, the sign-in, the clone, and the history of the file shown)
+    assert_eq!(rows.iter().filter(|row| matches!(row.act, PaletteAct::Ask { .. })).count(), 7);
+    assert_eq!(rows.len(), 17, "{:?}", rows.iter().map(|row| &row.name).collect::<Vec<_>>());
     run.end();
 }
 

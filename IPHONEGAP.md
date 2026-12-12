@@ -34,19 +34,19 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Area | Window | iOS |
 | --- | --- | --- |
 | A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
-| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a page with the name of the tab, until its phase (A6 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
-| Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); Git comes with A6 |
+| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below); the others a page with the name of the tab, until their phase (A7 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
+| Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); the Git panel is a sheet of its own (A6, below) |
 | Search in all files | left sidebar | a sheet (A5, below) |
-| Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed. No clone yet (A6) |
+| Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (A6, below) |
 | Vault preferences of a vault that is not open | in the vault manager | the folders of the open vault only, in the settings |
 | File tree | drag and drop to move | a long press opens the menu of one row (open in new tab, bookmark, rename, move, delete; new note and new folder in a folder); **Move file to…** lists the folders to choose from. No drag and drop (A11) |
-| Git colours in the file tree | shown | the core tells them, the tree does not show them yet (A6) |
+| Git colours in the file tree | the name in the colour of its change | the letter git marks the change with, in a colour, at the end of the row; a dot for a folder with a changed file in it (A6) |
 | Bookmarks | a panel of the left sidebar | a section above the file tree; a swipe removes one |
 | Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered yet (A11) |
-| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**, for a note **Add file property**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. With A5 **Search in all files**, and for a note **Toggle right sidebar** (the inspector), **Insert template**, **Note composer: Merge current file with another file…**, **File recovery: Open saved snapshots** and, while it is edited, **Note composer: Extract current selection**. Not listed until their phase: copy URL (A11), and what asks for something first in git (A6). No keys are listed (A11) |
-| Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended otherwise (committed, fetched, a sign-in or a name is needed) is not said yet, and there is nothing to answer with: A6 |
+| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**, for a note **Add file property**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. With A5 **Search in all files**, and for a note **Toggle right sidebar** (the inspector), **Insert template**, **Note composer: Merge current file with another file…**, **File recovery: Open saved snapshots** and, while it is edited, **Note composer: Extract current selection**. With A6 what asks first in git: **Git: Show changes**, **Git: Commit…** (both open the panel), **Git: Set remote…**, **Git: Abort merge**, **Git: Sign in…**, **Git: Clone repository…** and, while a file is shown, **Git: Show file history**. Not listed until its phase: copy URL (A11). No keys are listed (A11) |
+| Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended is said in the Git panel, and a name or a sign-in that is needed is asked for (A6, below) |
 | Quick switcher | Enter opens the first match or creates the note | the same with Return; a tap opens a match; each file with its path below its name |
-| Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent; git comes with A6. A folder is kept as it is typed |
+| Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent. Of git: **Show changes side by side** and the stored sign-ins with **Forget** (A6). A folder is kept as it is typed |
 | Readable line length | a column of a readable width | the same, as a fixed width |
 | Errors | a message in the window | an alert, one at a time. The message about a save that failed goes by itself once the file is written |
 | A file changed on disk and here | a dialog: **Reload** or **Overwrite** | an alert with the same two answers and the core's words |
@@ -156,7 +156,29 @@ the composer moves are the core's, as in the window.
 | Note composer | palette, the menu of the note; extract moves the selection | palette. Extract takes what is selected in the editor (Source mode, or the open block of Live Preview); with nothing selected it does nothing. After it the note is shown, not the selection of the new link |
 | Merge | a picker of the notes | the same, without the note itself |
 
-### The layer under the app (`crates/notes-ios`)
+### Git (A6)
+
+For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#git).
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| Git panel | a view of the right sidebar, beside the file | a sheet over the app, on an iPhone and on an iPad alike, behind the branch button and **Git: Show changes**. (Beside the file, in the inspector's column of an iPad, its rows under the keyboard and at the foot of the column were not reached: left as a sheet) |
+| Changed files in the tree | the name coloured | a letter in a colour (`A`, `M`, `D`, `R`, `!`), said by VoiceOver as the group it is listed in; a dot for a folder |
+| Who commits | two fields in the panel | a question with the two fields, when a commit needs them |
+| Sign-in | a dialog; a vault's own sign-in in its preferences | a question with the user name and the password or token (a secure field); **Sign in for this vault** in the same question, where the open vault's remote asks. No preferences of a vault that is not open |
+| Clone | a dialog with address, name and location | a question with the address and the name, from the vault list and the palette; into Documents. While it runs the vault list shows how far it is, with **Cancel** |
+| Conflicts | a dialog when the merge stops; the agent's help | the panel opens with the files; **Mark resolved** per file, **Abort merge**. No agent, and no taking of one side as a whole (the core has none) |
+| Mark resolved (keep conflict markers) | a command | in the palette only, for the file shown |
+| Forgetting a vault's own sign-in | in the vault's preferences (**Vault preferences…**); no command of its own | **Forget** in the settings' list of sign-ins; no row in the palette (the window has none either) |
+| Cancel at a sign-in question | the failure stays shown; a clone that waited is given up | what waited is given up (`GitCancel`): a clone is not made later when somebody signs in at that host |
+| History | a view of the right sidebar, for the file shown, following it | a sheet for the file that was shown when it was opened |
+| History of the vault | none | none |
+| Diff tab | one column or side by side, by the setting | one column; side by side by the setting on an iPad where the tab is 600 points wide or more (on its side, or without the file tree). An iPhone shows one column always |
+| Long lines of a diff | scrolled sideways | wrapped |
+| Progress | a bar in the panel | the same above the panel's list, with **Cancel** for a transfer; outside the panel nothing tells that a transfer runs |
+| A transfer while the app is left | goes on | goes on inside a background task for as long as the system allows, then is cancelled |
+
+## The layer under the app (`crates/notes-ios`)
 
 What the Swift code can ask of the core so far, tested on the host: vaults (create, switch,
 forget), the file tree, tabs, back and forward, bookmarks, the command palette, the pickers
