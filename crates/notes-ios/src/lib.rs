@@ -45,7 +45,7 @@ pub use graph::{Graph, GraphEdge, GraphNode};
 pub use live::{LiveBlock, LiveEdge, LiveEdit, LiveFollow, LiveGrown, LiveTo, LiveTyped, TextRange, find, find_replace, find_step, live_below, live_block, live_edge, live_follow, live_grow, live_step, live_typed};
 pub use mermaid::{MermaidBox, MermaidChart, MermaidEdge, MermaidLayout, MermaidLine, MermaidNode, MermaidShape, Size, mermaid_chart, mermaid_layout};
 pub use data::{Ask, Backlink, Block, BlockKind, Candidate, Embedded, Fold, FrontRow, Heading, MarkKind, ListMarker, Note, NoteEmbed, PaletteAct, PaletteRow, Pool, Property, SearchHit, SearchLine, Prefs, Snapshot, SourceMark, Span, TabKind, TabRow, Tabs, TreeRow, VaultRow};
-pub use edit::{EditOp, Edited, Key, LineOp, Offer};
+pub use edit::{EditAct, EditCommand, EditMenu, EditOp, Edited, Key, LineOp, Offer, edit_commands};
 pub use git::{GitChange, GitCommit, GitConflicts, GitDiff, GitDiffLine, GitDiffPair, GitDiffRow, GitDoing, GitGroup, GitKind, GitLine, GitLog, GitOutcome, GitProgress, GitSide, GitSignIn, GitStanding, GitStatus, GitTone, GitUpstream, GitView, Password, keychain_check};
 pub use thread::Listener;
 

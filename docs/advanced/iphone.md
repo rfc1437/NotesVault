@@ -19,10 +19,12 @@ describes what the app does today; it grows with the app.
 - **The reading view** of a note: headings, lists, tasks to tick, quotes, callouts, code,
   tables, links, tags, footnotes, math, Mermaid flowcharts, embedded pictures, PDFs, sounds
   and notes, folding, and the notes that link here. See [below](#reading-a-note).
-- **Notes as plain text** to edit: you see the Markdown as it is written and can type into
-  it. What you type is saved by itself.
+- **Editing a note** as its Markdown (the window's Source mode), with the editing aids of
+  the window: lists that continue, completion of links, tags and slash commands, the
+  Format and Insert commands, undo and redo, find and replace. See
+  [below](#editing-a-note). What you type is saved by itself.
 
-Still to come, in this order: Source mode with its editing aids, Live
+Still to come, in this order: Live
 Preview, search and the side panels (backlinks, outline, tags, properties), git, pictures
 and other attachments, bases, the canvas, the graph. Until its part is built, a canvas, a
 base, a picture or another file that is no note opens as a page with its name.
@@ -68,7 +70,8 @@ back to the tree.
 | Bookmark, top right of the file | Bookmarks the file, or removes the bookmark. Bookmarks are listed above the file tree |
 | Number in a square (iPhone) | The tabs: tap one to show it, the cross closes it, `+` opens a new one. On an iPad the tabs are above the file |
 
-With a keyboard attached, `⌘O` opens the quick switcher and `⌘P` the command palette.
+With a keyboard attached, `⌘O` opens the quick switcher and `⌘P` the command palette; the
+keys of the editor are listed [below](#editing-a-note).
 
 A new note is called "Untitled" and a new folder "Untitled folder"; rename it from its menu
 (a file that is shown also with **Rename file** in the command palette).
@@ -104,6 +107,60 @@ Embedded pictures are shown in the width the embed asks for (`![[photo.png|300]]
 never wider than the note. A Mermaid flowchart that is wider than the note, and a wide
 table, scroll sideways. Tapping a tag does nothing yet: it will search for the tag once
 search is built.
+
+## Editing a note
+
+The pencil at the top right of a note shows its Markdown, to type into: headings are bold,
+links and tags coloured, code in the font of code. Until Live Preview is built, both editing
+modes show this.
+
+![A note being edited: a link is completed, the bar of the editor above the keyboard](../images/ios-iphone-source.png)
+
+On an iPad, beside the files:
+
+![The same on an iPad](../images/ios-ipad-source.png)
+
+It helps as the window's editor does (see [Editing aids](../editing/editing-aids.md)):
+
+- **Return** continues a list, a numbered list, a task list or a quote; on an empty item it
+  ends the list, or moves an indented item out one level.
+- Type `[[` and part of a name for the **notes, headings (`[[Note#`) and files** that fit,
+  `#` and a letter for the **tags** of the vault, `/` at the start of a line or after a
+  space for the **slash commands**. The list stands above the bar: tap a row to take it;
+  the cross closes the list until you type on. With a keyboard attached, `↑` `↓` choose,
+  Return or Tab takes, Esc closes.
+- Smart quotes, smart dashes and text replacement, where the settings switch them on.
+
+The **bar** stands above the keyboard (at the foot of the note when a keyboard is attached):
+
+| Control | Does |
+| --- | --- |
+| Arrows back and forward | Undo, redo |
+| Page with a magnifying glass, two arrows in a square | Find, find and replace |
+| Indent, outdent | Move a list item in or out one level (indent puts a tabulator elsewhere) |
+| **Format** | Heading 1 to 6, Body, Bold, Italics, Code, Highlight, Strikethrough, Math, Comment, Clear formatting: on what is selected, or with the cursor between the marks |
+| **Insert** | Link, Markdown Link, Callout, Quote, Code Block, Math Block, Table, Footnote, Bullet List, Numbered List, Task List |
+
+The same commands are in the command palette while a note is edited (**Format: Bold**,
+**Insert: Table**, **Search current file**…).
+
+**Find** shows a line above the bar: type what to look for (upper and lower case make no
+difference), the hits are marked in the text and counted (`1 of 3`), the arrows go to the
+next and the previous one. The two arrows open a second line to **Replace** the hit you
+are at, or **Replace all**. It finds as the window does:
+[Find and replace](../editing/find-and-replace.md).
+
+With a keyboard attached:
+
+| Key | Does |
+| --- | --- |
+| `⌘Z`, `⇧⌘Z` | Undo, redo |
+| `⌘F`, `⌥⌘F` | Find, find and replace |
+| `⌘B`, `⌘I`, `⌘/` | Bold, italics, comment |
+| `⌘K`, `⌘L` | Markdown link, task list |
+| `Tab`, `⇧Tab` | Indent and outdent a list item |
+
+Drag the text down to put the keyboard away.
 
 ## Saving
 

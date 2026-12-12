@@ -288,6 +288,28 @@ final class ShellTests: XCTestCase {
             // (further down: the table, the chart and the picture)
             reach(app, app.images["beds.svg"])
             try shoot("blocks")
+        }
+        // the note as it is written, with a task begun below the last one and a link in
+        // it that is being completed
+        app.buttons["reading"].tap()
+        let text = app.textViews["note-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 30))
+        app.buttons["bar-find"].tap()
+        let query = app.textFields["find-query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 30))
+        query.tap()
+        query.typeText("compost**")
+        app.buttons["find-close"].tap()
+        // (the hit is selected: the cursor goes behind it)
+        text.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+        text.typeText("\nsee [[rea")
+        XCTAssertTrue(app.buttons["offer-0"].waitForExistence(timeout: 30))
+        try shoot("source")
+        // (and the note as it was)
+        text.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 9) + "\n" + XCUIKeyboardKey.delete.rawValue)
+        app.buttons["reading"].tap()
+        XCTAssertTrue(app.scrollViews["reading"].waitForExistence(timeout: 30))
+        if !onAnIPad {
             showTree(app)
             try shoot("files")
         }

@@ -229,6 +229,15 @@ impl Vault {
         }
         counts
     }
+    /// The tags of the vault as `#tag`, each once, as the first note that has it writes it
+    /// (tags differ by more than their case): what a tag typed in a note completes to.
+    pub fn tag_names(&self) -> Vec<String> {
+        let mut seen: BTreeMap<String, &String> = BTreeMap::new();
+        for t in self.notes.iter().flat_map(|n| &n.tags) {
+            seen.entry(t.to_lowercase()).or_insert(t);
+        }
+        seen.into_values().cloned().collect()
+    }
     /// Names offered by `[[` completion: notes by name, attachments by file name.
     /// The names `[[` completes to. Collected once after a change: the editor asks on every frame.
     pub fn link_names(&self) -> Rc<Vec<String>> {

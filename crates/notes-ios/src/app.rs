@@ -457,14 +457,15 @@ impl NotesApp {
         edit::key(text, cursor, key)
     }
 
-    /// What can be completed at the cursor: a link after `[[`, a slash command after a `/`.
+    /// What can be completed at the cursor: a link after `[[`, a slash command after a `/`,
+    /// a tag of the vault after a `#`.
     pub fn offer(&self, text: String, cursor: u32) -> Option<Offer> {
-        self.call(move |host| edit::offer(&text, cursor, &host.core.vault.link_names()).map(|(_, shown)| shown))
+        self.call(move |host| edit::offer(&text, cursor, &host.core.vault.link_names(), || host.core.vault.tag_names()).map(|(_, shown)| shown))
     }
 
     /// Take entry `index` of what `offer` lists for this text and cursor.
     pub fn take(&self, text: String, cursor: u32, index: u32) -> Option<Edited> {
-        self.call(move |host| edit::take(text, cursor, index, &host.core.vault.link_names()))
+        self.call(move |host| edit::take(text, cursor, index, &host.core.vault.link_names(), || host.core.vault.tag_names()))
     }
 
     /// A Format or Insert action on what is selected (`start` to `end`). A plain

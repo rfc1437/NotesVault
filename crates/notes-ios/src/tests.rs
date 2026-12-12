@@ -368,7 +368,9 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // (with those of the app's own: the switcher, a new folder, reading the vault again,
     // the vaults, the settings, and for the file shown a tab of its own, a new name, a
     // folder, the trash)
-    assert_eq!(names.len(), 34);
+    // (and, while a note is edited, the commands of its editor)
+    let editor = edit_commands();
+    assert_eq!(names.len(), 34 + editor.len());
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
@@ -383,9 +385,18 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!(own(&run, "Create new folder"), Some(PaletteAct::Run { command: Command::NewFolder { parent: String::new() } }));
     assert_eq!(own(&run, "Read the vault again"), Some(PaletteAct::Run { command: Command::Reload }));
     assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file")), (Some(PaletteAct::Ask { ask: Ask::Rename }), Some(PaletteAct::Ask { ask: Ask::Move }), Some(PaletteAct::Ask { ask: Ask::Trash })));
-    assert_eq!(own(&run, "Outline"), None);
+    // a note that is edited: the commands of its editor, each as the bar has it; one that
+    // is read: its outline and its folds
+    assert_eq!((own(&run, "Outline"), own(&run, "Fold all headings and lists")), (None, None));
+    assert_eq!(own(&run, "Format: Bold"), Some(PaletteAct::Edit { act: EditAct::Op { op: EditOp::Bold } }));
+    assert_eq!(own(&run, "Insert: Footnote"), Some(PaletteAct::Edit { act: EditAct::Op { op: EditOp::Footnote } }));
+    assert_eq!(own(&run, "Edit: Outdent the list item"), Some(PaletteAct::Edit { act: EditAct::Key { key: Key::BackTab } }));
+    assert_eq!((own(&run, "Search current file"), own(&run, "Search and replace in current file")), (Some(PaletteAct::Edit { act: EditAct::Find }), Some(PaletteAct::Edit { act: EditAct::Replace })));
+    assert!(editor.iter().all(|c| names.iter().filter(|n| n.ends_with(&format!(": {}", c.name))).count() == 1 || matches!(c.act, EditAct::Find | EditAct::Replace)), "{names:?}");
     run.app.run(Command::SetMode { mode: Mode::Reading });
     assert_eq!(own(&run, "Outline"), Some(PaletteAct::Ask { ask: Ask::Outline }));
+    assert_eq!((own(&run, "Fold all headings and lists"), own(&run, "Unfold all headings and lists")), (Some(PaletteAct::Ask { ask: Ask::FoldAll }), Some(PaletteAct::Ask { ask: Ask::UnfoldAll })));
+    assert_eq!((own(&run, "Format: Bold"), own(&run, "Search current file")), (None, None));
     run.app.run(Command::SetMode { mode: Mode::Live });
     assert_eq!(own(&run, "Open in new tab"), Some(PaletteAct::Run { command: Command::Open { rel: "Note.md".into(), new_tab: true } }));
     run.app.run(Command::NewTab);
@@ -734,6 +745,13 @@ fn editing_goes_through_utf16_offsets() {
     assert_eq!(app.offer(typed.into(), units(typed)).map(|o| (o.start, o.items)), Some((4, vec!["Quote".to_string()])));
     assert_eq!(app.take(typed.into(), units(typed), 0), edited("😀\n> ", 5, 5));
     assert_eq!(app.offer("😀 nothing here".into(), 5), None);
+    // a tag of the vault, behind an emoji: as the note that has it writes it
+    run.set_text("Other.md", "o #Maßband #other\n");
+    let typed = "😀 #ma";
+    assert_eq!(app.offer(typed.into(), units(typed)).map(|o| (o.start, o.query, o.items)), Some((4, "ma".to_string(), vec!["#Maßband".to_string()])));
+    assert_eq!(app.take(typed.into(), units(typed), 0), edited("😀 #Maßband", 11, 11));
+    // (a heading of a note after `[[` is no tag)
+    assert_eq!(app.offer("[[Other#ma".into(), 10), None);
 
     // Format and Insert on a selection
     let format = |text: &str, start: u32, end: u32, op: EditOp| Some(app.format(text.into(), start, end, op));
@@ -746,6 +764,25 @@ fn editing_goes_through_utf16_offsets() {
     assert_eq!(format("😀 Titel", 4, 4, EditOp::Line { op: LineOp::Heading { level: 2 } }), edited("## 😀 Titel", 11, 11));
     assert_eq!(format("😀 a\nä b", 0, 8, EditOp::Line { op: LineOp::Task }), edited("- [ ] 😀 a\n- [ ] ä b", 20, 20));
     assert_eq!(format("😀 xx", 3, 5, EditOp::Insert { text: "[[\u{0}]]".into() }), edited("😀 [[]]", 5, 5));
+    assert_eq!(format("😀 x", 4, 4, EditOp::Footnote), edited("😀 x[^1]\n\n[^1]: ", 8, 8));
+
+    // the commands of the editor are the core's, every one of them, with the keys of a
+    // keyboard as the text view takes them
+    let commands = edit_commands();
+    assert_eq!(commands.len(), notes_core::edit::commands().len());
+    let keyed = |name: &str| commands.iter().find(|c| c.name == name).map(|c| (c.menu, c.act.clone(), c.key.as_str(), c.alt, c.shift));
+    assert_eq!(keyed("Bold"), Some((EditMenu::Format, EditAct::Op { op: EditOp::Bold }, "b", false, false)));
+    assert_eq!(keyed("Replace"), Some((EditMenu::Edit, EditAct::Replace, "f", true, false)));
+    assert_eq!(keyed("Outdent the list item"), Some((EditMenu::Edit, EditAct::Key { key: Key::BackTab }, "\t", false, true)));
+    assert_eq!(keyed("Table").map(|c| c.0), Some(EditMenu::Insert));
+    // each does to a text what it is named for, as the core's own does
+    for (ours, theirs) in commands.iter().zip(notes_core::edit::commands()) {
+        let (EditAct::Op { op }, notes_core::edit::Act::Op(core)) = (&ours.act, &theirs.act) else { continue };
+        let mut text = "a 😀 line".to_string();
+        let selection = notes_core::edit::apply(&mut text, 2, 3, core);
+        let ours = app.format("a 😀 line".into(), 2, 4, op.clone());
+        assert_eq!((ours.text.as_str(), crate::offsets::char_of(&ours.text, ours.start), crate::offsets::char_of(&ours.text, ours.end)), (text.as_str(), selection.0, selection.1), "{}", theirs.name);
+    }
     run.end();
 }
 

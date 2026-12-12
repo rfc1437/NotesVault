@@ -192,6 +192,13 @@ final class ReadingTests: XCTestCase {
         XCTAssertEqual(fold.label, "Unfold")
         fold.tap()
         XCTAssertTrue(under.waitForExistence(timeout: 30))
+        // all that folds, by the palette
+        app.buttons["palette"].tap()
+        pick(app, "fold all", "Fold all headings and lists")
+        XCTAssertTrue(under.waitForNonExistence(timeout: 30))
+        app.buttons["palette"].tap()
+        pick(app, "unfold all", "Unfold all headings and lists")
+        reach(app, under)
 
         app.scrollViews["reading"].swipeDown(velocity: .fast)
         app.scrollViews["reading"].swipeDown(velocity: .fast)

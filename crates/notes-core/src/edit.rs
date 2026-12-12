@@ -229,18 +229,20 @@ pub fn offer(text: &str, ci: usize, names: &[String]) -> Option<Offer> {
     let bi = char_at(text, ci);
     let line_start = text[..bi].rfind('\n').map_or(0, |i| i + 1);
     let before = &text[line_start..bi];
-    let (q_start, q, slash) = match before.rfind("[[") {
+    // (a link that is closed is no query: a slash command may follow it)
+    let (q_start, q, slash) = match before.rfind("[[").filter(|open| !before[open + 2..].contains("]]")) {
         Some(open) => (line_start + open + 2, &before[open + 2..], false),
         None => {
             let sl = before.rfind('/').filter(|i| (*i == 0 || before[..*i].ends_with(' ')) && !before[i + 1..].contains(' ') && before[i + 1..].len() < 24)?;
             (line_start + sl + 1, &before[sl + 1..], true)
         }
     };
-    if !slash && (q.contains("]]") || q.contains('|')) {
+    if !slash && q.contains('|') {
         return None;
     }
     let items: Vec<(String, Option<EditOp>)> = if slash {
-        let mut v: Vec<(usize, (String, EditOp))> = slash_commands().into_iter().filter_map(|(n, o)| md::fuzzy(q, n).map(|s| (s, (n.to_string(), o)))).collect();
+        // (by their names in the language of the interface)
+        let mut v: Vec<(usize, (String, EditOp))> = slash_commands().into_iter().map(|(n, o)| (crate::i18n::tr(n), o)).filter_map(|(n, o)| md::fuzzy(q, n).map(|s| (s, (n.to_string(), o)))).collect();
         v.sort_by_key(|(s, _)| *s);
         v.into_iter().take(10).map(|(_, (n, o))| (n, Some(o))).collect()
     } else {
@@ -285,6 +287,123 @@ pub fn take(text: &mut String, ci: usize, offer: &Offer, i: usize) -> (usize, us
             (at, at)
         }
     }
+}
+
+/// The tags a `#` typed before char `ci` of `text` can complete to, of the vault's `tags`
+/// (each as `#tag`): after a `#` at the start of the line or after a blank, with at least
+/// one letter of the tag typed. Taken (`take`), a tag stands in place of what was typed.
+/// None where no tag is typed there, or no other tag fits than the one that is typed.
+/// `tags` is asked only where a tag is typed.
+pub fn offer_tag(text: &str, ci: usize, tags: impl FnOnce() -> Vec<String>) -> Option<Offer> {
+    let bi = char_at(text, ci);
+    let line_start = text[..bi].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line_start..bi];
+    let hash = before.rfind('#').filter(|i| *i == 0 || before[..*i].ends_with(char::is_whitespace))?;
+    let q = &before[hash + 1..];
+    if q.is_empty() || !q.chars().all(md::is_tag_char) {
+        return None;
+    }
+    let (typed, tags) = (q.to_lowercase(), tags());
+    let mut v: Vec<(usize, &String)> = tags.iter().filter(|t| t.trim_start_matches('#').to_lowercase() != typed).filter_map(|t| md::fuzzy(q, t.trim_start_matches('#')).map(|s| (s, t))).collect();
+    v.sort_by_key(|(s, t)| (*s, t.len()));
+    let items: Vec<(String, Option<EditOp>)> = v.into_iter().take(8).map(|(_, t)| (t.clone(), Some(EditOp::Insert(t.clone())))).collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(Offer { start: text[..line_start + hash + 1].chars().count(), query: q.to_string(), items })
+}
+
+/// The menu of the window a command of the editor is in (`commands`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    Edit,
+    Insert,
+    Format,
+}
+
+/// What a command of the editor does (`commands`).
+#[derive(Clone, Debug)]
+pub enum Act {
+    /// `apply` this to the selection
+    Op(EditOp),
+    /// `footnote`
+    Footnote,
+    /// Tab (true) or Shift+Tab on the line of the cursor: `indent_line` on a list item
+    Indent(bool),
+    /// take back the last change of the editor, or make it again: the editor's own to do
+    Undo,
+    Redo,
+    /// find in the note (`md::find_ranges`), and replace
+    Find,
+    Replace,
+}
+
+/// A command of the editor: its name (English, `crate::i18n::tr` gives the one shown), the
+/// menu it is in, the key it is on with the command key (empty: none; `Tab` without it)
+/// and with Alt and Shift, and what it does.
+pub struct Entry {
+    pub name: &'static str,
+    pub menu: Menu,
+    pub key: &'static str,
+    pub alt: bool,
+    pub shift: bool,
+    pub act: Act,
+}
+
+/// The commands of an editor of Markdown, as the menus Edit, Insert and Format of the
+/// window have them, in their order: what a frontend without a menu bar lists (a bar above
+/// the keyboard, its palette) and puts on keys.
+pub fn commands() -> Vec<Entry> {
+    let e = |name, menu, key, act| Entry { name, menu, key, alt: false, shift: false, act };
+    let op = |name, menu, key, op| e(name, menu, key, Act::Op(op));
+    let wrap = |name, key, pre, post| op(name, Menu::Format, key, EditOp::Wrap(pre, post));
+    let insert = |name, text: &str| op(name, Menu::Insert, "", EditOp::Insert(text.into()));
+    let line = |name, menu, key, l| op(name, menu, key, EditOp::Line(l));
+    vec![
+        e("Undo", Menu::Edit, "Z", Act::Undo),
+        Entry { shift: true, ..e("Redo", Menu::Edit, "Z", Act::Redo) },
+        e("Find", Menu::Edit, "F", Act::Find),
+        Entry { alt: true, ..e("Replace", Menu::Edit, "F", Act::Replace) },
+        e("Indent the list item (else a tab)", Menu::Edit, "Tab", Act::Indent(true)),
+        Entry { shift: true, ..e("Outdent the list item", Menu::Edit, "Tab", Act::Indent(false)) },
+        insert("Link", "[[\u{0}]]"),
+        op("Markdown Link", Menu::Insert, "K", EditOp::Wrap("[", "]()")),
+        insert("Callout", "> [!note] \u{0}\n> "),
+        line("Quote", Menu::Insert, "", LineOp::Quote),
+        insert("Code Block", "```\n\u{0}\n```"),
+        insert("Math Block", "$$\n\u{0}\n$$"),
+        insert("Table", "| Column 1 | Column 2 |\n| --- | --- |\n| \u{0} |  |"),
+        e("Footnote", Menu::Insert, "", Act::Footnote),
+        line("Bullet List", Menu::Insert, "", LineOp::Bullet),
+        line("Numbered List", Menu::Insert, "", LineOp::Number),
+        line("Task List", Menu::Insert, "L", LineOp::Task),
+        line("Heading 1", Menu::Format, "", LineOp::Heading(1)),
+        line("Heading 2", Menu::Format, "", LineOp::Heading(2)),
+        line("Heading 3", Menu::Format, "", LineOp::Heading(3)),
+        line("Heading 4", Menu::Format, "", LineOp::Heading(4)),
+        line("Heading 5", Menu::Format, "", LineOp::Heading(5)),
+        line("Heading 6", Menu::Format, "", LineOp::Heading(6)),
+        line("Body", Menu::Format, "", LineOp::Heading(0)),
+        wrap("Bold", "B", "**", "**"),
+        wrap("Italics", "I", "*", "*"),
+        wrap("Code", "", "`", "`"),
+        wrap("Highlight", "", "==", "=="),
+        wrap("Strikethrough", "", "~~", "~~"),
+        wrap("Math", "", "$", "$"),
+        wrap("Comment", "/", "%%", "%%"),
+        op("Clear formatting", Menu::Format, "", EditOp::Clear),
+    ]
+}
+
+/// Insert ▸ Footnote on the char range a..b of `text`: a reference with the first number
+/// the note has no footnote of in place of the selection, and a line for its text at the
+/// end of the note. Returns the new selection (chars): the cursor behind the reference.
+pub fn footnote(text: &mut String, a: usize, b: usize) -> (usize, usize) {
+    let n = (1..).find(|i| !text.contains(&format!("[^{i}]"))).unwrap_or(1);
+    let at = apply(text, a, b, &EditOp::Insert(format!("[^{n}]\u{0}")));
+    let sep = if text.ends_with('\n') { "\n" } else { "\n\n" };
+    text.push_str(&format!("{sep}[^{n}]: "));
+    at
 }
 
 /// A Format or Insert menu action.
@@ -535,12 +654,55 @@ mod tests {
         let mut s = t.to_string();
         take(&mut s, at_end(t), &o, 0);
         assert_eq!(s, "# x ");
+        // also behind a link that is closed, and by its name in the language of the interface
+        let t = "See [[Plan]] /quo";
+        assert_eq!(offer(t, at_end(t), &names).unwrap().items[0].0, "Quote");
+        crate::i18n::set_lang(1);
+        let t = "[[Plan|x]] /zit";
+        let o = offer(t, at_end(t), &names).unwrap();
+        crate::i18n::set_lang(0);
+        assert_eq!((o.start, o.items[0].0.as_str()), (12, "Zitat"));
         let t = "/link";
         let o = offer(t, 5, &names).unwrap();
         let i = o.items.iter().position(|i| i.0 == "Internal link").unwrap();
         let mut s = t.to_string();
         assert_eq!(take(&mut s, 5, &o, i), (2, 2));
         assert_eq!(s, "[[]]");
+    }
+    /// A tag typed after a "#" completes to the tags of the vault that fit, the one that is
+    /// typed itself left out; a heading, a "#" inside a word and a link to a heading offer none.
+    #[test]
+    fn a_tag_is_completed() {
+        let tags: Vec<String> = ["#idea", "#Ideas/new", "#id", "#other"].iter().map(|s| s.to_string()).collect();
+        let t = "x 😀 #id";
+        let o = offer_tag(t, t.chars().count(), || tags.clone()).unwrap();
+        assert_eq!((o.start, o.query.as_str()), (5, "id"));
+        assert_eq!(o.items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(), ["#idea", "#Ideas/new"]);
+        let mut s = format!("{t} y");
+        assert_eq!(take(&mut s, t.chars().count(), &o, 1), (14, 14));
+        assert_eq!(s, "x 😀 #Ideas/new y");
+        assert_eq!(offer_tag("#oth", 4, || tags.clone()).unwrap().items[0].0, "#other");
+        for none in ["#", "# id", "a#id", "[[Note#id", "#other", "#OTHER", "#zzz", "#id x"] {
+            assert!(offer_tag(none, none.chars().count(), || tags.clone()).is_none(), "{none}");
+        }
+    }
+    /// The commands of the editor are those of the window's menus, each under a name of its
+    /// own and no key twice; a footnote takes the first number that is free.
+    #[test]
+    fn the_commands_of_the_editor() {
+        let all = commands();
+        let names: std::collections::BTreeSet<&str> = all.iter().map(|e| e.name).collect();
+        assert_eq!(names.len(), all.len());
+        let keys: Vec<(&str, bool, bool)> = all.iter().filter(|e| !e.key.is_empty()).map(|e| (e.key, e.alt, e.shift)).collect();
+        assert_eq!(keys.iter().collect::<std::collections::BTreeSet<_>>().len(), keys.len());
+        let bold = all.iter().find(|e| e.name == "Bold").unwrap();
+        assert!(bold.menu == Menu::Format && bold.key == "B" && matches!(bold.act, Act::Op(EditOp::Wrap("**", "**"))));
+        let mut s = String::from("a [^1] b\n\n[^1]: one\n");
+        assert_eq!(footnote(&mut s, 8, 8), (12, 12));
+        assert_eq!(s, "a [^1] b[^2]\n\n[^1]: one\n\n[^2]: ");
+        let mut s = String::from("word");
+        footnote(&mut s, 0, 4);
+        assert_eq!(s, "[^1]\n\n[^1]: ");
     }
     #[test]
     fn substitutions() {

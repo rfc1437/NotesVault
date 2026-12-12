@@ -28,6 +28,9 @@ struct Reading: View {
                 .frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("reading")
+            // (most of the blocks went or came back at once: a scroll view that kept what it
+            // knew of their places never came out of laying them out at the next scroll)
+            .id(store.refolded)
             // (also the one that was told before this view was there: a link into another note)
             .onChange(of: store.jump, initial: true) { _, jump in
                 guard let jump, jump.rel == note.rel, let to = blocks.last(where: { $0.line <= jump.line }) else { return }

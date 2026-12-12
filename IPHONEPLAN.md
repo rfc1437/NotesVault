@@ -186,7 +186,11 @@ app.conflicts() / app.answer_conflict(rel, reload) / app.snapshots(rel) / app.sn
 app.prefs() -> Prefs                        // with `diff_split` (`Pref::DiffSplit`)
 app.typed(text, cursor) / app.key(text, cursor, Key) -> Edited { text, start, end }?        // notes_core::edit;
 app.offer(text, cursor) -> Offer? / app.take(text, cursor, index) / app.format(text, start, end, EditOp)
-                                            // on the text the text view holds (a note or a block's lines), UTF-16
+                                            // on the text the text view holds (a note or a block's lines), UTF-16;
+                                            // offered: links after `[[`, slash commands, tags after `#` (A3)
+edit_commands() -> [EditCommand { name, menu, act, key, alt, shift }]   // A3: the Edit, Insert and Format commands
+                                            // of the window's menus (`notes_core::edit::commands`), for the bar,
+                                            // the keys and the palette (`PaletteAct::Edit`)
 start() -> problem?                         // `notes_git::init`, once; `NotesApp` calls it before its thread starts
 app.git() -> GitView { status, summary, branch, upstream, remote, remote_host, merging,     // N4: asked again after
                        can_push, can_pull, hints, push_rejected, groups of changes }        // `Effect::GitChanged`
@@ -466,7 +470,7 @@ light, VoiceOver labels from the start. Done. What it settled:
   all it shows after each command and after each batch of effects that is more than a
   save of what was typed; `Rescanned`, `NoteReloaded` and `DocReloaded` are among those.
   The stores per area of section 4 come when an area has state of its own.
-- *A note* is its plain text in a `TextEditor`, told to the core as it is typed
+- *A note* was its plain text in a `TextEditor`, told to the core as it is typed
   (`SetText`); in the reading view a `Text`. A2 to A4 replace `NoteText`
   (`NotesVaultApp.swift`); every other kind of tab is a page with its name there
   (`Detail.content`).
@@ -537,7 +541,53 @@ waits for A8 and shows its name until then), folding, backlinks in document, out
 **A3. Source mode.** The text view with marks, the edit functions wired to the delegate
 (`shouldChangeTextIn` → `app.key` / `app.typed`), completion popup for `[[`, `#` and `/`,
 a keyboard accessory bar for the Format and Insert commands, undo and redo of the text
-view, find and replace, hardware keyboard shortcuts.
+view, find and replace, hardware keyboard shortcuts. Done. What it settled:
+
+- *The text view* is `EditorText` (`apple/Sources/App/Editor.swift`): a `UITextView`
+  (TextKit 2) that is handed a text and tells what was typed, and an `Editor` that owns all
+  between: the delegate, the marks, what is offered, the commands, the find. A4 puts the
+  same two on the lines of one block. The note's tab shows it for Source mode and, until
+  A4, for Live Preview.
+- *No echo.* The editor remembers the text it was last handed or told (`known`). A text
+  that comes in is shown only where it is another one: what the view typed itself comes
+  back as that text and changes nothing, `NoteReloaded`, `Rescanned` and `StopEditing` end
+  in another text (the store asks the core again) and are shown, by the part that differs,
+  with the cursor where it was in what stayed.
+- *Keys.* `shouldChangeTextIn` asks `NotesApp.key` for Return (and takes what is offered),
+  `textViewDidChange` asks `typed` after one typed character; a text that is being composed
+  (`markedTextRange`) is left to the system. A plain line break is the text view's own. The
+  system's smart quotes and dashes are off in the editor: the core's preferences decide.
+- *One undo step.* What the core made of the text is put in with `UITextInput.replace` on
+  the range that differs, which the text view's undo manager takes back as one change.
+- *Marks* are attributes on the text storage, never a new text. The marks set are kept and
+  moved with every change (`NSTextStorageDelegate`); marked anew, only those that are
+  others now, and the range that changed, are touched (all of it where more than 64
+  differ, as below a code block that was opened). A note of more than 50,000 UTF-16 units
+  is marked a third of a second after the last keystroke. Not measured on a device: A12.
+- *The bar* is no `inputAccessoryView` but a SwiftUI view below the text view, inside the
+  keyboard's safe area: it stands on the keyboard, and at the foot of the note with a
+  keyboard attached, so the tests reach it either way. With it the list of what is offered
+  and the find. A SwiftUI keyboard toolbar is not shown for a `UITextView` of one's own.
+- *Commands.* The Format and Insert commands were the window's menus (`src/menu.rs`),
+  not the core's. `notes_core::edit::commands` lists them now (with Undo, Redo, Find,
+  Replace, indent and outdent, and their keys), `edit::footnote` is the window's footnote,
+  `edit::offer_tag` and `Vault::tag_names` complete a tag. A slash command is offered by
+  its name in the language of the interface, also behind a link that is closed, in the
+  window and the terminal too. The window and the terminal are
+  not switched over to them: left for a phase of their own.
+- *Keys of a keyboard* are `UIKeyCommand`s of the text view, made from that list; they act
+  while the cursor is in the text.
+- *Find* is a bar of the app's over `find`, `find_step` and `find_replace`, not the
+  system's `UIFindInteraction`, whose matching is its own. Not in the reading view.
+- *Found on the way:* after **Fold all** and **Unfold all** the reading view never came
+  out of laying out its blocks at the next scroll on an iPhone (the main thread stayed in
+  the lazy stack of SwiftUI, as with the PDF of A2); the scroll view is made anew when all
+  is folded or unfolded. The panel of the test hooks lay over what stands on the keyboard:
+  it is below the app now, not an inset of it, and the app padded by its height. (A
+  `VStack` of the two made the reading view hang now and then at a scroll, in debug builds:
+  the stack asks the lazy stack of the note for its size again and again.)
+- *Tests:* `EditingTests`. Keys with a modifier (`typeKey`) now and then arrive in the
+  simulator without it; the tests ask again where nothing came of one.
 
 **A4. Live Preview.** The block list of A2 with one block as a text view (R5): tap to
 edit at the tapped place, leave on tap elsewhere, arrow keys across block edges on a
@@ -591,6 +641,13 @@ show. The list, added to by the phases before:
   the silent switch on (A2);
 - the bars of the shell with the software keyboard up, and with a hardware keyboard
   `⌘O` and `⌘P` (A1);
+- the editor (A3): the bar, the list of what is offered and the find above the screen
+  keyboard of a device, in both orientations and with the iPad's floating and split
+  keyboards; the cursor kept in sight while typing at the foot of a long note; dictation and
+  a keyboard that composes (Japanese, Chinese) with the marks and the typing fixes;
+  autocorrection and Return inside a list; typing in a note of a megabyte; VoiceOver over
+  the bar and the offered rows; the largest text sizes; a keyboard attached: the keys of
+  the editor, the arrows through what is offered, the ⌘ overlay;
 - the software keyboard with Live Preview: avoidance, scroll position (A4);
 - Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
@@ -646,4 +703,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5, A1 and A2 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A3 are done.

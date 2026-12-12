@@ -27,8 +27,33 @@ struct Shell: View {
     @Bindable var store: Workspace
     @State private var visibility = NavigationSplitViewVisibility.all
     @Environment(\.horizontalSizeClass) private var width
+    #if DEBUG
+    /// the height of the panel of the test hooks
+    @State private var panel: CGFloat = 0
+    #endif
 
     var body: some View {
+        #if DEBUG
+        // (below the app, not laid over it: what stands on the keyboard stays in reach. No
+        // stack of the two: one around the app asks the lazy stack of a note for its size
+        // again and again, and the reading view then did not come out of its layout)
+        if let hooks = store.hooks {
+            shell
+                .padding(.bottom, panel)
+                .overlay(alignment: .bottom) {
+                    HooksPanel(store: store, hooks: hooks)
+                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { panel = $0 }
+                        .ignoresSafeArea(.keyboard)
+                }
+        } else {
+            shell
+        }
+        #else
+        shell
+        #endif
+    }
+
+    @ViewBuilder private var shell: some View {
         // (the columns are shown one at a time: an iPhone, or a narrow window on an iPad)
         let stacked = width == .compact
         NavigationSplitView(columnVisibility: $visibility, preferredCompactColumn: $store.column) {
@@ -102,13 +127,6 @@ struct Shell: View {
             case .message(let message): Text(message.detail)
             }
         }
-        #if DEBUG
-        .safeAreaInset(edge: .bottom) {
-            if let hooks = store.hooks {
-                HooksPanel(store: store, hooks: hooks)
-            }
-        }
-        #endif
     }
 
     private var title: String {
@@ -375,22 +393,25 @@ struct Detail: View {
     }
 }
 
-/// The note the tab shows: in the reading view as the core reads it (`Reading`), else as
-/// its plain text, to type into. Source mode and Live Preview take the place of that (A3
-/// and A4 of IPHONEPLAN.md).
+/// The note the tab shows: in the reading view as the core reads it (`Reading`), else its
+/// Markdown in an editor (`EditorText`), with the bar of the editor's commands below it.
+/// Live Preview takes the place of that where a tab asks for it (A4 of IPHONEPLAN.md).
 struct NoteText: View {
     let store: Workspace
 
     var body: some View {
         if store.tab?.mode == .reading, let note = store.note {
             Reading(store: store, note: note)
-        } else {
-            TextEditor(text: Binding(get: { store.text }, set: store.typed))
-                // (the keyboard goes when the text is drawn down: the bar below is under it)
-                .scrollDismissesKeyboard(.interactively)
-                .accessibilityIdentifier("note-text")
-                .frame(maxWidth: store.prefs.readable ? 700 : .infinity)
-                .padding(.horizontal)
+        } else if let rel = store.tab?.rel {
+            VStack(spacing: 0) {
+                EditorText(editor: store.editor, text: store.text) { store.typed($0, in: rel) }
+                    .frame(maxWidth: store.prefs.readable ? 700 : .infinity)
+                    .padding(.horizontal)
+                EditorBar(editor: store.editor)
+            }
+            // (another note, or the note of that path in another vault, is another text:
+            // nothing of the last one is taken back in it)
+            .id([store.vault?.dir ?? "", rel])
         }
     }
 }

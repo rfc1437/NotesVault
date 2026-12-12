@@ -318,8 +318,9 @@ run `cargo build` (with the same profile) once, and again after changing
 ### iPhone and iPad
 
 In the making, by [IPHONEPLAN.md](IPHONEPLAN.md): so far the shell of the app (vaults, the
-file tree, tabs, the command palette, the quick switcher, settings) and the reading view
-of a note; a note is edited as plain text. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
+file tree, tabs, the command palette, the quick switcher, settings), the reading view of a
+note, and its Markdown in an editor with the editing aids of the window (lists, completion,
+Format and Insert, find and replace). [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
 [IPHONEGAP.md](IPHONEGAP.md) what differs from the window.
 
 ![The iPad app: the file tree beside a note](docs/images/ios-ipad-main.png)

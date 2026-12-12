@@ -6,6 +6,7 @@
 //! (`crate::offsets`).
 use crate::command::{Command, Mode, PropertyKind};
 use crate::content::FileKind;
+use crate::edit::{EditAct, EditMenu};
 use crate::git::GitKind;
 use crate::offsets::{line_starts, unit_of};
 use crate::thread::Host;
@@ -144,6 +145,9 @@ pub enum Ask {
     Settings,
     /// the headings of the note shown (`Note::outline`), to go to one (`Command::OpenAt`)
     Outline,
+    /// fold all that folds in the note shown (`NotesApp::fold_all`), or nothing
+    FoldAll,
+    UnfoldAll,
 }
 
 /// What taking a row of the palette does.
@@ -153,6 +157,8 @@ pub enum PaletteAct {
     Run { command: Command },
     /// the app asks first, or shows something of its own
     Ask { ask: Ask },
+    /// the editor of the note shown does this (`crate::edit::edit_commands`)
+    Edit { act: EditAct },
 }
 
 /// A command as the palette lists it: its name in the language of the interface, and what
@@ -182,13 +188,32 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     if let Some(shown) = host.core.ws.current() {
         own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash))]);
     }
-    // (the reading view scrolls to a heading; the plain text of the other modes does not yet)
+    // a note: read, it has headings to go to and to fold (the editor of its text shows no
+    // folds); edited, the commands of its editor, which the window has in its menus
     let ws = &host.core.ws;
-    if ws.tabs.get(ws.active).is_some_and(|t| matches!(t.tab, Tab::Note(_)) && t.mode == notes_core::workspace::Mode::Reading) {
-        own.push(("Outline", ask(Ask::Outline)));
+    let mut more: Vec<(String, String, PaletteAct)> = vec![];
+    if let Some(mode) = ws.tabs.get(ws.active).filter(|t| matches!(t.tab, Tab::Note(_))).map(|t| t.mode) {
+        if mode == notes_core::workspace::Mode::Reading {
+            own.extend([("Outline", ask(Ask::Outline)), ("Fold all headings and lists", ask(Ask::FoldAll)), ("Unfold all headings and lists", ask(Ask::UnfoldAll))]);
+        } else {
+            more.extend(crate::edit::edit_commands().into_iter().map(|c| {
+                let menu = match c.menu {
+                    EditMenu::Edit => "Edit",
+                    EditMenu::Insert => "Insert",
+                    EditMenu::Format => "Format",
+                };
+                // (to find and to replace, under the names the window's palette has)
+                let name = match c.act {
+                    EditAct::Find => i18n::tr("Search current file").to_string(),
+                    EditAct::Replace => i18n::tr("Search and replace in current file").to_string(),
+                    _ => format!("{}: {}", i18n::tr(menu), c.name),
+                };
+                (name, String::new(), PaletteAct::Edit { act: c.act })
+            }));
+        }
     }
     entries.extend(own.into_iter().map(|(name, act)| (name, String::new(), act)));
-    let more = command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))).collect();
+    more.extend(command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))));
     command::rank(entries, more, query).into_iter().map(|(name, _, act)| PaletteRow { name, act }).collect()
 }
 

@@ -21,6 +21,8 @@ final class Hooks {
     private(set) var drawn: String?
     /// what the Keychain did with a secret of the test's own (`keychainCheck`)
     private(set) var keychain: String?
+    /// what the file of the note shown holds, once all is saved
+    private(set) var disk: String?
     /// the note whose history is asked for, once it is committed
     @ObservationIgnored private var committed: String?
     /// the vault was made a repository, and is committed once that is read
@@ -108,6 +110,15 @@ final class Hooks {
         app.background()
     }
 
+    /// All that was typed is saved (`NotesApp.background`), and the file of the note shown
+    /// is read as it is on disk.
+    func readTheFile() {
+        app.background()
+        let tabs = app.tabs()
+        guard tabs.tabs.indices.contains(Int(tabs.active)), let rel = tabs.tabs[Int(tabs.active)].rel, let file = file(rel) else { return }
+        disk = try? String(contentsOf: file, encoding: .utf8)
+    }
+
     /// The Keychain keeps a secret and gives it back, asked through the store a sign-in
     /// at a git remote is kept in: an entry of the test's own name, removed again.
     func checkTheKeychain() {
@@ -163,6 +174,7 @@ struct HooksPanel: View {
                 button("picture", "photo", hooks.drawAnSVG)
                 button("elsewhere", "square.and.arrow.down", hooks.writeElsewhere)
                 button("keychain-check", "key", hooks.checkTheKeychain)
+                button("disk", "internaldrive", hooks.readTheFile)
             }
             text("vault", store.vault?.name)
             text("tab", store.tab?.title)
@@ -172,6 +184,7 @@ struct HooksPanel: View {
             text("refused", hooks.refused)
             text("drawn", hooks.drawn)
             text("keychain", hooks.keychain)
+            text("disk", hooks.disk)
         }
         .font(.caption)
         .frame(maxWidth: .infinity)

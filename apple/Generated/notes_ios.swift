@@ -862,7 +862,8 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func noteEmbed(rel: String, fragment: String?)  -> NoteEmbed?
     
     /**
-     * What can be completed at the cursor: a link after `[[`, a slash command after a `/`.
+     * What can be completed at the cursor: a link after `[[`, a slash command after a `/`,
+     * a tag of the vault after a `#`.
      */
     func offer(text: String, cursor: UInt32)  -> Offer?
     
@@ -1482,7 +1483,8 @@ open func noteEmbed(rel: String, fragment: String?) -> NoteEmbed?  {
 }
     
     /**
-     * What can be completed at the cursor: a link after `[[`, a slash command after a `/`.
+     * What can be completed at the cursor: a link after `[[`, a slash command after a `/`,
+     * a tag of the vault after a `#`.
      */
 open func offer(text: String, cursor: UInt32) -> Offer?  {
     return try!  FfiConverterOptionTypeOffer.lift(try! rustCall() {
@@ -3780,6 +3782,99 @@ public func FfiConverterTypeCanvasView_lift(_ buf: RustBuffer) throws -> CanvasV
 #endif
 public func FfiConverterTypeCanvasView_lower(_ value: CanvasView) -> RustBuffer {
     return FfiConverterTypeCanvasView.lower(value)
+}
+
+
+/**
+ * A command of the editor (`edit_commands`).
+ */
+public struct EditCommand: Equatable, Hashable {
+    /**
+     * its name in the language of the interface
+     */
+    public var name: String
+    public var menu: EditMenu
+    public var act: EditAct
+    /**
+     * the key it is on with the command key, as a `UIKeyCommand` takes it (a lower-case
+     * letter); the tabulator stands for itself, without the command key. Empty: no key.
+     */
+    public var key: String
+    /**
+     * with the option key
+     */
+    public var alt: Bool
+    public var shift: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * its name in the language of the interface
+         */name: String, menu: EditMenu, act: EditAct, 
+        /**
+         * the key it is on with the command key, as a `UIKeyCommand` takes it (a lower-case
+         * letter); the tabulator stands for itself, without the command key. Empty: no key.
+         */key: String, 
+        /**
+         * with the option key
+         */alt: Bool, shift: Bool) {
+        self.name = name
+        self.menu = menu
+        self.act = act
+        self.key = key
+        self.alt = alt
+        self.shift = shift
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension EditCommand: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEditCommand: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EditCommand {
+        return
+            try EditCommand(
+                name: FfiConverterString.read(from: &buf), 
+                menu: FfiConverterTypeEditMenu.read(from: &buf), 
+                act: FfiConverterTypeEditAct.read(from: &buf), 
+                key: FfiConverterString.read(from: &buf), 
+                alt: FfiConverterBool.read(from: &buf), 
+                shift: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: EditCommand, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterTypeEditMenu.write(value.menu, into: &buf)
+        FfiConverterTypeEditAct.write(value.act, into: &buf)
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterBool.write(value.alt, into: &buf)
+        FfiConverterBool.write(value.shift, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditCommand_lift(_ buf: RustBuffer) throws -> EditCommand {
+    return try FfiConverterTypeEditCommand.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditCommand_lower(_ value: EditCommand) -> RustBuffer {
+    return FfiConverterTypeEditCommand.lower(value)
 }
 
 
@@ -6574,11 +6669,12 @@ public func FfiConverterTypeNoteEmbed_lower(_ value: NoteEmbed) -> RustBuffer {
 
 /**
  * What an editor offers at its cursor (`notes_core::edit::Offer`): the names a link typed
- * after `[[` can complete to, or the slash commands for what was typed after a `/`.
+ * after `[[` can complete to, the slash commands for what was typed after a `/`, or the
+ * tags of the vault for one typed after a `#`.
  */
 public struct Offer: Equatable, Hashable {
     /**
-     * where what was typed starts (after the `[[` or the `/`), in UTF-16 units
+     * where what was typed starts (after the `[[`, the `/` or the `#`), in UTF-16 units
      */
     public var start: UInt32
     /**
@@ -6595,7 +6691,7 @@ public struct Offer: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * where what was typed starts (after the `[[` or the `/`), in UTF-16 units
+         * where what was typed starts (after the `[[`, the `/` or the `#`), in UTF-16 units
          */start: UInt32, 
         /**
          * what was typed: an editor that closed the offer for it offers nothing more until
@@ -8121,6 +8217,11 @@ public enum Ask: Equatable, Hashable {
      * the headings of the note shown (`Note::outline`), to go to one (`Command::OpenAt`)
      */
     case outline
+    /**
+     * fold all that folds in the note shown (`NotesApp::fold_all`), or nothing
+     */
+    case foldAll
+    case unfoldAll
 
 
 
@@ -8156,6 +8257,10 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case 7: return .outline
         
+        case 8: return .foldAll
+        
+        case 9: return .unfoldAll
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -8190,6 +8295,14 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .outline:
             writeInt(&buf, Int32(7))
+        
+        
+        case .foldAll:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .unfoldAll:
+            writeInt(&buf, Int32(9))
         
         }
     }
@@ -10953,6 +11066,197 @@ public func FfiConverterTypeCommand_lower(_ value: Command) -> RustBuffer {
 
 
 /**
+ * What a command of the editor does (`notes_core::edit::Act`).
+ */
+
+public enum EditAct: Equatable, Hashable {
+    
+    /**
+     * `NotesApp::format` with what is selected
+     */
+    case op(op: EditOp
+    )
+    /**
+     * `NotesApp::key` at the cursor; where that does nothing, Tab is the text view's own
+     */
+    case key(key: Key
+    )
+    /**
+     * the text view's own undo and redo
+     */
+    case undo
+    case redo
+    /**
+     * the find bar (`find`), and with its line to replace (`find_replace`)
+     */
+    case find
+    case replace
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EditAct: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEditAct: FfiConverterRustBuffer {
+    typealias SwiftType = EditAct
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EditAct {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .op(op: try FfiConverterTypeEditOp.read(from: &buf)
+        )
+        
+        case 2: return .key(key: try FfiConverterTypeKey.read(from: &buf)
+        )
+        
+        case 3: return .undo
+        
+        case 4: return .redo
+        
+        case 5: return .find
+        
+        case 6: return .replace
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EditAct, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .op(op):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeEditOp.write(op, into: &buf)
+            
+        
+        case let .key(key):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeKey.write(key, into: &buf)
+            
+        
+        case .undo:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .redo:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .find:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .replace:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditAct_lift(_ buf: RustBuffer) throws -> EditAct {
+    return try FfiConverterTypeEditAct.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditAct_lower(_ value: EditAct) -> RustBuffer {
+    return FfiConverterTypeEditAct.lower(value)
+}
+
+
+
+/**
+ * The menu of the window a command of the editor is in (`notes_core::edit::Menu`).
+ */
+
+public enum EditMenu: Equatable, Hashable {
+    
+    case edit
+    case insert
+    case format
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension EditMenu: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeEditMenu: FfiConverterRustBuffer {
+    typealias SwiftType = EditMenu
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> EditMenu {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .edit
+        
+        case 2: return .insert
+        
+        case 3: return .format
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: EditMenu, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .edit:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .insert:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .format:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditMenu_lift(_ buf: RustBuffer) throws -> EditMenu {
+    return try FfiConverterTypeEditMenu.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeEditMenu_lower(_ value: EditMenu) -> RustBuffer {
+    return FfiConverterTypeEditMenu.lower(value)
+}
+
+
+
+/**
  * A Format or Insert action on the selection (`notes_core::edit::EditOp`).
  */
 
@@ -10990,6 +11294,11 @@ public enum EditOp: Equatable, Hashable {
      * strip inline markers from the selection
      */
     case clear
+    /**
+     * a reference to a new footnote in place of the selection, and a line for its text
+     * at the end of the note (`notes_core::edit::footnote`)
+     */
+    case footnote
 
 
 
@@ -11036,6 +11345,8 @@ public struct FfiConverterTypeEditOp: FfiConverterRustBuffer {
         )
         
         case 12: return .clear
+        
+        case 13: return .footnote
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -11093,6 +11404,10 @@ public struct FfiConverterTypeEditOp: FfiConverterRustBuffer {
         
         case .clear:
             writeInt(&buf, Int32(12))
+        
+        
+        case .footnote:
+            writeInt(&buf, Int32(13))
         
         }
     }
@@ -13430,6 +13745,11 @@ public enum PaletteAct: Equatable, Hashable {
      */
     case ask(ask: Ask
     )
+    /**
+     * the editor of the note shown does this (`crate::edit::edit_commands`)
+     */
+    case edit(act: EditAct
+    )
 
 
 
@@ -13457,6 +13777,9 @@ public struct FfiConverterTypePaletteAct: FfiConverterRustBuffer {
         case 2: return .ask(ask: try FfiConverterTypeAsk.read(from: &buf)
         )
         
+        case 3: return .edit(act: try FfiConverterTypeEditAct.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -13473,6 +13796,11 @@ public struct FfiConverterTypePaletteAct: FfiConverterRustBuffer {
         case let .ask(ask):
             writeInt(&buf, Int32(2))
             FfiConverterTypeAsk.write(ask, into: &buf)
+            
+        
+        case let .edit(act):
+            writeInt(&buf, Int32(3))
+            FfiConverterTypeEditAct.write(act, into: &buf)
             
         }
     }
@@ -16205,6 +16533,31 @@ fileprivate struct FfiConverterSequenceTypeCanvasCard: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeEditCommand: FfiConverterRustBuffer {
+    typealias SwiftType = [EditCommand]
+
+    public static func write(_ value: [EditCommand], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeEditCommand.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [EditCommand] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [EditCommand]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeEditCommand.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFold: FfiConverterRustBuffer {
     typealias SwiftType = [Fold]
 
@@ -17221,6 +17574,18 @@ public func fileKind(rel: String) -> FileKind  {
 })
 }
 /**
+ * The commands of the editor of a note, as the menus Edit, Insert and Format of the window
+ * have them and in their order (`notes_core::edit::commands`): what the bar above the
+ * keyboard shows, and the keys of a keyboard that is attached.
+ */
+public func editCommands() -> [EditCommand]  {
+    return try!  FfiConverterSequenceTypeEditCommand.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_edit_commands(uniffiCallStatus
+    )
+})
+}
+/**
  * The Keychain keeps a secret and gives it back: `secret` is written under an account
  * of the test's own (`test:` and `name`, which no sign-in is kept under), read back and
  * removed, through the store the sign-in at a remote uses (`notes_core::secrets`). None:
@@ -17435,6 +17800,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_file_kind() != 7698) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_func_edit_commands() != 5315) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_func_keychain_check() != 15570) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -17561,7 +17929,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_note_embed() != 24753) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_notes_ios_checksum_method_notesapp_offer() != 55113) {
+    if (uniffi_notes_ios_checksum_method_notesapp_offer() != 38714) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_palette() != 59816) {

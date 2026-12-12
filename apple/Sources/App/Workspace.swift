@@ -73,6 +73,9 @@ final class Workspace {
     private(set) var stamp = 0
     /// the line the reading view scrolls to next, and forgets once it did
     var jump: Jump?
+    /// counted up when all of a note was folded or unfolded: the reading view lays its
+    /// blocks out anew
+    private(set) var refolded = 0
     /// the files that wait for an answer (`NotesApp.conflicts`)
     private(set) var conflicts: [String] = []
     private(set) var messages: [Message] = []
@@ -85,6 +88,8 @@ final class Workspace {
     /// what is done once the sheet is gone: an alert or another sheet cannot be shown before
     @ObservationIgnored private var after: (() -> Void)?
     @ObservationIgnored let app: NotesApp
+    /// the editor of the note the tab shows: what the bar, the palette and the keys act on
+    @ObservationIgnored let editor: Editor
     #if DEBUG
     /// what the tests of the core drive (`Hooks`): only where a UI test asked for it
     private(set) var hooks: Hooks?
@@ -119,6 +124,7 @@ final class Workspace {
         let problem = start()
         let ears = Ears()
         app = NotesApp(dataDir: data.path, documentsDir: documents.path, listener: ears)
+        editor = Editor(app: app)
         prefs = app.prefs()
         if let problem {
             messages.append(Message(title: problem))
@@ -157,11 +163,13 @@ final class Workspace {
         column = .detail
     }
 
-    /// The note shown holds this text now: told to the core as it is typed, which saves it
-    /// shortly after (IPHONEPLAN.md, section 6).
-    func typed(_ new: String) {
-        guard new != text, let tab, tab.kind == .note, let rel = tab.rel else { return }
-        text = new
+    /// The note `rel` holds this text now: told to the core as it is typed, which saves it
+    /// shortly after (IPHONEPLAN.md, section 6). The editor that typed it shows it already.
+    func typed(_ new: String, in rel: String) {
+        if tab?.rel == rel {
+            guard new != text else { return }
+            text = new
+        }
         app.run(command: .setText(rel: rel, text: new))
     }
 
@@ -221,6 +229,8 @@ final class Workspace {
             case .run(let command):
                 run(command)
                 column = .detail
+            case .edit(let act):
+                editor.run(act)
             case .ask(let ask):
                 let rel = tab?.rel
                 switch ask {
@@ -228,6 +238,12 @@ final class Workspace {
                 case .settings: sheet = .settings
                 case .vaults: sheet = .vaults
                 case .outline: sheet = .outline
+                case .foldAll, .unfoldAll:
+                    if let rel {
+                        app.foldAll(rel: rel, folded: ask == .foldAll)
+                        refolded += 1
+                        refresh()
+                    }
                 case .rename:
                     if let rel {
                         self.ask(.rename(rel), answer: tree.first { $0.rel == rel }?.name ?? tab?.title ?? "")
@@ -304,6 +320,7 @@ final class Workspace {
         tabs = app.tabs()
         bookmarks = app.bookmarks()
         prefs = app.prefs()
+        editor.speaks(prefs.language)
         conflicts = app.conflicts()
         var shown: Note?
         if let tab, tab.kind == .note, let rel = tab.rel {
