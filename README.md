@@ -317,14 +317,21 @@ run `cargo build` (with the same profile) once, and again after changing
 
 ### iPhone and iPad
 
-In the making, by [IPHONEPLAN.md](IPHONEPLAN.md): so far an app that shows one word from the
-core. It needs Xcode with an iOS simulator, [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+In the making, by [IPHONEPLAN.md](IPHONEPLAN.md): so far the shell of the app (vaults, the
+file tree, tabs, the command palette, the quick switcher, settings) with notes as plain
+text. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
+[IPHONEGAP.md](IPHONEGAP.md) what differs from the window.
+
+![The iPad app: the file tree beside a note](docs/images/ios-ipad-main.png)
+
+It needs Xcode with an iOS simulator, [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 (`brew install xcodegen`) and the Rust targets (`rustup target add`): `aarch64-apple-ios`
 for a device, and for the simulator `aarch64-apple-ios-sim` on a Mac with Apple silicon,
 `x86_64-apple-ios` on one with an Intel processor.
 
 ```sh
 apple/sim.bash                  # generate the project, build, run the tests in an iPhone and an iPad simulator
+TEST_RUNNER_NOTESVAULT_SHOTS="$PWD/docs/images" apple/sim.bash    # the same, and take the pictures of the documentation
 apple/generate_bindings.bash    # after a change to the interface of crates/notes-ios: write apple/Generated again (committed)
 cd apple && xcodegen generate && xcodebuild build -project NotesVault.xcodeproj -scheme NotesVault \
     -configuration Release -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO   # the build for a device, unsigned

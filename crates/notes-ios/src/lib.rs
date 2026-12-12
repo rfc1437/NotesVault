@@ -44,12 +44,11 @@ pub use content::{FileKind, Picture, TextDoc, TextFile, TextMark, TextTable, Tex
 pub use graph::{Graph, GraphEdge, GraphNode};
 pub use live::{LiveBlock, LiveEdge, LiveEdit, LiveFollow, LiveGrown, LiveTo, LiveTyped, TextRange, find, find_replace, find_step, live_below, live_block, live_edge, live_follow, live_grow, live_step, live_typed};
 pub use mermaid::{MermaidBox, MermaidChart, MermaidEdge, MermaidLayout, MermaidLine, MermaidNode, MermaidShape, Size, mermaid_chart, mermaid_layout};
-pub use data::{Backlink, Block, BlockKind, Candidate, Embedded, Fold, FrontRow, Heading, MarkKind, ListMarker, Note, PaletteRow, Pool, Property, SearchHit, SearchLine, Prefs, Snapshot, SourceMark, Span, TabKind, TabRow, Tabs, TreeRow, VaultRow};
+pub use data::{Ask, Backlink, Block, BlockKind, Candidate, Embedded, Fold, FrontRow, Heading, MarkKind, ListMarker, Note, PaletteAct, PaletteRow, Pool, Property, SearchHit, SearchLine, Prefs, Snapshot, SourceMark, Span, TabKind, TabRow, Tabs, TreeRow, VaultRow};
 pub use edit::{EditOp, Edited, Key, LineOp, Offer};
 pub use git::{GitChange, GitCommit, GitConflicts, GitDiff, GitDiffLine, GitDiffPair, GitDiffRow, GitDoing, GitGroup, GitKind, GitLine, GitLog, GitOutcome, GitProgress, GitSide, GitSignIn, GitStanding, GitStatus, GitTone, GitUpstream, GitView, Password, keychain_check};
 pub use thread::Listener;
 
-use notes_core::i18n::tr;
 use std::sync::OnceLock;
 
 uniffi::setup_scaffolding!();
@@ -81,8 +80,11 @@ pub fn start() -> Option<String> {
     .clone()
 }
 
-/// The word the app greets with, in the language of the core.
+/// `text`, a text of the interface written in English, in the language of the interface
+/// (`notes_core::i18n::tr`): every word the app shows that is not a name of the user's goes
+/// through here, so all frontends speak with one set of words. A text the core has no
+/// other word for stays as it is.
 #[uniffi::export]
-pub fn welcome() -> String {
-    tr("Welcome").to_owned()
+pub fn tr(text: String) -> String {
+    notes_core::i18n::tr(&text).to_owned()
 }

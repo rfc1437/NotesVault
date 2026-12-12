@@ -5,13 +5,10 @@ final class CoreTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    /// The app with a data folder and a Documents folder of this test's own, inside its
-    /// container and new for each run: never a vault of a user's.
+    /// The app on folders of this test's own, with what these tests drive below it
+    /// (`Hooks` of the app).
     private func launched() -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchEnvironment["NOTESVAULT_TEST_FOLDERS"] = "uitest-\(UUID().uuidString)"
-        app.launch()
-        return app
+        launched(hooks: true)
     }
 
     /// The app shows the word the core has for it (`notes_core::i18n::tr`, through
@@ -22,7 +19,7 @@ final class CoreTests: XCTestCase {
         let welcome = app.staticTexts["welcome"]
         XCTAssertTrue(welcome.waitForExistence(timeout: 30))
         XCTAssertEqual(welcome.label, "Welcome")
-        XCTAssertFalse(app.staticTexts["problem"].exists)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
     /// The core runs on its thread: a command makes and opens a vault (`NotesApp.run`),
@@ -32,10 +29,9 @@ final class CoreTests: XCTestCase {
     func testACommandAnEffectAndAGetter() {
         let app = launched()
 
-        let create = app.buttons["create"]
-        XCTAssertTrue(create.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["create-vault"].waitForExistence(timeout: 30))
         XCTAssertFalse(app.staticTexts["vault"].exists)
-        create.tap()
+        createVault(app)
 
         let vault = app.staticTexts["vault"]
         XCTAssertTrue(vault.waitForExistence(timeout: 30))
@@ -52,9 +48,7 @@ final class CoreTests: XCTestCase {
     func testACanvasIsMadeChangedAndRead() {
         let app = launched()
 
-        let create = app.buttons["create"]
-        XCTAssertTrue(create.waitForExistence(timeout: 30))
-        create.tap()
+        createVault(app)
         let canvas = app.buttons["canvas"]
         XCTAssertTrue(canvas.waitForExistence(timeout: 30))
         canvas.tap()
@@ -73,9 +67,7 @@ final class CoreTests: XCTestCase {
     func testAVaultIsCommittedAndItsHistoryRead() {
         let app = launched()
 
-        let create = app.buttons["create"]
-        XCTAssertTrue(create.waitForExistence(timeout: 30))
-        create.tap()
+        createVault(app)
         let git = app.buttons["git"]
         XCTAssertTrue(git.waitForExistence(timeout: 30))
         git.tap()
@@ -94,9 +86,7 @@ final class CoreTests: XCTestCase {
     func testAnSVGComesThroughAsPixels() {
         let app = launched()
 
-        let create = app.buttons["create"]
-        XCTAssertTrue(create.waitForExistence(timeout: 30))
-        create.tap()
+        createVault(app)
         let picture = app.buttons["picture"]
         XCTAssertTrue(picture.waitForExistence(timeout: 30))
         picture.tap()
@@ -104,6 +94,27 @@ final class CoreTests: XCTestCase {
         let drawn = app.staticTexts["drawn"]
         XCTAssertTrue(drawn.waitForExistence(timeout: 30))
         XCTAssertEqual(drawn.label, "160×80 of 80×40, 255,0,0,255, text drawn")
+    }
+
+    /// A file that was written behind the app's back while it was typed into here is asked
+    /// about (`Effect.conflict`, as an alert), and the answer is the core's to act on
+    /// (`NotesApp.answerConflict`): the note shows what its file holds (`Effect.noteReloaded`).
+    func testAConflictIsAskedAndAnswered() {
+        let app = launched()
+
+        createVault(app)
+        let elsewhere = app.buttons["elsewhere"]
+        XCTAssertTrue(elsewhere.waitForExistence(timeout: 30))
+        elsewhere.tap()
+
+        let asked = app.alerts["File changed on disk"]
+        XCTAssertTrue(asked.waitForExistence(timeout: 30))
+        asked.buttons["Reload"].tap()
+        XCTAssertTrue(asked.waitForNonExistence(timeout: 30))
+        app.buttons["tree-Welcome.md"].tap()
+        let text = app.textViews["note-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 30))
+        XCTAssertEqual(text.value as? String, "written elsewhere\n")
     }
 
     /// The Keychain keeps a secret and gives it back (`keychainCheck` of `notes-ios`: the

@@ -404,6 +404,11 @@ RustBuffer uniffi_notes_ios_fn_method_notesapp_graph_step(uint64_t ptr, uint32_t
 RustBuffer uniffi_notes_ios_fn_method_notesapp_key(uint64_t ptr, RustBuffer text, uint32_t cursor, RustBuffer key, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_MOVE_TARGETS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_MOVE_TARGETS
+RustBuffer uniffi_notes_ios_fn_method_notesapp_move_targets(uint64_t ptr, RustBuffer from, RustBuffer query, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_NOTE
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_NOTE
 RustBuffer uniffi_notes_ios_fn_method_notesapp_note(uint64_t ptr, RustBuffer rel, RustCallStatus *_Nonnull out_status
@@ -505,10 +510,9 @@ RustBuffer uniffi_notes_ios_fn_func_start(RustCallStatus *_Nonnull out_status
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_WELCOME
-#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_WELCOME
-RustBuffer uniffi_notes_ios_fn_func_welcome(RustCallStatus *_Nonnull out_status
-    
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_TR
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_TR
+RustBuffer uniffi_notes_ios_fn_func_tr(RustBuffer text, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_BASE_FILTER_OPS
@@ -853,9 +857,9 @@ uint16_t uniffi_notes_ios_checksum_func_start(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_WELCOME
-#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_WELCOME
-uint16_t uniffi_notes_ios_checksum_func_welcome(void
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_TR
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_TR
+uint16_t uniffi_notes_ios_checksum_func_tr(void
     
 );
 #endif
@@ -1102,6 +1106,12 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_graph_step(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_KEY
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_KEY
 uint16_t uniffi_notes_ios_checksum_method_notesapp_key(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_MOVE_TARGETS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_MOVE_TARGETS
+uint16_t uniffi_notes_ios_checksum_method_notesapp_move_targets(void
     
 );
 #endif

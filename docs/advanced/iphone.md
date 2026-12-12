@@ -1,0 +1,99 @@
+# The iPhone and iPad app
+
+Notes Vault is being built for iPhone and iPad: a native app over the same core as the window
+and the [terminal app](terminal.md). It is not finished and not in the App Store. This page
+describes what the app does today; it grows with the app.
+
+| iPad | iPhone |
+| --- | --- |
+| ![The file tree beside a note, with the tabs above it](../images/ios-ipad-main.png) | ![The file tree](../images/ios-iphone-files.png) |
+
+## What works today
+
+- **Vaults**: create one, switch between them, forget one.
+- **The file tree**: open files, open and close folders, new note, new folder, rename, move,
+  delete (to the vault's trash), bookmarks.
+- **Tabs**, and back and forward through what you looked at.
+- **The command palette** and **the quick switcher**.
+- **Settings**.
+- **Notes as plain text**: you see the Markdown as it is written and can type into it. What
+  you type is saved by itself.
+
+Still to come, in this order: the reading view, Source mode with its editing aids, Live
+Preview, search and the side panels (backlinks, outline, tags, properties), git, pictures
+and other attachments, bases, the canvas, the graph. Until its part is built, a canvas, a
+base, a picture or another file that is no note opens as a page with its name.
+
+What will stay different from the window (no agent, no scripts, git over `https://` only)
+is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
+
+## Where the vaults are
+
+A vault is a folder in the app's own folder, which the Files app shows under **On My
+iPhone › Notes Vault**. There are two ways to get one today:
+
+- **Create new vault** makes an empty one with a welcome note.
+- Copy a folder of Markdown files into the app's folder with the Files app. It then appears
+  in the vault list under **Open folder as vault**; tap it to open it.
+
+Cloning a vault from a git remote comes with the git part.
+
+**Forget** takes a vault off the list. Its folder and files stay, and the folder is offered
+under **Open folder as vault** again.
+
+The app does not notice when another app changes a file of the open vault. **Read the vault
+again** in the command palette takes such changes in.
+
+## Getting around
+
+On an iPad the file tree stands beside the file, with the tabs above it. On an iPhone the
+file tree comes first; a file you open slides over it, and the arrow at the top left leads
+back to the tree.
+
+| Control | Does |
+| --- | --- |
+| Box, top left of the file tree | The vault list: switch, create, forget (swipe a vault to the left) |
+| Folder with a plus, note with a pencil | New folder, new note |
+| Long press on a file | Its menu: open in new tab, bookmark, rename, move, delete |
+| Long press on a folder | Its menu: new note and new folder inside it, rename, move, delete |
+| Gear, below the file tree | Settings |
+| Magnifying glass | Quick switcher: type part of a name, tap the file (its path stands below its name). Return opens the first one, or creates a note of the name you typed if there is none |
+| ⌘ | Command palette: every command, to search by name |
+| `‹` `›` below the file | Back and forward |
+| Bookmark, top right of the file | Bookmarks the file, or removes the bookmark. Bookmarks are listed above the file tree |
+| Number in a square (iPhone) | The tabs: tap one to show it, the cross closes it, `+` opens a new one. On an iPad the tabs are above the file |
+
+With a keyboard attached, `⌘O` opens the quick switcher and `⌘P` the command palette.
+
+A new note is called "Untitled" and a new folder "Untitled folder"; rename it from its menu
+(a file that is shown also with **Rename file** in the command palette).
+
+| The command palette | A note |
+| --- | --- |
+| ![The command palette](../images/ios-iphone-palette.png) | ![A note as plain text](../images/ios-iphone-note.png) |
+
+## Saving
+
+There is no save command. What you type is saved a moment after the last keystroke, and
+everything, including the open tabs, is saved when you leave the app. The next start shows
+the file you left.
+
+If a file was changed on disk while you also changed it in the app, the app asks: **Reload**
+takes the version on disk and drops your changes, **Overwrite** keeps yours.
+
+## Settings
+
+The language of the interface (English, Deutsch), the default view and editing mode for new
+tabs, readable line length, smart quotes, smart dashes and text replacement, how many
+megabytes of a text file are shown, and for the open vault the folders for templates,
+attachments and unique notes and how often and how long snapshots are kept. They mean what
+they mean in the window: see [Settings](../user-interface/settings.md). Some of them only
+take effect once the part they belong to is built.
+
+The text follows the text size set in the system's settings, and the app follows the
+system's light or dark appearance.
+
+## Building it
+
+The app is built from source with Xcode; see
+[iPhone and iPad](../../README.md#iphone-and-ipad) in the README.

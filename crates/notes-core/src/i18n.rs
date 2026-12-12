@@ -982,6 +982,7 @@ static DE: &[(&str, &str)] = &[
     ("Switch vault…", "Tresor wechseln…"),
     ("Switch view: Live Preview → Source mode → Reading view", "Ansicht wechseln: Live-Vorschau → Quelltextmodus → Leseansicht"),
     ("Table", "Tabelle"),
+    ("Tabs", "Tabs"),
     ("Take back", "Zurücknehmen"),
     ("Take it", "Übernehmen"),
     ("Take it; a file opens in a new tab", "Übernehmen; eine Datei öffnet sich in einem neuen Tab"),

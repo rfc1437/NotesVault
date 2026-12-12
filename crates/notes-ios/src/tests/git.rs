@@ -338,7 +338,8 @@ fn a_clone_ends_in_the_opened_vault() {
     hooks::commit(&source);
     let url = hooks::local_address(&source);
     let run = Run::on(root);
-    assert!(run.app.vaults().is_empty());
+    // (the folder every test has in its Documents is no vault before it is opened)
+    assert_eq!(run.app.vaults(), [VaultRow { dir: "Vault".into(), name: "Vault".into(), open: false, known: false }]);
 
     // a name is a name: no path out of Documents
     run.heard();
@@ -351,7 +352,7 @@ fn a_clone_ends_in_the_opened_vault() {
     let heard = run.gather("the clone ended", |all| all.iter().any(|e| matches!(e, Effect::GitOutcome { .. })));
     assert!(heard.contains(&Effect::Opened { first: Some("Grüße 😀.md".into()) }), "{heard:?}");
     assert_eq!(heard.last(), Some(&Effect::GitOutcome { outcome: GitOutcome::Cloned { dir: "Geklont ✓".into(), opened: true }, text: "Cloned into “Geklont ✓”.".into() }));
-    assert_eq!(run.app.vaults(), [VaultRow { dir: "Geklont ✓".into(), name: "Geklont ✓".into(), open: true }]);
+    assert_eq!(run.app.vaults()[0], VaultRow { dir: "Geklont ✓".into(), name: "Geklont ✓".into(), open: true, known: true });
     assert_eq!(fs::read_to_string(run.root.join("Documents/Geklont ✓/Grüße 😀.md")).unwrap(), "geklont\n");
     assert!(!run.root.join("out").exists() && !run.root.join("Documents/out").exists());
     run.until("the clone is read", |run| run.app.git().upstream == Some(GitUpstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }));
@@ -400,7 +401,8 @@ fn the_history_and_the_changes_of_a_file() {
     assert!(names.contains(&"Git: Toggle changes side by side".to_string()) && names.contains(&"Git: Open the file of these changes".to_string()), "{names:?}");
     assert!(!run.app.prefs().diff_split);
     for row in run.app.palette("Git: Toggle changes side by side".into()).into_iter().take(1) {
-        run.app.run(row.command);
+        let PaletteAct::Run { command } = row.act else { panic!("{row:?}") };
+        run.app.run(command);
     }
     assert!(run.app.prefs().diff_split);
 
@@ -480,7 +482,10 @@ fn every_git_command_is_the_cores() {
     }
 
     let rows = run.app.palette("Git:".into());
-    let listed = |name: &str| rows.iter().find(|row| row.name == name).map(|row| row.command.clone());
+    let listed = |name: &str| rows.iter().find(|row| row.name == name).and_then(|row| match &row.act {
+        PaletteAct::Run { command } => Some(command.clone()),
+        PaletteAct::Ask { .. } => None,
+    });
     assert_eq!(listed("Git: Fetch"), Some(Command::GitFetch));
     assert_eq!(listed("Git: Mark file resolved (keep conflict markers)"), Some(Command::GitResolve { rel: None, anyway: true }));
     assert_eq!(listed("Git: Sign out"), Some(Command::GitSignOut { host: None }));

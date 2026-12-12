@@ -2,279 +2,417 @@ import SwiftUI
 
 @main
 struct NotesVaultApp: App {
-    /// What git could not set up, if anything. Asked first thing, before any other call
-    /// into Rust (`start` of `notes-ios`), and so before the core's thread is started.
-    private let problem: String? = start()
-    @State private var workspace = Workspace()
+    @State private var store = Workspace()
+    @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
-            VStack(spacing: 12) {
-                Text(welcome())
-                    .font(.largeTitle)
-                    .accessibilityIdentifier("welcome")
-                if let problem {
-                    Text(problem)
-                        .accessibilityIdentifier("problem")
-                }
-                // (the shell of the app is A1 of IPHONEPLAN.md: this shows that a command
-                // reaches the core, an effect the listener, and a getter the screen)
-                if let vault = workspace.vault {
-                    Text(vault)
-                        .accessibilityIdentifier("vault")
-                    Text(workspace.tab)
-                        .accessibilityIdentifier("tab")
-                    Text(workspace.opened)
-                        .accessibilityIdentifier("opened")
-                    // What follows changes the open vault for the tests in the simulator (a
-                    // canvas with a card; a repository, a commit, a name to commit with):
-                    // only where a UI test launched a debug build on folders of its own,
-                    // never on a vault of a user's.
-                    if workspace.underTest {
-                    // (a document: made by a command, changed by an operation, read by a getter)
-                    Button {
-                        workspace.newCanvasWithACard()
-                    } label: {
-                        Image(systemName: "rectangle.on.rectangle")
-                    }
-                    .accessibilityIdentifier("canvas")
-                    if let cards = workspace.cards {
-                        Text(cards)
-                            .accessibilityIdentifier("cards")
-                    }
-                    // (git: the vault becomes a repository and is committed, each step
-                    // begun when the core tells how the last ended; the history is read
-                    // back, and an SSH remote is refused in the core's words)
-                    Button {
-                        workspace.commitTheVault()
-                    } label: {
-                        Image(systemName: "arrow.triangle.branch")
-                    }
-                    .accessibilityIdentifier("git")
-                    if let log = workspace.log {
-                        Text(log)
-                            .accessibilityIdentifier("log")
-                    }
-                    if let refused = workspace.refused {
-                        Text(refused)
-                            .accessibilityIdentifier("refused")
-                    }
-                    // (a file that is no note: an SVG put into the vault comes back from
-                    // the core as pixels, its shape and its text drawn)
-                    Button {
-                        workspace.drawAnSVG()
-                    } label: {
-                        Image(systemName: "photo")
-                    }
-                    .accessibilityIdentifier("picture")
-                    if let drawn = workspace.drawn {
-                        Text(drawn)
-                            .accessibilityIdentifier("drawn")
-                    }
-                    }
-                } else {
-                    Button {
-                        workspace.run(.createVault(name: "Notes"))
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .accessibilityIdentifier("create")
-                }
-                // The Keychain keeps a secret and gives it back, asked through the store
-                // a sign-in at a git remote is kept in. Only in a debug build, for the
-                // test in the simulator: an entry of the test's own name, removed again.
-                #if DEBUG
-                if let name = ProcessInfo.processInfo.environment["NOTESVAULT_TEST_FOLDERS"] {
-                    Button {
-                        workspace.keychain = keychainCheck(name: name, secret: "s3cret of \(name) ✓") ?? "kept"
-                    } label: {
-                        Image(systemName: "key")
-                    }
-                    .accessibilityIdentifier("keychain-check")
-                    if let keychain = workspace.keychain {
-                        Text(keychain)
-                            .accessibilityIdentifier("keychain")
-                    }
-                }
-                #endif
+            Shell(store: store)
+        }
+        .onChange(of: phase) { _, phase in
+            switch phase {
+            case .background: store.background()
+            case .active: store.foreground()
+            default: break
             }
-            .padding()
         }
     }
 }
 
-/// What is shown of the core: asked of it again after each command and whenever it tells
-/// of something (`Listener`). Nothing of a vault is decided here.
-@MainActor
-@Observable
-final class Workspace {
-    /// the name of the open vault
-    private(set) var vault: String?
-    /// the title of the tab shown
-    private(set) var tab = ""
-    /// the note the core said it shows first in the vault it opened (`Effect.opened`)
-    private(set) var opened = ""
-    /// the cards of the canvas that was made, as the core tells them
-    private(set) var cards: String?
-    /// the history of the note that was committed, as the core tells it
-    private(set) var log: String?
-    /// why the core refused a remote
-    private(set) var refused: String?
-    /// the SVG that was put into the vault, as the core drew it
-    private(set) var drawn: String?
-    /// the folder the vaults are in
-    @ObservationIgnored private let documents: URL
-    /// what the Keychain did with a secret of a test's own (`keychainCheck`)
-    var keychain: String?
-    /// the note whose history is asked for, once it is committed
-    @ObservationIgnored private var committed: String?
-    /// the vault was made a repository, and is committed once that is read
-    @ObservationIgnored private var toCommit = false
-    /// the test asked for the vault to be committed (`commitTheVault`): only then does an
-    /// outcome of git begin the next step
-    @ObservationIgnored private var steps = false
-    @ObservationIgnored private let app: NotesApp
-    /// a UI test launched this debug build on folders of its own: what the tests drive
-    /// (a canvas, a repository, a commit) is offered, and done, there alone
-    let underTest: Bool
+/// The shell of the app: the file tree beside what the tab shows (on an iPhone the tree,
+/// and the tab pushed over it), and what is shown over both: sheets, questions, messages.
+/// The inspector (backlinks, outline, tags, properties, git) comes beside them with A5 and
+/// A6 of IPHONEPLAN.md.
+struct Shell: View {
+    @Bindable var store: Workspace
+    @State private var visibility = NavigationSplitViewVisibility.all
+    @Environment(\.horizontalSizeClass) private var width
 
-    init() {
-        let files = FileManager.default
-        var data = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        var documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        // A UI test names folders of its own inside the container, new for each run. Only
-        // in a debug build: a release build never opens temporary storage.
-        var underTest = false
+    var body: some View {
+        // (the columns are shown one at a time: an iPhone, or a narrow window on an iPad)
+        let stacked = width == .compact
+        NavigationSplitView(columnVisibility: $visibility, preferredCompactColumn: $store.column) {
+            Sidebar(store: store, stacked: stacked)
+        } detail: {
+            Detail(store: store, stacked: stacked)
+        }
+        .navigationSplitViewStyle(.balanced)
+        // (another language: every word is asked for again)
+        .id(store.prefs.language)
+        .sheet(item: $store.sheet, onDismiss: store.dismissed) { sheet in
+            switch sheet {
+            case .vaults: VaultList(store: store)
+            case .settings: Settings(store: store)
+            case .tabs: TabList(store: store)
+            case .palette:
+                Pick(title: tr("Command palette"), prompt: tr("Select a command…")) { query in
+                    store.app.palette(query: query).map { row in (row.name, "", { store.take(row) }) }
+                }
+            case .switcher:
+                // (Return takes the first file, or makes a note of the name typed, as
+                // `Command.openLink` does for a link to a note that is not there)
+                Pick(title: tr("Quick switcher"), prompt: tr("Find or create a note…")) { query in
+                    store.app.candidates(pool: .switcher, query: query).map { file in
+                        // (its path tells a note from another of its name in another folder)
+                        (file.name, file.rel, { store.leave { store.open(file.rel) } })
+                    }
+                } orElse: { query in
+                    store.leave {
+                        store.run(.openLink(target: query))
+                        store.column = .detail
+                    }
+                }
+            case .move(let rel):
+                Pick(title: tr("Move file to…"), prompt: tr("Folder")) { query in
+                    store.app.moveTargets(from: rel, query: query).map { folder in
+                        (folder.name, "", { store.leave { store.run(.move(from: rel, toFolder: folder.rel)) } })
+                    }
+                }
+            }
+        }
+        .alert(title, isPresented: Binding(get: { store.asked != nil }, set: { _ in }), presenting: store.asked) { asked in
+            switch asked {
+            case .question(.createVault), .question(.rename):
+                TextField(tr("Name"), text: $store.answer)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(tr("OK")) { store.answered(true) }
+                Button(tr("Cancel"), role: .cancel) { store.answered(false) }
+            case .question(.trash):
+                Button(tr("Delete"), role: .destructive) { store.answered(true) }
+                Button(tr("Cancel"), role: .cancel) { store.answered(false) }
+            case .conflict(let rel):
+                Button(tr("Reload")) { store.answerConflict(rel, reload: true) }
+                Button(tr("Overwrite")) { store.answerConflict(rel, reload: false) }
+            case .message(let message):
+                Button(tr("OK")) { store.acknowledge(message) }
+            }
+        } message: { asked in
+            switch asked {
+            case .question(.createVault): Text(tr("Type the name of the vault."))
+            case .question: EmptyView()
+            case .conflict(let rel):
+                Text(rel + "\n" + tr("Reload takes the version on disk and drops the changes made here. Overwrite keeps the version shown here and drops the outside changes."))
+            case .message(let message): Text(message.detail)
+            }
+        }
         #if DEBUG
-        if let test = ProcessInfo.processInfo.environment["NOTESVAULT_TEST_FOLDERS"] {
-            let root = files.temporaryDirectory.appendingPathComponent(test)
-            data = root.appendingPathComponent("data")
-            documents = root.appendingPathComponent("Documents")
-            underTest = true
+        .safeAreaInset(edge: .bottom) {
+            if let hooks = store.hooks {
+                HooksPanel(store: store, hooks: hooks)
+            }
         }
         #endif
-        self.underTest = underTest
-        self.documents = documents
-        try? files.createDirectory(at: documents, withIntermediateDirectories: true)
-        let ears = Ears()
-        app = NotesApp(dataDir: data.path, documentsDir: documents.path, listener: ears)
-        ears.workspace = self
-        refresh()
     }
 
-    func run(_ command: Command) {
-        app.run(command: command)
-        refresh()
-    }
-
-    /// A new canvas in the vault, with one card: the command, the operation and the getter
-    /// of a document, each of the core.
-    func newCanvasWithACard() {
-        guard underTest else { return }
-        app.run(command: .newCanvas)
-        let tabs = app.tabs()
-        guard tabs.tabs.indices.contains(Int(tabs.active)), let rel = tabs.tabs[Int(tabs.active)].rel else { return }
-        _ = app.canvasDo(rel: rel, op: .add(card: .text(text: "Card 😀"), center: Point(x: 0, y: 0)))
-        cards = app.canvas(rel: rel, zoom: 1)?.cards.map { card in
-            if case .text(let text) = card.card { return text }
-            return ""
-        }.joined(separator: ", ")
-        refresh()
-    }
-
-    /// An SVG is put into the open vault and asked back as pixels: the core says what kind
-    /// of file it is and where it is, and draws its shape and its text at the size asked
-    /// for (`fileKind`, `NotesApp.filePath`, `NotesApp.picture`).
-    func drawAnSVG() {
-        guard underTest, let vault = app.vaults().first(where: \.open) else { return }
-        let svg = """
-            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
-            <rect width="20" height="40" fill="#ff0000"/>
-            <text x="24" y="32" font-size="32" font-family="sans-serif">Hi</text>
-            </svg>
-            """
-        let file = documents.appendingPathComponent(vault.dir).appendingPathComponent("draw.svg")
-        try? svg.write(to: file, atomically: true, encoding: .utf8)
-        guard fileKind(rel: "draw.svg") == .svg, app.filePath(rel: "draw.svg") != nil, app.filePath(rel: "../draw.svg") == nil else {
-            drawn = "not a file of the vault"
-            return
+    private var title: String {
+        switch store.asked {
+        case .question(.createVault): tr("Create new vault")
+        case .question(.rename): tr("Rename…")
+        case .question(.trash(let rel)): tr("Move “{}” to the vault's trash?").replacingOccurrences(of: "{}", with: rel)
+        case .conflict: tr("File changed on disk")
+        case .message(let message): message.title
+        case nil: ""
         }
-        switch app.picture(rel: "draw.svg", maxPx: 160) {
-        case .pixels(let width, let height, let naturalWidth, let naturalHeight, let rgba):
-            // (the pixel in the middle of the bar, and whether the text beside it left ink)
-            let at = (Int(height) / 2 * Int(width) + 20) * 4
-            let bar = rgba[rgba.startIndex + at..<rgba.startIndex + at + 4].map(String.init).joined(separator: ",")
-            let ink = (0..<Int(width * height)).contains { i in
-                i % Int(width) >= Int(width) / 2 && rgba[rgba.startIndex + i * 4 + 3] > 0
-            }
-            drawn = "\(width)×\(height) of \(naturalWidth)×\(naturalHeight), \(bar), \(ink ? "text drawn" : "no text")"
-        case .unreadable(let why):
-            drawn = why
-        case nil:
-            drawn = "no picture"
-        }
-    }
-
-    /// The vault becomes a git repository and is committed. Nothing waits for git here:
-    /// each step is begun when the core tells how the one before ended (`heard`).
-    func commitTheVault() {
-        guard underTest else { return }
-        steps = true
-        app.run(command: .gitInit)
-    }
-
-    /// What the core told, on the main actor.
-    fileprivate func heard(_ effects: [Effect]) {
-        for effect in effects {
-            switch effect {
-            case .opened(let first):
-                opened = first ?? ""
-            case .gitOutcome(let outcome, _) where steps:
-                switch outcome {
-                case .initialised:
-                    toCommit = true
-                case .needsIdentity:
-                    app.run(command: .gitIdentity(name: "Test", email: "test@example.invalid"))
-                case .committed:
-                    committed = opened
-                    app.run(command: .gitSetRemote(url: "git@example.invalid:notes.git"))
-                default:
-                    break
-                }
-            case .gitProblem(_, let detail) where steps:
-                refused = detail
-            default:
-                break
-            }
-        }
-        // (a commit is of a repository that was read: the core says when it is)
-        if toCommit, app.git().status == .repo {
-            toCommit = false
-            app.run(command: .gitCommit(message: "Erste Fassung ✓"))
-        }
-        // (asked again whenever git tells of something: read where it is due)
-        if let committed, let history = app.gitLog(rel: committed), !history.reading {
-            log = history.commits.map(\.summary).joined(separator: ", ")
-        }
-        refresh()
-    }
-
-    private func refresh() {
-        vault = app.vaults().first(where: \.open)?.name
-        let tabs = app.tabs()
-        tab = tabs.tabs.indices.contains(Int(tabs.active)) ? tabs.tabs[Int(tabs.active)].title : ""
     }
 }
 
-/// The listener of the core: called on the core's thread, it hands what it hears to the
-/// main actor and returns.
-private final class Ears: Listener, @unchecked Sendable {
-    /// set once, on the main actor, before anything is heard there
-    weak var workspace: Workspace?
+/// The first column: the bookmarks and the file tree of the open vault, or the greeting
+/// where none is open.
+struct Sidebar: View {
+    let store: Workspace
+    let stacked: Bool
 
-    func effects(effects: [Effect]) {
-        Task { @MainActor in
-            self.workspace?.heard(effects)
+    var body: some View {
+        Group {
+            if store.vault == nil {
+                VStack(spacing: 12) {
+                    Text(tr("Welcome"))
+                        .font(.largeTitle)
+                        .accessibilityIdentifier("welcome")
+                    Text(tr("No vault is open."))
+                        .foregroundStyle(.secondary)
+                    Button(tr("Create new vault")) { store.ask(.createVault) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("create-vault")
+                }
+                .padding()
+            } else {
+                List {
+                    if !store.bookmarks.isEmpty {
+                        Section(tr("Bookmarks")) {
+                            ForEach(store.bookmarks, id: \.rel) { file in
+                                Button { store.open(file.rel) } label: {
+                                    Label(file.name, systemImage: "bookmark")
+                                }
+                                .tint(.primary)
+                                .accessibilityIdentifier("bookmark-\(file.rel)")
+                                .swipeActions {
+                                    Button(tr("Remove bookmark")) { store.run(.toggleBookmark(rel: file.rel)) }
+                                }
+                            }
+                        }
+                    }
+                    Section(tr("Files")) {
+                        ForEach(store.tree, id: \.rel) { row in
+                            TreeLine(store: store, row: row)
+                        }
+                    }
+                }
+                .listStyle(.sidebar)
+            }
         }
+        .navigationTitle(store.vault?.name ?? tr("Vault"))
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { store.sheet = .vaults } label: {
+                    Label(tr("Manage vaults"), systemImage: "archivebox")
+                }
+                .accessibilityIdentifier("vaults")
+            }
+            if store.vault != nil {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { store.run(.newFolder(parent: "")) } label: {
+                        Label(tr("New folder"), systemImage: "folder.badge.plus")
+                    }
+                    .accessibilityIdentifier("new-folder")
+                    Button {
+                        store.run(.newNote(folder: ""))
+                        store.column = .detail
+                    } label: {
+                        Label(tr("New note"), systemImage: "square.and.pencil")
+                    }
+                    .accessibilityIdentifier("new-note")
+                }
+            }
+            ToolbarItemGroup(placement: .bottomBar) {
+                Button { store.sheet = .settings } label: {
+                    Label(tr("Settings"), systemImage: "gearshape")
+                }
+                .accessibilityIdentifier("settings")
+                Spacer()
+                // (beside the tab where both columns are in sight: `Detail`)
+                if stacked, store.vault != nil {
+                    Finders(store: store)
+                }
+            }
+        }
+    }
+}
+
+/// A row of the file tree: a folder opens and closes, a file is shown. What else can be
+/// done to it is in its menu (a long press).
+struct TreeLine: View {
+    let store: Workspace
+    let row: TreeRow
+
+    var body: some View {
+        Button {
+            if row.folder {
+                store.app.toggleFolder(rel: row.rel)
+                store.refresh()
+            } else {
+                store.open(row.rel)
+            }
+        } label: {
+            HStack {
+                Label(row.name, systemImage: row.folder ? (row.open ? "folder" : "folder.fill") : "doc")
+                Spacer()
+                Text(row.badge)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            // (a step for each folder it is inside)
+            .padding(.leading, CGFloat(row.depth) * 16)
+        }
+        .tint(.primary)
+        .listRowBackground(row.rel == store.tab?.rel ? Color.accentColor.opacity(0.15) : nil)
+        .accessibilityIdentifier("tree-\(row.rel)")
+        .contextMenu {
+            if row.folder {
+                Button(tr("New note")) {
+                    store.run(.newNote(folder: row.rel))
+                    store.column = .detail
+                }
+                Button(tr("New folder")) { store.run(.newFolder(parent: row.rel)) }
+            } else {
+                Button(tr("Open in new tab")) { store.open(row.rel, newTab: true) }
+                Button(tr(store.bookmarks.contains { $0.rel == row.rel } ? "Remove bookmark" : "Bookmark")) {
+                    store.run(.toggleBookmark(rel: row.rel))
+                }
+            }
+            Button(tr("Rename…")) { store.ask(.rename(row.rel), answer: row.name) }
+            Button(tr("Move file to…")) { store.sheet = .move(row.rel) }
+            Button(tr("Delete"), role: .destructive) { store.ask(.trash(row.rel)) }
+        }
+    }
+}
+
+/// The quick switcher and the command palette: ⌘O and ⌘P on a keyboard.
+struct Finders: View {
+    let store: Workspace
+
+    var body: some View {
+        Button { store.sheet = .switcher } label: {
+            Label(tr("Quick switcher"), systemImage: "magnifyingglass")
+        }
+        .keyboardShortcut("o")
+        .accessibilityIdentifier("switcher")
+        Button { store.sheet = .palette } label: {
+            Label(tr("Command palette"), systemImage: "command")
+        }
+        .keyboardShortcut("p")
+        .accessibilityIdentifier("palette")
+    }
+}
+
+/// The second column: what the tab shows, with the tabs above it where there is room (on
+/// an iPhone they are a sheet, behind the button that counts them).
+struct Detail: View {
+    let store: Workspace
+    let stacked: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !stacked, store.vault != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(Array(store.tabs.tabs.enumerated()), id: \.element.id) { index, tab in
+                            TabLine(store: store, index: index, tab: tab)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(index == Int(store.tabs.active) ? Color(.secondarySystemFill) : .clear, in: .capsule)
+                        }
+                        NewTab(store: store)
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                }
+                Divider()
+            }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .navigationTitle(store.tab?.title ?? "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if store.vault != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    let marked = store.bookmarks.contains { $0.rel == store.tab?.rel }
+                    Button { store.run(.toggleBookmark(rel: nil)) } label: {
+                        Label(tr(marked ? "Remove bookmark" : "Bookmark"), systemImage: marked ? "bookmark.fill" : "bookmark")
+                    }
+                    .disabled(store.tab?.rel == nil)
+                    .accessibilityIdentifier("bookmark")
+                }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button { store.run(.back) } label: {
+                        Label(tr("Navigate back"), systemImage: "chevron.backward")
+                    }
+                    .disabled(!store.tabs.canBack)
+                    .accessibilityIdentifier("back")
+                    Button { store.run(.forward) } label: {
+                        Label(tr("Navigate forward"), systemImage: "chevron.forward")
+                    }
+                    .disabled(!store.tabs.canForward)
+                    .accessibilityIdentifier("forward")
+                    Spacer()
+                    if stacked {
+                        Button { store.sheet = .tabs } label: {
+                            Label(tr("Tabs"), systemImage: "\(min(store.tabs.tabs.count, 50)).square")
+                        }
+                        .accessibilityValue("\(store.tabs.tabs.count)")
+                        .accessibilityIdentifier("tabs")
+                    }
+                    Finders(store: store)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if store.vault == nil {
+            ContentUnavailableView(tr("No vault is open."), systemImage: "archivebox")
+        } else {
+            switch store.tab?.kind {
+            case .note?:
+                NoteText(store: store)
+            case .empty?, nil:
+                ContentUnavailableView(tr("No file is open"), systemImage: "doc")
+            // A canvas, a base, the graph, a file that is no note, a comparison: each gets
+            // its view in its phase (A6 to A10 of IPHONEPLAN.md), and its name until then.
+            default:
+                ContentUnavailableView(store.tab?.title ?? "", systemImage: "doc.richtext")
+            }
+        }
+    }
+}
+
+/// The note the tab shows, as its plain text: to read in the reading view, else to type
+/// into. The reading view, Source mode and Live Preview take its place (A2 to A4 of
+/// IPHONEPLAN.md).
+struct NoteText: View {
+    let store: Workspace
+
+    var body: some View {
+        Group {
+            if store.tab?.mode == .reading {
+                ScrollView {
+                    Text(store.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("note-text")
+                }
+            } else {
+                TextEditor(text: Binding(get: { store.text }, set: store.typed))
+                    // (the keyboard goes when the text is drawn down: the bar below is under it)
+                    .scrollDismissesKeyboard(.interactively)
+                    .accessibilityIdentifier("note-text")
+            }
+        }
+        .frame(maxWidth: store.prefs.readable ? 700 : .infinity)
+        .padding(.horizontal)
+    }
+}
+
+/// A tab, in the strip and in the list: shown when it is taken, and closed by its cross.
+struct TabLine: View {
+    let store: Workspace
+    let index: Int
+    let tab: TabRow
+
+    var body: some View {
+        HStack {
+            Button(tab.title) {
+                store.leave {
+                    store.run(.selectTab(index: UInt32(index)))
+                    store.column = .detail
+                }
+            }
+            .tint(.primary)
+            .accessibilityAddTraits(index == Int(store.tabs.active) ? .isSelected : [])
+            .accessibilityIdentifier("tab-\(index)")
+            Button { store.run(.closeTab(index: UInt32(index))) } label: {
+                Label(tr("Close tab"), systemImage: "xmark")
+                    .labelStyle(.iconOnly)
+                    .imageScale(.small)
+            }
+            .tint(.secondary)
+            .accessibilityIdentifier("tab-close-\(index)")
+        }
+        // (two buttons in a row of a list: each takes its own taps)
+        .buttonStyle(.borderless)
+    }
+}
+
+struct NewTab: View {
+    let store: Workspace
+
+    var body: some View {
+        Button { store.run(.newTab) } label: {
+            Label(tr("New tab"), systemImage: "plus")
+                .labelStyle(.iconOnly)
+        }
+        .accessibilityIdentifier("new-tab")
     }
 }

@@ -14,6 +14,7 @@ use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::thread::{self, Host, Listener, Msg, turn};
 use notes_core::md::{doc, fold_end, foldable};
 use notes_core::paths::rel_str;
+use notes_core::workspace::{Tab, tab_title};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{JoinHandle, ThreadId};
@@ -105,7 +106,8 @@ impl NotesApp {
 
     // ---------- vaults ----------
 
-    /// The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`).
+    /// The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`),
+    /// and the folders in Documents that are none yet (`VaultRow::known`).
     pub fn vaults(&self) -> Vec<VaultRow> {
         self.call(|host| data::vaults(host))
     }
@@ -134,14 +136,20 @@ impl NotesApp {
     }
 
     /// The bookmarked files of the open vault, in the order they were marked
-    /// (`Command::ToggleBookmark`).
-    pub fn bookmarks(&self) -> Vec<String> {
-        self.call(|host| host.core.marks().iter().map(|p| rel_str(p)).collect())
+    /// (`Command::ToggleBookmark`): each by the name a tab shows it under, and the file.
+    pub fn bookmarks(&self) -> Vec<Candidate> {
+        self.call(|host| host.core.marks().into_iter().map(|p| Candidate { name: tab_title(&Tab::of_file(p.clone())), rel: rel_str(&p) }).collect())
     }
 
     /// The command palette's list for what was typed, the best match first.
     pub fn palette(&self, query: String) -> Vec<PaletteRow> {
         self.call(move |host| data::palette(host, &query))
+    }
+
+    /// The folders the file or folder `from` can be moved into, for what was typed: not
+    /// the one it is in, nor itself or what is inside it.
+    pub fn move_targets(&self, from: String, query: String) -> Vec<Candidate> {
+        self.call(move |host| data::move_targets(host, &path(&from), &query))
     }
 
     /// What a picker lists for what was typed, the best match first, at most 60.

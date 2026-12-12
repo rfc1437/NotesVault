@@ -111,9 +111,9 @@ impl Run {
 
 #[test]
 fn the_greeting_is_the_cores() {
-    assert_eq!(welcome(), "Welcome");
+    assert_eq!(tr("Welcome".into()), "Welcome");
     notes_core::i18n::set_lang(1);
-    assert_eq!(welcome(), "Willkommen");
+    assert_eq!((tr("Welcome".into()), tr("no word of the core's".into())), ("Willkommen".into(), "no word of the core's".into()));
     notes_core::i18n::set_lang(0);
 }
 
@@ -209,7 +209,7 @@ fn dropping_the_app_saves_and_the_next_start_finds_it_all() {
 
     let run = Run::on(root);
     assert!(run.heard().contains(&Effect::Opened { first: Some("Note.md".into()) }));
-    assert_eq!(run.app.vaults(), [VaultRow { dir: "Vault".into(), name: "Vault".into(), open: true }]);
+    assert_eq!(run.app.vaults(), [VaultRow { dir: "Vault".into(), name: "Vault".into(), open: true, known: true }]);
     assert_eq!(run.app.tabs().tabs[0].rel.as_deref(), Some("Other.md"));
     assert_eq!(run.text("Other.md"), "kept\n");
     run.end();
@@ -302,7 +302,7 @@ fn vaults_are_made_listed_switched_and_forgotten() {
     let heard = run.heard();
     // (a new vault greets with a note of its own)
     assert!(heard.contains(&Effect::Opened { first: Some("Welcome.md".into()) }), "{heard:?}");
-    let listed = |run: &Run| run.app.vaults().into_iter().map(|v| (v.dir, v.open)).collect::<Vec<_>>();
+    let listed = |run: &Run| run.app.vaults().into_iter().filter(|v| v.known).map(|v| (v.dir, v.open)).collect::<Vec<_>>();
     assert_eq!(listed(&run), [("Second".into(), true), ("Vault".into(), false)]);
     assert_eq!(run.app.tree().into_iter().map(|r| r.rel).collect::<Vec<_>>(), ["Welcome.md"]);
 
@@ -313,6 +313,18 @@ fn vaults_are_made_listed_switched_and_forgotten() {
     run.app.run(Command::ForgetVault { dir: "Second".into() });
     assert_eq!(listed(&run), [("Vault".into(), true)]);
     assert!(run.root.join("Documents/Second").is_dir());
+
+    // a folder in Documents that is no vault yet (copied in with the Files app, or
+    // forgotten) is listed after the vaults, not one of the system's; opened, it is one
+    fs::create_dir_all(run.root.join("Documents/Copied in")).unwrap();
+    fs::create_dir_all(run.root.join("Documents/.Trash")).unwrap();
+    fs::write(run.root.join("Documents/a file.txt"), "no folder").unwrap();
+    let folders = |run: &Run| run.app.vaults().into_iter().filter(|v| !v.known).map(|v| (v.dir, v.name, v.open)).collect::<Vec<_>>();
+    assert_eq!(folders(&run), [("Copied in".into(), "Copied in".into(), false), ("Second".into(), "Second".into(), false)]);
+    run.app.run(Command::SwitchVault { dir: "Copied in".into() });
+    assert_eq!((listed(&run), folders(&run)), (vec![("Copied in".into(), true), ("Vault".into(), false)], vec![("Second".into(), "Second".into(), false)]));
+    run.app.run(Command::SwitchVault { dir: "Vault".into() });
+    run.app.run(Command::ForgetVault { dir: "Copied in".into() });
 
     // no folder outside Documents is a vault, whatever is written
     run.app.run(Command::CreateVault { name: "../Out".into() });
@@ -336,9 +348,9 @@ fn preferences_are_set_and_read() {
     assert_eq!((s.smart_quotes, s.reading, s.snapshot_minutes), (true, true, 120));
     assert_eq!(run.app.typed("\"".into(), 1), Some(Edited { text: "“".into(), start: 1, end: 1 }));
     // the palette speaks the language of the interface
-    assert!(run.app.palette("daily".into()).iter().any(|row| row.name == "Open today's daily note" && row.command == Command::Daily));
+    assert!(run.app.palette("daily".into()).iter().any(|row| row.name == "Open today's daily note" && row.act == PaletteAct::Run { command: Command::Daily }));
     run.app.run(Command::SetPref { pref: Pref::Language { index: 1 } });
-    assert!(run.app.palette("tägliche notiz".into()).iter().any(|row| row.command == Command::Daily));
+    assert!(run.app.palette("tägliche notiz".into()).iter().any(|row| row.act == PaletteAct::Run { command: Command::Daily }));
     run.end();
 }
 
@@ -353,15 +365,33 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!(later, [""; 0]);
     let run = Run::start("palette", &[("Note.md", "n\n")]);
     let names: Vec<String> = run.app.palette(String::new()).into_iter().map(|row| row.name).collect();
-    assert_eq!(names.len(), 25);
+    // (with those of the app's own: the switcher, a new folder, reading the vault again,
+    // the vaults, the settings, and for the file shown a tab of its own, a new name, a
+    // folder, the trash)
+    assert_eq!(names.len(), 34);
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
-        assert!(run.app.palette(name.into()).iter().any(|row| row.name == name && row.command == command), "{name}");
+        assert!(run.app.palette(name.into()).iter().any(|row| row.name == name && row.act == PaletteAct::Run { command: command.clone() }), "{name}");
     }
+    // what the app does itself is listed under the window's names; what needs a file,
+    // while one is shown
+    let own = |run: &Run, name: &str| run.app.palette(name.into()).into_iter().find(|row| row.name == name).map(|row| row.act);
+    assert_eq!(own(&run, "Open quick switcher"), Some(PaletteAct::Ask { ask: Ask::Switcher }));
+    assert_eq!(own(&run, "Open settings"), Some(PaletteAct::Ask { ask: Ask::Settings }));
+    assert_eq!(own(&run, "Manage vaults"), Some(PaletteAct::Ask { ask: Ask::Vaults }));
+    assert_eq!(own(&run, "Create new folder"), Some(PaletteAct::Run { command: Command::NewFolder { parent: String::new() } }));
+    assert_eq!(own(&run, "Read the vault again"), Some(PaletteAct::Run { command: Command::Reload }));
+    assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file")), (Some(PaletteAct::Ask { ask: Ask::Rename }), Some(PaletteAct::Ask { ask: Ask::Move }), Some(PaletteAct::Ask { ask: Ask::Trash })));
+    assert_eq!(own(&run, "Open in new tab"), Some(PaletteAct::Run { command: Command::Open { rel: "Note.md".into(), new_tab: true } }));
+    run.app.run(Command::NewTab);
+    assert_eq!(own(&run, "Open in new tab"), None);
+    assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file")), (None, None, None));
+    run.app.run(Command::CloseTab { index: None });
     // each runs as it is listed
     for row in run.app.palette("toggle reading".into()).into_iter().take(1) {
-        run.app.run(row.command);
+        let PaletteAct::Run { command } = row.act else { panic!("{row:?}") };
+        run.app.run(command);
     }
     assert_eq!(run.app.tabs().tabs[0].mode, Mode::Reading);
     run.end();
@@ -376,6 +406,9 @@ fn pickers_search_folders_and_bookmarks() {
     assert_eq!(run.app.candidates(Pool::Switcher, "roadm".into()), [Candidate { name: "Roadmap → Plan".into(), rel: "Plan.md".into() }]);
     assert_eq!(run.app.candidates(Pool::Notes, "roadm".into()), []);
     assert_eq!(run.app.candidates(Pool::Templates, String::new()), [Candidate { name: "Daily".into(), rel: "Templates/Daily.md".into() }]);
+    // where a file can be moved: not where it is
+    assert_eq!(run.app.move_targets("Sub/Other.md".into(), String::new()), [Candidate { name: "/".into(), rel: String::new() }, Candidate { name: "Templates".into(), rel: "Templates".into() }]);
+    assert_eq!(run.app.move_targets("Plan.md".into(), "sub".into()), [Candidate { name: "Sub".into(), rel: "Sub".into() }]);
     assert!(run.app.candidates(Pool::Files, "pic".into()).iter().any(|c| c.rel == "pic.png"));
 
     assert_eq!(run.app.search("GRÜSSE".into()), []);
@@ -396,9 +429,9 @@ fn pickers_search_folders_and_bookmarks() {
 
     run.app.run(Command::ToggleBookmark { rel: Some("Sub/Other.md".into()) });
     run.app.run(Command::ToggleBookmark { rel: None });
-    assert_eq!(run.app.bookmarks(), ["Sub/Other.md", "Plan.md"]);
+    assert_eq!(run.app.bookmarks(), [Candidate { name: "Other".into(), rel: "Sub/Other.md".into() }, Candidate { name: "Plan".into(), rel: "Plan.md".into() }]);
     run.app.run(Command::ToggleBookmark { rel: Some("Sub/Other.md".into()) });
-    assert_eq!(run.app.bookmarks(), ["Plan.md"]);
+    assert_eq!(run.app.bookmarks().into_iter().map(|b| b.rel).collect::<Vec<_>>(), ["Plan.md"]);
     run.end();
 }
 

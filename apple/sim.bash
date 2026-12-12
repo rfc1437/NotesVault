@@ -4,6 +4,7 @@
 #
 #   apple/sim.bash
 #   IPHONE_SIM="iPhone 17" IPAD_SIM="iPad (A16)" apple/sim.bash    # other simulators, by name
+#   TEST_RUNNER_NOTESVAULT_SHOTS="$PWD/docs/images" apple/sim.bash # and take the pictures of docs/advanced/iphone.md
 set -euo pipefail
 
 cd "$(dirname "$0")"

@@ -18,7 +18,7 @@ pub(crate) fn open_regular(path: &Path, open: &mut fs::OpenOptions, follow: bool
     // ponytail: other systems have the look alone; give them their flags when they matter
     #[cfg(unix)]
     {
-        let flags = if cfg!(target_os = "macos") {
+        let flags = if cfg!(any(target_os = "macos", target_os = "ios")) {
             Some((0x4, 0x100))
         } else if cfg!(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86"))) {
             Some((0x800, 0x20000))
@@ -392,14 +392,14 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 /// error of the kind `AlreadyExists` where the place is taken; another error where the
 /// system or the file system has no such step, or the move fails for a reason of its own.
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    #[cfg(any(target_os = "macos", target_os = "ios", all(target_os = "linux", target_env = "gnu")))]
     {
         use std::os::unix::ffi::OsStrExt as _;
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput));
         let (from, to) = (c(from)?, c(to)?);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let done = {
-            // renamex_np(2), <sys/stdio.h>: RENAME_EXCL is 0x4
+            // renamex_np(2), <sys/stdio.h>: RENAME_EXCL is 0x4 (macOS, and iOS as well)
             unsafe extern "C" {
                 fn renamex_np(from: *const std::ffi::c_char, to: *const std::ffi::c_char, flags: std::ffi::c_uint) -> std::ffi::c_int;
             }
@@ -429,7 +429,7 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         // SAFETY: both are NUL-terminated wide strings that live through the call
         if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     }
-    #[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"), windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", all(target_os = "linux", target_env = "gnu"), windows)))]
     {
         let _ = (from, to);
         Err(std::io::ErrorKind::Unsupported.into())

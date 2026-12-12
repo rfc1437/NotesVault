@@ -4,23 +4,52 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: the build stands and the core runs behind it; the app does not yet.** The app
-> that is built (N5 of the plan) starts the core on its thread, makes a vault in its
-> Documents folder, shows the vault's name and the tab the core opened, makes a canvas
-> with one card, makes the vault a git repository, commits it and reads the history back,
-> and gets an SVG back from the core as pixels, its text drawn,
-> in the iPhone and iPad simulator (`apple/sim.bash`); nothing else of a vault. Every row under *Planned* is
-> what the plan decides, not what an app was seen to do. Each phase of the plan replaces the
-> rows it touches with what the app does, checked by running it, and moves the area from
-> *Planned* to *Built*.
+> **Status: the shell of the app stands (A1 of the plan); what a file shows does not yet.**
+> The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
+> tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
+> with the way back and forward, the command palette, the quick switcher and the settings,
+> says what the core could not do, asks about a file that changed on disk and here, and
+> saves everything when it is left. A note is shown as its plain text, to type into; every
+> other file as a page with its name. All of it was run in the iPhone and iPad simulator
+> (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
+> decides, not what an app was seen to do. Each phase of the plan replaces the rows it
+> touches with what the app does, checked by running it, and moves the area from *Planned*
+> to *Built*.
 
 **Supported** works as in the window. **Different** works, but in another way: the row says
 how. **Not supported** is not there: the row says what is shown instead and why.
 
 ## Built
 
-Nothing of a vault to use yet. The app links the core and git (libgit2 over the system's
-SecureTransport) and runs in the simulator; it was built for a device, not run on one.
+The app links the core and git (libgit2 over the system's SecureTransport) and runs in the
+simulator; it was built for a device, not run on one.
+
+### The shell (A1)
+
+For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| A note | Live Preview, Source mode, Reading view | its Markdown as plain text: typed into, or (reading view) read. No formatting, no links to follow, no editing aids, no properties editor: A2 to A4 |
+| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a page with the name of the tab, until its phase (A6 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
+| Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | not there yet: the inspector comes with A5 and A6 |
+| Search in all files | left sidebar | not there yet (A5) |
+| Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed. No clone yet (A6) |
+| Vault preferences of a vault that is not open | in the vault manager | the folders of the open vault only, in the settings |
+| File tree | drag and drop to move | a long press opens the menu of one row (open in new tab, bookmark, rename, move, delete; new note and new folder in a folder); **Move file to…** lists the folders to choose from. No drag and drop (A11) |
+| Git colours in the file tree | shown | the core tells them, the tree does not show them yet (A6) |
+| Bookmarks | a panel of the left sidebar | a section above the file tree; a swipe removes one |
+| Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered yet (A11) |
+| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**. Not listed until their phase: search, find and replace, folding, templates, the note composer, file recovery, add property, copy URL (A3, A5, A11), and what asks for something first in git (A6). No keys are listed (A11) |
+| Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended otherwise (committed, fetched, a sign-in or a name is needed) is not said yet, and there is nothing to answer with: A6 |
+| Quick switcher | Enter opens the first match or creates the note | the same with Return; a tap opens a match; each file with its path below its name |
+| Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent; git comes with A6. A folder is kept as it is typed |
+| Readable line length | a column of a readable width | the same, as a fixed width, for the plain text |
+| Errors | a message in the window | an alert, one at a time. The message about a save that failed goes by itself once the file is written |
+| A file changed on disk and here | a dialog: **Reload** or **Overwrite** | an alert with the same two answers and the core's words |
+| Keys | hotkeys for everything, set by the user | with a keyboard attached `⌘O` (quick switcher) and `⌘P` (command palette); the rest with A11 |
+| Where the app starts | the tabs of the last session | the same; on an iPhone in the file that was shown, with the file tree one step back |
+| Quitting with unsaved work | asked | never asked: everything is saved when the app leaves the foreground (the notes, the tabs, the settings) |
 
 ### The layer under the app (`crates/notes-ios`)
 
@@ -44,7 +73,7 @@ and a `qoi`, `pnm` or SVG picture as pixels. Where this differs from the window 
 
 | Area | Window | iOS |
 | --- | --- | --- |
-| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts; of git those of the catalogue without the agent's help (commit message, chat), and what asks for something first (commit, clone, set remote, sign in, abort merge) gets its row with its sheet (A6); no keys are listed yet (A11) |
+| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts; of git those of the catalogue without the agent's help (commit message, chat), and what asks for something first (commit, clone, set remote, sign in, abort merge) gets its row with its sheet (A6); with them the rows of the app's own (see the shell, above); no keys are listed yet (A11) |
 | After git wrote files (pull, merge, abort) | each changed file is taken in as the watcher tells it | the vault is read again as a whole; an open note shows what its file holds now |
 | A merge that stops at conflicts | a dialog that offers the agent's help | the files and how to settle them by hand; nothing of the agent |
 | Aborting a merge | asked first; given up only where the repository stands as it did when asked | the same |
@@ -52,7 +81,7 @@ and a `qoi`, `pnm` or SVG picture as pixels. Where this differs from the window 
 | History and changes of a file | read while their panel or tab is in sight | read when the app asks for them, and again after the repository changed |
 | Git settings | sign-ins by host and by vault, side by side or one column | the same two; who commits is asked when a commit needs it, as in the window |
 | Git over SSH | `ssh://`, `user@host:path` | refused in the core's words (read in the simulator): "Only https:// addresses can be used as a remote here…" |
-| Vault list | known vaults, and any folder can be opened | the vaults the app made or opened; a folder copied into Documents is opened by its name and listed from then on, the app does not look for such folders by itself yet (A1) |
+| Vault list | known vaults, and any folder can be opened | the vaults the app made or opened, and after them every other folder of Documents, told apart (`VaultRow.known`): opened, such a folder is a vault and listed as one from then on |
 | Saving the tabs and the settings | every half minute, and on quitting | when the app leaves the foreground, and when a preference is changed; notes are saved shortly after the last keystroke as in the window |
 | Saving a canvas | when the pointer is let go | shortly after the last change, as a note is, and when the app leaves the foreground |
 | A tap on drawn text | the cursor goes where the tap was, in any text that is drawn from the note's own | the same for running text; in a code block the app is told where the block's text begins; a table cell and what is not drawn as it is written (the label of a link, math) open their lines without a place in them |

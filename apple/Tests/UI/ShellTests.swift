@@ -1,0 +1,264 @@
+import XCTest
+
+/// The shell of the app (A1 of IPHONEPLAN.md), as a user drives it: vaults, the file tree,
+/// tabs, the palette and the quick switcher, the settings, messages, and what is kept when
+/// the app is left.
+final class ShellTests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    override func tearDown() {
+        // (the pictures of an iPad are taken with it on its side)
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    /// A vault is made, another beside it, the first switched back to, the second
+    /// forgotten: its folder stays in Documents, is offered as one to open, and is a vault
+    /// again once it is (as a folder copied in with the Files app is found).
+    func testVaultsAreMadeSwitchedForgottenAndFound() {
+        let app = launched()
+        XCTAssertEqual(app.staticTexts["welcome"].label, "Welcome")
+        createVault(app, "Notes")
+
+        app.buttons["vaults"].tap()
+        createVault(app, "Second")
+
+        app.buttons["vaults"].tap()
+        let notes = app.buttons["vault-Notes"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 30))
+        notes.tap()
+        XCTAssertTrue(app.navigationBars["Notes"].waitForExistence(timeout: 30))
+
+        app.buttons["vaults"].tap()
+        let second = app.buttons["vault-Second"]
+        XCTAssertTrue(second.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["folder-Second"].exists)
+        second.swipeLeft()
+        app.buttons["Forget"].tap()
+        let folder = app.buttons["folder-Second"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 30))
+        XCTAssertFalse(second.exists)
+        folder.tap()
+        XCTAssertTrue(app.navigationBars["Second"].waitForExistence(timeout: 30))
+        app.buttons["vaults"].tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 30))
+    }
+
+    /// The file tree: a folder and a note are made, renamed, the note moved into the
+    /// folder, bookmarked and put into the trash; what the core refuses is said.
+    func testTheTreeMakesRenamesMovesBookmarksAndTrashes() {
+        let app = launched()
+        createVault(app)
+
+        app.buttons["new-folder"].tap()
+        menu(app, "tree-Untitled folder", "Rename…")
+        answer(app, "Box")
+        XCTAssertTrue(app.buttons["tree-Box"].waitForExistence(timeout: 30))
+
+        app.buttons["new-note"].tap()
+        shows(app, "Untitled")
+        showTree(app)
+        menu(app, "tree-Untitled.md", "Rename…")
+        answer(app, "Plan")
+        menu(app, "tree-Plan.md", "Move file to…")
+        pick(app, "bo", "Box")
+        let moved = app.buttons["tree-Box/Plan.md"]
+        XCTAssertTrue(moved.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["tree-Plan.md"].exists)
+
+        // a folder closes over its files, and opens again
+        app.buttons["tree-Box"].tap()
+        XCTAssertTrue(moved.waitForNonExistence(timeout: 30))
+        app.buttons["tree-Box"].tap()
+        XCTAssertTrue(moved.waitForExistence(timeout: 30))
+
+        menu(app, "tree-Box/Plan.md", "Bookmark")
+        let bookmark = app.buttons["bookmark-Box/Plan.md"]
+        XCTAssertTrue(bookmark.waitForExistence(timeout: 30))
+        XCTAssertEqual(bookmark.label, "Plan")
+        menu(app, "tree-Box/Plan.md", "Remove bookmark")
+        XCTAssertTrue(bookmark.waitForNonExistence(timeout: 30))
+
+        // a name that is taken: the core says no, and the app says so
+        menu(app, "tree-Box/Plan.md", "Move file to…")
+        pick(app, "", "/")
+        menu(app, "tree-Plan.md", "Rename…")
+        answer(app, "Welcome")
+        let refused = app.alerts.element(matching: NSPredicate(format: "label CONTAINS %@", "could not be moved"))
+        XCTAssertTrue(refused.waitForExistence(timeout: 30))
+        refused.buttons["OK"].tap()
+        XCTAssertTrue(refused.waitForNonExistence(timeout: 30))
+
+        menu(app, "tree-Plan.md", "Delete")
+        let asked = app.alerts["Move “Plan.md” to the vault's trash?"]
+        XCTAssertTrue(asked.waitForExistence(timeout: 30))
+        asked.buttons["Delete"].tap()
+        XCTAssertTrue(app.buttons["tree-Plan.md"].waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["tree-Welcome.md"].exists)
+    }
+
+    /// A note is opened by the quick switcher, the way back and forward is the core's, the
+    /// palette runs a command of the core (a new tab) and one the app asks for (the
+    /// settings), tabs are taken and closed, the words follow the language, and the quick
+    /// switcher makes a note.
+    func testTabsTheWayBackThePaletteAndTheSwitcher() {
+        let app = launched()
+        createVault(app)
+
+        app.buttons["new-note"].tap()
+        shows(app, "Untitled")
+        XCTAssertFalse(app.buttons["forward"].isEnabled)
+        app.buttons["switcher"].tap()
+        pick(app, "welc", "Welcome", told: "Welcome.md")
+        shows(app, "Welcome")
+        app.buttons["back"].tap()
+        shows(app, "Untitled")
+        app.buttons["forward"].tap()
+        shows(app, "Welcome")
+
+        // (the new note came in a tab of its own, beside the one of the vault's first note)
+        app.buttons["palette"].tap()
+        pick(app, "new tab", "New tab")
+        shows(app, "New tab")
+        showTabs(app)
+        XCTAssertTrue(app.buttons["tab-2"].exists)
+        XCTAssertEqual([0, 1, 2].map { app.buttons["tab-\($0)"].label }, ["Welcome", "Untitled", "New tab"])
+        app.buttons["tab-1"].tap()
+        shows(app, "Untitled")
+        showTabs(app)
+        app.buttons["tab-close-2"].tap()
+        XCTAssertTrue(app.buttons["tab-2"].waitForNonExistence(timeout: 30))
+        if app.buttons["Done"].exists {
+            app.buttons["Done"].tap()
+        }
+
+        app.buttons["palette"].tap()
+        pick(app, "settings", "Open settings")
+        let done = app.buttons["settings-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.switches["pref-smart-quotes"].exists)
+
+        // another language: every word is the core's, here and behind the settings
+        app.buttons["pref-language"].tap()
+        app.buttons["Deutsch"].tap()
+        XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 30))
+        done.tap()
+        XCTAssertTrue(app.buttons["palette"].waitForExistence(timeout: 30))
+        XCTAssertEqual(app.buttons["palette"].label, "Befehlspalette")
+
+        // Return in the quick switcher makes the note that is not there
+        app.buttons["switcher"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        field.typeText("Fresh idea\n")
+        shows(app, "Fresh idea")
+    }
+
+    /// A setting is changed and kept; a note is typed into and the app left: the app that
+    /// is started next shows the note with what was typed. That it shows that note is the
+    /// save made when the app went to the background (the tabs are saved then alone); the
+    /// text the core saves shortly after the last keystroke as well, so it does not tell.
+    func testASettingAndWhatWasTypedAreKeptWhenTheAppIsLeft() {
+        let folders = ownFolders()
+        var app = launched(folders: folders)
+        createVault(app)
+
+        app.buttons["settings"].tap()
+        var quotes = app.switches["pref-smart-quotes"]
+        XCTAssertTrue(quotes.waitForExistence(timeout: 30))
+        XCTAssertEqual(quotes.value as? String, "0")
+        quotes.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(quotes.value as? String, "1")
+        app.buttons["settings-done"].tap()
+
+        app.buttons["new-note"].tap()
+        shows(app, "Untitled")
+        var text = app.textViews["note-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 30))
+        text.tap()
+        text.typeText("kept when the app was left")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 30))
+        // (the save is made inside a background task: a moment for it, then the end
+        // without another word, as the system ends an app. By then the text would be
+        // saved by the core's own timing too; the tab that is shown is not)
+        sleep(2)
+        app.terminate()
+
+        app = launched(folders: folders)
+        shows(app, "Untitled")
+        text = app.textViews["note-text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 30))
+        XCTAssertEqual(text.value as? String, "kept when the app was left")
+        showTree(app)
+        app.buttons["settings"].tap()
+        quotes = app.switches["pref-smart-quotes"]
+        XCTAssertTrue(quotes.waitForExistence(timeout: 30))
+        XCTAssertEqual(quotes.value as? String, "1")
+    }
+
+    /// The pictures of `docs/advanced/iphone.md`, taken where the run names a folder for
+    /// them (`NOTESVAULT_SHOTS`; `apple/sim.bash` hands it on).
+    func testThePicturesOfTheDocumentation() throws {
+        guard let shots = ProcessInfo.processInfo.environment["NOTESVAULT_SHOTS"] else {
+            throw XCTSkip("no folder for the pictures is named (NOTESVAULT_SHOTS)")
+        }
+        let device = onAnIPad ? "ipad" : "iphone"
+        let shoot = { (name: String) in
+            // (what moves has come to rest)
+            sleep(1)
+            // (drawn upright, as the device is held, at two pixels a point)
+            let seen = XCUIScreen.main.screenshot().image
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2
+            let upright = UIGraphicsImageRenderer(size: seen.size, format: format).pngData { _ in seen.draw(at: .zero) }
+            try upright.write(to: URL(fileURLWithPath: shots).appendingPathComponent("ios-\(device)-\(name).png"))
+        }
+        if onAnIPad {
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }
+        let folders = ownFolders()
+        var app = launched(folders: folders)
+        createVault(app, "Notes")
+        for name in ["Projects", "Journal"] {
+            app.buttons["new-folder"].tap()
+            menu(app, "tree-Untitled folder", "Rename…")
+            answer(app, name)
+        }
+        for (name, folder) in [("Garden planner", "pro"), ("Reading list", "")] {
+            app.buttons["new-note"].tap()
+            shows(app, "Untitled")
+            let text = app.textViews["note-text"]
+            text.tap()
+            text.typeText("# \(name)\n\nSee [[Welcome]].")
+            showTree(app)
+            menu(app, "tree-Untitled.md", "Rename…")
+            answer(app, name)
+            if !folder.isEmpty {
+                menu(app, "tree-\(name).md", "Move file to…")
+                pick(app, folder, "Projects")
+            }
+        }
+        menu(app, "tree-Projects/Garden planner.md", "Bookmark")
+        app.buttons["tree-Projects/Garden planner.md"].tap()
+        shows(app, "Garden planner")
+        // (started anew, the app shows the note it was left in, and no keyboard over it)
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 30))
+        app.terminate()
+        app = launched(folders: folders)
+        shows(app, "Garden planner")
+        if onAnIPad {
+            try shoot("main")
+        } else {
+            try shoot("note")
+            showTree(app)
+            try shoot("files")
+        }
+        app.buttons["palette"].tap()
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 30))
+        try shoot("palette")
+    }
+}

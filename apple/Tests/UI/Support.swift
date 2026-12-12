@@ -1,0 +1,95 @@
+import XCTest
+
+extension XCTestCase {
+    /// A name for folders of one test's own, new for each run.
+    func ownFolders() -> String {
+        "uitest-\(UUID().uuidString)"
+    }
+
+    /// The app with a data folder and a Documents folder of this test's own, inside its
+    /// container: never a vault of a user's. `hooks`: with what the tests of the core
+    /// drive (`Hooks` of the app). `folders`: those of an earlier launch, as it left them.
+    func launched(hooks: Bool = false, folders: String? = nil) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["NOTESVAULT_TEST_FOLDERS"] = folders ?? ownFolders()
+        if hooks {
+            app.launchEnvironment["NOTESVAULT_TEST_HOOKS"] = "1"
+        }
+        app.launch()
+        return app
+    }
+
+    var onAnIPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    /// Make a vault of this name, by the button that is in sight (the greeting's, or the
+    /// one of the vault list), and wait for its files.
+    func createVault(_ app: XCUIApplication, _ name: String = "Notes") {
+        let create = app.buttons["create-vault"]
+        XCTAssertTrue(create.waitForExistence(timeout: 30))
+        create.tap()
+        answer(app, name)
+        XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["tree-Welcome.md"].waitForExistence(timeout: 30))
+    }
+
+    /// Type `text` in place of what the question that is asked holds, and say OK.
+    func answer(_ app: XCUIApplication, _ text: String) {
+        let field = app.alerts.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        let held = field.value as? String ?? ""
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count) + text)
+        app.alerts.buttons["OK"].tap()
+    }
+
+    /// The file tree, where the file shown lies over it (iPhone).
+    func showTree(_ app: XCUIApplication) {
+        if !app.buttons["vaults"].exists {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        XCTAssertTrue(app.buttons["vaults"].waitForExistence(timeout: 30))
+    }
+
+    /// Take `item` of the menu of the row `row` of the file tree (a long press).
+    func menu(_ app: XCUIApplication, _ row: String, _ item: String) {
+        let row = app.buttons[row]
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        row.press(forDuration: 1)
+        // (by its name, as the menu shows it; not the button of the bar above the file
+        // that has the same name where the file is in sight beside the tree)
+        let item = app.buttons.element(matching: NSPredicate(format: "label == %@ AND identifier != 'bookmark'", item))
+        XCTAssertTrue(item.waitForExistence(timeout: 30))
+        item.tap()
+    }
+
+    /// Type `query` into the list that is shown over the app (the palette, the quick
+    /// switcher, the folders) and take its row `name`.
+    /// `told`: what the row says beside its name (the path of a file).
+    func pick(_ app: XCUIApplication, _ query: String, _ name: String, told: String? = nil) {
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        field.typeText(query)
+        let row = app.buttons["pick-\(name)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        if let told {
+            XCTAssertTrue(row.label.contains(name) && row.label.contains(told), row.label)
+        }
+        row.tap()
+    }
+
+    /// The tabs: above the file on an iPad, behind their button on an iPhone.
+    func showTabs(_ app: XCUIApplication) {
+        let tabs = app.buttons["tabs"]
+        if tabs.exists {
+            tabs.tap()
+        }
+        XCTAssertTrue(app.buttons["tab-0"].waitForExistence(timeout: 30))
+    }
+
+    /// The file shown is the one of this name.
+    func shows(_ app: XCUIApplication, _ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 30), "“\(title)” is not shown", file: file, line: line)
+    }
+}

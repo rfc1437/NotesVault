@@ -170,8 +170,15 @@ the cut still):
 NotesApp(data_dir, documents_dir, listener) -> NotesApp   // `App` is SwiftUI's own name
 app.run(Command)                            // Command and Effect as UniFFI enums, minus agent and scripts;
                                             // what came of it goes to the listener, before `run` returns
+tr(text)                                    // A1: every word the app shows, by its English text (D10)
 app.vaults() / app.tree() / app.toggle_folder(rel) / app.tabs() / app.bookmarks()
+                                            // A1: `vaults` also lists the folders of Documents that are no vault yet
+                                            // (`VaultRow.known`); a bookmark is a name and a file
 app.palette(query) / app.candidates(pool, query) / app.search(query)
+                                            // A1: a row of the palette runs a command (`PaletteAct::Run`) or is the
+                                            // app's own to show (`PaletteAct::Ask`: switcher, settings, vaults, rename,
+                                            // move, trash, under the window's names)
+app.move_targets(from, query)               // A1: the folders a file can go into (`command::move_targets`)
 app.note(rel) -> Note { text, mode, blocks, properties, foldable, folds, outline, tags, backlinks }
 app.source_marks(text) / app.toggle_fold(rel, line) / app.fold_all(rel, folded)
 app.conflicts() / app.answer_conflict(rel, reload) / app.snapshots(rel) / app.snapshot_text(rel, id)
@@ -446,7 +453,42 @@ to try it.
 A6, forget, switch), file tree with new, rename, move, trash, bookmarks; tabs and
 back/forward; command palette and quick switcher; settings; errors and conflicts
 (`Effect::Error`, `Conflict`) as alerts; saving on background. Dynamic Type, dark and
-light, VoiceOver labels from the start.
+light, VoiceOver labels from the start. Done. What it settled:
+
+- *The columns.* A `NavigationSplitView` of two: the file tree with the bookmarks, and
+  what the tab shows. The third, the inspector, is added by the phase that has something
+  to put in it (A5, A6): an empty one was not built. The vault list is a sheet over both,
+  as are the settings, the palette, the quick switcher, the folders to move into and, on
+  an iPhone, the tabs. On an iPhone the split view is a stack with the tree at its root
+  (`preferredCompactColumn`).
+- *One store.* `Workspace` (`apple/Sources/App/Workspace.swift`) asks the core again for
+  all it shows after each command and after each batch of effects that is more than a
+  save of what was typed; `Rescanned`, `NoteReloaded` and `DocReloaded` are among those.
+  The stores per area of section 4 come when an area has state of its own.
+- *A note* is its plain text in a `TextEditor`, told to the core as it is typed
+  (`SetText`); in the reading view a `Text`. A2 to A4 replace `NoteText`
+  (`NotesVaultApp.swift`); every other kind of tab is a page with its name there
+  (`Detail.content`).
+- *Words* (D10): Swift calls `tr("English text")` as the window does; one word was missing
+  in the core's table ("Tabs").
+- *The palette* is the core's list with the app's own rows added in Rust
+  (`notes-ios/src/data.rs`, `palette`), not in Swift. Commands whose views come later are
+  listed and run (IPHONEGAP.md says what they show until then).
+- *One presentation at a time.* A sheet and an alert cannot be shown over each other from
+  one view: what follows a sheet (a question, another sheet, the command of a palette
+  row) is done once the sheet is gone (`Workspace.leave`).
+- *Saving on background* is `scenePhase == .background` → `NotesApp.background()` inside
+  `beginBackgroundTask`. The test types, leaves the app, ends it and starts it again: the
+  tab that was shown and its text are there (the tabs are saved at no other time).
+- *Found on the way:* the core could not rename or move anything on iOS. The move that
+  must not replace a file (`notes_core::fs::rename_new`, `renamex_np`) was compiled for
+  macOS alone and answered "unsupported" elsewhere; iOS has the same call. Its open of a
+  regular file (`open_regular`) got the flags of macOS there too.
+- *Tests* (`apple/Tests/UI`): `ShellTests` for what a user does, `CoreTests` as before
+  with their hooks moved to a panel of their own (`TestHooks.swift`, a debug build under
+  `NOTESVAULT_TEST_FOLDERS` and `NOTESVAULT_TEST_HOOKS` alone), `Support.swift` for both.
+  The pictures of `docs/advanced/iphone.md` are taken by a test when
+  `TEST_RUNNER_NOTESVAULT_SHOTS` names a folder.
 
 **A2. Reading view.** Every block kind of `md::doc::Kind`: headings, emphasis, lists,
 tasks (tappable), quotes, callouts, code, tables, rules, links, tags, footnotes, math
@@ -503,6 +545,10 @@ show. The list, added to by the phases before:
 - clone, fetch, pull and push against a real `https://` host, over Wi-Fi and mobile data,
   and a transfer that goes on while the app is left for a moment (A6);
 - saving when the app is sent to the background and killed there (A1);
+- VoiceOver through the shell (every control has a name; none was heard), the largest
+  text sizes of Dynamic Type, and dark appearance, each looked at once (A1);
+- the bars of the shell with the software keyboard up, and with a hardware keyboard
+  `⌘O` and `⌘P` (A1);
 - the software keyboard with Live Preview: avoidance, scroll position (A4);
 - Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
@@ -558,4 +604,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8 and N1–N5 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 are done.

@@ -126,21 +126,70 @@ pub(crate) fn tabs(host: &Host) -> Tabs {
     Tabs { tabs: ws.tabs.iter().map(row).collect(), active: ws.active as u32, can_back: ws.hist_pos > 0, can_forward: ws.hist_pos + 1 < ws.hist.len() }
 }
 
+/// What the app asks or shows before anything is run: the rows of the palette that are
+/// the app's own, under the names the window lists them by.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// the quick switcher (`NotesApp::candidates` of `Pool::Switcher`)
+    Switcher,
+    /// a new name for the file shown (`Command::Rename`)
+    Rename,
+    /// a folder for the file shown (`NotesApp::move_targets`, `Command::Move`)
+    Move,
+    /// whether the file shown goes to the trash (`Command::Trash`)
+    Trash,
+    /// the vaults (`NotesApp::vaults`)
+    Vaults,
+    /// the settings (`NotesApp::prefs`)
+    Settings,
+}
+
+/// What taking a row of the palette does.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq)]
+pub enum PaletteAct {
+    /// run this (`NotesApp::run`)
+    Run { command: Command },
+    /// the app asks first, or shows something of its own
+    Ask { ask: Ask },
+}
+
 /// A command as the palette lists it: its name in the language of the interface, and what
-/// it runs.
+/// taking it does.
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct PaletteRow {
     pub name: String,
-    pub command: Command,
+    pub act: PaletteAct,
 }
 
 /// The palette's list for the search `query` (`command::rank` over `command::catalogue`,
 /// and what git adds while a history or a diff tab is shown, `command::git`): the commands
-/// the app can say (`Command::listed`), the best match first.
+/// the app can say (`Command::listed`), and what the app does itself, as the window and
+/// the terminal add theirs; the best match first. What needs a file is listed while one is
+/// shown.
 pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
-    let entries = command::catalogue().into_iter().filter_map(|e| Command::listed(&e.command).map(|c| (e.name, e.keys, c))).collect();
-    let more = command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), c))).collect();
-    command::rank(entries, more, query).into_iter().map(|(name, _, command)| PaletteRow { name, command }).collect()
+    let run = |command| PaletteAct::Run { command };
+    let ask = |ask| PaletteAct::Ask { ask };
+    let mut entries: Vec<(&'static str, String, PaletteAct)> = command::catalogue().into_iter().filter_map(|e| Command::listed(&e.command).map(|c| (e.name, e.keys, run(c)))).collect();
+    let mut own = vec![
+        ("Open quick switcher", ask(Ask::Switcher)),
+        ("Create new folder", run(Command::NewFolder { parent: String::new() })),
+        ("Read the vault again", run(Command::Reload)),
+        ("Manage vaults", ask(Ask::Vaults)),
+        ("Open settings", ask(Ask::Settings)),
+    ];
+    if let Some(shown) = host.core.ws.current() {
+        own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash))]);
+    }
+    entries.extend(own.into_iter().map(|(name, act)| (name, String::new(), act)));
+    let more = command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))).collect();
+    command::rank(entries, more, query).into_iter().map(|(name, _, act)| PaletteRow { name, act }).collect()
+}
+
+/// The folders the file or folder `from` can be moved into, for the search `query`
+/// (`command::move_targets`): the name shown (the vault's own folder as `/`), and the
+/// folder as `Command::Move` takes it.
+pub(crate) fn move_targets(host: &Host, from: &Path, query: &str) -> Vec<Candidate> {
+    command::move_targets(&host.core.vault, from, query).into_iter().map(|(name, folder)| Candidate { name, rel: rel_str(&folder) }).collect()
 }
 
 /// The files a picker offers (`notes_core::command::Pool`).
@@ -676,7 +725,7 @@ pub(crate) fn prefs(host: &Host) -> Prefs {
     }
 }
 
-/// A vault the app knows: a folder in Documents.
+/// A vault of the app: a folder in Documents.
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct VaultRow {
     /// its folder in Documents: what `Command::SwitchVault` and `ForgetVault` name it by
@@ -685,11 +734,27 @@ pub struct VaultRow {
     pub name: String,
     /// it is the open one
     pub open: bool,
+    /// it is a vault the app knows; else a folder that was put into Documents (copied in
+    /// with the Files app, or a vault that was forgotten), which `Command::SwitchVault`
+    /// opens as a vault and makes known
+    pub known: bool,
 }
 
-/// The known vaults, in the order of their names.
+/// The known vaults, in the order of their names, and after them the other folders of
+/// Documents (none whose name begins with a dot: those are the system's).
 pub(crate) fn vaults(host: &Host) -> Vec<VaultRow> {
     let core = &host.core;
     // (every vault of the app is in Documents: D3)
-    core.vaults.iter().filter_map(|v| Some(VaultRow { dir: rel_str(v.strip_prefix(&host.documents).ok()?), name: vault_name(v), open: core.vault.root.as_deref() == Some(v.as_path()) })).collect()
+    let mut rows: Vec<VaultRow> = core.vaults.iter().filter_map(|v| Some(VaultRow { dir: rel_str(v.strip_prefix(&host.documents).ok()?), name: vault_name(v), open: core.vault.root.as_deref() == Some(v.as_path()), known: true })).collect();
+    let mut found: Vec<String> = std::fs::read_dir(&host.documents)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| !name.starts_with('.') && !rows.iter().any(|row| row.dir == *name))
+        .collect();
+    found.sort_by_key(|name| name.to_lowercase());
+    rows.extend(found.into_iter().map(|name| VaultRow { dir: name.clone(), name, open: false, known: false }));
+    rows
 }

@@ -706,9 +706,9 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     
     /**
      * The bookmarked files of the open vault, in the order they were marked
-     * (`Command::ToggleBookmark`).
+     * (`Command::ToggleBookmark`): each by the name a tab shows it under, and the file.
      */
-    func bookmarks()  -> [String]
+    func bookmarks()  -> [Candidate]
     
     /**
      * What a picker lists for what was typed, the best match first, at most 60.
@@ -845,6 +845,12 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func key(text: String, cursor: UInt32, key: Key)  -> Edited?
     
     /**
+     * The folders the file or folder `from` can be moved into, for what was typed: not
+     * the one it is in, nor itself or what is inside it.
+     */
+    func moveTargets(from: String, query: String)  -> [Candidate]
+    
+    /**
      * The note at `rel` as it is shown; none where the vault has no such note.
      */
     func note(rel: String)  -> Note?
@@ -945,7 +951,8 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func typed(text: String, cursor: UInt32)  -> Edited?
     
     /**
-     * The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`).
+     * The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`),
+     * and the folders in Documents that are none yet (`VaultRow::known`).
      */
     func vaults()  -> [VaultRow]
     
@@ -1111,10 +1118,10 @@ open func baseExport(rel: String, markdown: Bool) -> String?  {
     
     /**
      * The bookmarked files of the open vault, in the order they were marked
-     * (`Command::ToggleBookmark`).
+     * (`Command::ToggleBookmark`): each by the name a tab shows it under, and the file.
      */
-open func bookmarks() -> [String]  {
-    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+open func bookmarks() -> [Candidate]  {
+    return try!  FfiConverterSequenceTypeCandidate.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_notes_ios_fn_method_notesapp_bookmarks(
             self.uniffiCloneHandle(),uniffiCallStatus
@@ -1426,6 +1433,21 @@ open func key(text: String, cursor: UInt32, key: Key) -> Edited?  {
 }
     
     /**
+     * The folders the file or folder `from` can be moved into, for what was typed: not
+     * the one it is in, nor itself or what is inside it.
+     */
+open func moveTargets(from: String, query: String) -> [Candidate]  {
+    return try!  FfiConverterSequenceTypeCandidate.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_move_targets(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(from),
+        FfiConverterString.lower(query),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The note at `rel` as it is shown; none where the vault has no such note.
      */
 open func note(rel: String) -> Note?  {
@@ -1665,7 +1687,8 @@ open func typed(text: String, cursor: UInt32) -> Edited?  {
 }
     
     /**
-     * The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`).
+     * The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`),
+     * and the folders in Documents that are none yet (`VaultRow::known`).
      */
 open func vaults() -> [VaultRow]  {
     return try!  FfiConverterSequenceTypeVaultRow.lift(try! rustCall() {
@@ -6541,17 +6564,17 @@ public func FfiConverterTypeOffer_lower(_ value: Offer) -> RustBuffer {
 
 /**
  * A command as the palette lists it: its name in the language of the interface, and what
- * it runs.
+ * taking it does.
  */
 public struct PaletteRow: Equatable, Hashable {
     public var name: String
-    public var command: Command
+    public var act: PaletteAct
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, command: Command) {
+    public init(name: String, act: PaletteAct) {
         self.name = name
-        self.command = command
+        self.act = act
     }
 
     
@@ -6571,13 +6594,13 @@ public struct FfiConverterTypePaletteRow: FfiConverterRustBuffer {
         return
             try PaletteRow(
                 name: FfiConverterString.read(from: &buf), 
-                command: FfiConverterTypeCommand.read(from: &buf)
+                act: FfiConverterTypePaletteAct.read(from: &buf)
         )
     }
 
     public static func write(_ value: PaletteRow, into buf: inout [UInt8]) {
         FfiConverterString.write(value.name, into: &buf)
-        FfiConverterTypeCommand.write(value.command, into: &buf)
+        FfiConverterTypePaletteAct.write(value.act, into: &buf)
     }
 }
 
@@ -7879,7 +7902,7 @@ public func FfiConverterTypeTreeRow_lower(_ value: TreeRow) -> RustBuffer {
 
 
 /**
- * A vault the app knows: a folder in Documents.
+ * A vault of the app: a folder in Documents.
  */
 public struct VaultRow: Equatable, Hashable {
     /**
@@ -7894,6 +7917,12 @@ public struct VaultRow: Equatable, Hashable {
      * it is the open one
      */
     public var `open`: Bool
+    /**
+     * it is a vault the app knows; else a folder that was put into Documents (copied in
+     * with the Files app, or a vault that was forgotten), which `Command::SwitchVault`
+     * opens as a vault and makes known
+     */
+    public var known: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -7906,10 +7935,16 @@ public struct VaultRow: Equatable, Hashable {
          */name: String, 
         /**
          * it is the open one
-         */`open`: Bool) {
+         */`open`: Bool, 
+        /**
+         * it is a vault the app knows; else a folder that was put into Documents (copied in
+         * with the Files app, or a vault that was forgotten), which `Command::SwitchVault`
+         * opens as a vault and makes known
+         */known: Bool) {
         self.dir = dir
         self.name = name
         self.`open` = `open`
+        self.known = known
     }
 
     
@@ -7930,7 +7965,8 @@ public struct FfiConverterTypeVaultRow: FfiConverterRustBuffer {
             try VaultRow(
                 dir: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
-                open: FfiConverterBool.read(from: &buf)
+                open: FfiConverterBool.read(from: &buf), 
+                known: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -7938,6 +7974,7 @@ public struct FfiConverterTypeVaultRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.dir, into: &buf)
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterBool.write(value.`open`, into: &buf)
+        FfiConverterBool.write(value.known, into: &buf)
     }
 }
 
@@ -7955,6 +7992,122 @@ public func FfiConverterTypeVaultRow_lift(_ buf: RustBuffer) throws -> VaultRow 
 public func FfiConverterTypeVaultRow_lower(_ value: VaultRow) -> RustBuffer {
     return FfiConverterTypeVaultRow.lower(value)
 }
+
+
+/**
+ * What the app asks or shows before anything is run: the rows of the palette that are
+ * the app's own, under the names the window lists them by.
+ */
+
+public enum Ask: Equatable, Hashable {
+    
+    /**
+     * the quick switcher (`NotesApp::candidates` of `Pool::Switcher`)
+     */
+    case switcher
+    /**
+     * a new name for the file shown (`Command::Rename`)
+     */
+    case rename
+    /**
+     * a folder for the file shown (`NotesApp::move_targets`, `Command::Move`)
+     */
+    case move
+    /**
+     * whether the file shown goes to the trash (`Command::Trash`)
+     */
+    case trash
+    /**
+     * the vaults (`NotesApp::vaults`)
+     */
+    case vaults
+    /**
+     * the settings (`NotesApp::prefs`)
+     */
+    case settings
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension Ask: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
+    typealias SwiftType = Ask
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Ask {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .switcher
+        
+        case 2: return .rename
+        
+        case 3: return .move
+        
+        case 4: return .trash
+        
+        case 5: return .vaults
+        
+        case 6: return .settings
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: Ask, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .switcher:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .rename:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .move:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .trash:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .vaults:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .settings:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAsk_lift(_ buf: RustBuffer) throws -> Ask {
+    return try FfiConverterTypeAsk.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAsk_lower(_ value: Ask) -> RustBuffer {
+    return FfiConverterTypeAsk.lower(value)
+}
+
 
 
 /**
@@ -13160,6 +13313,87 @@ public func FfiConverterTypeMode_lower(_ value: Mode) -> RustBuffer {
 
 
 /**
+ * What taking a row of the palette does.
+ */
+
+public enum PaletteAct: Equatable, Hashable {
+    
+    /**
+     * run this (`NotesApp::run`)
+     */
+    case run(command: Command
+    )
+    /**
+     * the app asks first, or shows something of its own
+     */
+    case ask(ask: Ask
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PaletteAct: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePaletteAct: FfiConverterRustBuffer {
+    typealias SwiftType = PaletteAct
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PaletteAct {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .run(command: try FfiConverterTypeCommand.read(from: &buf)
+        )
+        
+        case 2: return .ask(ask: try FfiConverterTypeAsk.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PaletteAct, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .run(command):
+            writeInt(&buf, Int32(1))
+            FfiConverterTypeCommand.write(command, into: &buf)
+            
+        
+        case let .ask(ask):
+            writeInt(&buf, Int32(2))
+            FfiConverterTypeAsk.write(ask, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePaletteAct_lift(_ buf: RustBuffer) throws -> PaletteAct {
+    return try FfiConverterTypePaletteAct.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePaletteAct_lower(_ value: PaletteAct) -> RustBuffer {
+    return FfiConverterTypePaletteAct.lower(value)
+}
+
+
+
+/**
  * What `NotesApp::picture` answers.
  */
 
@@ -16815,12 +17049,16 @@ public func start() -> String?  {
 })
 }
 /**
- * The word the app greets with, in the language of the core.
+ * `text`, a text of the interface written in English, in the language of the interface
+ * (`notes_core::i18n::tr`): every word the app shows that is not a name of the user's goes
+ * through here, so all frontends speak with one set of words. A text the core has no
+ * other word for stays as it is.
  */
-public func welcome() -> String  {
+public func tr(text: String) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
-    uniffi_notes_ios_fn_func_welcome(uniffiCallStatus
+    uniffi_notes_ios_fn_func_tr(
+        FfiConverterString.lower(text),uniffiCallStatus
     )
 })
 }
@@ -17052,7 +17290,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_start() != 44104) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_notes_ios_checksum_func_welcome() != 487) {
+    if (uniffi_notes_ios_checksum_func_tr() != 40523) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_base_filter_ops() != 8143) {
@@ -17115,7 +17353,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_base_export() != 32105) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_notes_ios_checksum_method_notesapp_bookmarks() != 27576) {
+    if (uniffi_notes_ios_checksum_method_notesapp_bookmarks() != 16674) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_candidates() != 17950) {
@@ -17178,6 +17416,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_key() != 12301) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_move_targets() != 33100) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_note() != 65081) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -17229,7 +17470,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_typed() != 7789) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_notes_ios_checksum_method_notesapp_vaults() != 47122) {
+    if (uniffi_notes_ios_checksum_method_notesapp_vaults() != 31916) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_constructor_notesapp_new() != 65127) {

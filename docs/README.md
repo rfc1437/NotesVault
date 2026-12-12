@@ -97,4 +97,5 @@ in one place.
 
 - [NotesVault URL](advanced/notesvault-url.md): open notes from other apps
 - [The terminal app](advanced/terminal.md)
+- [The iPhone and iPad app](advanced/iphone.md): in the making
 - [Obsidian compatibility](advanced/obsidian-compatibility.md)
