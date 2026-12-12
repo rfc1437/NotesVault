@@ -5,6 +5,8 @@ import SwiftUI
 /// it stands at the foot of the text.
 struct EditorBar: View {
     let editor: Editor
+    /// Live Preview: the block that is open is left, and drawn again
+    var done: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,24 +19,33 @@ struct EditorBar: View {
                 FindBar(editor: editor)
             }
             Divider()
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(Array(editor.commands.enumerated()), id: \.offset) { _, command in
-                        if command.menu == .edit {
-                            let look = Self.look(command.act)
-                            Button { editor.run(command.act) } label: {
-                                Label(command.name, systemImage: look.symbol)
-                                    .labelStyle(.iconOnly)
-                                    .frame(minWidth: 40, minHeight: 40)
-                                    .contentShape(.rect)
+            HStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(editor.commands.enumerated()), id: \.offset) { _, command in
+                            if command.menu == .edit {
+                                let look = Self.look(command.act)
+                                Button { editor.run(command.act) } label: {
+                                    Label(command.name, systemImage: look.symbol)
+                                        .labelStyle(.iconOnly)
+                                        .frame(minWidth: 40, minHeight: 40)
+                                        .contentShape(.rect)
+                                }
+                                .accessibilityIdentifier("bar-\(look.id)")
                             }
-                            .accessibilityIdentifier("bar-\(look.id)")
                         }
+                        menu(tr("Format"), .format, "bar-format")
+                        menu(tr("Insert"), .insert, "bar-insert")
                     }
-                    menu(tr("Format"), .format, "bar-format")
-                    menu(tr("Insert"), .insert, "bar-insert")
+                    .padding(.horizontal, 8)
                 }
-                .padding(.horizontal, 8)
+                if let done {
+                    Button(tr("Done"), action: done)
+                        .bold()
+                        .frame(minHeight: 40)
+                        .padding(.horizontal, 12)
+                        .accessibilityIdentifier("bar-done")
+                }
             }
         }
         .background(.bar)

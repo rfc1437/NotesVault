@@ -36,6 +36,8 @@ enum Question: Equatable {
     case rename(String)
     /// whether the file or folder goes to the trash
     case trash(String)
+    /// the name of a property to add to the note
+    case property(String)
 }
 
 /// What an alert shows: one at a time, a question before a conflict before a message.
@@ -68,6 +70,13 @@ final class Workspace {
     private(set) var text = ""
     /// the note the tab shows, as the core gives it: its blocks, folds, outline, backlinks
     private(set) var note: Note?
+    /// Live Preview: the lines of the note shown that are open in the editor, the text the
+    /// editor holds, and the vault and note they are of (`Live.swift`)
+    var live: LiveEdit?
+    var liveText = ""
+    @ObservationIgnored var liveOf: [String] = []
+    /// the value of a property as it is typed, not told to the core yet (`PropertyLine`)
+    @ObservationIgnored var unsent: Command?
     /// counted up each time the core was asked again: what asks the core for more than
     /// is held here (a note inside another) asks again with it
     private(set) var stamp = 0
@@ -135,6 +144,8 @@ final class Workspace {
         }
         #endif
         ears.workspace = self
+        editor.key = { [weak self] in self?.blockKey($0, $1) ?? false }
+        editor.reach = { [weak self] in self?.grow($0) }
         refresh()
         // (the app starts where it was left: in the file its tab shows)
         if tab?.rel != nil {
@@ -191,6 +202,8 @@ final class Workspace {
             run(.rename(rel: rel, name: answer))
         case .trash(let rel):
             run(.trash(rel: rel))
+        case .property(let rel):
+            run(.addProperty(rel: rel, key: answer))
         }
     }
 
@@ -244,6 +257,10 @@ final class Workspace {
                         refolded += 1
                         refresh()
                     }
+                case .addProperty:
+                    if let rel {
+                        self.ask(.property(rel))
+                    }
                 case .rename:
                     if let rel {
                         self.ask(.rename(rel), answer: tree.first { $0.rel == rel }?.name ?? tab?.title ?? "")
@@ -265,6 +282,10 @@ final class Workspace {
     /// saves everything at once, inside a background task.
     func background() {
         let task = UIApplication.shared.beginBackgroundTask()
+        if let unsent {
+            self.unsent = nil
+            run(unsent)
+        }
         app.background()
         UIApplication.shared.endBackgroundTask(task)
     }
@@ -289,6 +310,10 @@ final class Workspace {
                 messages.removeAll(where: \.settings)
             case .gitProblem(let title, let detail):
                 messages.append(Message(title: title, detail: detail))
+            // (another tab, another file: nothing is typed into what was shown)
+            case .stopEditing:
+                leaveBlock()
+                changed = true
             case .showLine(let rel, let line):
                 jump = Jump(rel: rel, line: line, count: (jump?.count ?? 0) + 1)
                 changed = true
@@ -329,10 +354,27 @@ final class Workspace {
         if shown != note {
             note = shown
         }
+        if live != nil, tab?.mode != .live || liveOf != [vault?.dir ?? "", tab?.rel ?? ""] {
+            leaveBlock()
+        }
         if shown?.text ?? "" != text {
+            let old = text
             text = shown?.text ?? ""
+            // (read again, or changed by a command: the editor of a block goes with its lines)
+            follow(old)
         }
         stamp += 1
+    }
+
+    /// Ask the core again for the note shown alone: its text is another one, as it was typed.
+    func reread() {
+        guard let rel = tab?.rel else { return }
+        // (the notes that link to it are what they were: not looked for at each keystroke)
+        var shown = app.noteTyped(rel: rel)
+        shown?.backlinks = note?.backlinks ?? []
+        if shown != note {
+            note = shown
+        }
     }
 }
 

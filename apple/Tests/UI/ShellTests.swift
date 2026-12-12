@@ -175,6 +175,7 @@ final class ShellTests: XCTestCase {
 
         app.buttons["new-note"].tap()
         shows(app, "Untitled")
+        source(app)
         var text = app.textViews["note-text"]
         XCTAssertTrue(text.waitForExistence(timeout: 30))
         text.tap()
@@ -292,6 +293,14 @@ final class ShellTests: XCTestCase {
         // the note as it is written, with a task begun below the last one and a link in
         // it that is being completed
         app.buttons["reading"].tap()
+        // Live Preview: the properties to edit, and the paragraph that was tapped as its Markdown
+        let paragraph = app.descendants(matching: .any).matching(identifier: "text-6").firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 30))
+        // (its first words: further on it has a link, which a tap would follow)
+        paragraph.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 40, dy: 10)).tap()
+        XCTAssertTrue(app.textViews["note-text"].waitForExistence(timeout: 30))
+        try shoot("live")
+        source(app)
         let text = app.textViews["note-text"]
         XCTAssertTrue(text.waitForExistence(timeout: 30))
         app.buttons["bar-find"].tap()

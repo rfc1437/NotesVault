@@ -165,6 +165,9 @@ struct BlockView: View {
     var folded = false
     /// drawn inside another note: nothing folds there, and a note embedded in it is named
     var inner = false
+    /// Live Preview: a tap on its text opens its lines where it hit: the piece of the text,
+    /// as `Block.places` counts them, and how many UTF-16 units into what that shows
+    var tap: ((Int, Int) -> Void)?
 
     var body: some View {
         content.padding(.vertical, 3)
@@ -173,6 +176,32 @@ struct BlockView: View {
     /// what a test and VoiceOver's rotor find the block by
     private func id(_ kind: String) -> String {
         "\(inner ? "inner-" : "")\(kind)-\(block.line)"
+    }
+
+    /// A line of the block's text; in Live Preview one that tells where a tap hit it.
+    /// `style`, `bold`: the font of the system it is drawn in. `base`: how many pieces
+    /// the block has before those of the line.
+    @ViewBuilder private func line(_ spans: [Span], font: Font = .body, style: UIFont.TextStyle = .body, bold: Bool = false, done: Bool = false, base: Int = 0) -> some View {
+        let text = Text(drawn(spans, font: font, done: done))
+        if let tap {
+            TapText(text: text, pieces: { spans.map { (String(drawn([$0]).characters), Self.measured($0, style, bold)) } }) { tap(base + $0, $1) }
+        } else {
+            text
+        }
+    }
+
+    /// The font of the system a span is drawn in (`drawn`), to measure it with.
+    private static func measured(_ span: Span, _ style: UIFont.TextStyle, _ bold: Bool) -> UIFont {
+        let font = UIFont.preferredFont(forTextStyle: style)
+        var traits: UIFontDescriptor.SymbolicTraits = bold ? .traitBold : []
+        switch span {
+        case .bold: traits.insert(.traitBold)
+        case .italic, .math: traits.insert(.traitItalic)
+        case .code: return .monospacedSystemFont(ofSize: font.pointSize, weight: bold ? .bold : .regular)
+        case .footnote, .inlineNote: return .preferredFont(forTextStyle: .caption1)
+        default: break
+        }
+        return font.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: 0) } ?? font
     }
 
     @ViewBuilder private var content: some View {
@@ -211,9 +240,10 @@ struct BlockView: View {
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier(id("math"))
         case .heading(let level, let spans):
-            let font = [Font.largeTitle, .title, .title2, .title3, .headline, .subheadline][min(max(Int(level), 1), 6) - 1].bold()
+            let at = min(max(Int(level), 1), 6) - 1
+            let font = [Font.largeTitle, .title, .title2, .title3, .headline, .subheadline][at].bold()
             HStack(alignment: .firstTextBaseline) {
-                Text(drawn(spans, font: font))
+                line(spans, font: font, style: [.largeTitle, .title1, .title2, .title3, .headline, .subheadline][at], bold: true)
                     .font(font)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier(id("heading"))
@@ -228,7 +258,7 @@ struct BlockView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text((number > 0 ? String(number) : name) + ".")
                     .foregroundStyle(.secondary)
-                Text(drawn(spans, font: .footnote))
+                line(spans, font: .footnote, style: .footnote)
             }
             .font(.footnote)
             .accessibilityElement(children: .combine)
@@ -259,7 +289,7 @@ struct BlockView: View {
         case .callout(_, let title, let closed, let lines):
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(drawn(title, font: .body.bold()))
+                    line(title, font: .body.bold(), bold: true)
                         .font(.body.bold())
                         .foregroundStyle(.tint)
                     if !lines.isEmpty, !inner {
@@ -267,8 +297,8 @@ struct BlockView: View {
                     }
                 }
                 if !closed {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        Text(drawn(line))
+                    ForEach(Array(lines.enumerated()), id: \.offset) { at, spans in
+                        line(spans, base: title.count + lines[..<at].reduce(0) { $0 + $1.count })
                     }
                 }
             }
@@ -278,7 +308,7 @@ struct BlockView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(id("callout"))
         case .quote(let spans):
-            Text(drawn(spans))
+            line(spans)
                 .accessibilityIdentifier(id("quote"))
                 .padding(.vertical, 3)
                 .padding(.leading, 14)
@@ -303,7 +333,7 @@ struct BlockView: View {
                     .accessibilityAddTraits(.isToggle)
                     .accessibilityIdentifier(id("task"))
                 }
-                Text(drawn(spans, done: marker == .task(done: true)))
+                line(spans, done: marker == .task(done: true))
                     .accessibilityIdentifier(id("item"))
                 if folds {
                     fold(folded)
@@ -314,7 +344,7 @@ struct BlockView: View {
         case .blank:
             Color.clear.frame(height: 6)
         case .text(let spans):
-            Text(drawn(spans))
+            line(spans)
                 .accessibilityIdentifier(id("text"))
         }
     }
@@ -327,9 +357,15 @@ struct BlockView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Text(text)
-                .font(.callout.monospaced())
-                .accessibilityIdentifier(id("code"))
+            Group {
+                if let tap {
+                    TapText(text: Text(text), pieces: { [(text, .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .callout).pointSize, weight: .regular))] }) { tap(0, $1) }
+                } else {
+                    Text(text)
+                }
+            }
+            .font(.callout.monospaced())
+            .accessibilityIdentifier(id("code"))
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)

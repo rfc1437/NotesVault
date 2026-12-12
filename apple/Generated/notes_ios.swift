@@ -862,6 +862,12 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func noteEmbed(rel: String, fragment: String?)  -> NoteEmbed?
     
     /**
+     * The note at `rel` after it was typed into: as `note` gives it, but with no
+     * backlinks, which typing in it does not change and every keystroke would pay for.
+     */
+    func noteTyped(rel: String)  -> Note?
+    
+    /**
      * What can be completed at the cursor: a link after `[[`, a slash command after a `/`,
      * a tag of the vault after a `#`.
      */
@@ -1478,6 +1484,20 @@ open func noteEmbed(rel: String, fragment: String?) -> NoteEmbed?  {
             self.uniffiCloneHandle(),
         FfiConverterString.lower(rel),
         FfiConverterOptionString.lower(fragment),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The note at `rel` after it was typed into: as `note` gives it, but with no
+     * backlinks, which typing in it does not change and every keystroke would pay for.
+     */
+open func noteTyped(rel: String) -> Note?  {
+    return try!  FfiConverterOptionTypeNote.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_note_typed(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
     )
 })
 }
@@ -7096,6 +7116,63 @@ public func FfiConverterTypeProperty_lower(_ value: Property) -> RustBuffer {
 
 
 /**
+ * A type a property can be given, and its name in the language of the interface.
+ */
+public struct PropertyType: Equatable, Hashable {
+    public var kind: PropertyKind
+    public var name: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: PropertyKind, name: String) {
+        self.kind = kind
+        self.name = name
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PropertyType: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePropertyType: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PropertyType {
+        return
+            try PropertyType(
+                kind: FfiConverterTypePropertyKind.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PropertyType, into buf: inout [UInt8]) {
+        FfiConverterTypePropertyKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePropertyType_lift(_ buf: RustBuffer) throws -> PropertyType {
+    return try FfiConverterTypePropertyType.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePropertyType_lower(_ value: PropertyType) -> RustBuffer {
+    return FfiConverterTypePropertyType.lower(value)
+}
+
+
+/**
  * A color, as red, green and blue.
  */
 public struct Rgb: Equatable, Hashable {
@@ -8222,6 +8299,10 @@ public enum Ask: Equatable, Hashable {
      */
     case foldAll
     case unfoldAll
+    /**
+     * the name of a property to add to the note shown (`Command::AddProperty`)
+     */
+    case addProperty
 
 
 
@@ -8260,6 +8341,8 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         case 8: return .foldAll
         
         case 9: return .unfoldAll
+        
+        case 10: return .addProperty
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8303,6 +8386,10 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .unfoldAll:
             writeInt(&buf, Int32(9))
+        
+        
+        case .addProperty:
+            writeInt(&buf, Int32(10))
         
         }
     }
@@ -17008,6 +17095,31 @@ fileprivate struct FfiConverterSequenceTypeProperty: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePropertyType: FfiConverterRustBuffer {
+    typealias SwiftType = [PropertyType]
+
+    public static func write(_ value: [PropertyType], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePropertyType.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PropertyType] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PropertyType]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePropertyType.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSearchHit: FfiConverterRustBuffer {
     typealias SwiftType = [SearchHit]
 
@@ -17562,6 +17674,17 @@ public func baseFilterOps() -> [BaseFilterOp]  {
 })
 }
 /**
+ * The types a property can be given (`Command::RetypeProperty`), in the order the
+ * property editor of the window lists them (`props::KINDS`).
+ */
+public func propertyKinds() -> [PropertyType]  {
+    return try!  FfiConverterSequenceTypePropertyType.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_property_kinds(uniffiCallStatus
+    )
+})
+}
+/**
  * What the file named `rel` is (a path will do; upper and lower case are the same): which
  * view shows it. By its name alone: there need be no such file.
  */
@@ -17644,6 +17767,19 @@ public func findStep(current: UInt32, count: UInt32, step: Int32) -> UInt32  {
 })
 }
 /**
+ * A tap below the text of the note `text` whose last line is not blank (`live_below` has
+ * none): the note with an empty line after it, to tell the core, and that line as the
+ * lines the editor holds (`live_block` of it opens).
+ */
+public func liveAppend(text: String) -> LiveTyped  {
+    return try!  FfiConverterTypeLiveTyped_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_append(
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
+}
+/**
  * A tap below the text of the note `text`: its last line opens where that is blank.
  * None: a line is to be added first (`Command::InsertText` at the end).
  */
@@ -17682,16 +17818,18 @@ public func liveEdge(buf: String, cursor: UInt32) -> LiveEdge  {
 })
 }
 /**
- * The note was read again and is `text` now (`Effect::NoteReloaded`), the editor on the
- * lines `edit` holds `buf`: the lines follow their text to where it moved, else the
- * editor shows what stands in their place.
+ * The note was `old` and is `text` now (`Effect::NoteReloaded`, a command that changed
+ * it), the editor on the lines `edit` holds `buf`: where the change is all above them,
+ * the lines are as far from the end as they were; else they follow their text to where
+ * it moved, or the editor shows what stands in their place.
  */
-public func liveFollow(edit: LiveEdit, buf: String, text: String) -> LiveFollow  {
+public func liveFollow(edit: LiveEdit, buf: String, old: String, text: String) -> LiveFollow  {
     return try!  FfiConverterTypeLiveFollow_lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_notes_ios_fn_func_live_follow(
         FfiConverterTypeLiveEdit_lower(edit),
         FfiConverterString.lower(buf),
+        FfiConverterString.lower(old),
         FfiConverterString.lower(text),uniffiCallStatus
     )
 })
@@ -17727,6 +17865,27 @@ public func liveStep(text: String, edit: LiveEdit, to: LiveTo, folds: [UInt32]) 
         FfiConverterTypeLiveEdit_lower(edit),
         FfiConverterTypeLiveTo_lower(to),
         FfiConverterSequenceUInt32.lower(folds),uniffiCallStatus
+    )
+})
+}
+/**
+ * Where the cursor of the editor goes for a tap on a block as it is drawn. The block has
+ * the `places` of its spans (`Block::places`), each of which shows `lens` units of text;
+ * the tap was `into` units into what span `span` shows; the editor opens on the lines
+ * from `start` to `end` of the note (`LiveBlock`). A span that shows something else than
+ * is written has no place: the cursor goes behind the last span before it that has one,
+ * else before the first after it, else to the end of the lines.
+ */
+public func liveTap(places: [UInt32?], lens: [UInt32], span: UInt32, into: UInt32, start: UInt32, end: UInt32) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_live_tap(
+        FfiConverterSequenceOptionUInt32.lower(places),
+        FfiConverterSequenceUInt32.lower(lens),
+        FfiConverterUInt32.lower(span),
+        FfiConverterUInt32.lower(into),
+        FfiConverterUInt32.lower(start),
+        FfiConverterUInt32.lower(end),uniffiCallStatus
     )
 })
 }
@@ -17797,6 +17956,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_base_filter_ops() != 8143) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_func_property_kinds() != 8854) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_func_file_kind() != 7698) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -17815,6 +17977,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_find_step() != 44344) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_func_live_append() != 35552) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_func_live_below() != 41093) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -17824,13 +17989,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_func_live_edge() != 43061) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_notes_ios_checksum_func_live_follow() != 54892) {
+    if (uniffi_notes_ios_checksum_func_live_follow() != 32190) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_live_grow() != 20101) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_live_step() != 24516) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_live_tap() != 53577) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_live_typed() != 63344) {
@@ -17927,6 +18095,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_note_embed() != 24753) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_note_typed() != 13614) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_offer() != 38714) {

@@ -19,6 +19,9 @@ struct EditorText: UIViewRepresentable {
     /// the text as the core holds it: shown where it is another than the view was told
     /// or told itself
     let text: String
+    /// as tall as its text, inside what scrolls the note (Live Preview); else it scrolls
+    /// its text itself
+    var grows = false
     let changed: (String) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
@@ -26,9 +29,16 @@ struct EditorText: UIViewRepresentable {
         let view = EditorView(usingTextLayoutManager: true)
         view.editor = editor
         view.backgroundColor = .clear
-        view.alwaysBounceVertical = true
-        // (the keyboard goes when the text is drawn down)
-        view.keyboardDismissMode = .interactive
+        if grows {
+            view.isScrollEnabled = false
+            // (its text stands where the block it is of was drawn)
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+        } else {
+            view.alwaysBounceVertical = true
+            // (the keyboard goes when the text is drawn down)
+            view.keyboardDismissMode = .interactive
+        }
         // (curly quotes and dashes are the core's to make, where its preferences say so)
         view.smartQuotesType = .no
         view.smartDashesType = .no
@@ -42,6 +52,12 @@ struct EditorText: UIViewRepresentable {
         editor.changed = changed
         editor.show(text)
         editor.sized(size)
+        editor.settle()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard grows, let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
     }
 
     static func dismantleUIView(_ view: UITextView, coordinator: ()) {
@@ -56,7 +72,10 @@ final class EditorView: UITextView {
     weak var editor: Editor?
 
     override var keyCommands: [UIKeyCommand]? {
-        (editor?.commands ?? []).enumerated().compactMap { index, command in
+        // (Escape is a command of the system's: it does not come as a key that went down)
+        let escape = UIKeyCommand(action: #selector(escape), input: UIKeyCommand.inputEscape)
+        escape.wantsPriorityOverSystemBehavior = true
+        return [escape] + (editor?.commands ?? []).enumerated().compactMap { index, command in
             guard !command.key.isEmpty else { return nil }
             var flags: UIKeyModifierFlags = command.key == "\t" ? [] : .command
             if command.alt { flags.insert(.alternate) }
@@ -68,15 +87,51 @@ final class EditorView: UITextView {
         }
     }
 
+    @objc private func escape() {
+        _ = editor?.pressed(.keyboardEscape, [])
+    }
+
     @objc private func run(_ key: UIKeyCommand) {
         guard let editor, let index = key.propertyList as? Int, editor.commands.indices.contains(index) else { return }
         editor.run(editor.commands[index].act)
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if let key = presses.first?.key, editor?.pressed(key.keyCode) == true { return }
+        if let key = presses.first?.key, editor?.pressed(key.keyCode, key.modifierFlags) == true { return }
         super.pressesBegan(presses, with: event)
     }
+
+    // (Live Preview: the text before the block's is the note's too)
+    override func deleteBackward() {
+        if selectedRange == NSRange(location: 0, length: 0) {
+            editor?.reach?(.above)
+        }
+        super.deleteBackward()
+    }
+
+    override func selectAll(_ sender: Any?) {
+        editor?.reach?(.all)
+        super.selectAll(sender)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        editor?.settle()
+    }
+}
+
+/// Where the cursor goes in a text that an editor opens on (Live Preview).
+enum Place {
+    case start, end
+    /// so many UTF-16 units into the text
+    case at(Int)
+    /// in the first row (or the last) of the text, as far to the right as this
+    case row(x: CGFloat, first: Bool)
+}
+
+/// What an editor on the lines of a block takes in of the note around them (`liveGrow`).
+enum Reach {
+    case above, below, all
 }
 
 /// An editor of Markdown over one text view: what a key does to a list, what is offered
@@ -123,6 +178,13 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
     @ObservationIgnored private var dirty: NSRange?
     @ObservationIgnored private var marking: DispatchWorkItem?
     @ObservationIgnored private var size: DynamicTypeSize?
+    /// where the cursor goes once the text view is on the screen (Live Preview)
+    @ObservationIgnored private var pending: Place?
+    /// Live Preview, where the text is the lines of a block: a key went down that the
+    /// editor has no use for (true: it was acted on), and the editor is to hold more of
+    /// the note, before the key that asks for it acts
+    @ObservationIgnored var key: ((UIKeyboardHIDUsage, UIKeyModifierFlags) -> Bool)?
+    @ObservationIgnored var reach: ((Reach) -> Void)?
 
     /// A text longer than this (in UTF-16 units) is marked anew a moment after the last
     /// keystroke, not after each.
@@ -151,6 +213,7 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
         guard text != known else { return }
         known = text
         guard let view, view.text != text else { return }
+        defer { view.invalidateIntrinsicContentSize() }
         let (range, with) = Self.difference(from: view.text, to: text)
         let cursor = view.selectedRange
         view.textStorage.replaceCharacters(in: range, with: NSAttributedString(string: with, attributes: base))
@@ -160,6 +223,59 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
         view.selectedRange = NSRange(location: start, length: moved(NSMaxRange(cursor)) - start)
         mark()
         search()
+    }
+
+    /// Open on `text`, another run of lines of the note, with the cursor at `place` and the
+    /// keyboard up (Live Preview). Where no text view is there yet, once it is.
+    func open(_ text: String, at place: Place) {
+        pending = place
+        show(text)
+        // (what was typed into the lines before is not these lines' to undo, alike or not)
+        view?.undoManager?.removeAllActions()
+        settle()
+    }
+
+    /// The cursor goes where it was asked to (`open`), once the text view is on the screen.
+    fileprivate func settle() {
+        guard let view, view.window != nil, let place = pending else { return }
+        pending = nil
+        let length = view.textStorage.length
+        switch place {
+        case .start: view.selectedRange = NSRange(location: 0, length: 0)
+        case .end: view.selectedRange = NSRange(location: length, length: 0)
+        case .at(let at): view.selectedRange = NSRange(location: min(max(at, 0), length), length: 0)
+        case .row(let x, let first):
+            view.layoutIfNeeded()
+            let edge = view.caretRect(for: first ? view.beginningOfDocument : view.endOfDocument)
+            if let at = view.closestPosition(to: CGPoint(x: x, y: edge.midY)) {
+                view.selectedTextRange = view.textRange(from: at, to: at)
+            }
+        }
+        view.becomeFirstResponder()
+    }
+
+    /// The editor holds more of the note now, `shift` units of it before what it held
+    /// (`liveGrow`): what is selected stays what it was.
+    func grown(_ text: String, shift: Int) {
+        guard let view else { return }
+        let selected = view.selectedRange
+        show(text)
+        view.selectedRange = NSRange(location: selected.location + shift, length: selected.length)
+    }
+
+    /// Where the cursor is: what is selected, in UTF-16 units, how far right its start (or
+    /// its end) stands, and whether that is in the first and in the last row of the text.
+    func caret(atEnd: Bool) -> (selected: NSRange, x: CGFloat, first: Bool, last: Bool)? {
+        guard let view, let selected = view.selectedTextRange else { return nil }
+        let at = view.caretRect(for: atEnd ? selected.end : selected.start)
+        let (top, bottom) = (view.caretRect(for: view.beginningOfDocument), view.caretRect(for: view.endOfDocument))
+        return (view.selectedRange, at.midX, abs(at.midY - top.midY) < 1, abs(at.midY - bottom.midY) < 1)
+    }
+
+    /// The keyboard goes.
+    func blur() {
+        pending = nil
+        view?.resignFirstResponder()
     }
 
     /// The text size of the system is another: the fonts are made anew.
@@ -178,6 +294,7 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
         if text != known {
             known = text
             changed(text)
+            view.invalidateIntrinsicContentSize()
         }
         look()
         search()
@@ -305,7 +422,7 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
 
     /// A key of a keyboard that is attached went down: true where it was the editor's to
     /// act on (the arrows and Escape while something is offered, Escape in the find).
-    fileprivate func pressed(_ key: UIKeyboardHIDUsage) -> Bool {
+    fileprivate func pressed(_ key: UIKeyboardHIDUsage, _ flags: UIKeyModifierFlags) -> Bool {
         if let offer {
             switch key {
             case .keyboardUpArrow: chosen = max(chosen - 1, 0)
@@ -319,7 +436,7 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
             closeFind()
             return true
         }
-        return false
+        return self.key?(key, flags) ?? false
     }
 
     // ---------- commands ----------

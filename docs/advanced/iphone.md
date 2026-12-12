@@ -19,13 +19,13 @@ describes what the app does today; it grows with the app.
 - **The reading view** of a note: headings, lists, tasks to tick, quotes, callouts, code,
   tables, links, tags, footnotes, math, Mermaid flowcharts, embedded pictures, PDFs, sounds
   and notes, folding, and the notes that link here. See [below](#reading-a-note).
-- **Editing a note** as its Markdown (the window's Source mode), with the editing aids of
+- **Editing a note** in Live Preview (the note as it is drawn; the block you tap turns
+  into its Markdown) or in Source mode (all of its Markdown), with the editing aids of
   the window: lists that continue, completion of links, tags and slash commands, the
-  Format and Insert commands, undo and redo, find and replace. See
-  [below](#editing-a-note). What you type is saved by itself.
+  Format and Insert commands, undo and redo, find and replace; and the **properties** of
+  a note. See [below](#editing-a-note). What you type is saved by itself.
 
-Still to come, in this order: Live
-Preview, search and the side panels (backlinks, outline, tags, properties), git, pictures
+Still to come, in this order: search and the side panels (backlinks, outline, tags, properties), git, pictures
 and other attachments, bases, the canvas, the graph. Until its part is built, a canvas, a
 base, a picture or another file that is no note opens as a page with its name.
 
@@ -66,6 +66,7 @@ back to the tree.
 | ⌘ | Command palette: every command, to search by name |
 | `‹` `›` below the file | Back and forward |
 | Book or pencil, top right of a note | Switches between the reading view and editing |
+| `</>`, top right of a note that is edited | Switches between Live Preview and Source mode |
 | List, top right of a note in the reading view | The outline: the headings of the note; tap one to go there. **Outline** in the command palette lists them to search |
 | Bookmark, top right of the file | Bookmarks the file, or removes the bookmark. Bookmarks are listed above the file tree |
 | Number in a square (iPhone) | The tabs: tap one to show it, the cross closes it, `+` opens a new one. On an iPad the tabs are above the file |
@@ -81,8 +82,8 @@ A new note is called "Untitled" and a new folder "Untitled folder"; rename it fr
 ## Reading a note
 
 The book at the top right of a note shows it in the reading view, the pencil brings back
-the text to type into. **Toggle reading view** in the command palette does the same, and
-the settings say which of the two a new tab starts in.
+the note to type into. **Toggle reading view** in the command palette does the same, and
+the settings say which view a new tab starts in.
 
 | A note in the reading view | Further down: a table, a diagram, a picture, the linked mentions |
 | --- | --- |
@@ -110,9 +111,54 @@ search is built.
 
 ## Editing a note
 
-The pencil at the top right of a note shows its Markdown, to type into: headings are bold,
-links and tags coloured, code in the font of code. Until Live Preview is built, both editing
-modes show this.
+There are two ways to edit, as in the window
+([Views and editing mode](../editing/views-and-editing-mode.md)). The `</>` button at the
+top right switches between them, as does **Toggle Live Preview/Source mode** in the
+command palette; the settings say which one a new tab starts in.
+
+### Live Preview
+
+The note is shown as in the reading view. Tap a block and that block alone turns into its
+Markdown, with the cursor where you tapped; the bar of the editor appears above the
+keyboard.
+
+| iPhone | iPad |
+| --- | --- |
+| ![Live Preview: the properties, and a paragraph being edited as Markdown](../images/ios-iphone-live.png) | ![The same on an iPad](../images/ios-ipad-live.png) |
+
+| Do | To |
+| --- | --- |
+| Tap a block | Edit it. A link, the box of a task and a fold arrow still do what they do in the reading view |
+| Tap another block | Edit that one; the first is drawn again |
+| **Done** in the bar, or a tap on **Linked mentions** | Stop editing: every block is drawn |
+| Tap the empty space below the text | Write on at the end of the note |
+| Delete at the start of a block | Join it to the block above |
+| **Select All** in the text menu | Select the whole note, as Markdown |
+| Drag the note down | Put the keyboard away. The block stays open |
+
+With a keyboard attached: `↑` `↓` in the first or last row of a block, and `←` `→` at its
+start or end, go into the block beside it; `⌘↑` and `⌘↓` go to the first and last line of
+the note; `⇧` with an arrow at the edge of a block takes the next block into the editor, so
+that a selection can span several; `Esc` stops editing.
+
+Undo, find and replace, and the Format and Insert commands work on the block that is open.
+To find something in the whole note, switch to Source mode.
+
+The **properties** of the note are edited above the text:
+
+| Control | Does |
+| --- | --- |
+| The value of a property | Type a new one, then Return (leaving the field or the app takes it too). A list or tags: the items with commas between them. A date: `YYYY-MM-DD` |
+| The switch of a checkbox | Ticks it or clears it |
+| The name of a property | A menu: its type (Text, List, Tags, Number, Checkbox, Date, Date & time), and **Remove property** |
+| **+ Add property** | Asks for a name and adds the property. **Add file property** in the command palette does the same, also for a note that has none yet |
+
+What they mean is described in [Properties](../editing/properties.md).
+
+### Source mode
+
+All of the note's Markdown, to type into: headings are bold, links and tags coloured, code
+in the font of code.
 
 ![A note being edited: a link is completed, the bar of the editor above the keyboard](../images/ios-iphone-source.png)
 
@@ -120,7 +166,9 @@ On an iPad, beside the files:
 
 ![The same on an iPad](../images/ios-ipad-source.png)
 
-It helps as the window's editor does (see [Editing aids](../editing/editing-aids.md)):
+### Editing aids
+
+Both ways of editing help as the window's editor does (see [Editing aids](../editing/editing-aids.md)):
 
 - **Return** continues a list, a numbered list, a task list or a quote; on an empty item it
   ends the list, or moves an indented item out one level.

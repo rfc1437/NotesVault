@@ -368,9 +368,9 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // (with those of the app's own: the switcher, a new folder, reading the vault again,
     // the vaults, the settings, and for the file shown a tab of its own, a new name, a
     // folder, the trash)
-    // (and, while a note is edited, the commands of its editor)
+    // (and, for a note, a property to add; while it is edited, the commands of its editor)
     let editor = edit_commands();
-    assert_eq!(names.len(), 34 + editor.len());
+    assert_eq!(names.len(), 35 + editor.len());
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
@@ -392,6 +392,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!(own(&run, "Insert: Footnote"), Some(PaletteAct::Edit { act: EditAct::Op { op: EditOp::Footnote } }));
     assert_eq!(own(&run, "Edit: Outdent the list item"), Some(PaletteAct::Edit { act: EditAct::Key { key: Key::BackTab } }));
     assert_eq!((own(&run, "Search current file"), own(&run, "Search and replace in current file")), (Some(PaletteAct::Edit { act: EditAct::Find }), Some(PaletteAct::Edit { act: EditAct::Replace })));
+    assert_eq!(own(&run, "Add file property"), Some(PaletteAct::Ask { ask: Ask::AddProperty }));
     assert!(editor.iter().all(|c| names.iter().filter(|n| n.ends_with(&format!(": {}", c.name))).count() == 1 || matches!(c.act, EditAct::Find | EditAct::Replace)), "{names:?}");
     run.app.run(Command::SetMode { mode: Mode::Reading });
     assert_eq!(own(&run, "Outline"), Some(PaletteAct::Ask { ask: Ask::Outline }));
@@ -401,7 +402,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     assert_eq!(own(&run, "Open in new tab"), Some(PaletteAct::Run { command: Command::Open { rel: "Note.md".into(), new_tab: true } }));
     run.app.run(Command::NewTab);
     assert_eq!(own(&run, "Open in new tab"), None);
-    assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file")), (None, None, None));
+    assert_eq!((own(&run, "Rename file"), own(&run, "Move file to…"), own(&run, "Delete current file"), own(&run, "Add file property")), (None, None, None, None));
     run.app.run(Command::CloseTab { index: None });
     // each runs as it is listed
     for row in run.app.palette("toggle reading".into()).into_iter().take(1) {
@@ -508,6 +509,8 @@ fn a_note_as_blocks_and_spans() {
     assert_eq!(note.outline, [Heading { level: 1, text: "Überschrift 😀".into(), line: 5 }, Heading { level: 2, text: "Second".into(), line: 36 }]);
     assert_eq!(note.tags, ["#idea", "#größe", "#tag"]);
     assert_eq!(note.backlinks, [Backlink { rel: "Other.md".into(), name: "Other".into(), lines: vec!["see [[Note]] here".into(), "and [[Note#Second]]".into()] }]);
+    // as it is typed into: the same note, the notes that link to it not looked for
+    assert_eq!(run.app.note_typed("Note.md".into()), Some(Note { backlinks: vec![], ..note }));
     run.end();
 }
 
@@ -649,6 +652,10 @@ fn properties_are_edited_as_text() {
     set("due", None);
     run.app.run(Command::AddProperty { rel: "Note.md".into(), key: "count".into() });
     run.app.run(Command::RetypeProperty { rel: "Note.md".into(), key: "count".into(), to: PropertyKind::Number });
+    // (the types to choose from, by the names the window gives them)
+    let kinds = property_kinds();
+    assert_eq!(kinds.len(), 7);
+    assert_eq!((kinds[0].clone(), kinds[4].clone()), (PropertyType { kind: PropertyKind::Text, name: "Text".into() }, PropertyType { kind: PropertyKind::Checkbox, name: "Checkbox".into() }));
     assert_eq!(run.text("Note.md"), "---\ntags:\n  - a\n  - größe\ntitle: Ein Titel\ncount: 0\n---\nbody\n");
     run.end();
 }

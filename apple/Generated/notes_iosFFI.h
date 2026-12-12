@@ -419,6 +419,11 @@ RustBuffer uniffi_notes_ios_fn_method_notesapp_note(uint64_t ptr, RustBuffer rel
 RustBuffer uniffi_notes_ios_fn_method_notesapp_note_embed(uint64_t ptr, RustBuffer rel, RustBuffer fragment, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_NOTE_TYPED
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_NOTE_TYPED
+RustBuffer uniffi_notes_ios_fn_method_notesapp_note_typed(uint64_t ptr, RustBuffer rel, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_OFFER
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_METHOD_NOTESAPP_OFFER
 RustBuffer uniffi_notes_ios_fn_method_notesapp_offer(uint64_t ptr, RustBuffer text, uint32_t cursor, RustCallStatus *_Nonnull out_status
@@ -526,6 +531,12 @@ RustBuffer uniffi_notes_ios_fn_func_base_filter_ops(RustCallStatus *_Nonnull out
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_PROPERTY_KINDS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_PROPERTY_KINDS
+RustBuffer uniffi_notes_ios_fn_func_property_kinds(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_FILE_KIND
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_FILE_KIND
 RustBuffer uniffi_notes_ios_fn_func_file_kind(RustBuffer rel, RustCallStatus *_Nonnull out_status
@@ -557,6 +568,11 @@ RustBuffer uniffi_notes_ios_fn_func_find_replace(RustBuffer text, RustBuffer que
 uint32_t uniffi_notes_ios_fn_func_find_step(uint32_t current, uint32_t count, int32_t step, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_APPEND
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_APPEND
+RustBuffer uniffi_notes_ios_fn_func_live_append(RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_BELOW
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_BELOW
 RustBuffer uniffi_notes_ios_fn_func_live_below(RustBuffer text, RustCallStatus *_Nonnull out_status
@@ -574,7 +590,7 @@ RustBuffer uniffi_notes_ios_fn_func_live_edge(RustBuffer buf, uint32_t cursor, R
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_FOLLOW
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_FOLLOW
-RustBuffer uniffi_notes_ios_fn_func_live_follow(RustBuffer edit, RustBuffer buf, RustBuffer text, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_notes_ios_fn_func_live_follow(RustBuffer edit, RustBuffer buf, RustBuffer old, RustBuffer text, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_GROW
@@ -585,6 +601,11 @@ RustBuffer uniffi_notes_ios_fn_func_live_grow(RustBuffer text, RustBuffer edit, 
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_STEP
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_STEP
 RustBuffer uniffi_notes_ios_fn_func_live_step(RustBuffer text, RustBuffer edit, RustBuffer to, RustBuffer folds, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_TAP
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_TAP
+uint32_t uniffi_notes_ios_fn_func_live_tap(RustBuffer places, RustBuffer lens, uint32_t span, uint32_t into, uint32_t start, uint32_t end, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_LIVE_TYPED
@@ -880,6 +901,12 @@ uint16_t uniffi_notes_ios_checksum_func_base_filter_ops(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_PROPERTY_KINDS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_PROPERTY_KINDS
+uint16_t uniffi_notes_ios_checksum_func_property_kinds(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_FILE_KIND
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_FILE_KIND
 uint16_t uniffi_notes_ios_checksum_func_file_kind(void
@@ -916,6 +943,12 @@ uint16_t uniffi_notes_ios_checksum_func_find_step(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_APPEND
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_APPEND
+uint16_t uniffi_notes_ios_checksum_func_live_append(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_BELOW
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_BELOW
 uint16_t uniffi_notes_ios_checksum_func_live_below(void
@@ -949,6 +982,12 @@ uint16_t uniffi_notes_ios_checksum_func_live_grow(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_STEP
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_STEP
 uint16_t uniffi_notes_ios_checksum_func_live_step(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_TAP
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_LIVE_TAP
+uint16_t uniffi_notes_ios_checksum_func_live_tap(void
     
 );
 #endif
@@ -1141,6 +1180,12 @@ uint16_t uniffi_notes_ios_checksum_method_notesapp_note(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_NOTE_EMBED
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_NOTE_EMBED
 uint16_t uniffi_notes_ios_checksum_method_notesapp_note_embed(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_NOTE_TYPED
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_METHOD_NOTESAPP_NOTE_TYPED
+uint16_t uniffi_notes_ios_checksum_method_notesapp_note_typed(void
     
 );
 #endif

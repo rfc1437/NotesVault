@@ -150,6 +150,15 @@ impl Edit {
         }
     }
 
+    /// The note was `old` and is `text` now, changed above these lines alone (a property
+    /// was set): they are as far from its end as they were. None where they or what is
+    /// below them changed too (`follow` looks for their text then).
+    pub fn shifted(self, old: &str, text: &str) -> Option<Edit> {
+        let (was, now): (Vec<&str>, Vec<&str>) = (old.split('\n').collect(), text.split('\n').collect());
+        let tail = was.len().checked_sub(self.start).filter(|t| *t <= now.len())?;
+        (was[self.start..] == now[now.len() - tail..]).then(|| Edit::new(now.len() - tail, self.count))
+    }
+
     /// The editor holds `buf` now: the note of `lines` with it in place of these lines.
     /// `gone`: its lines were deleted or cut as a whole, so they leave the note (unless
     /// they are all it has) and the line that follows opens.
@@ -202,6 +211,17 @@ impl Edit {
     /// blank. None: a line is to be added first.
     pub fn below(lines: &[&str]) -> Option<Edit> {
         lines.last().is_some_and(|l| l.trim().is_empty()).then(|| Edit::new(lines.len() - 1, 1))
+    }
+
+    /// A click below the text of the note `text` whose last line is not blank (`below`
+    /// has none): the note with an empty line after it, and that line, which opens.
+    pub fn append(text: &str) -> Typed {
+        let mut text = text.to_string();
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let last = text.split('\n').count() - 1;
+        Typed { text, edit: Edit::new(last, 1), next: None }
     }
 }
 
@@ -320,6 +340,13 @@ mod tests {
         assert_eq!(Edit::new(1, 2).follow("two\nthree", "über\ntwo\nthree\n"), Follow::Moved(Edit::new(1, 2)));
         // the note ends before them
         assert_eq!(Edit::new(2, 1).follow("three", "one\nzwei"), Follow::Gone);
+        // lines put above one of two lines that are alike: it is the one it was
+        let (old, new) = ("# A\n- [ ] TODO\n# B\n- [ ] TODO\n", "---\ndue:\n---\n# A\n- [ ] TODO\n# B\n- [ ] TODO\n");
+        assert_eq!(Edit::new(3, 1).shifted(old, new), Some(Edit::new(6, 1)));
+        assert_eq!(Edit::new(3, 1).shifted(new, old), Some(Edit::new(0, 1)));
+        assert_eq!(Edit::new(6, 1).shifted(new, old), Some(Edit::new(3, 1)));
+        assert_eq!(Edit::new(3, 1).shifted(old, "# A\n- [ ] TODO\n# B\n- [x] TODO\n"), None);
+        assert_eq!(Edit::new(9, 1).shifted(old, new), None);
     }
 
     #[test]
@@ -374,6 +401,10 @@ mod tests {
         assert_eq!(Edit::below(&lines("one\n  ")), Some(Edit::new(1, 1)));
         assert_eq!(Edit::below(&lines("one")), None);
         assert_eq!(Edit::below(&lines("")), Some(Edit::new(0, 1)));
+        // no blank line there: one is added, and opens
+        assert_eq!(Edit::append("one"), Typed { text: "one\n".into(), edit: Edit::new(1, 1), next: None });
+        assert_eq!(Edit::append("one\ntwo"), Typed { text: "one\ntwo\n".into(), edit: Edit::new(2, 1), next: None });
+        assert_eq!(Edit::append(""), Typed { text: String::new(), edit: Edit::new(0, 1), next: None });
     }
 
     #[test]

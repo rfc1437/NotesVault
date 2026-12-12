@@ -180,6 +180,7 @@ app.palette(query) / app.candidates(pool, query) / app.search(query)
                                             // move, trash, under the window's names)
 app.move_targets(from, query)               // A1: the folders a file can go into (`command::move_targets`)
 app.note(rel) -> Note { text, mode, blocks, properties, foldable, folds, outline, tags, backlinks }
+app.note_typed(rel) -> Note                          // A4: the same without backlinks, asked after each keystroke
 app.note_embed(rel, fragment?) -> NoteEmbed { title, blocks }?    // A2: a note shown inside another, or its section
 app.source_marks(text) / app.toggle_fold(rel, line) / app.fold_all(rel, folded)
 app.conflicts() / app.answer_conflict(rel, reload) / app.snapshots(rel) / app.snapshot_text(rel, id)
@@ -217,11 +218,13 @@ app.doc_text(rel)                           // a canvas or a base as it would be
 app.graph_step(steps) -> Graph              // R3; kept from call to call while a vault is open
 mermaid_chart(source) -> MermaidChart? ; mermaid_layout(source, sizes) -> MermaidLayout?    // R4: Swift measures the
                                             // labels of the chart, in the order of its nodes, and hands the sizes back
-live_block(text, line) / live_typed(text, edit, buf, gone) / live_follow(edit, buf, text)   // R5, on the note's text,
+live_block(text, line) / live_typed(text, edit, buf, gone) / live_follow(edit, buf, old, text)   // R5, on the note's text,
 live_step(text, edit, to, folds) / live_grow(text, edit, up, down, all, folds)              // lines by number, UTF-16
-live_below(text) / live_edge(buf, cursor) ; find(text, query) / find_step / find_replace
-                                            // a tap becomes a cursor through `Block.places`: where in the note's
-                                            // text each span of a drawn block is written
+live_below(text) / live_append(text) / live_edge(buf, cursor) ; find(text, query) / find_step / find_replace
+live_tap(places, lens, span, into, start, end) -> cursor    // A4: a tap becomes a cursor through `Block.places`
+                                            // (where in the note's text each span of a drawn block is written): the
+                                            // app says which span was hit and how far into what it shows
+property_kinds() -> [PropertyType { kind, name }]           // A4: the types the property editor offers
 file_kind(rel) -> FileKind                  // N5: by the name alone; which view shows the file: Note, Canvas, Base,
                                             // Picture (ImageIO), Pixels (qoi, pnm…), Svg, Pdf, Audio, Text (data
                                             // files, the source of a web page, a script), Office, Other (Quick Look)
@@ -546,8 +549,7 @@ view, find and replace, hardware keyboard shortcuts. Done. What it settled:
 - *The text view* is `EditorText` (`apple/Sources/App/Editor.swift`): a `UITextView`
   (TextKit 2) that is handed a text and tells what was typed, and an `Editor` that owns all
   between: the delegate, the marks, what is offered, the commands, the find. A4 puts the
-  same two on the lines of one block. The note's tab shows it for Source mode and, until
-  A4, for Live Preview.
+  same two on the lines of one block. The note's tab shows it for Source mode.
 - *No echo.* The editor remembers the text it was last handed or told (`known`). A text
   that comes in is shown only where it is another one: what the view typed itself comes
   back as that text and changes nothing, `NoteReloaded`, `Rescanned` and `StopEditing` end
@@ -593,7 +595,61 @@ view, find and replace, hardware keyboard shortcuts. Done. What it settled:
 edit at the tapped place, leave on tap elsewhere, arrow keys across block edges on a
 hardware keyboard, selection across blocks, the properties editor above the text, typing
 at the end. This is the phase with the most risk: plan a spike at its start for keyboard
-avoidance and scroll position while a block changes height.
+avoidance and scroll position while a block changes height. Done. What it settled:
+
+- *The spike* (iPhone simulator, its screen keyboard up): the block list of A2 with one row
+  a `UITextView` that does not scroll and is as tall as its text
+  (`UIViewRepresentable.sizeThatFits`, `invalidateIntrinsicContentSize` after a change).
+  The blocks above it stay where they are when it opens, when the keyboard comes and while
+  it grows row by row; what is below it moves down. SwiftUI takes the keyboard's room from
+  the scroll view, and UIKit itself scrolls the scroll view around the text view so that
+  the cursor stays in sight, by no more than that takes. Nothing of the app's own was
+  needed for either. A text view that scrolls its own text was not tried further.
+- *The view* is `Live` (`apple/Sources/App/Live.swift`): the rows of `Reading`, the editor
+  (`EditorText`, `grows`) in the place of the blocks its lines are, the properties
+  (`Properties`) in the place of the front matter. A block below the editor is known by
+  how far below it stands, so that it stays the view it was while lines come and go above
+  it. The bar of the editor is an inset at the foot of the scroll view, there while a block
+  is open: no stack around the lazy stack.
+- *One editor.* The `Editor` of A3 holds the lines of the block: marks, keys, completion,
+  commands, find and undo are the same code. What was added to it: the cursor placed when
+  a text is opened (`Place`), the keys it has no use for handed on (`key`), and a call
+  before the delete key at its start and before Select All (`reach`).
+- *The state* is the store's: the lines that are open (`Workspace.live`, a `LiveEdit`) and
+  the text the editor holds. Typing: `liveTyped` makes the note, `Command.setText` tells
+  it, and the note alone is asked for again (`reread`: no tree, no tabs). A text of the
+  note that is another one by anything else (a reload, a task ticked, a property set) is
+  followed (`liveFollow`); `Effect.stopEditing`, another tab, another mode leave the block.
+- *A tap* on a text of a block: SwiftUI does not tell which character of a `Text` is at a
+  point. The text is laid out once more for the tap by TextKit, in the fonts of the system
+  that `drawn` uses and in the width it has (`TapText`), which gives the span and the
+  units into it; `live_tap` makes the cursor of it. A link, a task and a fold arrow take
+  their taps themselves. A tap on anything else of a block opens it with the cursor at its
+  end; a tap below the text opens the last line or adds one (`live_append`, in the core as
+  `md::live::Edit::append`, which the window uses now too); a tap on nothing of the note
+  leaves the block, as does **Done** in the bar (on an iPad a tap in the margin beside a
+  block was seen to go to that block; why was not found out). The block stays open when the keyboard is put away: the find, the
+  palette and an alert take the keyboard too, and none of them is to close it.
+- *Keys* (`Workspace.blockKey`, from `EditorView.pressesBegan`): an arrow where `live_edge`
+  says the cursor is at an edge, and for ↑ ↓ where it is in the first or last row as the
+  text view lays it out, opens what `live_step` says; with ⇧ the editor grows by
+  `live_grow` first and the text view then selects into what came. ⌘↑ ⌘↓ the first and
+  last line, Escape leaves (a `UIKeyCommand`; XCUITest's Escape reached neither it nor
+  `pressesBegan`, so it is not proven: A12). The delete key at the start of the editor's text grows it
+  upwards first, so the line break before it can be deleted (the window does not do that).
+- *A selection over blocks* is made with ⇧ and the arrows, or with Select All (the whole
+  note, `live_grow` with `all`). Not by dragging a finger: IPHONEGAP.md.
+- *Undo* is the text view's, of the lines that are open: opening another block, growing
+  and a reload forget it.
+- *The properties:* a line of text for each (`Property.text`; a list as its items between
+  commas), a switch for a checkbox, the type and the removal in a menu behind the name,
+  **Add property** below them and in the palette (`Ask::AddProperty`, "Add file property").
+- *The modes:* a button above the note says `Command.toggleLiveSource`, beside the one for
+  the reading view.
+- *Tests:* `LiveTests`. The tests that type into the whole note switch to Source mode
+  first (`source`, `Support.swift`). With the panel of the test hooks and the bars of the
+  shell above the screen keyboard an iPhone shows little of a note: the tests tap what is
+  near its top.
 
 **A5. Search and the inspector.** Full-text search (`OpenAt`), backlinks, unlinked
 mentions, outgoing links, tags, outline, properties; file recovery; templates; daily,
@@ -648,7 +704,13 @@ show. The list, added to by the phases before:
   autocorrection and Return inside a list; typing in a note of a megabyte; VoiceOver over
   the bar and the offered rows; the largest text sizes; a keyboard attached: the keys of
   the editor, the arrows through what is offered, the ⌘ overlay;
-- the software keyboard with Live Preview: avoidance, scroll position (A4);
+- Live Preview (A4): the cursor kept in sight above the screen keyboard of a device, in
+  both orientations and with the iPad's floating and split keyboards; the keyboard drawn
+  down by scrolling; a tap into a paragraph of several rows, a heading and a list item at
+  the largest text sizes (the tap is measured by TextKit, the text drawn by SwiftUI);
+  typing in a block of a long note (the note is read again after each keystroke); the
+  arrows, ⇧ with them, ⌘↑ and ⌘↓ on a keyboard that is attached; a keyboard that composes;
+  VoiceOver over the blocks, the editor and the properties;
 - Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
 - the text of an SVG is drawn: the app may read the fonts in `/System/Library/Fonts` (N5);
@@ -703,4 +765,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A3 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A4 are done.

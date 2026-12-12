@@ -103,7 +103,7 @@ struct Shell: View {
         }
         .alert(title, isPresented: Binding(get: { store.asked != nil }, set: { _ in }), presenting: store.asked) { asked in
             switch asked {
-            case .question(.createVault), .question(.rename):
+            case .question(.createVault), .question(.rename), .question(.property):
                 TextField(tr("Name"), text: $store.answer)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -134,6 +134,7 @@ struct Shell: View {
         case .question(.createVault): tr("Create new vault")
         case .question(.rename): tr("Rename…")
         case .question(.trash(let rel)): tr("Move “{}” to the vault's trash?").replacingOccurrences(of: "{}", with: rel)
+        case .question(.property): tr("Property name")
         case .conflict: tr("File changed on disk")
         case .message(let message): message.title
         case nil: ""
@@ -342,6 +343,17 @@ struct Detail: View {
                             Label(tr(reading ? "Switch to editing view" : "Switch to reading view"), systemImage: reading ? "pencil" : "book")
                         }
                         .accessibilityIdentifier("reading")
+                        // (the two ways to edit: the note as it is drawn, or its Markdown)
+                        if !reading {
+                            let source = store.tab?.mode == .source
+                            Button { store.run(.toggleLiveSource) } label: {
+                                Label(tr("Source mode"), systemImage: "chevron.left.forwardslash.chevron.right")
+                            }
+                            .tint(source ? .accentColor : .secondary)
+                            .accessibilityValue(source ? "1" : "0")
+                            .accessibilityAddTraits(source ? .isSelected : [])
+                            .accessibilityIdentifier("source")
+                        }
                     }
                     let marked = store.bookmarks.contains { $0.rel == store.tab?.rel }
                     Button { store.run(.toggleBookmark(rel: nil)) } label: {
@@ -393,15 +405,18 @@ struct Detail: View {
     }
 }
 
-/// The note the tab shows: in the reading view as the core reads it (`Reading`), else its
-/// Markdown in an editor (`EditorText`), with the bar of the editor's commands below it.
-/// Live Preview takes the place of that where a tab asks for it (A4 of IPHONEPLAN.md).
+/// The note the tab shows: in the reading view as the core reads it (`Reading`), in Live
+/// Preview the same with the block that was tapped as its Markdown (`Live`), in Source mode
+/// all of its Markdown in an editor (`EditorText`) with the bar of its commands below it.
 struct NoteText: View {
     let store: Workspace
 
     var body: some View {
         if store.tab?.mode == .reading, let note = store.note {
             Reading(store: store, note: note)
+        } else if store.tab?.mode == .live, let note = store.note {
+            Live(store: store, note: note)
+                .id([store.vault?.dir ?? "", note.rel])
         } else if let rel = store.tab?.rel {
             VStack(spacing: 0) {
                 EditorText(editor: store.editor, text: store.text) { store.typed($0, in: rel) }

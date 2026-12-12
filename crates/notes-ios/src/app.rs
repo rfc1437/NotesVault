@@ -166,7 +166,13 @@ impl NotesApp {
 
     /// The note at `rel` as it is shown; none where the vault has no such note.
     pub fn note(&self, rel: String) -> Option<Note> {
-        self.call(move |host| data::note(host, &path(&rel)))
+        self.call(move |host| data::note(host, &path(&rel), true))
+    }
+
+    /// The note at `rel` after it was typed into: as `note` gives it, but with no
+    /// backlinks, which typing in it does not change and every keystroke would pay for.
+    pub fn note_typed(&self, rel: String) -> Option<Note> {
+        self.call(move |host| data::note(host, &path(&rel), false))
     }
 
     /// The note at `rel` as another note shows it in place (`BlockKind::Embed`): without

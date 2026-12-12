@@ -4,14 +4,14 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: the shell of the app, the reading view of a note and the editor of its
-> Markdown stand (A1 to A3 of the plan); Live Preview, and what a file that is no note
-> shows, do not yet.**
+> **Status: the shell of the app and a note in its three views stand (A1 to A4 of the
+> plan: Reading view, Source mode, Live Preview with the properties editor); what a file
+> that is no note shows does not yet.**
 > The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
 > tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
 > with the way back and forward, the command palette, the quick switcher and the settings,
 > says what the core could not do, asks about a file that changed on disk and here, and
-> saves everything when it is left. A note is read in the reading view and edited as its
+> saves everything when it is left. A note is read in the reading view and edited in Live Preview or as its
 > Markdown, with the editing aids of the window; every other file is a page with its name. All of it was run in the iPhone and iPad simulator
 > (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
 > decides, not what an app was seen to do. Each phase of the plan replaces the rows it
@@ -32,7 +32,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 
 | Area | Window | iOS |
 | --- | --- | --- |
-| A note | Live Preview, Source mode, Reading view | the Reading view and Source mode (both below). A tab in Live Preview shows Source mode until A4, which also brings the properties editor. A button above the note switches between reading and editing |
+| A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
 | A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a page with the name of the tab, until its phase (A6 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
 | Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | not there yet: the inspector comes with A5 and A6 |
 | Search in all files | left sidebar | not there yet (A5) |
@@ -42,7 +42,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Git colours in the file tree | shown | the core tells them, the tree does not show them yet (A6) |
 | Bookmarks | a panel of the left sidebar | a section above the file tree; a swipe removes one |
 | Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered yet (A11) |
-| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. Not listed until their phase: search, templates, the note composer, file recovery, add property, copy URL (A5, A11), and what asks for something first in git (A6). No keys are listed (A11) |
+| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**, for a note **Add file property**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. Not listed until their phase: search, templates, the note composer, file recovery, add property, copy URL (A5, A11), and what asks for something first in git (A6). No keys are listed (A11) |
 | Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended otherwise (committed, fetched, a sign-in or a name is needed) is not said yet, and there is nothing to answer with: A6 |
 | Quick switcher | Enter opens the first match or creates the note | the same with Return; a tap opens a match; each file with its path below its name |
 | Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent; git comes with A6. A folder is kept as it is typed |
@@ -64,7 +64,7 @@ appearance.
 | Area | Window | iOS |
 | --- | --- | --- |
 | Title of the note | above the text, to type a new name into | in the bar above the note; renamed from the file's menu or the palette |
-| Properties | the properties editor above the text | the lines of the front matter in a box, to read. The editor comes with A4 |
+| Properties | the lines of the front matter in a box, to read | the same; they are edited in Live Preview (below) |
 | Folding | an arrow left of a heading or list item, shown when the pointer is over it | the arrow stands behind the heading or item, always. **Fold all** and **Unfold all** are in the palette and show the note from its top (the scroll view is made anew: without that the lazy layout of SwiftUI does not come to an end at the next scroll); **Fold More** and **Fold Less** are not there |
 | A link to a note, a Markdown link to a file of the vault | followed on a click; a preview of the page while the pointer rests on it | followed on a tap; no preview (A11) |
 | A tag | a click searches for it | drawn as a tag; a tap does nothing until there is a search (A5) |
@@ -105,8 +105,33 @@ key does, what is offered, what a command does and what is found are the core's
 | Find and replace | a bar above the note; Enter and Shift+Enter step | a bar above the keyboard; Return and the arrows step. The hits are marked, the one it is at is selected |
 | Keys | `Ctrl+B`, `Ctrl+I`, `Ctrl+/`, `Ctrl+K`, `Ctrl+L`, `Ctrl+F`, `Ctrl+Alt+F` (`Ctrl+H`) | the same with `⌘` (`⌥⌘F` to replace), while the cursor is in the text |
 | Smart quotes, dashes, text replacement | the settings | the same settings; the system's own smart punctuation is switched off in the editor |
-| A line a search or the outline leads to (`ShowLine`) | scrolled to | the reading view scrolls there, the editor does not yet (A5) |
+| A line a search or the outline leads to (`ShowLine`) | scrolled to | the reading view scrolls there, the editors do not yet (A5) |
 | Speech, spell check | the system's speech; none | the system's spell check and autocorrection, as the keyboard is set |
+
+### Live Preview (A4)
+
+The blocks of the reading view, and the lines of the block that was tapped as their
+Markdown in the editor of Source mode. Which lines open, where the cursor lands, what a
+key at their edge does and how the editor grows over the blocks beside it are the core's
+(`md::live`), as in the window.
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| Opening a block | a click; the cursor at the text that was clicked | a tap; the cursor at the text that was tapped, behind the marks of the Markdown. Where the tap hit is measured in the fonts and the width the text is drawn in; in a paragraph of several rows it may land a character beside. A tap on a table, a picture, a rule or beside the text opens the block with the cursor at its end |
+| Leaving a block | a click anywhere else; the editor loses the keyboard | a tap on another block opens that one; **Done** in the bar of the editor, a tap on the linked mentions or Escape leaves it (on an iPhone also a tap beside the text; on an iPad that tap goes to the block beside it). Putting the keyboard away (drag the note down) leaves the block open as Markdown |
+| A link, a tag, a task, a fold arrow | do what they say | a link, a task and a fold arrow do what they say; a tap on a tag opens the block (no search yet: A5) |
+| An embed | a click opens its line; an embedded base on a double click | a picture and a note shown in place open their line on a tap, as does a ```` ```base ```` block. The first page of a PDF, a sound and the name of any other embedded file are buttons that open or play the file: their line is reached with the arrows, or in Source mode |
+| Arrow keys at the edge of a block | into the block beside; `Ctrl+↑` `Ctrl+↓` to the first and last line | the same with a keyboard attached (`⌘↑` `⌘↓`). Up and down keep the cursor as far right as it was, for one step |
+| A selection over several blocks | `Shift` with an arrow at the edge, dragging the pointer, `Ctrl+A` | `⇧` with an arrow at the edge (keyboard attached), and **Select All** of the text menu or `⌘A` for the whole note. Not by dragging: the handles of a selection end at the text of the open block |
+| The delete key at the start of a block | nothing | takes the line break before it: the block joins the one above |
+| Delete line, cut line (the line leaves the note) | `Ctrl+Shift+K`, cut without a selection | not there |
+| Page Up, Page Down | open the block a page away | scroll only |
+| Undo and redo | the editor's, of the block | the same: of the lines that are open. Forgotten when another block is opened, when the editor grows over a block, and when the note is read again |
+| Format and Insert | on the open block | the same: the bar is there while a block is open. **Insert: Footnote** puts the line of the footnote below the block, not at the end of the note |
+| Find and replace | through the whole note | through the lines of the open block only, and not at all while no block is open: to look through the whole note, switch to Source mode |
+| A line a search or the outline leads to | scrolled to, opened | not scrolled to in Live Preview yet (A5) |
+| Properties editor | a row for each: tags and lists as chips, a date picker, a link to the daily note of a date, **+ Add property** | a row for each: a line of text (a list or tags as its items between commas; a date typed as `YYYY-MM-DD`, refused with the core's words where it is none), a switch for a checkbox, what the editor has no form for as it is written. The name of a property opens a menu with its types and **Remove property**; **+ Add property** below them, **Add file property** in the palette. No chips, no date picker, no link to the daily note |
+| Typing in a long note | the block's lines alone change | the same for what is drawn, but the app asks the core for the whole note again after each keystroke (without its backlinks, which are not read for it): not measured in a long note (A12) |
 
 ### The layer under the app (`crates/notes-ios`)
 

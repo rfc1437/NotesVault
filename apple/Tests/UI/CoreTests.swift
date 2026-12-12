@@ -112,6 +112,7 @@ final class CoreTests: XCTestCase {
         asked.buttons["Reload"].tap()
         XCTAssertTrue(asked.waitForNonExistence(timeout: 30))
         app.buttons["tree-Welcome.md"].tap()
+        source(app)
         let text = app.textViews["note-text"]
         XCTAssertTrue(text.waitForExistence(timeout: 30))
         XCTAssertEqual(text.value as? String, "written elsewhere\n")

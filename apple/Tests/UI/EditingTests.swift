@@ -5,6 +5,7 @@ import XCTest
 /// palette and the keys change the text, undo takes them back, the find steps and
 /// replaces, and a note read again under the editor is shown.
 ///
+/// A new tab shows a note in Live Preview: the tests switch to Source mode (`source`).
 /// The bar of the editor stands below the text whether the simulator shows a keyboard or
 /// not; the keys are typed as a keyboard that is attached types them.
 final class EditingTests: XCTestCase {
@@ -25,6 +26,7 @@ final class EditingTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 30))
         row.tap()
         shows(app, title)
+        source(app)
         let text = app.textViews["note-text"]
         XCTAssertTrue(text.waitForExistence(timeout: 30))
         text.tap()
@@ -42,11 +44,17 @@ final class EditingTests: XCTestCase {
     /// Press `key` with `flags` on a keyboard that is attached, until the text view holds
     /// `held`: the simulator now and then lets go of the modifiers before the key is down,
     /// and the key arrives as a letter or an arrow of its own (it is asked again then).
-    private func press(_ text: XCUIElement, _ key: String, _ flags: XCUIElement.KeyModifierFlags, makes held: String, file: StaticString = #filePath, line: UInt = #line) {
+    /// `undo`: what takes back what the key did without its modifiers, where it did something.
+    private func press(_ text: XCUIElement, _ key: String, _ flags: XCUIElement.KeyModifierFlags, makes held: String, undo: (() -> Void)? = nil, file: StaticString = #filePath, line: UInt = #line) {
         for _ in 0..<3 {
+            let before = text.value as? String ?? ""
             text.typeKey(key, modifierFlags: flags)
             let arrived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", held), object: text)
             if XCTWaiter().wait(for: [arrived], timeout: 5) == .completed { return }
+            if let undo, text.value as? String != before {
+                undo()
+                holds(text, before, file: file, line: line)
+            }
         }
         holds(text, held, file: file, line: line)
     }
@@ -83,7 +91,8 @@ final class EditingTests: XCTestCase {
         holds(text, "- one\n- two")
         app.buttons["bar-indent"].tap()
         holds(text, "- one\n\t- two")
-        press(text, XCUIKeyboardKey.tab.rawValue, .shift, makes: "- one\n- two")
+        // (the tabulator alone moves the item in once more: the bar moves it out again)
+        press(text, XCUIKeyboardKey.tab.rawValue, .shift, makes: "- one\n- two", undo: { app.buttons["bar-outdent"].tap() })
         text.typeText("\n\n")
         holds(text, "- one\n- two\n")
 

@@ -92,6 +92,20 @@ impl From<PropertyKind> for props::Kind {
     }
 }
 
+/// A type a property can be given, and its name in the language of the interface.
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct PropertyType {
+    pub kind: PropertyKind,
+    pub name: String,
+}
+
+/// The types a property can be given (`Command::RetypeProperty`), in the order the
+/// property editor of the window lists them (`props::KINDS`).
+#[uniffi::export]
+pub fn property_kinds() -> Vec<PropertyType> {
+    props::KINDS.iter().map(|(kind, name)| PropertyType { kind: (*kind).into(), name: tr(name).to_string() }).collect()
+}
+
 /// A preference (`notes_core::settings::Pref`): set with `Command::SetPref`, read with
 /// `NotesApp::prefs`.
 #[derive(uniffi::Enum, Clone, Debug, PartialEq)]

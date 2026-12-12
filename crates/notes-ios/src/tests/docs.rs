@@ -937,11 +937,18 @@ fn live_preview_opens_types_and_follows() {
 
     // a reload: the lines follow their text, show what took its place, or are gone
     let moved = format!("oben\n{LIVE}");
-    assert_eq!(live_follow(edit(5, 2), "erste *Zeile* 😀\nzweite".into(), moved), LiveFollow::Moved { edit: edit(6, 2) });
-    assert_eq!(live_follow(edit(5, 1), "erste *Zeile* 😀".into(), LIVE.replace("erste", "letzte")), LiveFollow::Shows { text: "letzte *Zeile* 😀".into() });
-    assert_eq!(live_follow(edit(5, 1), "erste".into(), "kurz\n".into()), LiveFollow::Gone);
+    assert_eq!(live_follow(edit(5, 2), "erste *Zeile* 😀\nzweite".into(), text(), moved), LiveFollow::Moved { edit: edit(6, 2) });
+    assert_eq!(live_follow(edit(5, 1), "erste *Zeile* 😀".into(), text(), LIVE.replace("erste", "letzte")), LiveFollow::Shows { text: "letzte *Zeile* 😀".into() });
+    assert_eq!(live_follow(edit(5, 1), "erste".into(), text(), "kurz\n".into()), LiveFollow::Gone);
+    // a property set above one of two lines that are alike: it stays the one it was
+    let twice = "# A\n- [ ] TODO\n# B\n- [ ] TODO\n";
+    assert_eq!(live_follow(edit(3, 1), "- [ ] TODO".into(), twice.into(), format!("---\ndue:\n---\n{twice}")), LiveFollow::Moved { edit: edit(6, 1) });
     assert_eq!(live_below(text()).map(|b| b.edit), Some(edit(14, 1)));
     assert_eq!(live_below("no blank line at the end".into()), None);
+    // no blank line there: one is added, and is what opens
+    let added = live_append("no blank line at the end".into());
+    assert_eq!((added.text.as_str(), added.edit, &added.next), ("no blank line at the end\n", edit(1, 1), &None));
+    assert_eq!(live_block(added.text, added.edit.start), LiveBlock { edit: edit(1, 1), start: 25, end: 25, text: String::new() });
 }
 
 /// The cursor leaves the editor at its edges for the block beside it, and a selection
@@ -1047,9 +1054,22 @@ fn a_tap_on_a_drawn_block_is_a_place_in_its_markdown() {
     let opened = live_block(note.text.clone(), 7);
     let cursor = line.places[bold].unwrap() - opened.start + 3;
     assert_eq!(slice(&opened.text, 0, cursor), "Text with **bol");
+    // as `live_tap` says it, from what each span shows; no further than the span goes
+    let lens: Vec<u32> = spans.iter().map(|s| shown(s).map_or(1, units)).collect();
+    let tap = |span: usize, into: u32| live_tap(line.places.clone(), lens.clone(), span as u32, into, opened.start, opened.end);
+    assert_eq!(tap(bold, 3), cursor);
+    assert_eq!(slice(&opened.text, 0, tap(bold, 99)), "Text with **bold");
     // the label of a link is not written where it is shown; a cell of a table is a copy
     let wiki = spans.iter().position(|s| matches!(s, Span::Wiki { .. })).unwrap();
     assert_eq!(line.places[wiki], None);
+    // (a tap on it: behind the span before it; on a cell: at the end of the table's lines)
+    assert_eq!(tap(wiki, 2), line.places[wiki - 1].unwrap() + lens[wiki - 1] - opened.start);
+    let table = live_block(note.text.clone(), 19);
+    assert_eq!(live_tap(block(19).places.clone(), vec![1; 4], 2, 0, table.start, table.end), table.end - table.start);
+    // (nothing before it has a place: before the first that has one behind it)
+    assert_eq!(live_tap(vec![None, Some(12), Some(20)], vec![3, 4, 2], 0, 1, 10, 30), 2);
+    // (a place of another text, as of a note inside this one, stays inside the lines)
+    assert_eq!((live_tap(vec![Some(99)], vec![4], 0, 2, 10, 30), live_tap(vec![Some(3)], vec![4], 0, 0, 10, 30), live_tap(vec![], vec![], 0, 0, 10, 30)), (20, 0, 20));
     assert!(block(19).places.iter().all(Option::is_none) && block(19).places.len() == 4);
     // a list item behind its marker, a code block at its first line, the lines of a callout
     assert_eq!(slice(&note.text, block(10).places[0].unwrap() - 6, block(10).places[0].unwrap()), "- [x] ");

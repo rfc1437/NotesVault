@@ -148,6 +148,8 @@ pub enum Ask {
     /// fold all that folds in the note shown (`NotesApp::fold_all`), or nothing
     FoldAll,
     UnfoldAll,
+    /// the name of a property to add to the note shown (`Command::AddProperty`)
+    AddProperty,
 }
 
 /// What taking a row of the palette does.
@@ -193,6 +195,7 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     let ws = &host.core.ws;
     let mut more: Vec<(String, String, PaletteAct)> = vec![];
     if let Some(mode) = ws.tabs.get(ws.active).filter(|t| matches!(t.tab, Tab::Note(_))).map(|t| t.mode) {
+        own.push(("Add file property", ask(Ask::AddProperty)));
         if mode == notes_core::workspace::Mode::Reading {
             own.extend([("Outline", ask(Ask::Outline)), ("Fold all headings and lists", ask(Ask::FoldAll)), ("Unfold all headings and lists", ask(Ask::UnfoldAll))]);
         } else {
@@ -622,8 +625,9 @@ pub struct Note {
     pub backlinks: Vec<Backlink>,
 }
 
-/// The note at `rel`; none where the vault has no such note.
-pub(crate) fn note(host: &Host, rel: &Path) -> Option<Note> {
+/// The note at `rel`; none where the vault has no such note. `linked`: with the notes
+/// that link to it, each read for its lines that do.
+pub(crate) fn note(host: &Host, rel: &Path, linked: bool) -> Option<Note> {
     let vault = &host.core.vault;
     let n = vault.note(rel)?;
     let lines: Vec<&str> = n.text.split('\n').collect();
@@ -644,7 +648,8 @@ pub(crate) fn note(host: &Host, rel: &Path) -> Option<Note> {
         folds,
         outline: n.headings.iter().map(|(level, text, line)| Heading { level: *level as u8, text: text.clone(), line: *line as u32 }).collect(),
         tags: n.tags.clone(),
-        backlinks: vault.backlinks(rel).into_iter().map(|from| Backlink { rel: rel_str(&from.rel), name: from.name.clone(), lines: vault.link_lines(from, rel).into_iter().map(str::to_string).collect() }).collect(),
+        // (not while it is typed into: each note that links here is read for its lines)
+        backlinks: if linked { vault.backlinks(rel).into_iter().map(|from| Backlink { rel: rel_str(&from.rel), name: from.name.clone(), lines: vault.link_lines(from, rel).into_iter().map(str::to_string).collect() }).collect() } else { Vec::new() },
     })
 }
 

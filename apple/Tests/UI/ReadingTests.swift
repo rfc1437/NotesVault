@@ -177,6 +177,7 @@ final class ReadingTests: XCTestCase {
         let ticked = app.switches.matching(NSPredicate(format: "identifier == %@ AND value == '1'", task.identifier)).firstMatch
         XCTAssertTrue(ticked.waitForExistence(timeout: 30))
         app.buttons["reading"].tap()
+        source(app)
         let text = app.textViews["note-text"]
         XCTAssertTrue(text.waitForExistence(timeout: 30))
         XCTAssertTrue((text.value as? String ?? "").contains("- [x] open task\n- [x] done task"))

@@ -99,12 +99,14 @@ pub enum LiveFollow {
     Gone,
 }
 
-/// The note was read again and is `text` now (`Effect::NoteReloaded`), the editor on the
-/// lines `edit` holds `buf`: the lines follow their text to where it moved, else the
-/// editor shows what stands in their place.
+/// The note was `old` and is `text` now (`Effect::NoteReloaded`, a command that changed
+/// it), the editor on the lines `edit` holds `buf`: where the change is all above them,
+/// the lines are as far from the end as they were; else they follow their text to where
+/// it moved, or the editor shows what stands in their place.
 #[uniffi::export]
-pub fn live_follow(edit: LiveEdit, buf: String, text: String) -> LiveFollow {
-    match Edit::from(edit).follow(&buf, &text) {
+pub fn live_follow(edit: LiveEdit, buf: String, old: String, text: String) -> LiveFollow {
+    let edit = Edit::from(edit);
+    match edit.shifted(&old, &text).map_or_else(|| edit.follow(&buf, &text), Follow::Moved) {
         Follow::Moved(edit) => LiveFollow::Moved { edit: edit.into() },
         Follow::Shows(text) => LiveFollow::Shows { text },
         Follow::Gone => LiveFollow::Gone,
@@ -180,6 +182,31 @@ pub fn live_grow(text: String, edit: LiveEdit, up: bool, down: bool, all: bool, 
 pub fn live_below(text: String) -> Option<LiveBlock> {
     let lines = lines_of(&text);
     Edit::below(&lines).map(|last| opened(&text, &lines, last))
+}
+
+/// A tap below the text of the note `text` whose last line is not blank (`live_below` has
+/// none): the note with an empty line after it, to tell the core, and that line as the
+/// lines the editor holds (`live_block` of it opens).
+#[uniffi::export]
+pub fn live_append(text: String) -> LiveTyped {
+    let added = Edit::append(&text);
+    LiveTyped { text: added.text, edit: added.edit.into(), next: None }
+}
+
+/// Where the cursor of the editor goes for a tap on a block as it is drawn. The block has
+/// the `places` of its spans (`Block::places`), each of which shows `lens` units of text;
+/// the tap was `into` units into what span `span` shows; the editor opens on the lines
+/// from `start` to `end` of the note (`LiveBlock`). A span that shows something else than
+/// is written has no place: the cursor goes behind the last span before it that has one,
+/// else before the first after it, else to the end of the lines.
+#[uniffi::export]
+pub fn live_tap(places: Vec<Option<u32>>, lens: Vec<u32>, span: u32, into: u32, start: u32, end: u32) -> u32 {
+    let span = span as usize;
+    let len = |i: usize| lens.get(i).copied().unwrap_or(0);
+    let own = places.get(span).copied().flatten().map(|at| at + into.min(len(span)));
+    let before = || places.iter().enumerate().take(span).rev().find_map(|(i, at)| at.map(|at| at + len(i)));
+    let after = || places.iter().skip(span + 1).find_map(|at| *at);
+    own.or_else(before).or_else(after).unwrap_or(end).clamp(start, end.max(start)) - start
 }
 
 /// Where the cursor is in the text of the editor.

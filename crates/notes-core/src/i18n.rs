@@ -1249,6 +1249,7 @@ static DE: &[(&str, &str)] = &[
     ("Workbooks, documents, presentations: megabytes shown", "Arbeitsmappen, Dokumente, Präsentationen: angezeigte Megabyte"),
     ("Workspaces: Load layout…", "Arbeitsbereiche: Layout laden…"),
     ("Workspaces: Save layout…", "Arbeitsbereiche: Layout speichern…"),
+    ("Write at the end of the note", "Am Ende der Notiz weiterschreiben"),
     ("X: cancel", "X: abbrechen"),
     ("Yes (Delete)", "Ja (Löschen)"),
     ("You", "Du"),

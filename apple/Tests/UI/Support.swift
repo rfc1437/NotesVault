@@ -64,6 +64,16 @@ extension XCTestCase {
         XCTAssertTrue(app.scrollViews["reading"].waitForExistence(timeout: 30))
     }
 
+    /// The note shown is edited as its Markdown (Source mode), where it was in Live Preview.
+    func source(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let mode = app.buttons["source"]
+        XCTAssertTrue(mode.waitForExistence(timeout: 30), file: file, line: line)
+        if mode.value as? String == "0" {
+            mode.tap()
+        }
+        XCTAssertTrue(app.textViews["note-text"].waitForExistence(timeout: 30), file: file, line: line)
+    }
+
     /// What the reading view draws under this identifier, whatever kind of element it is.
     func drawn(_ app: XCUIApplication, _ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch

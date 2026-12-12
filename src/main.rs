@@ -1191,13 +1191,9 @@ impl App {
             Act::MoveTab(from, to) => self.command(Command::MoveTab { from, to }, ctx),
             Act::AppendLine => {
                 if let Tab::Note(rel) = self.tab() {
-                    let mut t = self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default();
-                    if !t.is_empty() {
-                        t.push('\n');
-                    }
-                    let n = t.split('\n').count();
-                    self.set_text(&rel, t);
-                    self.apply(Act::StartEdit(rel, n - 1, 1), ctx);
+                    let added = Edit::append(&self.core.vault.note(&rel).map(|n| n.text.clone()).unwrap_or_default());
+                    self.set_text(&rel, added.text);
+                    self.apply(Act::StartEdit(rel, added.edit.start, added.edit.count), ctx);
                 }
             }
             Act::AskDelete(p) => self.confirm_delete = Some(p),
