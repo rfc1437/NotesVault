@@ -145,6 +145,9 @@ final class Workspace {
     var basePanel: BasePanel?
     /// what the palette asked of the canvas shown, until its tab takes it (`CanvasPage`)
     var canvasWish: CanvasAct?
+    /// where the graph is looked at, as the window keeps it: moved from its middle, and how large
+    var graphPan = CGSize.zero
+    var graphZoom: CGFloat = 1
     /// what is being done to a base: the next thing waits for it (`base`)
     @ObservationIgnored var basing: Task<Void, Never>?
     /// the photo picker and the document picker are shown, for an attachment
@@ -225,7 +228,7 @@ final class Workspace {
         }
         refresh()
         // (the app starts where it was left: in the file its tab shows)
-        if tab?.rel != nil {
+        if tab?.rel != nil || tab?.kind == .graph {
             column = .detail
         }
     }
@@ -557,6 +560,9 @@ final class Workspace {
             if case .opened = effect {
                 gitSaid = ""
                 commitMessage = ""
+                // (and the graph is another: where the old one was looked at says nothing)
+                graphPan = .zero
+                graphZoom = 1
             }
             switch effect {
             case .error(let message, let file):

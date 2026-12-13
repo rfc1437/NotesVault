@@ -47,7 +47,8 @@ describes what the app does today; it grows with the app.
   fingers; cards are added, moved, resized, edited, connected, coloured and deleted, with
   undo. See [below](#canvas).
 
-Still to come: the graph. Until it is built, the graph opens as a page with its name.
+- **Graph view**: the notes as dots and their links as lines, moved and zoomed with the
+  fingers; a tap opens a note. See [below](#graph).
 
 What will stay different from the window (no agent, no scripts, git over `https://` only)
 is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
@@ -439,6 +440,25 @@ The bar above the board (swipe it sideways on an iPhone):
 What the bar does is also in the command palette, as **Canvas: …**, while a canvas is
 shown; **Done** is not (it ends the editing of a card, as a tap elsewhere does). A change
 is saved shortly after it was made.
+
+## Graph
+
+**Open graph view** in the command palette shows the notes of the vault as dots and the
+links between them as lines, in a new tab ([Graph view](../features/graph-view.md)). A dot
+is larger the more links its note has; the note you came from is in the accent colour.
+
+| iPhone | iPad |
+| --- | --- |
+| ![The graph on an iPhone](../images/ios-iphone-graph.png) | ![The graph on an iPad](../images/ios-ipad-graph.png) |
+
+| To | Do this |
+| --- | --- |
+| Move the graph | Drag |
+| Zoom | Pinch. Names are shown when you zoom in |
+| Open a note | Tap its dot. **Back** returns to the graph |
+
+The graph arranges itself and then rests. As in the window, it always shows the whole
+vault: there is no local graph and there are no filters or groups.
 
 ## Git
 

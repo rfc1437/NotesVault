@@ -1778,7 +1778,7 @@ impl App {
             if !sight.contains(pt) {
                 continue;
             }
-            let r = (4.0 + g.deg[i].sqrt() * 1.5) * zoom.sqrt();
+            let r = g.radius(i) * zoom.sqrt();
             let fade = if near[i] { 1.0 } else { 0.25 };
             let c = if hover == Some(i) || cur == Some(i) { p.accent } else { p.muted };
             painter.circle_filled(pt, r, c.gamma_multiply(fade));

@@ -1073,6 +1073,9 @@ fn the_graph_steps_as_the_cores() {
     assert_eq!(g.nodes.iter().map(|n| [n.at.x, n.at.y]).collect::<Vec<_>>(), pos);
     assert_eq!(g.edges.iter().map(|e| (e.from, e.to)).collect::<Vec<_>>(), edges);
     assert_eq!((g.edges.len(), deg, g.settled), (3, vec![2.0, 2.0, 2.0, 0.0], false));
+    // (a dot is as large as the core's)
+    assert_eq!(g.nodes.iter().map(|n| n.radius).collect::<Vec<_>>(), run.app.call(|host| (0..4).map(|i| notes_core::graph::Graph::of(&host.core.vault, None).radius(i)).collect::<Vec<_>>()));
+    assert_eq!(g.nodes[3].radius, 4.0);
     // (the note that was shown before the graph)
     assert_eq!(g.current, Some(0));
 

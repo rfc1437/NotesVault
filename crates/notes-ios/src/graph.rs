@@ -15,6 +15,8 @@ pub struct GraphNode {
     pub at: Point,
     /// how many links it has: a dot with more is drawn larger
     pub links: u32,
+    /// how large its dot is drawn where nothing is zoomed: its radius
+    pub radius: f32,
 }
 
 /// A link between two notes, by their places in `Graph::nodes`.
@@ -49,7 +51,7 @@ pub(crate) fn step(host: &mut Host, steps: u32) -> Graph {
             break;
         }
     }
-    let nodes = vault.notes().iter().zip(&graph.pos).zip(&graph.deg).map(|((note, at), links)| GraphNode { rel: rel_str(&note.rel), name: note.name.clone(), at: (*at).into(), links: *links as u32 }).collect();
+    let nodes = vault.notes().iter().zip(&graph.pos).zip(&graph.deg).enumerate().map(|(i, ((note, at), links))| GraphNode { rel: rel_str(&note.rel), name: note.name.clone(), at: (*at).into(), links: *links as u32, radius: graph.radius(i) }).collect();
     // (the graph is a tab of its own: the note looked at is the one of the place before it)
     let ws = &host.core.ws;
     let current = ws.current().or_else(|| ws.hist_pos.checked_sub(1).and_then(|i| ws.hist.get(i)).and_then(|tab| tab.file().cloned())).and_then(|rel| vault.note_at(&rel)).map(|i| i as u32);

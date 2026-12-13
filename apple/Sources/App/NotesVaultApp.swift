@@ -490,9 +490,10 @@ struct Detail: View {
                         // (another canvas, or the one of that path in another vault)
                         .id([store.vault?.dir ?? "", rel])
                 }
-            // The graph gets its view in its phase (A10 of IPHONEPLAN.md), and its name
-            // until then.
-            default:
+            case .graph?:
+                GraphPage(store: store)
+                    .id(store.vault?.dir ?? "")
+            case .other?:
                 ContentUnavailableView(store.tab?.title ?? "", systemImage: "doc.richtext")
             }
         }

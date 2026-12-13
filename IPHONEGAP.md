@@ -5,17 +5,16 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
 > **Status: the shell of the app, a note in its three views, the search and the
-> inspector, git, and the files that are no notes stand (A1 to A9 of the plan: Reading
+> inspector, git, the files that are no notes and the graph stand (A1 to A10 of the plan: Reading
 > view, Source mode, Live Preview with the properties editor; search, backlinks, outgoing
 > links, tags, outline, file recovery, templates, the note composer; git; pictures, PDFs,
-> sounds, text and data files, Quick Look, sharing, attachments; bases; the canvas);
-> the graph does not yet.**
+> sounds, text and data files, Quick Look, sharing, attachments; bases; the canvas; the graph).**
 > The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
 > tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
 > with the way back and forward, the command palette, the quick switcher and the settings,
 > says what the core could not do, asks about a file that changed on disk and here, and
 > saves everything when it is left. A note is read in the reading view and edited in Live Preview or as its
-> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs, a base its five layouts, a canvas its board; the graph is a page with its name. All of it was run in the iPhone and iPad simulator
+> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs, a base its five layouts, a canvas its board; the graph shows the notes and their links. All of it was run in the iPhone and iPad simulator
 > (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
 > decides, not what an app was seen to do. Each phase of the plan replaces the rows it
 > touches with what the app does, checked by running it, and moves the area from *Planned*
@@ -36,7 +35,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Area | Window | iOS |
 | --- | --- | --- |
 | A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
-| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a base in its tab (A8, below); a canvas in its tab (A9, below); the graph a page with the name of the tab, until its phase (A10). The command that makes it is in the palette and works: its tab is shown |
+| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a base in its tab (A8, below); a canvas in its tab (A9, below); the graph in its tab (A10, below) |
 | Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); the Git panel is a sheet of its own (A6, below) |
 | Search in all files | left sidebar | a sheet (A5, below) |
 | Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (A6, below) |
@@ -251,6 +250,25 @@ written as the window writes it.
 | A file that is no canvas | "could not be read", left as it is | the same, and the bar does nothing |
 | Palette | **Create new canvas** | that, and while a canvas is shown what its bar does, as **Canvas: …** |
 | Pencil, pointer | | a Pencil is a finger; nothing is shown under a pointer that hovers. Neither was tried: no device (A12) |
+
+### Graph (A10)
+
+For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#graph). Which dots and links
+there are, where they stand, how large a dot is and when they rest are the core's
+(`notes_core::graph`). As in the window, the graph is always the whole vault: no local
+graph, no filters, no groups, no settings.
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| Moving the graph | drag | drag with one finger |
+| Zoom | scroll, pinch on a trackpad | a pinch, about where the fingers are. No buttons, no scroll wheel |
+| Opening a note | a click on its dot | a tap on its dot, or within a finger's reach of it (22 points): the nearest dot. **Back** returns to the graph, as it was looked at |
+| What a note is linked to | the pointer over its dot: the rest fades | **Not supported**: there is no pointer, and a finger that rests does nothing |
+| Names | when zoomed in, and for the dot under the pointer | when zoomed in (from 60 % on; the graph opens at 100 %) |
+| The note looked at | in the accent colour | the same |
+| While it arranges itself | a step each frame | the same, until it rests; not while another tab is shown, the file tree lies over it (iPhone) or the app is not in front |
+| VoiceOver | | the notes whose dots are in sight are named and opened, once the graph rests. Not heard: no device (A12) |
+| A large vault | | not tried beyond the simulator's small ones (A12) |
 
 ## The layer under the app (`crates/notes-ios`)
 

@@ -890,7 +890,38 @@ link cards, new canvas; Pencil and pointer on iPad. Done. What it settled:
 - *Tests:* `CanvasTests`. A pinch is not driven (the buttons zoom). A drag of some thirty
   points made by the test did not move the card, a longer one does: why was not found (A12).
 
-**A10. Graph.**
+**A10. Graph.** Done. What it settled:
+
+- *The graph of the window, and no more.* The core has one graph: every note a dot, every
+  link a line, the note looked at marked (`notes_core::graph`, `graph_step`). It has no
+  local graph, no filters (search, tags, attachments, orphans, existing files), no groups
+  and no settings of display or forces, and the window has none either
+  (docs/features/graph-view.md says so). None was made in Swift (D6); none was added to
+  the core: that is a feature of all three frontends, not of this phase. So there is no
+  sheet with a form, nothing to keep, and no tab or inspector page for a local graph.
+- *One `Canvas`* (`GraphPage`, `apple/Sources/App/Graph.swift`): links, dots and, from a
+  zoom of 0.6 on, names, of what is in sight. Where the graph is looked at (moved, zoomed)
+  is kept by the store, as the window keeps it, so that Back from a note shows it as it was.
+- *The steps:* a task of the view asks for one step (`graph_step(1)`) off the main actor,
+  shows what came and sleeps a sixtieth of a second, until the core says `settled`. It
+  ends when the view is gone (another tab, the tree over it on an iPhone) and when the
+  app is not in front (`scenePhase`), and begins again with every `Workspace.stamp`
+  (`Rescanned` among them) and when the app comes back. No `CADisplayLink`: a task that
+  sleeps does the same with less.
+- *A tap* opens the note of the nearest dot within its radius, 22 points at least. Worked
+  out in Swift from the places the core gave: the core has no hit test for the graph (the
+  window works it out as it draws, too).
+- *No drag of a dot:* the core cannot hold one.
+- *VoiceOver and the tests* find the notes in sight as elements over their dots
+  (`graph-node-<path>`, named by the note, the note looked at selected), once the graph
+  rests and no finger moves it; the page is `graph-moving` until then and `graph-settled`
+  after.
+- *Added to the layer:* `GraphNode.radius` (`Graph::radius` of the core, which the window
+  draws by now, too). No button was added, so no row of the palette: **Open graph view**
+  was there.
+- *Not there:* IPHONEGAP.md, Graph (A10): nothing under a finger that rests (the window
+  fades what is not linked to the dot under the pointer), no buttons to zoom.
+- *Tests:* `GraphTests`. A pinch and a drag are not driven.
 
 **A11. iPad and finish.** Sidebars folded out, keyboard shortcuts overlay, pointer hover,
 drag and drop between tree, tabs and other apps, `notesvault://` links (`Core::uri_for`,
@@ -956,6 +987,10 @@ show. The list, added to by the phases before:
   board of some thousand cards moved and zoomed; a pointer on an iPad; VoiceOver over the
   cards (each is named by its text; a drag and the corner have no other way); the largest
   text sizes in the bar; dark appearance;
+- the graph (A10): a vault of some thousand notes while it comes to rest (a step off the
+  main actor, the whole graph handed over and drawn each frame) and how long that takes
+  the battery; moved and pinched; a tap among dots that lie close; VoiceOver over the
+  dots; dark appearance;
 - a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
 - the text of an SVG is drawn: the app may read the fonts in `/System/Library/Fonts` (N5);
@@ -1010,4 +1045,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A9 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A10 are done.

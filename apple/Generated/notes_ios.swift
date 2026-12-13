@@ -5731,6 +5731,10 @@ public struct GraphNode: Equatable, Hashable {
      * how many links it has: a dot with more is drawn larger
      */
     public var links: UInt32
+    /**
+     * how large its dot is drawn where nothing is zoomed: its radius
+     */
+    public var radius: Float
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5740,11 +5744,15 @@ public struct GraphNode: Equatable, Hashable {
          */at: Point, 
         /**
          * how many links it has: a dot with more is drawn larger
-         */links: UInt32) {
+         */links: UInt32, 
+        /**
+         * how large its dot is drawn where nothing is zoomed: its radius
+         */radius: Float) {
         self.rel = rel
         self.name = name
         self.at = at
         self.links = links
+        self.radius = radius
     }
 
     
@@ -5766,7 +5774,8 @@ public struct FfiConverterTypeGraphNode: FfiConverterRustBuffer {
                 rel: FfiConverterString.read(from: &buf), 
                 name: FfiConverterString.read(from: &buf), 
                 at: FfiConverterTypePoint.read(from: &buf), 
-                links: FfiConverterUInt32.read(from: &buf)
+                links: FfiConverterUInt32.read(from: &buf), 
+                radius: FfiConverterFloat.read(from: &buf)
         )
     }
 
@@ -5775,6 +5784,7 @@ public struct FfiConverterTypeGraphNode: FfiConverterRustBuffer {
         FfiConverterString.write(value.name, into: &buf)
         FfiConverterTypePoint.write(value.at, into: &buf)
         FfiConverterUInt32.write(value.links, into: &buf)
+        FfiConverterFloat.write(value.radius, into: &buf)
     }
 }
 

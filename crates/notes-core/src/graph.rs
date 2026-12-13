@@ -82,6 +82,12 @@ impl Graph {
         }
     }
 
+    /// How large the dot of the note `i` is drawn, as its radius where nothing is zoomed: a
+    /// note with more links has a larger dot.
+    pub fn radius(&self, i: usize) -> f32 {
+        4.0 + self.deg[i].sqrt() * 1.5
+    }
+
     /// One step of the forces: the dots push each other away, a link pulls its two dots
     /// together, and all are drawn to the middle. False once nothing moves any more (the
     /// graph is `settled`, and a further step does nothing).
@@ -237,6 +243,7 @@ mod tests {
         let mut g = Graph::of(&vault, None);
         assert_eq!(g.edges, [(0, 1), (0, 3), (1, 3), (1, 5), (3, 0), (5, 2), (5, 1), (6, 2), (6, 2)]);
         assert_eq!(g.deg, [3.0, 4.0, 3.0, 3.0, 0.0, 3.0, 2.0]);
+        assert_eq!((g.radius(1), g.radius(4)), (7.0, 4.0));
         assert!(g.step());
         same(&g.pos, &[[58.48437, 0.011270035], [40.98524, 51.356327], [-15.78449, 70.659584], [-73.48074, 36.058796], [-82.78826, -39.896446], [-21.273323, -94.03021], [66.02525, -81.95309]]);
         for _ in 1..40 {

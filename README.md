@@ -329,7 +329,7 @@ sounds, text and data files in their tabs, Quick Look and the share sheet for th
 attachments added from the Files app, the photo library, the pasteboard or by a drop; and
 bases in their five layouts, with views, sorting, grouping, filters, cell editing with undo,
 export and bases inside notes; and the canvas, with its cards, groups and arrows moved,
-edited, connected and coloured by touch. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
+edited, connected and coloured by touch; and the graph view. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
 [IPHONEGAP.md](IPHONEGAP.md) what differs from the window.
 
 ![The iPad app: the file tree beside a note](docs/images/ios-ipad-main.png)
