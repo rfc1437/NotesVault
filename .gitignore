@@ -19,3 +19,6 @@ Thumbs.db
 # apple/sim.bash builds (Xcode's derived data, with cargo's target folder in it)
 /apple/NotesVault.xcodeproj/
 /apple/build/
+# The Apple developer team that signs the app (apple/release.bash reads it): one line,
+# DEVELOPMENT_TEAM=<team id>. Each builder's own, so not in the repository.
+/apple/team.local

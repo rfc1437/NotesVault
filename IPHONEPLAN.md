@@ -983,12 +983,12 @@ simulator can show it, pinned with a test there.
 
 *1. Install and signing*
 
-1. Set the team. Not in the repository: either open `apple/NotesVault.xcodeproj` (after
-   `cd apple && xcodegen generate`) and choose the team under *Signing & Capabilities*
-   (the project file is not committed), or pass it to the build:
-   `xcodebuild … DEVELOPMENT_TEAM=<your team id> -allowProvisioningUpdates`. Signing is
-   automatic (`CODE_SIGN_STYLE`); the bundle identifier is `de.rfc1437.notesvault`.
-   Expect: Xcode makes a profile and the app is built for the device.
+1. The team is in `apple/team.local` (one line, `DEVELOPMENT_TEAM=<team id>`; each
+   builder's own, not in the repository). `apple/release.bash` reads it, archives the app
+   and uploads the build to App Store Connect; `apple/release.bash archive` stops after
+   the archive. Signing is automatic (`CODE_SIGN_STYLE`); the bundle identifier is
+   `de.rfc1437.notesvault`. Expect: Xcode makes a profile and the build shows up in
+   TestFlight. What the record in App Store Connect holds is in `apple/AppStore.md`.
 2. `rustup target add aarch64-apple-ios`, then run the app from Xcode on an iPhone and on
    an iPad. Expect: the icon on the home screen (the gem), the name "Notes Vault", a
    launch screen in the system's background colour, then the greeting **No vault is

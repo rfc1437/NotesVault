@@ -148,10 +148,11 @@ extension XCTestCase {
         guard let shots = ProcessInfo.processInfo.environment["NOTESVAULT_SHOTS"] else { return }
         // (what moves has come to rest)
         sleep(1)
-        // (drawn upright, as the device is held, at two pixels a point)
+        // (drawn upright, as the device is held, at two pixels a point; at the pixels of the
+        // screen for the App Store, which takes no other size: NOTESVAULT_SHOTS_WHOLE)
         let seen = XCUIScreen.main.screenshot().image
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
+        format.scale = ProcessInfo.processInfo.environment["NOTESVAULT_SHOTS_WHOLE"] == nil ? 2 : UIScreen.main.scale
         let upright = UIGraphicsImageRenderer(size: seen.size, format: format).pngData { _ in seen.draw(at: .zero) }
         try upright.write(to: URL(fileURLWithPath: shots).appendingPathComponent("ios-\(onAnIPad ? "ipad" : "iphone")-\(name).png"))
     }
