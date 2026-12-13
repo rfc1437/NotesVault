@@ -326,7 +326,9 @@ properties, tags), file recovery, templates, daily, unique and random notes and 
 composer; and git: the changed files in the tree, the Git panel, commit, clone, fetch, pull
 and push over `https://`, merge with its conflicts, history and diffs; and pictures, PDFs,
 sounds, text and data files in their tabs, Quick Look and the share sheet for the rest, and
-attachments added from the Files app, the photo library, the pasteboard or by a drop. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
+attachments added from the Files app, the photo library, the pasteboard or by a drop; and
+bases in their five layouts, with views, sorting, grouping, filters, cell editing with undo,
+export and bases inside notes. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
 [IPHONEGAP.md](IPHONEGAP.md) what differs from the window.
 
 ![The iPad app: the file tree beside a note](docs/images/ios-ipad-main.png)

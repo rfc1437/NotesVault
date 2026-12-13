@@ -40,8 +40,11 @@ describes what the app does today; it grows with the app.
   added from the Files app, the photo library, the pasteboard or by a drop. See
   [below](#pictures-and-other-files).
 
-Still to come, in this order: bases, the canvas, the graph. Until its part is built, a
-canvas, a base or the graph opens as a page with its name.
+- **Bases** in their five layouts, with views, sorting, grouping, filters, properties,
+  search, cell editing with undo, export, and bases inside notes. See [below](#bases).
+
+Still to come, in this order: the canvas, the graph. Until its part is built, a canvas or
+the graph opens as a page with its name.
 
 What will stay different from the window (no agent, no scripts, git over `https://` only)
 is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
@@ -118,7 +121,8 @@ What you can do in it:
 | The number of a footnote | Shows the footnote's text |
 | The arrow beside a heading, a list item with items below it, or the title of a callout | Folds what is below it, or shows it again |
 | The name above an embedded note | Opens that note |
-| The first page of an embedded PDF, the name of an embedded base or other file | Opens the file in the tab |
+| The first page of an embedded PDF, the name of an embedded file | Opens the file in the tab |
+| A base inside the note (`![[x.base]]`, `![[x.base#View]]`, a ```` ```base ```` block) | Is drawn in place, in a height of its own: see [Bases](#bases) |
 | An embedded sound | Plays it, or pauses |
 | A note under **Linked mentions**, below the text | Opens the note that links here |
 
@@ -317,6 +321,78 @@ goes into the note that was shown when you chose the file, also when you have op
 another one before a large file has arrived; where another vault is open by then, nothing
 is added and the app says so. A file that cannot be loaded is told too. The original stays
 where it was.
+
+## Bases
+
+A `.base` file opens in a tab and shows its notes as the window does
+([Bases](../bases/introduction.md), [Views](../bases/views.md), [Filters](../bases/filters.md)).
+What a base selects, how it sorts, groups and sums up and what a filter means is the same
+code as in the window; the file it writes is the same too.
+
+| iPhone | iPad |
+| --- | --- |
+| ![A base as cards](../images/ios-iphone-base.png) | ![A base as a table](../images/ios-ipad-base.png) |
+
+The bar above the rows (swipe it sideways on an iPhone):
+
+| Button | Does |
+| --- | --- |
+| The name of the view | Switches to another view; **Add view** with a layout, **View settings**, **Delete view** |
+| **Layout** | Table, Cards, List, Kanban or Map for the view shown |
+| **Sort**, **Group by** | A form: the properties the view is sorted by (add one, turn it around, remove it), and the property it is grouped by, with the order of the groups |
+| **Filter** | A form for **This view** or **All views**: **+ Add filter** adds a condition of a property, an operator and a value, **Formula…** one written as a [formula](../bases/functions.md). Swipe a row to delete it. **Save** writes the filter |
+| **Properties** | The columns shown: drag to reorder, delete to hide; below them the properties that can be added |
+| **Search…** | A field above the rows; the rows that contain the text stay |
+| **Undo**, **Redo** | Take back the last change of a cell, or make it again |
+| **Share** | **Export CSV** or **Export Markdown**: the rows as shown, handed to the share sheet as a file |
+| **New note** | A note in the folder of the base |
+
+**View settings** holds the name of the view, its layout, the options of the layout (row
+height of a table, markers of a list, the image property of cards and of a kanban, the
+coordinates and marker colour of a map) and the limit of rows.
+
+The layouts:
+
+- **Table:** one row for each note; it scrolls sideways where the columns are wider than
+  the screen. A tap on a column heading sorts by it, sums it up (**Summarize…**) or hides it.
+- **Cards:** as many beside each other as fit, with the cover the view names.
+- **List:** the first property of the view as the item, the other properties behind or
+  below it.
+- **Kanban:** a column for each value of the property the view is grouped by. **Move to**
+  under a card moves it to another column; **+ Card** makes a note in the column.
+- **Map:** Apple's map with a marker for each note that has coordinates. Tap a marker to
+  open its note.
+
+A tap on the name of a note opens it. A group folds with the arrow before its name.
+
+### Edit a cell
+
+1. In a table, tap a cell of a property of a note (file properties and formulas are
+   computed and cannot be edited). A checkbox is ticked by the tap, in every layout.
+2. Change the text. A date also has the date picker of the system. An empty text removes
+   the property from the note.
+3. Tap **Save**. **Cancel**, or the form drawn down, leaves the note as it was.
+
+The note's front matter is changed at once. **Undo** in the bar takes it back.
+
+### Bases and notes
+
+- **New base:** **Bases: Create new base** in the command palette, or **New base** in the
+  menu of a folder (long press).
+- **Insert a base into a note:** **Bases: Insert new base** in the command palette or in
+  the **Insert** menu of the editor's bar. It adds a ```` ```base ```` block.
+- A base inside a note is drawn in the reading view and in Live Preview, with its own
+  scrolling where it has many rows. Its notes open on a tap; nothing is edited there. In
+  Live Preview a tap on the word `base` above a block opens its source.
+
+The buttons of the bar are also in the command palette while a base is shown, under
+**Bases: …**. Switching to another view and the menu of a column heading are in the bar
+and the table only.
+
+Not there yet: editing a text in cards, a list or a kanban (edit it in a table view), drag
+and drop of kanban cards, selecting several cells, copy and paste,
+formulas, summaries of your own and column names and widths are set in the window or in
+the file; the app shows them.
 
 ## Git
 

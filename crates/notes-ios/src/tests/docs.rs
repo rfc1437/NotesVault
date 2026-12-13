@@ -338,6 +338,35 @@ fn texts(group: &BaseGroup) -> Vec<Vec<&str>> {
     group.rows.iter().map(|r| r.cells.iter().map(|c| c.text.as_str()).collect()).collect()
 }
 
+/// While a base is shown the palette has what its bar does: each row does it to the base,
+/// or names what the app shows first. No other tab has them.
+#[test]
+fn the_palette_has_what_the_bar_of_a_base_does() {
+    let run = Run::start("base-palette", &base_vault());
+    let own = |name: &str| run.app.palette(name.into()).into_iter().find(|row| row.name == name).map(|row| row.act);
+    run.open("Other.md");
+    assert_eq!((own("Bases: Undo"), own("Bases: Filter"), own("Bases: Layout: Cards")), (None, None, None));
+    run.open("Books.base");
+    assert_eq!(own("Bases: Undo"), Some(PaletteAct::Base { op: BaseOp::Undo { redo: false } }));
+    assert_eq!(own("Bases: Redo"), Some(PaletteAct::Base { op: BaseOp::Undo { redo: true } }));
+    assert_eq!(own("Bases: New note"), Some(PaletteAct::Base { op: BaseOp::NewNote }));
+    assert_eq!(own("Bases: Search…"), Some(PaletteAct::Base { op: BaseOp::Search { text: Some(String::new()) } }));
+    assert_eq!(own("Bases: Delete view"), Some(PaletteAct::Base { op: BaseOp::DeleteView }));
+    assert_eq!((own("Bases: Filter"), own("Bases: Sort"), own("Bases: Group by")), (Some(PaletteAct::Ask { ask: Ask::BaseFilter }), Some(PaletteAct::Ask { ask: Ask::BaseSort }), Some(PaletteAct::Ask { ask: Ask::BaseSort })));
+    assert_eq!((own("Bases: Properties"), own("Bases: View settings")), (Some(PaletteAct::Ask { ask: Ask::BaseProperties }), Some(PaletteAct::Ask { ask: Ask::BaseSettings })));
+    assert_eq!((own("Bases: Export CSV"), own("Bases: Export Markdown")), (Some(PaletteAct::Ask { ask: Ask::BaseExport }), Some(PaletteAct::Ask { ask: Ask::BaseExportMarkdown })));
+    assert_eq!(own("Bases: Add view: Map"), Some(PaletteAct::Base { op: BaseOp::AddView { layout: BaseLayout::Map } }));
+    // a row does what it names
+    let Some(PaletteAct::Base { op }) = own("Bases: Layout: Cards") else { panic!("no such row") };
+    act(&run, op);
+    assert_eq!(books(&run).layout, BaseLayout::Cards);
+    // a file that is no base has none of them
+    fs::write(run.root.join("Documents/Vault/Bad.base"), "views: [").unwrap();
+    run.app.run(Command::Reload);
+    run.open("Bad.base");
+    assert_eq!((own("Bases: Undo"), own("Bases: Filter")), (None, None));
+}
+
 /// A base is shown as flat data in each of its layouts.
 #[test]
 fn a_base_is_shown_in_its_five_layouts() {
@@ -468,6 +497,7 @@ fn every_base_operation_is_the_cores() {
         (BaseOp::Edit { group: 0, row: 0, column: 0 }, None),
         (BaseOp::EditText { text: s("t") }, None),
         (BaseOp::Commit, None),
+        (BaseOp::Cancel, None),
         (BaseOp::Check { group: 0, row: 0, column: 0 }, None),
         (BaseOp::DismissDraft, None),
         (BaseOp::Undo { redo: false }, None),
@@ -519,14 +549,15 @@ fn every_base_operation_is_the_cores() {
         BaseOp::MoveCard { .. } => 39,
         BaseOp::NewCard { .. } => 40,
         BaseOp::NewNote => 41,
+        BaseOp::Cancel => 42,
     };
-    let mut seen = [false; 42];
+    let mut seen = [false; 43];
     for (op, core) in walked {
         seen[place(&op)] = true;
         // (the core's operation is not compared by itself: as it prints)
         assert_eq!(format!("{:?}", op.definition(&base, 0, &res)), format!("{core:?}"), "{op:?}");
     }
-    assert_eq!(seen, [true; 42]);
+    assert_eq!(seen, [true; 43]);
     // a view that is not there, and a number that is none, are no change
     for op in [BaseOp::Show { view: 5 }, BaseOp::ImageRatio { ratio: f32::NAN }, BaseOp::Width { prop: s("p"), width: Some(f32::INFINITY) }] {
         assert!(op.definition(&base, 0, &res).is_none(), "{op:?}");
@@ -655,6 +686,14 @@ fn the_cells_of_a_base_edit_the_notes_with_undo_and_redo() {
     let b = books(&run);
     assert_eq!((b.editing, b.groups[0].rows[2].cells[1].text.as_str(), b.can_undo, b.can_redo), (None, "gelesen 😀", true, false));
     assert_eq!(dune(), was.replace("status: reading", "status: gelesen 😀"));
+    // an editor that is given up changes nothing, also where what it holds is not what
+    // the note has once it is trimmed: no note, no draft, nothing more to take back
+    let held = dune();
+    act(&run, BaseOp::Edit { group: 0, row: 2, column: 1 });
+    act(&run, BaseOp::EditText { text: "  typed and given up ".into() });
+    act(&run, BaseOp::Cancel);
+    let b = books(&run);
+    assert_eq!((b.editing, b.draft, b.groups[0].rows[2].cells[1].text.as_str(), dune() == held), (None, None, "gelesen 😀", true));
     // a formula's cell and the name are not edited
     act(&run, BaseOp::Edit { group: 0, row: 2, column: 4 });
     assert_eq!(books(&run).editing, None);

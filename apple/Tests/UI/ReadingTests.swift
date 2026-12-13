@@ -99,7 +99,7 @@ final class ReadingTests: XCTestCase {
             "Vault/Other.md": "see [[All]] here\n\nand [[Long#Far away]]\n",
             "Vault/Part.md": "intro\n\n## Section\ninside the section\n\n## Rest\nnot shown\n",
             "Vault/Long.md": long.joined(separator: "\n") + "\n",
-            "Vault/Rows.base": "views:\n  - type: table\n    name: Table\n",
+            "Vault/Rows.base": "views:\n  - type: table\n    name: Table\n    limit: 3\n",
             "Vault/pic.png": base64(png),
             "Vault/doc.pdf": base64(pdf),
             "Vault/tone.wav": base64(wav),
@@ -151,7 +151,9 @@ final class ReadingTests: XCTestCase {
         reach(app, app.buttons["Part > Section"])
         XCTAssertTrue(app.staticTexts["inside the section"].exists)
         XCTAssertFalse(app.staticTexts["not shown"].exists)
-        says(app.buttons[embed("![[Rows.base]]")], "Rows.base")
+        reach(app, app.buttons["base-open"])
+        says(app.buttons["base-open"], "Rows.base")
+        XCTAssertTrue(drawn(app, "base-table").exists)
         says(drawn(app, embed("![[nothing.png]]")), "“nothing.png” could not be found.")
         says(block("heading", "## Folded"), "Folded")
         says(block("footnote", "[^1]: The footnote."), "The footnote.")
@@ -160,6 +162,8 @@ final class ReadingTests: XCTestCase {
         says(app.staticTexts["backlinks"], "Linked mentions  1")
         XCTAssertTrue(app.staticTexts["see [[All]] here"].exists)
         reach(app, app.buttons["backlink-Other.md"])
+        // (clear of the edge of the screen, where a tap is the system's)
+        app.scrollViews["reading"].swipeUp(velocity: .slow)
         app.buttons["backlink-Other.md"].tap()
         shows(app, "Other")
     }

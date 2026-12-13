@@ -8,14 +8,14 @@ window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 > inspector, git, and the files that are no notes stand (A1 to A7 of the plan: Reading
 > view, Source mode, Live Preview with the properties editor; search, backlinks, outgoing
 > links, tags, outline, file recovery, templates, the note composer; git; pictures, PDFs,
-> sounds, text and data files, Quick Look, sharing, attachments); a base, a canvas and
+> sounds, text and data files, Quick Look, sharing, attachments; bases); a canvas and
 > the graph do not yet.**
 > The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
 > tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
 > with the way back and forward, the command palette, the quick switcher and the settings,
 > says what the core could not do, asks about a file that changed on disk and here, and
 > saves everything when it is left. A note is read in the reading view and edited in Live Preview or as its
-> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs; a base, a canvas and the graph are a page with their name. All of it was run in the iPhone and iPad simulator
+> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs, a base its five layouts; a canvas and the graph are a page with their name. All of it was run in the iPhone and iPad simulator
 > (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
 > decides, not what an app was seen to do. Each phase of the plan replaces the rows it
 > touches with what the app does, checked by running it, and moves the area from *Planned*
@@ -36,7 +36,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Area | Window | iOS |
 | --- | --- | --- |
 | A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
-| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a canvas, a base and the graph a page with the name of the tab, until their phase (A8 to A10). The commands that make them are in the palette and work: the file is made and its tab shown |
+| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a base in its tab (A8, below); a canvas and the graph a page with the name of the tab, until their phase (A9, A10). The commands that make them are in the palette and work: the file is made and its tab shown |
 | Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); the Git panel is a sheet of its own (A6, below) |
 | Search in all files | left sidebar | a sheet (A5, below) |
 | Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (A6, below) |
@@ -79,7 +79,7 @@ appearance.
 | An embedded PDF | its pages, to scroll and zoom | its first page; a tap opens the file in its tab, with all of its pages |
 | An embedded sound | a player with a position | its name with play and pause; no position. The formats are the system's |
 | An embedded note | its text or section in place; links and tasks inside it do nothing | the same in place, and links and tasks inside it work. A note embedded in that one is named, not shown |
-| An embedded base, a ```` ```base ```` block | the base, in place | the name of the file, to open, and the source of the block: A8 |
+| An embedded base, a ```` ```base ```` block | the base, in place | the same (A8, below) |
 | An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file; a tap opens it in its tab (a canvas: A9) |
 | Backlinks in document | a setting; off at first | always shown below the note: the notes that link here, each with up to three of its lines |
 | Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. In every view: the inspector (A5) |
@@ -123,7 +123,7 @@ key at their edge does and how the editor grows over the blocks beside it are th
 | Opening a block | a click; the cursor at the text that was clicked | a tap; the cursor at the text that was tapped, behind the marks of the Markdown. Where the tap hit is measured in the fonts and the width the text is drawn in; in a paragraph of several rows it may land a character beside. A tap on a table, a picture, a rule or beside the text opens the block with the cursor at its end |
 | Leaving a block | a click anywhere else; the editor loses the keyboard | a tap on another block opens that one; **Done** in the bar of the editor, a tap on the linked mentions or Escape leaves it (on an iPhone also a tap beside the text; on an iPad that tap goes to the block beside it). Putting the keyboard away (drag the note down) leaves the block open as Markdown |
 | A link, a tag, a task, a fold arrow | do what they say | the same; a tag lists its notes (A5, below) |
-| An embed | a click opens its line; an embedded base on a double click | a picture and a note shown in place open their line on a tap, as does a ```` ```base ```` block. The first page of a PDF, a sound and the name of any other embedded file are buttons that open or play the file: their line is reached with the arrows, or in Source mode |
+| An embed | a click opens its line; an embedded base on a double click | a picture and a note shown in place open their line on a tap; a ```` ```base ```` block on a tap on the word `base` above it, an embedded base file by the arrows or in Source mode. The first page of a PDF, a sound and the name of any other embedded file are buttons that open or play the file: their line is reached with the arrows, or in Source mode |
 | Arrow keys at the edge of a block | into the block beside; `Ctrl+↑` `Ctrl+↓` to the first and last line | the same with a keyboard attached (`⌘↑` `⌘↓`). Up and down keep the cursor as far right as it was, for one step |
 | A selection over several blocks | `Shift` with an arrow at the edge, dragging the pointer, `Ctrl+A` | `⇧` with an arrow at the edge (keyboard attached), and **Select All** of the text menu or `⌘A` for the whole note. Not by dragging: the handles of a selection end at the text of the open block |
 | The delete key at the start of a block | nothing | takes the line break before it: the block joins the one above |
@@ -201,6 +201,28 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#pictures-and-other-
 | Where an attachment's embed goes | at the cursor, else at the end of the note | the same |
 | Open File… with a file outside the vault | copied and opened in a tab | not there: files come in through the Files app or as attachments of a note |
 
+### Bases (A8)
+
+For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#bases).
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| The toolbar | buttons with popups | a bar of buttons that scrolls sideways; the views and the layouts are menus, sort and group, filter, properties and view settings are forms over the base. Each is in the palette under **Bases: …** while a base is shown; switching to another view is not (the window's palette has no views either), nor is the menu of a column heading |
+| Table | a grid; columns resized by dragging; a click on a heading sorts | one list as wide as its columns, moved sideways; every column is equally wide (the width the file names is not used). A tap on a heading opens its menu: sort, summarize, hide |
+| Selecting cells, the keys of the table, copy and paste | yes | not there: a tap edits or ticks one cell. The core has it (`BaseOp.select`, `key`) |
+| Editing a cell | in the cell, in a table | a form with the text the core edits the cell as; for a date also the date picker of the system. **Save** commits, anything else gives the editor up (`BaseOp.cancel`) and leaves the note as it was. In a table only, as in the window: cards, a list and a kanban show their properties and tick their checkboxes |
+| Undo, redo | `Ctrl+Z` | buttons of the bar, and the palette |
+| Cards | as wide as the view says | as many beside each other as fit, each up to a quarter narrower than the view says so that an iPhone has two. `imageFit` holds for a picture of the web alone |
+| Kanban | cards dragged between columns, columns dragged to reorder | **Move to** under a card lists the columns; no drag and drop, and the order of the columns is not changed here |
+| Map | web map tiles, zoom limits of the view | MapKit; the centre and zoom of the view are where it opens, its zoom limits are not kept. A tap on a marker opens its note at once |
+| Filter editor | groups nested freely | conditions and formulas are added, changed and deleted, the kind of a group is changed; a new group is not made here (the file's are kept) |
+| Sort and group | popups | one form; the order of the groups is turned around, not made by hand |
+| View settings | name, layout, all options | name, layout, row height, markers, image property, coordinates, marker colour, limit. Not there: card size, image ratio and fit, separator, indent, map height, centre and zoom |
+| Formulas, own summaries, the name and width of a column, the order of the views | edited | shown; not edited here |
+| Results menu (limit, copy, export) | a menu | the limit in the view settings; export in the bar. No copy to the clipboard (the share sheet has Copy) |
+| A base inside a note | in place, with its toolbar | in place without a bar: the view the embed names, no search, 360 points high at most with its own scrolling (a table of up to eight rows of one line is shown whole and does not scroll by itself; a short list is as high as its rows may need) |
+| A file that is no base | the error | the core's words, the bar greyed, nothing is done to it |
+
 ## The layer under the app (`crates/notes-ios`)
 
 What the Swift code can ask of the core so far, tested on the host: vaults (create, switch,
@@ -236,7 +258,7 @@ vault's rules, with the embed for the note (`attach`). Where this differs from t
 | Saving the tabs and the settings | every half minute, and on quitting | when the app leaves the foreground, and when a preference is changed; notes are saved shortly after the last keystroke as in the window |
 | Saving a canvas | when the pointer is let go | shortly after the last change, as a note is, and when the app leaves the foreground |
 | A tap on drawn text | the cursor goes where the tap was, in any text that is drawn from the note's own | the same for running text; in a code block the app is told where the block's text begins; a table cell and what is not drawn as it is written (the label of a link, math) open their lines without a place in them |
-| Exporting a base | to a file the dialog names | the rows as text, for the share sheet (A8) |
+| Exporting a base | to a file the dialog names | the rows as a CSV or Markdown file in the app's temporary folder, handed to the share sheet |
 | Layouts (saved workspaces) | **Save layout**, **Load layout** | not there |
 | Recent files | listed, **Clear recent files** | kept, not shown |
 | Folders of a vault that is not open | set in the vault manager | the folders of the open vault only |

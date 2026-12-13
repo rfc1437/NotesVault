@@ -302,6 +302,10 @@ struct TreeLine: View {
                     store.column = .detail
                 }
                 Button(tr("New folder")) { store.run(.newFolder(parent: row.rel)) }
+                Button(tr("New base")) {
+                    store.run(.newBase(folder: row.rel))
+                    store.column = .detail
+                }
             } else {
                 Button(tr("Open in new tab")) { store.open(row.rel, newTab: true) }
                 Button(tr(store.bookmarks.contains { $0.rel == row.rel } ? "Remove bookmark" : "Bookmark")) {
@@ -474,7 +478,13 @@ struct Detail: View {
                 if let rel = store.tab?.rel {
                     FileTab(store: store, rel: rel)
                 }
-            // A canvas, a base, the graph: each gets its view in its phase (A8 to A10 of
+            case .base?:
+                if let rel = store.tab?.rel {
+                    BasePage(store: store, rel: rel)
+                        // (another base, or the one of that path in another vault)
+                        .id([store.vault?.dir ?? "", rel])
+                }
+            // A canvas, the graph: each gets its view in its phase (A9, A10 of
             // IPHONEPLAN.md), and its name until then.
             default:
                 ContentUnavailableView(store.tab?.title ?? "", systemImage: "doc.richtext")

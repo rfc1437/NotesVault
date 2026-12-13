@@ -325,6 +325,9 @@ final class GitTests: XCTestCase {
         text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
         text.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count) + "settled\n")
         // (the tap may have put the cursor before the last line end)
+        // (what was typed arrives key by key: the text is asked for once all of it is there)
+        let settled = app.textViews.matching(NSPredicate(format: "identifier == 'note-text' AND value BEGINSWITH 'settled'")).firstMatch
+        XCTAssertTrue(settled.waitForExistence(timeout: 30), "\(text.value ?? "")")
         XCTAssertEqual((text.value as? String)?.trimmingCharacters(in: .newlines), "settled")
         openGit(app)
         tapIn(app, "git-resolve-Welcome.md")

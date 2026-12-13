@@ -812,7 +812,38 @@ settled:
   pinch (two taps zoom).
 
 **A8. Bases.** The five layouts, the toolbar as menus and sheets, cell editing, undo,
-embedded bases, new base, insert base.
+embedded bases, new base, insert base. Done. What it settled:
+
+- *One view draws a base* (`BaseRows`, `apple/Sources/App/Bases.swift`): in its tab
+  (`BasePage`, with the bar) and inside a note (`BaseInNote`, without). It draws
+  `BaseView` and says `BaseOp`; nothing of a base is decided in Swift.
+- *Every layout is a `List`*, not a lazy stack or grid in a scroll view (the hang of A2):
+  a table is one list as wide as all its columns inside a sideways scroll view, under its
+  headings; cards are list rows of as many cards as fit; a kanban is a list for each
+  column in a sideways scroll view; the map is MapKit. The cost: a table row in sight
+  makes all its cells, also those out of sight sideways, and all columns are equally wide.
+- *The core is asked off the main actor* (`NotesApp.base` in a detached task, again with
+  every `Workspace.stamp`; the task of a tab that is gone is cancelled and what it brings
+  dropped). What is done goes one after the other through `Workspace.base`, then
+  everything is asked again.
+- *A cell* is edited by the core's editor: `Edit` opens it and says the text, a form shows
+  it, **Save** says `EditText` and `Commit`, anything else `Cancel`, which changes
+  nothing. In a table only: the core closes an editor of any other layout
+  (`Shown::settle`), so cards, a list and a kanban offer none.
+- *Inside a note* a base has a height of its own (a table of a few rows of one line: all of them, not
+  scrolling, so a swipe moves the note; else 360 points with its own scrolling; a map as high as the
+  view says, 400 at most). `![[x.base#View]]` names the view.
+- *Added to the layer:* the rows of the palette while a readable base is shown
+  (`PaletteAct::Base` with the `BaseOp` to do; `Ask::BaseFilter`, `BaseSort`,
+  `BaseProperties`, `BaseSettings`, `BaseExport`, `BaseExportMarkdown`), and `BaseOp::Cancel`. Words the core
+  had not: "Add view", "All views", "This view", "Dismiss", "Export Markdown", "Filter",
+  "Sort", "Group", "Move to".
+- *A picker in a form of the bar* is a menu: as a list of its own (`.navigationLink`) it
+  closed the whole form, on an iPhone when a property of a filter was chosen, on an iPad
+  when the list was opened.
+- *Not there:* IPHONEGAP.md, Bases (A8).
+- *Tests:* `BaseTests`. The map is drawn by the system and loads Apple's tiles where the
+  simulator has a network; the test asks only that it is there.
 
 **A9. Canvas.** Pan, zoom, select, drag, resize, edit, connect, colours, groups, file and
 link cards, new canvas; Pencil and pointer on iPad.
@@ -872,6 +903,11 @@ show. The list, added to by the phases before:
   (AirDrop, Mail, Save to Files), Quick Look of a workbook and a document, a large
   picture and a long PDF zoomed and scrolled, a sound heard and its slider, a table of
   many columns at the largest text sizes, VoiceOver over the table and the player;
+- bases (A8): a base of some thousand notes and of many columns scrolled in each layout;
+  the bar and the forms at the largest text sizes; VoiceOver over the cells of a table,
+  the cards and the forms; the map with its markers and a marker tapped; a cover that is a
+  picture of the vault and one of the web; the date picker of a cell; the exported file in
+  the share sheet's targets; a base inside a long note scrolled by hand;
 - Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
 - the text of an SVG is drawn: the app may read the fonts in `/System/Library/Fonts` (N5);

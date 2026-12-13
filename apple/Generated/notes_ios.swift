@@ -8659,6 +8659,28 @@ public enum Ask: Equatable, Hashable {
      * all of the text file shown, not its first megabytes (`NotesApp::text_file`, `whole`)
      */
     case loadWhole
+    /**
+     * the filters of the base shown (`BaseSetup::filter_all`, `filter_view`, `BaseOp::Filter`)
+     */
+    case baseFilter
+    /**
+     * what the view shown of the base is sorted and grouped by (`BaseSetup::sort`, `group`)
+     */
+    case baseSort
+    /**
+     * the properties the view shown of the base shows, and their order (`BaseView::columns`)
+     */
+    case baseProperties
+    /**
+     * the name, the layout and the options of the view shown of the base (`BaseOptions`)
+     */
+    case baseSettings
+    /**
+     * the rows of the base shown as CSV, as a Markdown table, for the share sheet
+     * (`NotesApp::base_export`)
+     */
+    case baseExport
+    case baseExportMarkdown
 
 
 
@@ -8733,6 +8755,18 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         case 26: return .quickLook
         
         case 27: return .loadWhole
+        
+        case 28: return .baseFilter
+        
+        case 29: return .baseSort
+        
+        case 30: return .baseProperties
+        
+        case 31: return .baseSettings
+        
+        case 32: return .baseExport
+        
+        case 33: return .baseExportMarkdown
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8848,6 +8882,30 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .loadWhole:
             writeInt(&buf, Int32(27))
+        
+        
+        case .baseFilter:
+            writeInt(&buf, Int32(28))
+        
+        
+        case .baseSort:
+            writeInt(&buf, Int32(29))
+        
+        
+        case .baseProperties:
+            writeInt(&buf, Int32(30))
+        
+        
+        case .baseSettings:
+            writeInt(&buf, Int32(31))
+        
+        
+        case .baseExport:
+            writeInt(&buf, Int32(32))
+        
+        
+        case .baseExportMarkdown:
+            writeInt(&buf, Int32(33))
         
         }
     }
@@ -9640,6 +9698,11 @@ public enum BaseOp: Equatable, Hashable {
      */
     case commit
     /**
+     * The editor is left, and what was typed is let go of: no note is changed, nothing
+     * is kept as a draft and nothing is there to take back.
+     */
+    case cancel
+    /**
      * Tick the checkbox in a cell, or untick it.
      */
     case check(group: UInt32, row: UInt32, column: UInt32
@@ -9795,21 +9858,23 @@ public struct FfiConverterTypeBaseOp: FfiConverterRustBuffer {
         
         case 36: return .commit
         
-        case 37: return .check(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), column: try FfiConverterUInt32.read(from: &buf)
+        case 37: return .cancel
+        
+        case 38: return .check(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), column: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 38: return .dismissDraft
+        case 39: return .dismissDraft
         
-        case 39: return .undo(redo: try FfiConverterBool.read(from: &buf)
+        case 40: return .undo(redo: try FfiConverterBool.read(from: &buf)
         )
         
-        case 40: return .moveCard(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterString.read(from: &buf)
+        case 41: return .moveCard(group: try FfiConverterUInt32.read(from: &buf), row: try FfiConverterUInt32.read(from: &buf), to: try FfiConverterString.read(from: &buf)
         )
         
-        case 41: return .newCard(column: try FfiConverterString.read(from: &buf)
+        case 42: return .newCard(column: try FfiConverterString.read(from: &buf)
         )
         
-        case 42: return .newNote
+        case 43: return .newNote
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10012,36 +10077,40 @@ public struct FfiConverterTypeBaseOp: FfiConverterRustBuffer {
             writeInt(&buf, Int32(36))
         
         
-        case let .check(group,row,column):
+        case .cancel:
             writeInt(&buf, Int32(37))
+        
+        
+        case let .check(group,row,column):
+            writeInt(&buf, Int32(38))
             FfiConverterUInt32.write(group, into: &buf)
             FfiConverterUInt32.write(row, into: &buf)
             FfiConverterUInt32.write(column, into: &buf)
             
         
         case .dismissDraft:
-            writeInt(&buf, Int32(38))
+            writeInt(&buf, Int32(39))
         
         
         case let .undo(redo):
-            writeInt(&buf, Int32(39))
+            writeInt(&buf, Int32(40))
             FfiConverterBool.write(redo, into: &buf)
             
         
         case let .moveCard(group,row,to):
-            writeInt(&buf, Int32(40))
+            writeInt(&buf, Int32(41))
             FfiConverterUInt32.write(group, into: &buf)
             FfiConverterUInt32.write(row, into: &buf)
             FfiConverterString.write(to, into: &buf)
             
         
         case let .newCard(column):
-            writeInt(&buf, Int32(41))
+            writeInt(&buf, Int32(42))
             FfiConverterString.write(column, into: &buf)
             
         
         case .newNote:
-            writeInt(&buf, Int32(42))
+            writeInt(&buf, Int32(43))
         
         }
     }
@@ -14383,6 +14452,11 @@ public enum PaletteAct: Equatable, Hashable {
      */
     case edit(act: EditAct
     )
+    /**
+     * this is done to the base shown (`NotesApp::base_do`)
+     */
+    case base(op: BaseOp
+    )
 
 
 
@@ -14413,6 +14487,9 @@ public struct FfiConverterTypePaletteAct: FfiConverterRustBuffer {
         case 3: return .edit(act: try FfiConverterTypeEditAct.read(from: &buf)
         )
         
+        case 4: return .base(op: try FfiConverterTypeBaseOp.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -14434,6 +14511,11 @@ public struct FfiConverterTypePaletteAct: FfiConverterRustBuffer {
         case let .edit(act):
             writeInt(&buf, Int32(3))
             FfiConverterTypeEditAct.write(act, into: &buf)
+            
+        
+        case let .base(op):
+            writeInt(&buf, Int32(4))
+            FfiConverterTypeBaseOp.write(op, into: &buf)
             
         }
     }

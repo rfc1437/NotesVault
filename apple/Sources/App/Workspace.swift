@@ -139,6 +139,12 @@ final class Workspace {
     /// the text file that is shown whole, not its first megabytes alone: in this tab of
     /// this vault (`shownIn`), so no other file of its name is, and none in a tab made later
     var whole: [String]?
+    /// the rows of a base written for the share sheet: removed when the sheet is gone
+    @ObservationIgnored var exported: String?
+    /// the form of the bar of the base shown that is over it (`BasePage`)
+    var basePanel: BasePanel?
+    /// what is being done to a base: the next thing waits for it (`base`)
+    @ObservationIgnored var basing: Task<Void, Never>?
     /// the photo picker and the document picker are shown, for an attachment
     var picking = false
     var importing = false
@@ -210,6 +216,10 @@ final class Workspace {
             } else {
                 self?.importing = true
             }
+        }
+        editor.inserts = { [weak self] in
+            guard let self else { return }
+            run(.insertBase(at: cursorLine))
         }
         refresh()
         // (the app starts where it was left: in the file its tab shows)
@@ -387,6 +397,10 @@ final class Workspace {
     func dismissed() {
         let then = after
         after = nil
+        if let exported {
+            try? FileManager.default.removeItem(atPath: exported)
+            self.exported = nil
+        }
         then?()
     }
 
@@ -399,6 +413,10 @@ final class Workspace {
                 column = .detail
             case .edit(let act):
                 editor.run(act)
+            case .base(let op):
+                if let rel = tab?.rel, tab?.kind == .base {
+                    base(rel, [op])
+                }
             case .ask(let ask):
                 let rel = tab?.rel
                 switch ask {
@@ -421,6 +439,12 @@ final class Workspace {
                 case .share: share()
                 case .quickLook: quickLook()
                 case .loadWhole: whole = shownIn
+                case .baseFilter: basePanel = .filter
+                case .baseSort: basePanel = .sort
+                case .baseProperties: basePanel = .properties
+                case .baseSettings: basePanel = .settings
+                case .baseExport: exportBase(markdown: false)
+                case .baseExportMarkdown: exportBase(markdown: true)
                 case .gitHistory:
                     if let rel {
                         sheet = .history(rel)

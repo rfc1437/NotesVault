@@ -493,7 +493,7 @@ fn every_git_command_is_the_cores() {
     let rows = run.app.palette("Git:".into());
     let listed = |name: &str| rows.iter().find(|row| row.name == name).and_then(|row| match &row.act {
         PaletteAct::Run { command } => Some(command.clone()),
-        PaletteAct::Ask { .. } | PaletteAct::Edit { .. } => None,
+        PaletteAct::Ask { .. } | PaletteAct::Edit { .. } | PaletteAct::Base { .. } => None,
     });
     assert_eq!(listed("Git: Fetch"), Some(Command::GitFetch));
     assert_eq!(listed("Git: Mark file resolved (keep conflict markers)"), Some(Command::GitResolve { rel: None, anyway: true }));

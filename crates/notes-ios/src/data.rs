@@ -4,12 +4,14 @@
 //! hand. A file is named by its path in the vault with `/` between the folders
 //! (`paths::rel_str`), a line by its number from 0, a place in a text in UTF-16 units
 //! (`crate::offsets`).
+use crate::base::{BaseLayout, BaseOp};
 use crate::command::{Command, Mode, PropertyKind};
 use crate::content::FileKind;
 use crate::edit::{EditAct, EditMenu};
 use crate::git::GitKind;
 use crate::offsets::{line_starts, unit_of};
 use crate::thread::Host;
+use notes_core::bases::shown::LAYOUTS;
 use notes_core::command::{self, Pool as CorePool};
 use notes_core::i18n;
 use notes_core::md::{self, doc};
@@ -185,6 +187,18 @@ pub enum Ask {
     QuickLook,
     /// all of the text file shown, not its first megabytes (`NotesApp::text_file`, `whole`)
     LoadWhole,
+    /// the filters of the base shown (`BaseSetup::filter_all`, `filter_view`, `BaseOp::Filter`)
+    BaseFilter,
+    /// what the view shown of the base is sorted and grouped by (`BaseSetup::sort`, `group`)
+    BaseSort,
+    /// the properties the view shown of the base shows, and their order (`BaseView::columns`)
+    BaseProperties,
+    /// the name, the layout and the options of the view shown of the base (`BaseOptions`)
+    BaseSettings,
+    /// the rows of the base shown as CSV, as a Markdown table, for the share sheet
+    /// (`NotesApp::base_export`)
+    BaseExport,
+    BaseExportMarkdown,
 }
 
 /// What taking a row of the palette does.
@@ -196,6 +210,8 @@ pub enum PaletteAct {
     Ask { ask: Ask },
     /// the editor of the note shown does this (`crate::edit::edit_commands`)
     Edit { act: EditAct },
+    /// this is done to the base shown (`NotesApp::base_do`)
+    Base { op: BaseOp },
 }
 
 /// A command as the palette lists it: its name in the language of the interface, and what
@@ -274,6 +290,32 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
                 (name, String::new(), PaletteAct::Edit { act: c.act })
             }));
         }
+    }
+    // a base that can be read: what its bar does and shows, as the bar names it
+    if let Some(Tab::Base(rel)) = ws.tabs.get(ws.active).map(|t| &t.tab)
+        && host.docs.bases.get(rel).is_some_and(|(base, _)| base.error.is_none())
+        && !crate::canvas::unreadable(host, rel)
+    {
+        let tr = i18n::tr;
+        let mut rows = vec![
+            (tr("Undo").to_string(), PaletteAct::Base { op: BaseOp::Undo { redo: false } }),
+            (tr("Redo").to_string(), PaletteAct::Base { op: BaseOp::Undo { redo: true } }),
+            (tr("New note").to_string(), PaletteAct::Base { op: BaseOp::NewNote }),
+            (tr("Search…").to_string(), PaletteAct::Base { op: BaseOp::Search { text: Some(String::new()) } }),
+            (tr("Delete view").to_string(), PaletteAct::Base { op: BaseOp::DeleteView }),
+            (tr("Filter").to_string(), ask(Ask::BaseFilter)),
+            (tr("Sort").to_string(), ask(Ask::BaseSort)),
+            (tr("Group by").to_string(), ask(Ask::BaseSort)),
+            (tr("Properties").to_string(), ask(Ask::BaseProperties)),
+            (tr("View settings").to_string(), ask(Ask::BaseSettings)),
+            (tr("Export CSV").to_string(), ask(Ask::BaseExport)),
+            (tr("Export Markdown").to_string(), ask(Ask::BaseExportMarkdown)),
+        ];
+        for (layout, (_, name)) in [BaseLayout::Table, BaseLayout::Cards, BaseLayout::List, BaseLayout::Kanban, BaseLayout::Map].into_iter().zip(LAYOUTS) {
+            rows.push((format!("{}: {}", tr("Layout"), tr(name)), PaletteAct::Base { op: BaseOp::Layout { layout } }));
+            rows.push((format!("{}: {}", tr("Add view"), tr(name)), PaletteAct::Base { op: BaseOp::AddView { layout } }));
+        }
+        more.extend(rows.into_iter().map(|(name, act)| (format!("Bases: {name}"), String::new(), act)));
     }
     entries.extend(own.into_iter().map(|(name, act)| (name, String::new(), act)));
     more.extend(command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))));

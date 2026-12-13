@@ -752,6 +752,9 @@ pub enum BaseOp {
     EditText { text: String },
     /// The editor is left: what was typed is set where it differs from what the cell had.
     Commit,
+    /// The editor is left, and what was typed is let go of: no note is changed, nothing
+    /// is kept as a draft and nothing is there to take back.
+    Cancel,
     /// Tick the checkbox in a cell, or untick it.
     Check { group: u32, row: u32, column: u32 },
     /// What was typed into a cell that is gone is let go of (`BaseView::draft`).
@@ -829,6 +832,7 @@ impl BaseOp {
             | BaseOp::Edit { .. }
             | BaseOp::EditText { .. }
             | BaseOp::Commit
+            | BaseOp::Cancel
             | BaseOp::Check { .. }
             | BaseOp::DismissDraft
             | BaseOp::Undo { .. }
@@ -908,6 +912,7 @@ pub(crate) fn apply(host: &mut Host, rel: &Path, op: BaseOp) -> Option<String> {
                     shown.check(&cells, at(row, column), &mut out);
                 }
             }
+            BaseOp::Cancel => shown.edit = None,
             BaseOp::DismissDraft => shown.draft = None,
             BaseOp::Undo { redo } => {
                 if shown.edit.is_none() {

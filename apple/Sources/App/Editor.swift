@@ -208,6 +208,8 @@ final class Editor: NSObject, UITextViewDelegate, NSTextStorageDelegate {
     /// Insert Attachment and Insert Photo of the bar: the picker for a file, or (true)
     /// for a picture of the photo library
     @ObservationIgnored var picks: ((Bool) -> Void)?
+    /// a new base is put into the note, at the cursor (`Command.insertBase`)
+    @ObservationIgnored var inserts: (() -> Void)?
 
     /// A text longer than this (in UTF-16 units) is marked anew a moment after the last
     /// keystroke, not after each.

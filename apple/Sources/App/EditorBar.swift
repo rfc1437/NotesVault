@@ -63,6 +63,7 @@ struct EditorBar: View {
             if menu == .insert {
                 Button(tr("Insert Attachment…")) { editor.picks?(false) }
                 Button(tr("Insert Photo…")) { editor.picks?(true) }
+                Button(tr("Bases: Insert new base")) { editor.inserts?() }
             }
         }
         .frame(minHeight: 40)

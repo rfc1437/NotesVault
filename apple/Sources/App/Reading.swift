@@ -257,9 +257,9 @@ struct BlockView: View {
             .accessibilityIdentifier(id("properties"))
         case .code(let lang, let text):
             code(lang, text)
-        // (a base inside a note is shown with A8 of IPHONEPLAN.md: its source until then)
         case .base(let source):
-            code("base", source)
+            BaseInNote(store: store, note: rel, source: source, tap: tap)
+                .accessibilityIdentifier(id("base"))
         case .mermaid(let source):
             MermaidView(source: source)
                 .accessibilityIdentifier(id("mermaid"))
@@ -293,7 +293,7 @@ struct BlockView: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(id("footnote"))
         case .embed(let target, let shows, let file, let kind, let fragment, let width):
-            EmbedView(store: store, target: target, shows: shows, rel: file, kind: kind, fragment: fragment, width: width, inner: inner)
+            EmbedView(store: store, note: rel, target: target, shows: shows, rel: file, kind: kind, fragment: fragment, width: width, inner: inner)
                 .accessibilityIdentifier(id("embed"))
         case .table(let rows):
             ScrollView(.horizontal) {
@@ -416,10 +416,12 @@ struct BlockView: View {
     }
 }
 
-/// What an embed shows: a picture, the first page of a PDF, a sound, a note in place; any
-/// other file as its name, to open in its tab (`FileTab`; a base with A8 of IPHONEPLAN.md).
+/// What an embed shows: a picture, the first page of a PDF, a sound, a note or a base in
+/// place; any other file as its name, to open in its tab (`FileTab`).
 struct EmbedView: View {
     let store: Workspace
+    /// the note the embed is in
+    let note: String
     let target: String
     let shows: Embedded
     let rel: String?
@@ -445,6 +447,9 @@ struct EmbedView: View {
             } else {
                 missing
             }
+        // (the view the embed names behind `#`, else its first)
+        case (.base, let rel?):
+            BaseInNote(store: store, note: note, file: rel, named: fragment)
         case (.note, let rel?) where !inner:
             NoteInPlace(store: store, rel: rel, target: target, fragment: fragment)
         case (.missing, _), (_, nil):
