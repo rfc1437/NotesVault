@@ -213,16 +213,197 @@ fn every_canvas_operation_is_the_cores() {
         CanvasOp::EndLink { .. } => 11,
         CanvasOp::Connect { .. } => 12,
         CanvasOp::DeleteArrow { .. } => 13,
+        CanvasOp::Undo { .. } => 14,
     };
-    let mut seen = [false; 14];
+    let mut seen = [false; 15];
     for (op, core) in walked {
         seen[place(&op)] = true;
         assert_eq!(op.clone().into_core(), Some(core), "{op:?}");
     }
-    assert_eq!(seen, [true; 14]);
+    // (the one that is the app's own, and no change of the core's: `a_canvas_takes_its_changes_back`)
+    let undo = CanvasOp::Undo { redo: false };
+    seen[place(&undo)] = true;
+    assert_eq!(undo.into_core(), None);
+    assert_eq!(seen, [true; 15]);
     // a number that is none is no change, and an arrow let go there is let go nowhere
     assert_eq!(CanvasOp::Resize { card: 0, by: pt(f32::INFINITY, 0.0) }.into_core(), None);
     assert_eq!(CanvasOp::EndLink { at: Some(pt(f32::NAN, 0.0)) }.into_core(), Some(BoardOp::EndLink(None)));
+}
+
+/// A change of a canvas is taken back and made again, each in the file after the save;
+/// what is typed into one card is one change, and what selects is none.
+#[test]
+fn a_canvas_takes_its_changes_back() {
+    let run = Run::start("canvas-undo", &[("Board.canvas", BOARD)]);
+    run.open("Board.canvas");
+    let act = |op: CanvasOp| run.app.canvas_do("Board.canvas".into(), op);
+    let shown = || run.app.canvas("Board.canvas".into(), 1.0).unwrap();
+    let steps = || (shown().can_undo, shown().can_redo);
+    let undo = |redo| act(CanvasOp::Undo { redo });
+    // nothing to take back: nothing is written
+    undo(false);
+    undo(true);
+    act(CanvasOp::Select { id: Some("a".into()) });
+    act(CanvasOp::Move { card: 1, by: pt(0.0, 0.0) });
+    assert_eq!(steps(), (false, false));
+    run.app.background();
+    assert_eq!(run.file("Board.canvas"), BOARD);
+
+    act(CanvasOp::Move { card: 1, by: pt(10.0, -5.5) });
+    act(CanvasOp::Edit { id: "a".into() });
+    for text in ["# Eins z", "# Eins zw", "# Eins zwei"] {
+        act(CanvasOp::Text { card: 1, text: text.into(), needs: 60.0 });
+    }
+    act(CanvasOp::Delete { id: "c".into() });
+    assert_eq!((shown().cards.len(), shown().arrows.len(), steps()), (3, 1, (true, false)));
+    // the card is back with its arrow, then the text as it was before it was typed into, then the place
+    undo(false);
+    assert_eq!((shown().cards.len(), shown().arrows.len(), steps()), (4, 2, (true, true)));
+    assert_eq!(shown().cards[1].card, Card::Text { text: "# Eins zwei".into() });
+    undo(false);
+    assert_eq!((&shown().cards[1].card, shown().cards[1].frame.x, shown().editing), (&Card::Text { text: "# Eins".into() }, 10.0, None));
+    run.app.background();
+    assert_eq!(run.file("Board.canvas"), board_written(vec![BoardOp::Move { card: 1, by: [10.0, -5.5] }], &[]));
+    undo(false);
+    assert_eq!((shown().cards[1].frame.x, steps()), (0.0, (false, true)));
+    undo(true);
+    undo(true);
+    assert_eq!((&shown().cards[1].card, shown().cards[1].frame.x, steps()), (&Card::Text { text: "# Eins zwei".into() }, 10.0, (true, true)));
+    // another change: what was taken back cannot be made again
+    act(CanvasOp::Color { card: 1, color: None });
+    assert_eq!(steps(), (true, false));
+    undo(true);
+    assert_eq!(shown().cards.len(), 4);
+    run.app.background();
+    let ops = vec![BoardOp::Move { card: 1, by: [10.0, -5.5] }, BoardOp::Text { card: 1, text: "# Eins zwei".into(), needs: 60.0 }, BoardOp::Color { card: 1, color: None }];
+    assert_eq!(run.file("Board.canvas"), board_written(ops, &[]));
+    // a card that is made and taken back is not selected any more; the file taken as another wrote it has no steps
+    let made = act(CanvasOp::Add { card: Card::Link { url: "https://example.org/x".into() }, center: pt(0.0, 0.0) });
+    assert_eq!(shown().selected, made);
+    undo(false);
+    assert_eq!((shown().selected, shown().cards.len()), (None, 4));
+    run.app.background();
+    fs::write(run.root.join("Documents/Vault/Board.canvas"), BOARD).unwrap();
+    // (written here a moment ago and now by another: the user says which, and takes the file's)
+    run.app.run(Command::Reload);
+    assert_eq!(steps(), (true, true));
+    run.app.answer_conflict("Board.canvas".into(), true);
+    assert_eq!((steps(), shown().cards[1].frame.x), ((false, false), 0.0));
+    run.end();
+}
+
+/// What is typed into a card in two goes is two changes to take back; only the card that
+/// is edited takes text; a canvas read again from its file ends the edit, and one whose
+/// card follows a renamed note forgets its steps (they would bring the old path back).
+#[test]
+fn the_text_of_a_card_is_the_edited_cards_alone() {
+    let run = Run::start("canvas-typing", &[("Board.canvas", BOARD), ("Plan.md", "plan\n")]);
+    run.open("Board.canvas");
+    let act = |op: CanvasOp| run.app.canvas_do("Board.canvas".into(), op);
+    let shown = || run.app.canvas("Board.canvas".into(), 1.0).unwrap();
+    let text = |t: &str| CanvasOp::Text { card: 1, text: t.into(), needs: 60.0 };
+    let held = || shown().cards[1].card.clone();
+    // not edited: nothing is taken, of this card or another
+    act(text("lost"));
+    act(CanvasOp::Edit { id: "a".into() });
+    act(CanvasOp::Text { card: 3, text: "lost".into(), needs: 60.0 });
+    assert_eq!((held(), shown().can_undo), (Card::Text { text: "# Eins".into() }, false));
+    // two goes at the same card
+    act(text("# Eins a"));
+    act(text("# Eins ab"));
+    act(CanvasOp::EndEdit);
+    act(CanvasOp::Edit { id: "a".into() });
+    act(text("# Eins abc"));
+    act(text("# Eins abcd"));
+    act(CanvasOp::Undo { redo: false });
+    assert_eq!(held(), Card::Text { text: "# Eins ab".into() });
+    act(CanvasOp::Undo { redo: false });
+    assert_eq!((held(), shown().can_undo), (Card::Text { text: "# Eins".into() }, false));
+    // a note a card shows is renamed: the card follows, and no step brings the old path back
+    act(CanvasOp::Move { card: 1, by: pt(5.0, 5.0) });
+    assert!(shown().can_undo);
+    run.app.run(Command::Rename { rel: "Plan.md".into(), name: "Vorhaben".into() });
+    assert_eq!((&shown().cards[2].card, shown().can_undo, shown().can_redo), (&Card::File { file: "Vorhaben.md".into(), subpath: "#Goals".into() }, false, false));
+    // the file is read again while a card is edited: the edit is over, and what its editor types next is not taken
+    run.app.background();
+    act(CanvasOp::Edit { id: "a".into() });
+    fs::write(run.root.join("Documents/Vault/Board.canvas"), BOARD).unwrap();
+    run.app.run(Command::Reload);
+    run.app.answer_conflict("Board.canvas".into(), true);
+    assert_eq!((shown().editing, shown().selected), (None, None));
+    act(text("stale"));
+    assert_eq!(held(), Card::Text { text: "# Eins".into() });
+    run.app.background();
+    assert_eq!(run.file("Board.canvas"), BOARD);
+    run.end();
+}
+
+/// The heads of an arrow are the file's: one where it arrives unless it says none, one
+/// where it starts where it says so. A card is no smaller than the core makes it.
+#[test]
+fn the_ends_of_an_arrow_are_the_files() {
+    let board = r##"{"nodes":[{"id":"a","type":"text","x":0,"y":0,"width":200,"height":60,"text":"a"},{"id":"b","type":"text","x":400,"y":0,"width":200,"height":60,"text":"b"}],"edges":[{"id":"plain","fromNode":"a","toNode":"b"},{"id":"none","fromNode":"a","toNode":"b","toEnd":"none"},{"id":"both","fromNode":"a","toNode":"b","fromEnd":"arrow","toEnd":"arrow"},{"id":"back","fromNode":"a","toNode":"b","fromEnd":"arrow","toEnd":"none"}]}"##;
+    let run = Run::start("canvas-ends", &[("Board.canvas", board)]);
+    run.open("Board.canvas");
+    let c = run.app.canvas("Board.canvas".into(), 1.0).unwrap();
+    assert_eq!(c.arrows.iter().map(|a| (a.id.as_str(), a.from_end, a.to_end)).collect::<Vec<_>>(), [("plain", false, true), ("none", false, false), ("both", true, true), ("back", true, false)]);
+    let least = canvas_min_size();
+    run.app.canvas_do("Board.canvas".into(), CanvasOp::Resize { card: 0, by: pt(-1000.0, -1000.0) });
+    let small = run.app.canvas("Board.canvas".into(), 1.0).unwrap().cards[0].frame;
+    assert_eq!((small.width, small.height), (least.x, least.y));
+    run.end();
+}
+
+/// A card comes with what it shows: the Markdown of a text card and the note of a file
+/// card as blocks, the kind of the file that is there, and a name for all of them.
+#[test]
+fn the_cards_of_a_canvas_come_with_what_they_show() {
+    let board = r##"{"nodes":[{"id":"t","type":"text","x":0,"y":0,"width":200,"height":60,"text":"# Eins\n\nzu [[Plan]]"},{"id":"n","type":"file","x":300,"y":0,"width":200,"height":100,"file":"Plan.md","subpath":"#Goals"},{"id":"p","type":"file","x":600,"y":0,"width":200,"height":100,"file":"pic.png"},{"id":"m","type":"file","x":900,"y":0,"width":200,"height":100,"file":"Gone.md"},{"id":"o","type":"file","x":1200,"y":0,"width":200,"height":100,"file":"../Outside.md"},{"id":"l","type":"link","x":0,"y":300,"width":200,"height":100,"url":"https://example.org"},{"id":"g","type":"group","x":-20,"y":-40,"width":900,"height":500,"label":"Pläne"}],"edges":[]}"##;
+    let run = Run::start("canvas-cards", &[("Board.canvas", board), ("Plan.md", "intro
+
+# Goals
+
+first goal
+
+# Later
+
+later
+"), ("pic.png", "no picture")]);
+    fs::write(run.root.join("Documents/Outside.md"), "outside
+").unwrap();
+    run.open("Board.canvas");
+    let c = run.app.canvas("Board.canvas".into(), 1.0).unwrap();
+    assert_eq!(c.cards.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["Eins", "Plan", "pic", "Gone", "Outside", "https://example.org", "Pläne"]);
+    assert_eq!(c.cards.iter().map(|k| k.shows).collect::<Vec<_>>(), [None, Some(FileKind::Note), Some(FileKind::Picture), None, None, None, None]);
+    let kinds = |k: &CanvasCard| k.blocks.iter().map(|b| std::mem::discriminant(&b.kind)).collect::<Vec<_>>();
+    let heading = std::mem::discriminant(&BlockKind::Heading { level: 1, spans: vec![] });
+    assert_eq!(kinds(&c.cards[0]).first(), Some(&heading));
+    assert!(c.cards[0].blocks.len() > 1);
+    // (the section the card names alone: one heading, not the two of the note)
+    assert_eq!((kinds(&c.cards[1]).first(), kinds(&c.cards[1]).iter().filter(|k| **k == heading).count()), (Some(&heading), 1));
+    assert!(c.cards[2..].iter().all(|k| k.blocks.is_empty()));
+    // the colors a card is given by name are the six the core draws
+    let colors = canvas_colors();
+    assert_eq!((colors.len(), colors[0], colors[5]), (6, Rgb { r: 0xe9, g: 0x31, b: 0x47 }, Rgb { r: 0x78, g: 0x52, b: 0xee }));
+    run.end();
+}
+
+/// While a canvas is shown the palette has what its bar does. No other tab has them.
+#[test]
+fn the_palette_has_what_the_bar_of_a_canvas_does() {
+    let run = Run::start("canvas-palette", &[("Board.canvas", BOARD), ("Bad.canvas", "{ no canvas"), ("Note.md", "n\n")]);
+    let own = |name: &str| run.app.palette(name.into()).into_iter().find(|row| row.name == name).map(|row| row.act);
+    let act = |act| Some(PaletteAct::Canvas { act });
+    run.open("Note.md");
+    assert_eq!((own("Canvas: Add card"), own("Canvas: Undo")), (None, None));
+    run.open("Board.canvas");
+    assert_eq!((own("Canvas: Add card"), own("Canvas: Add note"), own("Canvas: Add link"), own("Canvas: Add group")), (act(CanvasAct::AddCard), act(CanvasAct::AddNote), act(CanvasAct::AddLink), act(CanvasAct::AddGroup)));
+    assert_eq!((own("Canvas: Undo"), own("Canvas: Redo"), own("Canvas: Zoom in"), own("Canvas: Zoom out"), own("Canvas: Zoom to fit")), (act(CanvasAct::Undo), act(CanvasAct::Redo), act(CanvasAct::ZoomIn), act(CanvasAct::ZoomOut), act(CanvasAct::ZoomToFit)));
+    assert_eq!((own("Canvas: Edit"), own("Canvas: Connect"), own("Canvas: Remove connections"), own("Canvas: Delete")), (act(CanvasAct::Edit), act(CanvasAct::Connect), act(CanvasAct::Disconnect), act(CanvasAct::Delete)));
+    assert_eq!((own("Canvas: Color 6"), own("Canvas: Remove color")), (act(CanvasAct::Color { color: Some("6".into()) }), act(CanvasAct::Color { color: None })));
+    run.open("Bad.canvas");
+    assert_eq!((own("Canvas: Add card"), own("Canvas: Undo")), (None, None));
+    run.end();
 }
 
 /// A canvas that changed on disk is read again where it is open, and one that is gone
@@ -261,7 +442,7 @@ fn an_unreadable_canvas_is_not_shown_and_not_changed() {
     let run = Run::start("canvas-unreadable", &[("Bad.canvas", "{ no canvas"), ("Board.canvas", BOARD), ("Plan.md", "plan\n")]);
     let file = |name: &str| run.root.join("Documents/Vault").join(name);
     let add = || CanvasOp::Add { card: Card::Text { text: "lost".into() }, center: pt(0.0, 0.0) };
-    let none = CanvasView { cards: vec![], arrows: vec![], selected: None, editing: None, linking: None, bounds: None, unreadable: true };
+    let none = CanvasView { cards: vec![], arrows: vec![], selected: None, editing: None, linking: None, bounds: None, can_undo: false, can_redo: false, unreadable: true };
     run.open("Bad.canvas");
     assert_eq!(run.app.canvas("Bad.canvas".into(), 1.0).as_ref(), Some(&none));
     assert_eq!(run.app.canvas_do("Bad.canvas".into(), add()), None);

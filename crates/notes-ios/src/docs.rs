@@ -15,10 +15,95 @@ use notes_core::paths::rekey;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// How many changes of a canvas are kept to be taken back.
+const STEPS: usize = 100;
+
+/// An open canvas: its board (which it stands in for), and what its document was before
+/// each of the last changes, to take them back (the window has no undo of a canvas; a
+/// finger slips more easily than a pointer).
+#[derive(Default)]
+pub(crate) struct Canvas {
+    board: Board,
+    past: Vec<Doc>,
+    undone: Vec<Doc>,
+    /// the card whose text the last change set: what is typed on is one step with it
+    typing: Option<usize>,
+}
+
+impl From<Board> for Canvas {
+    fn from(board: Board) -> Self {
+        Canvas { board, ..Default::default() }
+    }
+}
+
+impl std::ops::Deref for Canvas {
+    type Target = Board;
+    fn deref(&self) -> &Board {
+        &self.board
+    }
+}
+
+impl std::ops::DerefMut for Canvas {
+    fn deref_mut(&mut self) -> &mut Board {
+        &mut self.board
+    }
+}
+
+impl Canvas {
+    /// The document was `before` and is another now: that is a step to take back, unless
+    /// it goes on typing into the card `typing`. What was taken back is gone with it.
+    pub fn changed(&mut self, before: Doc, typing: Option<usize>) {
+        if typing.is_none() || typing != self.typing {
+            self.past.push(before);
+            if self.past.len() > STEPS {
+                self.past.remove(0);
+            }
+        }
+        self.typing = typing;
+        self.undone.clear();
+    }
+
+    /// Whether there is a change to take back, and one to make again.
+    pub fn steps(&self) -> (bool, bool) {
+        (!self.past.is_empty(), !self.undone.is_empty())
+    }
+
+    /// Take the last change back, or make the one taken back last again (`redo`). Whether
+    /// there was one. Nothing is edited after it, and a card that is gone is not selected.
+    pub fn undo(&mut self, redo: bool) -> bool {
+        let (from, to) = if redo { (&mut self.undone, &mut self.past) } else { (&mut self.past, &mut self.undone) };
+        let Some(doc) = from.pop() else { return false };
+        to.push(std::mem::replace(&mut self.board.doc, doc));
+        self.typing = None;
+        self.board.editing = None;
+        self.board.linking = None;
+        if !self.board.doc.nodes.iter().any(|n| Some(&n.id) == self.board.sel.as_ref()) {
+            self.board.sel = None;
+        }
+        self.board.dirty = true;
+        true
+    }
+
+    /// What is typed from now on is a step of its own (the edit ended, or another change
+    /// came between).
+    pub fn typed_out(&mut self) {
+        self.typing = None;
+    }
+
+    /// The document is another one, not by a change made here (its file was read again, a
+    /// note it has a card of was renamed): the steps were of the one before, and would
+    /// bring it back.
+    fn forget(&mut self) {
+        self.past.clear();
+        self.undone.clear();
+        self.typing = None;
+    }
+}
+
 /// The open canvases and bases.
 #[derive(Default)]
 pub(crate) struct Docs {
-    pub canvases: HashMap<PathBuf, Board>,
+    pub canvases: HashMap<PathBuf, Canvas>,
     pub bases: HashMap<PathBuf, (Base, Shown)>,
 }
 
@@ -60,6 +145,14 @@ impl notes_core::vault::Docs for Docs {
                 board.doc = doc;
             }
             board.dirty = false;
+            board.forget();
+            // (the editor of a card held the text of the file before: it is closed, and
+            // what it types after this is not taken, `canvas::apply`)
+            board.editing = None;
+            board.linking = None;
+            if !board.doc.nodes.iter().any(|n| Some(&n.id) == board.sel.as_ref()) {
+                board.sel = None;
+            }
         }
         if let Some((base, _)) = self.bases.get_mut(rel) {
             let new = Base::parse(text);
@@ -91,16 +184,17 @@ impl notes_core::vault::Docs for Docs {
         for (rel, board) in self.canvases.iter_mut() {
             if follow(rel, &mut board.doc) {
                 board.dirty = true;
+                board.forget();
                 cards.push(rel.clone());
             }
         }
         cards
     }
     fn hold(&mut self, rel: &Path, doc: Doc) {
-        self.canvases.insert(rel.to_path_buf(), Board { dirty: true, ..Board::new(doc) });
+        self.canvases.insert(rel.to_path_buf(), Board { dirty: true, ..Board::new(doc) }.into());
     }
     fn show_canvas(&mut self, rel: &Path, doc: Doc) {
-        self.canvases.insert(rel.to_path_buf(), Board::new(doc));
+        self.canvases.insert(rel.to_path_buf(), Board::new(doc).into());
     }
     fn show_base(&mut self, rel: &Path, base: Base) {
         self.bases.insert(rel.to_path_buf(), (base, Shown::default()));

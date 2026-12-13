@@ -3641,6 +3641,12 @@ public struct CanvasArrow: Equatable, Hashable {
     public var curve: [Point]
     public var label: String?
     public var color: Rgb?
+    /**
+     * it has a head where it starts (`fromEnd`: none unless the file says `arrow`), and
+     * where it arrives (`toEnd`: one unless the file says `none`)
+     */
+    public var fromEnd: Bool
+    public var toEnd: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -3651,13 +3657,19 @@ public struct CanvasArrow: Equatable, Hashable {
         /**
          * its curve: the four points of a cubic Bézier, from the side of the one card to the
          * side of the other
-         */curve: [Point], label: String?, color: Rgb?) {
+         */curve: [Point], label: String?, color: Rgb?, 
+        /**
+         * it has a head where it starts (`fromEnd`: none unless the file says `arrow`), and
+         * where it arrives (`toEnd`: one unless the file says `none`)
+         */fromEnd: Bool, toEnd: Bool) {
         self.id = id
         self.from = from
         self.to = to
         self.curve = curve
         self.label = label
         self.color = color
+        self.fromEnd = fromEnd
+        self.toEnd = toEnd
     }
 
     
@@ -3681,7 +3693,9 @@ public struct FfiConverterTypeCanvasArrow: FfiConverterRustBuffer {
                 to: FfiConverterString.read(from: &buf), 
                 curve: FfiConverterSequenceTypePoint.read(from: &buf), 
                 label: FfiConverterOptionString.read(from: &buf), 
-                color: FfiConverterOptionTypeRgb.read(from: &buf)
+                color: FfiConverterOptionTypeRgb.read(from: &buf), 
+                fromEnd: FfiConverterBool.read(from: &buf), 
+                toEnd: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -3692,6 +3706,8 @@ public struct FfiConverterTypeCanvasArrow: FfiConverterRustBuffer {
         FfiConverterSequenceTypePoint.write(value.curve, into: &buf)
         FfiConverterOptionString.write(value.label, into: &buf)
         FfiConverterOptionTypeRgb.write(value.color, into: &buf)
+        FfiConverterBool.write(value.fromEnd, into: &buf)
+        FfiConverterBool.write(value.toEnd, into: &buf)
     }
 }
 
@@ -3725,18 +3741,46 @@ public struct CanvasCard: Equatable, Hashable {
      */
     public var colorName: String?
     public var color: Rgb?
+    /**
+     * how it is named where it is not drawn (`canvas::card_name`): for VoiceOver, and
+     * above a file card
+     */
+    public var name: String
+    /**
+     * what it shows as the reading view shows a note: the Markdown of a text card, the
+     * note of a file card or the section of it the card names (its first blocks)
+     */
+    public var blocks: [Block]
+    /**
+     * a file card: what the file is that is there in the vault; none where there is none
+     */
+    public var shows: FileKind?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(id: String, frame: Frame, card: Card, 
         /**
          * the color it names (a preset `1` to `6`, or `#rrggbb`), and what that is
-         */colorName: String?, color: Rgb?) {
+         */colorName: String?, color: Rgb?, 
+        /**
+         * how it is named where it is not drawn (`canvas::card_name`): for VoiceOver, and
+         * above a file card
+         */name: String, 
+        /**
+         * what it shows as the reading view shows a note: the Markdown of a text card, the
+         * note of a file card or the section of it the card names (its first blocks)
+         */blocks: [Block], 
+        /**
+         * a file card: what the file is that is there in the vault; none where there is none
+         */shows: FileKind?) {
         self.id = id
         self.frame = frame
         self.card = card
         self.colorName = colorName
         self.color = color
+        self.name = name
+        self.blocks = blocks
+        self.shows = shows
     }
 
     
@@ -3759,7 +3803,10 @@ public struct FfiConverterTypeCanvasCard: FfiConverterRustBuffer {
                 frame: FfiConverterTypeFrame.read(from: &buf), 
                 card: FfiConverterTypeCard.read(from: &buf), 
                 colorName: FfiConverterOptionString.read(from: &buf), 
-                color: FfiConverterOptionTypeRgb.read(from: &buf)
+                color: FfiConverterOptionTypeRgb.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                blocks: FfiConverterSequenceTypeBlock.read(from: &buf), 
+                shows: FfiConverterOptionTypeFileKind.read(from: &buf)
         )
     }
 
@@ -3769,6 +3816,9 @@ public struct FfiConverterTypeCanvasCard: FfiConverterRustBuffer {
         FfiConverterTypeCard.write(value.card, into: &buf)
         FfiConverterOptionString.write(value.colorName, into: &buf)
         FfiConverterOptionTypeRgb.write(value.color, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceTypeBlock.write(value.blocks, into: &buf)
+        FfiConverterOptionTypeFileKind.write(value.shows, into: &buf)
     }
 }
 
@@ -3812,6 +3862,11 @@ public struct CanvasView: Equatable, Hashable {
      */
     public var bounds: Frame?
     /**
+     * there is a change to take back, and one to make again (`CanvasOp::Undo`)
+     */
+    public var canUndo: Bool
+    public var canRedo: Bool
+    /**
      * the file holds what is no canvas (as it was opened, or since it changed on disk):
      * nothing of it is shown and nothing is done to it, until it can be read again
      */
@@ -3834,6 +3889,9 @@ public struct CanvasView: Equatable, Hashable {
          * the rectangle around all cards; none on an empty board
          */bounds: Frame?, 
         /**
+         * there is a change to take back, and one to make again (`CanvasOp::Undo`)
+         */canUndo: Bool, canRedo: Bool, 
+        /**
          * the file holds what is no canvas (as it was opened, or since it changed on disk):
          * nothing of it is shown and nothing is done to it, until it can be read again
          */unreadable: Bool) {
@@ -3843,6 +3901,8 @@ public struct CanvasView: Equatable, Hashable {
         self.editing = editing
         self.linking = linking
         self.bounds = bounds
+        self.canUndo = canUndo
+        self.canRedo = canRedo
         self.unreadable = unreadable
     }
 
@@ -3868,6 +3928,8 @@ public struct FfiConverterTypeCanvasView: FfiConverterRustBuffer {
                 editing: FfiConverterOptionString.read(from: &buf), 
                 linking: FfiConverterOptionTypeLinking.read(from: &buf), 
                 bounds: FfiConverterOptionTypeFrame.read(from: &buf), 
+                canUndo: FfiConverterBool.read(from: &buf), 
+                canRedo: FfiConverterBool.read(from: &buf), 
                 unreadable: FfiConverterBool.read(from: &buf)
         )
     }
@@ -3879,6 +3941,8 @@ public struct FfiConverterTypeCanvasView: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.editing, into: &buf)
         FfiConverterOptionTypeLinking.write(value.linking, into: &buf)
         FfiConverterOptionTypeFrame.write(value.bounds, into: &buf)
+        FfiConverterBool.write(value.canUndo, into: &buf)
+        FfiConverterBool.write(value.canRedo, into: &buf)
         FfiConverterBool.write(value.unreadable, into: &buf)
     }
 }
@@ -10524,6 +10588,190 @@ public func FfiConverterTypeBlockKind_lower(_ value: BlockKind) -> RustBuffer {
 
 
 /**
+ * What the bar and the menu of a card of a canvas do. The app knows where on the board
+ * its middle is and which card is selected; what comes of it is a `CanvasOp`.
+ */
+
+public enum CanvasAct: Equatable, Hashable {
+    
+    /**
+     * a new text card in the middle of what is shown (`CanvasOp::Add`)
+     */
+    case addCard
+    /**
+     * a note or file of the vault as a card: the app asks which (`Pool::Files`)
+     */
+    case addNote
+    /**
+     * a web card: the app asks for its address
+     */
+    case addLink
+    /**
+     * a group: the app asks for its label
+     */
+    case addGroup
+    case undo
+    case redo
+    case zoomIn
+    case zoomOut
+    case zoomToFit
+    /**
+     * edit the text of the selected card (`CanvasOp::Edit`)
+     */
+    case edit
+    /**
+     * an arrow from the selected card to the one tapped next (`CanvasOp::Connect`)
+     */
+    case connect
+    /**
+     * the arrows of the selected card go (`CanvasOp::Disconnect`)
+     */
+    case disconnect
+    /**
+     * the selected card goes, or the selected arrow
+     */
+    case delete
+    /**
+     * the selected card gets this color (a preset `1` to `6`), or none
+     */
+    case color(color: String?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension CanvasAct: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCanvasAct: FfiConverterRustBuffer {
+    typealias SwiftType = CanvasAct
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CanvasAct {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .addCard
+        
+        case 2: return .addNote
+        
+        case 3: return .addLink
+        
+        case 4: return .addGroup
+        
+        case 5: return .undo
+        
+        case 6: return .redo
+        
+        case 7: return .zoomIn
+        
+        case 8: return .zoomOut
+        
+        case 9: return .zoomToFit
+        
+        case 10: return .edit
+        
+        case 11: return .connect
+        
+        case 12: return .disconnect
+        
+        case 13: return .delete
+        
+        case 14: return .color(color: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: CanvasAct, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .addCard:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .addNote:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .addLink:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .addGroup:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .undo:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .redo:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .zoomIn:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .zoomOut:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .zoomToFit:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .edit:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .connect:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .disconnect:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .delete:
+            writeInt(&buf, Int32(13))
+        
+        
+        case let .color(color):
+            writeInt(&buf, Int32(14))
+            FfiConverterOptionString.write(color, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasAct_lift(_ buf: RustBuffer) throws -> CanvasAct {
+    return try FfiConverterTypeCanvasAct.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCanvasAct_lower(_ value: CanvasAct) -> RustBuffer {
+    return FfiConverterTypeCanvasAct.lower(value)
+}
+
+
+
+/**
  * A change of an open canvas (`notes_core::canvas::Op`). A card or an id that is not there
  * changes nothing.
  */
@@ -10558,8 +10806,9 @@ public enum CanvasOp: Equatable, Hashable {
     case resize(card: UInt32, by: Point
     )
     /**
-     * Set the text of a card. `needs` is the height the app found the text to take: the
-     * card grows to it, and never shrinks.
+     * Set the text of a card: of the one being edited alone (what an editor types whose
+     * card is edited no more, after its file was read again, is not taken). `needs` is
+     * the height the app found the text to take: the card grows to it, and never shrinks.
      */
     case text(card: UInt32, text: String, needs: Float
     )
@@ -10599,6 +10848,13 @@ public enum CanvasOp: Equatable, Hashable {
      * Delete the arrow of this id.
      */
     case deleteArrow(id: String
+    )
+    /**
+     * Take the last change of the document back, or make the one taken back last again
+     * (`redo`): `CanvasView::can_undo`, `can_redo`. What is typed into one card is one
+     * change. The app's own: the window has none.
+     */
+    case undo(redo: Bool
     )
 
 
@@ -10660,6 +10916,9 @@ public struct FfiConverterTypeCanvasOp: FfiConverterRustBuffer {
         )
         
         case 14: return .deleteArrow(id: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 15: return .undo(redo: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -10747,6 +11006,11 @@ public struct FfiConverterTypeCanvasOp: FfiConverterRustBuffer {
         case let .deleteArrow(id):
             writeInt(&buf, Int32(14))
             FfiConverterString.write(id, into: &buf)
+            
+        
+        case let .undo(redo):
+            writeInt(&buf, Int32(15))
+            FfiConverterBool.write(redo, into: &buf)
             
         }
     }
@@ -14457,6 +14721,11 @@ public enum PaletteAct: Equatable, Hashable {
      */
     case base(op: BaseOp
     )
+    /**
+     * the canvas shown does this
+     */
+    case canvas(act: CanvasAct
+    )
 
 
 
@@ -14490,6 +14759,9 @@ public struct FfiConverterTypePaletteAct: FfiConverterRustBuffer {
         case 4: return .base(op: try FfiConverterTypeBaseOp.read(from: &buf)
         )
         
+        case 5: return .canvas(act: try FfiConverterTypeCanvasAct.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -14516,6 +14788,11 @@ public struct FfiConverterTypePaletteAct: FfiConverterRustBuffer {
         case let .base(op):
             writeInt(&buf, Int32(4))
             FfiConverterTypeBaseOp.write(op, into: &buf)
+            
+        
+        case let .canvas(act):
+            writeInt(&buf, Int32(5))
+            FfiConverterTypeCanvasAct.write(act, into: &buf)
             
         }
     }
@@ -17773,6 +18050,31 @@ fileprivate struct FfiConverterSequenceTypePropertyType: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRgb: FfiConverterRustBuffer {
+    typealias SwiftType = [Rgb]
+
+    public static func write(_ value: [Rgb], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRgb.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Rgb] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Rgb]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRgb.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSearchHit: FfiConverterRustBuffer {
     typealias SwiftType = [SearchHit]
 
@@ -18352,6 +18654,28 @@ public func baseFilterOps() -> [BaseFilterOp]  {
 })
 }
 /**
+ * The colors a card can be given by name, in their order: the presets `1` to `6` of JSON
+ * Canvas (`CanvasOp::Color`), as the core draws them.
+ */
+public func canvasColors() -> [Rgb]  {
+    return try!  FfiConverterSequenceTypeRgb.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_canvas_colors(uniffiCallStatus
+    )
+})
+}
+/**
+ * How small a card can be made (`canvas::MIN_SIZE`): its least width and height, for what
+ * is shown while a card is resized.
+ */
+public func canvasMinSize() -> Point  {
+    return try!  FfiConverterTypePoint_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_func_canvas_min_size(uniffiCallStatus
+    )
+})
+}
+/**
  * The types a property can be given (`Command::RetypeProperty`), in the order the
  * property editor of the window lists them (`props::KINDS`).
  */
@@ -18657,6 +18981,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_base_filter_ops() != 8143) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_canvas_colors() != 2496) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_func_canvas_min_size() != 38442) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_func_property_kinds() != 8854) {

@@ -3,8 +3,10 @@
 //! (`crate::docs`); the app draws what `NotesApp::canvas` gives, turns its gestures into
 //! operations, and asks again. Places and sizes are in the units of the board, as the file
 //! has them.
+use crate::content::{self, FileKind};
+use crate::data::{self, Block};
 use crate::thread::Host;
-use notes_core::canvas::{self, Board, Card as CoreCard, Op, SIDES, by_id, edge_curve, named_color};
+use notes_core::canvas::{self, Card as CoreCard, Op, SIDES, by_id, card_name, edge_curve, named_color};
 use std::path::Path;
 
 /// A color, as red, green and blue.
@@ -19,6 +21,20 @@ impl From<[u8; 3]> for Rgb {
     fn from([r, g, b]: [u8; 3]) -> Self {
         Rgb { r, g, b }
     }
+}
+
+/// The colors a card can be given by name, in their order: the presets `1` to `6` of JSON
+/// Canvas (`CanvasOp::Color`), as the core draws them.
+#[uniffi::export]
+pub fn canvas_colors() -> Vec<Rgb> {
+    (1..=6).filter_map(|n| named_color(Some(&n.to_string()))).map(Rgb::from).collect()
+}
+
+/// How small a card can be made (`canvas::MIN_SIZE`): its least width and height, for what
+/// is shown while a card is resized.
+#[uniffi::export]
+pub fn canvas_min_size() -> Point {
+    canvas::MIN_SIZE.into()
 }
 
 /// A place on a plane: of a board, of a chart, of the graph.
@@ -109,6 +125,14 @@ pub struct CanvasCard {
     /// the color it names (a preset `1` to `6`, or `#rrggbb`), and what that is
     pub color_name: Option<String>,
     pub color: Option<Rgb>,
+    /// how it is named where it is not drawn (`canvas::card_name`): for VoiceOver, and
+    /// above a file card
+    pub name: String,
+    /// what it shows as the reading view shows a note: the Markdown of a text card, the
+    /// note of a file card or the section of it the card names (its first blocks)
+    pub blocks: Vec<Block>,
+    /// a file card: what the file is that is there in the vault; none where there is none
+    pub shows: Option<FileKind>,
 }
 
 /// An arrow of a canvas, between two cards there are.
@@ -123,6 +147,10 @@ pub struct CanvasArrow {
     pub curve: Vec<Point>,
     pub label: Option<String>,
     pub color: Option<Rgb>,
+    /// it has a head where it starts (`fromEnd`: none unless the file says `arrow`), and
+    /// where it arrives (`toEnd`: one unless the file says `none`)
+    pub from_end: bool,
+    pub to_end: bool,
 }
 
 /// The arrow being drawn (`CanvasOp::StartLink`): the card it starts at, the side, and the
@@ -148,6 +176,9 @@ pub struct CanvasView {
     pub linking: Option<Linking>,
     /// the rectangle around all cards; none on an empty board
     pub bounds: Option<Frame>,
+    /// there is a change to take back, and one to make again (`CanvasOp::Undo`)
+    pub can_undo: bool,
+    pub can_redo: bool,
     /// the file holds what is no canvas (as it was opened, or since it changed on disk):
     /// nothing of it is shown and nothing is done to it, until it can be read again
     pub unreadable: bool,
@@ -169,28 +200,62 @@ fn card_of(n: &canvas::Node) -> Card {
     }
 }
 
-/// The board as it is shown at `zoom`: how far an arrow bends does not grow with the board
-/// (`canvas::edge_curve`), so its curve is the one of that size, in the units of the board.
-fn shown(board: &Board, zoom: f32) -> CanvasView {
+/// How many blocks of a note a file card shows: a card is a look at the note, not the
+/// place to read it.
+const CARD_BLOCKS: usize = 30;
+
+/// What a card shows of Markdown, and of the file it names (`CanvasCard::blocks`, `shows`).
+// ponytail: read for every card each time the canvas is asked for; kept by card and text if a board of thousands of cards is slow
+fn content(host: &Host, rel: &Path, n: &canvas::Node) -> (Vec<Block>, Option<FileKind>) {
+    match card_of(n) {
+        Card::Text { text } => {
+            let lines: Vec<&str> = text.split('\n').collect();
+            (data::blocks(&host.core.vault, rel, &text, &lines, 0..lines.len(), &[], true), None)
+        }
+        Card::File { file, subpath } => {
+            let file = Path::new(&file);
+            // (a file outside the vault is none: nothing of it is shown)
+            let Some(kind) = content::at(host, file).map(|_| FileKind::of(file)) else { return (vec![], None) };
+            let part = Some(subpath.trim_start_matches('#')).filter(|s| !s.is_empty());
+            let blocks = if kind == FileKind::Note { data::note_embed(host, file, part).map(|e| e.blocks) } else { None };
+            (blocks.unwrap_or_default().into_iter().take(CARD_BLOCKS).collect(), Some(kind))
+        }
+        _ => (vec![], None),
+    }
+}
+
+/// The board at `rel` as it is shown at `zoom`: how far an arrow bends does not grow with
+/// the board (`canvas::edge_curve`), so its curve is the one of that size, in the units of
+/// the board.
+fn shown(host: &Host, rel: &Path, board: &crate::docs::Canvas, zoom: f32) -> CanvasView {
     let zoom = zoom_of(zoom);
     let doc = &board.doc;
     let ids = by_id(&doc.nodes);
     let scaled = |r: canvas::Rect| canvas::Rect { min: r.min.map(|v| v * zoom), max: r.max.map(|v| v * zoom) };
-    let cards = doc.nodes.iter().map(|n| CanvasCard { id: n.id.clone(), frame: n.rect().into(), card: card_of(n), color_name: n.color.clone(), color: named_color(n.color.as_deref()).map(Rgb::from) }).collect();
+    let cards = doc
+        .nodes
+        .iter()
+        .map(|n| {
+            let (blocks, shows) = content(host, rel, n);
+            CanvasCard { id: n.id.clone(), frame: n.rect().into(), card: card_of(n), color_name: n.color.clone(), color: named_color(n.color.as_deref()).map(Rgb::from), name: card_name(n), blocks, shows }
+        })
+        .collect();
     let arrows = doc
         .edges
         .iter()
         .filter_map(|e| {
             let (a, b) = (ids.get(e.from_node.as_str())?, ids.get(e.to_node.as_str())?);
             let curve = edge_curve(e, scaled(a.rect()), scaled(b.rect())).map(|p| Point::from(p.map(|v| v / zoom))).to_vec();
-            Some(CanvasArrow { id: e.id.clone(), from: e.from_node.clone(), to: e.to_node.clone(), curve, label: e.label.clone().filter(|l| !l.trim().is_empty()), color: named_color(e.color.as_deref()).map(Rgb::from) })
+            let end = |key: &str| e.extra.get(key).and_then(|v| v.as_str());
+            Some(CanvasArrow { id: e.id.clone(), from: e.from_node.clone(), to: e.to_node.clone(), curve, label: e.label.clone().filter(|l| !l.trim().is_empty()), color: named_color(e.color.as_deref()).map(Rgb::from), from_end: end("fromEnd") == Some("arrow"), to_end: end("toEnd") != Some("none") })
         })
         .collect();
     let linking = board.linking.as_ref().and_then(|(from, side)| {
         let card = ids.get(from.as_str())?;
         Some(Linking { from: from.clone(), side: Side::named(side)?, at: canvas::side_pt(card.rect(), side).into() })
     });
-    CanvasView { cards, arrows, selected: board.sel.clone(), editing: board.editing.clone(), linking, bounds: doc.bounds().map(Frame::from), unreadable: false }
+    let (can_undo, can_redo) = board.steps();
+    CanvasView { cards, arrows, selected: board.sel.clone(), editing: board.editing.clone(), linking, bounds: doc.bounds().map(Frame::from), can_undo, can_redo, unreadable: false }
 }
 
 /// The canvas a tab shows at `rel`, as it is drawn at `zoom`; none where none is open there.
@@ -198,9 +263,9 @@ pub(crate) fn canvas(host: &Host, rel: &Path, zoom: f32) -> Option<CanvasView> {
     let board = host.docs.canvases.get(rel)?;
     if unreadable(host, rel) {
         // (what was shown before the file changed is not the file's any more)
-        return Some(CanvasView { cards: vec![], arrows: vec![], selected: None, editing: None, linking: None, bounds: None, unreadable: true });
+        return Some(CanvasView { cards: vec![], arrows: vec![], selected: None, editing: None, linking: None, bounds: None, can_undo: false, can_redo: false, unreadable: true });
     }
-    Some(shown(board, zoom))
+    Some(shown(host, rel, board, zoom))
 }
 
 /// The file at `rel` holds what could not be read as the document it is: it is not shown,
@@ -225,8 +290,9 @@ pub enum CanvasOp {
     Move { card: u32, by: Point },
     /// Make a card larger by `by` (smaller where negative), down to a least size.
     Resize { card: u32, by: Point },
-    /// Set the text of a card. `needs` is the height the app found the text to take: the
-    /// card grows to it, and never shrinks.
+    /// Set the text of a card: of the one being edited alone (what an editor types whose
+    /// card is edited no more, after its file was read again, is not taken). `needs` is
+    /// the height the app found the text to take: the card grows to it, and never shrinks.
     Text { card: u32, text: String, needs: f32 },
     /// Set the color of a card (a preset `1` to `6`, or `#rrggbb`), or take it away.
     Color { card: u32, color: Option<String> },
@@ -244,6 +310,10 @@ pub enum CanvasOp {
     Connect { from: String, from_side: Option<Side>, to: String, to_side: Option<Side> },
     /// Delete the arrow of this id.
     DeleteArrow { id: String },
+    /// Take the last change of the document back, or make the one taken back last again
+    /// (`redo`): `CanvasView::can_undo`, `can_redo`. What is typed into one card is one
+    /// change. The app's own: the window has none.
+    Undo { redo: bool },
 }
 
 impl CanvasOp {
@@ -268,6 +338,8 @@ impl CanvasOp {
             CanvasOp::EndLink { at } => Op::EndLink(at.and_then(pt)),
             CanvasOp::Connect { from, from_side, to, to_side } => Op::Connect { from, from_side: side(from_side), to, to_side: side(to_side) },
             CanvasOp::DeleteArrow { id } => Op::DeleteArrow(id),
+            // (no change of the core's: `apply`)
+            CanvasOp::Undo { .. } => return None,
         })
     }
 }
@@ -281,7 +353,26 @@ pub(crate) fn apply(host: &mut Host, rel: &Path, op: CanvasOp) -> Option<String>
         return None;
     }
     let board = host.docs.canvases.get_mut(rel)?;
-    let made = board.apply(op.into_core()?);
+    let made = if let CanvasOp::Undo { redo } = op {
+        board.undo(redo);
+        None
+    } else {
+        let typing = if let CanvasOp::Text { card, .. } = op { Some(card as usize) } else { None };
+        match typing {
+            // (the text of the card that is edited, and of no other)
+            Some(card) if board.editing.is_none() || board.doc.nodes.get(card).map(|n| &n.id) != board.editing.as_ref() => return None,
+            Some(_) => {}
+            None => board.typed_out(),
+        }
+        let op = op.into_core()?;
+        // (what selects and begins changes nothing: there is no step to keep for it)
+        let before = (!matches!(op, Op::Select(_) | Op::Edit(_) | Op::EndEdit | Op::StartLink { .. })).then(|| board.doc.clone());
+        let made = board.apply(op);
+        if let Some(before) = before.filter(|_| board.dirty) {
+            board.changed(before, typing);
+        }
+        made
+    };
     if std::mem::take(&mut board.dirty) {
         host.core.vault.edit_doc(rel);
     }

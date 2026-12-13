@@ -551,6 +551,18 @@ RustBuffer uniffi_notes_ios_fn_func_base_filter_ops(RustCallStatus *_Nonnull out
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_CANVAS_COLORS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_CANVAS_COLORS
+RustBuffer uniffi_notes_ios_fn_func_canvas_colors(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_CANVAS_MIN_SIZE
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_CANVAS_MIN_SIZE
+RustBuffer uniffi_notes_ios_fn_func_canvas_min_size(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_PROPERTY_KINDS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_FN_FUNC_PROPERTY_KINDS
 RustBuffer uniffi_notes_ios_fn_func_property_kinds(RustCallStatus *_Nonnull out_status
@@ -928,6 +940,18 @@ uint16_t uniffi_notes_ios_checksum_func_tr(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_BASE_FILTER_OPS
 #define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_BASE_FILTER_OPS
 uint16_t uniffi_notes_ios_checksum_func_base_filter_ops(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_CANVAS_COLORS
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_CANVAS_COLORS
+uint16_t uniffi_notes_ios_checksum_func_canvas_colors(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_CANVAS_MIN_SIZE
+#define UNIFFI_FFIDEF_UNIFFI_NOTES_IOS_CHECKSUM_FUNC_CANVAS_MIN_SIZE
+uint16_t uniffi_notes_ios_checksum_func_canvas_min_size(void
     
 );
 #endif

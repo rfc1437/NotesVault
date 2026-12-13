@@ -143,6 +143,8 @@ final class Workspace {
     @ObservationIgnored var exported: String?
     /// the form of the bar of the base shown that is over it (`BasePage`)
     var basePanel: BasePanel?
+    /// what the palette asked of the canvas shown, until its tab takes it (`CanvasPage`)
+    var canvasWish: CanvasAct?
     /// what is being done to a base: the next thing waits for it (`base`)
     @ObservationIgnored var basing: Task<Void, Never>?
     /// the photo picker and the document picker are shown, for an attachment
@@ -416,6 +418,10 @@ final class Workspace {
             case .base(let op):
                 if let rel = tab?.rel, tab?.kind == .base {
                     base(rel, [op])
+                }
+            case .canvas(let act):
+                if tab?.kind == .canvas {
+                    canvasWish = act
                 }
             case .ask(let ask):
                 let rel = tab?.rel

@@ -386,6 +386,9 @@ pub fn edge_curve(e: &Edge, a: Rect, b: Rect) -> [[f32; 2]; 4] {
 /// lets it through to what lies in it.
 pub const GROUP_GRIP: f32 = 28.0;
 
+/// How small a card can be made: its least width and height.
+pub const MIN_SIZE: [f32; 2] = [60.0, 40.0];
+
 /// How large a new card of `kind` is.
 pub fn default_size(kind: &str) -> [f32; 2] {
     match kind {
@@ -584,7 +587,7 @@ impl Board {
             }
             Op::Resize { card, by } => {
                 if let Some(n) = self.doc.nodes.get_mut(card) {
-                    let to = ((n.width + by[0]).max(60.0), (n.height + by[1]).max(40.0));
+                    let to = ((n.width + by[0]).max(MIN_SIZE[0]), (n.height + by[1]).max(MIN_SIZE[1]));
                     self.dirty |= to != (n.width, n.height);
                     (n.width, n.height) = to;
                 }

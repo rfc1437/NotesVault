@@ -43,8 +43,11 @@ describes what the app does today; it grows with the app.
 - **Bases** in their five layouts, with views, sorting, grouping, filters, properties,
   search, cell editing with undo, export, and bases inside notes. See [below](#bases).
 
-Still to come, in this order: the canvas, the graph. Until its part is built, a canvas or
-the graph opens as a page with its name.
+- **Canvas**: the board with its cards, groups and arrows, moved and zoomed with the
+  fingers; cards are added, moved, resized, edited, connected, coloured and deleted, with
+  undo. See [below](#canvas).
+
+Still to come: the graph. Until it is built, the graph opens as a page with its name.
 
 What will stay different from the window (no agent, no scripts, git over `https://` only)
 is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
@@ -393,6 +396,49 @@ Not there yet: editing a text in cards, a list or a kanban (edit it in a table v
 and drop of kanban cards, selecting several cells, copy and paste,
 formulas, summaries of your own and column names and widths are set in the window or in
 the file; the app shows them.
+
+## Canvas
+
+A `.canvas` file opens in a tab as its board ([Canvas](../features/canvas.md)). It is the
+same file the window and Obsidian write. **Create new canvas** in the command palette
+makes one.
+
+| iPhone | iPad |
+| --- | --- |
+| ![A canvas on an iPhone](../images/ios-iphone-canvas.png) | ![A canvas on an iPad](../images/ios-ipad-canvas.png) |
+
+On the board:
+
+| To | Do this |
+| --- | --- |
+| Move the board | Drag the background |
+| Zoom | Pinch, or use the magnifying glasses of the bar; the arrows button shows all cards |
+| Select a card or an arrow | Tap it. A group is taken by the strip at its top |
+| Move a card | Drag it |
+| Resize a card | Select it, then drag the round handle at its corner |
+| Edit a text card | Tap it twice and type Markdown. **Done** in the bar, or a tap elsewhere, ends it |
+| Add a text card | Tap the background twice |
+| Open the note or file of a card, or the address of a web card | Tap the card twice |
+
+The bar above the board (swipe it sideways on an iPhone):
+
+| Button | Does |
+| --- | --- |
+| **+** | **Add card** (text), **Add note** (a note or file of the vault, chosen from a list), **Add link** (a web address), **Add group** (a frame with a label) |
+| **Undo**, **Redo** | Take back the last change of the board, or make it again |
+| The card button | For the selected card: **Edit**, **Connect**, **Remove connections**, a colour, **Remove color** |
+| The bin | Deletes the selected card with its arrows, or the selected arrow |
+| The magnifying glasses, the arrows | Zoom out, zoom in, show all cards |
+
+### Connect two cards
+
+1. Tap the card the arrow starts at.
+2. Tap the card button of the bar and choose **Connect**.
+3. Tap the card the arrow goes to.
+
+What the bar does is also in the command palette, as **Canvas: …**, while a canvas is
+shown; **Done** is not (it ends the editing of a card, as a tap elsewhere does). A change
+is saved shortly after it was made.
 
 ## Git
 

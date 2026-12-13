@@ -484,8 +484,14 @@ struct Detail: View {
                         // (another base, or the one of that path in another vault)
                         .id([store.vault?.dir ?? "", rel])
                 }
-            // A canvas, the graph: each gets its view in its phase (A9, A10 of
-            // IPHONEPLAN.md), and its name until then.
+            case .canvas?:
+                if let rel = store.tab?.rel {
+                    CanvasPage(store: store, rel: rel)
+                        // (another canvas, or the one of that path in another vault)
+                        .id([store.vault?.dir ?? "", rel])
+                }
+            // The graph gets its view in its phase (A10 of IPHONEPLAN.md), and its name
+            // until then.
             default:
                 ContentUnavailableView(store.tab?.title ?? "", systemImage: "doc.richtext")
             }

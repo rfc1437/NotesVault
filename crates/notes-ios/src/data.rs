@@ -212,6 +212,63 @@ pub enum PaletteAct {
     Edit { act: EditAct },
     /// this is done to the base shown (`NotesApp::base_do`)
     Base { op: BaseOp },
+    /// the canvas shown does this
+    Canvas { act: CanvasAct },
+}
+
+/// What the bar and the menu of a card of a canvas do. The app knows where on the board
+/// its middle is and which card is selected; what comes of it is a `CanvasOp`.
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum CanvasAct {
+    /// a new text card in the middle of what is shown (`CanvasOp::Add`)
+    AddCard,
+    /// a note or file of the vault as a card: the app asks which (`Pool::Files`)
+    AddNote,
+    /// a web card: the app asks for its address
+    AddLink,
+    /// a group: the app asks for its label
+    AddGroup,
+    Undo,
+    Redo,
+    ZoomIn,
+    ZoomOut,
+    ZoomToFit,
+    /// edit the text of the selected card (`CanvasOp::Edit`)
+    Edit,
+    /// an arrow from the selected card to the one tapped next (`CanvasOp::Connect`)
+    Connect,
+    /// the arrows of the selected card go (`CanvasOp::Disconnect`)
+    Disconnect,
+    /// the selected card goes, or the selected arrow
+    Delete,
+    /// the selected card gets this color (a preset `1` to `6`), or none
+    Color { color: Option<String> },
+}
+
+/// What the bar of a canvas does, as the palette names it (without `Canvas: ` before it).
+pub(crate) fn canvas_acts() -> Vec<(String, CanvasAct)> {
+    let tr = i18n::tr;
+    let mut rows: Vec<(String, CanvasAct)> = [
+        ("Add card", CanvasAct::AddCard),
+        ("Add note", CanvasAct::AddNote),
+        ("Add link", CanvasAct::AddLink),
+        ("Add group", CanvasAct::AddGroup),
+        ("Undo", CanvasAct::Undo),
+        ("Redo", CanvasAct::Redo),
+        ("Zoom in", CanvasAct::ZoomIn),
+        ("Zoom out", CanvasAct::ZoomOut),
+        ("Zoom to fit", CanvasAct::ZoomToFit),
+        ("Edit", CanvasAct::Edit),
+        ("Connect", CanvasAct::Connect),
+        ("Remove connections", CanvasAct::Disconnect),
+        ("Delete", CanvasAct::Delete),
+        ("Remove color", CanvasAct::Color { color: None }),
+    ]
+    .into_iter()
+    .map(|(name, act)| (tr(name).to_string(), act))
+    .collect();
+    rows.extend((1..=6).map(|n| (format!("{} {n}", tr("Color")), CanvasAct::Color { color: Some(n.to_string()) })));
+    rows
 }
 
 /// A command as the palette lists it: its name in the language of the interface, and what
@@ -316,6 +373,13 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
             rows.push((format!("{}: {}", tr("Add view"), tr(name)), PaletteAct::Base { op: BaseOp::AddView { layout } }));
         }
         more.extend(rows.into_iter().map(|(name, act)| (format!("Bases: {name}"), String::new(), act)));
+    }
+    // a canvas that can be read: what its bar and the menu of a card do
+    if let Some(Tab::Canvas(rel)) = ws.tabs.get(ws.active).map(|t| &t.tab)
+        && host.docs.canvases.contains_key(rel)
+        && !crate::canvas::unreadable(host, rel)
+    {
+        more.extend(canvas_acts().into_iter().map(|(name, act)| (format!("{}: {name}", i18n::tr("Canvas")), String::new(), PaletteAct::Canvas { act })));
     }
     entries.extend(own.into_iter().map(|(name, act)| (name, String::new(), act)));
     more.extend(command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))));
@@ -625,7 +689,7 @@ pub struct Block {
 
 /// The blocks of the lines `part` of the note at `rel`, whose text is `text` and whose
 /// lines are `lines` (`doc::parse`). `inner`: the note is shown inside another (`spans`).
-fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], part: std::ops::Range<usize>, folds: &[usize], inner: bool) -> Vec<Block> {
+pub(crate) fn blocks(vault: &Vault, rel: &Path, text: &str, lines: &[&str], part: std::ops::Range<usize>, folds: &[usize], inner: bool) -> Vec<Block> {
     let places = Places::new(text, lines);
     let sp = |s: &str| spans(vault, rel, lines, s, &places, inner);
     let t = |s: &str| s.to_string();

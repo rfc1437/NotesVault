@@ -846,7 +846,49 @@ embedded bases, new base, insert base. Done. What it settled:
   simulator has a network; the test asks only that it is there.
 
 **A9. Canvas.** Pan, zoom, select, drag, resize, edit, connect, colours, groups, file and
-link cards, new canvas; Pencil and pointer on iPad.
+link cards, new canvas; Pencil and pointer on iPad. Done. What it settled:
+
+- *The tab of a canvas* is `CanvasPage` (`apple/Sources/App/Canvas.swift`): a bar, and the
+  board as a stack of the cards that are in sight over one `Canvas` that draws the dots
+  and the arrows. A card is laid out in the units of the board and scaled as a whole, so
+  its text grows with the zoom. Where the board is looked at (pan, zoom, zoom to fit) is
+  the view's own state, as in the window.
+- *A touch is the board's*, not a card's: one tap, two taps and a drag are gestures of the
+  board, and what they hit is asked of the core (`canvas_card_at`, `canvas_arrow_at`), a
+  drag once as it begins. While a finger moves nothing is asked: the card or the board is
+  moved in the view, and the change is one `CanvasOp` when the finger lets go. The view
+  shown after it is the core's.
+- *One thing after the other, off the main actor* (`CanvasPage.next`): each change and
+  each question waits for the one before, and is dropped where its tab is no longer the
+  one shown. The canvas is asked for again with every `Workspace.stamp` (`DocReloaded`).
+- *The text of a card* does not go that way: it is told to the core at once as it is
+  typed (`CanvasPage.type`, as `Workspace.typed` tells a note's), so none of it waits for
+  the board to be asked for, and none is left in Swift when the page or the app is left.
+  The layer takes it for the card that is edited alone: a file read again ends the edit
+  (`Docs::reload`), and what the editor still types is dropped.
+- *What a card shows* comes with the card (`CanvasCard.blocks`, `shows`, `name`): the
+  Markdown of a text card and the note of a file card as the blocks of the reading view
+  (`BlockView`), the kind of the file that is there. Read for every card each time the
+  canvas is asked for; a file card shows thirty blocks at most.
+- *Undo is the layer's* (`CanvasOp::Undo`, `docs::Canvas`): the window has none, so the
+  core has none. The document before each of the last hundred changes is kept with the
+  open canvas; what is typed into one card in one go is one step. The steps are dropped
+  when the document is another one by no change made here: read again, or a card that
+  followed a renamed note.
+- *Connecting* is **Connect** and a tap on the other card (`CanvasOp::Connect`, the sides
+  the core chooses). The handles on the sides of a card (`StartLink`, `EndLink`) were not
+  built: four more targets on a card of a finger's width.
+- *Added to the layer:* `CanvasCard.name`, `blocks`, `shows`; `CanvasView.can_undo`,
+  `can_redo`; `CanvasOp::Undo`; `CanvasArrow.from_end`, `to_end`; `canvas_colors`,
+  `canvas_min_size` (`canvas::MIN_SIZE`); the rows of the palette while a readable
+  canvas is shown (`PaletteAct::Canvas` with a `CanvasAct`). Words the core had not: "Add
+  card", "Add note", "Add group", "Card", "Color", "Connect", "Tap twice to add a card",
+  "Tap the card to connect to", "Web address".
+- *Not there:* IPHONEGAP.md, Canvas (A9): no drop onto the board, no scrolling with a
+  wheel or trackpad, no hover, no choice of the side of an arrow; a card's arrows follow
+  it when it is let go, not while it moves.
+- *Tests:* `CanvasTests`. A pinch is not driven (the buttons zoom). A drag of some thirty
+  points made by the test did not move the card, a longer one does: why was not found (A12).
 
 **A10. Graph.**
 
@@ -908,7 +950,13 @@ show. The list, added to by the phases before:
   the cards and the forms; the map with its markers and a marker tapped; a cover that is a
   picture of the vault and one of the web; the date picker of a cell; the exported file in
   the share sheet's targets; a base inside a long note scrolled by hand;
-- Pencil on a canvas (A9), a hardware keyboard and pointer on iPad (A11);
+- the canvas (A9): a Pencil as a finger; a pinch and how the board follows it; a short
+  drag of a card (one of some thirty points made by a test did not move it); a card
+  edited above the screen keyboard (the board is moved by hand to keep it in sight); a
+  board of some thousand cards moved and zoomed; a pointer on an iPad; VoiceOver over the
+  cards (each is named by its text; a drag and the corner have no other way); the largest
+  text sizes in the bar; dark appearance;
+- a hardware keyboard and pointer on iPad (A11);
 - the vault in the Files app, a folder copied in there (D3);
 - the text of an SVG is drawn: the app may read the fonts in `/System/Library/Fonts` (N5);
 - speed and memory with a large vault, the size of the installed app;
@@ -962,4 +1010,4 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A7 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A9 are done.

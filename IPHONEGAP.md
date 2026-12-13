@@ -5,17 +5,17 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
 > **Status: the shell of the app, a note in its three views, the search and the
-> inspector, git, and the files that are no notes stand (A1 to A7 of the plan: Reading
+> inspector, git, and the files that are no notes stand (A1 to A9 of the plan: Reading
 > view, Source mode, Live Preview with the properties editor; search, backlinks, outgoing
 > links, tags, outline, file recovery, templates, the note composer; git; pictures, PDFs,
-> sounds, text and data files, Quick Look, sharing, attachments; bases); a canvas and
-> the graph do not yet.**
+> sounds, text and data files, Quick Look, sharing, attachments; bases; the canvas);
+> the graph does not yet.**
 > The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
 > tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
 > with the way back and forward, the command palette, the quick switcher and the settings,
 > says what the core could not do, asks about a file that changed on disk and here, and
 > saves everything when it is left. A note is read in the reading view and edited in Live Preview or as its
-> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs, a base its five layouts; a canvas and the graph are a page with their name. All of it was run in the iPhone and iPad simulator
+> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs, a base its five layouts, a canvas its board; the graph is a page with its name. All of it was run in the iPhone and iPad simulator
 > (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
 > decides, not what an app was seen to do. Each phase of the plan replaces the rows it
 > touches with what the app does, checked by running it, and moves the area from *Planned*
@@ -36,7 +36,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 | Area | Window | iOS |
 | --- | --- | --- |
 | A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
-| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a base in its tab (A8, below); a canvas and the graph a page with the name of the tab, until their phase (A9, A10). The commands that make them are in the palette and work: the file is made and its tab shown |
+| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a base in its tab (A8, below); a canvas in its tab (A9, below); the graph a page with the name of the tab, until its phase (A10). The command that makes it is in the palette and works: its tab is shown |
 | Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); the Git panel is a sheet of its own (A6, below) |
 | Search in all files | left sidebar | a sheet (A5, below) |
 | Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (A6, below) |
@@ -80,7 +80,7 @@ appearance.
 | An embedded sound | a player with a position | its name with play and pause; no position. The formats are the system's |
 | An embedded note | its text or section in place; links and tasks inside it do nothing | the same in place, and links and tasks inside it work. A note embedded in that one is named, not shown |
 | An embedded base, a ```` ```base ```` block | the base, in place | the same (A8, below) |
-| An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file; a tap opens it in its tab (a canvas: A9) |
+| An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file; a tap opens it in its tab |
 | Backlinks in document | a setting; off at first | always shown below the note: the notes that link here, each with up to three of its lines |
 | Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. In every view: the inspector (A5) |
 | An embed of a section of the note itself (`![[#Heading]]`, `![[#^block]]`) | "could not be found" | the section, in place |
@@ -197,7 +197,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#pictures-and-other-
 | Insert Attachment… | a file dialog | the document picker of the system (the Files app), several files at once |
 | A picture of the photo library | none | **Insert Photo…**: the photo picker of the system; the app has no access to the library |
 | Paste a picture | `Ctrl+V` | **Paste** in the editor (Source mode, or the open block of Live Preview) where the pasteboard holds a picture and no text |
-| Drop a file | onto the window; onto a canvas a card | onto a note (iPad); written, not tried: a drop cannot be made in the tests. What offers an address (a link, a picture dragged from a web page) is no file and is not taken. Nothing on a canvas yet (A9) |
+| Drop a file | onto the window; onto a canvas a card | onto a note (iPad); written, not tried: a drop cannot be made in the tests. What offers an address (a link, a picture dragged from a web page) is no file and is not taken. Nothing is dropped onto a canvas: a note or file becomes a card by **Add note** |
 | Where an attachment's embed goes | at the cursor, else at the end of the note | the same |
 | Open File… with a file outside the vault | copied and opened in a tab | not there: files come in through the Files app or as attachments of a note |
 
@@ -223,6 +223,35 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#bases).
 | A base inside a note | in place, with its toolbar | in place without a bar: the view the embed names, no search, 360 points high at most with its own scrolling (a table of up to eight rows of one line is shown whole and does not scroll by itself; a short list is as high as its rows may need) |
 | A file that is no base | the error | the core's words, the bar greyed, nothing is done to it |
 
+### Canvas (A9)
+
+For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#canvas). The board, what a
+touch hits and what a change does are the core's (`notes_core::canvas`); the file is
+written as the window writes it.
+
+| Area | Window | iOS |
+| --- | --- | --- |
+| Moving the board | drag the background, scroll | drag the background with one finger. Two fingers pinch, which also moves the board about where they are; no scroll wheel or trackpad scrolling |
+| Zoom | `Ctrl` and scroll, the buttons | a pinch, the buttons of the bar, **Zoom to fit** |
+| Selecting | a click | a tap; a tap on an arrow selects the arrow (to delete it) |
+| Moving a card | drag; the arrows follow while it moves | drag; the card follows the finger, its arrows follow when it is let go |
+| Resizing | the corner of the selected card | the round handle at the corner of the selected card |
+| Editing a text card | double-click; `Esc` or a click elsewhere ends it | two taps; **Done** in the bar, a tap elsewhere or the keyboard put away ends it. The text is told to the core as it is typed. Where the file is read again from disk while a card is edited, the edit ends and the card shows what the file holds |
+| A new text card | double-click the background, **+ Card** | two taps on the background, **Add card** |
+| A note or file as a card | **+ Note**, a file dropped onto the board | **Add note** lists the notes and files of the vault. Nothing is dropped onto the board |
+| A web card, a group | made in Obsidian or by the agent; shown | shown, and made here: **Add link** asks for the address, **Add group** for the label |
+| Connecting | drag from a handle on a side of a card to another card | **Connect** in the menu of the selected card, then a tap on the other card. The arrow takes the sides that face each other; a side cannot be chosen |
+| The menu of a card | right-click: colours, **Edit**, **Remove connections**, **Delete** | the card button of the bar, for the selected card: **Edit**, **Connect**, **Remove connections**, the six colours, **Remove color**; **Delete** is a button of its own |
+| Undo | none | **Undo** and **Redo** in the bar, for the last hundred changes of the board since it was opened; what is typed into one card in one go is one change. Forgotten when the file is read again from disk, and when a note one of its cards shows is renamed or moved (the card follows) |
+| A text card | its Markdown, drawn | the same, as the reading view draws a note; nothing in it is tapped (a link, a task): two taps edit it |
+| A file card | a note as its text, a picture; two clicks open it | a note by its name and its first blocks (the section, where the card names one), a picture, any other file by its name; two taps open the file in its tab |
+| A web card | its address; two clicks open it | the same; two taps open it in the system's browser |
+| The heads of an arrow | one where it arrives, always | as the file says: none, one at either end, or both (`fromEnd`, `toEnd`) |
+| A group | moved by its top strip, alone | the same: the cards inside it stay where they are |
+| A file that is no canvas | "could not be read", left as it is | the same, and the bar does nothing |
+| Palette | **Create new canvas** | that, and while a canvas is shown what its bar does, as **Canvas: …** |
+| Pencil, pointer | | a Pencil is a finger; nothing is shown under a pointer that hovers. Neither was tried: no device (A12) |
+
 ## The layer under the app (`crates/notes-ios`)
 
 What the Swift code can ask of the core so far, tested on the host: vaults (create, switch,
@@ -230,7 +259,7 @@ forget), the file tree, tabs, back and forward, bookmarks, the command palette, 
 of the quick switcher, search, a note as blocks and spans with its properties, outline,
 tags, backlinks, outgoing links and folds, its unlinked mentions, the tags of the vault with their counts and the notes of a tag, the editing aids (lists on Enter, indent, typing fixes, `[[`, tag
 and slash completion, Format and Insert and the list of the editor's commands), file recovery, conflicts, the preferences; the
-documents: a canvas with every operation of the window's and what a touch hits, a base in
+documents: a canvas with every operation of the window's, what a touch hits, what a card shows of Markdown and of its file, and undo and redo of its changes, a base in
 its five layouts with views, options, filters, summaries, cells, undo and redo and its rows
 as CSV or Markdown, a base inside a note, the graph, a Mermaid chart laid out from sizes
 the app measures, and Live Preview (the lines a tap opens, typing, stepping, growing, find
