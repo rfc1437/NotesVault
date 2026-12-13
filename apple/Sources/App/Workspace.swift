@@ -153,10 +153,18 @@ final class Workspace {
     /// the photo picker and the document picker are shown, for an attachment
     var picking = false
     var importing = false
+    /// the note an attachment was asked for, when its picker was opened (`pick`)
+    @ObservationIgnored var pickedFor: Target?
     /// what is searched for in all files (`Search`)
     var query = ""
-    /// the inspector is shown beside the file, where there is room for it (iPad)
-    var inspecting = false
+    /// the inspector is shown beside the file, where there is room for it (iPad): as it
+    /// was left
+    var inspecting = false {
+        didSet { kept.set(inspecting, forKey: "inspecting") }
+    }
+    /// what the app keeps of how it is laid out (no word of a vault): the system's
+    /// defaults, a test's own under folders of its own
+    @ObservationIgnored let kept: UserDefaults
     /// the columns are shown one at a time (iPhone): the inspector is a sheet
     @ObservationIgnored var stacked = false
     /// the column on top where the columns are shown one at a time (iPhone)
@@ -173,6 +181,7 @@ final class Workspace {
 
     init() {
         let files = FileManager.default
+        var kept = UserDefaults.standard
         var data = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         var documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
         // A UI test names folders of its own inside the container. Only in a debug build:
@@ -181,6 +190,7 @@ final class Workspace {
         let environment = ProcessInfo.processInfo.environment
         if let test = environment["NOTESVAULT_TEST_FOLDERS"] {
             let root = files.temporaryDirectory.appendingPathComponent(test)
+            kept = UserDefaults(suiteName: test) ?? kept
             data = root.appendingPathComponent("data")
             documents = root.appendingPathComponent("Documents")
             // The files the test puts into Documents before the app looks there, as the
@@ -203,6 +213,8 @@ final class Workspace {
         editor = Editor(app: app)
         prefs = app.prefs()
         git = app.git()
+        self.kept = kept
+        inspecting = kept.bool(forKey: "inspecting")
         if let problem {
             messages.append(Message(title: problem))
         }
@@ -216,11 +228,7 @@ final class Workspace {
         editor.reach = { [weak self] in self?.grow($0) }
         editor.pasted = { [weak self] in self?.paste($0) }
         editor.picks = { [weak self] photo in
-            if photo {
-                self?.picking = true
-            } else {
-                self?.importing = true
-            }
+            self?.pick(photo: photo)
         }
         editor.inserts = { [weak self] in
             guard let self else { return }
@@ -409,10 +417,11 @@ final class Workspace {
         then?()
     }
 
-    /// Take a row of the palette: run its command, or ask what the app asks first.
-    func take(_ row: PaletteRow) {
+    /// Take a row of the palette, or a key of the keyboard: run its command, or ask what
+    /// the app asks first.
+    func take(_ act: PaletteAct) {
         leave { [self] in
-            switch row.act {
+            switch act {
             case .run(let command):
                 run(command)
                 column = .detail
@@ -430,6 +439,11 @@ final class Workspace {
                 let rel = tab?.rel
                 switch ask {
                 case .switcher: sheet = .switcher
+                case .palette: sheet = .palette
+                case .copyLink:
+                    if let rel {
+                        copyLink(rel)
+                    }
                 case .settings: sheet = .settings
                 case .vaults: sheet = .vaults
                 case .outline: sheet = .outline
@@ -443,8 +457,8 @@ final class Workspace {
                 case .gitAbort: self.ask(.abort(merge?.standing))
                 case .gitSignIn: askSignIn()
                 case .gitClone: self.ask(.clone)
-                case .attach: importing = true
-                case .photo: picking = true
+                case .attach: pick(photo: false)
+                case .photo: pick(photo: true)
                 case .share: share()
                 case .quickLook: quickLook()
                 case .loadWhole: whole = shownIn
@@ -485,6 +499,26 @@ final class Workspace {
                         self.ask(.trash(rel))
                     }
                 }
+            }
+        }
+    }
+
+    /// The link that opens the file from anywhere, on the pasteboard (`Core::uri_for`).
+    func copyLink(_ rel: String) {
+        UIPasteboard.general.string = app.uriFor(rel: rel)
+    }
+
+    /// A `notesvault://` link the system handed over: the core opens its vault and its
+    /// file, as the window does; what a link searches for is shown in the search.
+    func follow(_ link: URL) {
+        leave { [self] in
+            let search = app.followLink(uri: link.absoluteString)
+            refresh()
+            if let search {
+                query = search
+                sheet = .search
+            } else if tab?.rel != nil {
+                column = .detail
             }
         }
     }
@@ -563,6 +597,13 @@ final class Workspace {
                 // (and the graph is another: where the old one was looked at says nothing)
                 graphPan = .zero
                 graphZoom = 1
+                // (nor is anything asked or listed of the vault before: a yes would be
+                // said of a file of this one. The vaults, the settings and the Git panel
+                // show what is open now.)
+                question = nil
+                if sheet != nil, !sheetAsks {
+                    sheet = nil
+                }
             }
             switch effect {
             case .error(let message, let file):

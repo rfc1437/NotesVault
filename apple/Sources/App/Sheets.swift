@@ -7,6 +7,8 @@ struct Pick: View {
     let prompt: String
     /// what is said where there is nothing to list at all
     var empty: String?
+    /// what tells a row from another stands beside its name, not below it (the keys of a command)
+    var beside = false
     /// the rows for what is typed: the name shown, what tells it from another of that
     /// name (a file's path; may be empty), and what taking it does
     let rows: (String) -> [(name: String, detail: String, take: () -> Void)]
@@ -20,16 +22,21 @@ struct Pick: View {
         NavigationStack {
             List(Array(found.enumerated()), id: \.offset) { _, row in
                 Button(action: row.take) {
-                    VStack(alignment: .leading) {
-                        Text(row.name)
-                        if !row.detail.isEmpty {
-                            Text(row.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if beside {
+                        LabeledContent(row.name, value: row.detail)
+                    } else {
+                        VStack(alignment: .leading) {
+                            Text(row.name)
+                            if !row.detail.isEmpty {
+                                Text(row.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
                 .tint(.primary)
+                .hoverEffect()
                     .accessibilityIdentifier("pick-\(row.name)")
             }
             .overlay {

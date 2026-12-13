@@ -4,58 +4,64 @@ The iOS app is a SwiftUI frontend over the same core as the window and the termi
 (`crates/notes-core`, through `crates/notes-ios`). This document lists what differs from the
 window. The plan it follows is [IPHONEPLAN.md](IPHONEPLAN.md).
 
-> **Status: the shell of the app, a note in its three views, the search and the
-> inspector, git, the files that are no notes and the graph stand (A1 to A10 of the plan: Reading
-> view, Source mode, Live Preview with the properties editor; search, backlinks, outgoing
-> links, tags, outline, file recovery, templates, the note composer; git; pictures, PDFs,
-> sounds, text and data files, Quick Look, sharing, attachments; bases; the canvas; the graph).**
-> The app makes, opens, switches and forgets vaults in its Documents folder, shows the file
-> tree with its bookmarks, makes, renames, moves and trashes files and folders, has tabs
-> with the way back and forward, the command palette, the quick switcher and the settings,
-> says what the core could not do, asks about a file that changed on disk and here, and
-> saves everything when it is left. A note is read in the reading view and edited in Live Preview or as its
-> Markdown, with the editing aids of the window; a picture, a PDF, a sound and a text or data file have their tabs, a base its five layouts, a canvas its board; the graph shows the notes and their links. All of it was run in the iPhone and iPad simulator
-> (`apple/sim.bash`), none of it on a device. Every row under *Planned* is what the plan
-> decides, not what an app was seen to do. Each phase of the plan replaces the rows it
-> touches with what the app does, checked by running it, and moves the area from *Planned*
-> to *Built*.
+> **Status.** The app is built (all of the plan but its last phase) and passes its tests
+> in the iPhone and iPad simulator (`apple/sim.bash`). It has not been run on a device:
+> what only a device can show is the plan's last phase (A12) and is marked here as *not
+> tried on a device*. It is not released.
 
 **Supported** works as in the window. **Different** works, but in another way: the row says
 how. **Not supported** is not there: the row says what is shown instead and why.
 
-## Built
+The areas in order: what is not there by decision, the shell, a note in its three views,
+search and the inspector, git, files, bases, canvas, graph, what a native part of the
+system replaces, what the device changes, what is left for later.
 
-The app links the core and git (libgit2 over the system's SecureTransport) and runs in the
-simulator; it was built for a device, not run on one.
+## Not supported, by decision
 
-### The shell (A1)
+| Area | What is not there | Instead |
+| --- | --- | --- |
+| Agent | the agent, its panel and commands, its help in git (commit message, conflict chat) | nothing is shown of it |
+| Scripts | running Python scripts, the script editor, output tabs | a `.py` file is shown as text |
+| Git over SSH | `ssh://` and `user@host:path` remotes | the address is refused in the core's words ("Only https:// addresses can be used as a remote here…"); use `https://` |
+| Vault location | vaults in iCloud Drive or another file provider, or anywhere outside the app | vaults are folders in the app's Documents folder (visible in Files); they arrive by clone, by creating one, or by copying a folder in |
+| Changes by other programs | a file changed behind the app's back (for example in the Files app) is not noticed by itself | **Read the vault again** in the palette; changes that git makes are taken in at once |
+| Windows | several windows on iPad, split panes, stacked tabs, pop-out windows | one content area with tabs |
+| Web viewer | web pages in a tab | a web link opens in the system's browser; a saved web page (`html`) is shown as its source |
+| Menu bar | | the command palette, toolbars and keyboard shortcuts |
+| Custom hotkeys | set by the user | the keys of the core's list, as they are |
+
+## The shell
 
 For users: [docs/advanced/iphone.md](docs/advanced/iphone.md).
 
 | Area | Window | iOS |
 | --- | --- | --- |
 | A note | Live Preview, Source mode, Reading view; the view button of the status bar goes round all three | the same three (below). Two buttons above the note: the book or pencil switches between reading and editing, `</>` between Live Preview and Source mode while editing; both are in the palette (**Toggle reading view**, **Toggle Live Preview/Source mode**) |
-| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | a comparison in its tab (A6, below), a file that is no note in its tab (A7, below); a base in its tab (A8, below); a canvas in its tab (A9, below); the graph in its tab (A10, below) |
-| Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (A5, below); the Git panel is a sheet of its own (A6, below) |
-| Search in all files | left sidebar | a sheet (A5, below) |
-| Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (A6, below) |
+| A canvas, a base, the graph, a comparison, any file that is no note | each in its view | each in a tab of its own (below) |
+| Right sidebar (backlinks, outgoing links, tags, outline, properties, Git) | panels | the inspector (below); the Git panel is a sheet of its own (below) |
+| Search in all files | left sidebar | a sheet (below) |
+| Vault list | known vaults; any folder can be opened; a vault is removed from the list | the known vaults, to switch to; **Forget** on every one but the open one. The folders of Documents that are no vault (copied in with the Files app, or forgotten) are listed below under **Open folder as vault**, and become one when tapped. Folders whose name begins with a dot are not listed, nor is the folder a clone is being made in. **Clone a repository** is the second button of the list (below) |
 | Vault preferences of a vault that is not open | in the vault manager | the folders of the open vault only, in the settings |
-| File tree | drag and drop to move | a long press opens the menu of one row (open in new tab, bookmark, rename, move, delete; new note and new folder in a folder); **Move file to…** lists the folders to choose from. No drag and drop (A11) |
-| Git colours in the file tree | the name in the colour of its change | the letter git marks the change with, in a colour, at the end of the row; a dot for a folder with a changed file in it (A6) |
+| File tree | drag and drop to move | a long press opens the menu of one row (open in new tab, bookmark, rename, move, delete; new note and new folder in a folder); **Move file to…** lists the folders to choose from. No drag and drop: with a drag on the rows, the app did not come to rest after a row's menu was used (seen in the simulator), so none was built |
+| Git colours in the file tree | the name in the colour of its change | the letter git marks the change with, in a colour, at the end of the row; a dot for a folder with a changed file in it |
 | Bookmarks | a panel of the left sidebar | a section above the file tree; a swipe removes one |
-| Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered yet (A11) |
-| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**, for a note **Add file property**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. With A5 **Search in all files**, and for a note **Toggle right sidebar** (the inspector), **Insert template**, **Note composer: Merge current file with another file…**, **File recovery: Open saved snapshots** and, while it is edited, **Note composer: Extract current selection**. With A6 what asks first in git: **Git: Show changes**, **Git: Commit…** (both open the panel), **Git: Set remote…**, **Git: Abort merge**, **Git: Sign in…**, **Git: Clone repository…** and, while a file is shown, **Git: Show file history**. Not listed until its phase: copy URL (A11). No keys are listed (A11) |
-| Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended is said in the Git panel, and a name or a sign-in that is needed is asked for (A6, below) |
+| Tabs | a strip; reordered by dragging; split panes, stacked tabs | iPad: a strip above the file. iPhone: a list behind the button that counts them. Not reordered; nothing is dropped on them |
+| Command palette | every command of the catalogue and the window's own, with its keys | the core's commands the app can say, and the app's own under the window's names: **Open quick switcher**, **Create new folder**, **Read the vault again**, **Manage vaults**, **Open settings**, while a note is read **Outline**, and while a file is shown **Open in new tab**, **Rename file**, **Move file to…**, **Delete current file**, for a note **Add file property**. While a note is edited also the commands of its editor (below), while it is read **Fold all headings and lists** and **Unfold all headings and lists**. Also **Search in all files**, and for a note **Toggle right sidebar** (the inspector), **Insert template**, **Note composer: Merge current file with another file…**, **File recovery: Open saved snapshots** and, while it is edited, **Note composer: Extract current selection**. What asks first in git: **Git: Show changes**, **Git: Commit…** (both open the panel), **Git: Set remote…**, **Git: Abort merge**, **Git: Sign in…**, **Git: Clone repository…** and, while a file is shown, **Git: Show file history**, **Copy NotesVault URL**. The keys of a command stand beside its name, as in the window (`⌘N`; for the app's own rows `⌘O`, `⇧⌘F`) |
+| Git commands of the palette | with the Git panel beside them | listed and run. What git could not do is said as a message; how it ended is said in the Git panel, and a name or a sign-in that is needed is asked for (below) |
 | Quick switcher | Enter opens the first match or creates the note | the same with Return; a tap opens a match; each file with its path below its name |
-| Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent. Of git: **Show changes side by side** and the stored sign-ins with **Forget** (A6). A folder is kept as it is typed |
+| Settings | several pages, among them appearance, hotkeys, the agent, git and the limits | one page: language, default view and editing mode for new tabs, readable line length, smart quotes, smart dashes, text replacement, megabytes of a text file shown, and for the open vault the folders for templates, attachments and unique notes and the snapshots. No appearance (the system's text size and light or dark are followed), no hotkeys, no agent. Of git: **Show changes side by side** and the stored sign-ins with **Forget**. A folder is kept as it is typed |
 | Readable line length | a column of a readable width | the same, as a fixed width |
 | Errors | a message in the window | an alert, one at a time. The message about a save that failed goes by itself once the file is written |
 | A file changed on disk and here | a dialog: **Reload** or **Overwrite** | an alert with the same two answers and the core's words |
-| Keys | hotkeys for everything, set by the user | with a keyboard attached `⇧⌘F` (search), `⌘O` (quick switcher), `⌘P` (command palette) and the keys of the editor (below); the rest with A11 |
+| Keys | hotkeys for everything, set by the user | with a keyboard attached the keys of the core's list (`command::catalogue`): `⌘N`, `⌘E`, `⌘G`, `⌘T`, `⌘W`, and the app's own `⌘P` (command palette), `⌘O` (quick switcher), `⇧⌘F` (search), listed by the system while `⌘` is held; and the keys of the editor (below). None can be changed. Not there: the window's other keys (zoom, tabs by number, back and forward). Whether the system keeps one of these keys for itself on a device (`⌘W`) was not tried on a device |
 | Where the app starts | the tabs of the last session | the same; on an iPhone in the file that was shown, with the file tree one step back |
+| `notesvault://` links | open, new, search, daily; a link whose vault name several vaults have asks which | the same four, handed over by the system (the app has the URL scheme). Only a vault of the app's list is opened: a link that names another, or a folder by its path, says so and does nothing. No question: no two vaults of Documents have one name. **Copy NotesVault URL** is in the menu of a file and in the palette |
+| iPad | | the file tree beside the file, the inspector beside a note; both are shown at the next start as they were left (kept by the app, not in the vault). In a narrow window the iPad shows what the iPhone shows |
+| Pointer (iPad) | hover previews of links, tooltips | rows and buttons are highlighted under the pointer, a secondary click opens the menu of a long press. No previews, no tooltips. Not tried on a device |
+| App icon | | the icon of the window, square (the system rounds it) |
 | Quitting with unsaved work | asked | never asked: everything is saved when the app leaves the foreground (the notes, the tabs, the settings) |
 
-### The reading view (A2)
+## The reading view
 
 Every kind of block the core reads is drawn (`md::doc::Kind`): front matter, headings,
 paragraphs with bold, italic, code, strike-through, highlight, links, tags, math and
@@ -68,8 +74,8 @@ appearance.
 | Title of the note | above the text, to type a new name into | in the bar above the note; renamed from the file's menu or the palette |
 | Properties | the lines of the front matter in a box, to read | the same; they are edited in Live Preview (below) |
 | Folding | an arrow left of a heading or list item, shown when the pointer is over it | the arrow stands behind the heading or item, always. **Fold all** and **Unfold all** are in the palette and show the note from its top (the scroll view is made anew: without that the lazy layout of SwiftUI does not come to an end at the next scroll); **Fold More** and **Fold Less** are not there |
-| A link to a note, a Markdown link to a file of the vault | followed on a click; a preview of the page while the pointer rests on it | followed on a tap; no preview (A11) |
-| A tag | a click searches for the text `#tag` | a tap lists the notes that carry the tag (A5, below) |
+| A link to a note, a Markdown link to a file of the vault | followed on a click; a preview of the page while the pointer rests on it | followed on a tap; no preview |
+| A tag | a click searches for the text `#tag` | a tap lists the notes that carry the tag (below) |
 | A footnote | its text is shown while the pointer rests on its number | a tap on its number shows its text in a message, as it is written (its Markdown is not drawn) |
 | Math | drawn as text (`mathtext`) | the same |
 | A table | columns share the width of the note, cells wrap | columns as wide as their text; a table wider than the note scrolls sideways |
@@ -78,16 +84,16 @@ appearance.
 | An embedded PDF | its pages, to scroll and zoom | its first page; a tap opens the file in its tab, with all of its pages |
 | An embedded sound | a player with a position | its name with play and pause; no position. The formats are the system's |
 | An embedded note | its text or section in place; links and tasks inside it do nothing | the same in place, and links and tasks inside it work. A note embedded in that one is named, not shown |
-| An embedded base, a ```` ```base ```` block | the base, in place | the same (A8, below) |
+| An embedded base, a ```` ```base ```` block | the base, in place | the same (below) |
 | An embedded workbook, document, text or data file, canvas | its table, text or outline in place | the name of the file; a tap opens it in its tab |
 | Backlinks in document | a setting; off at first | always shown below the note: the notes that link here, each with up to three of its lines |
-| Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. In every view: the inspector (A5) |
+| Outline | a panel of the right sidebar | a menu above the note lists the headings, a tap goes there; **Outline** in the palette lists them too, to search. Both in the reading view only. In every view: the inspector |
 | An embed of a section of the note itself (`![[#Heading]]`, `![[#^block]]`) | "could not be found" | the section, in place |
 | A footnote written in place twice with the same text (`^[same]`) | both carry the number of the first | the same: the core finds one by its text |
 | Selecting and copying text | with the pointer | not in the reading view; in the editor |
 | Find in the note | a bar, with its hits marked | in the editor only (below); not in the reading view |
 
-### Source mode (A3)
+## Source mode
 
 One text view over the whole note, front matter included, marked as the core marks a source
 (`md::source_marks`: headings, links and embeds, code and the front matter, tags). What a
@@ -100,7 +106,7 @@ key does, what is offered, what a command does and what is found are the core's
 | A long note | laid out anew each frame | marked by attributes of the text that is there: after a change only the marks that are others now are set. A note of more than 50,000 characters is marked anew a third of a second after the last keystroke, not after each |
 | Completion | a list at the cursor; `↑` `↓`, Enter or Tab, Esc | a list above the bar, a tap takes a row, the cross closes it; with a keyboard the same keys |
 | Completion of a tag after `#` | none | the tags of the vault that fit what was typed (`edit::offer_tag`, in the core: the window and the terminal do not ask it yet) |
-| Format and Insert | menus of the menu bar, the right-click menu | two menus of the bar above the keyboard, and the palette (**Format: Bold**…), from one list of the core (`edit::commands`). **Clear formatting** is in Format. **Insert Attachment…** and **Insert Photo…** are in Insert and in the palette (A7, below) |
+| Format and Insert | menus of the menu bar, the right-click menu | two menus of the bar above the keyboard, and the palette (**Format: Bold**…), from one list of the core (`edit::commands`). **Clear formatting** is in Format. **Insert Attachment…** and **Insert Photo…** are in Insert and in the palette (below) |
 | Indent and outdent of a list item | Tab, Shift+Tab | the same keys, and two buttons of the bar (a screen keyboard has no Tab) |
 | Delete the line (`Ctrl+Shift+K`); cut and copy of the whole line without a selection | in the editor | not there |
 | Undo and redo | the editor's | the text view's own (`⌘Z`, `⇧⌘Z`, the bar, a shake); a command of the core is one step. Forgotten when the note is read again from its file, and when another note is shown |
@@ -110,7 +116,7 @@ key does, what is offered, what a command does and what is found are the core's
 | A line a search or the outline leads to (`ShowLine`) | the tab goes over to Live Preview, which scrolls there (the core's `line_into`) | the same: the tab shows the note in Live Preview, scrolled to the line. Source mode itself never scrolls to a line |
 | Speech, spell check | the system's speech; none | the system's spell check and autocorrection, as the keyboard is set |
 
-### Live Preview (A4)
+## Live Preview
 
 The blocks of the reading view, and the lines of the block that was tapped as their
 Markdown in the editor of Source mode. Which lines open, where the cursor lands, what a
@@ -121,7 +127,7 @@ key at their edge does and how the editor grows over the blocks beside it are th
 | --- | --- | --- |
 | Opening a block | a click; the cursor at the text that was clicked | a tap; the cursor at the text that was tapped, behind the marks of the Markdown. Where the tap hit is measured in the fonts and the width the text is drawn in; in a paragraph of several rows it may land a character beside. A tap on a table, a picture, a rule or beside the text opens the block with the cursor at its end |
 | Leaving a block | a click anywhere else; the editor loses the keyboard | a tap on another block opens that one; **Done** in the bar of the editor, a tap on the linked mentions or Escape leaves it (on an iPhone also a tap beside the text; on an iPad that tap goes to the block beside it). Putting the keyboard away (drag the note down) leaves the block open as Markdown |
-| A link, a tag, a task, a fold arrow | do what they say | the same; a tag lists its notes (A5, below) |
+| A link, a tag, a task, a fold arrow | do what they say | the same; a tag lists its notes (below) |
 | An embed | a click opens its line; an embedded base on a double click | a picture and a note shown in place open their line on a tap; a ```` ```base ```` block on a tap on the word `base` above it, an embedded base file by the arrows or in Source mode. The first page of a PDF, a sound and the name of any other embedded file are buttons that open or play the file: their line is reached with the arrows, or in Source mode |
 | Arrow keys at the edge of a block | into the block beside; `Ctrl+↑` `Ctrl+↓` to the first and last line | the same with a keyboard attached (`⌘↑` `⌘↓`). Up and down keep the cursor as far right as it was, for one step |
 | A selection over several blocks | `Shift` with an arrow at the edge, dragging the pointer, `Ctrl+A` | `⇧` with an arrow at the edge (keyboard attached), and **Select All** of the text menu or `⌘A` for the whole note. Not by dragging: the handles of a selection end at the text of the open block |
@@ -133,9 +139,9 @@ key at their edge does and how the editor grows over the blocks beside it are th
 | Find and replace | through the whole note | through the lines of the open block only, and not at all while no block is open: to look through the whole note, switch to Source mode |
 | A line a search or the outline leads to | scrolled to, opened | scrolled to; a block that was open is left, the block of the line is not opened. A line of the front matter is the properties |
 | Properties editor | a row for each: tags and lists as chips, a date picker, a link to the daily note of a date, **+ Add property** | a row for each: a line of text (a list or tags as its items between commas; a date typed as `YYYY-MM-DD`, refused with the core's words where it is none), a switch for a checkbox, what the editor has no form for as it is written. The name of a property opens a menu with its types and **Remove property**; **+ Add property** below them, **Add file property** in the palette. No chips, no date picker, no link to the daily note |
-| Typing in a long note | the block's lines alone change | the same for what is drawn, but the app asks the core for the whole note again after each keystroke (without its backlinks, which are not read for it): not measured in a long note (A12) |
+| Typing in a long note | the block's lines alone change | the same for what is drawn, but the app asks the core for the whole note again after each keystroke (without its backlinks, which are not read for it): not measured in a long note, and not tried on a device |
 
-### Search and the inspector (A5)
+## Search and the inspector
 
 For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#search-and-the-inspector).
 What is found, what links where, what a template fills in, what a snapshot holds and what
@@ -157,7 +163,7 @@ the composer moves are the core's, as in the window.
 | Note composer | palette, the menu of the note; extract moves the selection | palette. Extract takes what is selected in the editor (Source mode, or the open block of Live Preview); with nothing selected it does nothing. After it the note is shown, not the selection of the new link |
 | Merge | a picker of the notes | the same, without the note itself |
 
-### Git (A6)
+## Git
 
 For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#git).
 
@@ -179,7 +185,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#git).
 | Progress | a bar in the panel | the same above the panel's list, with **Cancel** for a transfer; outside the panel nothing tells that a transfer runs |
 | A transfer while the app is left | goes on | goes on inside a background task for as long as the system allows, then is cancelled |
 
-### Files and attachments (A7)
+## Files and attachments
 
 For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#pictures-and-other-files).
 
@@ -200,7 +206,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#pictures-and-other-
 | Where an attachment's embed goes | at the cursor, else at the end of the note | the same |
 | Open File… with a file outside the vault | copied and opened in a tab | not there: files come in through the Files app or as attachments of a note |
 
-### Bases (A8)
+## Bases
 
 For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#bases).
 
@@ -222,7 +228,7 @@ For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#bases).
 | A base inside a note | in place, with its toolbar | in place without a bar: the view the embed names, no search, 360 points high at most with its own scrolling (a table of up to eight rows of one line is shown whole and does not scroll by itself; a short list is as high as its rows may need) |
 | A file that is no base | the error | the core's words, the bar greyed, nothing is done to it |
 
-### Canvas (A9)
+## Canvas
 
 For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#canvas). The board, what a
 touch hits and what a change does are the core's (`notes_core::canvas`); the file is
@@ -249,9 +255,9 @@ written as the window writes it.
 | A group | moved by its top strip, alone | the same: the cards inside it stay where they are |
 | A file that is no canvas | "could not be read", left as it is | the same, and the bar does nothing |
 | Palette | **Create new canvas** | that, and while a canvas is shown what its bar does, as **Canvas: …** |
-| Pencil, pointer | | a Pencil is a finger; nothing is shown under a pointer that hovers. Neither was tried: no device (A12) |
+| Pencil, pointer | | a Pencil is a finger; nothing is shown under a pointer that hovers. Not tried on a device |
 
-### Graph (A10)
+## Graph
 
 For users: [docs/advanced/iphone.md](docs/advanced/iphone.md#graph). Which dots and links
 there are, where they stand, how large a dot is and when they rest are the core's
@@ -267,40 +273,23 @@ graph, no filters, no groups, no settings.
 | Names | when zoomed in, and for the dot under the pointer | when zoomed in (from 60 % on; the graph opens at 100 %) |
 | The note looked at | in the accent colour | the same |
 | While it arranges itself | a step each frame | the same, until it rests; not while another tab is shown, the file tree lies over it (iPhone) or the app is not in front |
-| VoiceOver | | the notes whose dots are in sight are named and opened, once the graph rests. Not heard: no device (A12) |
-| A large vault | | not tried beyond the simulator's small ones (A12) |
+| VoiceOver | | the notes whose dots are in sight are named and opened, once the graph rests. Not heard: not tried on a device |
+| A large vault | | not tried beyond the simulator's small ones |
 
-## The layer under the app (`crates/notes-ios`)
+## Under all of it
 
-What the Swift code can ask of the core so far, tested on the host: vaults (create, switch,
-forget), the file tree, tabs, back and forward, bookmarks, the command palette, the pickers
-of the quick switcher, search, a note as blocks and spans with its properties, outline,
-tags, backlinks, outgoing links and folds, its unlinked mentions, the tags of the vault with their counts and the notes of a tag, the editing aids (lists on Enter, indent, typing fixes, `[[`, tag
-and slash completion, Format and Insert and the list of the editor's commands), file recovery, conflicts, the preferences; the
-documents: a canvas with every operation of the window's, what a touch hits, what a card shows of Markdown and of its file, and undo and redo of its changes, a base in
-its five layouts with views, options, filters, summaries, cells, undo and redo and its rows
-as CSV or Markdown, a base inside a note, the graph, a Mermaid chart laid out from sizes
-the app measures, and Live Preview (the lines a tap opens, typing, stepping, growing, find
-and replace); git: the repository's branch, remote and changed files (for the Git panel and
-the colours of the tree), init, commit and who commits, set remote, clone into Documents,
-fetch, pull and push with their progress and cancel, sign-in for a host or for one vault
-and sign-out, merge, conflicts with resolve and abort, the history of a file, and what
-changed in it in one column or side by side; the files that are no notes: what kind each
-is and which view shows it (also for an embed in a note), where a file is for the views of
-the system, a text or data file formatted, coloured and as a table as the window shows it,
-and a `qoi`, `pnm` or SVG picture as pixels; a file from outside made an attachment by the
-vault's rules, with the embed for the note (`attach`). Where this differs from the window already:
+What differs wherever it shows, because of how the app stands on the core
+(`crates/notes-ios`, tested on the host):
 
 | Area | Window | iOS |
 | --- | --- | --- |
-| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts; of git those of the catalogue without the agent's help (commit message, chat), and what asks for something first (commit, clone, set remote, sign in, abort merge) gets its row with its sheet (A6); with them the rows of the app's own (see the shell, above); no keys are listed yet (A11) |
+| Command palette | every command of the catalogue, with its keys | the commands the app can run: none of the agent or the scripts; of git those of the catalogue without the agent's help (commit message, chat), and what asks for something first (commit, clone, set remote, sign in, abort merge) gets its row with its question; with them the rows of the app's own (see the shell, above) |
 | After git wrote files (pull, merge, abort) | each changed file is taken in as the watcher tells it | the vault is read again as a whole; an open note shows what its file holds now |
 | A merge that stops at conflicts | a dialog that offers the agent's help | the files and how to settle them by hand; nothing of the agent |
 | Aborting a merge | asked first; given up only where the repository stands as it did when asked | the same |
 | Cloning | into any folder | into Documents, under a name (no path) |
 | History and changes of a file | read while their panel or tab is in sight | read when the app asks for them, and again after the repository changed |
 | Git settings | sign-ins by host and by vault, side by side or one column | the same two; who commits is asked when a commit needs it, as in the window |
-| Git over SSH | `ssh://`, `user@host:path` | refused in the core's words (read in the simulator): "Only https:// addresses can be used as a remote here…" |
 | Vault list | known vaults, and any folder can be opened | the vaults the app made or opened, and after them every other folder of Documents, told apart (`VaultRow.known`): opened, such a folder is a vault and listed as one from then on |
 | Saving the tabs and the settings | every half minute, and on quitting | when the app leaves the foreground, and when a preference is changed; notes are saved shortly after the last keystroke as in the window |
 | Saving a canvas | when the pointer is let go | shortly after the last change, as a note is, and when the app leaves the foreground |
@@ -315,32 +304,16 @@ vault's rules, with the embed for the note (`attach`). Where this differs from t
 | An SVG with a picture in it | another SVG is drawn, one it names by its path as one it holds in itself (a `data:` address) | no picture of an SVG is drawn: nothing it names outside itself is read, and one it holds in itself is not unpacked |
 | A long table (`csv`, `tsv`) | every row, laid out as it comes in sight | the rows that 200,000 cells make; a line under the table says how many are shown |
 | An SVG that is gzip-compressed inside a `.svg` file | drawn | not shown: nothing bounds what it unpacks to |
-| A web page saved in the vault (`html`) | the page, in the web viewer | its source, as text |
 | Completion while typing | links after `[[`, slash commands after `/` | the same, and a tag after `#` |
 | A note inside another | read from its file | as the vault holds it: what was typed into it and is not saved yet is shown too |
 
-## Planned
-
-### Not supported, by decision
-
-| Area | What is not there | Instead |
-| --- | --- | --- |
-| Agent | the agent, its panel and commands, its help in git (commit message, conflict chat) | nothing is shown of it |
-| Scripts | running Python scripts, the script editor, output tabs | a `.py` file is shown as text |
-| Git over SSH | `ssh://` and `user@host:path` remotes | the address is refused with a message; use `https://` |
-| Vault location | vaults in iCloud Drive or another file provider, or anywhere outside the app | vaults are folders in the app's Documents folder (visible in Files); they arrive by clone, by creating one, or by copying a folder in |
-| Changes by other programs | a file changed behind the app's back (for example in the Files app) is not noticed by itself | **Reload** reads the vault again; changes that git makes are taken in at once |
-| Windows | several windows on iPad, split panes, stacked tabs, pop-out windows | one content area with tabs |
-| Web viewer | web pages in a tab | a web link opens in the system's browser |
-| Menu bar | | the command palette, toolbars and keyboard shortcuts |
-
-### Different, because a native part replaces the Rust one
+## Different, because a native part replaces the Rust one
 
 | Area | Window | iOS | What follows |
 | --- | --- | --- | --- |
 | PDF | pages drawn by `hayro` | PDFKit | text can be selected and searched; how a page looks may differ in details between the two |
 | Pictures | the `image` crate | ImageIO for png, jpg, gif, webp, bmp, tiff, ico; Rust for `qoi` and `pnm`/`pbm`/`pgm`/`ppm` | AVIF and HEIC pictures, which the window does not show, may show here; an animated GIF shows its first picture |
-| SVG | `resvg` | `resvg`, as pixels | the same: shapes and text, no pictures inside it, no scripts or animations. Text is drawn with the system's fonts, read from the system's font folder (seen in the simulator; on a device: A12 of the plan). A font family the system has not is replaced by another |
+| SVG | `resvg` | `resvg`, as pixels | the same: shapes and text, no pictures inside it, no scripts or animations. Text is drawn with the system's fonts, read from the system's font folder (seen in the simulator; not tried on a device). A font family the system has not is replaced by another |
 | Audio | `rodio` | AVFoundation | the formats are the system's: `ogg`, `flac` in `webm` and others the window plays may not play (a `wav` was played in the simulator; no other format was tried) |
 | Workbooks, documents, presentations | the core's own tables, text and outline | Quick Look | the file is shown as the system shows it, behind **Quick Look** in its tab; an embed of one in a note is its name |
 | Other files | **Open in default app** | Quick Look and the share sheet | **Share** is above every file and in the palette |
@@ -348,23 +321,24 @@ vault's rules, with the embed for the note (`attach`). Where this differs from t
 | Strings | `i18n` | `i18n` | none |
 | Secrets | the system's store | the Keychain of the device | not shared with the desktop; the app's own items, not synchronised with iCloud, readable while the device is unlocked. Written, read back and removed in the simulator |
 
-### Different, because of the device
+## Different, because of the device
 
 | Area | How |
 | --- | --- |
-| Layout | iPhone: file tree, content and side panels are pushed views and sheets. iPad: the same app with the sidebars beside the content |
+| Layout | iPhone: file tree, content and side panels are pushed views and sheets. iPad: the same app with the sidebars beside the content, as they were left |
 | Tabs | iPad: a tab strip. iPhone: a tab switcher sheet |
 | Quitting | there is no question about unsaved work: everything is saved when the app leaves the foreground |
-| Keys | the window's hotkeys work with a hardware keyboard; custom hotkeys: not supported |
-| Hover previews | iPad with a pointer only; a long press elsewhere |
+| Keys | with a keyboard attached, the keys of the core's list (the shell, above); none to set |
+| Hover previews | none |
 | Git transfers | a fetch, pull or push that is running when the app is left goes on for as long as the system allows (about half a minute), then ends as cancelled |
 | Proxy | none: git goes to the remote directly. A proxy set for the network in the system's settings is not used by git (libgit2 speaks HTTP itself), and the app has no setting of its own. Certificates are checked against the system's |
 
-### Not supported, left for later
+## Not supported, left for later
 
 | Area | Note |
 | --- | --- |
 | Export to PDF | the core can write it (`export`); no command in the app yet |
-| Slides | |
-| Speech | |
+| Slides | no command in the app |
+| Speech | no command in the app |
+| Drag and drop in the file tree, onto the tabs, out to another app | not built: see the file tree, above. A file or picture dropped on a note is taken (files, above) |
 | Background sync | git runs only while the app is open |

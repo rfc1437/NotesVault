@@ -1,20 +1,24 @@
 # The iPhone and iPad app
 
-Notes Vault is being built for iPhone and iPad: a native app over the same core as the window
-and the [terminal app](terminal.md). It is not finished and not in the App Store. This page
-describes what the app does today; it grows with the app.
+Notes Vault for iPhone and iPad is a native app over the same core as the window and the
+[terminal app](terminal.md). It is built and tested in the simulator; it has not been run
+on a device yet and is not in the App Store: you build it from source
+([below](#building-it)). This page describes what the app does and how.
 
 | iPad | iPhone |
 | --- | --- |
 | ![The file tree beside a note, with the tabs above it](../images/ios-ipad-main.png) | ![The file tree](../images/ios-iphone-files.png) |
 
-## What works today
+## What it does
 
 - **Vaults**: create one, switch between them, forget one.
 - **The file tree**: open files, open and close folders, new note, new folder, rename, move,
   delete (to the vault's trash), bookmarks.
 - **Tabs**, and back and forward through what you looked at.
-- **The command palette** and **the quick switcher**.
+- **The command palette** and **the quick switcher**; with a keyboard attached, the keys
+  of the window (`⌘N`, `⌘P`, …).
+- **`notesvault://` links**: a link opens its vault and its file; **Copy NotesVault URL**
+  copies the link of a file.
 - **Settings**.
 - **The reading view** of a note: headings, lists, tasks to tick, quotes, callouts, code,
   tables, links, tags, footnotes, math, Mermaid flowcharts, embedded pictures, PDFs, sounds
@@ -50,8 +54,8 @@ describes what the app does today; it grows with the app.
 - **Graph view**: the notes as dots and their links as lines, moved and zoomed with the
   fingers; a tap opens a note. See [below](#graph).
 
-What will stay different from the window (no agent, no scripts, git over `https://` only)
-is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
+What is different from the window (no agent, no scripts, git over `https://` only, and
+more) is listed in [IPHONEGAP.md](../../IPHONEGAP.md).
 
 ## Where the vaults are
 
@@ -73,20 +77,24 @@ again** in the command palette takes such changes in.
 
 ## Getting around
 
-On an iPad the file tree stands beside the file, with the tabs above it. On an iPhone the
-file tree comes first; a file you open slides over it, and the arrow at the top left leads
-back to the tree.
+On an iPad the file tree stands beside the file, with the tabs above it, and the inspector
+beside a note once you opened it. The button at the top of the file tree puts the tree
+away; the app starts with the tree and the inspector as you left them. In a narrow window
+(Split View, Slide Over) the iPad shows what an iPhone shows. On an iPhone the file tree
+comes first; a file you open slides over it, and the arrow at the top left leads back to
+the tree. With a pointer, rows and buttons light up under it, and a secondary click opens
+the menu a long press opens.
 
 | Control | Does |
 | --- | --- |
 | Box, top left of the file tree | The vault list: switch, create, forget (swipe a vault to the left) |
 | Folder with a plus, note with a pencil | New folder, new note |
-| Long press on a file | Its menu: open in new tab, bookmark, rename, move, delete |
+| Long press on a file | Its menu: open in new tab, bookmark, copy NotesVault URL, rename, move, delete |
 | Long press on a folder | Its menu: new note and new folder inside it, rename, move, delete |
 | Gear, below the file tree | Settings |
 | Magnifying glass over lines | Search in all files ([below](#search-and-the-inspector)) |
 | Magnifying glass | Quick switcher: type part of a name, tap the file (its path stands below its name). Return opens the first one, or creates a note of the name you typed if there is none |
-| ⌘ | Command palette: every command, to search by name |
+| ⌘ | Command palette: every command, to search by name; the keys a command is on stand beside it |
 | `‹` `›` below the file | Back and forward |
 | Book or pencil, top right of a note | Switches between the reading view and editing |
 | `</>`, top right of a note that is edited | Switches between Live Preview and Source mode |
@@ -95,8 +103,31 @@ back to the tree.
 | Bookmark, top right of the file | Bookmarks the file, or removes the bookmark. Bookmarks are listed above the file tree |
 | Number in a square (iPhone) | The tabs: tap one to show it, the cross closes it, `+` opens a new one. On an iPad the tabs are above the file |
 
-With a keyboard attached, `⇧⌘F` opens the search, `⌘O` the quick switcher and `⌘P` the command palette; the
-keys of the editor are listed [below](#editing-a-note).
+### Keyboard
+
+With a keyboard attached the app has the keys of the window. Hold `⌘` for the system's
+list of them.
+
+| Key | Does |
+| --- | --- |
+| `⌘P` | Command palette |
+| `⌘O` | Quick switcher |
+| `⇧⌘F` | Search in all files |
+| `⌘N` | New note |
+| `⌘T`, `⌘W` | New tab, close the tab |
+| `⌘E` | Reading view or editing |
+| `⌘G` | Graph view |
+
+The keys of the editor (`⌘B`, `⌘I`, `⌘K`, `⌘F`, …) are listed [below](#editing-a-note);
+they work while the cursor is in the text.
+
+### Links to a file
+
+**Copy NotesVault URL** (the menu of a file in the file tree, or the command palette for
+the file shown) puts a `notesvault://` link on the pasteboard. Tapped anywhere (a note of
+another app, a reminder, a web page), it opens Notes Vault, the vault and the file. The
+links are those of the window: see [NotesVault URLs](notesvault-url.md). A link opens only
+a vault the app has in its list.
 
 A new note is called "Untitled" and a new folder "Untitled folder"; rename it from its menu
 (a file that is shown also with **Rename file** in the command palette).
@@ -393,7 +424,7 @@ The buttons of the bar are also in the command palette while a base is shown, un
 **Bases: …**. Switching to another view and the menu of a column heading are in the bar
 and the table only.
 
-Not there yet: editing a text in cards, a list or a kanban (edit it in a table view), drag
+Not there: editing a text in cards, a list or a kanban (edit it in a table view), drag
 and drop of kanban cards, selecting several cells, copy and paste,
 formulas, summaries of your own and column names and widths are set in the window or in
 the file; the app shows them.

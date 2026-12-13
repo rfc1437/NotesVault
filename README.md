@@ -287,7 +287,8 @@ You need a recent Rust toolchain (edition 2024; the script runner's interpreter 
   the sandbox (Monty is linked into this program alone). The frontends start it from the
   folder their own program is in, so the three programs are shipped together.
 - `crates/notes-ios`: what the app for iPhone and iPad calls (UniFFI), and `apple/`, that
-  app. In the making ([IPHONEPLAN.md](IPHONEPLAN.md)); see [below](#iphone-and-ipad).
+  app. Built and tested in the simulator, not yet run on a device or released
+  ([IPHONEPLAN.md](IPHONEPLAN.md)); see [below](#iphone-and-ipad).
   A workspace member that `cargo build` does not make.
 
 The terminal's editor is a fork of the `edtui` crate in `vendor/edtui` (word wrap, more
@@ -317,19 +318,19 @@ run `cargo build` (with the same profile) once, and again after changing
 
 ### iPhone and iPad
 
-In the making, by [IPHONEPLAN.md](IPHONEPLAN.md): so far the shell of the app (vaults, the
-file tree, tabs, the command palette, the quick switcher, settings) and a note in its three
-views: the reading view, Live Preview with the properties editor, and Source mode, with the
-editing aids of the window (lists, completion, Format and Insert, find and replace); the
-search in all files, the inspector (backlinks, unlinked mentions, outgoing links, outline,
-properties, tags), file recovery, templates, daily, unique and random notes and the note
-composer; and git: the changed files in the tree, the Git panel, commit, clone, fetch, pull
-and push over `https://`, merge with its conflicts, history and diffs; and pictures, PDFs,
-sounds, text and data files in their tabs, Quick Look and the share sheet for the rest, and
-attachments added from the Files app, the photo library, the pasteboard or by a drop; and
-bases in their five layouts, with views, sorting, grouping, filters, cell editing with undo,
-export and bases inside notes; and the canvas, with its cards, groups and arrows moved,
-edited, connected and coloured by touch; and the graph view. [The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
+A native app for iPhone and iPad over the same core, built by
+[IPHONEPLAN.md](IPHONEPLAN.md). It is built and passes its tests in the iPhone and iPad
+simulator; it has not been run on a device yet and is not released (what is left is the
+plan's last phase, a pass by hand on a device). It has vaults in the app's own folder (shown
+in the Files app), the file tree, tabs, the command palette with the window's keys, the
+quick switcher and settings; a note in the reading view, Live Preview with the properties
+editor and Source mode, with the editing aids of the window; the search in all files, the
+inspector, file recovery, templates, daily, unique and random notes and the note composer;
+git over `https://` (commit, clone, fetch, pull, push, merge with its conflicts, history and
+diffs); pictures, PDFs, sounds, text and data files in their tabs, Quick Look and the share
+sheet for the rest, and attachments; bases in their five layouts; the canvas; the graph
+view; and `notesvault://` links. No agent and no scripts.
+[The iPhone and iPad app](docs/advanced/iphone.md) describes it for users,
 [IPHONEGAP.md](IPHONEGAP.md) what differs from the window.
 
 ![The iPad app: the file tree beside a note](docs/images/ios-ipad-main.png)

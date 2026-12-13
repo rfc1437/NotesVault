@@ -14,6 +14,7 @@ use crate::thread::Host;
 use notes_core::bases::shown::LAYOUTS;
 use notes_core::command::{self, Pool as CorePool};
 use notes_core::i18n;
+use notes_core::vault::Effect as CoreEffect;
 use notes_core::md::{self, doc};
 use notes_core::paths::{rel_str, vault_name};
 use notes_core::props;
@@ -199,6 +200,10 @@ pub enum Ask {
     /// (`NotesApp::base_export`)
     BaseExport,
     BaseExportMarkdown,
+    /// the link that opens the file shown from anywhere, to the pasteboard (`NotesApp::uri_for`)
+    CopyLink,
+    /// the command palette (`NotesApp::palette`): a key of its own, no row of itself
+    Palette,
 }
 
 /// What taking a row of the palette does.
@@ -276,7 +281,47 @@ pub(crate) fn canvas_acts() -> Vec<(String, CanvasAct)> {
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
 pub struct PaletteRow {
     pub name: String,
+    /// the keys it is on with a keyboard attached, as shown (`⌘N`); empty: none
+    pub keys: String,
     pub act: PaletteAct,
+}
+
+/// A command that is on a key of a keyboard that is attached, with the command key: what
+/// the system lists while that key is held, by the name the palette has for it.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct Shortcut {
+    pub name: String,
+    /// a lower-case letter
+    pub key: String,
+    pub shift: bool,
+    pub act: PaletteAct,
+}
+
+/// The keys of the app's own rows, as the window has them: the name, the letter, with Shift.
+const OWN_KEYS: [(&str, &str, bool, Ask); 3] = [("Open command palette", "P", false, Ask::Palette), ("Open quick switcher", "O", false, Ask::Switcher), ("Search in all files", "F", true, Ask::Search)];
+
+/// Keys as they are shown (`command::key_hint`), with Shift and the option key.
+fn keys_shown(key: &str, shift: bool, alt: bool) -> String {
+    if key == "\t" {
+        return format!("{}⇥", if shift { "⇧" } else { "" });
+    }
+    let hint = command::key_hint(&key.to_uppercase());
+    match hint.strip_prefix('⌘') {
+        Some(key) => format!("{}{}⌘{key}", if alt { "⌥" } else { "" }, if shift { "⇧" } else { "" }),
+        None => hint.replacen('+', &format!("+{}{}", if alt { "Alt+" } else { "" }, if shift { "Shift+" } else { "" }), 1),
+    }
+}
+
+/// The commands that are on a key whatever is shown: those of the core's list
+/// (`command::catalogue`, its `keys`) that the app can say, and the app's own (`OWN_KEYS`).
+/// The keys of the editor are its own (`crate::edit::edit_commands`).
+pub(crate) fn shortcuts() -> Vec<Shortcut> {
+    let listed = command::catalogue().into_iter().filter_map(|e| {
+        let key = e.keys.chars().last()?.to_lowercase().to_string();
+        Some(Shortcut { name: i18n::tr(e.name).to_string(), key, shift: false, act: PaletteAct::Run { command: Command::listed(&e.command)? } })
+    });
+    let own = OWN_KEYS.into_iter().map(|(name, key, shift, ask)| Shortcut { name: i18n::tr(name).to_string(), key: key.to_lowercase(), shift, act: PaletteAct::Ask { ask } });
+    listed.chain(own).collect()
 }
 
 /// The palette's list for the search `query` (`command::rank` over `command::catalogue`,
@@ -308,7 +353,7 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
         own.push(("Git: Show file history", ask(Ask::GitHistory)));
     }
     if let Some(shown) = host.core.ws.current() {
-        own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash)), ("Share", ask(Ask::Share)), ("Quick Look", ask(Ask::QuickLook))]);
+        own.extend([("Open in new tab", run(Command::Open { rel: rel_str(&shown), new_tab: true })), ("Rename file", ask(Ask::Rename)), ("Move file to…", ask(Ask::Move)), ("Delete current file", ask(Ask::Trash)), ("Share", ask(Ask::Share)), ("Quick Look", ask(Ask::QuickLook)), ("Copy NotesVault URL", ask(Ask::CopyLink))]);
         if FileKind::of(&shown) == FileKind::Text {
             own.push(("Load the whole file", ask(Ask::LoadWhole)));
         }
@@ -344,7 +389,8 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
                     EditAct::Replace => i18n::tr("Search and replace in current file").to_string(),
                     _ => format!("{}: {}", i18n::tr(menu), c.name),
                 };
-                (name, String::new(), PaletteAct::Edit { act: c.act })
+                let keys = if c.key.is_empty() { String::new() } else { keys_shown(&c.key, c.shift, c.alt) };
+                (name, keys, PaletteAct::Edit { act: c.act })
             }));
         }
     }
@@ -381,9 +427,77 @@ pub(crate) fn palette(host: &Host, query: &str) -> Vec<PaletteRow> {
     {
         more.extend(canvas_acts().into_iter().map(|(name, act)| (format!("{}: {name}", i18n::tr("Canvas")), String::new(), PaletteAct::Canvas { act })));
     }
-    entries.extend(own.into_iter().map(|(name, act)| (name, String::new(), act)));
+    entries.extend(own.into_iter().map(|(name, act)| (name, OWN_KEYS.iter().find(|own| own.0 == name).map(|own| keys_shown(own.1, own.2, false)).unwrap_or_default(), act)));
     more.extend(command::git(&host.core).into_iter().filter_map(|(name, cmd)| Command::listed(&cmd).map(|c| (name, String::new(), run(c)))));
-    command::rank(entries, more, query).into_iter().map(|(name, _, act)| PaletteRow { name, act }).collect()
+    command::rank(entries, more, query).into_iter().map(|(name, keys, act)| PaletteRow { name, keys, act }).collect()
+}
+
+/// Follow a `notesvault://` link as the window does (`open`, `new`, `search`, `daily`): the
+/// vault it names is opened first, where it is a vault the app knows; a link that names a
+/// vault that is none of them does nothing in the open one. What could not be done is told
+/// as an error. What a `search` link looks for is handed back, for the app to show.
+pub(crate) fn follow_link(host: &mut Host, uri: &str) -> Option<String> {
+    use notes_core::vaults::{Link, LinkVault};
+    let link = Link::parse(uri)?;
+    let tell = |host: &mut Host, text: &str, named: &str| host.take_in(vec![CoreEffect::Error { msg: i18n::tr(text).replace("{}", named), file: None }]);
+    const MISSING: &str = "The link leads to a vault that is not available: “{}”.";
+    let (vault, file) = host.core.link_vault(&link, None);
+    match vault {
+        LinkVault::Open => {}
+        // (the vaults are the folders of Documents: no two have one name)
+        LinkVault::Ask(_) => {
+            tell(host, MISSING, link.params.get("vault").map_or("", String::as_str));
+            return None;
+        }
+        LinkVault::Missing(named) => {
+            tell(host, MISSING, &named);
+            return None;
+        }
+        LinkVault::Dir(dir) if host.core.is_open(&dir) => {}
+        LinkVault::Dir(dir) => {
+            // (a path anywhere names its folder: only a vault the app knows is opened)
+            if !host.core.vaults.contains(&dir) {
+                tell(host, MISSING, &dir.to_string_lossy());
+                return None;
+            }
+            let (opened, fx) = host.core.switch_vault(dir, &mut host.docs);
+            host.take_in(fx);
+            if !opened {
+                return None;
+            }
+        }
+    }
+    if host.core.vault.root.is_none() {
+        tell(host, "The link names no vault, and none is open. Open a vault, then follow the link again.", "");
+        return None;
+    }
+    let params = &link.params;
+    match link.action.as_str() {
+        "open" => {
+            if let Some(exact) = params.get("exact") {
+                let (rel, fx) = host.core.vault.find_exact(exact, &mut host.docs);
+                let fx = host.core.settle(fx, &mut host.docs);
+                host.take_in(fx);
+                match rel {
+                    Some(rel) => host.run(Command::Open { rel: rel_str(&rel), new_tab: false }),
+                    None => tell(host, "The link leads to a file that is not in the vault: “{}”.", exact),
+                }
+            } else if let Some(file) = file {
+                host.run(Command::OpenLink { target: file.trim_end_matches(".md").to_string() });
+            }
+        }
+        "new" => {
+            let name = params.get("name").or(file.as_ref()).cloned().unwrap_or_else(|| "Untitled".into());
+            let fx = host.core.vault.new_named(&name, params.get("content").map_or("", String::as_str), &mut host.docs);
+            // (the core shows what was made: `Effect::Created`)
+            let fx = host.core.settle(fx, &mut host.docs);
+            host.take_in(fx);
+        }
+        "search" => return Some(params.get("query").cloned().unwrap_or_default()),
+        "daily" => host.run(Command::Daily),
+        _ => {}
+    }
+    None
 }
 
 /// The folders the file or folder `from` can be moved into, for the search `query`

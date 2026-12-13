@@ -791,6 +791,14 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func foldAll(rel: String, folded: Bool) 
     
     /**
+     * Follow a `notesvault://` link the system handed over, as the window does: its vault
+     * is opened where the app knows it, then its file is shown, a note made or today's
+     * note opened. What could not be done is told to the listener. A link that asks for a
+     * search hands back what to look for; a text that is no such link does nothing.
+     */
+    func followLink(uri: String)  -> String?
+    
+    /**
      * The app is in the foreground again. Nothing but the app writes its vaults, so
      * there is nothing to take in: the core looks at what is due, as after every call.
      */
@@ -926,6 +934,13 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
     func search(query: String)  -> [SearchHit]
     
     /**
+     * The commands that are on a key of a keyboard that is attached, whatever is shown
+     * (`command::catalogue` and the app's own): for the list the system shows while the
+     * command key is held. The editor has its own (`edit_commands`).
+     */
+    func shortcuts()  -> [Shortcut]
+    
+    /**
      * The text of a snapshot (`Snapshot::id`), to show and to put back
      * (`Command::RestoreSnapshot`); none where it is gone.
      */
@@ -993,6 +1008,12 @@ public protocol NotesAppProtocol: AnyObject, Sendable {
      * replacements like (c) → ©, as the preferences say. None: the text stays as it is.
      */
     func typed(text: String, cursor: UInt32)  -> Edited?
+    
+    /**
+     * The link that opens the file `rel` of the open vault from anywhere
+     * (`Core::uri_for`): `notesvault://open?vault=…&file=…&exact=…`.
+     */
+    func uriFor(rel: String)  -> String
     
     /**
      * The vaults the app knows (`Command::CreateVault`, `SwitchVault`, `ForgetVault`),
@@ -1352,6 +1373,22 @@ open func foldAll(rel: String, folded: Bool)  {try! rustCall() {
 }
     
     /**
+     * Follow a `notesvault://` link the system handed over, as the window does: its vault
+     * is opened where the app knows it, then its file is shown, a note made or today's
+     * note opened. What could not be done is told to the listener. A link that asks for a
+     * search hands back what to look for; a text that is no such link does nothing.
+     */
+open func followLink(uri: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_follow_link(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(uri),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The app is in the foreground again. Nothing but the app writes its vaults, so
      * there is nothing to take in: the core looks at what is due, as after every call.
      */
@@ -1657,6 +1694,20 @@ open func search(query: String) -> [SearchHit]  {
 }
     
     /**
+     * The commands that are on a key of a keyboard that is attached, whatever is shown
+     * (`command::catalogue` and the app's own): for the list the system shows while the
+     * command key is held. The editor has its own (`edit_commands`).
+     */
+open func shortcuts() -> [Shortcut]  {
+    return try!  FfiConverterSequenceTypeShortcut.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_shortcuts(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * The text of a snapshot (`Snapshot::id`), to show and to put back
      * (`Command::RestoreSnapshot`); none where it is gone.
      */
@@ -1819,6 +1870,20 @@ open func typed(text: String, cursor: UInt32) -> Edited?  {
             self.uniffiCloneHandle(),
         FfiConverterString.lower(text),
         FfiConverterUInt32.lower(cursor),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The link that opens the file `rel` of the open vault from anywhere
+     * (`Core::uri_for`): `notesvault://open?vault=…&file=…&exact=…`.
+     */
+open func uriFor(rel: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_notes_ios_fn_method_notesapp_uri_for(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rel),uniffiCallStatus
     )
 })
 }
@@ -7080,12 +7145,20 @@ public func FfiConverterTypeOutgoing_lower(_ value: Outgoing) -> RustBuffer {
  */
 public struct PaletteRow: Equatable, Hashable {
     public var name: String
+    /**
+     * the keys it is on with a keyboard attached, as shown (`⌘N`); empty: none
+     */
+    public var keys: String
     public var act: PaletteAct
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, act: PaletteAct) {
+    public init(name: String, 
+        /**
+         * the keys it is on with a keyboard attached, as shown (`⌘N`); empty: none
+         */keys: String, act: PaletteAct) {
         self.name = name
+        self.keys = keys
         self.act = act
     }
 
@@ -7106,12 +7179,14 @@ public struct FfiConverterTypePaletteRow: FfiConverterRustBuffer {
         return
             try PaletteRow(
                 name: FfiConverterString.read(from: &buf), 
+                keys: FfiConverterString.read(from: &buf), 
                 act: FfiConverterTypePaletteAct.read(from: &buf)
         )
     }
 
     public static func write(_ value: PaletteRow, into buf: inout [UInt8]) {
         FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.keys, into: &buf)
         FfiConverterTypePaletteAct.write(value.act, into: &buf)
     }
 }
@@ -7664,6 +7739,78 @@ public func FfiConverterTypeSearchLine_lift(_ buf: RustBuffer) throws -> SearchL
 #endif
 public func FfiConverterTypeSearchLine_lower(_ value: SearchLine) -> RustBuffer {
     return FfiConverterTypeSearchLine.lower(value)
+}
+
+
+/**
+ * A command that is on a key of a keyboard that is attached, with the command key: what
+ * the system lists while that key is held, by the name the palette has for it.
+ */
+public struct Shortcut: Equatable, Hashable {
+    public var name: String
+    /**
+     * a lower-case letter
+     */
+    public var key: String
+    public var shift: Bool
+    public var act: PaletteAct
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, 
+        /**
+         * a lower-case letter
+         */key: String, shift: Bool, act: PaletteAct) {
+        self.name = name
+        self.key = key
+        self.shift = shift
+        self.act = act
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Shortcut: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeShortcut: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Shortcut {
+        return
+            try Shortcut(
+                name: FfiConverterString.read(from: &buf), 
+                key: FfiConverterString.read(from: &buf), 
+                shift: FfiConverterBool.read(from: &buf), 
+                act: FfiConverterTypePaletteAct.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Shortcut, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterBool.write(value.shift, into: &buf)
+        FfiConverterTypePaletteAct.write(value.act, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeShortcut_lift(_ buf: RustBuffer) throws -> Shortcut {
+    return try FfiConverterTypeShortcut.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeShortcut_lower(_ value: Shortcut) -> RustBuffer {
+    return FfiConverterTypeShortcut.lower(value)
 }
 
 
@@ -8755,6 +8902,14 @@ public enum Ask: Equatable, Hashable {
      */
     case baseExport
     case baseExportMarkdown
+    /**
+     * the link that opens the file shown from anywhere, to the pasteboard (`NotesApp::uri_for`)
+     */
+    case copyLink
+    /**
+     * the command palette (`NotesApp::palette`): a key of its own, no row of itself
+     */
+    case palette
 
 
 
@@ -8841,6 +8996,10 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         case 32: return .baseExport
         
         case 33: return .baseExportMarkdown
+        
+        case 34: return .copyLink
+        
+        case 35: return .palette
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -8980,6 +9139,14 @@ public struct FfiConverterTypeAsk: FfiConverterRustBuffer {
         
         case .baseExportMarkdown:
             writeInt(&buf, Int32(33))
+        
+        
+        case .copyLink:
+            writeInt(&buf, Int32(34))
+        
+        
+        case .palette:
+            writeInt(&buf, Int32(35))
         
         }
     }
@@ -18135,6 +18302,31 @@ fileprivate struct FfiConverterSequenceTypeSearchLine: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeShortcut: FfiConverterRustBuffer {
+    typealias SwiftType = [Shortcut]
+
+    public static func write(_ value: [Shortcut], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeShortcut.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Shortcut] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Shortcut]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeShortcut.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSize: FfiConverterRustBuffer {
     typealias SwiftType = [Size]
 
@@ -19110,6 +19302,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_fold_all() != 4227) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_follow_link() != 24430) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_foreground() != 24799) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -19173,6 +19368,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_notes_ios_checksum_method_notesapp_search() != 48145) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_notes_ios_checksum_method_notesapp_shortcuts() != 64639) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_notes_ios_checksum_method_notesapp_snapshot_text() != 40031) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -19207,6 +19405,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_typed() != 7789) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_notes_ios_checksum_method_notesapp_uri_for() != 37311) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_notes_ios_checksum_method_notesapp_vaults() != 31916) {

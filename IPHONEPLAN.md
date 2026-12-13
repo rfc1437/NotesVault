@@ -241,6 +241,8 @@ app.picture(rel, max_px) -> Picture?        // only what ImageIO cannot read (Pi
                                             // natural_width, natural_height, rgba (premultiplied) } or Unreadable
                                             // { why }; 4096 px at most; read and drawn on the caller's thread
 app.background() / app.foreground()         // save at once; nothing to take in
+app.shortcuts() -> [Shortcut { name, key, shift, act }]     // A11: the keys of `command::catalogue` and the app's own
+app.uri_for(rel) ; app.follow_link(uri) -> search?          // A11: `notesvault://` links, as the window follows them
 ```
 
 ### The Swift app (`apple/`)
@@ -926,78 +928,214 @@ link cards, new canvas; Pencil and pointer on iPad. Done. What it settled:
 **A11. iPad and finish.** Sidebars folded out, keyboard shortcuts overlay, pointer hover,
 drag and drop between tree, tabs and other apps, `notesvault://` links (`Core::uri_for`,
 a URL scheme), app icon, launch, a pass over IPHONEGAP.md against the app as it runs in
-the simulator.
+the simulator. Done, but for drag and drop. What it settled:
+
+- *The iPad's sidebars.* The file tree was beside the file already (`NavigationSplitView`,
+  `.balanced`); whether it is put away, and whether the inspector is open, is kept by the
+  app in the system's defaults (`Workspace.kept`: `treeHidden`, `inspecting`) and is so
+  again at the next start. Not in the vault and not in the core's settings: it is how this
+  device is laid out. A test has defaults of its own, named as its folders. In a narrow
+  window the iPad is the iPhone's stack, and that it is narrow is not kept as a choice.
+- *Keys.* The core's list has them (`command::catalogue`, `Entry::keys`; `key_hint` says ⌘
+  on iOS as on macOS now). The layer hands them on twice: beside the name of a row of the
+  palette (`PaletteRow.keys`, also for the app's own rows and the editor's commands), and
+  as `NotesApp::shortcuts` (name, letter, Shift, what it does), from which the shell makes
+  a button for each that is not seen and has the key (`.keyboardShortcut`). SwiftUI's
+  `.commands` (a menu of the scene) was tried first: none of its keys arrived in the
+  simulator, with or without the system's own items on the same keys replaced. The keys
+  of the editor stay `UIKeyCommand`s of the text view (A3). No table of keys in Swift.
+- *Pointer:* `.hoverEffect()` on the rows of the tree, the bookmarks, the tabs and the
+  rows of the pickers; the bars' buttons have the system's. A secondary click opens what
+  `.contextMenu` has. Not tried: the simulator's tests have no pointer.
+- *Drag and drop: not built.* A row of the tree with `.onDrag` (on the button of the row,
+  and on its label) was never lifted by a test (`press(forDuration:thenDragTo:)`: the
+  menu of the row opened, or nothing happened), and with it the app did not come to rest
+  after a row's menu was used: each such step of the existing tests waited a minute. It
+  was taken out again, with what hung on it (the row's path as a type of its own, the
+  drop on a folder, on the tabs and on the file shown, a file of another app added in a
+  folder, the link text for an editor). A file dropped on a note is A7's and stays.
+  IPHONEGAP.md says so; if it is wanted, it wants a device to try it on.
+- *Links.* The scheme is in the Info.plist (`CFBundleURLTypes`, from `project.yml`);
+  `.onOpenURL` hands the address to `NotesApp::follow_link`, which does what the window's
+  `follow_uri` does (`src/extras.rs`) with the core's parts (`vaults::Link`,
+  `Core::link_vault`, `switch_vault`, `Vault::find_exact`, `new_named`): `open`, `new`,
+  `daily`, and for `search` hands the words back for the app's search sheet. Only a vault
+  the app knows is opened (a `path=` anywhere names its folder: refused); no question
+  which vault, since no two folders of Documents have one name. **Copy NotesVault URL**
+  (`NotesApp::uri_for`, `Ask::CopyLink`) is in the menu of a file and in the palette.
+- *Icon and launch.* `apple/Assets.xcassets`: the artwork of the window
+  (`packaging/icon-source.png`) at 1024 pixels without alpha as the one icon Xcode takes
+  (the command is in `project.yml`), and the colour of the launch screen (`Launch`, the
+  system's background, light and dark). Seen in the built app: `Assets.car` and the
+  icons Xcode makes of it (`AppIcon60x60@2x.png`, `AppIcon76x76@2x~ipad.png`).
+- *Added to the layer:* `PaletteRow.keys`, `Shortcut`, `NotesApp::shortcuts`, `uri_for`,
+  `follow_link`, `Ask::CopyLink`, `Ask::Palette`; test `keys_and_links`.
+- *Size*, a release build for a device (arm64, unsigned, not thinned by the App Store):
+  the app 24 MB, of it the binary 22.1 MB and the icon and colours (`Assets.car`) 2.5 MB.
+- *Tests:* `FinishTests`. A link is opened as the system opens one
+  (`XCUIDevice.shared.system.open`); what is on the pasteboard is read by a hook of the
+  app (its own, so nobody is asked). The pictures of the documentation were taken again.
 
 **A12. On a device.** The first and only phase that needs one, after all others: the app
 installed on an iPhone and an iPad, and one pass by hand over what the simulator cannot
-show. The list, added to by the phases before:
+show. Each item: what to do, and what to expect. What it finds is fixed and, where the
+simulator can show it, pinned with a test there.
 
-- the Keychain reads back a sign-in after the app was quit and started again (R7d);
-- git behind a network whose only way out is an HTTP proxy (section 6);
-- a sign-in read while the device is locked: the items are kept as "when unlocked", the
-  store's default, which a transfer that goes on in the background may run into (A6);
-- clone, fetch, pull and push against a real `https://` host, over Wi-Fi and mobile data,
-  and a transfer that goes on while the app is left for a moment (A6): the progress and
-  **Cancel** seen while it runs, the sign-in question with a token and a wrong one, **Sign
-  in for this vault**, **Forget** in the settings, the Keychain read while the device is
-  locked, the Git panel with VoiceOver and at the largest text sizes, a long diff;
-- saving when the app is sent to the background and killed there (A1);
-- VoiceOver through the shell (every control has a name; none was heard), the largest
-  text sizes of Dynamic Type, and dark appearance, each looked at once (A1);
-- the reading view: VoiceOver through a note (links and footnotes inside a line by the
-  rotor), the largest text sizes with a table and a flowchart, dark appearance, a long
-  note scrolled by hand and jumped in from the outline, an embedded sound heard, also with
-  the silent switch on (A2);
-- the bars of the shell with the software keyboard up, and with a hardware keyboard
-  `⌘O` and `⌘P` (A1);
-- the editor (A3): the bar, the list of what is offered and the find above the screen
-  keyboard of a device, in both orientations and with the iPad's floating and split
-  keyboards; the cursor kept in sight while typing at the foot of a long note; dictation and
-  a keyboard that composes (Japanese, Chinese) with the marks and the typing fixes;
-  autocorrection and Return inside a list; typing in a note of a megabyte; VoiceOver over
-  the bar and the offered rows; the largest text sizes; a keyboard attached: the keys of
-  the editor, the arrows through what is offered, the ⌘ overlay;
-- search and the inspector (A5): the search in a large
-  vault while typing; the inspector beside the note in both orientations of an iPad and
-  in Split View; VoiceOver over the search results and the inspector;
-- Live Preview (A4): the cursor kept in sight above the screen keyboard of a device, in
-  both orientations and with the iPad's floating and split keyboards; the keyboard drawn
-  down by scrolling; a tap into a paragraph of several rows, a heading and a list item at
-  the largest text sizes (the tap is measured by TextKit, the text drawn by SwiftUI);
-  typing in a block of a long note (the note is read again after each keystroke); the
-  arrows, ⇧ with them, ⌘↑ and ⌘↓ on a keyboard that is attached; a keyboard that composes;
-  VoiceOver over the blocks, the editor and the properties;
-- attachments (A7): a picture taken from the photo picker (HEIC, a Live Photo, one that
-  is in iCloud alone), a file from the Files app (one of another app, one in iCloud Drive
-  that is not loaded yet), a drop from another app on an iPad (a file, and that dragged
-  text, a link and a picture of a web page with its link are not taken for files), a
-  photo that takes long to load while another note or vault is opened, one that fails, Paste of a picture from the
-  menu of the editor (and that no paste banner is shown), the share sheet's targets
-  (AirDrop, Mail, Save to Files), Quick Look of a workbook and a document, a large
-  picture and a long PDF zoomed and scrolled, a sound heard and its slider, a table of
-  many columns at the largest text sizes, VoiceOver over the table and the player;
-- bases (A8): a base of some thousand notes and of many columns scrolled in each layout;
-  the bar and the forms at the largest text sizes; VoiceOver over the cells of a table,
-  the cards and the forms; the map with its markers and a marker tapped; a cover that is a
-  picture of the vault and one of the web; the date picker of a cell; the exported file in
-  the share sheet's targets; a base inside a long note scrolled by hand;
-- the canvas (A9): a Pencil as a finger; a pinch and how the board follows it; a short
-  drag of a card (one of some thirty points made by a test did not move it); a card
-  edited above the screen keyboard (the board is moved by hand to keep it in sight); a
-  board of some thousand cards moved and zoomed; a pointer on an iPad; VoiceOver over the
-  cards (each is named by its text; a drag and the corner have no other way); the largest
-  text sizes in the bar; dark appearance;
-- the graph (A10): a vault of some thousand notes while it comes to rest (a step off the
-  main actor, the whole graph handed over and drawn each frame) and how long that takes
-  the battery; moved and pinched; a tap among dots that lie close; VoiceOver over the
-  dots; dark appearance;
-- a hardware keyboard and pointer on iPad (A11);
-- the vault in the Files app, a folder copied in there (D3);
-- the text of an SVG is drawn: the app may read the fonts in `/System/Library/Fonts` (N5);
-- speed and memory with a large vault, the size of the installed app;
-- the build as the App Store tools want it (archive, signing, upload).
+*1. Install and signing*
 
-What it finds is fixed and, where the simulator can show it, pinned with a test there.
+1. Set the team. Not in the repository: either open `apple/NotesVault.xcodeproj` (after
+   `cd apple && xcodegen generate`) and choose the team under *Signing & Capabilities*
+   (the project file is not committed), or pass it to the build:
+   `xcodebuild … DEVELOPMENT_TEAM=<your team id> -allowProvisioningUpdates`. Signing is
+   automatic (`CODE_SIGN_STYLE`); the bundle identifier is `de.rfc1437.notesvault`.
+   Expect: Xcode makes a profile and the app is built for the device.
+2. `rustup target add aarch64-apple-ios`, then run the app from Xcode on an iPhone and on
+   an iPad. Expect: the icon on the home screen (the gem), the name "Notes Vault", a
+   launch screen in the system's background colour, then the greeting **No vault is
+   open**. The first build takes minutes (OpenSSL).
+3. Start it once in dark appearance. Expect: a dark launch screen, no white flash.
+
+*2. Storage and the Files app*
+
+4. **Create new vault**. Expect: the welcome note; in the Files app under *On My iPhone ›
+   Notes Vault* the folder of the vault with `Welcome.md`.
+5. Copy a folder of notes in with the Files app. Expect: it is listed under **Open folder
+   as vault**, opens, and is a vault from then on.
+6. Change a note in the Files app (or delete one), go back. Expect: nothing changes by
+   itself; **Read the vault again** shows it.
+7. Type into a note, press Home, kill the app from the switcher, start it. Expect: the
+   text, the tab and (iPad) the sidebars as they were.
+8. Update the app from Xcode over an installed one with vaults. Expect: the vaults and
+   their tabs are still there (paths are kept relative to Documents, R7b).
+
+*3. Editing and keyboard*
+
+9. Source mode with the screen keyboard, both orientations, on the iPad also the floating
+   and the split keyboard. Expect: the bar, the offered completions and the find stand on
+   the keyboard; the cursor stays in sight while typing at the foot of a long note.
+10. Live Preview: tap into a paragraph of several rows, a heading, a list item, at the
+    normal and the largest text size. Expect: the cursor where the tap was (a character
+    beside is known); the block's neighbours do not jump.
+11. Return in a list, autocorrection, dictation, a keyboard that composes (Japanese,
+    Chinese). Expect: lists continue, marks and typing fixes do not break what is composed.
+12. A note of a megabyte in Source mode and in Live Preview. Expect: typing stays usable;
+    say how it feels (the note is read again after each keystroke in Live Preview; marks
+    are set a third of a second late in Source mode).
+13. A hardware keyboard: hold `⌘`. Expect: the app's keys listed by their names (New
+    note ⌘N, Toggle reading view ⌘E, Open graph view ⌘G, New tab ⌘T, Close current tab ⌘W,
+    Command palette ⌘P, Quick switcher ⌘O, Search ⇧⌘F), with the cursor in a note also the
+    editor's. Press each. Expect: each does what its name says; note any the system keeps
+    for itself (`⌘W`, `⌘N`, `⌘T` are candidates on iPadOS 26 with its menu bar).
+14. In Live Preview with the keyboard: arrows across block edges, ⇧ with them, ⌘↑ ⌘↓,
+    Escape. Expect: as IPHONEGAP.md says (Escape leaves the block: never proven in the
+    simulator).
+15. The command palette with a keyboard. Expect: the keys beside the names of the
+    commands that have one; Return takes the first row.
+16. Tap a `notesvault://` link in another app (make one with **Copy NotesVault URL**,
+    paste it into Notes or Reminders). Expect: Notes Vault comes to the front with the
+    file; with the app not running too; a link to a vault that is not in the list says so.
+
+*4. Git over a real host*
+
+17. **Clone a repository** from an `https://` host with a token, over Wi-Fi and over
+    mobile data. Expect: progress with **Cancel**; the sign-in question; a wrong token is
+    asked for again; the clone opens.
+18. Quit and start the app, then pull. Expect: no sign-in question (the Keychain read
+    back what it kept).
+19. Commit, push, pull a change made elsewhere, make a conflict and resolve it, abort a
+    merge. Expect: as the Git panel says; the note shown follows what was pulled.
+20. Start a large fetch, leave the app for a few seconds, come back; again and stay away
+    a minute. Expect: the first goes on; the second ends as cancelled and says so.
+21. A transfer with the device locked meanwhile. Expect: note whether the sign-in could
+    be read (the Keychain items are "when unlocked").
+22. **Sign in for this vault**, **Forget** in the settings. Expect: the next transfer
+    asks again.
+23. A network that reaches the host only through an HTTP proxy. Expect: git fails (no
+    proxy support, IPHONEGAP.md); note the message.
+24. An `ssh://` remote. Expect: refused with the core's message.
+
+*5. Attachments and pickers*
+
+25. **Insert Photo…**: a HEIC, a Live Photo, one that is in iCloud alone, one that takes
+    long while another note is opened. Expect: each embedded in the note it was meant
+    for, in the attachment folder; no permission question.
+26. **Insert Attachment…**: a file of another app, one in iCloud Drive not loaded yet.
+    Expect: each copied into the attachment folder and embedded at the cursor; the one in
+    iCloud after the system loaded it (the picker waits for it), or the message "… could
+    not be added as an attachment." with nothing left in the vault. Note which.
+27. Paste a picture from the menu of the editor. Expect: embedded; no paste banner.
+28. On the iPad, drop a file from the Files app on a note; drop text, a link, a picture
+    of a web page. Expect: the file is embedded; the others are not taken for files.
+29. **Share** (AirDrop, Mail, Save to Files), **Quick Look** of a workbook and a document.
+    Expect: the file arrives under its name; the system's preview shows the sheets and
+    the pages, and **Done** leads back to the tab.
+30. A large picture and a long PDF zoomed and scrolled. Expect: smooth, sharp once it
+    rests (a picture up to 4096 pixels), the PDF's text can be selected. A sound: it is
+    heard, the slider follows and seeks, it stops when its tab is left. With the silent
+    switch on, expect silence: the app sets no audio session, so the system's default
+    holds, which the switch mutes; say if that is not wanted. An SVG with text: the text
+    is drawn (the app must be let read `/System/Library/Fonts`).
+
+*6. Canvas, Pencil, pointer*
+
+31. A canvas: pinch, move, a short drag of a card (some thirty points did not move it in
+    a test), resize, edit a card above the screen keyboard, connect two cards. Expect:
+    the board follows the fingers, the card follows also a short drag, the arrows follow
+    when it is let go; the edited card may lie under the keyboard (the board is moved by
+    hand); the file is written as the window writes it.
+32. A Pencil. Expect: it does what a finger does.
+33. A trackpad or mouse on the iPad. Expect: rows of the tree, tabs and picker rows
+    light up under the pointer; a secondary click opens the menu of a row; the canvas and
+    the graph are moved by a drag (no scrolling with the wheel: IPHONEGAP.md).
+34. The iPad in portrait, in landscape, in Split View and Slide Over, with the tree and
+    the inspector open and closed. Expect: both beside the file where there is room, the
+    iPhone's form where there is not, and after a restart what was left. Note whether
+    turning the device changes what is remembered.
+35. The graph: move, pinch, tap among dots that lie close. Expect: it follows the
+    fingers, the zoom stays about where they are, the tap opens the nearest dot's note
+    and **Back** shows the graph as it was.
+
+*7. Performance with a large vault*
+
+36. A vault of some thousand notes: opening it, the tree scrolled, the quick switcher and
+    the search while typing, the inspector's unlinked mentions. Expect: the vault opens
+    in a few seconds, scrolling and typing do not stall (search and mentions are asked
+    off the main thread); note what is slow.
+37. Its graph while it comes to rest. Expect: note the time and whether the device gets
+    warm.
+38. A base of some thousand notes in each layout, with many columns; a canvas of some
+    thousand cards. Expect: they scroll and move without stalls; note which layout does
+    not (a table row makes all its cells, also those out of sight sideways).
+39. Memory in Xcode's gauge after all of that; the size of the installed app (Settings ›
+    General › iPhone Storage). Expect: no warning of the system and no end of the app
+    for memory; an app of some 25 MB before its vaults. Note both numbers.
+
+*8. Accessibility*
+
+40. VoiceOver through: the shell (every control has a name; none was heard), a note in
+    the reading view (links and footnotes inside a line by the rotor), Live Preview and
+    the properties, the editor's bar and completions, the search results and the
+    inspector, the Git panel, a table (`csv`) and the sound player, a base's cells, cards
+    and forms, the canvas (cards named by their text), the graph (dots named, once it
+    rests). Expect: every control is said by a name that tells what it does, in the
+    language of the interface; everything can be reached and done by swipes and double
+    taps, but a drag on the canvas and its corner (no other way: IPHONEGAP.md); a long
+    note does not hang (its blocks are in a plain stack then). Note what is unnamed.
+41. The largest text sizes of Dynamic Type through the same. Expect: nothing is cut off that
+    cannot be scrolled to; a table and a flowchart in a note; the bars of a base and of
+    the canvas; the Git panel; a long diff.
+42. Dark appearance through the same. Expect: no light patch or unreadable text; the git letters and the diff's colours can be read.
+
+*9. The App Store build*
+
+43. *Product › Archive* in Xcode with the team set (or `xcodebuild archive`). Expect: an
+    archive of the Release build for arm64; note its size.
+44. *Validate App*. Expect: note every finding (the icon without alpha is there; the
+    encryption question is answered in the Info.plist; SecureTransport is deprecated and
+    may be remarked on: section 6).
+45. Upload to TestFlight, install from there on both devices, and repeat items 4, 7, 17
+    and 18 with that build. Expect: the same results as with the build from Xcode (the
+    Keychain and the Files app are what a distribution build may change).
 
 ## 6. Things to watch
 
@@ -1045,4 +1183,7 @@ R8 ───────────► N4 ─► A6
 ```
 
 R1–R5 are independent of each other and of R6–R8. The shortest path to something that
-runs (in the simulator) is R6, R7, N1, N2, A1, A2. R1–R8, N1–N5 and A1 to A10 are done.
+runs (in the simulator) is R6, R7, N1, N2, A1, A2.
+
+**Where it stands:** R1–R8, N1–N5 and A1–A11 are done (A11 without drag and drop, see
+there). What remains is A12: the pass by hand on a device, its list above.

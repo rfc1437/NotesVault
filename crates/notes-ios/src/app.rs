@@ -9,7 +9,7 @@ use crate::content::{self, Picture, TextFile};
 use crate::git::{self, GitConflicts, GitDiff, GitLog, GitProgress, GitSignIn, GitView};
 use crate::graph::{self, Graph};
 use notes_core::command::Command as CoreCommand;
-use crate::data::{self, Candidate, Note, NoteEmbed, PaletteRow, Pool, SearchHit, Prefs, Snapshot, SourceMark, TagCount, Tabs, TreeRow, VaultRow};
+use crate::data::{self, Candidate, Note, NoteEmbed, PaletteRow, Pool, SearchHit, Prefs, Shortcut, Snapshot, SourceMark, TagCount, Tabs, TreeRow, VaultRow};
 use crate::edit::{self, EditOp, Edited, Key, Offer};
 use crate::thread::{self, Host, Listener, Msg, turn};
 use notes_core::md::{doc, fold_end, foldable};
@@ -144,6 +144,27 @@ impl NotesApp {
     /// The command palette's list for what was typed, the best match first.
     pub fn palette(&self, query: String) -> Vec<PaletteRow> {
         self.call(move |host| data::palette(host, &query))
+    }
+
+    /// The commands that are on a key of a keyboard that is attached, whatever is shown
+    /// (`command::catalogue` and the app's own): for the list the system shows while the
+    /// command key is held. The editor has its own (`edit_commands`).
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
+        self.call(|_| crate::data::shortcuts())
+    }
+
+    /// The link that opens the file `rel` of the open vault from anywhere
+    /// (`Core::uri_for`): `notesvault://open?vault=…&file=…&exact=…`.
+    pub fn uri_for(&self, rel: String) -> String {
+        self.call(move |host| host.core.uri_for(&path(&rel)))
+    }
+
+    /// Follow a `notesvault://` link the system handed over, as the window does: its vault
+    /// is opened where the app knows it, then its file is shown, a note made or today's
+    /// note opened. What could not be done is told to the listener. A link that asks for a
+    /// search hands back what to look for; a text that is no such link does nothing.
+    pub fn follow_link(&self, uri: String) -> Option<String> {
+        self.call(move |host| crate::data::follow_link(host, &uri))
     }
 
     /// The folders the file or folder `from` can be moved into, for what was typed: not

@@ -208,9 +208,9 @@ pub enum Command {
     AgentInsert { at: Option<usize> },
 }
 
-/// The key a command is on, as shown: ⌘ on macOS, Ctrl elsewhere.
+/// The key a command is on, as shown: ⌘ on macOS and iOS, Ctrl elsewhere.
 pub fn key_hint(k: &str) -> String {
-    if cfg!(target_os = "macos") { format!("⌘{k}") } else { format!("Ctrl+{k}") }
+    if cfg!(any(target_os = "macos", target_os = "ios")) { format!("⌘{k}") } else { format!("Ctrl+{k}") }
 }
 
 /// A command as the palette lists it: its name (English, `crate::i18n::tr` gives the one

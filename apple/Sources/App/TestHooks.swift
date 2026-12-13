@@ -28,6 +28,8 @@ final class Hooks {
     private(set) var remote: String?
     /// what the other side did last (`otherSide`)
     private(set) var other: String?
+    /// what is on the pasteboard, as text
+    var pasteboard: String?
     /// somebody else with a clone of their own: a second app on folders of its own
     @ObservationIgnored private var side: NotesApp?
     /// what the other side still does, one command after the other
@@ -335,6 +337,8 @@ struct HooksPanel: View {
                 button("keychain-check", "key", hooks.checkTheKeychain)
                 button("disk", "internaldrive", hooks.readTheFile)
                 button("other-side", "person.2", hooks.otherSide)
+                // (what the app put on the pasteboard: its own, so nobody is asked)
+                button("pasteboard", "doc.on.clipboard") { hooks.pasteboard = UIPasteboard.general.string }
             }
             }
             text("vault", store.vault?.name)
@@ -348,6 +352,7 @@ struct HooksPanel: View {
             text("disk", hooks.disk)
             text("remote", hooks.remote)
             text("other", hooks.other)
+            text("pasteboard-text", hooks.pasteboard)
         }
         .font(.caption)
         .frame(maxWidth: .infinity)

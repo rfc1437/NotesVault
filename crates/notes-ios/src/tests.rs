@@ -376,7 +376,8 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // signing in, a clone, and the history of the file shown)
     // (and what A7 shows: the share sheet and Quick Look for the file shown, and for a note
     // an attachment and a photo to insert)
-    assert_eq!(names.len(), 52 + editor.len());
+    // (and A11: the link of the file shown, to copy)
+    assert_eq!(names.len(), 53 + editor.len());
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {
@@ -837,5 +838,60 @@ fn a_selection_is_extracted_by_utf16_units() {
     run.app.run(Command::Extract { rel: "Note.md".into(), start: 8, end: 14 });
     assert_eq!(run.text("Note.md"), "😀 keep\n[[move ä]]\nstay\n");
     assert_eq!(run.text("move ä.md"), "move ä");
+    run.end();
+}
+
+/// A11: the keys of the core's list, shown in the palette and listed for a keyboard; the
+/// link of a file, and what following a link does, as the window does it.
+#[test]
+fn keys_and_links() {
+    let run = Run::start("links", &[("Note.md", "n\n"), ("Sub/Other.md", "o\n")]);
+    fs::create_dir_all(run.root.join("Documents/Second")).unwrap();
+    fs::write(run.root.join("Documents/Second/There.md"), "t\n").unwrap();
+    // the keys: those of the catalogue and the app's own, each under the palette's name
+    let keys = run.app.shortcuts();
+    let on = |name: &str| keys.iter().find(|k| k.name == name).map(|k| (k.key.as_str(), k.shift, k.act.clone()));
+    assert_eq!(on("Create new note"), Some(("n", false, PaletteAct::Run { command: Command::NewNote { folder: String::new() } })));
+    assert_eq!(on("Search in all files"), Some(("f", true, PaletteAct::Ask { ask: Ask::Search })));
+    assert_eq!(on("Open command palette"), Some(("p", false, PaletteAct::Ask { ask: Ask::Palette })));
+    assert_eq!(keys.len(), 8, "{keys:?}");
+    run.open("Note.md");
+    let shown = |name: &str| run.app.palette(name.into()).into_iter().find(|row| row.name == name).map(|row| row.keys);
+    let hint = notes_core::command::key_hint;
+    assert_eq!(shown("Create new note"), Some(hint("N")));
+    assert_eq!(shown("Open quick switcher"), Some(hint("O")));
+    assert_eq!(shown("Format: Bold"), Some(hint("B")));
+    assert_eq!(shown("Open today's daily note"), Some(String::new()));
+    assert!(shown("Search in all files").is_some_and(|k| k.contains('⇧') || k.contains("Shift+")));
+    assert_eq!(run.app.palette("Copy NotesVault URL".into())[0].act, PaletteAct::Ask { ask: Ask::CopyLink });
+    // the link of a file leads back to it, from another file and from another vault
+    let link = run.app.uri_for("Sub/Other.md".into());
+    assert_eq!(link, "notesvault://open?vault=Vault&file=Sub/Other&exact=Sub/Other.md");
+    assert_eq!((run.app.follow_link(link.clone()), run.app.tabs().tabs[0].rel.clone()), (None, Some("Sub/Other.md".into())));
+    run.app.run(Command::SwitchVault { dir: "Second".into() });
+    run.heard();
+    assert_eq!(run.app.follow_link(link), None);
+    assert!(run.app.vaults().iter().any(|v| v.open && v.name == "Vault"));
+    assert_eq!(run.app.tabs().tabs[run.app.tabs().active as usize].rel.as_deref(), Some("Sub/Other.md"));
+    // by its name alone, a new note, a search
+    assert_eq!(run.app.follow_link("notesvault://open?vault=Second&file=There".into()), None);
+    assert!(run.app.vaults().iter().any(|v| v.open && v.name == "Second"));
+    assert_eq!(run.app.tabs().tabs[run.app.tabs().active as usize].rel.as_deref(), Some("There.md"));
+    assert_eq!(run.app.follow_link("notesvault://new?name=Made&content=x".into()), None);
+    assert_eq!(fs::read_to_string(run.root.join("Documents/Second/Made.md")).unwrap(), "x");
+    assert_eq!(run.app.tabs().tabs[run.app.tabs().active as usize].rel.as_deref(), Some("Made.md"));
+    assert_eq!(run.app.follow_link("notesvault://search?query=needle".into()), Some("needle".into()));
+    assert_eq!(run.app.follow_link("https://example.com".into()), None);
+    // a vault the app does not know, a folder anywhere, a file that is gone: said, and
+    // nothing is opened or made
+    run.heard();
+    let outside = run.root.join("Outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("X.md"), "x\n").unwrap();
+    for link in ["notesvault://open?vault=Nowhere&file=B".to_string(), format!("notesvault://open?path={}", outside.join("X.md").to_string_lossy()), "notesvault://open?vault=Second&file=Gone&exact=Gone.md".to_string()] {
+        assert_eq!(run.app.follow_link(link.clone()), None);
+        assert!(run.heard().iter().any(|e| matches!(e, Effect::Error { .. })), "{link}");
+        assert!(run.app.vaults().iter().any(|v| v.open && v.name == "Second"));
+    }
     run.end();
 }

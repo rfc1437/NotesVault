@@ -10,6 +10,8 @@ struct NotesVaultApp: App {
     var body: some Scene {
         WindowGroup {
             Shell(store: store)
+                // (a notesvault:// link: the core opens its vault and its file)
+                .onOpenURL { store.follow($0) }
         }
         .onChange(of: phase) { _, phase in
             switch phase {
@@ -26,7 +28,8 @@ struct NotesVaultApp: App {
 /// The inspector (`Inspector`) is beside the file where there is room, and a sheet else.
 struct Shell: View {
     @Bindable var store: Workspace
-    @State private var visibility = NavigationSplitViewVisibility.all
+    /// the file tree beside the file where there is room (iPad): as it was left
+    @State private var visibility: NavigationSplitViewVisibility
     /// what the photo picker gave, until it is taken
     @State private var photos: [PhotosPickerItem] = []
     @Environment(\.horizontalSizeClass) private var width
@@ -34,6 +37,11 @@ struct Shell: View {
     /// the height of the panel of the test hooks
     @State private var panel: CGFloat = 0
     #endif
+
+    init(store: Workspace) {
+        self.store = store
+        _visibility = State(initialValue: store.kept.bool(forKey: "treeHidden") ? .detailOnly : .all)
+    }
 
     var body: some View {
         #if DEBUG
@@ -64,6 +72,12 @@ struct Shell: View {
         }
         .navigationSplitViewStyle(.balanced)
         .onChange(of: stacked, initial: true) { _, stacked in store.stacked = stacked }
+        .onChange(of: visibility) { _, shown in
+            // (one column at a time is no choice of the user's)
+            if !stacked {
+                store.kept.set(shown == .detailOnly, forKey: "treeHidden")
+            }
+        }
         // (another language: every word is asked for again)
         .id(store.prefs.language)
         .sheet(item: $store.sheet, onDismiss: store.dismissed) { sheet in
@@ -72,8 +86,9 @@ struct Shell: View {
             case .settings: Settings(store: store)
             case .tabs: TabList(store: store)
             case .palette:
-                Pick(title: tr("Command palette"), prompt: tr("Select a command…")) { query in
-                    store.app.palette(query: query).map { row in (row.name, "", { store.take(row) }) }
+                Pick(title: tr("Command palette"), prompt: tr("Select a command…"), beside: true) { query in
+                    // (with the keys it is on, where a keyboard is attached)
+                    store.app.palette(query: query).map { row in (row.name, row.keys, { store.take(row.act) }) }
                 }
             case .switcher:
                 // (Return takes the first file, or makes a note of the name typed, as
@@ -152,7 +167,7 @@ struct Shell: View {
         // photo library (the picker of the system: the app asks for no access to either).
         .fileImporter(isPresented: $store.importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { chosen in
             if case .success(let files) = chosen {
-                store.attach(files)
+                store.attach(files, into: store.pickedFor)
             }
         }
         .photosPicker(isPresented: $store.picking, selection: $photos, matching: .images)
@@ -162,6 +177,19 @@ struct Shell: View {
             photos = []
         }
         .quickLookPreview($store.preview)
+        // The keys of a keyboard that is attached, as the core lists them
+        // (`NotesApp.shortcuts`), each a button that is not seen: the system lists them
+        // by their names while ⌘ is held. The editor has its own (`EditorView.keyCommands`).
+        .background {
+            if store.vault != nil {
+                ForEach(store.app.shortcuts(), id: \.name) { key in
+                    Button(key.name) { store.take(key.act) }
+                        .keyboardShortcut(KeyEquivalent(Character(key.key)), modifiers: key.shift ? [.command, .shift] : .command)
+                }
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+        }
     }
 }
 
@@ -193,6 +221,7 @@ struct Sidebar: View {
                                 Button { store.open(file.rel) } label: {
                                     Label(file.name, systemImage: "bookmark")
                                 }
+                                .hoverEffect()
                                 .tint(.primary)
                                 .accessibilityIdentifier("bookmark-\(file.rel)")
                                 .swipeActions {
@@ -293,6 +322,7 @@ struct TreeLine: View {
             .padding(.leading, CGFloat(row.depth) * 16)
         }
         .tint(.primary)
+        .hoverEffect()
         .listRowBackground(row.rel == store.tab?.rel ? Color.accentColor.opacity(0.15) : nil)
         .accessibilityIdentifier("tree-\(row.rel)")
         .contextMenu {
@@ -311,6 +341,7 @@ struct TreeLine: View {
                 Button(tr(store.bookmarks.contains { $0.rel == row.rel } ? "Remove bookmark" : "Bookmark")) {
                     store.run(.toggleBookmark(rel: row.rel))
                 }
+                Button(tr("Copy NotesVault URL")) { store.copyLink(row.rel) }
             }
             Button(tr("Rename…")) { store.ask(.rename(row.rel), answer: row.name) }
             Button(tr("Move file to…")) { store.sheet = .move(row.rel) }
@@ -319,7 +350,7 @@ struct TreeLine: View {
     }
 }
 
-/// The search, the quick switcher and the command palette: ⇧⌘F, ⌘O and ⌘P on a keyboard.
+/// The search, the quick switcher and the command palette (their keys: the core's list, in `Shell`).
 struct Finders: View {
     let store: Workspace
 
@@ -327,17 +358,14 @@ struct Finders: View {
         Button { store.sheet = .search } label: {
             Label(tr("Search in all files"), systemImage: "text.magnifyingglass")
         }
-        .keyboardShortcut("f", modifiers: [.command, .shift])
         .accessibilityIdentifier("search")
         Button { store.sheet = .switcher } label: {
             Label(tr("Quick switcher"), systemImage: "magnifyingglass")
         }
-        .keyboardShortcut("o")
         .accessibilityIdentifier("switcher")
         Button { store.sheet = .palette } label: {
             Label(tr("Command palette"), systemImage: "command")
         }
-        .keyboardShortcut("p")
         .accessibilityIdentifier("palette")
     }
 }
@@ -358,6 +386,7 @@ struct Detail: View {
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(index == Int(store.tabs.active) ? Color(.secondarySystemFill) : .clear, in: .capsule)
+                                .hoverEffect()
                         }
                         NewTab(store: store)
                     }

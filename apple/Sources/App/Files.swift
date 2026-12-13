@@ -524,9 +524,20 @@ extension Workspace {
         }
     }
 
+    /// Show the photo picker or the document picker, for an attachment of the note shown
+    /// now: what it gives goes to that note, whatever is shown by then.
+    func pick(photo: Bool) {
+        pickedFor = target
+        if photo {
+            picking = true
+        } else {
+            importing = true
+        }
+    }
+
     /// The pictures the photo picker gave.
     func picked(_ photos: [PhotosPickerItem]) {
-        let target = target
+        let target = pickedFor
         Task {
             var files: [URL] = []
             for photo in photos {

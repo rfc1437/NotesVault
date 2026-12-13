@@ -11,7 +11,8 @@ notesvault://open?vault=My%20Notes&file=Projects/Plan
 
 Run **Copy NotesVault URL** from the command palette, or choose it in the right-click menu of a
 file, in **File → Share**, or in **More options (⋯) → Copy path**. The link of the current file
-is put on the clipboard.
+is put on the clipboard. On iPhone and iPad it is in the command palette and in the menu of
+a file in the file tree (a long press).
 
 ## Form
 
@@ -30,6 +31,11 @@ Values are percent-encoded: a space is `%20`, a slash `%2F` (a plain `/` in a pa
 | neither | The vault that is open |
 
 If two known vaults have the same name, the app asks which one is meant.
+
+| Where | A vault the app does not know |
+| --- | --- |
+| Windows, macOS, Linux | `path` opens the folder of the file as a vault; a `vault` that is not known does nothing and says so |
+| iPhone and iPad | never opened: only a vault of the app's list is, also for `path` (no folder of an unknown file is opened as a vault). The link does nothing and says so. No two vaults have one name there, so nothing is asked |
 
 ## Actions
 

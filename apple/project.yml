@@ -19,6 +19,9 @@ targets:
       LIBRARY_SEARCH_PATHS: "$(inherited) $(DERIVED_FILE_DIR)/rust"
       # the Rust library, and what of the system it and the C code in it (libgit2) call
       OTHER_LDFLAGS: "$(inherited) -lnotes_ios -lz -liconv -framework Security -framework CoreFoundation"
+      # the icon of the desktop app (packaging/icon-source.png, 1024 pixels, no alpha:
+      # sips -z 1024 1024 ../packaging/icon-source.png --out Assets.xcassets/AppIcon.appiconset/AppIcon.png)
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: Info.plist
       properties:
@@ -29,7 +32,13 @@ targets:
         # the vaults are folders in Documents, shown in the Files app
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
-        UILaunchScreen: {}
+        # the launch screen: the background of the app, light or dark
+        UILaunchScreen:
+          UIColorName: Launch
+        # notesvault:// links open their vault and file (docs/advanced/notesvault-url.md)
+        CFBundleURLTypes:
+          - CFBundleURLName: de.rfc1437.notesvault
+            CFBundleURLSchemes: [notesvault]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -42,6 +51,7 @@ targets:
     sources:
       - Sources/App
       - Generated/notes_ios.swift
+      - Assets.xcassets
     preBuildScripts:
       - name: Build Rust core
         basedOnDependencyAnalysis: false
