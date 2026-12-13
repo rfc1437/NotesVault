@@ -122,7 +122,7 @@ The first version for iPhone and iPad.
 
 **Copyright**
 
-2026 Chili Palmer
+2026 rfc1437
 
 ## Screenshots
 
