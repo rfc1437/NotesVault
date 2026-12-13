@@ -1,16 +1,17 @@
 # App Store Connect: what goes into the record
 
 The texts and choices for the app's record, kept here so they can be pasted and reviewed.
-Screenshots are taken by `apple/sim.bash` in the sizes the store takes:
+Screenshots are taken by `apple/sim.bash` at the pixels of the screen:
 
 ```
-IPHONE_SIM="iPhone 17 Pro Max" IPAD_SIM="iPad Pro 13-inch (M5)" \
+IPHONE_SIM="iPhone 17 Pro" IPAD_SIM="iPad Pro 13-inch (M5)" \
 TEST_RUNNER_NOTESVAULT_SHOTS="$PWD/apple/build/store" TEST_RUNNER_NOTESVAULT_SHOTS_WHOLE=1 \
 apple/sim.bash
 ```
 
-(1320 × 2868 for the 6.9" iPhone, 2064 × 2752 for the 13" iPad; landscape ones the other
-way round.)
+The store takes 1206 × 2622 for the iPhone set (the 6.3" display, used for all iPhones) and
+2064 × 2752 for the iPad set (13", used for all iPads), or the same the other way round;
+no alpha channel (`sips -s format jpeg`). The build is uploaded by `apple/release.bash`.
 
 ## The record
 
@@ -126,14 +127,12 @@ The first version for iPhone and iPad.
 
 ## Screenshots
 
-iPhone 6.9" (in this order): `ios-iphone-live`, `ios-iphone-files`, `ios-iphone-search`,
+iPhone 6.3" (in this order): `ios-iphone-live`, `ios-iphone-files`, `ios-iphone-search`,
 `ios-iphone-base`, `ios-iphone-canvas`, `ios-iphone-graph`, `ios-iphone-git`,
 `ios-iphone-palette`.
 
-iPad 13": `ios-ipad-main`, `ios-ipad-live`, `ios-ipad-inspector`, `ios-ipad-base`,
-`ios-ipad-canvas`, `ios-ipad-graph`, `ios-ipad-diff`, `ios-ipad-search`. One set must be
-all portrait or all landscape; take the landscape ones and leave the portrait ones out, or
-the other way round.
+iPad 13" (the landscape ones): `ios-ipad-main`, `ios-ipad-live`, `ios-ipad-inspector`,
+`ios-ipad-search`, `ios-ipad-git`, `ios-ipad-diff`, `ios-ipad-source`, `ios-ipad-palette`.
 
 ## TestFlight
 

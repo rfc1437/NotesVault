@@ -213,7 +213,7 @@ final class ShellTests: XCTestCase {
             // (drawn upright, as the device is held, at two pixels a point)
             let seen = XCUIScreen.main.screenshot().image
             let format = UIGraphicsImageRendererFormat()
-            format.scale = 2
+            format.scale = ProcessInfo.processInfo.environment["NOTESVAULT_SHOTS_WHOLE"] == nil ? 2 : UIScreen.main.scale
             let upright = UIGraphicsImageRenderer(size: seen.size, format: format).pngData { _ in seen.draw(at: .zero) }
             try upright.write(to: URL(fileURLWithPath: shots).appendingPathComponent("ios-\(device)-\(name).png"))
         }
