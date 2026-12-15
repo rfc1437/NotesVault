@@ -236,6 +236,14 @@ The core of steps 1–2 does the work; this step bridges and draws it.
   `behind` is 0 or the vault changes. Its third answer is **Later** (German **Später**,
   in the core's table now). A row of an incoming file opens it only where it is in the
   vault (not one the remote added, nor one deleted here): do the same on the Git sheet.
+- §8 (what an incoming file changes) changed nothing in `notes-ios` either. A diff of what
+  a pull would bring is `Tab::Diff { rel, rev: Some(Repo::incoming_rev()) }` (the rev is
+  `notes_core::git::INCOMING`: notes-git reads `merge-base..tip` when it compares, again
+  with every reading of the repository, and nothing once nothing waits; `tab_title`
+  says `Note.md (incoming)`, `diff_about` the line under the title, `diff_file_opens`
+  whether the file can be opened from it — not where it is not in the vault). Where the
+  bridge copies the incoming rows, a tap on one should open that diff as the Git sheet
+  opens other diffs.
 - Whatever later steps add to `notes-ios` in the same smallest way (new `Command`, `Effect`
   or `Pref` variants, new fields the bridge copies) is listed here by the step that adds it.
 

@@ -354,6 +354,12 @@ impl Repo {
         self.branch.is_some() && self.remote.is_some() && self.upstream.as_ref().is_none_or(|upstream| upstream.ahead > 0)
     }
 
+    /// The `rev` of a diff tab of what a pull would bring to a file (`INCOMING`), where
+    /// something waits to be pulled.
+    pub fn incoming_rev(&self) -> Option<String> {
+        self.upstream.as_ref().filter(|upstream| upstream.behind > 0).map(|_| INCOMING.to_string())
+    }
+
     /// Whether a pull can be begun: a branch and a remote, no merge going on, and no
     /// change in the vault (it is committed first).
     pub fn to_pull(&self) -> bool {
@@ -817,12 +823,40 @@ impl FileDiff {
     }
 }
 
+/// The `rev` of a diff tab (`crate::workspace::Tab::Diff`) that shows what a pull would
+/// bring to a file: whatever the repository stands at when it is read — the commit where
+/// the branch and its upstream last met against the upstream's tip, read again with the
+/// repository (and nothing once nothing waits). No commit is named so.
+pub const INCOMING: &str = "incoming";
+
+/// What a diff tab of `rev` says it compares, in English (a key of `crate::i18n::tr`).
+pub fn diff_about(rev: Option<&str>) -> &'static str {
+    match rev {
+        None => "The last commit against the file as it is saved.",
+        Some(rev) if is_incoming_rev(rev) => "What a pull would bring to the file.",
+        Some(_) => "This commit against the one before it.",
+    }
+}
+
+/// Whether the file of a diff tab of `rev` can be opened from it: always, but for what a
+/// pull would bring to a file that is not in the vault (added by the remote, or deleted
+/// here) — `in_vault`: whether it is.
+pub fn diff_file_opens(rev: Option<&str>, in_vault: bool) -> bool {
+    in_vault || !rev.is_some_and(is_incoming_rev)
+}
+
+/// Whether the `rev` of a diff tab is `INCOMING`, and not a commit.
+pub fn is_incoming_rev(rev: &str) -> bool {
+    rev == INCOMING
+}
+
 /// What a diff tab shows (`crate::workspace::Tab::Diff`), as far as it is read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffOf {
     pub rel: PathBuf,
     /// none: the file as it is in the vault against the last commit, whatever is typed
-    /// and not saved; else the commit that is compared with the one before it
+    /// and not saved; else the commit that is compared with the one before it, or
+    /// (`INCOMING`) what a pull would bring to it
     pub rev: Option<String>,
     /// none: not read yet
     pub diff: Option<FileDiff>,
@@ -2141,6 +2175,27 @@ mod tests {
         crate::i18n::set_lang(1);
         assert_eq!(said(ago(150), None)[2], "Muted Vor 2 Min. geprüft");
         crate::i18n::set_lang(0);
+    }
+
+    /// A diff tab of what a pull would bring to a file names no commits (they are read when
+    /// it is), says what it shows, and is titled as incoming; its file is opened from it
+    /// only where it is in the vault.
+    #[test]
+    fn a_diff_tab_of_what_a_pull_would_bring_is_told_as_incoming() {
+        use crate::workspace::{Tab, tab_title};
+        let tip = "2".repeat(40);
+        let rev = INCOMING.to_string();
+        assert!(is_incoming_rev(&rev) && !is_incoming_rev(&tip));
+        let title = |rev: Option<&str>| tab_title(&Tab::Diff { rel: "Notes/Note.md".into(), rev: rev.map(str::to_string) });
+        assert_eq!((title(Some(&rev)), title(Some(&tip)), title(None)), ("Note.md (incoming)".to_string(), "Note.md (2222222)".to_string(), "Note.md (changes)".to_string()));
+        assert!(diff_about(Some(&rev)).starts_with("What a pull would bring"));
+        assert!(diff_file_opens(Some(&rev), true) && !diff_file_opens(Some(&rev), false) && diff_file_opens(Some(&tip), false) && diff_file_opens(None, false));
+        // (where it waits: told by the repository)
+        let upstream = Upstream { name: "origin/trunk".into(), ahead: 0, behind: 2, tip: tip.clone() };
+        let mut repo = Repo { upstream: Some(upstream), ..repo(vec![], vec![]) };
+        assert_eq!(repo.incoming_rev(), Some(rev));
+        repo.upstream.as_mut().unwrap().behind = 0;
+        assert_eq!(repo.incoming_rev(), None, "nothing waits");
     }
 
     /// The notice of what waits says how many commits wait on which branch, and how many

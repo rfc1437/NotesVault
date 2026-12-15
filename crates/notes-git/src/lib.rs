@@ -497,8 +497,9 @@ impl Git {
                 self.read_for_checks(serial);
                 // The repository was read again because something changed, in the vault
                 // or in what is committed: what a file is against the last commit may be
-                // another thing now. (What a commit changed is what it always was.)
-                for held in self.diffs.iter_mut().map(|held| &mut held.of).filter(|held| held.rev.is_none() && !held.stale) {
+                // another thing now, and so may what a pull would bring to it. (What a
+                // commit changed is what it always was.)
+                for held in self.diffs.iter_mut().map(|held| &mut held.of).filter(|held| held.rev.as_deref().is_none_or(notes_core::git::is_incoming_rev) && !held.stale) {
                     self.asked += 1;
                     (held.stale, held.stamp) = (true, self.asked);
                     self.rev += 1;

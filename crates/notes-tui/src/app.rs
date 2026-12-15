@@ -117,7 +117,8 @@ pub enum Go {
     Folder(PathBuf),
     /// a tag, searched for
     Tag(String),
-    /// a commit of the history of this file, by its name (`crate::git`)
+    /// a commit of the history of this file, by its name (`crate::git`); or
+    /// (`notes_core::git::INCOMING`) what a pull would bring to it
     Commit(PathBuf, String),
     /// the changes of this file that are not committed
     Uncommitted(PathBuf),
@@ -1401,6 +1402,8 @@ impl App {
                 None => self.note(tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()),
             },
             Act::OpenChanged => match self.core.ws.tab() {
+                // (not a file that is not in the vault, of what a pull would bring)
+                Tab::Diff { rel, rev } if !notes_core::git::diff_file_opens(rev.as_deref(), self.core.vault.holds(&rel)) => self.note(tr("This file is not in the vault.").to_string()),
                 Tab::Diff { rel, .. } => self.run(Command::Open { rel, new_tab: false }),
                 _ => self.note(tr("No changes of a file are shown.").to_string()),
             },

@@ -4974,6 +4974,54 @@ fn what_is_incoming_is_told_of_the_vaults_folder_alone() {
     assert_eq!(incoming(&read_now(&dir)), expect(true));
 }
 
+/// What a pull would bring to a file (`Repo::incoming_rev`) is told from where the branch
+/// and its upstream last met to the upstream's tip, of the file as the repository has it —
+/// here in a vault below a larger repository: a file the remote changed against that, one
+/// it adds all new, one it deletes all taken out. What is changed here, committed or not,
+/// does not come into it. It follows the repository: read again once the upstream moved
+/// on, and nothing once nothing waits (pulled).
+#[test]
+fn what_a_pull_would_bring_to_a_file_is_told_from_where_the_branch_last_met_it() {
+    use notes_core::git::INCOMING;
+    let mut app = App::new("diff-incoming");
+    let dir = app.vault("Work/V");
+    let work = app.root.join("Work");
+    let repo = app.init("Work");
+    write(&dir, "Note.md", "one\ntwo\n");
+    write(&dir, "Gone.md", "a\nb\n");
+    write(&work, "Outside.md", "base\n");
+    let first = commit(&repo);
+    let second = theirs(&repo, first, &[("V/Note.md", Some("one\ntwo, theirs\n")), ("V/Gone.md", None), ("V/New.md", Some("new\n")), ("Outside.md", Some("theirs\n"))]);
+    fetched(&repo, second);
+    write(&dir, "Note.md", "one, ours\ntwo\n");
+    commit(&repo);
+    write(&dir, "Note.md", "one, ours\ntwo\nthree\n");
+    app.read(&dir);
+    assert_eq!(app.state().repo().and_then(notes_core::git::Repo::incoming_rev).as_deref(), Some(INCOMING), "commits wait");
+    let rev = Some(INCOMING);
+    assert_eq!(rows(&app.diff("Note.md", rev)), ["@@ -1,2 +1,2 @@", " 1/1 one", "-2/- two", "+-/2 two, theirs"]);
+    let (new, gone) = (app.diff("New.md", rev), app.diff("Gone.md", rev));
+    assert_eq!((rows(&new), new.kind), (vec!["@@ -0,0 +1 @@".to_string(), "+-/1 new".to_string()], Some(Kind::Added)));
+    assert_eq!((rows(&gone), gone.kind), (vec!["@@ -1,2 +0,0 @@".to_string(), "-1/- a".to_string(), "-2/- b".to_string()], Some(Kind::Deleted)));
+    assert!(app.diff("Outside.md", rev).is_empty(), "not of the vault");
+
+    // the upstream moves on: what was read is of before, and read again it is of now
+    let third = theirs(&repo, second, &[("V/Note.md", Some("one\ntwo, theirs again\n"))]);
+    fetched(&repo, third);
+    app.refresh();
+    app.settle();
+    assert!(app.held("Note.md", rev).stale && app.core.git_diff_due(Path::new("Note.md"), rev));
+    assert_eq!(rows(&app.diff("Note.md", rev)), ["@@ -1,2 +1,2 @@", " 1/1 one", "-2/- two", "+-/2 two, theirs again"]);
+
+    // pulled: nothing waits, and nothing is told
+    repo.reset(&repo.find_object(third, None).unwrap(), git2::ResetType::Hard, None).unwrap();
+    app.refresh();
+    app.settle();
+    assert!(app.held("Note.md", rev).stale && app.state().repo().is_some_and(|repo| repo.incoming_rev().is_none()));
+    let left = app.diff("Note.md", rev);
+    assert!(left.is_empty() && left.note() == Some("No changes."), "{left:?}");
+}
+
 /// A vault in the folder `rel` whose branch follows `trunk` of a remote of the test's own,
 /// to which somebody else pushed a commit with `files` since: (its folder, its repository,
 /// the remote). Nobody is known to make its commits.

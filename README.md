@@ -308,7 +308,7 @@ cargo test --workspace --features timing-tests   # also the tests that depend on
 cargo run -- --screenshot shots/now.png   # render the sample vault, save a PNG, exit
 cargo run -- --screenshot shots/graph.png --view graph   # one scene of it (`shot_scene` in src/main.rs)
 cargo run -- --screenshot shots/git.png --view git       # git scenes (git, git-diff, git-diff-split, git-history, settings-git): the sample vault is made a repository first
-cargo run -- --screenshot shots/incoming.png --view git-incoming   # what waits on the remote (git-incoming: tree, chip and Git panel; git-notice: the notice): with a local remote that is ahead, and a clash
+cargo run -- --screenshot shots/incoming.png --view git-incoming   # what waits on the remote (git-incoming: tree, chip and Git panel; git-incoming-diff: the same with what a pull would bring to a note in a tab; git-notice: the notice): with a local remote that is ahead, and a clash
 cargo run -- --screenshot shots/prefs.png --view vault-prefs   # the preferences of a vault, on the vault screen
 cargo run --release -p notes-tui -- [VAULT_DIR]   # the terminal program
 ```

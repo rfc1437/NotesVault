@@ -33,7 +33,8 @@ pub enum Tab {
     Output(PathBuf),
     /// what git tells is changed in the file at `rel` (`crate::git::FileDiff`): as it is in
     /// the vault against the last commit, or (`rev`: the name of a commit) in that commit
-    /// against the one before it. No file, and not kept from one session to the next.
+    /// against the one before it, or (`rev`: `crate::git::INCOMING`) what a
+    /// pull would bring to it. No file, and not kept from one session to the next.
     Diff { rel: PathBuf, rev: Option<String> },
     /// the session of the agent (`crate::agent`), where the sidebar is too narrow for it:
     /// no file, and not kept from one session of the app to the next
@@ -93,9 +94,14 @@ pub fn tab_title(t: &Tab) -> String {
         // (a script by its whole name: `plan.py` beside the note `plan`)
         Tab::Script(r) => r.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         Tab::Output(r) => format!("▶ {}", r.file_stem().unwrap_or_default().to_string_lossy()),
-        // (the file by its whole name, and which of its changes: a commit by its short name)
+        // (the file by its whole name, and which of its changes: a commit by its short name,
+        // what a pull would bring as such)
         Tab::Diff { rel, rev } => {
-            let which = rev.as_deref().map_or(crate::i18n::tr("changes"), |id| id.get(..7).unwrap_or(id));
+            let which = match rev.as_deref() {
+                None => crate::i18n::tr("changes"),
+                Some(rev) if crate::git::is_incoming_rev(rev) => crate::i18n::tr("incoming"),
+                Some(id) => id.get(..7).unwrap_or(id),
+            };
             format!("{} ({which})", rel.file_name().unwrap_or_default().to_string_lossy())
         }
         Tab::Graph => crate::i18n::tr("Graph view").into(),

@@ -738,10 +738,27 @@ fn compare(folder: &Path, rel: &Path, rev: Option<&str>) -> Result<FileDiff, Fai
             options.pathspec(&path);
             repo.diff_tree_to_workdir(head.as_ref(), Some(&mut options))?
         }
-        Some(id) => {
-            let commit = repo.find_commit(git2::Oid::from_str(id)?)?;
-            let (is, was) = (commit.tree()?, commit.parent(0).ok().map(|before| before.tree()).transpose()?);
-            // (the name as that commit spells it, or the one before it where the file went with it)
+        Some(rev) => {
+            let tree = |id: &str| -> Result<git2::Tree<'_>, git2::Error> { repo.find_commit(git2::Oid::from_str(id)?)?.tree() };
+            let (was, is) = match rev {
+                // what a pull would bring (`notes_core::git::INCOMING`), as the repository
+                // stands now: the commit where the branch and its upstream last met against
+                // the upstream's tip — none, where they have none in common: all of the file
+                // is new then. Nothing, where nothing waits.
+                notes_core::git::INCOMING => {
+                    let head = repo.find_reference("HEAD")?;
+                    let upstream = head.symbolic_target_bytes().and_then(|local| upstream(&repo, local)).filter(|upstream| upstream.behind > 0);
+                    let (Some(upstream), Some(at)) = (upstream, head.resolve().ok().and_then(|head| head.target())) else { return Ok(FileDiff::default()) };
+                    let base = repo.merge_base(at, git2::Oid::from_str(&upstream.tip)?).ok();
+                    (base.map(|base| tree(&base.to_string())).transpose()?, tree(&upstream.tip)?)
+                }
+                // a commit against the one before it
+                _ => {
+                    let commit = repo.find_commit(git2::Oid::from_str(rev)?)?;
+                    (commit.parent(0).ok().map(|before| before.tree()).transpose()?, commit.tree()?)
+                }
+            };
+            // (the name as the later one spells it, or the earlier one where the file went with it)
             let path = [Some(&is), was.as_ref()].into_iter().flatten().map(|tree| as_git_has_it(&repo, tree, &root, &file)).find(|path| is.get_path(path).is_ok() || was.as_ref().is_some_and(|was| was.get_path(path).is_ok())).unwrap_or_else(|| file.clone());
             options.pathspec(&path);
             repo.diff_tree_to_tree(was.as_ref(), Some(&is), Some(&mut options))?

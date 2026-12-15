@@ -504,6 +504,10 @@ impl Vault {
     pub fn note(&self, rel: &Path) -> Option<&Note> {
         self.note_at(rel).map(|i| &self.notes[i])
     }
+    /// Whether there is a note or another file at `rel` (not a folder).
+    pub fn holds(&self, rel: &Path) -> bool {
+        self.note(rel).is_some() || self.files.binary_search_by(|file| file.as_path().cmp(rel)).is_ok()
+    }
     fn note_mut(&mut self, rel: &Path) -> Option<&mut Note> {
         self.note_at(rel).map(|i| &mut self.notes[i])
     }

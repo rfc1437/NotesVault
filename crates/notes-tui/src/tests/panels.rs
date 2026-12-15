@@ -145,8 +145,8 @@ fn the_left_sidebar_views_on_the_screen() {
 
 /// Below the changes here the Git panel lists what a pull would bring: first the files that
 /// are changed here as well (`↕`, red), then the others (`↓`, cyan), each with its folder and
-/// what the remote did to it. Enter (or a click) opens such a file — where it is in the
-/// vault: one the remote added, or one deleted here, is not opened.
+/// what the remote did to it. Enter (or a click) shows what a pull would bring to such a
+/// file in a diff tab — also to one the remote added, or one deleted here.
 #[test]
 fn the_git_panel_lists_what_waits_on_the_remote() {
     use notes_git::test_hooks::{commit, init, upstream_of};
@@ -188,19 +188,21 @@ fn the_git_panel_lists_what_waits_on_the_remote() {
     typ(&mut app, "r");
     assert!(app.core.git_doing().is_none(), "nothing is marked resolved");
 
-    // Enter opens what is in the vault, and nothing else
+    // Enter shows what a pull would bring to the file, wherever it is
+    let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
+    let coming = |rel: &str| Tab::Diff { rel: rel.into(), rev: Some(rev.clone()) };
     typ(&mut app, ":git: show<Enter>j<Enter>");
-    assert_eq!(app.core.ws.tab(), note("Both.md"));
+    assert_eq!(app.core.ws.tab(), coming("Both.md"));
     typ(&mut app, ":git: show<Enter>jj<Enter>");
-    assert_eq!(app.core.ws.tab(), note("Both.md"), "deleted here");
+    assert_eq!(app.core.ws.tab(), coming("Gone.md"), "deleted here");
     typ(&mut app, ":git: show<Enter>jjj<Enter>");
-    assert_eq!(app.core.ws.tab(), note("Both.md"), "added by the remote");
+    assert_eq!(app.core.ws.tab(), coming("New.md"), "added by the remote");
     typ(&mut app, ":git: show<Enter>G<Enter>");
-    assert_eq!(app.core.ws.tab(), note("Theirs.md"));
+    assert_eq!(app.core.ws.tab(), coming("Theirs.md"));
     // a click as well
     typ(&mut app, ":git: show<Enter>");
     let b = buffer(&app);
     let (x, y) = find(&b, "↓ Far.md").unwrap();
     app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: x, row: y, modifiers: crossterm::event::KeyModifiers::NONE });
-    assert_eq!(app.core.ws.tab(), note("Sub/Far.md"));
+    assert_eq!(app.core.ws.tab(), coming("Sub/Far.md"));
 }

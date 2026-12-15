@@ -284,8 +284,11 @@ pub fn git(core: &crate::app::Core) -> Vec<(String, Command)> {
     let more = core.git_log().is_some_and(|log| log.more && !log.reading && core.git_file().as_ref() == Some(&log.rel));
     let mut listed: Vec<(String, Command)> = more.then(|| (crate::i18n::tr("Git: Show more of the file history").to_string(), Command::GitLogMore)).into_iter().collect();
     // a diff tab is shown: what its buttons and keys do
-    if let Tab::Diff { rel, .. } = core.ws.tab() {
-        listed.push((crate::i18n::tr("Git: Open the file of these changes").to_string(), Command::Open { rel, new_tab: false }));
+    if let Tab::Diff { rel, rev } = core.ws.tab() {
+        // (not a file that is not in the vault, of what a pull would bring)
+        if crate::git::diff_file_opens(rev.as_deref(), core.vault.holds(&rel)) {
+            listed.push((crate::i18n::tr("Git: Open the file of these changes").to_string(), Command::Open { rel, new_tab: false }));
+        }
         listed.push((crate::i18n::tr("Git: Toggle changes side by side").to_string(), Command::SetPref(crate::settings::Pref::DiffSplit(!core.stored.diff_split))));
     }
     listed

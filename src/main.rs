@@ -967,7 +967,7 @@ impl App {
             "newtab" => self.run_cmd(Command::NewTab),
             // git: the vault is made a repository over the next frames (`App::shot_git`)
             // (and, for what waits on the remote, given a remote of the run's own that is ahead)
-            "git" | "git-diff" | "git-diff-split" | "git-history" | "git-incoming" | "git-notice" => self.shot_git = Some((view.to_string(), 0, None)),
+            "git" | "git-diff" | "git-diff-split" | "git-history" | "git-incoming" | "git-incoming-diff" | "git-notice" => self.shot_git = Some((view.to_string(), 0, None)),
             // (the sign-ins a remote would have asked for: no remote is spoken to for a picture)
             "settings-git" => {
                 self.core.stored.git_signins = [("github.com".to_string(), false), ("git.example.org".to_string(), true)].into();

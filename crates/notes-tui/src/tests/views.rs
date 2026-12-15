@@ -977,6 +977,50 @@ fn the_changes_of_a_file_are_shown_in_a_tab() {
     assert!(app.core.git_diff(Path::new("Same.md"), None).is_none(), "its tab shows the file now");
 }
 
+/// What a pull would bring to a file is shown in a diff tab titled as incoming, which says
+/// what it compares: the remote's lines as added, a file the remote adds all added. `o`
+/// opens the file where it is in the vault, and says that it is not where it is not.
+#[test]
+fn what_a_pull_would_bring_to_a_file_is_shown_in_a_tab() {
+    use ratatui::style::Color;
+    use notes_git::test_hooks::{commit, init, upstream_of};
+    let (d, _) = app("gitdiff-incoming", &[("Welcome.md", "w\n"), ("Theirs.md", "one\ntwo\n")], 140, 30);
+    init(&d.vault());
+    commit(&d.vault());
+    upstream_of(&d.vault(), &[("Theirs.md", Some("one\ntwo, theirs\n")), ("New.md", Some("new\n"))]);
+    let (mut app, woken) = with_git(&d, 140, 30);
+    let read = |app: &mut App| {
+        app.tick(Instant::now());
+        woken.wait();
+        app.tick(Instant::now());
+    };
+    typ(&mut app, ":git: show<Enter>G<Enter>");
+    let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "Theirs.md".into(), rev: Some(rev.clone()) });
+    read(&mut app);
+    let s = screen(&app);
+    assert!(s.contains("Theirs.md (incoming)") && s.contains("What a pull would bring") && s.contains("   2      - two") && s.contains("        2 + two, theirs"), "{s}");
+    app.theme = Theme { color: true };
+    let b = buffer(&app);
+    let (x, y) = find(&b, "+ two, theirs").unwrap();
+    assert_eq!(b[(x, y)].fg, Color::Green);
+    app.theme = Theme { color: false };
+
+    // a file the remote adds: all of it added, and no file to open
+    typ(&mut app, ":git: show<Enter>k<Enter>");
+    assert_eq!(app.core.ws.tab(), Tab::Diff { rel: "New.md".into(), rev: Some(rev.clone()) });
+    read(&mut app);
+    let s = screen(&app);
+    assert!(s.contains("New.md (incoming)") && s.contains("        1 + new"), "{s}");
+    app.focus = Focus::Main;
+    typ(&mut app, "o");
+    assert!(app.core.ws.tab() == Tab::Diff { rel: "New.md".into(), rev: Some(rev.clone()) } && app.msg.as_ref().is_some_and(|m| m.text == "This file is not in the vault."), "{:?}", app.msg);
+    // the one that is there opens
+    app.run(Command::Show { tab: Tab::Diff { rel: "Theirs.md".into(), rev: Some(rev) }, new_tab: false });
+    typ(&mut app, "o");
+    assert_eq!(app.core.ws.current(), Some("Theirs.md".into()));
+}
+
 /// A long comparison costs what is in sight: its page holds no row of it, the rows shown are
 /// made when they are drawn, and the page is made again only when the comparison itself is
 /// another — not when git read something else. Line numbers of five figures have their room,

@@ -294,13 +294,9 @@ impl App {
         let repo = self.git_state().repo()?;
         match nth.checked_sub(repo.changes.files().len()) {
             None => open_change(repo.changes.nth(nth)?),
-            // a file a pull would change is opened as it is here — where it is here: not one
-            // the remote added, nor one deleted here
-            Some(nth) => {
-                let rel = &Coming::of(repo).nth(nth)?.rel;
-                let vault = &self.core.vault;
-                (vault.note(rel).is_some() || vault.files.binary_search(rel).is_ok()).then(|| Go::Open(rel.clone()))
-            }
+            // what a pull would bring to a file is shown in a tab (also of one the remote
+            // added, or one deleted here)
+            Some(nth) => Some(Go::Commit(Coming::of(repo).nth(nth)?.rel.clone(), repo.incoming_rev()?)),
         }
     }
 
@@ -628,7 +624,7 @@ pub fn diff_page(rel: &std::path::Path, rev: Option<&str>, state: &State, held: 
         state.summary(&notes_core::git::Sync::default(), std::time::SystemTime::now()).iter().for_each(|(tone, text)| say(text, if *tone == Tone::Warn { th.git(Kind::Conflicted) } else { th.dim() }));
         return page;
     }
-    say(tr(if rev.is_some() { "This commit against the one before it." } else { "The last commit against the file as it is saved." }), th.dim());
+    say(tr(notes_core::git::diff_about(rev)), th.dim());
     say(tr("v: side by side / one column · o: open the file"), th.dim());
     say("", th.dim());
     // why it could not be read; what is being read; and what was read, each for itself

@@ -306,10 +306,12 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
   asked once nothing else is open, never over a picker, a prompt or another question; where
   a pull cannot begin it says **Commit your changes before you pull.** and has no `y`. Like
   the card it goes by itself once nothing waits any more, and with the vault.
-- **Different — opening an incoming file.** `Enter` on a row of the panel's groups
-  **Changed here and on the remote** and **Incoming** opens the file as it is here, as a click
-  in the window does. A file the remote added, or one deleted here, is not in the vault:
-  `Enter` does nothing; the window says on hovering that a pull brings the added one.
+- **Supported — what a pull would bring to a file.** `Enter` (or a click) on a row of the
+  panel's groups **Changed here and on the remote** and **Incoming** shows what a pull would
+  bring to that file in a diff tab, `Note.md (incoming)`, as a click in the window does —
+  also for a file the remote adds (all added) or deletes (all removed). `o` there opens the
+  file where it is in the vault, and says **This file is not in the vault.** where it is not;
+  the window has no **Open file** button then.
 - **Different — settings.** The window has a settings page **Git**; here its settings
   are entries of the settings list: **Git: Show changes side by side**,
   **Git: Check the remote in the background**, **Git: Minutes between checks** (a prompt,

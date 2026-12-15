@@ -108,7 +108,8 @@ fn the_file_tree_colours_what_waits_on_the_remote() {
     assert_eq!((app.core.git_mark(Path::new("Theirs.md")), app.core.git_mark(Path::new("Both.md"))), (Some(notes_core::git::Mark::Incoming), Some(notes_core::git::Mark::Clash)));
 
     // The Git panel lists them below the changes here: what clashes, then the rest. A click
-    // opens a file, and does nothing for one the remote added or one deleted here.
+    // shows what a pull would bring to the file in a tab — also to one the remote added, or
+    // one deleted here.
     let panel = painted(|ui| app.git_view(ui, &p, &mut vec![]));
     let at = |text: &str, colour: Color32| panel.iter().position(|told| *told == (text.to_string(), colour)).unwrap_or_else(|| panic!("{text}: {panel:?}"));
     let (clashing, coming) = (at("Changed here and on the remote", p.muted), at("Incoming", p.muted));
@@ -116,13 +117,45 @@ fn the_file_tree_colours_what_waits_on_the_remote() {
     assert!(coming > at("Clash.md", p.deleted) && [at("Theirs.md", p.incoming), at("New.md", p.incoming), at("Read.md", p.incoming)].iter().all(|row| *row > coming), "{panel:?}");
     let ctx = egui::Context::default();
     let mut acts = vec![];
-    assert!(click_label(&ctx, "Theirs.md", |ui| app.git_view(ui, &p, &mut acts)));
-    assert!(matches!(&acts[..], [Act::Open(rel, false)] if rel == Path::new("Theirs.md")), "{}", acts.len());
-    acts.clear();
-    assert!(click_label(&ctx, "New.md", |ui| app.git_view(ui, &p, &mut acts)));
-    assert!(acts.is_empty(), "not in the vault yet");
-    assert!(click_label(&ctx, "Gone.md", |ui| app.git_view(ui, &p, &mut acts)));
-    assert!(acts.is_empty(), "not in the vault any more");
+    let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
+    for name in ["Theirs.md", "New.md", "Gone.md"] {
+        acts.clear();
+        assert!(click_label(&ctx, name, |ui| app.git_view(ui, &p, &mut acts)));
+        assert!(matches!(&acts[..], [Act::Cmd(Command::Show { tab: Tab::Diff { rel, rev: Some(of) }, new_tab: false })] if rel == Path::new(name) && *of == rev), "{name}: {}", acts.len());
+    }
+}
+
+/// What a pull would bring to a file is shown in a diff tab titled as incoming, which says
+/// what it compares: the remote's lines as added, a file the remote adds all added. Its
+/// file is opened from it where it is in the vault.
+#[test]
+fn what_a_pull_would_bring_to_a_file_is_shown_in_a_diff_tab() {
+    let vault = repository("diff", &[("Welcome.md", "w\n"), ("Theirs.md", "one\ntwo\n")]);
+    upstream_of(&vault.0, &[("Theirs.md", Some("one\ntwo, theirs\n")), ("New.md", Some("new\n"))]);
+    let (mut app, woken) = read(&vault.0);
+    let (p, ctx) = (pal(true), egui::Context::default());
+    let rev = app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(notes_core::git::Repo::incoming_rev).expect("commits wait");
+    // the tab as it is drawn once what it asks for is read
+    let shown = |app: &mut App, rel: &str| {
+        app.apply(Act::Cmd(Command::Show { tab: Tab::Diff { rel: rel.into(), rev: Some(rev.clone()) }, new_tab: false }), &ctx);
+        assert_eq!(notes_core::workspace::tab_title(&app.tab()), format!("{rel} (incoming)"));
+        let mut acts = vec![];
+        painted(|ui| app.diff_view(ui, Path::new(rel), Some(&rev), &p, &mut acts));
+        // (asked in each of the two frames `painted` makes)
+        assert!(!acts.is_empty() && acts.iter().all(|act| matches!(act, Act::Cmd(Command::GitDiff { .. }))), "{}", acts.len());
+        app.apply(acts.remove(0), &ctx);
+        while app.core.git_diff(Path::new(rel), Some(&rev)).is_none_or(|held| held.reading) {
+            woken.wait();
+            frame(app);
+        }
+        painted(|ui| app.diff_view(ui, Path::new(rel), Some(&rev), &p, &mut vec![]))
+    };
+    let texts = shown(&mut app, "Theirs.md");
+    let has = |texts: &[(String, Color32)], text: &str, colour: Color32| texts.iter().any(|told| *told == (text.to_string(), colour));
+    assert!(has(&texts, "What a pull would bring to the file.", p.muted), "{texts:?}");
+    assert!(has(&texts, "two", p.deleted) && has(&texts, "two, theirs", p.added) && texts.iter().any(|(t, _)| t == "Open file"), "{texts:?}");
+    let texts = shown(&mut app, "New.md");
+    assert!(has(&texts, "new", p.added) && !texts.iter().any(|(t, _)| t == "Open file"), "not in the vault: {texts:?}");
 }
 
 /// The sync chip of the vault bar says how many commits wait to be pulled, in blue — red

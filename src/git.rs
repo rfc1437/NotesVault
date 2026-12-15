@@ -573,10 +573,11 @@ impl App {
         let split = self.core.stored.diff_split;
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            ui.label(RichText::new(tr(if rev.is_some() { "This commit against the one before it." } else { "The last commit against the file as it is saved." })).color(p.muted));
+            ui.label(RichText::new(tr(notes_core::git::diff_about(rev))).color(p.muted));
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
-                if ui.button(tr("Open file")).clicked() {
+                // (not a file that is not in the vault, of what a pull would bring)
+                if notes_core::git::diff_file_opens(rev, self.core.vault.holds(rel)) && ui.button(tr("Open file")).clicked() {
                     acts.push(Act::Open(rel.to_path_buf(), ui.input(|i| i.modifiers.command)));
                 }
                 if ui.button(tr(if split { "One column" } else { "Side by side" })).clicked() {
@@ -722,7 +723,7 @@ impl App {
     }
 
     /// The git scenes of a `--screenshot` run (`--view git`, `git-diff`, `git-diff-split`,
-    /// `git-history`, and `git-incoming`, `git-notice`: `shot_sync_step`): the sample vault of the run is made a repository with two commits
+    /// `git-history`, and `git-incoming`, `git-incoming-diff`, `git-notice`: `shot_sync_step`): the sample vault of the run is made a repository with two commits
     /// and changes since, by the app's own commands — one step with each frame that finds
     /// git at rest and the repository read as the step before left it — and then shown.
     /// The picture is taken once this is over (`App::shot`).
@@ -748,7 +749,7 @@ impl App {
                 let _ = fs::write(root.join(rel), text.replace(was, is));
             }
         };
-        if matches!(view.as_str(), "git-incoming" | "git-notice") {
+        if matches!(view.as_str(), "git-incoming" | "git-incoming-diff" | "git-notice") {
             if !self.shot_sync_step(&view, step, &root) {
                 return;
             }
@@ -799,7 +800,8 @@ impl App {
     /// that second commit — as if somebody else had pushed it —, a commit of the vault's own
     /// changes one of those notes too (a clash), and the remote is checked, as the user
     /// checks it. For `git-incoming` a note is changed besides and not committed, and the
-    /// Git panel is shown; for `git-notice` the notice of that check is. Whether the step
+    /// Git panel is shown — for `git-incoming-diff` with what a pull would bring to the note
+    /// both sides changed in a tab; for `git-notice` the notice of that check is. Whether the step
     /// was taken (each waits for the repository read as the one before left it).
     fn shot_sync_step(&mut self, view: &str, step: u8, root: &Path) -> bool {
         const NOTE: &str = "Projects/Website relaunch.md";
@@ -809,6 +811,7 @@ impl App {
         let changed = repo.map(|repo| repo.changes.files().len());
         let apart = repo.and_then(|repo| repo.upstream.as_ref()).map(|upstream| (upstream.ahead, upstream.behind));
         let remote = repo.is_some_and(|repo| repo.remote.is_some());
+        let incoming = view.starts_with("git-incoming");
         let edit = |rel: &str, was: &str, is: &str| {
             if let Ok(text) = fs::read_to_string(root.join(rel)) {
                 let _ = fs::write(root.join(rel), text.replace(was, is));
@@ -862,7 +865,7 @@ impl App {
             }
             9 if changed == Some(1) && apart == Some((0, 0)) => self.run_cmd(Command::GitCommit { message: "Say more of the design".into() }),
             10 if changed == Some(0) && apart == Some((1, 0)) => {
-                if view == "git-incoming" {
+                if incoming {
                     if let Ok(text) = fs::read_to_string(root.join("Goals.md")) {
                         let _ = fs::write(root.join("Goals.md"), format!("{text}- Learn to sail\n"));
                     }
@@ -870,10 +873,15 @@ impl App {
                 }
                 self.run_cmd(Command::GitCheck);
             }
-            11 if apart == Some((1, 1)) && !self.core.git_sync().checking && (view != "git-incoming" || changed == Some(1)) => {
-                if view == "git-incoming" {
+            11 if apart == Some((1, 1)) && !self.core.git_sync().checking && (!incoming || changed == Some(1)) => {
+                if incoming {
                     (self.right, self.right_view) = (true, RightView::Git);
                     (self.git_ui.incoming, self.git_ui.incoming_due) = (false, false);
+                }
+                if view == "git-incoming-diff"
+                    && let Some(rev) = repo.and_then(notes_core::git::Repo::incoming_rev)
+                {
+                    self.run_cmd(Command::Show { tab: Tab::Diff { rel: NOTE.into(), rev: Some(rev) }, new_tab: false });
                 }
                 // (what the commits of the setting up came to is nothing to show)
                 self.git_ui.note = None;
@@ -1156,15 +1164,12 @@ impl App {
                             0 => group_row(ui, tr(title), files.len(), p),
                             _ if k <= files.len() => {
                                 let file = files[k - 1];
-                                let r = incoming_row(ui, file, p);
-                                // (a file the remote added is not in the vault yet, one deleted here no
-                                // longer is: nothing to open)
-                                let vault = &self.core.vault;
-                                let here = vault.note(&file.rel).is_some() || vault.files.binary_search(&file.rel).is_ok();
-                                if file.kind == notes_core::git::Coming::Added {
-                                    r.on_hover_text(tr("Not in the vault yet: a pull brings it."));
-                                } else if here && r.clicked() {
-                                    acts.push(Act::Open(file.rel.clone(), ui.input(|i| i.modifiers.command)));
+                                // what a pull would bring to it is shown in a tab (also of a file
+                                // the remote added, or one deleted here)
+                                if incoming_row(ui, file, p).clicked()
+                                    && let Some(rev) = repo.incoming_rev()
+                                {
+                                    acts.push(Act::Cmd(Command::Show { tab: Tab::Diff { rel: file.rel.clone(), rev: Some(rev) }, new_tab: ui.input(|i| i.modifiers.command) }));
                                 }
                             }
                             _ => {
