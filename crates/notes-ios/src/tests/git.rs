@@ -467,6 +467,7 @@ fn every_git_command_is_the_cores() {
         (Command::GitSetRemote { url: "u".into() }, CoreCommand::GitSetRemote { url: "u".into() }),
         (Command::GitClone { url: "u".into(), name: "n".into() }, CoreCommand::GitClone { url: "u".into(), parent: documents.clone(), name: "n".into() }),
         (Command::GitFetch, CoreCommand::GitFetch),
+        (Command::GitCheck, CoreCommand::GitCheck),
         (Command::GitPull, CoreCommand::GitPull),
         (Command::GitPush, CoreCommand::GitPush),
         (Command::GitCancel, CoreCommand::GitCancel),
@@ -496,13 +497,14 @@ fn every_git_command_is_the_cores() {
         PaletteAct::Ask { .. } | PaletteAct::Edit { .. } | PaletteAct::Base { .. } | PaletteAct::Canvas { .. } => None,
     });
     assert_eq!(listed("Git: Fetch"), Some(Command::GitFetch));
+    assert_eq!(listed("Git: Check for remote changes"), Some(Command::GitCheck));
     assert_eq!(listed("Git: Mark file resolved (keep conflict markers)"), Some(Command::GitResolve { rel: None, anyway: true }));
     assert_eq!(listed("Git: Sign out"), Some(Command::GitSignOut { host: None }));
     assert_eq!(listed("Git: Show changes of current file"), Some(Command::GitChanges { rel: None }));
     // (with what asks first, under the window's names: the panel twice, the remote, the
     // abort, the sign-in, the clone, and the history of the file shown)
     assert_eq!(rows.iter().filter(|row| matches!(row.act, PaletteAct::Ask { .. })).count(), 7);
-    assert_eq!(rows.len(), 17, "{:?}", rows.iter().map(|row| &row.name).collect::<Vec<_>>());
+    assert_eq!(rows.len(), 18, "{:?}", rows.iter().map(|row| &row.name).collect::<Vec<_>>());
     run.end();
 }
 

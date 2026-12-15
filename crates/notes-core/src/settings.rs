@@ -272,6 +272,11 @@ pub struct Settings {
     /// the changes of a file (`workspace::Tab::Diff`) are shown side by side: what was
     /// beside what is. Else in one column.
     pub diff_split: bool,
+    /// the remote of the open vault's repository is checked by itself, now and then, for
+    /// what waits to be pulled (`crate::git::Host::check`): one setting for all vaults
+    pub git_auto_fetch: bool,
+    /// minutes between two of those checks (`Settings::git_fetch_every`)
+    pub git_fetch_minutes: u32,
     /// new tabs open in Source mode (else Live Preview), and in Reading view
     pub source_mode: bool,
     pub reading: bool,
@@ -333,6 +338,8 @@ impl Default for Settings {
             font_size: 16.0,
             readable: true,
             diff_split: false,
+            git_auto_fetch: true,
+            git_fetch_minutes: 5,
             source_mode: false,
             reading: false,
             ribbon: true,
@@ -372,6 +379,10 @@ pub enum Pref {
     Readable(bool),
     /// the changes of a file are shown side by side (else in one column)
     DiffSplit(bool),
+    /// the remote is checked by itself now and then (`Settings::git_auto_fetch`)
+    GitAutoFetch(bool),
+    /// minutes between two checks of the remote (1 to `FETCH_MINUTES_MAX`)
+    GitFetchMinutes(u32),
     SmartQuotes(bool),
     SmartDashes(bool),
     TextReplace(bool),
@@ -712,7 +723,17 @@ fn hex_text([r, g, b, a]: [u8; 4]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
 }
 
+/// The most minutes between two checks of the remote that can be set (`Pref::GitFetchMinutes`):
+/// a day.
+pub const FETCH_MINUTES_MAX: u32 = 1440;
+
 impl Settings {
+    /// How long between two checks of the remote (`git_fetch_minutes`): a minute at least,
+    /// also where the file names fewer (written by hand).
+    pub fn git_fetch_every(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(60 * u64::from(self.git_fetch_minutes.clamp(1, FETCH_MINUTES_MAX)))
+    }
+
     /// The settings an earlier version kept in eframe's storage, read as it read them.
     pub fn from_legacy(map: &HashMap<String, String>) -> Settings {
         let get = |k: &str| map.get(k).cloned();

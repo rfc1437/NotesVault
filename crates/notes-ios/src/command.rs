@@ -257,6 +257,8 @@ pub enum Command {
     /// name the address ends in), and open it as a vault. Needs no vault to be open.
     GitClone { url: String, name: String },
     GitFetch,
+    /// Check the remote for what waits to be pulled, in the background.
+    GitCheck,
     /// Fetch, and merge the upstream.
     GitPull,
     GitPush,
@@ -364,6 +366,7 @@ impl Command {
             // (into Documents, wherever else is named: every vault of the app is there)
             Command::GitClone { url, name } => CoreCommand::GitClone { url, parent: host.documents.clone(), name },
             Command::GitFetch => CoreCommand::GitFetch,
+            Command::GitCheck => CoreCommand::GitCheck,
             Command::GitPull => CoreCommand::GitPull,
             Command::GitPush => CoreCommand::GitPush,
             Command::GitCancel => CoreCommand::GitCancel,
@@ -405,6 +408,7 @@ impl Command {
             CoreCommand::GitChanges(r) => Command::GitChanges { rel: r.as_deref().map(rel_str) },
             CoreCommand::GitInit => Command::GitInit,
             CoreCommand::GitFetch => Command::GitFetch,
+            CoreCommand::GitCheck => Command::GitCheck,
             CoreCommand::GitPull => Command::GitPull,
             CoreCommand::GitPush => Command::GitPush,
             CoreCommand::GitCancel => Command::GitCancel,
@@ -529,6 +533,8 @@ impl Effect {
             CoreEffect::GitProblem { title, detail } => Effect::GitProblem { title, detail },
             // told once the repository is read with the merge in it (`crate::git::look`)
             CoreEffect::GitConflicts => return None,
+            // (what waits to be pulled is not told to the app yet: the Git sheet shows the ↓ of its upstream)
+            CoreEffect::GitIncoming { .. } => return None,
         })
     }
 }

@@ -1369,7 +1369,7 @@ fn a_reading_that_fails_in_passing_keeps_what_was_known() {
     failing(&mut app);
     let known = app.state().repo().expect("what was known of the repository stays known").clone();
     assert!(known.stale && known.merging && known.changes == before.repo().unwrap().changes, "{known:?}");
-    assert!(app.state().summary().iter().any(|(_, line)| line.contains("could not be read just now")));
+    assert!(app.state().summary(&Default::default(), std::time::SystemTime::now()).iter().any(|(_, line)| line.contains("could not be read just now")));
     // it is read again by itself, a moment later — and what is asked then is done
     assert!(app.git().due.is_none());
     let now = start;

@@ -2542,6 +2542,8 @@ impl App {
                 // than one came meanwhile.)
                 Effect::GitProblem { title, detail } => self.git_problem_due = Some((title, detail)),
                 Effect::GitConflicts => self.git_conflicts_due = true,
+                // (what waits to be pulled is not asked about here yet: the panel tells it)
+                Effect::GitIncoming { .. } => {}
                 Effect::SettingsError(msg) => self.msg = Some(Msg { text: msg, error: true, file: None, until: None, settings: true }),
                 Effect::Written(rel) => {
                     if self.msg.as_ref().is_some_and(|m| m.file.as_deref() == Some(rel.as_path())) {

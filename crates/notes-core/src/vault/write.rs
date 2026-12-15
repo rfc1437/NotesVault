@@ -86,6 +86,11 @@ pub enum Effect {
     /// agent's help (`Command::GitConflictChat`), to settle them by hand, or to give the
     /// merge up — with what `Core::git_conflicts` tells of them.
     GitConflicts,
+    /// The remote was checked as announcing (`crate::git::Host::check`) and commits wait
+    /// to be pulled: `commits` of them on the branch `upstream` (`origin/main`), which
+    /// change `files` files of the vault, `clashes` of them changed here too. A frontend
+    /// says so in a notice that offers to pull (`Command::GitPull`) and to show the changes.
+    GitIncoming { commits: usize, files: usize, clashes: usize, upstream: String },
     /// The vault was read again (`Vault::refresh`): what is shown of notes and files that
     /// are gone goes (their tabs, unless an edit of them waits; what is folded in them, their
     /// editors, what a base holds of them), and a block being edited follows its note. Told

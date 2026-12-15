@@ -134,7 +134,7 @@ impl App {
         let mut shown = History { head: vec![], rel: None, uncommitted: None, commits: &[], foot: Foot::None };
         let mut say = |tone, text: &str| shown.head.extend(draw::wrap_words(text, w).into_iter().map(|line| (tone, line)));
         let Some(repo) = state.repo() else {
-            state.summary().iter().for_each(|(tone, text)| say(*tone, text));
+            state.summary(self.core.git_sync(), std::time::SystemTime::now()).iter().for_each(|(tone, text)| say(*tone, text));
             return shown;
         };
         let Some(rel) = self.core.git_file() else {
@@ -234,7 +234,7 @@ impl App {
     fn git_lines(&self, sel: usize, w: usize, h: usize) -> (Vec<(Tone, String)>, usize, usize) {
         let state = self.git_state();
         // what the panel says of the repository, and what can be done with it from here
-        let mut said = state.summary();
+        let mut said = state.summary(self.core.git_sync(), std::time::SystemTime::now());
         match (state, self.core.git_doing()) {
             (_, Some(notes_core::git::Doing::Commit)) => said.push((Tone::Muted, tr("Committing…").to_string())),
             // what is asked of the remote: how far it is, and the key that gives it up
@@ -496,7 +496,8 @@ pub fn diff_page(rel: &std::path::Path, rev: Option<&str>, state: &State, held: 
     say(&notes_core::workspace::tab_title(&notes_core::workspace::Tab::Diff { rel: rel.to_path_buf(), rev: rev.map(str::to_string) }), th.title());
     // no repository that was read: that is what there is to say
     if state.repo().is_none() {
-        state.summary().iter().for_each(|(tone, text)| say(text, if *tone == Tone::Warn { th.git(Kind::Conflicted) } else { th.dim() }));
+        // (of no repository that was read: nothing of a check is said)
+        state.summary(&notes_core::git::Sync::default(), std::time::SystemTime::now()).iter().for_each(|(tone, text)| say(text, if *tone == Tone::Warn { th.git(Kind::Conflicted) } else { th.dim() }));
         return page;
     }
     say(tr(if rev.is_some() { "This commit against the one before it." } else { "The last commit against the file as it is saved." }), th.dim());

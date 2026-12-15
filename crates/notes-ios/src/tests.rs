@@ -377,7 +377,7 @@ fn the_palette_has_no_agent_and_no_script_commands() {
     // (and what A7 shows: the share sheet and Quick Look for the file shown, and for a note
     // an attachment and a photo to insert)
     // (and A11: the link of the file shown, to copy)
-    assert_eq!(names.len(), 53 + editor.len());
+    assert_eq!(names.len(), 54 + editor.len());
     assert!(names.is_sorted_by_key(|n| n.to_lowercase()) && names.iter().all(|n| !n.to_lowercase().contains("agent") && !n.contains("Script") && !n.contains("Suggest")), "{names:?}");
     // those of the documents are there, and run as they are listed
     for (name, command) in [("Create new canvas", Command::NewCanvas), ("Open graph view", Command::ShowGraph { new_tab: true }), ("Bases: Create new base", Command::NewBase { folder: None }), ("Bases: Insert new base", Command::InsertBase { at: None })] {

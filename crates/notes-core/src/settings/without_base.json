@@ -17,6 +17,8 @@
   "diff_split": false,
   "doc_backlinks": true,
   "font_size": 14.3,
+  "git_auto_fetch": true,
+  "git_fetch_minutes": 5,
   "git_secrets": {},
   "git_signins": {},
   "hotkeys": "Open today's daily note\tCmd+Shift\tD",

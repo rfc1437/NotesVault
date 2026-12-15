@@ -219,7 +219,13 @@ fn write(dir: &Path, rel: &str, text: &str) {
 
 /// A repository as it is read where nothing is changed and no remote is followed.
 fn clean(root: PathBuf, prefix: &str, branch: Option<&str>) -> Repo {
-    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, remote_host: None, lfs: false, merging: false, merge: None, head: None, stale: false, conflicts_outside: vec![], changes: Changes::default() }
+    Repo { root, prefix: prefix.split('/').filter(|part| !part.is_empty()).collect(), branch: branch.map(str::to_string), upstream: None, remote: None, remote_host: None, lfs: false, merging: false, merge: None, head: None, stale: false, conflicts_outside: vec![], changes: Changes::default(), incoming: Default::default() }
+}
+
+/// The branch that is followed as a test names it: its name and how far it is apart, not
+/// the commit it stands at (`Upstream::tip`).
+fn apart(upstream: &Option<Upstream>) -> Option<(&str, usize, usize)> {
+    upstream.as_ref().map(|upstream| (upstream.name.as_str(), upstream.ahead, upstream.behind))
 }
 
 /// As `clean`, with the note every vault of a test has, which git was never told of.
@@ -455,7 +461,7 @@ fn the_upstream_is_told_with_how_far_it_is() {
     let remote = app.root.join("Remote.git");
     Repository::init_bare(&remote).unwrap();
     let mut origin = repo.remote("origin", remote.to_str().unwrap()).unwrap();
-    assert_eq!(app.read(&dir).repo().unwrap().upstream, None, "the branch follows none");
+    assert_eq!(apart(&app.read(&dir).repo().unwrap().upstream), None, "the branch follows none");
 
     // the remote takes two commits, and the branch here goes another way after the first
     write(&dir, "Second.md", "# Second\n");
@@ -463,7 +469,7 @@ fn the_upstream_is_told_with_how_far_it_is() {
     origin.push(&["refs/heads/trunk:refs/heads/trunk"], None).unwrap();
     repo.find_branch("trunk", git2::BranchType::Local).unwrap().set_upstream(Some("origin/trunk")).unwrap();
     app.refresh();
-    assert_eq!(app.settle().repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }));
+    assert_eq!(apart(&app.settle().repo().unwrap().upstream), Some(("origin/trunk", 0, 0)));
 
     repo.reference("refs/heads/trunk", first, true, "back to the first").unwrap();
     for name in ["Third", "Fourth"] {
@@ -471,7 +477,7 @@ fn the_upstream_is_told_with_how_far_it_is() {
         commit(&repo);
     }
     app.refresh();
-    assert_eq!(app.settle().repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 2, behind: 1 }));
+    assert_eq!(apart(&app.settle().repo().unwrap().upstream), Some(("origin/trunk", 2, 1)));
 }
 
 /// A merge that was begun and stopped at a conflict is told as going on, with the file both
@@ -1886,7 +1892,7 @@ fn lfs_is_seen_in_a_gitattributes_of_any_folder() {
     assert!(!app.read(&dir).repo().unwrap().lfs);
     write(&dir, "deep/er/.gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n");
     let state = app.reread();
-    assert!(state.repo().unwrap().lfs && state.summary().iter().any(|(_, line)| line.contains("Git LFS")), "{:?}", state.summary());
+    assert!(state.repo().unwrap().lfs && state.summary(&Default::default(), std::time::SystemTime::now()).iter().any(|(_, line)| line.contains("Git LFS")), "{:?}", state.summary(&Default::default(), std::time::SystemTime::now()));
 }
 
 /// A file that git keeps through a filter the app cannot run (Git LFS) is not committed as
@@ -1904,7 +1910,7 @@ fn a_file_kept_with_lfs_is_not_committed_whole() {
     write(&dir, "Large.bin", "what LFS would keep elsewhere\n");
     write(&dir, "Note.md", "# Note, changed\n");
     let state = app.read(&dir);
-    assert!(state.repo().unwrap().lfs && state.summary().iter().any(|(_, line)| line.contains("Git LFS")), "{:?}", state.summary());
+    assert!(state.repo().unwrap().lfs && state.summary(&Default::default(), std::time::SystemTime::now()).iter().any(|(_, line)| line.contains("Git LFS")), "{:?}", state.summary(&Default::default(), std::time::SystemTime::now()));
     let index = std::fs::read(dir.join(".git/index")).unwrap();
     assert_eq!(app.commit("with a large file"), [""; 0]);
     app.settle();
@@ -2302,7 +2308,7 @@ fn a_branch_with_nothing_of_its_own_is_moved_on() {
     let first = commit(&repo);
     let next = theirs(&repo, first, &[("Note.md", Some("# Note\n\ntheirs\n")), ("Added.md", Some("# Added\n")), ("deep/New.md", Some("# New\n")), ("Zebra.md", Some("# Zebra\n")), ("Gone.md", None)]);
     fetched(&repo, next);
-    assert_eq!(app.read(&dir).repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 1 }));
+    assert_eq!(apart(&app.read(&dir).repo().unwrap().upstream), Some(("origin/trunk", 0, 1)));
 
     // an ignored file of the user's where the merge brings one: nothing is written, not
     // the files that come before it either
@@ -2319,7 +2325,7 @@ fn a_branch_with_nothing_of_its_own_is_moved_on() {
     assert_eq!(repo.head().unwrap().shorthand(), Ok("trunk"));
     assert_eq!(on_disk(&dir, &[".git"]), committed_files(&repo, &next.to_string(), ""));
     let state = app.state().clone();
-    assert!(changes(&state).is_empty() && state.repo().unwrap().upstream == Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }), "{state:?}");
+    assert!(changes(&state).is_empty() && apart(&state.repo().unwrap().upstream) == Some(("origin/trunk", 0, 0)), "{state:?}");
     assert!(repo.reflog("refs/heads/trunk").unwrap().get(0).unwrap().message().unwrap().unwrap_or_default().contains("Fast-forward"));
 
     // a branch without a commit, in a folder with nothing but what is ignored
@@ -2365,7 +2371,7 @@ fn two_sides_that_do_not_conflict_are_merged_and_committed() {
     assert_eq!(on_disk(&dir, &[".git"]), held);
     let state = app.state().clone();
     assert!(changes(&state).is_empty() && !state.repo().unwrap().merging && repo.state() == git2::RepositoryState::Clean, "{state:?}");
-    assert_eq!(state.repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 2, behind: 0 }));
+    assert_eq!(apart(&state.repo().unwrap().upstream), Some(("origin/trunk", 2, 0)));
 
     // where git is told never to move a branch on (`merge.ff = false`), a merge is
     // committed also for a branch that has nothing of its own
@@ -2641,7 +2647,7 @@ fn a_merge_is_of_the_whole_repository() {
     let state = app.state().clone();
     assert_eq!(state.repo().unwrap().conflicts_outside, ["Outside.md"]);
     assert_eq!(changes(&state), [("Note.md".to_string(), Kind::Conflicted)]);
-    assert!(state.summary().iter().any(|(_, line)| line.contains("Conflicts outside the vault") && line.contains("Outside.md")), "{:?}", state.summary());
+    assert!(state.summary(&Default::default(), std::time::SystemTime::now()).iter().any(|(_, line)| line.contains("Conflicts outside the vault") && line.contains("Outside.md")), "{:?}", state.summary(&Default::default(), std::time::SystemTime::now()));
     assert!(std::fs::read_to_string(work.join("Outside.md")).unwrap().contains("<<<<<<<") && work.join("Beside.md").exists());
 
     // the vault's file is settled here; the other is not the vault's
@@ -3112,7 +3118,7 @@ fn a_branch_is_pushed_to_the_branch_it_follows() {
     assert_eq!(bare.refname_to_id("refs/heads/trunk").unwrap(), first);
     assert_eq!(committed_files(&bare, &first.to_string(), ""), [("Note.md".to_string(), b"# Note\n".to_vec())]);
     let state = app.state().clone();
-    assert_eq!(state.repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }));
+    assert_eq!(apart(&state.repo().unwrap().upstream), Some(("origin/trunk", 0, 0)));
     assert_eq!(changes(&state), [("Note.md".to_string(), Kind::Modified)]);
     let own = std::fs::read_to_string(dir.join(".git/config")).unwrap();
     assert!(own.contains("[branch \"trunk\"]") && own.contains("merge = refs/heads/trunk"), "{own}");
@@ -3146,7 +3152,7 @@ fn a_branch_is_pushed_to_the_branch_it_follows() {
     assert_eq!(app.remotely(Command::GitPush, Doing::Push), Outcome::Pushed { to: "team/trunk".into(), upstream_set: false });
     assert_eq!(Repository::open_bare(&team).unwrap().refname_to_id("refs/heads/trunk").unwrap(), third);
     assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
-    assert_eq!(app.state().repo().unwrap().upstream, Some(Upstream { name: "team/trunk".into(), ahead: 0, behind: 0 }));
+    assert_eq!(apart(&app.state().repo().unwrap().upstream), Some(("team/trunk", 0, 0)));
 
     // an address that cannot be read is not used, for what it is used for: the one a push
     // goes to, where there is one, and else the one that is fetched from
@@ -3233,7 +3239,7 @@ fn a_fetch_tells_how_far_the_remote_is() {
 
     assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
     assert_eq!((repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), repo.refname_to_id("refs/remotes/origin/side").unwrap()), (their, first));
-    assert_eq!(app.state().repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 1 }));
+    assert_eq!(apart(&app.state().repo().unwrap().upstream), Some(("origin/trunk", 0, 1)));
     assert!(repo.head().unwrap().target() == Some(first) && on_disk(&dir, &[".git"]) == before);
 
     // a branch the remote has no more stays known, until git is told to forget such
@@ -3272,7 +3278,7 @@ fn a_pull_fetches_and_merges() {
     repo.find_remote("origin").unwrap().push(&["refs/heads/trunk:refs/heads/trunk"], None).unwrap();
     repo.find_reference("refs/remotes/origin/trunk").unwrap().delete().unwrap();
     assert_eq!(app.remotely(Command::GitPull, Doing::Pull), Outcome::UpToDate);
-    assert_eq!(app.state().repo().unwrap().upstream, Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }));
+    assert_eq!(apart(&app.state().repo().unwrap().upstream), Some(("origin/trunk", 0, 0)));
 
     // a change in the vault: refused before anything is fetched
     let their = pushed_by_another(&bare, &[("Note.md", Some("# Note\n\ntheirs\n"))]);
@@ -3672,7 +3678,7 @@ fn what_signs_in_at_a_remote_is_told_to_nobody() {
     repo.remote("origin", &format!("http://ann:{TOKEN}@127.0.0.1:{port}/notes.git")).unwrap();
     let state = app.read(&dir);
     assert_eq!(state.repo().unwrap().remote, Some(format!("http://127.0.0.1:{port}/notes.git")));
-    assert!(!format!("{state:?} {:?}", state.summary()).contains(TOKEN));
+    assert!(!format!("{state:?} {:?}", state.summary(&Default::default(), std::time::SystemTime::now())).contains(TOKEN));
     for (command, doing) in [(Command::GitFetch, Doing::Fetch), (Command::GitPush, Doing::Push), (Command::GitPull, Doing::Pull)] {
         assert_eq!(app.run(command), [""; 0]);
         let mut said = vec![];
@@ -3694,7 +3700,7 @@ fn what_signs_in_at_a_remote_is_told_to_nobody() {
         repo.remote_set_url("origin", url).unwrap();
         let state = app.reread();
         assert_eq!(state.repo().unwrap().remote.as_deref(), Some(shown));
-        assert!(!format!("{state:?} {:?}", state.summary()).contains("DEMO"), "{state:?}");
+        assert!(!format!("{state:?} {:?}", state.summary(&Default::default(), std::time::SystemTime::now())).contains("DEMO"), "{state:?}");
     }
 
     // a fetch that is held, and the app lets its git go: given up
@@ -4254,7 +4260,7 @@ fn a_sign_in_goes_to_its_host_alone_and_is_told_to_nobody() {
     assert!(why.contains(&format!("sends the app on to “localhost:{}”", other.port)) && why.contains("only to the host it is kept for"), "{why}");
     assert!(other.asked().0 >= 1 && other.asked().1 == [None], "the other host was sent nothing that signs in: {:?}", other.seen.lock().unwrap());
     assert_eq!(server.asked().1, [None]);
-    told += &format!("{:?} {:?} {:?} {:?}", app.state(), app.state().summary(), app.core.git_outcome(), app.core.git_signins());
+    told += &format!("{:?} {:?} {:?} {:?}", app.state(), app.state().summary(&Default::default(), std::time::SystemTime::now()), app.core.git_outcome(), app.core.git_signins());
     assert!(!told.contains(TOKEN) && !told.contains("s3ntinel"), "{told}");
     assert_eq!(app.core.git_signins(), [(host.clone(), false)], "nothing was refused: it was not offered");
     // nor does a sign-in that is kept for that other host go there by way of this remote
@@ -4494,7 +4500,7 @@ fn a_clone_is_a_known_vault_that_is_opened() {
     assert!(app.core.is_open(&dir) && app.core.vaults == [app.core.vault.root.clone().unwrap()], "{:?}", app.core.vaults);
     assert!(app.core.vault.note(Path::new("Note.md")).is_some());
     let read = app.state().repo().cloned().expect("the clone, read");
-    assert_eq!((read.branch.as_deref(), read.upstream, read.changes.files().len()), (Some("trunk"), Some(Upstream { name: "origin/trunk".into(), ahead: 0, behind: 0 }), 0));
+    assert_eq!((read.branch.as_deref(), apart(&read.upstream), read.changes.files().len()), (Some("trunk"), Some(("origin/trunk", 0, 0)), 0));
     assert_eq!(on_disk(&source, &[]), before, "the remote is as it was");
 
     // from an open vault, without a name: called as the address ends, and opened in its place

@@ -220,7 +220,7 @@ pub(crate) fn view(host: &Host) -> GitView {
     let unknown = State::Unknown;
     let state = state(core).unwrap_or(&unknown);
     let summary = state
-        .summary()
+        .summary(core.git_sync(), std::time::SystemTime::now())
         .into_iter()
         .map(|(tone, text)| {
             let tone = match tone {

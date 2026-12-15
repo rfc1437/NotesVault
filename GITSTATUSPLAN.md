@@ -1,0 +1,254 @@
+# Git status: remote changes that wait to be pulled — the plan
+
+Today a remote is only asked when the user runs Fetch, Pull or Push. Nothing fetches by
+itself, and besides `↓n` in the Git panel nothing shows that commits wait. This plan adds a
+background fetch, a notice with a direct pull, a permanent indicator, and file colours for
+what waits.
+
+Written for whoever implements it, step by step. [AGENTS.md](AGENTS.md) holds for all of
+it: core/UI split through commands, a palette entry per command, TUI parity (gaps into
+[TUIGAP.md](TUIGAP.md)), README and `docs/` current, the clippy gate.
+
+Steps 1–5 are desktop and terminal. Step 6 (iPhone and iPad) is last and separate: the
+Apple tools are not at hand now. Steps 1–5 must keep `notes-ios` compiling (the clippy gate
+is `--workspace`): new `Command`/`Effect` variants get the smallest mapping there, nothing more.
+
+## 0. How this plan is run
+
+Agents own every task of steps 1–5 and §8, on Windows; no task waits for a person. The
+person comes in once, at the end, to try the finished Windows build.
+
+- Order: step 1, 2, 3, 4, then §8 (the incoming diff), then step 5 (docs, which cover §8 too).
+  Step 6 is not part of this run.
+- Per step: an implementing agent writes code and tests; a reviewing agent reads the open
+  changes for realistic defects; the implementer fixes; repeat until the reviewer has
+  nothing left. Then the clippy gate, then one commit on `main`. No push.
+- Proof is by what an agent can run: the tests of what the step changed (never the whole
+  suite in a loop; nothing timing-dependent in the default run), remotes as local
+  `file://` repositories, and `cargo run -- --screenshot … --view …` for what the window draws.
+- Screenshots for the docs are `--screenshot` runs. Step 3 adds the scenes they need
+  (`shot_scene` in `src/main.rs`): the sample vault made a repository with a local remote
+  that is ahead, so that blue and red names, the chip and the notice are on the picture.
+- Whatever a step changes in `notes-ios` or leaves for the Apple side (a new variant in a
+  bridged enum, bindings to regenerate, a mapping left empty) is written into §9 under
+  **Left open by steps 1–5** in the same step, so that step 6 finds it.
+- Where the plan leaves a detail open, the implementing agent decides in the manner of the
+  code around it and says so in its report. Nothing is put off as a question.
+
+## 1. Terms
+
+| Term | Meaning |
+| --- | --- |
+| **check** | a fetch nobody asked for: no dialog, no progress bar, no sign-in question |
+| **incoming** | a file of the vault that differs between `merge-base(HEAD, upstream)` and the upstream's tip: what a pull would bring |
+| **clash** | an incoming file that is also changed here: uncommitted (`Repo::changes`) or in commits not pushed (`merge-base..HEAD`). It *may* conflict; same file, not necessarily same lines |
+
+## 2. How it looks
+
+### Colours of a file name (file tree, bookmarks)
+
+| State | Window | Terminal | Letter (`NO_COLOR`, Git panel) |
+| --- | --- | --- | --- |
+| incoming | **blue** (new `Pal::incoming`: dark `#6cb6ff`, light `#0a5fb4`) | Cyan | `↓` |
+| clash | **red** (`Pal::deleted`; red is unused in the tree, deleted files are not listed there) | Red | `↕` |
+
+Which one wins, for a file: merge conflict (pink) > clash > local change (green/yellow) >
+incoming. For a folder, by what is below it: clash > local change (yellow) > incoming.
+A file the remote added is not in the tree yet: it is listed in the Git panel only. A
+file the remote deleted is still in the tree, in blue.
+
+### The indicator (always there while commits wait)
+
+Obsidian keeps such state in small, quiet status items; nothing pops up for a background check.
+
+- **Window.** A sync chip in the vault bar at the foot of the left sidebar, left of the
+  version: `↓3` in blue, `↓3` in red when a file clashes, a dim `⟳` while a check runs, a
+  dim `!` when the last check failed (hover: why, and when it last worked). Hidden when
+  there is nothing to say. Click: a small menu — **Pull**, **Show changes**, **Check now**.
+  The same `↓3` is the first item of the floating status bar of a note, and the Git icon
+  of the right sidebar carries a blue (red) dot.
+- **Terminal.** `↓3` (cyan, red with a clash; `⟳`/`!` likewise) in the status line before
+  the vault's name. It gives way with the counts where the row is too narrow.
+- **Git panel (both).** Under the branch line: `Checked 2 min ago` (muted) or `The remote
+  could not be checked: …`. Below the local groups a group **Incoming (n)** with `↓` rows
+  and, above it, **Changed here and on the remote (n)** with `↕` rows.
+
+### The notice (at startup, and when asked)
+
+Shown once per opened vault after its first check, and after **Git: Check for remote
+changes** — only when commits wait. Never for a periodic check. Switching to another vault
+counts as opening it: the check runs and the notice shows as if the vault had been opened directly.
+
+```
+ ↓ 3 new commits on origin/main
+   5 files · 1 also changed here
+   [ Pull ]  [ Show changes ]                ✕
+```
+
+- **Window.** A notice card (Obsidian's `Notice`): top right of the note area, not modal,
+  stays until answered or `✕`. It waits like git's other dialogs (`git_may_ask`).
+- **Terminal.** A question (`Overlay::Ask`): `y` pull, `s` show changes, `n` later.
+- Where a pull cannot begin (`!Repo::to_pull()`: uncommitted changes, a merge going on),
+  the pull button is replaced by the hint **Commit your changes before you pull.** and
+  **Show changes** is the first choice.
+- **Pull** is `Command::GitPull`, unchanged: all its checks, dialogs and conflict help apply.
+- The notice closes by itself when nothing waits any more (pulled elsewhere) or the vault changes.
+
+## 3. Step 1 — core data (`notes-core/src/git.rs`)
+
+- `Upstream.tip: String` (the upstream's commit) — tells one announcement from the next.
+- `Repo.incoming: Incoming`. `IncomingFile { rel, kind: Coming, clash: bool }`,
+  `enum Coming { Added, Modified, Deleted }`. `Incoming` is sorted by `rel` and built like
+  `Changes` (binary search, no allocation per row): `kind(rel)`, `clash(rel)`,
+  `within(folder)`, `clash_within(folder)`, `files()`, `clashes() -> usize`.
+- `enum Mark { Local(Kind), Incoming, Clash }` with `Repo::mark(rel)` and
+  `Repo::mark_within(folder)` implementing the precedence of §2; `Core::git_mark(rel)`,
+  `Core::git_mark_within(folder)`. The frontends colour by `Mark` only (replaces their
+  direct use of `git_changes().kind/within` in trees and bookmarks).
+- `struct Sync { checking: bool, checked: Option<SystemTime>, failed: Option<Problem> }`,
+  `Host::sync(&self) -> &Sync`, `Core::git_sync()`.
+- `Host::check(&mut self, core, announce: bool)`; `Command::GitCheck` → `check(announce: true)`;
+  palette entry **Git: Check for remote changes**.
+- `Effect::GitIncoming { commits: usize, files: usize, clashes: usize, upstream: String }`.
+- `State::summary`: the checked/failed line. `told_to_agent`: name incoming and clashing files (bounded as the others).
+- Settings: `git_auto_fetch: bool` (default on), `git_fetch_minutes: u32` (default 5, at
+  least 1); `Pref::GitAutoFetch`, `Pref::GitFetchMinutes`. i18n keys for every new string.
+- Tests: `Incoming` lookups, `Mark` precedence for files and folders, the summary lines.
+
+## 4. Step 2 — reading and checking (`notes-git`)
+
+**Incoming (`repo.rs`, in `read`).** Only where `upstream.behind > 0`: `base =
+merge_base(HEAD, upstream)`; tree diff `base → upstream tip`, path-limited to `prefix`, no
+rename detection, no content read; paths mapped as `changes` maps them (`held`, `prefix`).
+Clash = also in `changes`, or (where `ahead > 0`) in the tree diff `base → HEAD`. Memoise
+both diffs on the worker's thread by `(base, tip, head)`: the status is read after every save.
+
+**Check (`lib.rs`).** A check is `Doing::Fetch` through `Git::remote` with `Change::background = true`:
+
+- `Host::doing()`, `progress()` and `outcome()` tell nothing of it: no `end()`, no
+  `change.tell`, no `Outcome`. So no problem dialog and no sign-in dialog can open.
+- It ends in `Sync`: `checked = now` or `failed = problem`; `checking` follows it; `rev += 1`.
+  Then the status is read (`ask`), as after any fetch.
+- `NeedsAuth` is kept as `Change::unsigned` (signing in fetches again) and stops further
+  checks until a sign-in or a remote operation of the user's succeeded.
+- A user command while a check runs: **Fetch** adopts it (`background = false`, told as a
+  normal fetch from there). Anything else that changes the repository sets `cancel` and is
+  held in `Change::deferred`, begun by `pump` once the check's thread has reported. `git_can`
+  must not say "busy" for a check.
+- Never begun while `Change` holds anything: `doing`, `waits`, `pulled`, `resume`, `again`, `opens`.
+
+**When (`pump`).** With `git_auto_fetch` on, a repository read, a remote and no merge going on:
+
+- once per visit, right after the first status reading (the startup check, `announce = true`).
+  A visit begins whenever a vault becomes the open one: at the app's start, when a vault is
+  opened from the vault screen, and when the user switches to another vault (also back to
+  one seen before in this run). A switch is handled exactly as an open: the state of the
+  vault left is dropped (a running check cancelled, its notice closed), the startup check
+  runs for the new one, and its notice may show again;
+- then every `git_fetch_minutes` after the last end of any fetch (`announce = false`);
+  `pump` pushes `Effect::WakeAfter` for it;
+- after a failure the wait doubles, up to 60 min; a success resets it.
+
+**Announce.** When the status reading that follows an announcing check arrives (also where
+that check failed, or auto fetch is off at startup): if `behind > 0`, push
+`Effect::GitIncoming`. Once per `Upstream.tip` within a visit for the startup check (a new
+visit, so also a switch back to the vault, announces again); always for `GitCheck`.
+
+**Tests (`tests.rs`, local `file://` remotes as the existing ones):** incoming and clash
+sets (uncommitted, unpushed commit, vault as subfolder, remote add/delete); a check leaves
+`doing`/`outcome` alone; a failing and an unsigned check open nothing and back off; fetch
+adopts, commit defers; the startup announcement comes once per visit, and again after a
+switch to another vault and back; a waiting merge
+(`Waits::Merge`) still merges what it was asked for.
+
+## 5. Step 3 — window (`src/`)
+
+- `md.rs`: `Pal::incoming`; `Pal::mark(Mark)`. Extend `the_git_colours_are_readable` to the new colour.
+- `main.rs` `file_tree`, `view.rs` bookmarks: colour by `git_mark` / `git_mark_within`.
+- `view.rs`: the sync chip in `vaultbar` with its menu; the `↓n` item in the floating
+  status bar; the dot on the Git icon. `icons.rs`: a `sync` icon.
+- `git.rs`: `Effect::GitIncoming` → the notice card (`GitUi::incoming`), with the rules of
+  §2; the two incoming groups in `git_view` (a click opens the file; an added one does nothing).
+- Settings page **Git**: **Check the remote in the background** (switch) and **Minutes between checks**.
+- Tests in `src/extras/review_tests/git_tree.rs`: row colours by precedence, chip states,
+  the notice with and without a possible pull.
+- `shot_scene`: scenes `git-incoming` (tree with blue and red names, the chip, the Git panel
+  with its incoming groups) and `git-notice` (the notice card), on the sample vault with a
+  local remote that is ahead.
+
+## 6. Step 4 — terminal (`crates/notes-tui`)
+
+- `theme.rs`: `git_mark(Mark)` (Cyan / Red) and letters `↓` / `↕` for `NO_COLOR`.
+- `draw.rs`: tree and bookmark rows by `Mark`; the status-line item.
+- `git.rs`: the checked line and the two groups in the panel.
+- `app.rs`: `Effect::GitIncoming` → `Question::GitIncoming` (`y`/`s`/`n`), queued like
+  `git_problem_due`; settings-list entries for the two settings.
+- Tests in `tests/views.rs` and `tests/panels.rs`. `TUIGAP.md`: the notice is a question, not a card.
+
+## 7. Step 5 — docs
+
+- `docs/features/git.md`: colour table, a section **Remote changes** (check, indicator,
+  notice, clash), the settings table, the palette table, the terminal section.
+- `docs/user-interface/settings.md`, `docs/advanced/terminal.md`, `README.md` with new
+  screenshots (tree with blue and red names, the notice, the chip).
+- `PRIVACY.md`: the app now contacts the vault's git remote by itself, how often, and how to switch it off.
+- `docs/features/agent.md` if `told_to_agent` changed.
+
+## 8. What an incoming file changes (after step 4, before step 5)
+
+A click on an incoming row (Enter in the terminal) opens a diff tab of `base..tip` for that
+file: `repo::compare` takes a rev of the form `a..b`, the tab is titled `Note.md (incoming)`.
+An added file shows as all added, a deleted one as all removed. Tests beside those of the
+existing diff tab, window and terminal.
+
+## 9. Step 6 — iPhone and iPad (not part of this run; needs the Apple tools)
+
+The core of steps 1–2 does the work; this step bridges and draws it.
+
+**Left open by steps 1–5 (do these first).**
+
+- `apple/Generated` is out of date since step 1: `Command::GitCheck` was added to the
+  uniffi command enum of `notes-ios` (its palette test demands every catalogue command;
+  the counts there went 53 → 54 and 17 → 18). Run `apple/generate_bindings.bash` before
+  anything else, and build the Swift app once to see that it still compiles: a `switch`
+  over the commands may need the new case.
+- `notes-ios` drops `Effect::GitIncoming` for now, and `Host::check` is not called from
+  it. Both get their real mapping below.
+- Whatever later steps add to `notes-ios` in the same smallest way (new `Command`, `Effect`
+  or `Pref` variants, new fields the bridge copies) is listed here by the step that adds it.
+
+**Bridge (`crates/notes-ios`, then `apple/generate_bindings.bash`).**
+
+- `TreeRow.mark: Option<GitMark>`-style value for `Mark` (replacing `change`/`changed`
+  where they colour), `GitView.incoming`, `GitView.clashes`, `GitView.checking`,
+  `GitView.checked`, `GitView.check_failed`.
+- `Command::GitCheck`; `Effect::GitIncoming { commits, files, clashes, upstream }`.
+- `NotesApp::foreground()` runs `check(announce: true)` (with `git_auto_fetch` on). The
+  startup check comes from the core. No timer: a check runs at start, on foreground and on
+  the gesture only (the system stops git about 30 s after the app is left).
+- Tests in `src/tests/git.rs`: foreground checks and announces; rows carry the marks.
+
+**Swift (`apple/Sources/App`).**
+
+- `Workspace`: `Asked.question(.incoming(commits, files, clashes))`, raised by
+  `Effect::GitIncoming`; one alert for start, foreground and the gesture (`Asks` in
+  `Git.swift`): **Pull** (`.gitPull`), **Show changes** (opens the Git sheet), **Later**.
+  Without a possible pull (`!git.canPull`): the commit-first message, and no **Pull**.
+- `Sidebar` (`NotesVaultApp.swift`): `.refreshable { await store.check() }` on the file
+  `List`; `check()` runs `.gitCheck` and returns when `git.checking` is false again. When
+  nothing waits, it ends silently.
+- `TreeLine`: `↓` in blue, `↕` in red (`GitLetter`), the folder's dot in the colour of
+  its mark. `GitPanel`: the checked line and the two groups. The branch button that
+  opens the Git sheet carries `↓n`.
+- Settings page: the switch **Check the remote in the background** (no interval).
+- UI tests in `apple/Tests/UI/GitTests.swift` (with `TestHooks`): the alert at start and
+  on foreground, the gesture, pull from the alert, row marks.
+- `IPHONEGAP.md` (no periodic check; the alert in place of the card),
+  `docs/advanced/iphone.md`, screenshots (`apple/sim.bash`).
+
+## 10. Decisions (confirmed)
+
+1. Red means a conflict to expect: the file is incoming and changed here, in commits not pushed or uncommitted.
+2. Periodic checks never open the notice; only start, the command (and on iPhone: foreground, the gesture) do.
+3. On by default, every 5 minutes, the interval configurable, one setting for all vaults.
+4. Red for a clash in the tree, although red is `D` (deleted) in the Git panel.

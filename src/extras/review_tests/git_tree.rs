@@ -807,7 +807,7 @@ fn the_remote_is_fetched_pulled_and_pushed_from_the_git_panel() {
         git.refresh(&app.core);
         app.core.git = Some(git);
     };
-    for name in ["Git: Fetch", "Git: Pull", "Git: Push", "Git: Cancel"] {
+    for name in ["Git: Fetch", "Git: Pull", "Git: Push", "Git: Cancel", "Git: Check for remote changes"] {
         assert!(commands().iter().any(|(n, _, _)| *n == name), "{name} is not in the palette");
     }
     // no remote: nothing to ask of one

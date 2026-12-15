@@ -108,7 +108,7 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let conflicts_outside = conflicts(&index).into_iter().filter(|path| !held(&root, path).starts_with(&prefix)).map(|path| notes_core::paths::rel_str(&path)).collect();
     let merge = if merging { merge_of_now(repo, &index, &root, &prefix, upstream.as_ref()) } else { None };
     let head = repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string());
-    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, merge, head, stale: false, conflicts_outside, changes })))
+    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, merge, head, stale: false, conflicts_outside, changes, incoming: notes_core::git::Incoming::default() })))
 }
 
 /// Where the repository of the vault in `folder` stands (`Standing`), read now.
@@ -219,8 +219,9 @@ fn upstream(repo: &Repository, local: &[u8]) -> Option<Upstream> {
     let local = std::str::from_utf8(local).ok()?;
     let name = repo.branch_upstream_name(local).ok()?;
     let name = std::str::from_utf8(&name).ok()?;
-    let (ahead, behind) = repo.graph_ahead_behind(repo.refname_to_id(local).ok()?, repo.refname_to_id(name).ok()?).ok()?;
-    Some(Upstream { name: name.strip_prefix("refs/remotes/").unwrap_or(name).to_string(), ahead, behind })
+    let tip = repo.refname_to_id(name).ok()?;
+    let (ahead, behind) = repo.graph_ahead_behind(repo.refname_to_id(local).ok()?, tip).ok()?;
+    Some(Upstream { name: name.strip_prefix("refs/remotes/").unwrap_or(name).to_string(), ahead, behind, tip: tip.to_string() })
 }
 
 /// The files below `prefix` of the worktree in `root` that are not as the commit checked

@@ -206,8 +206,8 @@ const DIFF_TEXT: f32 = 13.0;
 
 
 /// What git says of the repository where there is nothing else to show of it (`State::summary`).
-fn summary(ui: &mut egui::Ui, state: &State, p: &Pal) {
-    for (tone, text) in state.summary() {
+fn summary(ui: &mut egui::Ui, state: &State, sync: &notes_core::git::Sync, p: &Pal) {
+    for (tone, text) in state.summary(sync, std::time::SystemTime::now()) {
         ui.label(match tone {
             Tone::Title => bold(RichText::new(text)),
             Tone::Muted => RichText::new(text).color(p.muted),
@@ -546,7 +546,7 @@ impl App {
         // before is not shown as if it still stood)
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
         if state.repo().is_none() {
-            return state.summary().iter().for_each(|(tone, text)| say(ui, text, if *tone == Tone::Warn { p.conflict } else { p.muted }));
+            return state.summary(self.core.git_sync(), std::time::SystemTime::now()).iter().for_each(|(tone, text)| say(ui, text, if *tone == Tone::Warn { p.conflict } else { p.muted }));
         }
         // (read for this tab from now on, and again once the file or the repository changed)
         if self.core.git_diff_due(rel, rev) {
@@ -645,7 +645,7 @@ impl App {
     pub(crate) fn history_view(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
         let tr = crate::i18n::tr;
         let state = self.core.git.as_ref().map_or(&State::Unknown, |git| git.state());
-        let Some(repo) = state.repo() else { return summary(ui, state, p) };
+        let Some(repo) = state.repo() else { return summary(ui, state, self.core.git_sync(), p) };
         let Some(rel) = self.core.git_file() else {
             ui.label(RichText::new(tr("No file is shown.")).color(p.muted));
             return;
@@ -828,7 +828,7 @@ impl App {
         let agent_can = self.core.agent.as_ref().is_some_and(|agent| agent.ready()) && self.core.git_conflicts().is_some_and(|conflicts| !conflicts.files.is_empty());
         let doing = self.core.git_doing();
         let waits_merge = self.core.git.as_ref().and_then(|git| git.waits()) == Some(notes_core::git::Doing::Merge);
-        summary(ui, state, p);
+        summary(ui, state, self.core.git_sync(), p);
         let form = &mut self.git_ui;
         if let Some(note) = &form.note {
             ui.label(RichText::new(note).color(p.added));

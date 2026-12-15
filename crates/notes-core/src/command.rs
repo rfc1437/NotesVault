@@ -155,6 +155,9 @@ pub enum Command {
     GitPush,
     /// Fetch, and merge the upstream (`Host::pull`).
     GitPull,
+    /// Check the remote for what waits to be pulled, in the background, and say so where
+    /// commits wait (`Host::check`, announcing; `Core::git_check`).
+    GitCheck,
     /// Clone the repository at `url` into a new folder `name` in `parent` (no name: the
     /// one the address ends in), and open it as a vault (`Core::git_clone`). Needs no
     /// vault to be open.
@@ -254,6 +257,7 @@ pub fn catalogue() -> Vec<Entry> {
         e("Git: Fetch", String::new(), Command::GitFetch),
         e("Git: Pull", String::new(), Command::GitPull),
         e("Git: Push", String::new(), Command::GitPush),
+        e("Git: Check for remote changes", String::new(), Command::GitCheck),
         e("Git: Cancel", String::new(), Command::GitCancel),
         e("Git: Suggest commit message", String::new(), Command::GitSuggest),
         e("Git: Ask the agent about the last problem", String::new(), Command::GitChat { about: None }),

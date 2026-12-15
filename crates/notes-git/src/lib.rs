@@ -41,6 +41,8 @@ pub struct Git {
     /// (a folder alone does not say so: the vault may have been left and opened again).
     visit: u64,
     state: State,
+    /// how the remote is checked by itself (`Host::sync`)
+    sync: notes_core::git::Sync,
     /// another number with every other `state` (`Host::rev`)
     rev: u64,
     /// what the vault told of changes below its folder when it was asked last (`Vault::stirred`)
@@ -1014,6 +1016,13 @@ impl Host for Git {
     fn rev(&self) -> u64 {
         self.rev
     }
+
+    fn sync(&self) -> &notes_core::git::Sync {
+        &self.sync
+    }
+
+    // (nothing is checked yet: that comes with the reading of what is incoming)
+    fn check(&mut self, _core: &Core, _announce: bool) {}
 
     fn follow(&mut self, core: &Core, rel: PathBuf) {
         let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else { return };

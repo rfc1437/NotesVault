@@ -9,7 +9,7 @@
 use crate::app::Core;
 use crate::vault::{Docs, Effect};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A change below the vault folder (`Vault::stirred`) is followed by a new reading of the
 /// repository once nothing more came for this long: a burst of them — a save, a checkout by
@@ -49,9 +49,10 @@ pub enum Tone {
 impl State {
     /// What a panel says of the repository above the list of changed files, line by line,
     /// in the language of the interface: the branch, the branch it follows and how far the
-    /// two are apart (↑ commits here alone, ↓ commits there alone), a merge that is going
+    /// two are apart (↑ commits here alone, ↓ commits there alone), when the remote was
+    /// last checked or why it could not be (`sync`, as of `now`), a merge that is going
     /// on, that nothing is changed; or why there is no list.
-    pub fn summary(&self) -> Vec<(Tone, String)> {
+    pub fn summary(&self, sync: &Sync, now: SystemTime) -> Vec<(Tone, String)> {
         use crate::i18n::tr;
         let said = |tone, text: &str| (tone, text.to_string());
         match self {
@@ -60,8 +61,16 @@ impl State {
             State::Failed(problem) => vec![said(Tone::Warn, tr("The repository could not be read.")), said(Tone::Muted, &problem.text())],
             State::Repo(repo) => {
                 let mut lines = vec![said(Tone::Title, repo.branch.as_deref().unwrap_or(tr("No branch (detached HEAD)")))];
-                if let Some(Upstream { name, ahead, behind }) = &repo.upstream {
+                if let Some(Upstream { name, ahead, behind, .. }) = &repo.upstream {
                     lines.push((Tone::Muted, format!("{name}  ↑{ahead} ↓{behind}")));
+                }
+                // (a check that failed is said before when one last went well: the ↓ above
+                // is as of that)
+                if let Some(problem) = &sync.failed {
+                    lines.push((Tone::Muted, format!("{} {}", tr("The remote could not be checked:"), problem.text())));
+                }
+                if let Some(checked) = sync.checked {
+                    lines.push((Tone::Muted, checked_ago(checked, now)));
                 }
                 if repo.merging {
                     lines.push(said(Tone::Warn, tr("A merge is in progress.")));
@@ -90,6 +99,162 @@ impl State {
             _ => None,
         }
     }
+}
+
+/// When the remote was last checked, as a panel says it, as of `now`: a while ago in
+/// minutes or hours, and longer ago by the date and time. A clock that was set back since
+/// counts as just now.
+fn checked_ago(checked: SystemTime, now: SystemTime) -> String {
+    use crate::i18n::tr;
+    let minutes = now.duration_since(checked).map_or(0, |ago| ago.as_secs() / 60);
+    match minutes {
+        0 => tr("Checked just now").to_string(),
+        1..60 => tr("Checked {} min ago").replace("{}", &minutes.to_string()),
+        60..1440 => tr("Checked {} h ago").replace("{}", &(minutes / 60).to_string()),
+        _ => {
+            let second = checked.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+            tr("Checked on {}").replace("{}", &crate::snapshots::fmt_ts(second))
+        }
+    }
+}
+
+/// How the remote is checked by itself (`Host::check`): a fetch nobody asked for, with no
+/// dialog, no progress told and no question for a sign-in. What a frontend says of it: a
+/// sign while one runs, when the last went well, and why the last failed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sync {
+    /// a check is running
+    pub checking: bool,
+    /// when the last check went well; none: none did yet, in this visit of the vault
+    pub checked: Option<SystemTime>,
+    /// why the last check failed; none: it did not (or there was none)
+    pub failed: Option<Problem>,
+}
+
+/// What became of a file of the vault, in what a pull would bring (`IncomingFile`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Coming {
+    /// the remote added it: it is not in the vault yet
+    Added,
+    Modified,
+    /// the remote deleted it: it is in the vault still
+    Deleted,
+}
+
+impl Coming {
+    /// The letter it is marked with, as git's own lists mark it.
+    pub fn letter(self) -> char {
+        match self {
+            Coming::Added => 'A',
+            Coming::Modified => 'M',
+            Coming::Deleted => 'D',
+        }
+    }
+}
+
+/// A file of the vault that differs between where the branch and its upstream last met
+/// (`merge-base`) and the upstream's tip: what a pull would bring to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IncomingFile {
+    /// relative to the vault's folder, as `FileChange::rel`
+    pub rel: PathBuf,
+    pub kind: Coming,
+    /// it is changed here too: not committed (`Repo::changes`), or in commits that are not
+    /// pushed. It may conflict in a pull — the same file, not necessarily the same lines.
+    pub clash: bool,
+}
+
+/// The incoming files of the vault, in the order of their paths: looked up as `Changes`
+/// are, without going through them all and without making anything — the file tree asks
+/// for every row it draws.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Incoming {
+    /// sorted by `rel`, each once: what is below a folder stands together, right after
+    /// where the folder itself would stand
+    files: Vec<IncomingFile>,
+    /// how many of `files` up to each (itself counted) clash, the last thus how many in
+    /// all: how many below a folder clash is told by two numbers of it
+    clashed: Vec<usize>,
+}
+
+impl Incoming {
+    /// `files` in any order; of two of one path the first is kept.
+    pub fn new(mut files: Vec<IncomingFile>) -> Incoming {
+        files.sort_by(|a, b| a.rel.cmp(&b.rel));
+        files.dedup_by(|later, first| later.rel == first.rel);
+        // (here, once for a reading, on the thread that read)
+        let clashed = files
+            .iter()
+            .scan(0, |count, file| {
+                *count += usize::from(file.clash);
+                Some(*count)
+            })
+            .collect();
+        Incoming { files, clashed }
+    }
+
+    /// All of them, in the order of their paths.
+    pub fn files(&self) -> &[IncomingFile] {
+        &self.files
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// How many of them are changed here too (`IncomingFile::clash`).
+    pub fn clashes(&self) -> usize {
+        self.clashed_before(self.files.len())
+    }
+
+    /// What a pull would do to the file at `rel` of the vault; none: nothing.
+    pub fn kind(&self, rel: &Path) -> Option<Coming> {
+        Some(self.files[self.at(rel)?].kind)
+    }
+
+    /// Whether the file at `rel` of the vault is incoming and changed here too.
+    pub fn clash(&self, rel: &Path) -> bool {
+        self.at(rel).is_some_and(|at| self.files[at].clash)
+    }
+
+    /// Whether a file below the folder `rel` of the vault is incoming (the empty path: any).
+    pub fn within(&self, rel: &Path) -> bool {
+        let (from, to) = self.below(rel);
+        from < to
+    }
+
+    /// Whether a file below the folder `rel` of the vault is incoming and changed here too.
+    pub fn clash_within(&self, rel: &Path) -> bool {
+        let (from, to) = self.below(rel);
+        self.clashed_before(to) > self.clashed_before(from)
+    }
+
+    /// How many of the first `n` of `files` clash.
+    fn clashed_before(&self, n: usize) -> usize {
+        n.checked_sub(1).map_or(0, |last| self.clashed[last])
+    }
+
+    fn at(&self, rel: &Path) -> Option<usize> {
+        self.files.binary_search_by(|file| file.rel.as_path().cmp(rel)).ok()
+    }
+
+    /// Where the files below the folder `rel` begin in `files`, and where they end.
+    fn below(&self, rel: &Path) -> (usize, usize) {
+        let from = self.files.partition_point(|file| file.rel.as_path() <= rel);
+        (from, from + self.files[from..].partition_point(|file| file.rel.starts_with(rel)))
+    }
+}
+
+/// How a file name is coloured in a list of files (the file tree, the bookmarks), by what
+/// git knows of it (`Repo::mark`, `Repo::mark_within`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mark {
+    /// changed here, and not incoming (or in conflict, which goes before all)
+    Local(Kind),
+    /// a pull would change it, and it is not changed here
+    Incoming,
+    /// a pull would change it, and it is changed here too (`IncomingFile::clash`)
+    Clash,
 }
 
 /// The repository the vault is in.
@@ -129,9 +294,37 @@ pub struct Repo {
     pub conflicts_outside: Vec<String>,
     /// the files of the vault that are not as the commit checked out holds them
     pub changes: Changes,
+    /// the files of the vault a pull would change, as of the last fetch: where the
+    /// upstream has commits the branch has not (`Upstream::behind`); else none
+    pub incoming: Incoming,
 }
 
 impl Repo {
+    /// How the file at `rel` of the vault is coloured (`Mark`); none: as any other. A
+    /// conflict of a merge goes before all, then a clash, then a change here, then what is
+    /// incoming alone.
+    pub fn mark(&self, rel: &Path) -> Option<Mark> {
+        let here = self.changes.kind(rel);
+        match here {
+            Some(Kind::Conflicted) => here.map(Mark::Local),
+            _ if self.incoming.clash(rel) => Some(Mark::Clash),
+            Some(kind) => Some(Mark::Local(kind)),
+            None => self.incoming.kind(rel).map(|_| Mark::Incoming),
+        }
+    }
+
+    /// How the folder at `rel` of the vault is coloured, by what is below it: a clash goes
+    /// before a change here (told as `Kind::Modified`, whatever the change), which goes
+    /// before what is incoming alone.
+    pub fn mark_within(&self, rel: &Path) -> Option<Mark> {
+        if self.incoming.clash_within(rel) {
+            Some(Mark::Clash)
+        } else if self.changes.within(rel) {
+            Some(Mark::Local(Kind::Modified))
+        } else {
+            self.incoming.within(rel).then_some(Mark::Incoming)
+        }
+    }
     /// Whether there is something to push: a branch and a remote, and commits the branch it
     /// follows has not (or none that it follows yet: the first push sets that up).
     pub fn to_push(&self) -> bool {
@@ -217,6 +410,9 @@ pub struct Upstream {
     /// here (a pull brings them)
     pub ahead: usize,
     pub behind: usize,
+    /// the commit it stands at, as of the last fetch, by its name: what tells one
+    /// announcement of what waits from the next
+    pub tip: String,
 }
 
 /// How a file differs from what the commit checked out holds of it. One per file: the app
@@ -1009,7 +1205,7 @@ const TOLD_FILES: usize = 200;
 /// signs in is never part of it (`Repo::remote`). `last`: what git did last, said before
 /// the changed files — of which as many are named as fit into `most` bytes with the rest
 /// (and `TOLD_FILES` at most), and how many are not is said: a long list takes nothing
-/// else away.
+/// else away. Then, so bounded too, the incoming files, those also changed here marked.
 pub fn told_to_agent(state: &State, last: Option<&str>, most: usize) -> String {
     let repo = match state {
         State::Unknown => return "The repository is still being read. Ask again in a moment.\n".into(),
@@ -1022,7 +1218,7 @@ pub fn told_to_agent(state: &State, last: Option<&str>, most: usize) -> String {
         None => "Branch: none (a commit is checked out by itself: detached HEAD)\n".to_string(),
     };
     match &repo.upstream {
-        Some(Upstream { name, ahead, behind }) => told += &format!("Upstream: {name} ({ahead} commits ahead of it, {behind} behind, as of the last fetch)\n"),
+        Some(Upstream { name, ahead, behind, .. }) => told += &format!("Upstream: {name} ({ahead} commits ahead of it, {behind} behind, as of the last fetch)\n"),
         None => told += "Upstream: none (the branch follows no branch of a remote)\n",
     }
     match &repo.remote {
@@ -1043,26 +1239,46 @@ pub fn told_to_agent(state: &State, last: Option<&str>, most: usize) -> String {
         told += &format!("The last git operation: {}\n", at_most(last.trim(), TOLD_OUTCOME));
     }
     let files = repo.changes.files();
-    if files.is_empty() {
-        told += "No changes since the last commit.\n";
-    } else {
-        told += &format!("Changed files ({}; A added, M modified, D deleted, R renamed, ! in conflict):\n", files.len());
-        // (room for the line that says how many are not named)
-        let room = most.saturating_sub(60);
-        let mut named = 0;
-        for change in files.iter().take(TOLD_FILES) {
-            let line = format!("{} {}\n", change.kind.letter(), crate::paths::rel_str(&change.rel));
-            if told.len() + line.len() > room {
-                break;
-            }
-            told += &line;
-            named += 1;
-        }
-        if named < files.len() {
-            told += &format!("… and {} more that are not named here\n", files.len() - named);
-        }
+    let changed = if files.is_empty() { "No changes since the last commit.\n".to_string() } else { format!("Changed files ({}; A added, M modified, D deleted, R renamed, ! in conflict):\n", files.len()) };
+    // (what a pull would bring is told after the changes here, of the room they leave: its
+    // title and the line that says how many of it are not named are kept room for. Where
+    // what is told before the lists leaves no room for that, the section is left out, and
+    // the changes have all the room: the bound holds whatever the names of the branch and
+    // the remote are.)
+    let incoming = repo.incoming.files();
+    let coming = (!incoming.is_empty())
+        .then(|| format!("Incoming files ({}, as of the last fetch: what a pull would change; A added, M modified, D deleted; {} of them also changed here, uncommitted or in commits not pushed, which may conflict):\n", incoming.len(), repo.incoming.clashes()))
+        .filter(|title| told.len() + changed.len() + title.len() + 60 <= most);
+    let kept = coming.as_ref().map_or(0, |title| title.len() + 60);
+    told += &changed;
+    if !files.is_empty() {
+        named_into(&mut told, files.iter().map(|change| format!("{} {}\n", change.kind.letter(), crate::paths::rel_str(&change.rel))), files.len(), most.saturating_sub(kept));
+    }
+    if let Some(title) = coming {
+        told += &title;
+        let line = |file: &IncomingFile| format!("{} {}{}\n", file.kind.letter(), crate::paths::rel_str(&file.rel), if file.clash { " (also changed here)" } else { "" });
+        named_into(&mut told, incoming.iter().map(line), incoming.len(), most);
     }
     told
+}
+
+/// The files of a list, a line each (`lines`, of `count` in all), put into `told`: as many
+/// as fit into `most` bytes with all that is in it (and `TOLD_FILES` at most), and how many
+/// are not named is said.
+fn named_into(told: &mut String, lines: impl Iterator<Item = String>, count: usize, most: usize) {
+    // (room for the line that says how many are not named)
+    let room = most.saturating_sub(60);
+    let mut named = 0;
+    for line in lines.take(TOLD_FILES) {
+        if told.len() + line.len() > room {
+            break;
+        }
+        told.push_str(&line);
+        named += 1;
+    }
+    if named < count {
+        told.push_str(&format!("… and {} more that are not named here\n", count - named));
+    }
 }
 
 /// How many characters of what git did last the agent is told with where the repository
@@ -1094,8 +1310,16 @@ pub trait Host: std::any::Any {
     fn refresh(&mut self, core: &Core);
     /// What is known of the repository the vault is in.
     fn state(&self) -> &State;
-    /// Another number whenever `state` or `log` is another: what is drawn from them is
-    /// drawn again when this changed, without anything being compared.
+    /// How the remote is checked by itself (`check`): whether a check runs, when the last
+    /// went well, why the last failed.
+    fn sync(&self) -> &Sync;
+    /// Check the remote: fetch what it has in the background (`Sync`), with no dialog, no
+    /// progress and no question for a sign-in; then the repository is read anew, with what
+    /// is incoming (`Repo::incoming`). `announce`: once that is read, where commits wait,
+    /// the user is told so (`Effect::GitIncoming`).
+    fn check(&mut self, core: &Core, announce: bool);
+    /// Another number whenever `state`, `sync` or `log` is another: what is drawn from them
+    /// is drawn again when this changed, without anything being compared.
     fn rev(&self) -> u64;
     /// Read the history of the file at `rel` of the vault, its first page, in place of the
     /// one that is held (`log`): of another file, or of this one as it was before the
@@ -1236,6 +1460,35 @@ impl Core {
     /// list of files colours its rows by (`Changes::kind`, `Changes::within`).
     pub fn git_changes(&self) -> Option<&Changes> {
         Some(&self.git.as_ref()?.state().repo()?.changes)
+    }
+
+    /// How a list of files colours the file at `rel` of the vault (`Repo::mark`).
+    pub fn git_mark(&self, rel: &Path) -> Option<Mark> {
+        self.git.as_ref()?.state().repo()?.mark(rel)
+    }
+
+    /// How a list of files colours the folder at `rel` of the vault (`Repo::mark_within`).
+    pub fn git_mark_within(&self, rel: &Path) -> Option<Mark> {
+        self.git.as_ref()?.state().repo()?.mark_within(rel)
+    }
+
+    /// How the remote is checked by itself (`Host::sync`); without git, never.
+    pub fn git_sync(&self) -> &Sync {
+        static NEVER: Sync = Sync { checking: false, checked: None, failed: None };
+        self.git.as_ref().map_or(&NEVER, |git| git.sync())
+    }
+
+    /// Check the remote now (`Command::GitCheck`), and say what waits once it is read
+    /// (`Host::check`, announcing). Said where there is nothing to check: no repository
+    /// that was read, or no remote.
+    pub(crate) fn git_check(&mut self, out: &mut Vec<Effect>) {
+        if let Err(refused) = self.git_can(Doing::Fetch) {
+            return out.push(refused);
+        }
+        if self.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.remote.is_none()) {
+            return out.push(refusal_effect(Doing::Fetch, "This repository has no remote to check."));
+        }
+        self.with_git(|host, c| host.check(c, true));
     }
 
     /// What git is doing that changes the repository, and what became of the last such thing.
@@ -1753,6 +2006,159 @@ mod tests {
         assert!(within("") && within("b") && within("b/c") && within("b-side"));
         assert!(!within("a.md") && !within("b/c/d.md") && !within("b-") && !within("c") && !within("a"));
         assert!(!Changes::default().within(Path::new("")) && Changes::default().is_empty());
+    }
+
+    fn coming(rel: &str, kind: Coming, clash: bool) -> IncomingFile {
+        IncomingFile { rel: rel.into(), kind, clash }
+    }
+
+    /// An incoming file is found by its path, a folder holds incoming files and clashes
+    /// where a file below it is one — not where a file merely begins with its name; how
+    /// many clash is counted once.
+    #[test]
+    fn incoming_files_are_looked_up_by_file_and_by_folder() {
+        let incoming = Incoming::new(vec![
+            coming("b/c/d.md", Coming::Modified, true),
+            coming("a.md", Coming::Added, false),
+            coming("b/c.md", Coming::Deleted, false),
+            coming("a.md", Coming::Deleted, true),
+            coming("b-side/e.md", Coming::Modified, false),
+            coming("z/y.md", Coming::Modified, true),
+        ]);
+        assert_eq!(incoming.files().iter().map(|c| c.rel.to_str().unwrap()).collect::<Vec<_>>(), ["a.md", "b/c/d.md", "b/c.md", "b-side/e.md", "z/y.md"], "by their parts, the first of a path kept");
+        let kind = |rel: &str| incoming.kind(Path::new(rel));
+        assert_eq!((kind("a.md"), kind("b/c/d.md"), kind("b/c.md"), kind("b"), kind("q.md")), (Some(Coming::Added), Some(Coming::Modified), Some(Coming::Deleted), None, None));
+        let clash = |rel: &str| incoming.clash(Path::new(rel));
+        assert!(clash("b/c/d.md") && clash("z/y.md") && !clash("a.md") && !clash("b/c.md") && !clash("b") && !clash("q.md"));
+        let within = |rel: &str| incoming.within(Path::new(rel));
+        assert!(within("") && within("b") && within("b/c") && within("b-side") && within("z"));
+        assert!(!within("a.md") && !within("b/c/d.md") && !within("b-") && !within("c") && !within("a"));
+        let clash_within = |rel: &str| incoming.clash_within(Path::new(rel));
+        assert!(clash_within("") && clash_within("b") && clash_within("b/c") && clash_within("z"));
+        assert!(!clash_within("b-side") && !clash_within("b/c/d.md") && !clash_within("a") && !clash_within("y"));
+        assert_eq!((incoming.clashes(), incoming.is_empty()), (2, false));
+        let none = Incoming::default();
+        assert!(none.is_empty() && !none.within(Path::new("")) && !none.clash_within(Path::new("")) && none.clashes() == 0 && none.kind(Path::new("a.md")).is_none());
+        assert_eq!(Incoming::new(vec![]), none, "made of nothing, it is the one there is by default");
+    }
+
+    fn repo(changes: Vec<FileChange>, incoming: Vec<IncomingFile>) -> Repo {
+        Repo {
+            root: PathBuf::new(),
+            prefix: PathBuf::new(),
+            branch: Some("main".into()),
+            upstream: None,
+            remote: None,
+            lfs: false,
+            remote_host: None,
+            merging: false,
+            merge: None,
+            head: None,
+            stale: false,
+            conflicts_outside: vec![],
+            changes: Changes::new(changes),
+            incoming: Incoming::new(incoming),
+        }
+    }
+
+    /// A file is coloured by the conflict of a merge before all, then by a clash, then by
+    /// its change here, then by what is incoming; a folder by what is below it: a clash, a
+    /// change here, what is incoming.
+    #[test]
+    fn marks_go_by_precedence() {
+        let change = |rel: &str, kind| FileChange { rel: rel.into(), kind };
+        let repo = repo(
+            vec![change("Both/Fight.md", Kind::Conflicted), change("Both/Mine.md", Kind::Modified), change("Here/New.md", Kind::Added), change("Mixed/Mine.md", Kind::Deleted)],
+            vec![coming("Both/Fight.md", Coming::Modified, true), coming("Both/Mine.md", Coming::Modified, true), coming("There/Theirs.md", Coming::Deleted, false), coming("Pushed/Plan.md", Coming::Modified, true), coming("Mixed/Theirs.md", Coming::Added, false)],
+        );
+        let mark = |rel: &str| repo.mark(Path::new(rel));
+        assert_eq!(mark("Both/Fight.md"), Some(Mark::Local(Kind::Conflicted)), "a conflict before a clash");
+        assert_eq!(mark("Both/Mine.md"), Some(Mark::Clash), "a clash before a change here");
+        assert_eq!(mark("Pushed/Plan.md"), Some(Mark::Clash), "changed in a commit not pushed: no change here, a clash all the same");
+        assert_eq!(mark("Here/New.md"), Some(Mark::Local(Kind::Added)));
+        assert_eq!(mark("There/Theirs.md"), Some(Mark::Incoming), "deleted there, in the tree still");
+        assert_eq!((mark("Other.md"), mark("Both")), (None, None));
+        let within = |rel: &str| repo.mark_within(Path::new(rel));
+        assert_eq!(within("Both"), Some(Mark::Clash), "a clash before a conflict or a change below");
+        assert_eq!(within("Pushed"), Some(Mark::Clash));
+        assert_eq!(within("Mixed"), Some(Mark::Local(Kind::Modified)), "a change here before what is incoming");
+        assert_eq!(within("Here"), Some(Mark::Local(Kind::Modified)), "whatever the change");
+        assert_eq!(within("There"), Some(Mark::Incoming));
+        assert_eq!((within(""), within("Nowhere"), within("Ther")), (Some(Mark::Clash), None, None));
+        let quiet = self::repo(vec![], vec![coming("A/b.md", Coming::Modified, false)]);
+        assert_eq!((quiet.mark_within(Path::new("")), quiet.mark_within(Path::new("A"))), (Some(Mark::Incoming), Some(Mark::Incoming)));
+    }
+
+    /// Under how far the branch is from its upstream, a panel says when the remote was last
+    /// checked, or why it could not be and when it last was; nothing where it was never
+    /// checked, and nothing of it where there is no repository.
+    #[test]
+    fn the_summary_says_when_the_remote_was_checked() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let ago = |seconds: u64| Some(now - Duration::from_secs(seconds));
+        let upstream = Upstream { name: "origin/main".into(), ahead: 1, behind: 3, tip: "abc".into() };
+        let state = State::Repo(Box::new(Repo { upstream: Some(upstream), ..repo(vec![], vec![]) }));
+        let lines = |sync: Sync| state.summary(&sync, now).into_iter().map(|(tone, line)| format!("{tone:?} {line}")).collect::<Vec<_>>();
+        let said = |checked, failed| lines(Sync { checking: false, checked, failed });
+        let head = ["Title main", "Muted origin/main  ↑1 ↓3"];
+        let with = |more: &[&str]| head.iter().chain(more).map(|line| line.to_string()).chain(["Muted No changes since the last commit.".to_string()]).collect::<Vec<_>>();
+        assert_eq!(said(None, None), with(&[]));
+        assert_eq!(lines(Sync { checking: true, ..Sync::default() }), with(&[]), "a check that runs is the chip's to show");
+        assert_eq!(said(ago(20), None), with(&["Muted Checked just now"]));
+        assert_eq!(said(ago(150), None), with(&["Muted Checked 2 min ago"]));
+        assert_eq!(said(ago(3 * 3600 + 59), None), with(&["Muted Checked 3 h ago"]));
+        let long_ago = format!("Muted Checked on {}", crate::snapshots::fmt_ts(1_800_000_000 - 2 * 86400));
+        assert_eq!(said(ago(2 * 86400), None), with(&[long_ago.as_str()]));
+        assert_eq!(said(Some(now + Duration::from_secs(600)), None), with(&["Muted Checked just now"]), "a clock set back");
+        let down = Some(Problem::Other("could not resolve host".into()));
+        assert_eq!(said(None, down.clone()), with(&["Muted The remote could not be checked: could not resolve host"]));
+        assert_eq!(said(ago(600), down.clone()), with(&["Muted The remote could not be checked: could not resolve host", "Muted Checked 10 min ago"]));
+        assert_eq!(State::NoRepo.summary(&Sync { checking: false, checked: ago(0), failed: down }, now), [(Tone::Muted, "This vault is not a git repository.".to_string())]);
+        // in German too
+        crate::i18n::set_lang(1);
+        assert_eq!(said(ago(150), None)[2], "Muted Vor 2 Min. geprüft");
+        crate::i18n::set_lang(0);
+    }
+
+    /// The agent is told which files a pull would bring, and which of them are changed
+    /// here too: bounded, as the changed files are.
+    #[test]
+    fn the_agent_is_told_what_is_incoming() {
+        let state = State::Repo(Box::new(repo(vec![], vec![coming("Plan.md", Coming::Modified, true), coming("New.md", Coming::Added, false)])));
+        let told = told_to_agent(&state, None, usize::MAX);
+        assert!(told.contains("Incoming files (2, as of the last fetch") && told.contains("1 of them also changed here"), "{told}");
+        assert!(told.ends_with("A New.md\nM Plan.md (also changed here)\n"), "{told}");
+        let many: Vec<IncomingFile> = (0..500).map(|n| coming(&format!("Note {n:03}.md"), Coming::Modified, false)).collect();
+        let told = told_to_agent(&State::Repo(Box::new(repo(vec![], many))), None, 4096);
+        assert!(told.len() <= 4096 && told.ends_with("more that are not named here\n") && told.contains("M Note 000.md\n"), "{told}");
+        assert!(!told_to_agent(&State::Repo(Box::new(repo(vec![], vec![]))), None, usize::MAX).contains("Incoming"));
+        // changes enough to fill the room, and something incoming: both said, within it
+        let changed: Vec<FileChange> = (0..500).map(|n| FileChange { rel: format!("Changed {n:03}.md").into(), kind: Kind::Modified }).collect();
+        let told = told_to_agent(&State::Repo(Box::new(repo(changed, vec![coming("Plan.md", Coming::Modified, true)]))), None, 4096);
+        assert!(told.len() <= 4096 && told.contains("Incoming files (1,") && told.ends_with("M Plan.md (also changed here)\n") && told.matches("more that are not named here\n").count() == 1,"{} bytes: {told}", told.len());
+    }
+
+    /// The room is held to with any of the lists, however long, and any of the bounds.
+    #[test]
+    fn the_agent_is_told_no_more_than_the_room() {
+        let changed = |count: usize| (0..count).map(|n| FileChange { rel: format!("Folder/Changed note {n:04}.md").into(), kind: Kind::Modified }).collect::<Vec<_>>();
+        let incoming = |count: usize| (0..count).map(|n| coming(&format!("Folder/Incoming note {n:04}.md"), Coming::Added, n % 2 == 0)).collect::<Vec<_>>();
+        for (here, there) in [(0, 1), (1, 1), (50, 50), (500, 1), (1, 500), (500, 500)] {
+            let state = State::Repo(Box::new(repo(changed(here), incoming(there))));
+            for most in [1024, 2048, 4096, 8192] {
+                let told = told_to_agent(&state, Some("Fetched."), most);
+                assert!(told.len() <= most, "{here} changed, {there} incoming, {most}: {} bytes", told.len());
+            }
+        }
+        // what is told before the lists may take the room of the incoming section: it is
+        // left out then, and the bound holds
+        let branch = format!("{}/{}", "界".repeat(50), "界".repeat(50));
+        let upstream = Upstream { name: format!("origin/{branch}"), ahead: 0, behind: 1, tip: "abc".into() };
+        let long = Repo { branch: Some(branch), upstream: Some(upstream), remote: Some("https://example.org/repo.git".into()), ..repo(changed(1), incoming(1)) };
+        let told = told_to_agent(&State::Repo(Box::new(long.clone())), None, 1024);
+        assert!(told.len() <= 1024 && told.contains("M Folder/Changed note 0000.md\n"), "{} bytes: {told}", told.len());
+        let roomy = told_to_agent(&State::Repo(Box::new(long)), None, 4096);
+        assert!(roomy.ends_with("A Folder/Incoming note 0000.md (also changed here)\n"), "{roomy}");
     }
 
     /// A comparison is laid out in one column as it is read, and side by side with what

@@ -424,12 +424,17 @@ fn preferences_are_saved_at_once() {
     let docs = &mut ();
     let mut core = Core::default();
     core.start(docs);
-    for p in [Pref::Reading(true), Pref::SourceMode(true), Pref::Readable(false), Pref::SmartQuotes(true), Pref::SmartDashes(true), Pref::TextReplace(true), Pref::TemplateFolder(" T ".into()), Pref::AttachmentFolder("A".into()), Pref::UniqueFolder("U".into()), Pref::SnapshotMinutes(500), Pref::SnapshotDays(0), Pref::Language(1)] {
+    for p in [Pref::Reading(true), Pref::SourceMode(true), Pref::Readable(false), Pref::SmartQuotes(true), Pref::SmartDashes(true), Pref::TextReplace(true), Pref::TemplateFolder(" T ".into()), Pref::AttachmentFolder("A".into()), Pref::UniqueFolder("U".into()), Pref::SnapshotMinutes(500), Pref::SnapshotDays(0), Pref::Language(1), Pref::GitAutoFetch(false), Pref::GitFetchMinutes(0)] {
         assert!(core.run(Command::SetPref(p), docs).is_empty());
     }
     assert_eq!((i18n::lang(), core.ws.default_mode, core.vault.config.snap_minutes), (1, Mode::Source, 120));
     let (s, _) = Store::at(dir.0.join("data")).load();
     assert!(s.reading && s.source_mode && !s.readable && s.smart_quotes && s.smart_dashes && s.text_replace);
+    // the remote is checked by itself unless that is switched off, and a minute apart at the least
+    assert!(Settings::default().git_auto_fetch && Settings::default().git_fetch_minutes == 5);
+    assert_eq!((s.git_auto_fetch, s.git_fetch_minutes, s.git_fetch_every()), (false, 1, std::time::Duration::from_secs(60)));
+    assert!(core.run(Command::SetPref(Pref::GitFetchMinutes(100_000)), docs).is_empty());
+    assert_eq!(core.stored.git_fetch_minutes, crate::settings::FETCH_MINUTES_MAX);
     assert_eq!((s.template_folder.as_str(), s.attachment_folder.as_str(), s.unique_folder.as_str(), s.snapshot_minutes, s.snapshot_days, s.language), ("T", "A", "U", 120, 1, 1));
     // the next start has them
     i18n::set_lang(0);
