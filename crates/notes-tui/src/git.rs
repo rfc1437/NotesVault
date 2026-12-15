@@ -8,7 +8,7 @@
 //! from the row each is (`Changes::row`), when they are drawn.
 use crate::app::{App, Go, RightView};
 use crate::draw;
-use notes_core::git::{Commit, DiffLine, DiffOf, DiffPair, DiffRow, FileChange, Kind, Row, Side, State, Tone};
+use notes_core::git::{Commit, DiffLine, DiffOf, DiffPair, DiffRow, FileChange, IncomingFile, Kind, Mark, Repo, Row, Side, State, Tone};
 use notes_core::i18n::tr;
 use notes_core::paths::rel_str;
 use ratatui::Frame;
@@ -115,6 +115,71 @@ fn open_change(change: &FileChange) -> Option<Go> {
     Some(Go::Uncommitted(change.rel.clone()))
 }
 
+/// What a pull would bring, as the panel lists it below the changes here: a group of the
+/// files that are changed here too, then one of the others — a group without files has no
+/// title. Its entries follow those of the changes here (`App::git_entries`).
+struct Coming<'a> {
+    groups: Vec<(&'static str, Vec<&'a IncomingFile>)>,
+}
+
+/// What a line of `Coming` is: the title of a group with how many files it has, or a file
+/// with the number of its entry among those of `Coming`.
+enum ComingRow<'a> {
+    Group(&'static str, usize),
+    File(&'a IncomingFile, usize),
+}
+
+impl<'a> Coming<'a> {
+    fn of(repo: &'a Repo) -> Self {
+        let (clashing, coming): (Vec<&IncomingFile>, Vec<&IncomingFile>) = repo.incoming.files().iter().partition(|file| file.clash);
+        Coming { groups: [("Changed here and on the remote", clashing), ("Incoming", coming)].into_iter().filter(|(_, files)| !files.is_empty()).collect() }
+    }
+
+    /// how many files: the entries it adds to the list
+    fn len(&self) -> usize {
+        self.groups.iter().map(|(_, files)| files.len()).sum()
+    }
+
+    /// how many lines: a title for every group, a line for every file
+    fn lines(&self) -> usize {
+        self.groups.iter().map(|(_, files)| files.len() + 1).sum()
+    }
+
+    fn nth(&self, mut nth: usize) -> Option<&'a IncomingFile> {
+        for (_, files) in &self.groups {
+            match files.get(nth) {
+                Some(file) => return Some(file),
+                None => nth -= files.len(),
+            }
+        }
+        None
+    }
+
+    /// the line the entry `nth` is on
+    fn line_of(&self, nth: usize) -> usize {
+        let (mut line, mut left) = (0, nth);
+        for (_, files) in &self.groups {
+            if left < files.len() {
+                return line + 1 + left;
+            }
+            (line, left) = (line + files.len() + 1, left - files.len());
+        }
+        line
+    }
+
+    fn row(&self, mut k: usize) -> Option<ComingRow<'a>> {
+        let mut nth = 0;
+        for (title, files) in &self.groups {
+            match k {
+                0 => return Some(ComingRow::Group(title, files.len())),
+                _ if k <= files.len() => return Some(ComingRow::File(files[k - 1], nth + k - 1)),
+                _ => (k, nth) = (k - files.len() - 1, nth + files.len()),
+            }
+        }
+        None
+    }
+}
+
 impl App {
     /// What Enter or a click on a commit of a file's history does: what the commit changed
     /// in the file is shown in a tab.
@@ -210,21 +275,51 @@ impl App {
     pub fn git_entries(&self) -> usize {
         match self.right_view {
             RightView::History => self.history(usize::MAX).entries(),
-            _ => self.git_state().repo().map_or(0, |repo| repo.changes.files().len()),
+            _ => self.git_state().repo().map_or(0, |repo| repo.changes.files().len() + Coming::of(repo).len()),
         }
     }
 
-    /// The changed file that is selected in the git panel, where that is shown.
+    /// The changed file that is selected in the git panel, where that is shown — none where
+    /// what is selected is a file a pull would change (`Coming`), which is no change here.
     pub(crate) fn git_selected(&self) -> Option<std::path::PathBuf> {
         let changes = &self.git_state().repo().filter(|_| self.right_view == RightView::Git)?.changes;
-        Some(changes.nth(self.right_sel.min(changes.files().len().saturating_sub(1)))?.rel.clone())
+        Some(changes.nth(self.right_sel.min(self.git_entries().saturating_sub(1)))?.rel.clone())
     }
 
     /// Where the entry `nth` of that list leads.
     pub fn git_go(&self, nth: usize) -> Option<Go> {
-        match self.right_view {
-            RightView::History => self.history(usize::MAX).go(nth),
-            _ => open_change(self.git_state().repo()?.changes.nth(nth)?),
+        if self.right_view == RightView::History {
+            return self.history(usize::MAX).go(nth);
+        }
+        let repo = self.git_state().repo()?;
+        match nth.checked_sub(repo.changes.files().len()) {
+            None => open_change(repo.changes.nth(nth)?),
+            // a file a pull would change is opened as it is here — where it is here: not one
+            // the remote added, nor one deleted here
+            Some(nth) => {
+                let rel = &Coming::of(repo).nth(nth)?.rel;
+                let vault = &self.core.vault;
+                (vault.note(rel).is_some() || vault.files.binary_search(rel).is_ok()).then(|| Go::Open(rel.clone()))
+            }
+        }
+    }
+
+    /// What the status line says of the remote, before the vault's name: how many commits
+    /// wait to be pulled (cyan; red where a file they change is changed here as well, and
+    /// then `↕` without colours), else `⟳` while it is checked, else `!` where the last check
+    /// failed (why, the Git panel says). None where there is nothing to say.
+    pub(crate) fn sync_item(&self) -> Option<Span<'static>> {
+        let th = self.theme;
+        let repo = self.git_state().repo()?;
+        let sync = self.core.git_sync();
+        match repo.upstream.as_ref().map_or(0, |upstream| upstream.behind) {
+            0 if sync.checking => Some(Span::styled("⟳", th.dim())),
+            0 => sync.failed.is_some().then(|| Span::styled("!", th.dim())),
+            behind => {
+                let mark = if repo.incoming.clashes() > 0 { Mark::Clash } else { Mark::Incoming };
+                let sign = if th.color { '↓' } else { th.git_mark_letter(mark).unwrap_or('↓') };
+                Some(Span::styled(format!("{sign}{behind}"), th.git_mark(mark)))
+            }
         }
     }
 
@@ -278,10 +373,16 @@ impl App {
             _ => {}
         }
         let mut head: Vec<(Tone, String)> = said.into_iter().flat_map(|(tone, text)| draw::wrap_words(&text, w).into_iter().map(move |line| (tone, line))).collect();
-        let (rows, at) = match state.repo().filter(|repo| !repo.changes.is_empty()) {
-            Some(repo) => {
+        // (the changes here, then what a pull would bring)
+        let (rows, at) = match state.repo().map(|repo| (repo, Coming::of(repo))).filter(|(repo, coming)| !repo.changes.is_empty() || coming.len() > 0) {
+            Some((repo, coming)) => {
                 head.push((Tone::Muted, String::new()));
-                (repo.changes.rows(), head.len() + repo.changes.row_of(sel))
+                let local = repo.changes.files().len();
+                let at = match sel.checked_sub(local) {
+                    None => repo.changes.row_of(sel),
+                    Some(nth) => repo.changes.rows() + coming.line_of(nth),
+                };
+                (repo.changes.rows() + coming.lines(), head.len() + at)
             }
             None => (0, 0),
         };
@@ -303,9 +404,14 @@ impl App {
         }
         let (head, _, top) = self.git_lines(sel, list.width as usize, list.height as usize);
         let k = (top + (y - list.y) as usize).checked_sub(head.len())?;
-        match self.git_state().repo()?.changes.row(k)? {
-            Row::File { nth, .. } => Some(nth),
-            Row::Group { .. } => None,
+        let repo = self.git_state().repo()?;
+        match repo.changes.row(k) {
+            Some(Row::File { nth, .. }) => Some(nth),
+            Some(Row::Group { .. }) => None,
+            None => match Coming::of(repo).row(k - repo.changes.rows())? {
+                ComingRow::File(_, nth) => Some(repo.changes.files().len() + nth),
+                ComingRow::Group(..) => None,
+            },
         }
     }
 }
@@ -357,18 +463,35 @@ pub fn draw(f: &mut Frame, app: &App, list: Rect, focused: bool) {
     let (h, w) = (list.height as usize, list.width as usize);
     let sel = app.right_sel.min(app.git_entries().saturating_sub(1));
     let (head, all, top) = app.git_lines(sel, w, h);
-    let changes = app.git_state().repo().map(|repo| &repo.changes);
+    let repo = app.git_state().repo();
+    let coming = repo.map(Coming::of);
+    let local = repo.map_or(0, |repo| repo.changes.files().len());
+    // (a title too long for the row is cut, so that its count stays on it)
+    let group = |title: &str, count: usize| {
+        let count = format!("  {count}");
+        Line::from(vec![Span::styled(draw::cut(tr(title), w.saturating_sub(count.width())), th.bold()), Span::styled(count, th.dim())])
+    };
+    let chosen = |line: Line<'static>, nth: usize| if nth == sel { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line };
     for k in top..all.min(top + h) {
         let line = match head.get(k) {
             Some((tone, text)) => Line::styled(text.clone(), said(app, *tone)),
-            None => match changes.and_then(|c| c.row(k - head.len())) {
-                Some(Row::Group { title, count }) => Line::from(vec![Span::styled(tr(title).to_string(), th.bold()), Span::styled(format!("  {count}"), th.dim())]),
-                Some(Row::File { change, nth }) => {
-                    let line = file_line(app, change, w);
-                    if nth == sel { line.style(if focused { th.selected() } else { th.selected_idle() }) } else { line }
+            None => {
+                let k = k - head.len();
+                match repo.map(|repo| (repo.changes.row(k), repo.changes.rows())) {
+                    Some((Some(Row::Group { title, count }), _)) => group(title, count),
+                    Some((Some(Row::File { change, nth }), _)) => chosen(file_line(app, &format!("{} ", change.kind.letter()), th.git(change.kind), &change.rel, None, w), nth),
+                    // (below the changes here: what a pull would bring)
+                    Some((None, rows)) => match coming.as_ref().zip(k.checked_sub(rows)).and_then(|(coming, k)| coming.row(k)) {
+                        Some(ComingRow::Group(title, count)) => group(title, count),
+                        Some(ComingRow::File(file, nth)) => {
+                            let (sign, mark) = if file.clash { ("↕ ", Mark::Clash) } else { ("↓ ", Mark::Incoming) };
+                            chosen(file_line(app, sign, th.git_mark(mark), &file.rel, Some(file.kind.letter()), w), local + nth)
+                        }
+                        None => Line::default(),
+                    },
+                    None => Line::default(),
                 }
-                None => Line::default(),
-            },
+            }
         };
         draw::row(f, list, k - top, line);
     }
@@ -391,23 +514,28 @@ fn cut_start(s: &str, w: usize) -> String {
     if end.is_empty() { String::new() } else { std::iter::once('…').chain(end.into_iter().rev()).collect() }
 }
 
-/// A changed file in `w` columns: its letter and name, and its folder at the right, cut at
-/// its start where there is no room for all of it.
-fn file_line(app: &App, change: &FileChange, w: usize) -> Line<'static> {
+/// A file of the panel in `w` columns: its sign (the letter of its change; for what a pull
+/// would bring `↓`, or `↕` where it is changed here as well) and name in `style`, and its
+/// folder at the right, cut at its start where there is no room for all of it — and after
+/// that, dim, the letter `after` (what the remote did to a file a pull would change).
+fn file_line(app: &App, sign: &str, style: ratatui::style::Style, rel: &std::path::Path, after: Option<char>, w: usize) -> Line<'static> {
     let th = app.theme;
-    let style = th.git(change.kind);
-    let name = change.rel.file_name().unwrap_or_default().to_string_lossy();
-    let folder = change.rel.parent().map(rel_str).unwrap_or_default();
+    let w = w.saturating_sub(if after.is_some() { 2 } else { 0 });
+    let name = rel.file_name().unwrap_or_default().to_string_lossy();
+    let folder = rel.parent().map(rel_str).unwrap_or_default();
     // (two files of one name are told apart by their folders: where the row is too narrow
     // for all of it, the name leaves the folder a third of the row, and the folder is cut
     // at its start, the end being what differs)
     let folder = cut_start(&folder, w.saturating_sub(4 + name.width()).max(w / 3));
     let name = draw::cut(&name, w.saturating_sub(2 + if folder.is_empty() { 0 } else { folder.width() + 2 }));
-    let mut spans = vec![Span::styled(format!("{} ", change.kind.letter()), style), Span::styled(name, style)];
-    if !folder.is_empty() {
+    let mut spans = vec![Span::styled(sign.to_string(), style), Span::styled(name, style)];
+    if !folder.is_empty() || after.is_some() {
         let pad = w.saturating_sub(spans.iter().map(|s| s.content.width()).sum::<usize>() + folder.width());
         spans.push(Span::raw(" ".repeat(pad)));
         spans.push(Span::styled(folder, th.dim()));
+    }
+    if let Some(letter) = after {
+        spans.push(Span::styled(format!(" {letter}"), th.dim()));
     }
     Line::from(spans)
 }

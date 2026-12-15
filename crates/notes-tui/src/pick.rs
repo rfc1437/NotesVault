@@ -217,6 +217,8 @@ pub enum PrefText {
     SnapshotDays,
     /// how much of a file is shown or read
     Limit(notes_core::content::Limit),
+    /// how often the remote is checked by itself (`Settings::git_fetch_minutes`)
+    FetchMinutes,
 }
 
 impl PrefText {
@@ -226,6 +228,7 @@ impl PrefText {
             PrefText::SnapshotMinutes => "Snapshot interval (minutes)",
             PrefText::SnapshotDays => "Keep for (days)",
             PrefText::Limit(l) => l.name(),
+            PrefText::FetchMinutes => "Git: Minutes between checks",
         }
     }
 
@@ -236,6 +239,7 @@ impl PrefText {
             PrefText::SnapshotMinutes => c.snap_minutes.to_string(),
             PrefText::SnapshotDays => c.snap_days.to_string(),
             PrefText::Limit(l) => app.core.stored.limits.get(l).to_string(),
+            PrefText::FetchMinutes => app.core.stored.git_fetch_minutes.to_string(),
         }
     }
 
@@ -246,6 +250,7 @@ impl PrefText {
             PrefText::SnapshotMinutes => Pref::SnapshotMinutes(num(1, 120)?),
             PrefText::SnapshotDays => Pref::SnapshotDays(num(1, 365)?),
             PrefText::Limit(l) => Pref::Limit(l, num(0, u32::MAX)?),
+            PrefText::FetchMinutes => Pref::GitFetchMinutes(num(1, notes_core::settings::FETCH_MINUTES_MAX)?),
         })
     }
 
@@ -255,6 +260,7 @@ impl PrefText {
             PrefText::SnapshotMinutes => "A snapshot of a note is kept at most this often while it is edited (1 to 120).",
             PrefText::SnapshotDays => "Snapshots are kept this long (1 to 365).",
             PrefText::Limit(_) => notes_core::content::LIMIT_HINT,
+            PrefText::FetchMinutes => "The remote is checked this often while it is checked in the background (1 to 1440). After a check that failed, the next one waits longer, up to an hour.",
         }
     }
 }
@@ -643,7 +649,8 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         ("Smart dashes", on(s.smart_dashes), set(Pref::SmartDashes(!s.smart_dashes))),
         ("Text Replacement", on(s.text_replace), set(Pref::TextReplace(!s.text_replace))),
         ("Git: Show changes side by side", on(s.diff_split), set(Pref::DiffSplit(!s.diff_split))),
-
+        ("Git: Check the remote in the background", on(s.git_auto_fetch), set(Pref::GitAutoFetch(!s.git_auto_fetch))),
+        (PrefText::FetchMinutes.name(), PrefText::FetchMinutes.value(app), Act::AskPref(PrefText::FetchMinutes)),
         ("Language", notes_core::i18n::LANGUAGES[notes_core::i18n::lang()].to_string(), Act::Palette(PKind::Language)),
     ];
     // (the folders for templates, attachments and unique notes are each vault's own)

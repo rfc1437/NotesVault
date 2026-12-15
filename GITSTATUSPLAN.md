@@ -229,6 +229,13 @@ The core of steps 1–2 does the work; this step bridges and draws it.
   the line under it, with their German) and `Sync::said` (why the last check failed, when
   one last went well: the hover of the window's `!`). Bridge these two rather than writing
   the texts again in Swift; `Pal::incoming` (`#6cb6ff` dark, `#0a5fb4` light) is the blue.
+- Step 4 changed nothing in `notes-ios` either. The terminal's question is the nearest
+  model for the iOS alert: it reads the counts from the repository when it is shown (not
+  from the effect), offers no **Pull** where `!Repo::to_pull()` but says **Commit your
+  changes before you pull.**, is never raised over another dialog, and is dropped once
+  `behind` is 0 or the vault changes. Its third answer is **Later** (German **Später**,
+  in the core's table now). A row of an incoming file opens it only where it is in the
+  vault (not one the remote added, nor one deleted here): do the same on the Git sheet.
 - Whatever later steps add to `notes-ios` in the same smallest way (new `Command`, `Effect`
   or `Pref` variants, new fields the bridge copies) is listed here by the step that adds it.
 

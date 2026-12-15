@@ -97,6 +97,10 @@ pub enum Question {
     /// settle them by hand (no), or give the merge up (`a`, which asks once more).
     /// `merge`: which merge it is asked about (`Conflicts::merge`) — and of no other
     GitConflicts { merge: String },
+    /// commits wait to be pulled (`Effect::GitIncoming`): pull them (yes; only where a pull
+    /// can begin, `Repo::to_pull`), show the Git panel (`s`), or later (no). What it says is
+    /// how the repository stands when it is drawn; it goes by itself once nothing waits.
+    GitIncoming,
 }
 
 /// Where an entry of a sidebar list leads.
@@ -138,8 +142,9 @@ pub enum Look {
     Hit,
     /// a link to a note not made yet, or to a folder
     Missing,
-    /// a file to open that git has a change for, in the colour of its kind (`Theme::git`)
-    Changed(notes_core::git::Kind),
+    /// a file to open that git knows something of — a change, or what a pull would bring —,
+    /// in the colour of that (`Theme::git_mark`)
+    Changed(notes_core::git::Mark),
 }
 
 /// A row of a sidebar list: what it says, what stands at its right end, how it looks, and
@@ -258,6 +263,9 @@ pub struct App {
     /// the merge that stopped so (`Conflicts::merge`): asked about once nothing else is
     /// asked — while it is that merge that is going on, and not once it is over
     pub git_conflicts_for: Option<String>,
+    /// commits were announced to wait on the remote (`Effect::GitIncoming`): asked about
+    /// once nothing else is open, while they wait still
+    pub git_incoming_due: bool,
     /// the search of the left sidebar, whether it is typed into, the result selected
     pub search: Field,
     pub search_typing: bool,
@@ -358,6 +366,7 @@ impl App {
             git_problem_due: None,
             git_conflicts_due: false,
             git_conflicts_for: None,
+            git_incoming_due: false,
             search: Field::default(),
             search_typing: false,
             search_sel: 0,
@@ -769,8 +778,7 @@ impl App {
         if marks.is_empty() {
             return vec![side(tr("No bookmarks yet. b bookmarks the file shown."), Look::Note, None)];
         }
-        let changes = self.core.git_changes();
-        let look = |rel: &Path| changes.and_then(|c| c.kind(rel)).map_or(Look::Item, Look::Changed);
+        let look = |rel: &Path| self.core.git_mark(rel).map_or(Look::Item, Look::Changed);
         marks.into_iter().map(|rel| SideRow { extra: rel.parent().map(rel_str).unwrap_or_default(), ..side(rel.file_stem().unwrap_or_default().to_string_lossy().into_owned(), look(&rel), Some(Go::Open(rel.clone()))) }).collect()
     }
 
@@ -1159,6 +1167,18 @@ impl App {
                 if a == Act::Confirm(true) && matches!(q, Question::GitProblem { .. }) && !self.core.agent.as_ref().is_some_and(|agent| agent.ready()) {
                     return;
                 }
+                // (what waits on the remote: pulled only where a pull can begin; `s` shows
+                // the Git panel in its place)
+                if q == Question::GitIncoming {
+                    match a {
+                        Act::Confirm(true) if !self.git_can_pull() => return,
+                        Act::ShowRight(_) => {
+                            self.overlay = None;
+                            return self.apply(Act::ShowRight(RightView::Git));
+                        }
+                        _ => {}
+                    }
+                }
                 // (conflicts: the agent's help only where there is an agent, and a file it
                 // can settle; the merge is given up by a question of its own)
                 if matches!(q, Question::GitConflicts { .. }) {
@@ -1178,6 +1198,7 @@ impl App {
                         Question::AbortMerge { expect } => self.run(Command::GitAbortMerge { expect }),
                         Question::GitProblem { title, detail } => self.run(Command::GitChat { about: Some((title, detail)) }),
                         Question::GitConflicts { .. } => self.run(Command::GitConflictChat),
+                        Question::GitIncoming => self.run(Command::GitPull),
                     }
                 }
                 return;
@@ -2467,6 +2488,21 @@ impl App {
             self.overlay = Some(Overlay::Ask(Question::GitConflicts { merge }));
             self.dirty = true;
         }
+        // what waits on the remote: asked about once nothing else is open (never over
+        // another question, a picker or a prompt) — and not at all, or no longer, once
+        // nothing waits (pulled, here or elsewhere)
+        let waits = self.core.git.as_ref().and_then(|git| git.state().repo()).and_then(|repo| repo.upstream.as_ref()).is_some_and(|upstream| upstream.behind > 0);
+        if !waits {
+            self.git_incoming_due = false;
+            if self.overlay == Some(Overlay::Ask(Question::GitIncoming)) {
+                self.overlay = None;
+                self.dirty = true;
+            }
+        }
+        if self.overlay.is_none() && std::mem::take(&mut self.git_incoming_due) {
+            self.overlay = Some(Overlay::Ask(Question::GitIncoming));
+            self.dirty = true;
+        }
         // a diff tab is in sight: what it shows is read for it, and again once the file or
         // the repository changed; and what was read for a tab that is closed is let go
         if let Tab::Diff { rel, rev } = self.core.ws.tab()
@@ -2523,6 +2559,12 @@ impl App {
         self.core.git.as_ref().and_then(|git| git.state().repo()).map(|repo| repo.standing())
     }
 
+    /// Whether a pull can begin from here (`Repo::to_pull`: nothing changed here, no merge
+    /// going on): what the question about what waits on the remote offers it by.
+    pub fn git_can_pull(&self) -> bool {
+        self.core.git.as_ref().and_then(|git| git.state().repo()).is_some_and(|repo| repo.to_pull())
+    }
+
     /// Whether the agent can be asked to help with the conflicts of the merge that is
     /// going on: one is set up, and a file among them is one its tools take.
     pub fn git_agent_can_help(&self) -> bool {
@@ -2542,8 +2584,9 @@ impl App {
                 // than one came meanwhile.)
                 Effect::GitProblem { title, detail } => self.git_problem_due = Some((title, detail)),
                 Effect::GitConflicts => self.git_conflicts_due = true,
-                // (what waits to be pulled is not asked about here yet: the panel tells it)
-                Effect::GitIncoming { .. } => {}
+                // (asked once nothing else is: `tick`; what it says is how the repository
+                // stands then)
+                Effect::GitIncoming { .. } => self.git_incoming_due = true,
                 Effect::SettingsError(msg) => self.msg = Some(Msg { text: msg, error: true, file: None, until: None, settings: true }),
                 Effect::Written(rel) => {
                     if self.msg.as_ref().is_some_and(|m| m.file.as_deref() == Some(rel.as_path())) {
@@ -2629,8 +2672,9 @@ impl App {
                     // (and who was to be asked to sign in was asked for the last one's remote)
                     self.git_sign_in_due = None;
                     // (nor is a problem of its repository told, or asked about, here)
-                    (self.git_problem_due, self.git_conflicts_due, self.git_conflicts_for) = (None, false, None);
-                    if matches!(&self.overlay, Some(Overlay::Ask(Question::GitProblem { .. } | Question::GitConflicts { .. }))) {
+                    (self.git_problem_due, self.git_conflicts_due, self.git_conflicts_for, self.git_incoming_due) = (None, false, None, false);
+                    // (what waits on its remote is asked about anew, once the new one is checked)
+                    if matches!(&self.overlay, Some(Overlay::Ask(Question::GitProblem { .. } | Question::GitConflicts { .. } | Question::GitIncoming))) {
                         self.overlay = None;
                     }
                     // (the message that was typed or suggested was for its repository)

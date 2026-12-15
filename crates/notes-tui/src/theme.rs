@@ -108,7 +108,7 @@ impl Theme {
     /// A change git tells of a file, wherever those are shown (the file tree, the git panel,
     /// a diff): the name of the file in the colour of its kind. A renamed file is shown as a
     /// modified one: it is in the commit, and not as it is there. Without colours a name
-    /// looks as every other, and is marked with a letter instead (`git_letter`).
+    /// looks as every other, and is marked with a letter instead (`git_mark_letter`).
     pub fn git(&self, kind: notes_core::git::Kind) -> Style {
         use notes_core::git::Kind;
         self.fg(match kind {
@@ -118,9 +118,26 @@ impl Theme {
             Kind::Conflicted => Color::Magenta,
         })
     }
-    /// The letter that says what `git` says with a colour, where there are none.
-    pub fn git_letter(&self, kind: notes_core::git::Kind) -> Option<char> {
-        (!self.color).then(|| kind.letter())
+    /// How a file name is shown in a list of files (the file tree, the bookmarks), by what git
+    /// knows of it (`Mark`): a change here as `git` shows it; a file a pull would change in
+    /// cyan, one that is changed here as well in red.
+    pub fn git_mark(&self, mark: notes_core::git::Mark) -> Style {
+        use notes_core::git::Mark;
+        match mark {
+            Mark::Local(kind) => self.git(kind),
+            Mark::Incoming => self.fg(Color::Cyan),
+            Mark::Clash => self.fg(Color::Red),
+        }
+    }
+    /// The letter that says what `git_mark` says with a colour, where there are none: a
+    /// change's own, `↓` for a file a pull would change, `↕` for one changed on both sides.
+    pub fn git_mark_letter(&self, mark: notes_core::git::Mark) -> Option<char> {
+        use notes_core::git::Mark;
+        (!self.color).then(|| match mark {
+            Mark::Local(kind) => kind.letter(),
+            Mark::Incoming => '↓',
+            Mark::Clash => '↕',
+        })
     }
     pub fn badge(&self) -> Style {
         self.fg(Color::Yellow).add_modifier(Modifier::DIM)

@@ -358,14 +358,14 @@ fn side_lines(app: &App, rows: Vec<SideRow>, sel: usize, list: Rect) -> (Vec<(Li
         }
         let extra = if r.extra.is_empty() || r.text.width() + r.extra.width() + 2 > w { String::new() } else { r.extra };
         // (without colours a changed file is marked with a letter after its name, as in the tree)
-        let letter = if let Look::Changed(kind) = r.look { th.git_letter(kind) } else { None };
+        let letter = if let Look::Changed(mark) = r.look { th.git_mark_letter(mark) } else { None };
         let room = w.saturating_sub(if extra.is_empty() { 0 } else { extra.width() + 2 } + if letter.is_some() { 2 } else { 0 });
         let text = if r.look == Look::Hit { cut(&near(&r.text, &q, room), room) } else { cut(&r.text, room) };
         let mut spans = match r.look {
             Look::Head => vec![Span::styled(text, th.bold())],
             Look::Note | Look::Sub => vec![Span::styled(text, th.dim())],
             Look::Item => vec![Span::styled(text, th.accent())],
-            Look::Changed(kind) => vec![Span::styled(text, th.git(kind))],
+            Look::Changed(mark) => vec![Span::styled(text, th.git_mark(mark))],
             Look::Plain => vec![Span::raw(text)],
             Look::Missing => vec![Span::styled(text, th.dim().add_modifier(ratatui::style::Modifier::ITALIC))],
             Look::Hit => marked(&text, &q, th.dim(), th.mark()),
@@ -486,26 +486,25 @@ fn tree(f: &mut Frame, app: &App, list: Rect, focused: bool) {
     let h = list.height as usize;
     let top = app.tree_top.min(rows.len().saturating_sub(h));
     let cur = app.core.ws.current();
-    // (none where the vault is in no repository: every name as it always was)
-    let changes = app.core.git_changes();
     for (k, rw) in rows.iter().enumerate().skip(top).take(h) {
         let mut spans = vec![Span::raw("  ".repeat(rw.depth))];
-        // what git tells of the row: a file's own change; a folder with changes below it,
-        // open or not, is shown as a changed file
-        let git = changes.and_then(|c| if rw.open.is_some() { c.within(&rw.path).then_some(notes_core::git::Kind::Modified) } else { c.kind(&rw.path) });
+        // what git tells of the row (`Mark`; none where the vault is in no repository: every
+        // name as it always was): a file's own change, or what a pull would bring to it; a
+        // folder by what is below it, open or not
+        let git = if rw.open.is_some() { app.core.git_mark_within(&rw.path) } else { app.core.git_mark(&rw.path) };
         // (without colours the letter after the name is all that tells the change: a name
         // too long for the row is cut so that the letter stays on it)
-        let letter = git.and_then(|kind| th.git_letter(kind));
+        let letter = git.and_then(|mark| th.git_mark_letter(mark));
         let taken = rw.depth * 2 + 2 + if rw.badge.is_empty() { 0 } else { rw.badge.width() + 1 } + 2;
         let name = if letter.is_some() { cut(&rw.name, (list.width as usize).saturating_sub(taken)) } else { rw.name.clone() };
         match rw.open {
-            Some(open) => spans.push(Span::styled(format!("{} {}", if open { "▾" } else { "▸" }, name), git.map_or(th.bold(), |kind| th.git(kind).patch(th.bold())))),
+            Some(open) => spans.push(Span::styled(format!("{} {}", if open { "▾" } else { "▸" }, name), git.map_or(th.bold(), |mark| th.git_mark(mark).patch(th.bold())))),
             None => {
                 // (the file shown stays bold, in the colour of its change where it has one)
                 let st = match (cur.as_ref() == Some(&rw.path), git) {
-                    (true, Some(kind)) => th.git(kind).patch(th.bold()),
+                    (true, Some(mark)) => th.git_mark(mark).patch(th.bold()),
                     (true, None) => th.accent().patch(th.bold()),
-                    (false, Some(kind)) => th.git(kind),
+                    (false, Some(mark)) => th.git_mark(mark),
                     (false, None) => Style::new(),
                 };
                 spans.push(Span::styled(format!("  {name}"), st));
@@ -766,8 +765,8 @@ fn right(f: &mut Frame, app: &App, r: Rect) {
     side_list(f, app, list_area(r, false), rows, sel, focused);
 }
 
-/// The mode, the message (or a hint), and for a note its backlinks, words and characters, and
-/// the vault's name.
+/// The mode, the message (or a hint), and for a note its backlinks, words and characters,
+/// what the status line says of the remote (`App::sync_item`), and the vault's name.
 fn status(f: &mut Frame, app: &App, r: Rect) {
     let th = app.theme;
     let mut right = String::new();
@@ -801,15 +800,20 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     let mode_w = mode.content.width() + saved.as_ref().map_or(0, |s| s.content.width()) + scripts.as_ref().map_or(0, |s| s.content.width());
     // (where they leave too little room for the message, the counts give way: for an error
     // as much as it needs, as far as the row goes)
+    // (and what is said of the remote with them)
+    let mut sync = app.sync_item().map(|item| [item, Span::raw(" ")]);
+    let sync_w = sync.as_ref().map_or(0, |item| item[0].content.width() + 1);
     let needs = app.msg.as_ref().filter(|m| m.error).map_or(0, |m| m.text.width() + 3).max(24);
-    if (r.width as usize).saturating_sub(right.width() + mode_w) < needs {
+    if (r.width as usize).saturating_sub(right.width() + sync_w + mode_w) < needs {
         right.clear();
+        sync = None;
     }
-    if let Some(v) = &app.core.vault.root {
-        right.push_str(&vault_name(v));
-        right.push(' ');
+    let name = app.core.vault.root.as_ref().map_or(String::new(), |v| format!("{} ", vault_name(v)));
+    // (nor does it cut the vault's name: it gives way first)
+    if mode_w + 1 + right.width() + sync_w + name.width() > r.width as usize {
+        sync = None;
     }
-    let free = (r.width as usize).saturating_sub(right.width() + mode_w + 1);
+    let free = (r.width as usize).saturating_sub(right.width() + sync.as_ref().map_or(0, |_| sync_w) + name.width() + mode_w + 1);
     let (text, st) = match (&app.msg, app.core.vault.watch_error()) {
         (Some(m), _) => (m.text.clone(), if m.error { th.error() } else { th.bold() }),
         (None, Some(w)) => (w.to_string(), th.error()),
@@ -837,6 +841,8 @@ fn status(f: &mut Frame, app: &App, r: Rect) {
     spans.extend(saved);
     spans.extend(scripts);
     spans.extend([Span::raw(" "), Span::styled(text, st), Span::raw(" ".repeat(pad)), Span::styled(right, th.dim())]);
+    spans.extend(sync.into_iter().flatten());
+    spans.push(Span::styled(name, th.dim()));
     let line = Line::from(spans);
     f.render_widget(line, r);
 }
@@ -1469,9 +1475,25 @@ const GIT_PROBLEM_SHOWN: usize = 600;
 /// A question to answer yes or no (`Question`), in the window's words.
 fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
     let th = app.theme;
-    // (a third answer, where there is one: its key and what it does)
+    // (a third answer, where there is one: its key and what it does — before the way out,
+    // or after it)
     let third = matches!(q, Question::GitConflicts { .. }).then_some(("a", "Abort merge"));
+    let between = matches!(q, Question::GitIncoming).then_some(("s", "Show changes"));
+    let mut border = th.error();
+    let headline;
     let (title, text, yes, no) = match q {
+        // what waits on the remote, as the repository stands: where a pull cannot begin,
+        // what to do first is said, and there is no yes
+        Question::GitIncoming => {
+            let repo = app.core.git.as_ref().and_then(|git| git.state().repo());
+            let (commits, files, clashes, upstream) = repo.and_then(|repo| Some((repo.upstream.as_ref()?, repo))).map_or((0, 0, 0, String::new()), |(upstream, repo)| (upstream.behind, repo.incoming.files().len(), repo.incoming.clashes(), upstream.name.clone()));
+            let (head, more) = notes_core::git::incoming_said(commits, files, clashes, &upstream);
+            let can = app.git_can_pull();
+            let hint = if can { String::new() } else { format!("\n\n{}", tr("Commit your changes before you pull.")) };
+            border = th.accent();
+            headline = head;
+            (headline.as_str(), format!("{more}{hint}"), if can { "Pull" } else { "" }, "Later")
+        }
         Question::GitConflicts { .. } => {
             let can = app.git_agent_can_help();
             let said = app.core.git_conflicts().map(|conflicts| conflicts.said(app.core.git_help())).unwrap_or_default();
@@ -1499,6 +1521,9 @@ fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
     let text: Vec<Line> = text_of(&text, width, &mut room).into_iter().map(Line::raw).collect();
     // (a question with no yes to it: only the way out is named)
     let mut keys = if yes.is_empty() { vec![] } else { vec![Span::styled("y", th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(yes)))] };
+    if let Some((key, does)) = between {
+        keys.extend([Span::styled(key, th.accent().patch(th.bold())), Span::raw(format!(" {}    ", tr(does)))]);
+    }
     keys.extend([Span::styled("n", th.accent().patch(th.bold())), Span::raw(format!(" {}", tr(no)))]);
     if let Some((key, does)) = third {
         keys.extend([Span::raw("    "), Span::styled(key, th.accent().patch(th.bold())), Span::raw(format!(" {}", tr(does)))]);
@@ -1506,7 +1531,7 @@ fn question(f: &mut Frame, app: &App, area: Rect, q: &Question) {
     // (rows for what is said — words may wrap sooner than their width says: counted
     // generously, and clipped where it is still too much — a blank row, the answers)
     let rows: usize = text.iter().map(|l| (l.width() + width / 3).div_ceil(width).max(1)).sum();
-    let inner = dialog(f, app, area, (64, rows as u16 + 2 + 2 + (rows > 3) as u16), title, "", th.error());
+    let inner = dialog(f, app, area, (64, rows as u16 + 2 + 2 + (rows > 3) as u16), title, "", border);
     let above = Rect { height: inner.height.saturating_sub(2), ..inner };
     let answers = Rect { y: inner.y + inner.height.saturating_sub(1), height: inner.height.min(1), ..inner };
     f.render_widget(Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }), above);

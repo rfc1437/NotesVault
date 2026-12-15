@@ -39,7 +39,7 @@ whether that is a limit of a terminal or something not built yet.
 | Graph | | | The graph view: a placeholder box |
 | Media / PDF | Text and data files (`txt`, `log`, `json`, `xml`, `yaml`, `yml`, `csv`, `tsv`): lines in colours, JSON and XML formatted, CSV as a table; the other view with `v`. Workbooks (`xlsx`, `xls`, `ods`): every sheet as a table. Documents (`docx`) and presentations (`pptx`): their text | Embedded pictures, PDFs, audio and other files are a line that names them; an embedded text file shows its first lines or rows; long files are listed up to a limit | Showing pictures (SVG too) and PDFs, playing audio: a placeholder box |
 | Vaults & settings | Switching, opening, creating vaults and taking them off the list; the preferences of a vault (its folders, its own git sign-in); saved layouts; the language | The settings a terminal can use, as a picker; the vault preferences are a picker too (**Vault preferences…**, or **Preferences…: name** in **Manage vaults**), with a prompt for each folder and two for a sign-in | Colours, themes, fonts, zoom, the ribbon, custom hotkeys, the web viewer setting |
-| Git | Coloured changes, the Git panel, commit, init, remote, fetch, pull, push with progress and cancel, sign-in, merge, resolve, abort, the agent's help, the history of a file, diff tabs, every **Git: …** command of the palette, the git settings | Keys in the panel where the window has buttons; the commit message is one line; a diff wraps long lines and is side by side from 100 columns on; sign-in and identity are two prompts each; the settings are entries of the settings list | |
+| Git | Coloured changes, the Git panel, commit, init, remote, fetch, pull, push with progress and cancel, sign-in, merge, resolve, abort, the agent's help, the history of a file, diff tabs, every **Git: …** command of the palette, the git settings; what waits on the remote (names in cyan and red, the status-line item, the panel's two groups, the background checks) | Keys in the panel where the window has buttons; the commit message is one line; a diff wraps long lines and is side by side from 100 columns on; sign-in and identity are two prompts each; the settings are entries of the settings list; what waits on the remote is told in a question, not a notice card, and its status-line item has no menu | |
 | Scripts | Running a script in the sandbox, stopping it, the output tab as Markdown with links, the question before renaming, moving and trashing | Editing is the vim-style editor on the plain text (indentation kept, no syntax colours) | |
 | Recovery | File recovery: browse, show, restore, copy snapshots; snapshot settings | | |
 | Platform | Linux (run here); hangup and terminal loss save pending edits; Ctrl-z suspends (Unix); mouse clicks and the wheel; `NO_COLOR` | Windows and macOS: compiled for Windows only, run on neither (see Platform); the clipboard is OSC 52, write-only | `notesvault://` links; split panes, stacked tabs, extra windows, the menu bar, the web viewer |
@@ -290,8 +290,30 @@ differs is how it is shown and asked for ([git](docs/features/git.md#in-the-term
 - **Different — colours.** The terminal's own 16 colours (a conflict is magenta, where the
   window has pink). With `NO_COLOR` the letter (`M`, `A`, `!`) stands after the name in the
   file list and the bookmarks.
+- **Different — what waits on the remote.** The names a pull would change are cyan in the
+  file tree and the bookmarks, those changed here as well red (`↓` and `↕` after the name
+  with `NO_COLOR`), as the window has them blue and red. The window's sync chip is an item
+  of the status line before the vault's name (`↓3`; `↕3` with `NO_COLOR` where a file
+  clashes; `⟳` while the remote is checked, `!` after a check that failed). It gives way
+  with the note's counts where the row is too narrow. It has no menu: its three entries
+  are **Git: Pull** and **Git: Show changes** in the palette (`p` in the panel), and
+  **Git: Check for remote changes** in the palette. Nor does `!` say why on hovering: the Git
+  panel says so under the branch. The window's dot on the Git icon has no counterpart (the
+  status-line item is always in sight).
+- **Different — the notice is a question.** Where the window shows a notice card at the top
+  right of the note that leaves the rest usable, the terminal asks a question
+  (`y` Pull, `s` Show changes, `n` Later) that takes the keys until it is answered. It is
+  asked once nothing else is open, never over a picker, a prompt or another question; where
+  a pull cannot begin it says **Commit your changes before you pull.** and has no `y`. Like
+  the card it goes by itself once nothing waits any more, and with the vault.
+- **Different — opening an incoming file.** `Enter` on a row of the panel's groups
+  **Changed here and on the remote** and **Incoming** opens the file as it is here, as a click
+  in the window does. A file the remote added, or one deleted here, is not in the vault:
+  `Enter` does nothing; the window says on hovering that a pull brings the added one.
 - **Different — settings.** The window has a settings page **Git**; here its settings
-  are entries of the settings list: **Git: Show changes side by side**, and one
+  are entries of the settings list: **Git: Show changes side by side**,
+  **Git: Check the remote in the background**, **Git: Minutes between checks** (a prompt,
+  1 to 1440), and one
   **Git: Forget the sign-in** for each host a sign-in is kept
   for (the host, and whether it was refused, stand beside it). A list without sign-ins has
   no such entry, where the window's page says that none is kept.

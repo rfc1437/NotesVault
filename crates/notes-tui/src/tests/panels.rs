@@ -142,3 +142,65 @@ fn the_left_sidebar_views_on_the_screen() {
  READ   ? keys                   0 backlinks  2 words  12 characters  V",
     );
 }
+
+/// Below the changes here the Git panel lists what a pull would bring: first the files that
+/// are changed here as well (`↕`, red), then the others (`↓`, cyan), each with its folder and
+/// what the remote did to it. Enter (or a click) opens such a file — where it is in the
+/// vault: one the remote added, or one deleted here, is not opened.
+#[test]
+fn the_git_panel_lists_what_waits_on_the_remote() {
+    use notes_git::test_hooks::{commit, init, upstream_of};
+    use ratatui::style::Color;
+    let files = [("Welcome.md", "w\n"), ("Theirs.md", "before\n"), ("Both.md", "before\n"), ("Gone.md", "before\n"), ("Sub/Far.md", "before\n")];
+    let (d, _) = app("gitcomingpanel", &files, 140, 30);
+    init(&d.vault());
+    commit(&d.vault());
+    let changed = Some("theirs\n");
+    upstream_of(&d.vault(), &[("Theirs.md", changed), ("Both.md", changed), ("Gone.md", changed), ("Sub/Far.md", changed), ("New.md", changed)]);
+    // (deleted here, in a commit of its own: changed on both sides, and not in the vault)
+    fs::remove_file(d.vault().join("Gone.md")).unwrap();
+    commit(&d.vault());
+    fs::write(d.vault().join("Both.md"), "mine\n").unwrap();
+    let (mut app, _woken) = super::views::with_git(&d, 140, 30);
+    typ(&mut app, ":git: show<Enter>");
+    let s = screen(&app);
+    let at = |text: &str| s.find(text).unwrap_or_else(|| panic!("{text} is not on the screen:\n{s}"));
+    let order = ["Changes  1", "M Both.md", "Changed here and on the", "↕ Both.md", "↕ Gone.md", "Incoming  3", "↓ New.md", "↓ Far.md", "↓ Theirs.md"].map(at);
+    assert!(order.is_sorted(), "{s}");
+    let row = |text: &str| s.lines().find(|l| l.contains(text)).unwrap_or_default().trim_end().to_string();
+    // (a title too long for the row is cut, and its count stays)
+    assert!(row("Changed here").ends_with("…  2"), "{s}");
+    assert!(row("↓ Far.md").ends_with("Sub M") && row("↓ New.md").ends_with(" A") && row("↕ Gone.md").ends_with(" M"), "{s}");
+    app.theme = Theme { color: true };
+    let b = buffer(&app);
+    for (name, colour) in [("↕ Both.md", Color::Red), ("↓ Theirs.md", Color::Cyan)] {
+        let (x, y) = find(&b, name).unwrap();
+        assert_eq!((b[(x, y)].fg, b[(x + 2, y)].fg), (colour, colour), "{name}");
+    }
+    app.theme = Theme { color: false };
+
+    // what works on the change selected (`r`: resolved) has none on a row of the groups
+    assert_eq!(app.git_selected(), Some("Both.md".into()));
+    typ(&mut app, "j");
+    assert_eq!(app.git_selected(), None, "a file a pull would change is no change here");
+    typ(&mut app, "G");
+    assert_eq!(app.git_selected(), None);
+    typ(&mut app, "r");
+    assert!(app.core.git_doing().is_none(), "nothing is marked resolved");
+
+    // Enter opens what is in the vault, and nothing else
+    typ(&mut app, ":git: show<Enter>j<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Both.md"));
+    typ(&mut app, ":git: show<Enter>jj<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Both.md"), "deleted here");
+    typ(&mut app, ":git: show<Enter>jjj<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Both.md"), "added by the remote");
+    typ(&mut app, ":git: show<Enter>G<Enter>");
+    assert_eq!(app.core.ws.tab(), note("Theirs.md"));
+    // a click as well
+    typ(&mut app, ":git: show<Enter>");
+    let b = buffer(&app);
+    let (x, y) = find(&b, "↓ Far.md").unwrap();
+    app.mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), column: x, row: y, modifiers: crossterm::event::KeyModifiers::NONE });
+    assert_eq!(app.core.ws.tab(), note("Sub/Far.md"));
+}

@@ -663,7 +663,7 @@ fn the_file_tree_shows_what_git_tells_changed() {
 }
 
 /// An app on the vault of `d`, with what the worker read of its repository taken in.
-fn with_git(d: &Dir, w: u16, h: u16) -> (App, notes_git::test_hooks::Woken) {
+pub(super) fn with_git(d: &Dir, w: u16, h: u16) -> (App, notes_git::test_hooks::Woken) {
     let mut app = reopen(d, w, h);
     let woken;
     (app.core.wake, woken) = notes_git::test_hooks::waker();
@@ -1952,4 +1952,212 @@ fn a_merge_that_stops_at_conflicts_offers_the_agent() {
     typ(&mut app, "a");
     until(&mut app, &|app| session(app).1 == State::Idle && session(app).2.len() == 2 && session(app).0 != first_session);
     assert!(app.core.ws.tab() == Tab::Agent && again.asked().len() == 1 && merging(&app));
+}
+
+/// The repository of `app` read again, and taken in once the worker has read it.
+fn reread(app: &mut App, woken: &notes_git::test_hooks::Woken) {
+    let mut git = app.core.git.take().unwrap();
+    git.refresh(&app.core);
+    app.core.git = Some(git);
+    woken.wait();
+    app.tick(Instant::now());
+}
+
+/// A file a pull would change is cyan in the file tree and the bookmarks, one that is
+/// changed here as well red, a folder by what is below it; without colours `↓` and `↕`
+/// say the same. The status line says before the vault's name how many commits wait —
+/// cyan, red where a file clashes —, `⟳` while the remote is checked and `!` after a check
+/// that failed (whose words the Git panel has), and gives way with the counts where the
+/// row is too narrow.
+#[test]
+fn what_waits_on_the_remote_is_marked_in_the_tree_and_the_status_line() {
+    use notes_git::test_hooks::{commit, held_at, init, local_address, remote_url, upstream_of};
+    use ratatui::style::Color;
+    let files = [("Welcome.md", "w\n"), ("Theirs.md", "before\n"), ("Both.md", "before\n"), ("Sub/Far.md", "before\n")];
+    let (d, _) = app("gitcoming", &files, 100, 30);
+    init(&d.vault());
+    commit(&d.vault());
+    let changed = Some("theirs\n");
+    upstream_of(&d.vault(), &[("Theirs.md", changed), ("Both.md", changed), ("Sub/Far.md", changed)]);
+    fs::write(d.vault().join("Both.md"), "mine\n").unwrap();
+    let (mut app, woken) = with_git(&d, 100, 30);
+    app.run(Command::ToggleBookmark(Some("Theirs.md".into())));
+    let status = |app: &App| screen(app).lines().last().unwrap_or_default().to_string();
+    app.theme = Theme { color: true };
+    let colour = |app: &App, name: &str| {
+        let b = buffer(app);
+        let (x, y) = find(&b, name).unwrap_or_else(|| panic!("{name} is not on the screen:\n{}", screen(app)));
+        b[(x, y)].fg
+    };
+    for (name, shown) in [("Theirs", Color::Cyan), ("Both", Color::Red), ("Sub", Color::Cyan), ("Welcome", Color::Reset)] {
+        assert_eq!(colour(&app, name), shown, "{name}:\n{}", screen(&app));
+    }
+    assert!(status(&app).ends_with("↓1 V"), "{}", status(&app));
+    assert_eq!(colour(&app, "↓1"), Color::Red, "a file clashes");
+    app.left_view = LeftView::Bookmarks;
+    assert_eq!(colour(&app, "Theirs"), Color::Cyan, "in the bookmarks");
+    app.left_view = LeftView::Files;
+    app.theme = Theme { color: false };
+    let s = screen(&app);
+    assert!(s.contains("Theirs ↓") && s.contains("Both ↕") && s.contains("Sub ↓") && !s.contains("Welcome ↓") && status(&app).ends_with("↕1 V"), "{s}");
+
+    // nothing is changed here any more: the commits wait, nothing clashes
+    fs::write(d.vault().join("Both.md"), "before\n").unwrap();
+    reread(&mut app, &woken);
+    assert!(status(&app).ends_with("↓1 V") && screen(&app).contains("Both ↓"), "{}", screen(&app));
+    app.theme = Theme { color: true };
+    assert_eq!(colour(&app, "↓1"), Color::Cyan);
+    app.theme = Theme { color: false };
+    // (a row too narrow for the counts has no room for it either)
+    app.size = (30, 30);
+    assert!(!status(&app).contains("↓1") && status(&app).ends_with(" V"), "{}", status(&app));
+    app.size = (100, 30);
+
+    // a vault whose remote cannot be reached, checked: while it is, and after
+    let (other, _) = super::app("gitcoming-failed", &[("Welcome.md", "w\n")], 100, 30);
+    init(&other.vault());
+    commit(&other.vault());
+    remote_url(&other.vault(), &local_address(&other.0.join("Nowhere.git")));
+    let (mut app, _woken) = with_git(&other, 100, 30);
+    assert!(status(&app).ends_with("  V") && !status(&app).contains('!'), "nothing to say: {}", status(&app));
+    let (reached, go) = held_at(&other.vault(), "fetch");
+    typ(&mut app, ":git: check for remote changes<Enter>");
+    // (begun by the turn of the loop that follows)
+    app.tick(Instant::now());
+    reached.recv().unwrap();
+    assert!(status(&app).ends_with("⟳ V"), "{}", status(&app));
+    go.send(()).unwrap();
+    until(&mut app, |app| !app.core.git_sync().checking);
+    assert!(status(&app).ends_with("! V"), "{}", status(&app));
+    typ(&mut app, ":git: show<Enter>");
+    assert!(screen(&app).contains("The remote could not"), "{}", screen(&app));
+}
+
+/// Commits announced to wait on the remote (`Effect::GitIncoming`) are asked about once
+/// nothing else is open: how many, how many files, how many of them are changed here too.
+/// `y` pulls them, `s` shows the Git panel, `n` leaves them. Where a pull cannot begin,
+/// what to do first is said, and there is no `y`. The question goes by itself once nothing
+/// waits, and with the vault.
+#[test]
+fn what_waits_on_the_remote_is_asked_about_once_nothing_else_is_open() {
+    use crate::app::RightView;
+    use notes_core::git::Doing;
+    use notes_core::vault::Effect;
+    use notes_git::test_hooks::{commit, init, known, pushed_by_another, remote_at};
+    let (d, _) = app("gitasks", &[("Welcome.md", "w\n")], 100, 30);
+    let bare = d.0.join("Remote.git");
+    init(&d.vault());
+    known(&d.vault());
+    commit(&d.vault());
+    remote_at(&d.vault(), &bare);
+    let (mut app, woken) = with_git(&d, 100, 30);
+    let behind = |app: &App| app.core.git.as_ref().and_then(|git| git.state().repo()).and_then(|repo| repo.upstream.as_ref().map(|up| up.behind)).filter(|_| app.core.git_doing().is_none());
+    let until = |app: &mut App, there: &dyn Fn(&App) -> bool| {
+        while !there(app) {
+            woken.wait();
+            app.tick(Instant::now());
+        }
+    };
+    app.run(Command::GitPush);
+    until(&mut app, &|app| behind(app) == Some(0));
+    pushed_by_another(&bare, "Theirs.md", "theirs\n");
+    app.run(Command::GitFetch);
+    until(&mut app, &|app| behind(app) == Some(1));
+    let announce = |app: &mut App| {
+        app.take_in(vec![Effect::GitIncoming { commits: 1, files: 1, clashes: 0, upstream: "origin/trunk".into() }]);
+        app.tick(Instant::now());
+    };
+    let asked = |app: &App| app.overlay == Some(Overlay::Ask(Question::GitIncoming));
+    assert!(app.overlay.is_none(), "nothing was announced: {:?}", app.overlay);
+
+    // announced while the palette is open: asked once it is closed, never over it
+    typ(&mut app, ":");
+    announce(&mut app);
+    assert!(!asked(&app) && picker(&app).is_some());
+    typ(&mut app, "<Esc>");
+    app.tick(Instant::now());
+    assert!(asked(&app), "{:?}", app.overlay);
+    let s = screen(&app);
+    assert!(["1 new commit on origin/trunk", "1 file", "y Pull", "s Show changes", "n Later"].iter().all(|text| s.contains(text)) && !s.contains("Commit your changes"), "{s}");
+    // (its answers fit on a terminal of 80 columns, in either language)
+    app.size = (80, 30);
+    assert!(screen(&app).contains("n Later"), "{}", screen(&app));
+    notes_core::i18n::set_lang(1);
+    let s = screen(&app);
+    notes_core::i18n::set_lang(0);
+    assert!(s.contains("y Pull") && s.contains("s Änderungen anzeigen") && s.contains("n Später"), "{s}");
+    app.size = (100, 30);
+    // later: left, and not asked again
+    typ(&mut app, "n");
+    app.tick(Instant::now());
+    assert!(app.overlay.is_none());
+    // `s`: the Git panel
+    announce(&mut app);
+    typ(&mut app, "s");
+    assert!(app.overlay.is_none() && app.right && app.right_view == RightView::Git && app.focus == Focus::Right);
+
+    // a change here: no pull can begin, and what to do first is said in its place
+    fs::write(d.vault().join("Welcome.md"), "mine\n").unwrap();
+    reread(&mut app, &woken);
+    announce(&mut app);
+    let s = screen(&app);
+    assert!(s.contains("Commit your changes before you pull.") && !s.contains("y Pull") && s.contains("s Show changes"), "{s}");
+    typ(&mut app, "y");
+    assert!(asked(&app) && app.core.git_doing().is_none(), "no pull: {:?}", app.core.git_doing());
+    typ(&mut app, "n");
+    fs::write(d.vault().join("Welcome.md"), "w\n").unwrap();
+    reread(&mut app, &woken);
+
+    // pulled elsewhere (here: by a command that is not the question's) while it is asked:
+    // it goes by itself
+    announce(&mut app);
+    assert!(asked(&app));
+    app.run(Command::GitPull);
+    until(&mut app, &|app| behind(app) == Some(0));
+    app.tick(Instant::now());
+    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+    announce(&mut app);
+    assert!(app.overlay.is_none(), "nothing waits: nothing is asked");
+
+    // `y`: pulled
+    pushed_by_another(&bare, "Theirs.md", "theirs again\n");
+    app.run(Command::GitFetch);
+    until(&mut app, &|app| behind(app) == Some(1));
+    announce(&mut app);
+    typ(&mut app, "y");
+    assert!(app.overlay.is_none() && app.core.git_doing() == Some(Doing::Pull), "{:?}", app.core.git_doing());
+    until(&mut app, &|app| behind(app) == Some(0));
+    assert_eq!(fs::read_to_string(d.vault().join("Theirs.md")).unwrap(), "theirs again\n");
+
+    // another vault: what was asked of this one's remote is not asked there
+    pushed_by_another(&bare, "Theirs.md", "theirs once more\n");
+    app.run(Command::GitFetch);
+    until(&mut app, &|app| behind(app) == Some(1));
+    announce(&mut app);
+    assert!(asked(&app));
+    fs::create_dir_all(d.0.join("W")).unwrap();
+    fs::write(d.0.join("W/Other.md"), "o\n").unwrap();
+    let (_, fx) = app.core.open_vault(d.0.join("W"), &mut app.docs);
+    app.take_in(fx);
+    app.tick(Instant::now());
+    assert!(app.overlay.is_none(), "{:?}", app.overlay);
+}
+
+/// Whether the remote is checked in the background, and how often, are entries of the
+/// settings list, as on the window's settings page Git.
+#[test]
+fn the_checks_of_the_remote_are_entries_of_the_settings_list() {
+    let (_d, mut app) = app("gitchecks", &[("Welcome.md", "w\n")], 120, 30);
+    typ(&mut app, ":open settings<Enter>");
+    let s = screen(&app);
+    assert!(s.lines().any(|l| l.contains("Git: Check the remote in the background") && l.contains("on")) && s.lines().any(|l| l.contains("Git: Minutes between checks") && l.contains('5')), "{s}");
+    typ(&mut app, "<C-u>check the remote<Enter>");
+    assert!(!app.core.stored.git_auto_fetch && picker(&app) == Some(PKind::Settings), "turned over, and the list stays");
+    typ(&mut app, "<C-u>minutes between<Enter>");
+    assert!(matches!(asked(&app), Some((Ask::Pref(crate::pick::PrefText::FetchMinutes), text, None)) if text == "5"), "{:?}", asked(&app));
+    assert!(screen(&app).contains("(1 to 1440)"), "{}", screen(&app));
+    typ(&mut app, "0<Enter>");
+    assert!(asked(&app).and_then(|a| a.2).is_some_and(|e| e.contains("1 to 1440")) && app.core.stored.git_fetch_minutes == 5);
+    typ(&mut app, "<C-u>15<Enter>");
+    assert_eq!(app.core.stored.git_fetch_minutes, 15);
 }

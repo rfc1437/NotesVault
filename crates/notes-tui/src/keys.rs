@@ -629,6 +629,7 @@ pub static KEYS: &[Bind] = &[
     b(Y, Enter, NONE, Act::Confirm(true), "Yes (Delete)"),
     ch(Y, 'n', Act::Confirm(false), "No (Cancel)"),
     ch(Y, 'a', Act::GitAbort, "Abort the merge (asks first)"),
+    ch(Y, 's', Act::ShowRight(crate::app::RightView::Git), "Show changes (what waits on the remote)"),
     b(Y, Esc, NONE, Act::Confirm(false), "No (Cancel)"),
     ctrl(Y, 'c', Act::Confirm(false), "No (Cancel)"),
     // the help overlay (it moves as everywhere)
