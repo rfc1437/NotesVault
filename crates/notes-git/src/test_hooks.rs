@@ -64,6 +64,14 @@ impl Woken {
     }
 }
 
+thread_local! {
+    /// The checks of the remote that come by themselves (`crate::Git::pump`: the startup
+    /// check of a visit and its announcement, the periodic checks) are left out where a
+    /// test does not ask for them: they would fetch beside what it does, and tell what it
+    /// does not wait for. A check the user asks for (`Command::GitCheck`) is not.
+    pub static CHECKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Nothing of how git is set up on the machine or for its user reaches a test (a list of
 /// ignored files, a name to commit with): libgit2 looks for those settings in a folder that
 /// holds none, for the whole run. In place before any worker reads a repository: whatever

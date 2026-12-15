@@ -312,7 +312,7 @@ fn a_reading_of_an_earlier_visit_is_not_told() {
     let earlier = app.git().visit;
     assert_eq!(app.read(&plain), State::NoRepo);
     // (as if the worker had told it only now: before the app looked at the vault again, and after)
-    let late = || Done::Status { visit: earlier, read: crate::repo::Read { state: State::NoRepo, watch: vec![], head: None, passing: false } };
+    let late = || Done::Status { visit: earlier, serial: 0, read: crate::repo::Read { state: State::NoRepo, watch: vec![], head: None, passing: false } };
     app.open(&versioned);
     app.git().take(late(), || {});
     assert_eq!(*app.state(), State::Unknown, "that was read before the vault was left");
@@ -4891,3 +4891,521 @@ fn a_suggestion_tells_nothing_of_what_is_beside_the_vault() {
     let sent = stub.asked()[0].body.to_string();
     assert!(sent.contains("Add words to the vault's note") && sent.contains("Start the vault's notes") && sent.contains("+more words"), "{sent}");
     assert!(!sent.contains("SIBLING-ONLY") && !sent.contains("another project") && !sent.contains("Other/Plan.md"), "{sent}");}
+
+/// What is incoming of `repo`, each file by its path, its letter, and whether it clashes.
+fn incoming(repo: &Repo) -> Vec<(PathBuf, char, bool)> {
+    repo.incoming.files().iter().map(|file| (file.rel.clone(), file.kind.letter(), file.clash)).collect()
+}
+
+/// The repository of the vault in `dir` as it is read now, on this thread.
+fn read_now(dir: &Path) -> Repo {
+    crate::repo::state(&notes_core::vaults::real(dir).unwrap()).state.repo().expect("a repository").clone()
+}
+
+/// How often what is incoming was compared on this thread (`crate::repo::DIFFED`).
+fn diffed() -> usize {
+    crate::repo::DIFFED.with(std::cell::Cell::get)
+}
+
+/// What a pull would bring is told of the files of the vault, each marked where it is
+/// changed here too: not committed (also a file the remote adds or deletes), or in a commit
+/// that is not pushed. Nothing where the upstream has nothing the branch has not. The two
+/// comparisons are made once for the same commits, however often the status is read.
+#[test]
+fn what_is_incoming_is_told_with_what_clashes() {
+    let app = App::new("incoming");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    for name in ["Mine", "Ours", "Theirs", "Gone"] {
+        write(&dir, &format!("{name}.md"), "# Base\n");
+    }
+    let first = commit(&repo);
+    let changed = Some("theirs\n");
+    fetched(&repo, theirs(&repo, first, &[("Mine.md", changed), ("Ours.md", changed), ("Theirs.md", changed), ("Gone.md", None), ("New.md", changed), ("Sub/Deep.md", changed)]));
+    let all = |clashes: [bool; 6]| -> Vec<(PathBuf, char, bool)> {
+        let files = [("Gone.md", 'D'), ("Mine.md", 'M'), ("New.md", 'A'), ("Ours.md", 'M'), ("Sub/Deep.md", 'A'), ("Theirs.md", 'M')];
+        files.into_iter().zip(clashes).map(|((rel, letter), clash)| (PathBuf::from(rel), letter, clash)).collect()
+    };
+
+    // nothing changed here: all of it comes, and nothing clashes
+    let before = diffed();
+    let read = read_now(&dir);
+    assert_eq!((incoming(&read), apart(&read.upstream)), (all([false; 6]), Some(("origin/trunk", 0, 1))));
+    assert!(read.incoming.within(Path::new("Sub")) && !read.incoming.clash_within(Path::new("")) && read.incoming.kind(Path::new("Sub/Deep.md")) == Some(notes_core::git::Coming::Added));
+    assert_eq!((incoming(&read_now(&dir)), diffed() - before), (all([false; 6]), 1), "read again: compared once");
+
+    // a commit that is not pushed, and changes that are not committed
+    write(&dir, "Ours.md", "# Ours\n");
+    commit(&repo);
+    let read = read_now(&dir);
+    assert_eq!((incoming(&read), apart(&read.upstream), diffed() - before), (all([false, false, false, true, false, false]), Some(("origin/trunk", 1, 1)), 2));
+    for (rel, text) in [("Mine.md", "# Mine\n"), ("Gone.md", "# Kept\n"), ("New.md", "# Mine too\n")] {
+        write(&dir, rel, text);
+    }
+    let read = read_now(&dir);
+    assert_eq!((incoming(&read), read.incoming.clashes(), diffed() - before), (all([true, true, true, true, false, false]), 4, 2), "the commits are the same: not compared again");
+
+    // the upstream has nothing new: nothing comes
+    fetched(&repo, repo.head().unwrap().target().unwrap());
+    let read = read_now(&dir);
+    assert!(read.incoming.is_empty() && diffed() - before == 2, "{:?}", read.incoming);
+}
+
+/// Of a vault that is a folder of a larger repository, what is incoming is told of the
+/// files below that folder alone, by their paths in the vault — also what clashes.
+#[test]
+fn what_is_incoming_is_told_of_the_vaults_folder_alone() {
+    let app = App::new("incoming-folder");
+    let dir = app.vault("Work/V");
+    let work = app.root.join("Work");
+    let repo = app.init("Work");
+    write(&work, "Outside.md", "base\n");
+    write(&work, "Vault.md", "base\n");
+    let first = commit(&repo);
+    let changed = Some("theirs\n");
+    fetched(&repo, theirs(&repo, first, &[("Outside.md", changed), ("Vault.md", changed), ("V/Note.md", changed), ("V/Sub/New.md", changed)]));
+    // a commit here that is not pushed: of a file outside, and of one in the vault
+    write(&work, "Outside.md", "ours\n");
+    write(&dir, "Sub/New.md", "ours\n");
+    commit(&repo);
+    let expect = |note: bool| vec![(PathBuf::from("Note.md"), 'M', note), (PathBuf::from("Sub/New.md"), 'A', true)];
+    assert_eq!(incoming(&read_now(&dir)), expect(false));
+    write(&dir, "Note.md", "# Note\n\nours\n");
+    assert_eq!(incoming(&read_now(&dir)), expect(true));
+}
+
+/// A vault in the folder `rel` whose branch follows `trunk` of a remote of the test's own,
+/// to which somebody else pushed a commit with `files` since: (its folder, its repository,
+/// the remote). Nobody is known to make its commits.
+fn behind(app: &App, rel: &str, files: &[(&str, Option<&str>)]) -> (PathBuf, Repository, Repository) {
+    let dir = app.vault(rel);
+    let repo = app.init(rel);
+    commit(&repo);
+    let bare = remote(app, &repo, &format!("{rel}.git"));
+    repo.find_remote("origin").unwrap().push(&["refs/heads/trunk:refs/heads/trunk"], None).unwrap();
+    repo.find_branch("trunk", git2::BranchType::Local).unwrap().set_upstream(Some("origin/trunk")).unwrap();
+    pushed_by_another(&bare, files);
+    (dir, repo, bare)
+}
+
+/// What of `fx` announces what waits to be pulled.
+fn announced(fx: &[Effect]) -> Vec<&Effect> {
+    fx.iter().filter(|e| matches!(e, Effect::GitIncoming { .. })).collect()
+}
+
+/// The longest wait `fx` asks the frontend for (the checks' are of minutes, any other of
+/// seconds).
+fn longest_wait(fx: &[Effect]) -> Option<Duration> {
+    fx.iter().filter_map(|e| if let Effect::WakeAfter(wait) = e { Some(*wait) } else { None }).max()
+}
+
+/// Whether `fx` tells the user of a problem: a message, or a dialog.
+fn tells_a_problem(fx: &[Effect]) -> bool {
+    fx.iter().any(|e| matches!(e, Effect::Error { .. } | Effect::GitProblem { .. }))
+}
+
+impl App {
+    /// Frames, each when the app was woken, until `there`: what they asked of the frontend.
+    fn gather(&mut self, there: impl Fn(&mut App) -> bool) -> Vec<Effect> {
+        let mut fx = vec![];
+        while !there(self) {
+            self.woken();
+            fx.extend(self.frame_at(Instant::now()));
+        }
+        fx
+    }
+
+    /// The check of the remote that runs ends, and the repository is read again after it
+    /// (what announces it is taken in): what the frames asked of the frontend meanwhile.
+    fn checked(&mut self) -> Vec<Effect> {
+        assert!(self.core.git_sync().checking, "a check runs");
+        self.gather(|app| !app.core.git_sync().checking && app.git().checks.announce.is_none())
+    }
+
+    /// The open vault is switched for the one in `dir`, as a frontend switches vaults, and
+    /// its folder looked at.
+    fn switch(&mut self, dir: &Path) {
+        let (opened, _) = self.core.switch_vault(dir.to_path_buf(), &mut ());
+        assert!(opened && *self.state() == State::Unknown, "nothing of the last vault is told");
+        self.frame();
+        self.gather(|app| *app.state() != State::Unknown);
+    }
+}
+
+/// The remote is checked by itself once a vault is opened, and then every
+/// `git_fetch_minutes` after the end of the last fetch. Nothing of it is told as being
+/// done, and nothing it comes to is an outcome. What waits to be pulled is announced after
+/// the first check of a visit — again with every visit, also after a switch to another
+/// vault and back —, and after every check the user asks for; not after the periodic ones.
+#[test]
+fn the_remote_is_checked_by_itself_and_what_waits_is_announced() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("checks");
+    let (dir, _repo, _bare) = behind(&app, "V", &[("Note.md", Some("# Note\n\ntheirs\n")), ("New.md", Some("# New\n"))]);
+    write(&dir, "Note.md", "# Note\n\nmine\n");
+    app.read(&dir);
+    // the startup check
+    assert!(app.core.git_sync().checking && app.core.git_sync().checked.is_none());
+    assert!(app.core.git_doing().is_none() && app.core.git_progress().is_none() && app.core.git_outcome().is_none());
+    let fx = app.checked();
+    let incoming = Effect::GitIncoming { commits: 1, files: 2, clashes: 1, upstream: "origin/trunk".into() };
+    assert_eq!(announced(&fx), [&incoming]);
+    assert!(app.core.git_sync().checked.is_some() && app.core.git_sync().failed.is_none());
+    assert!(app.core.git_doing().is_none() && app.core.git_outcome().is_none() && !tells_a_problem(&fx));
+    assert_eq!(apart(&app.state().repo().unwrap().upstream), Some(("origin/trunk", 0, 1)));
+    // another reading announces nothing
+    app.refresh();
+    let before = app.git().readings;
+    assert_eq!(announced(&app.gather(|app| app.git().readings > before)), [&incoming; 0]);
+
+    // the next check comes `git_fetch_minutes` after the last fetch, the user's too: the
+    // frontend is woken for it. What the user did stays what is told as done.
+    assert_eq!(app.remotely(Command::GitFetch, Doing::Fetch), Outcome::Fetched);
+    let done = app.core.git_outcome().cloned();
+    let every = app.core.stored.git_fetch_every();
+    let now = Instant::now();
+    let wait = longest_wait(&app.frame_at(now)).expect("a wake for the next check");
+    assert!(wait <= every && wait > every - Duration::from_secs(60), "{wait:?}");
+    app.frame_at(now + wait - Duration::from_secs(1));
+    assert!(!app.core.git_sync().checking, "not before");
+    app.frame_at(now + wait);
+    assert!(app.core.git_sync().checking && app.core.git_doing().is_none());
+    let fx = app.checked();
+    assert_eq!(announced(&fx), [&incoming; 0], "a periodic check announces nothing");
+    assert_eq!(app.core.git_outcome().cloned(), done);
+
+    // one the user asks for announces, whatever was announced before
+    assert_eq!(app.run(Command::GitCheck), [""; 0]);
+    app.frame();
+    assert!(app.core.git_sync().checking && app.core.git_doing().is_none());
+    assert_eq!(announced(&app.checked()), [&incoming]);
+
+    // a visit of another vault, and again of this one: each announces
+    let (other, _, _) = behind(&app, "W", &[("Other.md", Some("# Other\n"))]);
+    app.switch(&other);
+    assert_eq!(announced(&app.checked()), [&Effect::GitIncoming { commits: 1, files: 1, clashes: 0, upstream: "origin/trunk".into() }]);
+    app.switch(&dir);
+    assert_eq!(announced(&app.checked()), [&incoming], "a visit of its own");
+}
+
+/// While a check of the remote runs, a fetch the user asks for takes it over: told as being
+/// done, and ended as the user's fetch. Anything else they ask for that changes the
+/// repository gives the check up and is done once it has stopped — told as being done
+/// meanwhile. A switch to another vault leaves the check that runs behind.
+#[test]
+fn a_check_is_taken_over_by_a_fetch_and_waited_for_by_a_commit() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-over");
+    let (dir, repo, _bare) = behind(&app, "V", &[("Theirs.md", Some("# Theirs\n"))]);
+    known(&repo);
+    let incoming = Effect::GitIncoming { commits: 1, files: 1, clashes: 0, upstream: "origin/trunk".into() };
+    let (reached, go) = held_at(&dir, "fetch");
+    app.read(&dir);
+    reached.recv().unwrap();
+    assert!(app.core.git_sync().checking && app.core.git_doing().is_none());
+
+    // the user's fetch: the check goes on as that, and is told as it ends
+    assert_eq!(app.run(Command::GitFetch), [""; 0]);
+    assert_eq!((app.core.git_doing(), app.core.git_sync().checking), (Some(Doing::Fetch), false));
+    assert!(app.core.git_progress().is_some());
+    go.send(()).unwrap();
+    let before = app.git().readings;
+    let fx = app.gather(|app| app.core.git_doing().is_none() && app.git().readings > before);
+    assert_eq!(app.outcome(), Outcome::Fetched);
+    assert!(app.core.git_sync().checked.is_some() && announced(&fx) == [&incoming], "{fx:?}");
+
+    // a commit while a check runs: the check is given up, and the commit made after it
+    write(&dir, "Mine.md", "# Mine\n");
+    app.reread();
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitCheck), [""; 0]);
+    app.frame();
+    reached.recv().unwrap();
+    assert_eq!(app.commit("Mine"), [""; 0]);
+    assert_eq!(app.core.git_doing(), Some(Doing::Commit), "told as being done while it waits");
+    go.send(()).unwrap();
+    // (and the check that was asked for comes after it, where it was given up before it ended)
+    let fx = app.gather(|app| {
+        let git = app.git();
+        git.change.doing.is_none() && git.change.deferred.is_none() && git.checks.want.is_none() && git.checks.running.is_none() && git.checks.announce.is_none()
+    });
+    assert!(matches!(app.outcome(), Outcome::Committed { .. }), "{:?}", app.outcome());
+    assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().summary(), Ok(Some("Mine")));
+    assert!(announced(&fx) == [&incoming] && !tells_a_problem(&fx), "{fx:?}");
+
+    // a switch while a check runs: what it comes to is told of nothing
+    let (other, _, _) = behind(&app, "W", &[("Other.md", Some("# Other\n"))]);
+    let (reached, go) = held_at(&dir, "fetch");
+    assert_eq!(app.run(Command::GitCheck), [""; 0]);
+    app.frame();
+    reached.recv().unwrap();
+    app.switch(&other);
+    assert_eq!(announced(&app.checked()).len(), 1);
+    let sync = app.core.git_sync().clone();
+    go.send(()).unwrap();
+    app.settle();
+    assert!(*app.core.git_sync() == sync && app.core.git_doing().is_none() && app.core.git_outcome().is_none());
+}
+
+/// A check of the remote that fails opens nothing: no outcome, nothing told as being done,
+/// no message — it is told in how the remote is checked alone (`Sync`), and the next one
+/// waits twice as long after each that failed, up to an hour. One that goes well waits as
+/// long as ever again.
+#[test]
+fn a_check_that_fails_opens_nothing_and_backs_off() {
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-fails");
+    let dir = app.vault("V");
+    let repo = app.init("V");
+    commit(&repo);
+    let nowhere = app.root.join("Nowhere.git");
+    crate::test_hooks::remote_url(&dir, &crate::test_hooks::local_address(&nowhere));
+    app.read(&dir);
+    let every = app.core.stored.git_fetch_every();
+    for failed in 1..=5u32 {
+        let fx = app.checked();
+        assert!(!tells_a_problem(&fx) && announced(&fx).is_empty(), "{fx:?}");
+        assert!(app.core.git_sync().failed.is_some() && app.core.git_sync().checked.is_none());
+        assert!(app.core.git_doing().is_none() && app.core.git_outcome().is_none());
+        let now = Instant::now();
+        let wait = longest_wait(&app.frame_at(now)).expect("a wake for the next check");
+        let longer = (every * 2u32.pow(failed)).min(Duration::from_secs(3600));
+        assert!(wait <= longer && wait > longer - Duration::from_secs(60), "{wait:?} after {failed}");
+        app.frame_at(now + wait - Duration::from_secs(1));
+        assert!(!app.core.git_sync().checking, "not before");
+        // (the remote is there for the last one)
+        if failed == 5 {
+            Repository::init_bare(&nowhere).unwrap();
+        }
+        app.frame_at(now + wait);
+    }
+    app.checked();
+    assert!(app.core.git_sync().failed.is_none() && app.core.git_sync().checked.is_some());
+    let wait = longest_wait(&app.frame_at(Instant::now())).expect("a wake for the next check");
+    assert!(wait <= every && wait > every - Duration::from_secs(60), "{wait:?}");
+}
+
+/// A check the remote asks a sign-in for asks nobody: no outcome, so no dialog. No check is
+/// begun again until the user signs in — which fetches, and the checks go on from there.
+#[test]
+fn a_check_the_remote_asks_a_sign_in_for_asks_nobody() {
+    use notes_core::git::{Outcome, Problem};
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-unsigned");
+    let (_dir, _repo, server, host) = signed(&mut app, "s3cret-t0ken");
+    let fx = app.checked();
+    assert!(!tells_a_problem(&fx) && app.core.git_outcome().is_none() && app.core.git_doing().is_none(), "{fx:?}");
+    assert_eq!(app.core.git_sync().failed, Some(Problem::NeedsAuth { host: host.clone(), rejected: false }));
+    let asked = server.asked().0;
+    for hours in [1, 3] {
+        app.frame_at(Instant::now() + Duration::from_secs(3600 * hours));
+        assert!(!app.core.git_sync().checking && app.core.git_doing().is_none());
+    }
+    assert_eq!(server.asked().0, asked, "nothing more was asked of the remote");
+    assert_eq!(app.sign_in("ann", "s3cret-t0ken"), Outcome::Fetched);
+    assert!(app.core.git_sync().failed.is_none() && app.core.git_sync().checked.is_some());
+    let every = app.core.stored.git_fetch_every();
+    let wait = longest_wait(&app.frame_at(Instant::now())).expect("a wake for the next check");
+    assert!(!app.core.git_sync().checking && wait <= every && wait > every - Duration::from_secs(60), "{wait:?}");
+}
+
+/// A merge that waits for who makes its commit is not held up by the checks of the remote,
+/// nor changed by them: none is begun while it waits — neither one that is due nor one
+/// the user asks for —, and once who makes it is said, it merges what it was asked to
+/// merge. The check that was asked for comes after it, and brings what was pushed since.
+#[test]
+fn a_waiting_merge_merges_what_it_was_asked_for_whatever_is_checked() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-merge");
+    let (dir, repo, bare) = behind(&app, "V", &[("Theirs.md", Some("# Theirs\n"))]);
+    write(&dir, "Ours.md", "# Ours\n");
+    let ours = commit(&repo);
+    app.read(&dir);
+    app.checked();
+    let their = repo.refname_to_id("refs/remotes/origin/trunk").unwrap();
+    assert_eq!(app.merged(), Outcome::NeedsIdentity { name: String::new(), email: String::new() });
+    // somebody pushes again; no check is begun while the merge waits, however late it is,
+    // nor where the user asks for one
+    pushed_by_another(&bare, &[("Newer.md", Some("# Newer\n"))]);
+    app.frame_at(Instant::now() + Duration::from_secs(3 * 3600));
+    assert!(!app.core.git_sync().checking && app.git().change.waits.is_some());
+    assert_eq!(app.run(Command::GitCheck), [""; 0]);
+    app.frame();
+    assert!(!app.core.git_sync().checking && app.git().change.waits.is_some());
+
+    app.run(Command::GitIdentity { name: "Ann".into(), email: "ann@example.invalid".into() });
+    assert_eq!(app.core.git_doing(), Some(Doing::Identity));
+    app.settle();
+    assert_eq!(app.core.git_doing(), Some(Doing::Merge), "and now the merge");
+    app.settle();
+    let Outcome::Merged { id, .. } = app.outcome() else { panic!("{:?}", app.outcome()) };
+    app.settle();
+    let made = repo.find_commit(git2::Oid::from_str(&id).unwrap()).unwrap();
+    assert_eq!(made.parent_ids().collect::<Vec<_>>(), vec![ours, their]);
+    assert!(dir.join("Theirs.md").exists() && !dir.join("Newer.md").exists());
+    let fx = app.checked();
+    assert_eq!(announced(&fx), [&Effect::GitIncoming { commits: 1, files: 1, clashes: 0, upstream: "origin/trunk".into() }]);
+    assert_eq!(repo.refname_to_id("refs/remotes/origin/trunk").unwrap(), bare.refname_to_id("refs/heads/trunk").unwrap());
+}
+
+/// A reading of the repository that was asked for before a check ended (a save while it
+/// ran) knows nothing of what it fetched: it announces nothing, and the one asked for
+/// after the check does.
+#[test]
+fn a_reading_asked_before_a_check_ended_announces_nothing() {
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-reading");
+    let (dir, _repo, _bare) = behind(&app, "V", &[("Theirs.md", Some("# Theirs\n"))]);
+    let (fetching, fetch) = held_at(&dir, "fetch");
+    app.read(&dir);
+    fetching.recv().unwrap();
+    // a reading while the check runs, held until the check has ended; and the next one
+    let (reading, read) = held_at(&dir, "status");
+    app.refresh();
+    reading.recv().unwrap();
+    // (a hook of the next reading alone: the one that is held does not see it)
+    let (rereading, reread) = held_at(&dir, "status");
+    fetch.send(()).unwrap();
+    let mut fx = app.gather(|app| !app.core.git_sync().checking);
+    let before = app.git().readings;
+    read.send(()).unwrap();
+    rereading.recv().unwrap();
+    fx.extend(app.gather(|app| app.git().readings > before));
+    assert!(announced(&fx).is_empty() && app.git().checks.announce.is_some(), "{fx:?}");
+    reread.send(()).unwrap();
+    let fx = app.gather(|app| app.git().checks.announce.is_none());
+    assert_eq!(announced(&fx), [&Effect::GitIncoming { commits: 1, files: 1, clashes: 0, upstream: "origin/trunk".into() }]);
+}
+
+/// What waited for a check saves all that is typed again before it is begun: where that
+/// cannot be done (something is being typed meanwhile), it is not done, and that is said.
+#[test]
+fn what_waited_for_a_check_saves_what_was_typed_meanwhile_first() {
+    use notes_core::git::{Doing, Outcome, Problem};
+    /// A frontend in which a canvas is being typed into.
+    struct Typing;
+    impl notes_core::vault::Docs for Typing {
+        fn open(&self, _: &Path) -> bool {
+            false
+        }
+        fn text(&self, _: &Path) -> Option<String> {
+            None
+        }
+        fn unsaved(&self, _: &Path) -> bool {
+            false
+        }
+        fn busy(&self, _: &Path) -> bool {
+            true
+        }
+        fn paths(&self) -> Vec<PathBuf> {
+            vec!["Plan.canvas".into()]
+        }
+    }
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-typed");
+    let (dir, repo, _bare) = behind(&app, "V", &[("Theirs.md", Some("# Theirs\n"))]);
+    known(&repo);
+    write(&dir, "Mine.md", "# Mine\n");
+    let before = repo.head().unwrap().target();
+    let (reached, go) = held_at(&dir, "fetch");
+    app.read(&dir);
+    reached.recv().unwrap();
+    assert_eq!(app.commit("Mine"), [""; 0]);
+    assert_eq!(app.core.git_doing(), Some(Doing::Commit));
+    go.send(()).unwrap();
+    let mut fx = vec![];
+    while app.core.git_doing() == Some(Doing::Commit) {
+        app.woken();
+        fx.extend(app.core.tick(Instant::now(), &mut Typing));
+    }
+    assert_eq!(app.outcome(), Outcome::Failed(Doing::Commit, Problem::Other(String::new())));
+    assert!(fx.iter().any(|e| matches!(e, Effect::Error { msg, .. } if msg.contains("Plan.canvas"))), "{fx:?}");
+    assert_eq!(repo.head().unwrap().target(), before, "nothing committed");
+}
+
+/// After a check the remote asked a sign-in for, a fetch of the user's that fails for
+/// another reason does not let the checks go on; a sign-in does, also one nothing waits
+/// for. A periodic check that is not made is due again after the wait, and woken for.
+#[test]
+fn the_checks_wait_for_a_sign_in_whatever_else_fails() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome, Problem};
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-unsigned-offline");
+    let (dir, _repo, server, host) = signed(&mut app, "s3cret-t0ken");
+    app.checked();
+    let unsigned = Some(Problem::NeedsAuth { host: host.clone(), rejected: false });
+    assert_eq!(app.core.git_sync().failed, unsigned);
+    // a check the user asks for is made all the same, and asks nobody either
+    assert_eq!(app.run(Command::GitCheck), [""; 0]);
+    app.frame();
+    let fx = app.checked();
+    assert!(!tells_a_problem(&fx) && app.core.git_outcome().is_none() && app.core.git_sync().failed == unsigned, "{fx:?}");
+    // the user fetches, and the remote cannot be reached
+    crate::test_hooks::remote_url(&dir, &crate::test_hooks::local_address(&app.root.join("Nowhere.git")));
+    app.not_done(Command::GitFetch, Doing::Fetch);
+    crate::test_hooks::remote_url(&dir, &server.url("notes.git"));
+    let later = Instant::now() + Duration::from_secs(3 * 3600);
+    let wait = longest_wait(&app.frame_at(later)).expect("a wake for the next check");
+    assert!(!app.core.git_sync().checking && app.core.git_sync().failed == unsigned);
+    // signed in: the next check is made
+    assert!(matches!(app.sign_in("ann", "s3cret-t0ken"), Outcome::SignedIn { .. }), "{:?}", app.outcome());
+    assert!(app.core.git_sync().failed.is_none());
+    app.frame_at(later + wait);
+    assert!(app.core.git_sync().checking);
+    app.checked();
+    assert!(app.core.git_sync().failed.is_none() && app.core.git_sync().checked.is_some());
+}
+
+/// A check the user took over with a fetch that fails still announces what is known to
+/// wait, with a reading after it.
+#[test]
+fn a_check_taken_over_by_a_fetch_that_fails_still_announces() {
+    use notes_core::command::Command;
+    use notes_core::git::{Doing, Outcome};
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-over-fails");
+    let (dir, repo, bare) = behind(&app, "V", &[("Theirs.md", Some("# Theirs\n"))]);
+    drop(bare);
+    // (what was pushed is known here already)
+    repo.find_remote("origin").unwrap().fetch(&["refs/heads/trunk:refs/remotes/origin/trunk"], None, None).unwrap();
+    let (reached, go) = held_at(&dir, "fetch");
+    app.read(&dir);
+    reached.recv().unwrap();
+    assert_eq!(app.run(Command::GitFetch), [""; 0]);
+    // the remote is gone before it is spoken to
+    std::fs::rename(app.root.join("V.git"), app.root.join("Gone.git")).unwrap();
+    go.send(()).unwrap();
+    let fx = app.gather(|app| app.core.git_doing().is_none() && app.git().checks.announce.is_none());
+    assert!(matches!(app.outcome(), Outcome::Failed(Doing::Fetch, _)), "{:?}", app.outcome());
+    assert_eq!(announced(&fx), [&Effect::GitIncoming { commits: 1, files: 1, clashes: 0, upstream: "origin/trunk".into() }]);
+}
+
+/// A check of the user's that goes well after a check asked for a sign-in (signed in by
+/// other means: here in the remote's own address) lets go of that sign-in, and the checks
+/// that come by themselves go on.
+#[test]
+fn a_check_that_goes_well_lets_go_of_the_sign_in_a_check_waited_for() {
+    use notes_core::command::Command;
+    use notes_core::git::Problem;
+    crate::test_hooks::CHECKS.set(true);
+    let mut app = App::new("check-signed-elsewhere");
+    let (dir, _repo, server, _host) = signed(&mut app, "s3cret-t0ken");
+    app.checked();
+    assert!(matches!(app.core.git_sync().failed, Some(Problem::NeedsAuth { .. })) && app.git().change.unsigned.is_some());
+    crate::test_hooks::remote_url(&dir, &server.url("notes.git").replacen("http://", "http://ann:s3cret-t0ken@", 1));
+    assert_eq!(app.run(Command::GitCheck), [""; 0]);
+    app.frame();
+    app.checked();
+    assert!(app.core.git_sync().failed.is_none() && app.git().change.unsigned.is_none());
+    let now = Instant::now();
+    let wait = longest_wait(&app.frame_at(now)).expect("a wake for the next check");
+    app.frame_at(now + wait);
+    assert!(app.core.git_sync().checking, "the next one is made");
+}

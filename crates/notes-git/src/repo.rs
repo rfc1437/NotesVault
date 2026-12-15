@@ -1,7 +1,7 @@
 //! What is read of a repository with libgit2. All of it runs on the worker's thread
 //! (`crate::work`), and gives plain data of the core (`notes_core::git`).
 use git2::{Delta, DiffFindOptions, DiffOptions, ErrorCode, Repository, RepositoryState, Status, StatusEntry, StatusOptions};
-use notes_core::git::{Changes, Commit, DIFF_MAX, DiffLine, FileChange, FileDiff, Kind, LOG_PAGE, Outcome, Problem, Repo, Side, State, Upstream};
+use notes_core::git::{Changes, Coming, Commit, DIFF_MAX, DiffLine, FileChange, FileDiff, Incoming, IncomingFile, Kind, LOG_PAGE, Outcome, Problem, Repo, Side, State, Upstream};
 use std::collections::HashMap;
 use notes_core::vaults::real;
 use std::path::{Component, Path, PathBuf};
@@ -108,7 +108,111 @@ fn read(repo: &Repository, folder: &Path) -> Result<State, git2::Error> {
     let conflicts_outside = conflicts(&index).into_iter().filter(|path| !held(&root, path).starts_with(&prefix)).map(|path| notes_core::paths::rel_str(&path)).collect();
     let merge = if merging { merge_of_now(repo, &index, &root, &prefix, upstream.as_ref()) } else { None };
     let head = repo.head().ok().and_then(|head| head.target()).map(|id| id.to_string());
-    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, merge, head, stale: false, conflicts_outside, changes, incoming: notes_core::git::Incoming::default() })))
+    // (what a pull would bring: only where the upstream has commits the branch has not)
+    let incoming = match &upstream {
+        // (where it cannot be told, nothing is: the rest of the reading stands)
+        Some(upstream) if upstream.behind > 0 => incoming(repo, &root, &prefix, upstream, &changes).unwrap_or_default(),
+        _ => Incoming::default(),
+    };
+    Ok(State::Repo(Box::new(Repo { root, prefix, branch, upstream, remote, remote_host, lfs, merging, merge, head, stale: false, conflicts_outside, changes, incoming })))
+}
+
+/// The two comparisons what is incoming is told from (`incoming`), by the paths git has:
+/// what changed from where the branch and its upstream last met to the upstream's tip, and
+/// (where the branch has commits of its own) to the commit checked out.
+#[derive(Clone, Default)]
+struct Diffs {
+    coming: Vec<(PathBuf, Coming)>,
+    here: Vec<PathBuf>,
+}
+
+/// The repository's folder, the vault's below it, where the branch and its upstream last
+/// met, the upstream's tip and the commit checked out: what `Diffs` are of.
+type DiffsOf = (PathBuf, PathBuf, Option<git2::Oid>, git2::Oid, git2::Oid);
+
+thread_local! {
+    /// The last `Diffs` that were made, on the worker's thread: the repository is read
+    /// after every save, and those two comparisons are the same until a commit is made or
+    /// fetched.
+    static DIFFS: std::cell::RefCell<Option<(DiffsOf, Diffs)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often `Diffs` were made on this thread (what a test counts).
+    pub(crate) static DIFFED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The files below `prefix` of the worktree in `root` that a pull of `upstream` would
+/// change, each marked where it is changed here too: among `changes`, or in the commits of
+/// the branch that the upstream has not. By their paths in the vault, mapped as `changes`
+/// maps them. Trees are compared, no file is read, and renames are not looked for.
+fn incoming(repo: &Repository, root: &Path, prefix: &Path, upstream: &Upstream, changes: &Changes) -> Result<Incoming, git2::Error> {
+    let tip = git2::Oid::from_str(&upstream.tip)?;
+    let Some(head) = repo.head().ok().and_then(|head| head.target()) else { return Ok(Incoming::default()) };
+    // (none: the two have no commit in common, and all the upstream has is new here)
+    let base = repo.merge_base(head, tip).ok();
+    let of: DiffsOf = (root.to_path_buf(), prefix.to_path_buf(), base, tip, head);
+    let made = DIFFS.with(|memo| memo.borrow().as_ref().filter(|(at, _)| *at == of).map(|(_, diffs)| diffs.clone()));
+    let diffs = match made {
+        Some(diffs) => diffs,
+        None => {
+            let diffs = diffs(repo, prefix, base, tip, (upstream.ahead > 0).then_some(head))?;
+            DIFFS.with(|memo| *memo.borrow_mut() = Some((of, diffs.clone())));
+            diffs
+        }
+    };
+    let folds = repo.config().and_then(|config| config.get_bool("core.ignorecase")).unwrap_or(false);
+    let in_vault = |path: &Path| {
+        let plain = !folds && path.to_str().is_some_and(str::is_ascii);
+        let held = if plain { path.to_path_buf() } else { held(root, path) };
+        held.strip_prefix(prefix).ok().map(Path::to_path_buf)
+    };
+    let mut here: Vec<PathBuf> = diffs.here.iter().filter_map(|path| in_vault(path)).collect();
+    here.sort();
+    let files = diffs.coming.iter().filter(|(path, _)| !left_alone(root, path)).filter_map(|(path, kind)| {
+        let rel = in_vault(path)?;
+        let clash = changes.kind(&rel).is_some() || here.binary_search(&rel).is_ok();
+        Some(IncomingFile { rel, kind: *kind, clash })
+    });
+    Ok(Incoming::new(files.collect()))
+}
+
+/// The two comparisons of `Diffs`: `base` to `tip`, and (some `head`) `base` to `head`,
+/// both of the files below `prefix` alone.
+fn diffs(repo: &Repository, prefix: &Path, base: Option<git2::Oid>, tip: git2::Oid, head: Option<git2::Oid>) -> Result<Diffs, git2::Error> {
+    #[cfg(test)]
+    DIFFED.with(|diffed| diffed.set(diffed.get() + 1));
+    let tree = |id: Option<git2::Oid>| -> Result<Option<git2::Tree<'_>>, git2::Error> { id.map(|id| repo.find_commit(id)?.tree()).transpose() };
+    let from = tree(base)?;
+    let compare = |to: git2::Oid| -> Result<Vec<(PathBuf, Coming)>, git2::Error> {
+        let mut options = DiffOptions::new();
+        // (the vault's folder alone, where its name is spelled in one way: as `changes`
+        // asks for it; what is outside is left out in any case)
+        let below: Option<Vec<_>> = prefix.components().map(|c| if let Component::Normal(part) = c { part.to_str().filter(|part| part.is_ascii()) } else { None }).collect();
+        if let Some(below) = below.filter(|below| !below.is_empty()) {
+            options.pathspec(below.join("/")).disable_pathspec_match(true);
+        }
+        options.ignore_submodules(true);
+        let diff = repo.diff_tree_to_tree(from.as_ref(), tree(Some(to))?.as_ref(), Some(&mut options))?;
+        Ok(diff
+            .deltas()
+            .filter_map(|delta| {
+                Some(match delta.status() {
+                    Delta::Added => (delta.new_file().path()?.to_path_buf(), Coming::Added),
+                    Delta::Deleted => (delta.old_file().path()?.to_path_buf(), Coming::Deleted),
+                    Delta::Modified | Delta::Typechange => (delta.new_file().path()?.to_path_buf(), Coming::Modified),
+                    _ => return None,
+                })
+            })
+            .collect())
+    };
+    let coming = compare(tip)?;
+    let here = match head {
+        Some(head) => compare(head)?.into_iter().map(|(path, _)| path).collect(),
+        None => vec![],
+    };
+    Ok(Diffs { coming, here })
 }
 
 /// Where the repository of the vault in `folder` stands (`Standing`), read now.

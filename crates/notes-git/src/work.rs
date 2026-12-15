@@ -31,8 +31,8 @@ impl Eq for Cancel {}
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Job {
     /// read what the repository of the vault in `folder` is and how it stands, for the
-    /// visit `visit` of it (`crate::Git::visit`)
-    Status { folder: PathBuf, visit: u64 },
+    /// visit `visit` of it (`crate::Git::visit`); `serial`: the how-manieth reading asked for
+    Status { folder: PathBuf, visit: u64, serial: u64 },
     /// read the history of the file at `rel` of the vault in `folder`, its first page, as
     /// the history number `serial` (`crate::Git::serial`); a history that is being read is
     /// given up for it
@@ -97,7 +97,7 @@ impl Job {
     /// the walk through one (`Inbox::walk`).
     fn run(self) -> Option<Done> {
         match self {
-            Job::Status { folder, visit } => Some(Done::Status { visit, read: crate::repo::state(&folder) }),
+            Job::Status { folder, visit, serial } => Some(Done::Status { visit, serial, read: crate::repo::state(&folder) }),
             Job::Log { .. } | Job::LogMore { .. } | Job::LogEnd => None,
             Job::Diff { folder, serial, rel, rev } => Some(Done::Diff { serial, read: crate::repo::diff(&folder, &rel, rev.as_deref()) }),
             Job::Describe { folder, visit, serial, prefix, files } => Some(Done::Described { visit, serial, read: crate::suggest::describe(&folder, &prefix, &files) }),
@@ -136,8 +136,9 @@ impl Job {
 
 /// What came of a job.
 pub(crate) enum Done {
-    /// how the repository of the vault stands that was open at the visit `visit`
-    Status { visit: u64, read: Read },
+    /// how the repository of the vault stands that was open at the visit `visit`, read for
+    /// the reading `serial` (`Job::Status`)
+    Status { visit: u64, serial: u64, read: Read },
     /// a page of the history number `serial`; `first`: its first, the others follow it
     Log { serial: u64, first: bool, page: Page },
     /// what came of something that changes the repository, done at the visit `visit` of the
@@ -478,7 +479,7 @@ mod tests {
     /// A newer request for the status takes the place of one that still waits.
     #[test]
     fn a_newer_status_request_replaces_one_that_waits() {
-        let status = |folder: &str| Job::Status { folder: folder.into(), visit: 1 };
+        let status = |folder: &str| Job::Status { folder: folder.into(), visit: 1, serial: 1 };
         let mut waiting = VecDeque::new();
         queue(&mut waiting, status("a"));
         queue(&mut waiting, status("b"));
@@ -490,7 +491,7 @@ mod tests {
     #[test]
     fn a_newer_history_replaces_one_that_waits() {
         let log = |rel: &str, serial| Job::Log { folder: "v".into(), rel: rel.into(), serial };
-        let status = || Job::Status { folder: "v".into(), visit: 1 };
+        let status = || Job::Status { folder: "v".into(), visit: 1, serial: 1 };
         let mut waiting = VecDeque::new();
         for job in [log("a.md", 1), status(), Job::LogMore { serial: 1 }, Job::LogMore { serial: 1 }, log("b.md", 2)] {
             queue(&mut waiting, job);
@@ -536,7 +537,7 @@ mod tests {
         let (tx, done) = channel();
         // (both asked before the worker begins: it finds the status waiting at its first look)
         jobs.send(Job::Log { folder: dir.clone(), rel: "Note.md".into(), serial: 1 }).unwrap();
-        jobs.send(Job::Status { folder: dir.clone(), visit: 1 }).unwrap();
+        jobs.send(Job::Status { folder: dir.clone(), visit: 1, serial: 1 }).unwrap();
         let worker = std::thread::spawn(move || run(&asked, tx, || {}));
         assert!(matches!(done.recv().unwrap(), Done::Status { .. }), "the status first");
         let Done::Log { page, .. } = done.recv().unwrap() else { panic!("then the history") };

@@ -214,6 +214,16 @@ The core of steps 1–2 does the work; this step bridges and draws it.
   over the commands may need the new case.
 - `notes-ios` drops `Effect::GitIncoming` for now, and `Host::check` is not called from
   it. Both get their real mapping below.
+- Since step 2 the core checks the remote by itself in `notes-ios` too, as it does
+  everywhere (`git_auto_fetch` is on by default): the startup check of every visit, and
+  a periodic one every `git_fetch_minutes`, for which `notes-git` pushes
+  `Effect::WakeAfter` — which the core thread of `notes-ios` (`thread.rs`) honours. So
+  while the app is in the foreground it does check periodically, unlike "No timer" below.
+  Decide: keep that (and say so in `IPHONEGAP.md`), or have `notes-git` leave the periodic
+  checks out on iOS (`cfg(target_os = "ios")` in `Git::schedule`, or a flag the bridge
+  sets). Nothing in `notes-ios` was changed by step 2; its tests see no check (the
+  checks that come by themselves are off in every test that does not turn them on,
+  `notes_git::test_hooks::CHECKS`).
 - Whatever later steps add to `notes-ios` in the same smallest way (new `Command`, `Effect`
   or `Pref` variants, new fields the bridge copies) is listed here by the step that adds it.
 

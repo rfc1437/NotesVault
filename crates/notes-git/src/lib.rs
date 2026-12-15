@@ -26,7 +26,7 @@ use notes_core::i18n::tr;
 use notes_core::vault::{Docs, Effect};
 use notes_core::watch::Watch;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 use work::{Done, Job, Worker};
 
 /// Git for the vault that is open, as the core holds it (`Core::git`).
@@ -43,6 +43,8 @@ pub struct Git {
     state: State,
     /// how the remote is checked by itself (`Host::sync`)
     sync: notes_core::git::Sync,
+    /// when it is checked, and what is told of it (`Checks`)
+    checks: Checks,
     /// another number with every other `state` (`Host::rev`)
     rev: u64,
     /// what the vault told of changes below its folder when it was asked last (`Vault::stirred`)
@@ -99,6 +101,8 @@ pub struct Git {
     keeping_elsewhere: bool,
     /// how often the repository was read
     readings: u64,
+    /// how many readings of it were asked for (`Job::Status::serial`)
+    statuses: u64,
     /// what the tools of the agent asked to be read (`Host::read`): the tickets that are
     /// not answered yet, the answers that are not taken yet, and the last ticket given
     reads: Vec<(u64, work::Cancel)>,
@@ -202,6 +206,77 @@ struct Change {
     /// a clone is there, in this folder: opened as a vault with the next frame
     /// (`Git::pump`), and told as cloned then
     opens: Option<PathBuf>,
+    /// what is being done (`doing`) is a check of the remote (a fetch nobody asked for,
+    /// `Host::check`): nothing of it is told as being done (`Host::doing`, `progress`), and
+    /// it ends in `Git::sync` alone — no outcome, no dialog, no question for a sign-in
+    background: bool,
+    /// what the user asked for while a check ran: the check is given up, and this is begun
+    /// once its thread has reported (`Git::pump`). Told as being done meanwhile.
+    deferred: Option<Deferred>,
+}
+
+/// What was asked for while a check of the remote ran (`Change::deferred`): what it is, what
+/// was expected of the repository for it (`Host::expecting`), and what begins it.
+struct Deferred {
+    doing: Doing,
+    expect: Option<notes_core::git::Expecting>,
+    run: Begin,
+}
+
+/// What begins something that was deferred (`Deferred::run`).
+type Begin = Box<dyn FnOnce(&mut Git, &Core)>;
+
+/// Which check of the remote it is, and so what is told once the status that follows it is
+/// read: the later of two that are wanted at once stands for both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Check {
+    /// one of every `Settings::git_fetch_minutes`: nothing is announced
+    Periodic,
+    /// the first of a visit of the vault: what waits to be pulled is announced, once for
+    /// each tip of the upstream in that visit
+    Startup,
+    /// the user's (`Command::GitCheck`): what waits is announced, whatever was before
+    Asked,
+}
+
+/// When the remote is checked by itself, and what is told of it (`Git::schedule`). Of one
+/// visit of a vault: begun anew with every one (`Git::turn_to`).
+#[derive(Default)]
+struct Checks {
+    /// no repository was read in this visit yet: the first reading wants the startup check
+    fresh: bool,
+    /// a check is to be begun, as soon as nothing else is in the way (`Git::free`)
+    want: Option<Check>,
+    /// the check that is running (or was adopted by a fetch of the user's)
+    running: Option<Check>,
+    /// a check ended: the reading of the status that follows it announces what waits
+    announce: Option<Check>,
+    /// the first reading asked for after the last fetch ended (`Git::statuses`): one asked
+    /// before — a save meanwhile — does not know what was fetched, and announces nothing
+    after: u64,
+    /// the tip of the upstream the startup check announced in this visit
+    announced: Option<String>,
+    /// when the next periodic check is due
+    next: Option<Instant>,
+    /// a fetch ended since the last frame: the next periodic check is counted from now
+    fetched: bool,
+    /// how many checks in a row failed: the wait doubles with each
+    failures: u32,
+    /// the remote is checked by itself (`Settings::git_auto_fetch`), as of the last frame
+    auto: bool,
+}
+
+/// The longest wait between two checks that failed (`Checks::failures`), unless the
+/// settings ask for a longer one between any two: an hour.
+const BACK_OFF_MOST: Duration = Duration::from_secs(3600);
+
+/// Whether the checks that come by themselves are made (`test_hooks::CHECKS`: not in a test
+/// that does not ask for them).
+fn checks_made() -> bool {
+    #[cfg(any(test, feature = "test-hooks"))]
+    return test_hooks::CHECKS.get();
+    #[cfg(not(any(test, feature = "test-hooks")))]
+    true
 }
 
 /// The reading of the repository that is told as failed where it and all before it in a
@@ -237,6 +312,9 @@ struct Unsigned {
     /// it was a clone (`Change::cloning`): cloned again, which has no branch and no
     /// repository to go by
     cloning: Option<(String, PathBuf)>,
+    /// a check of the remote asked for it, nobody else (`Change::background`): a check
+    /// that goes well later lets go of it
+    check: bool,
 }
 
 /// What the settings are told of a sign-in (`Change::noted`): of the one for a host, or
@@ -310,6 +388,12 @@ impl Git {
         self.cancel.store(true, Ordering::Relaxed);
         (self.cancel, self.progress) = (Arc::default(), None);
         self.visit += 1;
+        // (a visit has checks of its own: the startup check, and its announcement, come
+        // again — also to a vault that was open before)
+        self.checks = Checks { fresh: true, ..Checks::default() };
+        if std::mem::take(&mut self.sync) != notes_core::git::Sync::default() {
+            self.rev += 1;
+        }
         // the history that was read is of a file of the last vault
         if self.log.take().is_some() {
             self.serial += 1;
@@ -375,8 +459,10 @@ impl Git {
     /// Ask the worker to read the repository of the vault again.
     fn ask(&mut self, wake: fn()) {
         let (Some(folder), visit) = (self.folder.clone(), self.visit) else { return };
+        self.statuses += 1;
+        let serial = self.statuses;
         if let Some(worker) = self.worker(wake) {
-            worker.ask(Job::Status { folder, visit });
+            worker.ask(Job::Status { folder, visit, serial });
         }
     }
 
@@ -388,7 +474,7 @@ impl Git {
         }
         match done {
             // (not what was read for a vault that was left meanwhile)
-            Done::Status { visit, read: repo::Read { state, watch: dirs, head, passing }, .. } if visit == self.visit => {
+            Done::Status { visit, serial, read: repo::Read { state, watch: dirs, head, passing } } if visit == self.visit => {
                 self.readings += 1;
                 // The repository is there, and reading it failed in passing (a file was
                 // being written while it was read): what is known of it stays known —
@@ -408,6 +494,7 @@ impl Git {
                 self.know(state);
                 self.head = head;
                 self.date_log();
+                self.read_for_checks(serial);
                 // The repository was read again because something changed, in the vault
                 // or in what is committed: what a file is against the last commit may be
                 // another thing now. (What a commit changed is what it always was.)
@@ -459,6 +546,7 @@ impl Git {
             Done::Fetched { visit, pulled } if visit == self.visit && self.change.doing == Some(Doing::Pull) => {
                 self.progress = None;
                 self.rev += 1;
+                self.fetch_ended(true);
                 if self.cancel.load(Ordering::Relaxed) {
                     return self.take(Done::Changed { visit, doing: Doing::Pull, made: Ok(Outcome::Cancelled), who: Default::default(), stood: None }, wake);
                 }
@@ -483,6 +571,10 @@ impl Git {
                 }
                 self.change.doing = None;
                 self.rev += 1;
+                // (a sign-in that is kept: the checks that waited for one go on)
+                if placed.is_ok() && doing != Doing::SignOut && matches!(self.sync.failed, Some(Problem::NeedsAuth { .. })) {
+                    self.sync.failed = None;
+                }
                 let outcome = match placed {
                     Ok(_) if doing == Doing::SignOut => {
                         if !self.keeping_elsewhere {
@@ -533,6 +625,45 @@ impl Git {
                 self.rev += 1;
             }
             Done::Described { .. } => {}
+            // A check of the remote ended: told in `sync` alone, and the status read, as
+            // after any fetch (what waits is announced with that reading, `read_for_checks`).
+            Done::Changed { visit, doing: Doing::Fetch, made, .. } if visit == self.visit && self.change.background => {
+                (self.change.doing, self.change.background) = (None, false);
+                let went = self.change.went.take();
+                let check = self.checks.running.take();
+                match made {
+                    // (given up for what the user asked meanwhile: begun again once that is
+                    // done, where it was one that announces)
+                    Ok(Outcome::Cancelled) => {
+                        if let Some(check) = check.filter(|check| *check != Check::Periodic) {
+                            self.want(check);
+                        }
+                    }
+                    Ok(_) => {
+                        (self.sync.checked, self.sync.failed, self.checks.failures) = (Some(SystemTime::now()), None, 0);
+                        self.checks.announce = check;
+                        self.signed_for_checks();
+                    }
+                    Err(problem) => {
+                        // (the remote asks who is there: nobody is asked, and no check is
+                        // begun again before a sign-in — which fetches again — or until
+                        // the user asks the remote for something themselves. What waits for
+                        // a sign-in already — the user's — stays what is done after it.)
+                        if let Problem::NeedsAuth { host, .. } = &problem
+                            && self.change.unsigned.is_none()
+                        {
+                            self.change.unsigned = Some(Unsigned { doing: Doing::Fetch, host: host.clone(), went, approved: None, quiet: false, cloning: None, check: true });
+                        }
+                        self.sync.failed = Some(problem);
+                        self.checks.failures += 1;
+                        self.checks.announce = check;
+                    }
+                }
+                self.sync.checking = false;
+                (self.checks.fetched, self.checks.after) = (true, self.statuses + 1);
+                self.rev += 1;
+                self.ask(wake);
+            }
             Done::Changed { visit, doing, made, who, stood } if visit == self.visit => {
                 let quiet = self.change.quiet.take() == Some(self.change.op);
                 let cloning = self.change.cloning.take();
@@ -573,7 +704,7 @@ impl Git {
                     // marked as that, and kept.
                     Err(Problem::NeedsAuth { host, rejected }) => {
                         self.change.waits = None;
-                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take(), approved: self.change.approved.take(), quiet, cloning });
+                        self.change.unsigned = Some(Unsigned { doing, host: host.clone(), went: self.change.went.take(), approved: self.change.approved.take(), quiet, cloning, check: false });
                         Outcome::Failed(doing, Problem::NeedsAuth { host, rejected })
                     }
                     Err(problem) => {
@@ -605,9 +736,19 @@ impl Git {
                     }
                 };
                 let failed = matches!(outcome, Outcome::Failed(..) | Outcome::NeedsIdentity { .. });
+                if doing == Doing::Fetch {
+                    self.fetch_ended(outcome == Outcome::Fetched);
+                }
+                // (a check the user took over announces with a reading, also where it failed)
+                let announces = self.checks.announce.is_some();
+                // (a push that went well: the checks that waited for a sign-in go on)
+                if matches!(outcome, Outcome::Pushed { .. }) && matches!(self.sync.failed, Some(Problem::NeedsAuth { .. })) {
+                    self.sync.failed = None;
+                    self.rev += 1;
+                }
                 self.end(outcome);
                 // the repository is another now: read again (and with it the history shown)
-                if !failed {
+                if !failed || announces {
                     self.ask(wake);
                 }
             }
@@ -672,7 +813,7 @@ impl Git {
     /// the repository is about to be read again or git is at something. Nor while a merge
     /// is going on (it has git's message), or with nothing changed: then it is over.
     fn begin(&mut self, core: &Core) {
-        let settled = self.due.is_none() && self.change.doing.is_none();
+        let settled = self.due.is_none() && self.doing().is_none();
         if self.suggest.asked && settled {
             self.suggest.asked = false;
             if let (Some(folder), Some(repo)) = (self.folder.clone(), self.state.repo().filter(|repo| !repo.merging && !repo.changes.is_empty())) {
@@ -688,8 +829,29 @@ impl Git {
         self.told_asking();
     }
 
-    /// Fetch, push or pull (`doing`), on a thread of its own (`Worker::remote`).
+    /// Fetch, push or pull (`doing`), on a thread of its own (`Worker::remote`). While a
+    /// check runs, a plain fetch takes it over — told as the user's from here on —, and
+    /// anything else waits for it (`defer`).
     fn remote(&mut self, core: &Core, doing: Doing, expect: Option<net::Expect>) {
+        if self.change.background {
+            if doing == Doing::Fetch && expect.is_none() {
+                self.change.background = false;
+                self.sync.checking = false;
+                self.start(Doing::Fetch);
+                self.progress = Some(Progress::default());
+                self.rev += 1;
+            } else {
+                self.defer(doing, move |git, core| git.remote(core, doing, expect));
+            }
+            return;
+        }
+        self.transfer(core, doing, expect);
+    }
+
+    /// `remote`, begun: as a check where `Change::background` is set (none begins where it
+    /// cannot be begun).
+    fn transfer(&mut self, core: &Core, doing: Doing, expect: Option<net::Expect>) {
+        let background = std::mem::take(&mut self.change.background);
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         let (visit, cancel) = (self.visit, self.cancel.clone());
         cancel.store(false, Ordering::Relaxed);
@@ -708,7 +870,19 @@ impl Git {
             None => return,
         };
         if let Err(e) = started {
-            self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
+            if background {
+                self.sync.failed = Some(Problem::Other(e.to_string()));
+                (self.checks.fetched, self.checks.failures) = (true, self.checks.failures + 1);
+                self.rev += 1;
+            } else {
+                self.change.tell.push(notes_core::git::problem_effect(doing, &Problem::Other(e.to_string())));
+            }
+            return;
+        }
+        // (a check is nothing the user is told of as being done, and waits for nothing)
+        if background {
+            (self.change.doing, self.change.background) = (Some(doing), true);
+            self.rev += 1;
             return;
         }
         self.start(doing);
@@ -727,6 +901,9 @@ impl Git {
     /// vault open for it. Without a vault it is kept only for what waits for it (a clone,
     /// which needs none).
     fn keep(&mut self, core: &Core, doing: Doing, host: String, vault: Option<PathBuf>, kept: notes_core::secrets::Secret) {
+        if self.change.background {
+            return self.defer(doing, move |git, core| git.keep(core, doing, host, vault, kept));
+        }
         if self.change.doing.is_some() || (self.folder.is_none() && vault.is_none() && self.change.unsigned.is_none()) {
             return;
         }
@@ -756,6 +933,169 @@ impl Git {
             }
         }
         stirred
+    }
+
+    /// `check` is to be begun, as soon as nothing else is in the way; with one that is
+    /// wanted already, the later of the two.
+    fn want(&mut self, check: Check) {
+        self.checks.want = self.checks.want.max(Some(check));
+    }
+
+    /// Whether nothing is in the way of `check`: nothing is being done, waits for the user
+    /// (who makes a commit, a sign-in — which keeps none from coming by itself, but not the
+    /// user's), or is to be gone on with by the next frame.
+    fn free(&self, check: Check) -> bool {
+        let change = &self.change;
+        change.doing.is_none() && change.waits.is_none() && change.pulled.is_none() && !change.resume && change.again.is_none() && change.opens.is_none() && (change.unsigned.is_none() || check == Check::Asked) && change.deferred.is_none()
+    }
+
+    /// A fetch ended, the user's or a check they adopted (`fetched`: it went well): the
+    /// next check is counted from now, and the check it was announces with the next
+    /// reading. One that went well is a check that did.
+    fn fetch_ended(&mut self, fetched: bool) {
+        (self.checks.fetched, self.checks.after) = (true, self.statuses + 1);
+        if let Some(check) = self.checks.running.take() {
+            self.checks.announce = Some(check);
+        }
+        if fetched {
+            (self.sync.checked, self.sync.failed, self.checks.failures) = (Some(SystemTime::now()), None, 0);
+            self.signed_for_checks();
+            self.rev += 1;
+            // (a periodic check that waited for it is that fetch)
+            if self.checks.want == Some(Check::Periodic) {
+                self.checks.want = None;
+            }
+        }
+    }
+
+    /// A fetch went well: a sign-in that a check of the remote waited for is needed no more
+    /// (the user's own command that waits for one stays).
+    fn signed_for_checks(&mut self) {
+        if self.change.unsigned.as_ref().is_some_and(|unsigned| unsigned.check) {
+            self.change.unsigned = None;
+        }
+    }
+
+    /// The status was read: the first reading of a repository in a visit wants the startup
+    /// check (or, where none is made, announces itself), and the reading after a check
+    /// announces what waits — one asked for after it ended (`serial`, `Checks::after`).
+    fn read_for_checks(&mut self, serial: u64) {
+        let Some(repo) = self.state.repo() else { return };
+        if std::mem::take(&mut self.checks.fresh) && checks_made() {
+            if self.checks.auto && repo.remote.is_some() && !repo.merging {
+                self.want(Check::Startup);
+            } else {
+                self.checks.announce = self.checks.announce.max(Some(Check::Startup));
+            }
+        }
+        if serial >= self.checks.after
+            && let Some(check) = self.checks.announce.take()
+        {
+            self.announce(check);
+        }
+    }
+
+    /// Tell what waits to be pulled, where commits wait (`Effect::GitIncoming`), as `check`
+    /// tells it: not for a periodic one, and for the startup check once per tip of the
+    /// upstream.
+    fn announce(&mut self, check: Check) {
+        let Some(repo) = self.state.repo() else { return };
+        let Some(upstream) = repo.upstream.as_ref().filter(|upstream| upstream.behind > 0) else { return };
+        match check {
+            Check::Periodic => return,
+            Check::Startup if self.checks.announced.as_ref() == Some(&upstream.tip) => return,
+            Check::Startup => self.checks.announced = Some(upstream.tip.clone()),
+            Check::Asked => {}
+        }
+        self.change.tell.push(Effect::GitIncoming { commits: upstream.behind, files: repo.incoming.files().len(), clashes: repo.incoming.clashes(), upstream: upstream.name.clone() });
+    }
+
+    /// While a check runs, what the user asks for that changes the repository (`doing`,
+    /// begun by `run`) waits for it: the check is given up, and this begun once its thread
+    /// has reported (`pump`). It is told as being done from now on, with a number of its
+    /// own (`Host::op`), and with what was expected of the repository for it. Something
+    /// else asked for meanwhile is not done (as with anything that is being done: the core
+    /// says so first, `Host::doing`).
+    fn defer(&mut self, doing: Doing, run: impl FnOnce(&mut Git, &Core) + 'static) {
+        if self.change.deferred.is_some() {
+            return;
+        }
+        self.cancel.store(true, Ordering::Relaxed);
+        self.ops += 1;
+        self.change.op = self.ops;
+        self.change.deferred = Some(Deferred { doing, expect: self.expect.take(), run: Box::new(run) });
+        self.rev += 1;
+    }
+
+    /// Begin what waited for a check (`defer`), now that its thread has reported: as the
+    /// thing it was told as (`Change::same`). What saves all that is typed before it is
+    /// begun saves it again first, as a merge that waited does (something may have been
+    /// typed meanwhile). Where it is not begun after all (that cannot be saved, the
+    /// repository is gone meanwhile), it ends as not done, for whoever waits for its end.
+    fn undefer(&mut self, core: &mut Core, docs: &mut dyn Docs, out: &mut Vec<Effect>) {
+        if self.change.doing.is_some() {
+            return;
+        }
+        let Some(Deferred { doing, expect, run }) = self.change.deferred.take() else { return };
+        let saves = matches!(doing, Doing::Commit | Doing::Merge | Doing::Resolve | Doing::Pull);
+        self.expect = expect;
+        self.change.same = true;
+        if !saves || core.git_save_first(docs, out) {
+            run(self, core);
+        }
+        self.change.same = false;
+        self.expect = None;
+        if self.change.doing.is_none() && self.change.ended != Some(self.change.op) {
+            self.end(Outcome::Failed(doing, Problem::Other(String::new())));
+        }
+        self.rev += 1;
+    }
+
+    /// The checks that come by themselves (`Settings::git_auto_fetch`): every
+    /// `git_fetch_minutes` after the end of the last fetch (doubled after each that failed,
+    /// up to `BACK_OFF_MOST`), and whatever check is wanted, once nothing is in the way —
+    /// with a repository that was read, a remote, and (for one the user did not ask for) no
+    /// merge going on. When the next is due is told (`Effect::WakeAfter`).
+    fn schedule(&mut self, core: &Core, now: Instant, out: &mut Vec<Effect>) {
+        let every = core.stored.git_fetch_every();
+        let wait = every.saturating_mul(1 << self.checks.failures.min(16)).min(every.max(BACK_OFF_MOST));
+        let settled = !self.checks.fresh && self.checks.want.is_none() && self.checks.running.is_none() && !self.change.background;
+        if std::mem::take(&mut self.checks.fetched) || (self.checks.next.is_none() && settled && self.state.repo().is_some()) {
+            self.checks.next = Some(now + wait);
+        }
+        if !self.checks.auto {
+            self.checks.next = None;
+        }
+        if self.checks.next.is_some_and(|next| now >= next) {
+            // (counted again from the end of this one)
+            self.checks.next = None;
+            self.want(Check::Periodic);
+        }
+        if let Some(check) = self.checks.want {
+            // (not by themselves where the last asked for a sign-in: until the user signs
+            // in, or something of theirs at the remote went well)
+            let unsigned = matches!(self.sync.failed, Some(Problem::NeedsAuth { .. }));
+            let can = self.state.repo().is_some_and(|repo| repo.remote.is_some() && (check == Check::Asked || (self.checks.auto && !repo.merging && !unsigned)));
+            if !can {
+                self.checks.want = None;
+                // (a periodic one that cannot be made now, with a remote there: due again
+                // after the wait, and woken for)
+                if check == Check::Periodic && self.checks.auto && self.state.repo().is_some_and(|repo| repo.remote.is_some()) {
+                    self.checks.next = Some(now + wait);
+                }
+            } else if self.free(check) && self.folder.is_some() {
+                self.checks.want = None;
+                self.change.background = true;
+                self.transfer(core, Doing::Fetch, None);
+                if self.change.background {
+                    (self.checks.running, self.sync.checking) = (Some(check), true);
+                    self.rev += 1;
+                }
+            }
+        }
+        if let Some(next) = self.checks.next {
+            out.push(Effect::WakeAfter(next.saturating_duration_since(now)));
+        }
     }
 }
 
@@ -791,6 +1131,11 @@ impl Host for Git {
                 // (the next job starts another)
                 Err(work::Gone) => {
                     self.worker = None;
+                    // (a check that ran ends unseen: what waited for it is begun with the next worker)
+                    if std::mem::take(&mut self.change.background) {
+                        (self.change.doing, self.sync.checking, self.checks.running) = (None, false, None);
+                        self.checks.fetched = true;
+                    }
                     // (what it was doing is not told done: whether it was, the next reading says)
                     // (what was being done ends here, as not done: whoever waits for how it
                     // ended — a tool of the agent — is told that, and nobody takes what
@@ -899,7 +1244,7 @@ impl Host for Git {
         // its session and whatever turn runs there; what it is told was said on the
         // worker's thread, and is what the status lists, up to a bound (`suggest`).
         // (git begins something: a message for the changes before it is wanted no more)
-        if self.change.doing.is_some() {
+        if self.doing().is_some() {
             self.drop_suggestion();
         }
         let mut agent = core.agent.take();
@@ -994,6 +1339,11 @@ impl Host for Git {
         if std::mem::take(&mut self.change.reread) {
             out.extend(core.rescan(docs));
         }
+        // What was asked for while a check ran, once its thread has reported; then the
+        // checks that are due.
+        self.undefer(core, docs, out);
+        self.checks.auto = core.stored.git_auto_fetch && checks_made();
+        self.schedule(core, now, out);
         // (what came of something that changed the repository is told with the frame that takes it in)
         out.append(&mut self.change.tell);
     }
@@ -1021,8 +1371,16 @@ impl Host for Git {
         &self.sync
     }
 
-    // (nothing is checked yet: that comes with the reading of what is incoming)
-    fn check(&mut self, _core: &Core, _announce: bool) {}
+    fn check(&mut self, _core: &Core, announce: bool) {
+        // (begun by the next frame, once nothing is in the way: `schedule`. One that runs
+        // already is the one asked for, and announces as it is asked to.)
+        let check = if announce { Check::Asked } else { Check::Periodic };
+        if self.change.background {
+            self.checks.running = self.checks.running.max(Some(check));
+        } else {
+            self.want(check);
+        }
+    }
 
     fn follow(&mut self, core: &Core, rel: PathBuf) {
         let (Some(folder), true) = (self.folder.clone(), self.state.repo().is_some()) else { return };
@@ -1075,6 +1433,9 @@ impl Host for Git {
     }
 
     fn commit(&mut self, core: &Core, message: String) {
+        if self.change.background {
+            return self.defer(Doing::Commit, move |git, core| git.commit(core, message));
+        }
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         // (what it was decided on, where somebody said: kept for when it is made later,
         // once who makes it is known)
@@ -1089,6 +1450,9 @@ impl Host for Git {
     }
 
     fn identify(&mut self, core: &Core, name: String, email: String) {
+        if self.change.background {
+            return self.defer(Doing::Identity, move |git, core| git.identify(core, name, email));
+        }
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         self.start(Doing::Identity);
         self.rev += 1;
@@ -1099,6 +1463,9 @@ impl Host for Git {
     }
 
     fn init(&mut self, core: &Core) {
+        if self.change.background {
+            return self.defer(Doing::Init, |git, core| git.init(core));
+        }
         // (in a folder that is in a repository there is nothing to make: told by the worker,
         // which looks at the folder as it is then)
         let (Some(folder), None) = (self.folder.clone(), self.change.doing) else { return };
@@ -1111,6 +1478,9 @@ impl Host for Git {
     }
 
     fn set_remote(&mut self, core: &Core, url: String) {
+        if self.change.background {
+            return self.defer(Doing::Remote, move |git, core| git.set_remote(core, url));
+        }
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         self.start(Doing::Remote);
         self.rev += 1;
@@ -1121,10 +1491,16 @@ impl Host for Git {
     }
 
     fn merge(&mut self, core: &Core) {
+        if self.change.background {
+            return self.defer(Doing::Merge, |git, core| git.merge_of(core, None));
+        }
         self.merge_of(core, None);
     }
 
     fn resolve(&mut self, core: &Core, rel: PathBuf, anyway: bool) {
+        if self.change.background {
+            return self.defer(Doing::Resolve, move |git, core| git.resolve(core, rel, anyway));
+        }
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         let expect = self.expect.take();
         self.start(Doing::Resolve);
@@ -1136,6 +1512,9 @@ impl Host for Git {
     }
 
     fn abort_merge(&mut self, core: &Core) {
+        if self.change.background {
+            return self.defer(Doing::Abort, |git, core| git.abort_merge(core));
+        }
         let (Some(folder), true, None) = (self.folder.clone(), self.state.repo().is_some(), self.change.doing) else { return };
         let expect = self.expect.take();
         self.start(Doing::Abort);
@@ -1147,7 +1526,12 @@ impl Host for Git {
     }
 
     fn doing(&self) -> Option<Doing> {
-        self.change.doing
+        // (a check is not told as being done; what waits for one is)
+        match &self.change.deferred {
+            Some(deferred) => Some(deferred.doing),
+            None if self.change.background => None,
+            None => self.change.doing,
+        }
     }
 
     fn fetch(&mut self, core: &Core) {
@@ -1163,6 +1547,9 @@ impl Host for Git {
     }
 
     fn clone_into(&mut self, core: &Core, url: String, dir: PathBuf) {
+        if self.change.background {
+            return self.defer(Doing::Clone, move |git, core| git.clone_into(core, url, dir));
+        }
         if self.change.doing.is_some() {
             return;
         }
