@@ -5,7 +5,7 @@
 //! changed the file shown (`RightView::History`), which asks the core to have that history
 //! read (`Command::GitLog`) and shows it as far as it is.
 use super::*;
-use notes_core::git::{Commit, DiffPair, DiffRow, FileChange, FileDiff, Row, Side, State, Tone};
+use notes_core::git::{Commit, DiffPair, DiffRow, FileChange, FileDiff, IncomingFile, Row, Side, State, Tone};
 
 /// What the git panel holds beside what git tells it: what is typed into it, and the forms
 /// that are open. It stays whatever is read of the repository and whatever the sidebar shows.
@@ -62,6 +62,22 @@ pub(crate) struct GitUi {
     opened: u64,
     /// a repository is asked to be cloned (`App::clone_ui`): what is typed for that
     pub(crate) clone: Option<CloneForm>,
+    /// what waits to be pulled was announced (`Effect::GitIncoming`): said in a notice once
+    /// no dialog is open (`App::incoming_ui`)
+    pub(crate) incoming_due: bool,
+    /// that notice is shown
+    pub(crate) incoming: bool,
+}
+
+/// What the sync chip of the vault bar says (`App::chip`), where it says something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Chip {
+    /// commits wait to be pulled: how many, and whether a file they change is changed here too
+    Behind(usize, bool),
+    /// a check of the remote runs
+    Checking,
+    /// the last check failed: why, and when one last went well
+    Failed(String),
 }
 
 /// What is typed to clone a repository: its address, the name of the folder it goes into
@@ -101,6 +117,8 @@ impl GitUi {
         (self.sign_in, self.sign_in_due, self.abort, self.who, self.remote) = (None, None, false, None, None);
         (self.problem, self.problem_due, self.conflicts, self.conflicts_due, self.conflicts_for) = (None, None, None, false, None);
         self.clone = None;
+        // (what waits is the last vault's: the next one's own check says what waits there)
+        (self.incoming, self.incoming_due) = (false, false);
     }
 
     /// The form a repository is cloned with is opened: it goes where a new vault does.
@@ -704,7 +722,7 @@ impl App {
     }
 
     /// The git scenes of a `--screenshot` run (`--view git`, `git-diff`, `git-diff-split`,
-    /// `git-history`): the sample vault of the run is made a repository with two commits
+    /// `git-history`, and `git-incoming`, `git-notice`: `shot_sync_step`): the sample vault of the run is made a repository with two commits
     /// and changes since, by the app's own commands — one step with each frame that finds
     /// git at rest and the repository read as the step before left it — and then shown.
     /// The picture is taken once this is over (`App::shot`).
@@ -730,36 +748,42 @@ impl App {
                 let _ = fs::write(root.join(rel), text.replace(was, is));
             }
         };
-        match (step, changed) {
-            (0, _) if no_repo => self.run_cmd(Command::GitInit),
-            (1, Some(_)) => self.run_cmd(Command::GitIdentity { name: "Ada Example".into(), email: "ada@example.invalid".into() }),
-            (2, Some(1..)) => self.run_cmd(Command::GitCommit { message: "Add the notes of the vault".into() }),
-            (3, Some(0)) => {
-                edit(NOTE, "in under a second", "in under two seconds");
-                self.rescan();
+        if matches!(view.as_str(), "git-incoming" | "git-notice") {
+            if !self.shot_sync_step(&view, step, &root) {
+                return;
             }
-            (4, Some(1)) => self.run_cmd(Command::GitCommit { message: "Give the pages two seconds to load".into() }),
-            (5, Some(0)) => {
-                edit(NOTE, "calm colors", "calm colours and more white space");
-                edit(NOTE, "- finally test", "- then move the blog over\n- finally test");
-                edit("Ideas.md", "| Lake | planned |", "| Lake | booked |");
-                let _ = fs::write(root.join("Projects/Launch checklist.md"), "# Launch checklist\n\n- [ ] Backup of the old site\n- [ ] Redirects\n");
-                let _ = fs::remove_file(root.join("Archive/2025 review.md"));
-                self.rescan();
-            }
-            (6, Some(4..)) => {
-                match view.as_str() {
-                    "git-history" => (self.right, self.right_view) = (true, RightView::History),
-                    "git" => (self.right, self.right_view) = (true, RightView::Git),
-                    _ => {
-                        (self.right, self.right_view) = (view == "git-diff", RightView::Git);
-                        self.run_cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(view == "git-diff-split")));
-                        self.run_cmd(Command::GitChanges(Some(NOTE.into())));
-                    }
+        } else {
+            match (step, changed) {
+                (0, _) if no_repo => self.run_cmd(Command::GitInit),
+                (1, Some(_)) => self.run_cmd(Command::GitIdentity { name: "Ada Example".into(), email: "ada@example.invalid".into() }),
+                (2, Some(1..)) => self.run_cmd(Command::GitCommit { message: "Add the notes of the vault".into() }),
+                (3, Some(0)) => {
+                    edit(NOTE, "in under a second", "in under two seconds");
+                    self.rescan();
                 }
-                self.shot_git = None;
+                (4, Some(1)) => self.run_cmd(Command::GitCommit { message: "Give the pages two seconds to load".into() }),
+                (5, Some(0)) => {
+                    edit(NOTE, "calm colors", "calm colours and more white space");
+                    edit(NOTE, "- finally test", "- then move the blog over\n- finally test");
+                    edit("Ideas.md", "| Lake | planned |", "| Lake | booked |");
+                    let _ = fs::write(root.join("Projects/Launch checklist.md"), "# Launch checklist\n\n- [ ] Backup of the old site\n- [ ] Redirects\n");
+                    let _ = fs::remove_file(root.join("Archive/2025 review.md"));
+                    self.rescan();
+                }
+                (6, Some(4..)) => {
+                    match view.as_str() {
+                        "git-history" => (self.right, self.right_view) = (true, RightView::History),
+                        "git" => (self.right, self.right_view) = (true, RightView::Git),
+                        _ => {
+                            (self.right, self.right_view) = (view == "git-diff", RightView::Git);
+                            self.run_cmd(Command::SetPref(notes_core::settings::Pref::DiffSplit(view == "git-diff-split")));
+                            self.run_cmd(Command::GitChanges(Some(NOTE.into())));
+                        }
+                    }
+                    self.shot_git = None;
+                }
+                _ => return,
             }
-            _ => return,
         }
         self.shot_git = self.shot_git.take().map(|(view, step, _)| (view, step + 1, Some(root)));
         // (the frames before the picture are counted from the last step)
@@ -768,8 +792,110 @@ impl App {
         }
     }
 
-    /// The page of the settings that is git's: how a diff tab is laid out, and the remotes a sign-in is kept for (by their hosts,
-    /// never what signs in), each with a button that forgets it.
+    /// A step of the git scenes of what waits on the remote (`--view git-incoming`,
+    /// `git-notice`), from the vault made a repository with one commit on: a remote of the
+    /// run's own (a folder beside the vault, `shot_side`) takes it, and a second commit
+    /// that changes two notes and adds a third; then the repository is put back to before
+    /// that second commit — as if somebody else had pushed it —, a commit of the vault's own
+    /// changes one of those notes too (a clash), and the remote is checked, as the user
+    /// checks it. For `git-incoming` a note is changed besides and not committed, and the
+    /// Git panel is shown; for `git-notice` the notice of that check is. Whether the step
+    /// was taken (each waits for the repository read as the one before left it).
+    fn shot_sync_step(&mut self, view: &str, step: u8, root: &Path) -> bool {
+        const NOTE: &str = "Projects/Website relaunch.md";
+        let side = shot_side();
+        let state = self.core.git.as_ref().map(|git| git.state());
+        let repo = state.and_then(State::repo);
+        let changed = repo.map(|repo| repo.changes.files().len());
+        let apart = repo.and_then(|repo| repo.upstream.as_ref()).map(|upstream| (upstream.ahead, upstream.behind));
+        let remote = repo.is_some_and(|repo| repo.remote.is_some());
+        let edit = |rel: &str, was: &str, is: &str| {
+            if let Ok(text) = fs::read_to_string(root.join(rel)) {
+                let _ = fs::write(root.join(rel), text.replace(was, is));
+            }
+        };
+        match step {
+            0 if matches!(state, Some(State::NoRepo)) => self.run_cmd(Command::GitInit),
+            1 if changed.is_some() => self.run_cmd(Command::GitIdentity { name: "Ada Example".into(), email: "ada@example.invalid".into() }),
+            2 if changed.is_some_and(|n| n > 0) => self.run_cmd(Command::GitCommit { message: "Add the notes of the vault".into() }),
+            // the remote: an empty repository without files, made here, and known to the
+            // vault's (the app sets no remote that is a folder: written as git writes it)
+            3 if changed == Some(0) => {
+                let bare = side.join("remote.git");
+                for dir in ["objects/info", "objects/pack", "refs/heads", "refs/tags"] {
+                    let _ = fs::create_dir_all(bare.join(dir));
+                }
+                let _ = fs::write(bare.join("HEAD"), "ref: refs/heads/main\n");
+                let _ = fs::write(bare.join("config"), "[core]\n\trepositoryformatversion = 0\n\tbare = true\n");
+                let url = bare.to_string_lossy().replace('\\', "/");
+                let config = root.join(".git/config");
+                let text = fs::read_to_string(&config).unwrap_or_default();
+                let _ = fs::write(&config, format!("{text}[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"));
+                self.git_refresh();
+            }
+            4 if remote && apart.is_none() => self.run_cmd(Command::GitPush),
+            // what the repository is before the commit that is "somebody else's" is put aside
+            5 if apart == Some((0, 0)) && changed == Some(0) => {
+                let _ = copy_tree(&root.join(".git"), &side.join("before.git"));
+                edit(NOTE, "in under a second", "in under two seconds");
+                edit("Ideas.md", "| Lake | planned |", "| Lake | booked |");
+                let _ = fs::write(root.join("Projects/Launch checklist.md"), "# Launch checklist\n\n- [ ] Backup of the old site\n- [ ] Redirects\n");
+                self.rescan();
+            }
+            6 if changed.is_some_and(|n| n >= 3) => self.run_cmd(Command::GitCommit { message: "Give the pages two seconds to load".into() }),
+            7 if changed == Some(0) && apart == Some((1, 0)) => self.run_cmd(Command::GitPush),
+            // the repository as it was before that commit, and the files with it; and a
+            // change of the vault's own to one of the notes that commit changed
+            8 if apart == Some((0, 0)) => {
+                let back = fs::rename(root.join(".git"), side.join("pushed.git")).and_then(|()| fs::rename(side.join("before.git"), root.join(".git")));
+                if back.is_err() {
+                    // (no picture of this scene, then: the vault as it is)
+                    self.shot_git = None;
+                    return false;
+                }
+                edit(NOTE, "in under two seconds", "in under a second");
+                edit("Ideas.md", "| Lake | booked |", "| Lake | planned |");
+                let _ = fs::remove_file(root.join("Projects/Launch checklist.md"));
+                edit(NOTE, "calm colors", "calm colours and more white space");
+                self.rescan();
+                self.git_refresh();
+            }
+            9 if changed == Some(1) && apart == Some((0, 0)) => self.run_cmd(Command::GitCommit { message: "Say more of the design".into() }),
+            10 if changed == Some(0) && apart == Some((1, 0)) => {
+                if view == "git-incoming" {
+                    if let Ok(text) = fs::read_to_string(root.join("Goals.md")) {
+                        let _ = fs::write(root.join("Goals.md"), format!("{text}- Learn to sail\n"));
+                    }
+                    self.rescan();
+                }
+                self.run_cmd(Command::GitCheck);
+            }
+            11 if apart == Some((1, 1)) && !self.core.git_sync().checking && (view != "git-incoming" || changed == Some(1)) => {
+                if view == "git-incoming" {
+                    (self.right, self.right_view) = (true, RightView::Git);
+                    (self.git_ui.incoming, self.git_ui.incoming_due) = (false, false);
+                }
+                // (what the commits of the setting up came to is nothing to show)
+                self.git_ui.note = None;
+                self.shot_git = None;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The repository is read again now (what changed in it is nothing the vault's folder
+    /// tells of: its settings, the repository put back).
+    fn git_refresh(&mut self) {
+        if let Some(mut git) = self.core.git.take() {
+            git.refresh(&self.core);
+            self.core.git = Some(git);
+        }
+    }
+
+    /// The page of the settings that is git's: how a diff tab is laid out, whether and how
+    /// often the remote is checked by itself, and the remotes a sign-in is kept for (by their
+    /// hosts, never what signs in), each with a button that forgets it.
     pub(crate) fn git_settings_ui(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
         use notes_core::settings::Pref;
         let tr = crate::i18n::tr;
@@ -788,6 +914,26 @@ impl App {
             ui.separator();
             ui.add_space(6.0);
         }
+        // the checks of the remote that come by themselves, and how far apart
+        let mut auto = stored.git_auto_fetch;
+        if ui.checkbox(&mut auto, RichText::new(tr("Check the remote in the background")).size(14.5)).changed() {
+            acts.push(Act::Cmd(Command::SetPref(Pref::GitAutoFetch(auto))));
+        }
+        ui.add(egui::Label::new(RichText::new(tr("The app fetches from the vault's remote now and then by itself, without a dialog, to show what a pull would bring.")).size(12.5).color(p.muted)).wrap());
+        ui.add_space(6.0);
+        ui.add_enabled_ui(stored.git_auto_fetch, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Minutes between checks")).size(14.5));
+                let mut minutes = stored.git_fetch_minutes;
+                if ui.add(egui::DragValue::new(&mut minutes).range(1..=notes_core::settings::FETCH_MINUTES_MAX)).changed() {
+                    acts.push(Act::Cmd(Command::SetPref(Pref::GitFetchMinutes(minutes))));
+                }
+            });
+            ui.add(egui::Label::new(RichText::new(tr("After a check that failed, the next one waits longer, up to an hour.")).size(12.5).color(p.muted)).wrap());
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
         ui.label(RichText::new(tr("Stored sign-ins")).size(14.5));
         ui.add(egui::Label::new(RichText::new(tr("The remotes a user name and a password or token are kept for, in the system's password store. Forget one, and the remote asks again.")).size(12.5).color(p.muted)).wrap());
         ui.add_space(4.0);
@@ -994,9 +1140,42 @@ impl App {
         form.abort |= abort;
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing.y = 0.0;
+        // Below the changed files, what a pull would bring: first what is changed here too,
+        // then the rest — each group with its title, where it has files.
+        let (clashing, coming): (Vec<&IncomingFile>, Vec<&IncomingFile>) = repo.incoming.files().iter().partition(|file| file.clash);
+        let groups = [("Changed here and on the remote", clashing), ("Incoming", coming)];
+        let local = repo.changes.rows();
+        let more: usize = groups.iter().filter(|(_, files)| !files.is_empty()).map(|(_, files)| files.len() + 1).sum();
         // only the rows in sight are laid out: the list may be a long one
-        egui::ScrollArea::vertical().id_salt("git").auto_shrink(false).show_rows(ui, ROW, repo.changes.rows(), |ui, rows| {
-            for row in rows.filter_map(|k| repo.changes.row(k)) {
+        egui::ScrollArea::vertical().id_salt("git").auto_shrink(false).show_rows(ui, ROW, local + more, |ui, rows| {
+            for k in rows {
+                let Some(row) = repo.changes.row(k) else {
+                    let mut k = k - local;
+                    for (title, files) in groups.iter().filter(|(_, files)| !files.is_empty()) {
+                        match k {
+                            0 => group_row(ui, tr(title), files.len(), p),
+                            _ if k <= files.len() => {
+                                let file = files[k - 1];
+                                let r = incoming_row(ui, file, p);
+                                // (a file the remote added is not in the vault yet, one deleted here no
+                                // longer is: nothing to open)
+                                let vault = &self.core.vault;
+                                let here = vault.note(&file.rel).is_some() || vault.files.binary_search(&file.rel).is_ok();
+                                if file.kind == notes_core::git::Coming::Added {
+                                    r.on_hover_text(tr("Not in the vault yet: a pull brings it."));
+                                } else if here && r.clicked() {
+                                    acts.push(Act::Open(file.rel.clone(), ui.input(|i| i.modifiers.command)));
+                                }
+                            }
+                            _ => {
+                                k -= files.len() + 1;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    continue;
+                };
                 match row {
                     Row::Group { title, count } => group_row(ui, crate::i18n::tr(title), count, p),
                     Row::File { change, .. } => {
@@ -1014,6 +1193,181 @@ impl App {
             }
         });
     }
+}
+
+/// The folder of a screenshot run that its git scenes of what waits on the remote keep
+/// their remote in, and what they put aside (`App::shot_sync_step`): gone with the run.
+pub(crate) fn shot_side() -> PathBuf {
+    std::env::temp_dir().join(format!("nv-shot-git-{}", std::process::id()))
+}
+
+/// The folder `from` and all in it, copied to `to` (which is made).
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        } else {
+            fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The colour of what waits to be pulled, as the chip, the status bar and the dot on the
+/// Git icon show it: blue, red where a file it changes is changed here too (`Pal::mark`).
+pub(crate) fn behind_colour(clash: bool, p: &Pal) -> Color32 {
+    p.mark(if clash { notes_core::git::Mark::Clash } else { notes_core::git::Mark::Incoming })
+}
+
+impl App {
+    /// What the sync chip of the vault bar says, where it says something: how many commits
+    /// wait to be pulled — whatever else there is to say —, else that a check of the remote
+    /// runs, else that the last one failed. Nothing where there is no repository, nothing
+    /// waits and the last check (if any) went well.
+    pub(crate) fn chip(&self) -> Option<Chip> {
+        let repo = self.core.git.as_ref()?.state().repo()?;
+        let sync = self.core.git_sync();
+        match repo.upstream.as_ref().map_or(0, |upstream| upstream.behind) {
+            0 if sync.checking => Some(Chip::Checking),
+            0 => sync.failed.is_some().then(|| Chip::Failed(sync.said(SystemTime::now()).join("\n"))),
+            behind => Some(Chip::Behind(behind, repo.incoming.clashes() > 0)),
+        }
+    }
+
+    /// How wide the sync chip is (none: it is not shown), for what stands beside it.
+    pub(crate) fn chip_width(&self, ui: &egui::Ui) -> f32 {
+        match self.chip() {
+            Some(Chip::Behind(n, _)) => ui.painter().layout_no_wrap(format!("↓{n}"), FontId::proportional(12.5), Color32::WHITE).size().x + 12.0,
+            Some(_) => 22.0,
+            None => 0.0,
+        }
+    }
+
+    /// The sync chip of the vault bar: what waits to be pulled (`↓3`, in blue — red where a
+    /// file it changes is changed here too), a dim sign while the remote is checked, a dim
+    /// `!` where the last check failed (why, on hover). A click opens a small menu: pull,
+    /// show the changes, check now. Not drawn where there is nothing to say.
+    pub(crate) fn sync_chip(&self, ui: &mut egui::Ui, p: &Pal, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        let Some(chip) = self.chip() else { return };
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(self.chip_width(ui), 22.0), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 5.0, p.hover);
+        }
+        let repo = self.core.git.as_ref().and_then(|git| git.state().repo());
+        let tip = match &chip {
+            Chip::Behind(n, clash) => {
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("↓{n}"), FontId::proportional(12.5), behind_colour(*clash, p));
+                let upstream = repo.and_then(|repo| repo.upstream.as_ref()).map_or("", |upstream| upstream.name.as_str());
+                let (head, more) = notes_core::git::incoming_said(*n, repo.map_or(0, |repo| repo.incoming.files().len()), repo.map_or(0, |repo| repo.incoming.clashes()), upstream);
+                format!("{head}\n{more}")
+            }
+            Chip::Checking => {
+                icons::draw(ui.painter(), r, "sync", p.faint);
+                tr("Checking the remote…").to_string()
+            }
+            Chip::Failed(why) => {
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", FontId::proportional(13.0), p.faint);
+                why.clone()
+            }
+        };
+        let resp = resp.on_hover_text(tip);
+        let idle = self.core.git_doing().is_none();
+        let can_pull = repo.is_some_and(|repo| repo.to_pull());
+        egui::Popup::menu(&resp).show(|ui| {
+            let pull = ui.add_enabled(idle && can_pull, egui::Button::new(tr("Pull")));
+            if pull.on_disabled_hover_text(tr(if can_pull { "Something else is being done with the repository. Try again when it is finished." } else { "Commit your changes before you pull." })).clicked() {
+                acts.push(Act::Cmd(Command::GitPull));
+            }
+            if ui.button(tr("Show changes")).clicked() {
+                acts.push(Act::RightView(RightView::Git));
+            }
+            if ui.add_enabled(idle && chip != Chip::Checking, egui::Button::new(tr("Check now"))).clicked() {
+                acts.push(Act::Cmd(Command::GitCheck));
+            }
+        });
+    }
+
+    /// The notice of what waits to be pulled (`Effect::GitIncoming`: after the first check
+    /// of a visit of the vault, and after one the user asked for): a card at the top right
+    /// of the note area, which stays until it is answered or closed — and is not modal.
+    /// It waits for a dialog that is open, as git's dialogs do (`git_may_ask`), and is not
+    /// drawn over the settings. Pull is the pull of the palette, with all it says; where a
+    /// pull cannot begin, what to do first is said in its place. It closes by itself once
+    /// nothing waits any more (pulled elsewhere), and with the vault (`GitUi::another_vault`).
+    pub(crate) fn incoming_ui(&mut self, ctx: &egui::Context, main: Rect, p: &Pal, acts: &mut Vec<Act>) {
+        let tr = crate::i18n::tr;
+        let repo = self.core.git.as_ref().and_then(|git| git.state().repo());
+        let Some((repo, upstream)) = repo.and_then(|repo| Some((repo, repo.upstream.as_ref().filter(|upstream| upstream.behind > 0)?))) else {
+            (self.git_ui.incoming, self.git_ui.incoming_due) = (false, false);
+            return;
+        };
+        if self.git_ui.incoming_due && self.git_may_ask() {
+            (self.git_ui.incoming, self.git_ui.incoming_due) = (true, false);
+        }
+        // (kept, not drawn, while a dialog is open: back when it is closed)
+        if !self.git_ui.incoming || !self.git_may_ask() {
+            return;
+        }
+        let clashes = repo.incoming.clashes();
+        let (head, more) = notes_core::git::incoming_said(upstream.behind, repo.incoming.files().len(), clashes, &upstream.name);
+        let (can_pull, idle) = (repo.to_pull(), self.core.git_doing().is_none());
+        let mut over = false;
+        // (below the row of a pane's buttons and its path, at the right)
+        egui::Area::new(Id::unique("git incoming")).pivot(Align2::RIGHT_TOP).fixed_pos(main.right_top() + Vec2::new(-16.0, 52.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+            egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(8.0).inner_margin(egui::Margin { left: 14, right: 8, top: 10, bottom: 12 }).show(ui, |ui| {
+                ui.set_width(330.0);
+                ui.horizontal(|ui| {
+                    ui.label(bold(RichText::new("↓").size(16.0).color(behind_colour(clashes > 0, p))));
+                    ui.label(bold(RichText::new(&head).size(14.5)));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        over |= icon_btn(ui, "close", tr("Close"), false, p);
+                    });
+                });
+                ui.label(RichText::new(&more).size(12.5).color(p.muted));
+                ui.add_space(8.0);
+                if !can_pull {
+                    ui.label(RichText::new(tr("Commit your changes before you pull.")).size(12.5).color(p.muted));
+                    ui.add_space(4.0);
+                }
+                ui.horizontal(|ui| {
+                    if can_pull && ui.add_enabled(idle, egui::Button::new(RichText::new(tr("Pull")).color(Color32::WHITE)).fill(p.accent)).clicked() {
+                        acts.push(Act::Cmd(Command::GitPull));
+                        over = true;
+                    }
+                    if ui.button(tr("Show changes")).clicked() {
+                        acts.push(Act::RightView(RightView::Git));
+                        over = true;
+                    }
+                });
+            });
+        });
+        if over {
+            self.git_ui.incoming = false;
+        }
+    }
+}
+
+/// A file a pull would change, below the groups of changed files: `↕` and its name in red
+/// where it is changed here too, else `↓` in blue; its folder after it, muted, and what
+/// the pull does to it at the right (`Coming::letter`).
+fn incoming_row(ui: &mut egui::Ui, file: &IncomingFile, p: &Pal) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 6.0, p.hover.gamma_multiply(0.6));
+    }
+    let painter = ui.painter().with_clip_rect(r);
+    let colour = behind_colour(file.clash, p);
+    painter.text(Pos2::new(r.left() + 10.0, r.center().y), Align2::CENTER_CENTER, if file.clash { "↕" } else { "↓" }, FontId::proportional(14.0), colour);
+    let name = file.rel.file_name().unwrap_or_default().to_string_lossy();
+    let name = painter.text(Pos2::new(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), colour);
+    if let Some(folder) = file.rel.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+        painter.text(Pos2::new(name.right() + 8.0, r.center().y), Align2::LEFT_CENTER, notes_core::paths::rel_str(folder), FontId::proportional(12.0), p.faint);
+    }
+    painter.text(Pos2::new(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, file.kind.letter(), FontId::monospace(12.0), p.faint);
+    resp
 }
 
 /// The title of a group of changed files, with how many it has.

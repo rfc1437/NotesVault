@@ -18,6 +18,9 @@ pub struct Pal {
     pub modified: Color32,
     pub deleted: Color32,
     pub conflict: Color32,
+    /// what a pull would bring to a file that is not changed here (`Pal::mark`): readable
+    /// as the colours of git's changes are
+    pub incoming: Color32,
 }
 
 impl Pal {
@@ -39,6 +42,19 @@ impl Pal {
             Kind::Modified | Kind::Renamed => self.modified,
             Kind::Deleted => self.deleted,
             Kind::Conflicted => self.conflict,
+        }
+    }
+
+    /// The colour a file name is drawn in by what git knows of it (`Mark`), in the file
+    /// tree and the bookmarks: a change here as its kind, what is incoming in blue, and
+    /// what is incoming and changed here too in red (`deleted`'s, which no name in a list
+    /// of the vault's files has otherwise: a deleted file is not listed there).
+    pub fn mark(&self, mark: notes_core::git::Mark) -> Color32 {
+        use notes_core::git::Mark;
+        match mark {
+            Mark::Local(kind) => self.git(kind),
+            Mark::Incoming => self.incoming,
+            Mark::Clash => self.deleted,
         }
     }
 }
@@ -71,10 +87,10 @@ pub fn pal(dark: bool) -> Pal {
         (_, true) => [0x1e1e1e, 0x262626, 0x363636, 0x363636, 0xdadada, 0xa3a3a3, 0x666666, 0x9b87f5, 0x2a2a2a],
         (_, false) => [0xffffff, 0xf6f6f6, 0xe0e0e0, 0xe9e9e9, 0x222222, 0x5c5c5c, 0xababab, 0x705dcf, 0xf3f3f3],
     };
-    // added, modified, deleted, conflict: one set for the dark themes and one for the light
+    // added, modified, deleted, conflict, incoming: one set for the dark themes and one for the light
     // ones, each readable on all of their backgrounds (`tests::the_git_colours_are_readable`)
-    let g: [u32; 4] = if dark { [0x7ee0a1, 0xf0c674, 0xff9a90, 0xf49ac1] } else { [0x116329, 0x7d4e00, 0xb3261e, 0x99286e] };
-    Pal { bg: c(v[0]), side: c(v[1]), border: c(v[2]), hover: c(v[3]), text: c(v[4]), muted: c(v[5]), faint: c(v[6]), accent: accent.unwrap_or(c(v[7])), code_bg: c(v[8]), added: c(g[0]), modified: c(g[1]), deleted: c(g[2]), conflict: c(g[3]) }
+    let g: [u32; 5] = if dark { [0x7ee0a1, 0xf0c674, 0xff9a90, 0xf49ac1, 0x6cb6ff] } else { [0x116329, 0x7d4e00, 0xb3261e, 0x99286e, 0x0a5fb4] };
+    Pal { bg: c(v[0]), side: c(v[1]), border: c(v[2]), hover: c(v[3]), text: c(v[4]), muted: c(v[5]), faint: c(v[6]), accent: accent.unwrap_or(c(v[7])), code_bg: c(v[8]), added: c(g[0]), modified: c(g[1]), deleted: c(g[2]), conflict: c(g[3]), incoming: c(g[4]) }
 }
 
 pub fn bold(r: RichText) -> RichText {
@@ -867,7 +883,7 @@ mod tests {
             set_theme(theme, None);
             for dark in [true, false] {
                 let p = pal(dark);
-                for (name, colour) in [("added", p.added), ("modified", p.modified), ("deleted", p.deleted), ("conflict", p.conflict)] {
+                for (name, colour) in [("added", p.added), ("modified", p.modified), ("deleted", p.deleted), ("conflict", p.conflict), ("incoming", p.incoming)] {
                     // (and on the tint behind a line of a comparison that is of its side)
                     for (on, least) in [(p.bg, 4.5), (p.side, 4.5), (p.hover, 3.0), (p.tint(colour), 4.5)] {
                         assert!(contrast(colour, on) >= least, "{name} in {title} ({}): {:.1}", if dark { "dark" } else { "light" }, contrast(colour, on));

@@ -966,7 +966,8 @@ impl App {
             }
             "newtab" => self.run_cmd(Command::NewTab),
             // git: the vault is made a repository over the next frames (`App::shot_git`)
-            "git" | "git-diff" | "git-diff-split" | "git-history" => self.shot_git = Some((view.to_string(), 0, None)),
+            // (and, for what waits on the remote, given a remote of the run's own that is ahead)
+            "git" | "git-diff" | "git-diff-split" | "git-history" | "git-incoming" | "git-notice" => self.shot_git = Some((view.to_string(), 0, None)),
             // (the sign-ins a remote would have asked for: no remote is spoken to for a picture)
             "settings-git" => {
                 self.core.stored.git_signins = [("github.com".to_string(), false), ("git.example.org".to_string(), true)].into();
@@ -1618,7 +1619,6 @@ impl App {
         let tree = self.core.vault.tree();
         let Some(held) = tree.get(folder) else { return };
         // (none where the vault is in no repository: every name as it always was)
-        let changes = self.core.git_changes();
         for f in &held.folders {
             let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if let Some((rel, buf)) = &self.renaming
@@ -1627,8 +1627,9 @@ impl App {
                     continue;
                 }
             let open = !self.core.ws.collapsed.contains(f);
-            // a folder with changes below it, open or not: as a changed file
-            let git = changes.filter(|c| c.within(f)).map(|_| p.modified);
+            // a folder with changes below it, open or not: as a changed file (or one that
+            // clashes, or is incoming, by what is below it: `Repo::mark_within`)
+            let git = self.core.git_mark_within(f).map(|mark| p.mark(mark));
             let r = tree_row(ui, &TreeRow { depth, label: &name, badge: "", folder: Some(open), selected: false, git }, p);
             if self.reveal.as_ref() == Some(f) {
                 r.scroll_to_me(Some(Align::Center));
@@ -1686,7 +1687,7 @@ impl App {
                     continue;
                 }
             let sel = cur.as_ref() == Some(rel);
-            let git = changes.and_then(|c| c.kind(rel)).map(|kind| p.git(kind));
+            let git = self.core.git_mark(rel).map(|mark| p.mark(mark));
             let r = tree_row(ui, &TreeRow { depth, label: name, badge, folder: None, selected: sel, git }, p);
             if self.reveal.as_ref() == Some(rel) {
                 r.scroll_to_me(Some(Align::Center));
@@ -2378,6 +2379,7 @@ fn main() -> eframe::Result {
     );
     if let Some(d) = made {
         let _ = fs::remove_dir_all(d);
+        let _ = fs::remove_dir_all(git::shot_side());
     }
     ran
 }

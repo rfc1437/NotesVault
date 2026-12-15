@@ -334,6 +334,9 @@ mod restore_binding;
 #[cfg(unix)]
 // what git tells of the vault, in the file tree
 mod git_tree;
+// what waits on the remote: the colours of the file tree, the sync chip, the notice (not
+// Unix alone, unlike `git_tree`)
+mod git_sync;
 #[test]
 fn audit_desktop_restore_press_release() {
     let (v,mut app)=Vault::open("audit-swap-on-click",&[("A.md",b"original")]);

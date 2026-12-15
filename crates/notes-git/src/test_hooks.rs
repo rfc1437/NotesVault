@@ -159,11 +159,22 @@ pub(crate) fn fetched(repo: &Repository, at: git2::Oid) {
 /// commit was fetched that the branch does not have: the commit checked out, with the file
 /// at `rel` holding `text`.
 pub fn upstream_with(dir: &Path, rel: &str, text: &str) {
+    upstream_of(dir, &[(rel, Some(text))]);
+}
+
+/// As `upstream_with`, with the commit changing all of `files`: each the path of a file,
+/// and what it holds then (none: it is deleted).
+pub fn upstream_of(dir: &Path, files: &[(&str, Option<&str>)]) {
     own_settings();
     let repo = Repository::open(dir).unwrap();
     let parent = repo.head().unwrap().peel_to_commit().unwrap();
     let mut tree = git2::build::TreeUpdateBuilder::new();
-    tree.upsert(rel, repo.blob(text.as_bytes()).unwrap(), git2::FileMode::Blob);
+    for (rel, text) in files {
+        match text {
+            Some(text) => tree.upsert(*rel, repo.blob(text.as_bytes()).unwrap(), git2::FileMode::Blob),
+            None => tree.remove(*rel),
+        };
+    }
     let tree = repo.find_tree(tree.create_updated(&repo, &parent.tree().unwrap()).unwrap()).unwrap();
     fetched(&repo, repo.commit(None, &at(0), &at(0), "theirs", &tree, &[&parent]).unwrap());
 }

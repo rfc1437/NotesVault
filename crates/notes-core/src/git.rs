@@ -64,14 +64,7 @@ impl State {
                 if let Some(Upstream { name, ahead, behind, .. }) = &repo.upstream {
                     lines.push((Tone::Muted, format!("{name}  ↑{ahead} ↓{behind}")));
                 }
-                // (a check that failed is said before when one last went well: the ↓ above
-                // is as of that)
-                if let Some(problem) = &sync.failed {
-                    lines.push((Tone::Muted, format!("{} {}", tr("The remote could not be checked:"), problem.text())));
-                }
-                if let Some(checked) = sync.checked {
-                    lines.push((Tone::Muted, checked_ago(checked, now)));
-                }
+                lines.extend(sync.said(now).into_iter().map(|line| (Tone::Muted, line)));
                 if repo.merging {
                     lines.push(said(Tone::Warn, tr("A merge is in progress.")));
                 }
@@ -129,6 +122,36 @@ pub struct Sync {
     pub checked: Option<SystemTime>,
     /// why the last check failed; none: it did not (or there was none)
     pub failed: Option<Problem>,
+}
+
+impl Sync {
+    /// What is said of the checks, line by line, in the language of the interface, as of
+    /// `now`: why the last failed, and when one last went well — a check that failed is
+    /// said first: what is known of the remote is as of the one that went well.
+    pub fn said(&self, now: SystemTime) -> Vec<String> {
+        use crate::i18n::tr;
+        let mut lines = vec![];
+        if let Some(problem) = &self.failed {
+            lines.push(format!("{} {}", tr("The remote could not be checked:"), problem.text()));
+        }
+        if let Some(checked) = self.checked {
+            lines.push(checked_ago(checked, now));
+        }
+        lines
+    }
+}
+
+/// What the notice of what waits to be pulled says (`Effect::GitIncoming`), in the
+/// language of the interface: how many commits wait on the branch `upstream`, and under it
+/// how many files of the vault they change, and how many of those are changed here too.
+pub fn incoming_said(commits: usize, files: usize, clashes: usize, upstream: &str) -> (String, String) {
+    use crate::i18n::{fill, tr};
+    let head = if commits == 1 { fill(tr("1 new commit on {}"), &[upstream]) } else { fill(tr("{} new commits on {}"), &[&commits.to_string(), upstream]) };
+    let mut more = if files == 1 { tr("1 file").to_string() } else { fill(tr("{} files"), &[&files.to_string()]) };
+    if clashes > 0 {
+        more = format!("{more} · {}", fill(tr("{} also changed here"), &[&clashes.to_string()]));
+    }
+    (head, more)
 }
 
 /// What became of a file of the vault, in what a pull would bring (`IncomingFile`).
@@ -2118,6 +2141,16 @@ mod tests {
         crate::i18n::set_lang(1);
         assert_eq!(said(ago(150), None)[2], "Muted Vor 2 Min. geprüft");
         crate::i18n::set_lang(0);
+    }
+
+    /// The notice of what waits says how many commits wait on which branch, and how many
+    /// files of the vault they change — of those, how many are changed here too.
+    #[test]
+    fn what_waits_is_said_in_a_headline_and_a_line_under_it() {
+        let said = |commits, files, clashes| incoming_said(commits, files, clashes, "origin/main");
+        assert_eq!(said(1, 1, 0), ("1 new commit on origin/main".to_string(), "1 file".to_string()));
+        assert_eq!(said(3, 5, 1), ("3 new commits on origin/main".to_string(), "5 files · 1 also changed here".to_string()));
+        assert_eq!(said(2, 0, 0).1, "0 files");
     }
 
     /// The agent is told which files a pull would bring, and which of them are changed

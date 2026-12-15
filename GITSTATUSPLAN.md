@@ -224,6 +224,11 @@ The core of steps 1–2 does the work; this step bridges and draws it.
   sets). Nothing in `notes-ios` was changed by step 2; its tests see no check (the
   checks that come by themselves are off in every test that does not turn them on,
   `notes_git::test_hooks::CHECKS`).
+- Step 3 changed nothing in `notes-ios`. What the window says is made in the core where the
+  Swift side can say the same: `notes_core::git::incoming_said` (the notice's headline and
+  the line under it, with their German) and `Sync::said` (why the last check failed, when
+  one last went well: the hover of the window's `!`). Bridge these two rather than writing
+  the texts again in Swift; `Pal::incoming` (`#6cb6ff` dark, `#0a5fb4` light) is the blue.
 - Whatever later steps add to `notes-ios` in the same smallest way (new `Command`, `Effect`
   or `Pref` variants, new fields the bridge copies) is listed here by the step that adds it.
 

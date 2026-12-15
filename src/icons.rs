@@ -172,6 +172,17 @@ pub fn draw(painter: &Painter, r: Rect, name: &str, c: Color32) {
             line(&[(0.0, -6.0), (0.0, 6.0)]);
             line(&[(-6.0, 0.0), (6.0, 0.0)]);
         }
+        "sync" => {
+            // two arrows that go round
+            for (from, to) in [(-160.0_f32, -25.0_f32), (20.0, 155.0)] {
+                painter.add(Shape::Path(PathShape::line(arc(o, 6.0, from, to), s)));
+                let at = to.to_radians();
+                let end = o + vec2(6.0 * at.cos(), 6.0 * at.sin());
+                // (the head points the way the arc goes)
+                let (along, side) = (vec2(-at.sin(), at.cos()) * 3.0, vec2(at.cos(), at.sin()) * 3.0);
+                painter.add(Shape::line(vec![end - along + side, end, end - along - side], s));
+            }
+        }
         "history" => {
             // a clock
             painter.circle_stroke(o, 7.0, s);

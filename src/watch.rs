@@ -174,8 +174,9 @@ impl App {
                 // (shown once no other dialog is: `problem_ui`. The last one there was.)
                 Effect::GitProblem { title, detail } => self.git_ui.problem_due = Some((title, detail)),
                 Effect::GitConflicts => self.git_ui.conflicts_due = true,
-                // (what waits to be pulled is not shown in a notice yet: the Git panel tells it)
-                Effect::GitIncoming { .. } => {}
+                // (what waits to be pulled: said in a notice once no other dialog is,
+                // `incoming_ui` — with what is known of the repository then)
+                Effect::GitIncoming { .. } => self.git_ui.incoming_due = true,
                 Effect::SettingsError(msg) => {
                     self.settings_told = Some(msg.clone());
                     self.error = Some((msg, None));

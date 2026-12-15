@@ -247,14 +247,18 @@ impl eframe::App for App {
                         // the running version, so a user can tell at a glance what they have
                         let version = format!("v{}", env!("CARGO_PKG_VERSION"));
                         let version_w = ui.painter().layout_no_wrap(version.clone(), FontId::proportional(12.0), p.faint).size().x;
-                        // the switcher leaves room for the gear, the version and the gaps between
-                        self.vault_switcher(ui, &p, &mut acts, 28.0 + version_w + 24.0);
+                        // the switcher leaves room for the gear, the version, the sync chip and the gaps between
+                        let chip_w = self.chip_width(ui);
+                        self.vault_switcher(ui, &p, &mut acts, 28.0 + version_w + 24.0 + if chip_w > 0.0 { chip_w + 6.0 } else { 0.0 });
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if icon_btn(ui, "gear", crate::i18n::tr("Settings"), false, &p) {
                                 acts.push(Act::Settings);
                             }
                             ui.add_space(4.0);
                             ui.label(RichText::new(version).size(12.0).color(p.faint)).on_hover_text(format!("{APP_TITLE} {}", env!("CARGO_PKG_VERSION")));
+                            // what waits on the remote, left of the version (`App::sync_chip`)
+                            ui.add_space(2.0);
+                            self.sync_chip(ui, &p, &mut acts);
                         });
                     });
                 });
@@ -299,7 +303,6 @@ impl eframe::App for App {
                     LeftView::Bookmarks => {
                         let cur = self.current();
                         let marks: Vec<PathBuf> = self.core.marks();
-                        let changes = self.core.git_changes();
                         if marks.is_empty() {
                             ui.add_space(6.0);
                             ui.label(RichText::new(crate::i18n::tr("No bookmarks yet. Use ⋯ at the top right of a note to add one.")).color(p.faint));
@@ -307,7 +310,7 @@ impl eframe::App for App {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         for rel in marks {
                             let name = rel.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                            let git = changes.and_then(|c| c.kind(&rel)).map(|kind| p.git(kind));
+                            let git = self.core.git_mark(&rel).map(|mark| p.mark(mark));
                             let r = tree_row(ui, &TreeRow { depth: 0, label: &name, badge: "", folder: None, selected: cur.as_ref() == Some(&rel), git }, &p);
                             if r.clicked() {
                                 acts.push(Act::Open(rel.clone(), ui.input(|i| i.modifiers.command)));
@@ -367,8 +370,17 @@ impl eframe::App for App {
         if self.right {
             egui::Panel::right("right").default_size(280.0).size_range(180.0..=520.0).frame(egui::Frame::new().fill(p.side).inner_margin(10.0)).show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    // (the Git icon carries a dot where commits wait to be pulled, in the chip's colour)
+                    let waits = match self.chip() {
+                        Some(git::Chip::Behind(_, clash)) => Some(git::behind_colour(clash, &p)),
+                        _ => None,
+                    };
                     for (v, icon, tip) in [(RightView::Backlinks, "backlinks", "Backlinks"), (RightView::Outgoing, "outgoing", "Outgoing links"), (RightView::Tags, "tags", "Tags"), (RightView::Outline, "outline", "Outline"), (RightView::Agent, "agent", "Agent"), (RightView::Git, "git", "Git"), (RightView::History, "history", "History")] {
-                        if icon_btn(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p) {
+                        let r = icon_resp(ui, icon, crate::i18n::tr(tip), self.right_view == v, &p);
+                        if let Some(colour) = waits.filter(|_| v == RightView::Git) {
+                            ui.painter().circle_filled(r.rect.right_top() + Vec2::new(-6.0, 6.0), 3.5, colour);
+                        }
+                        if r.clicked() {
                             self.right_view = v;
                         }
                     }
@@ -479,6 +491,8 @@ impl eframe::App for App {
             .response
             .rect;
         self.popouts_ui(&ctx, &p);
+        // what waits to be pulled, in a notice at the top right of the note area
+        self.incoming_ui(&ctx, main, &p, &mut acts);
 
         // ---- floating status bar ----
         // In the corner of the notes area, not of the window: over a sidebar it would lie on
@@ -493,6 +507,13 @@ impl eframe::App for App {
                     egui::Frame::new().fill(p.side).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let s = |t: String| RichText::new(t).size(12.5).color(p.muted);
+                            // what waits to be pulled, first: a click shows the Git panel
+                            if let Some(git::Chip::Behind(n, clash)) = self.chip() {
+                                if link_label(ui, RichText::new(format!("↓{n}")).size(12.5).color(git::behind_colour(clash, &p))).on_hover_text(crate::i18n::tr("Show changes")).clicked() {
+                                    acts.push(Act::RightView(RightView::Git));
+                                }
+                                ui.add_space(8.0);
+                            }
                             if link_label(ui, s(format!("{back} backlinks"))).clicked() {
                                 acts.push(Act::ToggleRight);
                             }
