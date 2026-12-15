@@ -138,7 +138,7 @@ only offered there; in a vault without a repository the model is not told of the
 
 | Tool | Does |
 | --- | --- |
-| `git_status` | The branch, the branch of the remote it follows and how far apart they are, whether a merge is in progress, the changed files with the kind of each change, the files in conflict. Never asked for |
+| `git_status` | The branch, the branch of the remote it follows and how far apart they are, whether a merge is in progress, the changed files with the kind of each change, the files in conflict, and the files a pull would change (as of the last fetch or [check](git.md#remote-changes)), with those also changed here marked. Never asked for |
 | `git_diff` | What changed in a file, as a unified diff: in the vault against the last commit, or in one commit against the one before it. Never asked for |
 | `git_log` | The commits that changed the vault, or one file, newest first, 20 at a time. Never asked for |
 | `git_show` | A file as a commit has it. For a file in conflict: the three versions the merge has of it (common ancestor, yours, theirs). Never asked for |
@@ -152,8 +152,10 @@ the vault only if git knows it: a file git ignores is not read, whatever it is c
 commit is named as `git_log` names it, or as `HEAD`, a branch or a tag, with `~N` or `^N`
 after it (at most 1000 steps back in all); during a merge `MERGE_HEAD` names the commit
 that is merged in. Git's search forms (`:/text`, `@{…}`, ranges) are refused. `git_status`
-says what the last git operation came to before it lists the changed files, and when the
-list is long it says how many files are not named. In a vault that is a
+says what the last git operation came to before it lists the changed files, and when a
+list is long it says how many files are not named; the files a pull would change come after
+the changed files, in the room those leave. The same status is part of the first message of
+a chat about [what failed](git.md#when-something-fails). In a vault that is a
 folder of a larger repository, the model is told how many files outside the vault are in
 conflict, not their names.
 

@@ -1,5 +1,8 @@
 # Git status: remote changes that wait to be pulled — the plan
 
+**Status:** steps 1–5 and §8 are done on Windows (window and terminal, with their docs).
+Step 6 (iPhone and iPad) is open: start with §9 **Left open by steps 1–5**.
+
 Today a remote is only asked when the user runs Fetch, Pull or Push. Nothing fetches by
 itself, and besides `↓n` in the Git panel nothing shows that commits wait. This plan adds a
 background fetch, a notice with a direct pull, a permanent indicator, and file colours for
@@ -244,6 +247,16 @@ The core of steps 1–2 does the work; this step bridges and draws it.
   whether the file can be opened from it — not where it is not in the vault). Where the
   bridge copies the incoming rows, a tap on one should open that diff as the Git sheet
   opens other diffs.
+- The two settings of step 1 (`Pref::GitAutoFetch`, `Pref::GitFetchMinutes` in the core)
+  have no counterpart in the bridge's own `Pref` enum (`notes-ios/src/command.rs`), which
+  lists its prefs one by one: the switch of the settings page below needs
+  `Pref::GitAutoFetch` added there (and in its mapping back from the core). The interval
+  stays the desktop's.
+- Step 5 changed nothing in `notes-ios`. The docs say what holds on iOS today:
+  `PRIVACY.md` says the iPhone and iPad app checks the remote by itself and has no switch
+  for it yet; `docs/features/git.md` describes the window and the terminal only, and
+  `docs/advanced/iphone.md` and `IPHONEGAP.md` say nothing of remote changes yet. Bring
+  these up to date with step 6.
 - Whatever later steps add to `notes-ios` in the same smallest way (new `Command`, `Effect`
   or `Pref` variants, new fields the bridge copies) is listed here by the step that adds it.
 

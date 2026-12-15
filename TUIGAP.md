@@ -147,8 +147,8 @@ whether that is a limit of a terminal or something not built yet.
   the core's commands under the window's names with their terminal keys.
 - **Supported — the right sidebar** (`B`, `O` for the outline): backlinks with the line they
   are in and unlinked mentions, outgoing links (missing ones and folders marked), all tags with their
-  counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch
-  and the changed files of a vault in a repository; **Git: Show changes** in the palette
+  counts (a tag opens the search), the outline (a heading scrolls to it), git (the branch,
+  the changed files and the files a pull would change of a vault in a repository; **Git: Show changes** in the palette
   shows it, `Enter` shows the changes of a file, `c` asks for a message and commits all
   changes, `f` fetches, `p` pulls and `P` pushes (with a line that says how far a transfer is, and `X`
   to cancel it), a remote that asks who is there is answered in two prompts (the user name, then the

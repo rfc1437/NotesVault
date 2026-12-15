@@ -1,8 +1,9 @@
 # Git
 
 A vault that is kept in a [git](https://git-scm.com) repository shows which of its files
-changed since the last commit, commits them, and fetches from and pushes to a remote. Git
-is built into the app: no `git` program has to be installed.
+changed since the last commit, commits them, and fetches from and pushes to a remote. It
+also checks the remote by itself and shows what [waits there to be pulled](#remote-changes).
+Git is built into the app: no `git` program has to be installed.
 
 For a vault that is in no repository nothing is coloured, and the Git panel offers to make
 it one.
@@ -38,9 +39,15 @@ The names of changed files are coloured in the file list and in the
 | Yellow | `R` | is renamed |
 | Red | `D` | is deleted (listed in the [Git panel](#the-git-panel) only) |
 | Pink (magenta in the terminal) | `!` | has a merge conflict |
+| Blue (cyan in the terminal) | `↓` | is incoming: a pull would change it (see [Remote changes](#remote-changes)) |
+| Red | `↕` | clashes: a pull would change it, and it is changed here too |
 
-A folder is yellow while any file inside it is changed, open or closed, so a change deep in
-the vault is found from the top.
+Where more than one applies, a conflict wins over a clash, a clash over a change here, and a
+change here over an incoming file. A folder is yellow while any file inside it is changed,
+open or closed, so a change deep in the vault is found from the top; it is red while a file
+inside it clashes, and blue while files inside it are only incoming. A file the remote adds
+is not in the file list yet (the [Git panel](#the-git-panel) lists it), and a file the remote
+deletes is still there, in blue.
 
 A file is compared with the last commit as a whole. Whether a change is staged makes no
 difference, and a change that was undone again shows nothing. Files that the vault's
@@ -65,6 +72,8 @@ At the top it says where the repository stands:
 - the branch that is checked out, or that none is (a detached HEAD)
 - the branch it follows on the remote, with `↑` the number of commits you have that the
   remote has not, and `↓` the number the remote has that you have not
+- when the remote was last [checked](#remote-changes) (`Checked 2 min ago`), or why the
+  last check failed
 - that a merge is in progress, while one is, and which files outside the vault it left in
   conflict (in a vault that is a folder of a larger repository)
 
@@ -72,6 +81,11 @@ Below are the changed files, in groups: **Conflicts**, **Changes** (changed and 
 files), **Added** and **Deleted**. A group without files is not shown. Each file has the
 letter and the colour of the table above, and the folder it is in after its name. Deleted
 files are listed here, since the file list no longer has them.
+
+Where commits wait on the remote, two more groups follow: **Changed here and on the
+remote** (`↕`, red) and **Incoming** (`↓`, blue), the files a pull would change. At the
+right of each row stands what the pull does to the file: `A` adds it, `M` changes it, `D`
+deletes it. Click one to see [what a pull would bring](#what-a-pull-would-bring) to it.
 
 Click a file to see [its changes](#the-changes-of-a-file) in a tab (`Ctrl`-click, `⌘`-click
 on a Mac: in a new tab). That works for a deleted file too: all its lines are shown as removed.
@@ -352,6 +366,121 @@ up after 30 seconds, one that went silent after about 2 minutes. The sign-in of 
 (below) and its proxy are for `https://` remotes only.
 
 After a fetch or a pull the History panel and open diff tabs show the new state.
+
+## Remote changes
+
+The app checks the vault's remote by itself for commits you have not pulled yet, and shows
+what they would change: in the file list, in the Git panel, in a small indicator that is
+always in sight, and in a notice when you open the vault. This is the window and the
+[terminal](#in-the-terminal); the iPhone and iPad app does not show it yet.
+
+![Blue and red names in the file list, the indicator in the vault bar, and the Git panel with what waits on the remote](../images/git-incoming.png)
+
+### The check
+
+A check is a [fetch](#fetch-pull-and-push) nobody asked for: it brings the remote's commits
+into the repository and changes none of your files and none of your branches. It runs in
+the background, without a dialog, without a progress line and without a question to sign
+in. It is made:
+
+- **when a vault is opened**: at the app's start, from the vault screen, and when you switch
+  to another vault (also back to one you had open before), once the repository was read;
+- then **every 5 minutes** (the [setting](#settings) **Minutes between checks**), counted
+  from the end of the last fetch, yours or a check;
+- and whenever you ask: **Check now** in the indicator's menu, or **Git: Check for remote
+  changes** in the command palette. That one is made also while the setting is off.
+
+Nothing is checked in a vault without a remote, and nothing by itself while a merge is in
+progress. A check waits while something else is being done with the repository, while a
+commit waits for your name and e-mail address, and while something you asked for waits for
+you to sign in.
+
+**When a check fails**, nothing opens: the Git panel says why under the branch, and the
+indicator shows a dim `!` (where commits already wait, it keeps their count). The next check waits twice as long as the one before, up to an hour
+(or the minutes set, where those are more); a check that goes well, or a fetch of yours,
+counts from the minutes set again.
+
+**When the remote asks who you are**, the checks stop coming by themselves: the app does
+not ask you to sign in for something you did not ask for, and does not try a refused
+sign-in again and again. The `!` says that the remote wants a sign-in. They come again
+once you [sign in](#sign-in) (**Git: Sign in…**, or the dialog a fetch, pull or push of
+yours opens) or something of yours at the remote went well. **Check now** is made all the
+same, and so is the check at the next opening of the vault.
+
+**Your own commands come first.** A **Fetch** while a check runs takes the check over: from
+then on it is your fetch, with its progress, its **Cancel** and, if it fails, its dialog.
+Anything else that changes the repository (a commit, a pull, a push, a merge…) gives the
+check up and is done right after.
+
+### The indicator
+
+While commits wait, `↓3` (how many) stands in the vault bar at the foot of the left
+sidebar, left of the version: blue, or red where a file they change is changed here too.
+A dim sync sign stands there while a check runs and nothing waits, and a dim `!` when the
+last check failed; hover over it to read why, and when a check last went well. When there is
+nothing to say, nothing stands there.
+
+Click it for a small menu: **Pull** (the same as **Git: Pull**; not while something else is
+being done, nor where a pull cannot begin: the menu then says **Commit your changes before
+you pull.**), **Show changes** (the Git panel) and **Check now**.
+
+The same `↓3` is the first item of the floating status bar of a note (a click shows the Git
+panel), and the Git icon at the top of the right sidebar carries a dot in its colour.
+
+### The notice
+
+![The notice of commits that wait on the remote](../images/git-notice.png)
+
+When the check made at the opening of a vault finds commits waiting, a notice at the top
+right of the note area says how many, on which branch of the remote, how many files they
+change, and how many of those are changed here too:
+
+```
+↓ 1 new commit on origin/main
+  3 files · 1 also changed here
+  [ Pull ]  [ Show changes ]        ✕
+```
+
+- **Pull** is **Git: Pull**, with everything it checks and asks. Where a pull cannot begin
+  (changes that are not committed, a merge in progress), the notice says **Commit your
+  changes before you pull.** in place of the button.
+- **Show changes** shows the [Git panel](#the-git-panel); `✕` closes the notice.
+- It is no dialog: you go on writing while it is there. It stays until you answer it or
+  close it, and closes by itself once nothing waits any more (pulled, here or with another
+  program) or another vault is opened.
+- While a dialog, the settings or the command palette is open, it is not shown; it comes
+  back when they are closed.
+
+The notice comes once per opening of a vault; a switch to another vault and back is an
+opening again. It comes every time after **Git: Check for remote changes** or **Check
+now**, where commits wait. The checks every few minutes never show it: they only update the
+colours, the panel and the indicator. With the background check switched off, nothing is
+fetched at the opening, but where an earlier fetch left commits to pull, the notice tells of
+them all the same.
+
+### What a clash means
+
+A file is **red**, a clash, when a pull would change it and it is changed here as well:
+uncommitted, or in commits of yours that are not pushed. It *may* conflict when you pull:
+both sides changed the same file, not necessarily the same lines. Red is a warning, not a
+verdict: git finds the conflicts when it merges. Before a pull, commit your changes (a pull starts
+only from a vault without changes); where both sides did change the same lines, the pull
+stops at [conflicts](#conflicts), as any pull would.
+
+### What a pull would bring
+
+A click on a row of **Changed here and on the remote** or **Incoming** in the Git panel
+(`Ctrl`-click, `⌘`-click on a Mac: in a new tab) opens a diff tab called
+`Note.md (incoming)`, under the title **What a pull would bring to the file.**
+
+![What a pull would bring to a note, in a diff tab](../images/git-incoming-diff.png)
+
+It shows what the remote changed in the file since your branch and its branch on the remote
+last met (the commit both have), up to the newest commit the remote has: what the remote's
+side brings, not your own changes. A file the remote adds is all added, one it deletes all
+removed. The tab follows the repository: after a fetch that brings more, it shows that; once
+nothing waits any more (after the pull), it says **No changes.** **Open file** is not offered
+where the file is not in the vault (one the remote adds, or one you deleted here).
 
 ## Sign in
 
@@ -708,6 +837,8 @@ A diff tab shows what changed in one file, line by line:
 - **a commit against the one before it**: from a commit in the History panel. Its tab is
   called after the commit's short name, `Note.md (3f2a91c)`. A merge is compared with the
   first of the commits it joined, the very first commit with nothing.
+- **what a pull would bring**: from a file the remote changed, in the Git panel. Its tab is
+  called `Note.md (incoming)`: see [What a pull would bring](#what-a-pull-would-bring).
 
 Lines that were added are green and marked `+`, lines that were removed red and marked `-`,
 each with its line number; three unchanged lines are shown around every change, and a grey
@@ -747,7 +878,8 @@ The page **Git** of the [settings](../user-interface/settings.md#git):
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Show changes side by side | off | A [diff tab](#the-changes-of-a-file) shows what was beside what is, in two columns. Off: one column. The same as **Side by side** / **One column** in a diff tab |
-
+| Check the remote in the background | on | The app [checks the vault's remote](#the-check) by itself, at every opening of a vault and every few minutes, to show what a pull would bring. Off: the remote is asked only when you fetch, pull, push or ask for a check |
+| Minutes between checks | 5 | How long the app waits after a fetch before it checks again, 1 to 1440. After a check that failed it waits longer, up to an hour |
 | Stored sign-ins | none | The hosts a [sign-in](#sign-in) is kept for (never the name or the password), and whether the remote refused it when it was last offered. **Forget** removes the sign-in of that host from the password store; the remote asks again the next time |
 
 **Forget** needs an open vault, and waits its turn like every git action: while something
@@ -767,6 +899,7 @@ else is being done with the repository, the app says so and you select it again 
 | Git: Set remote… | Asks for [the remote's address](#the-remote) |
 | Git: Clone repository… | Asks for a repository to [clone](#clone-a-repository), and opens the clone as a vault |
 | Git: Fetch, Git: Pull, Git: Push, Git: Cancel | [Fetch, pull and push](#fetch-pull-and-push), and give up what is being fetched or sent |
+| Git: Check for remote changes | [Checks the remote](#the-check) now, and shows [the notice](#the-notice) where commits wait |
 | Git: Sign in…, Git: Sign out | [Sign in](#sign-in) at the vault's remote, or forget that sign-in |
 | Git: Merge upstream | [Merges](#merge) the branch your branch follows |
 | Git: Mark file resolved, Git: Mark file resolved (keep conflict markers) | Marks the file shown as [settled](#conflicts) |
@@ -810,8 +943,20 @@ by side needs a terminal at least 100 columns wide for the tab, and a narrower o
 column. Long lines are wrapped, as everywhere in the terminal. Where colours are switched off
 (`NO_COLOR`), the letter of the table stands after the name in the file list and the
 bookmarks instead: `Plan M`. In the Git panel the letter always stands before the name.
+[Remote changes](#remote-changes) are checked for in the same way. Incoming names are cyan,
+clashing ones red (`↓` and `↕` after the name without colours). The indicator is an item of
+the status line before the vault's name: `↓3` in cyan, or red where a file clashes (`↕3`
+without colours), `⟳` while a check runs, `!` after one that failed (the Git panel says why);
+where the row is too narrow, it gives way with the note's counts. In place of the notice a
+question asks: `y` pulls, `s` shows the Git panel, `n` answers later; where a pull cannot
+begin it says to commit first and has no `y`. It is asked once nothing else is open (never
+over a picker, a prompt or another question), and goes by itself once nothing waits any
+more. `Enter` on a row of **Changed here and on the remote** or **Incoming** in the panel
+opens what a pull would bring to the file; `o` there says **This file is not in the vault.**
+where the file is not.
 The settings list (**Open settings**) has the same settings as the page **Git**:
-**Git: Show changes side by side**, and a **Git: Forget
+**Git: Show changes side by side**, **Git: Check the remote in the background**,
+**Git: Minutes between checks**, and a **Git: Forget
 the sign-in** for each host a sign-in is kept for. A vault's
 [own sign-in](#a-sign-in-for-one-vault) is in its preferences: **Vault preferences…**, or
 **Preferences…: name** in **Manage vaults**, has **Git: Sign in for this vault…** and, once

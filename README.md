@@ -115,6 +115,11 @@ names the pages with the details.
   or **Clone** on the vault screen), with progress, cancel and sign-in.
 - Fetch, pull and push over `https://` or SSH from the Git panel, with progress and cancel; a push
   the remote does not take offers the pull that comes first.
+- The remote is checked in the background, at the opening of a vault and every few minutes
+  (a setting, which also switches it off): files a pull would change are blue, those changed
+  here too red, `↓n` in the vault bar says how many commits wait, a notice offers the pull
+  when you open the vault, and the Git panel shows what a pull would bring to each file
+  ([remote changes](docs/features/git.md#remote-changes)).
 - Let the agent suggest the commit message from the changes, when you ask for one (a
   button in the Git panel, or the command); it stays yours to edit.
 - When git cannot do something, a dialog says what and why, and **Start chat** asks the
@@ -136,12 +141,15 @@ names the pages with the details.
   groups, deleted files included, under the branch and how far it is from its remote.
 - The History panel (**Git: Show file history**) lists the commits that changed the file
   shown, with date and author.
-- A diff tab shows what changed in a file, against the last commit or in one commit, line
-  by line in one column or side by side.
+- A diff tab shows what changed in a file, against the last commit, in one commit, or what
+  a pull would bring, line by line in one column or side by side.
 - Every git action is in the command palette (**Git: …**), and the settings have a page
-  **Git**: the diff layout and the stored sign-ins with **Forget**.
+  **Git**: the diff layout, the background check and its interval, and the stored sign-ins
+  with **Forget**.
 
 ![The Git panel beside the changes of a note](docs/images/git-diff.png)
+
+![What waits on the remote: blue and red names, the indicator and the Git panel](docs/images/git-incoming.png)
 
 **Scripts** ([scripts](docs/features/scripts.md))
 - Python files (`.py`) in the vault are scripts: they open in an editor tab with syntax

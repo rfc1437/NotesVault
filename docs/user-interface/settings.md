@@ -89,6 +89,8 @@ Empty **Base URL**: there is no agent.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Show changes side by side | off | A [diff tab](../features/git.md#the-changes-of-a-file) shows what was beside what is, in two columns. |
+| Check the remote in the background | on | The app [checks the vault's remote](../features/git.md#remote-changes) by itself, to show what a pull would bring. |
+| Minutes between checks | 5 | How often it checks, 1 to 1440; after a check that failed it waits longer, up to an hour. |
 | Stored sign-ins | none | The hosts a [sign-in](../features/git.md#sign-in) at a git remote is kept for. **Forget** removes one. |
 
 See [Git](../features/git.md#settings).

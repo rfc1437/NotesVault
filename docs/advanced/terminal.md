@@ -73,6 +73,9 @@ The terminal shows text. Compared with the window:
   **Load the whole file**. See [Text and data files](../features/text-and-data-files.md).
 - **A file of any other kind** opens as a box with its name, size and date. It is not handed
   to another program: that might run on another machine than you.
+- **What waits on the git remote** ([remote changes](../features/git.md#remote-changes)) is an
+  item of the status line before the vault's name (`↓3`), and the notice is a question
+  (`y` pull, `s` show changes, `n` later), where the window has a chip and a notice card.
 - **Split panes, extra windows, the web viewer, slides and export to PDF** are not there.
 - **Web links** are not opened, because the browser may be on another machine; the status bar
   shows the address instead. The same goes for **Open online documentation**.
