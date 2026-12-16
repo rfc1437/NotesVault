@@ -29,6 +29,7 @@ mod recovery;
 mod screens;
 mod scripts;
 mod views;
+mod web;
 mod wraps;
 
 /// A vault for one test, and the data folder of its settings; gone again at its end.

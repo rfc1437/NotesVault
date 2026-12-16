@@ -222,3 +222,56 @@ fn what_the_agent_asks_is_answered_with_y() {
     typ(&mut app, "y");
     assert!(app.overlay.is_none(), "nothing is asked any more");
 }
+
+/// What the agent asks before it opens a page of the web is shown on the tab with the
+/// whole address, also a long one, and offers no more than the session.
+#[test]
+fn a_page_of_the_web_is_asked_for_with_its_whole_address() {
+    let (_d, mut app) = app("agent-web-asks", FILES, 80, 30);
+    let url = "https://example.org/a/rather/long/path/that/goes/on/and/on/past/the/edge/of/the/screen?with=a&query=that-is-long-as-well&end=here";
+    let web = notes_agent::stub::Web::new(vec![notes_agent::stub::Web::page(
+        url,
+        "A page",
+        "The text of the page.",
+    )]);
+    app.core.web = Some(Box::new(web.clone()));
+    app.run(Command::AgentWeb(Some(true)));
+    let stub = Stub::start(vec![
+        Reply::stream(
+            openai::open()
+                + &openai::call(0, "call_1", "web_fetch", &json!({ "url": url }))
+                + &openai::close("tool_calls", 50, 5),
+        ),
+        says("Read it."),
+    ]);
+    talk_to(&mut app, &stub);
+    show(&mut app);
+    typ(&mut app, "iRead a page<Enter>");
+    until(&mut app, |a| {
+        agent(&a.core).unwrap().session.asking.is_some()
+    });
+    // (the address, wrapped: all of it on the screen, its start and its end)
+    let s = screen(&app);
+    assert!(
+        s.contains("Open the web page")
+            && s.contains("https://example.org/a/rather/long/path")
+            && s.contains("-as-well&end=here")
+            && s.contains("Neither you nor a result of this session gave this add")
+            && s.contains("y answers it"),
+        "{s}"
+    );
+    typ(&mut app, "y");
+    let s = screen(&app);
+    assert!(
+        s.contains("Answer the agent")
+            && s.contains("Reject")
+            && s.contains("Allow for session")
+            && !s.contains("Always allow"),
+        "{s}"
+    );
+    typ(&mut app, "<Down><Down><Enter>");
+    until(&mut app, |a| !agent(&a.core).unwrap().running());
+    assert_eq!(web.asked(), [url]);
+    let s = screen(&app);
+    assert!(s.contains("▸ web_fetch") && s.contains("Read it."), "{s}");
+}

@@ -131,6 +131,8 @@ pub enum Act {
     Cmd(Command),
     /// something asked of the agent that opens a prompt or a picker, or changes its settings
     Agent(crate::agent::AgentAct),
+    /// what is done with the agent's search engines
+    Web(crate::web::WebAct),
     /// open a picker: the command palette, the quick switcher, the templates…
     Palette(PKind),
     /// show the left sidebar on this view (hide it when it shows that already; the search
@@ -1049,6 +1051,9 @@ pub static KEYS: &[Bind] = &[
     ctrl(K, 'c', Act::Escape, "Close"),
     // a prompt for a name or a folder
     b(A, Enter, NONE, Act::Enter, "Done"),
+    // (what it says under the line, where that is longer than its box)
+    b(A, PageDown, NONE, Act::PageDown, "Page down"),
+    b(A, PageUp, NONE, Act::PageUp, "Page up"),
     b(A, Esc, NONE, Act::Escape, "Cancel"),
     ctrl(A, 'c', Act::Escape, "Cancel"),
     // a question: delete?

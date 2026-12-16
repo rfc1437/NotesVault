@@ -368,6 +368,9 @@ pub(crate) fn begin<T>(
     let (warning, fx) = app.core.start_on(vault.clone(), &mut app.docs);
     // (the agent takes its endpoint from the settings, and reads its key off this thread)
     notes_agent::setup(&mut app.core);
+    // (and its browser, on Linux: the helper's lines wake the loop through `Core::wake`,
+    // and `Core::tick` asks for the next turn while a request runs)
+    notes_web::install(&mut app.core);
     // (the folder named is the open vault, under the path it is kept by: `Core::vault_at`)
     if let Some(d) = vault
         && !app.core.is_open(&d)
@@ -1940,6 +1943,237 @@ mod tests {
         assert_eq!(
             (names(&v), names(&sub)),
             (vec!["Sub".to_string()], vec!["Welcome.md".to_string()])
+        );
+    }
+
+    /// The wakes of the loops of the tests that turn one (`Core::wake`: the threads of the
+    /// agent, of the web's helper call it). Each wakes them all: a loop woken for nothing
+    /// draws nothing, so another test's wake hides nothing of its own.
+    static LOOP_WAKES: Mutex<Vec<Sender<Ev>>> = Mutex::new(vec![]);
+
+    fn loop_wake() {
+        for tx in LOOP_WAKES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            let _ = tx.send(Ev::Wake);
+        }
+    }
+
+    /// The queue of a loop of `app`'s, which `Core::wake` wakes.
+    fn loop_queue(app: &mut App) -> (Sender<Ev>, Receiver<Ev>) {
+        let (tx, rx) = mpsc::channel();
+        LOOP_WAKES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(tx.clone());
+        app.core.wake = loop_wake;
+        (tx, rx)
+    }
+
+    /// The page at `url`, asked of the host of Linux with the helper at `helper` (the driver
+    /// as the settings say) and the loop turned until it is there, nothing typed: with how
+    /// long that took, and how many turns.
+    #[cfg(target_os = "linux")]
+    fn in_the_loop(
+        app: &mut App,
+        helper: PathBuf,
+        url: &str,
+    ) -> (
+        Result<notes_core::web::Page, String>,
+        std::time::Duration,
+        usize,
+    ) {
+        let (tx, rx) = loop_queue(app);
+        notes_web::ladybird::setup_with(&mut app.core, helper);
+        // (a loop that is never woken is ended late, and found out by the caller)
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(25));
+            let _ = tx.send(Ev::Wake);
+        });
+        let ticket = app
+            .core
+            .web
+            .as_mut()
+            .expect("the host")
+            .ask(notes_core::web::Request::page(url));
+        app.tick(Instant::now());
+        let (from, mut turns) = (Instant::now(), 0);
+        loop {
+            turn(app, &rx).unwrap();
+            turns += 1;
+            if let Some(page) = app.core.web.as_mut().unwrap().take(ticket) {
+                return (page, from.elapsed(), turns);
+            }
+        }
+    }
+
+    /// A page through the real Ladybird in the terminal's loop: `notes-vault-web` built
+    /// (`cargo build -p notes-web-runner`), Ladybird found as the app finds it, the network.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs Ladybird, the network and notes-vault-web built"]
+    fn a_page_through_ladybird_in_the_loop() {
+        let (_d, mut app) = app("loop-ladybird", &[("A.md", "a\n")], 80, 24);
+        // (the tests are built below the programs, some folders down)
+        let helper = std::env::current_exe()
+            .unwrap()
+            .ancestors()
+            .map(|dir| dir.join("notes-vault-web"))
+            .find(|p| p.is_file())
+            .expect("notes-vault-web built");
+        let (page, took, turns) = in_the_loop(&mut app, helper, "https://example.com/");
+        let page = page.unwrap();
+        eprintln!(
+            "example.com in the loop: {took:?}, {turns} turns: {:?}",
+            page.title
+        );
+        assert_eq!(page.title, "Example Domain");
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    }
+
+    /// A request of the web runs to its end in the loop, nothing typed: the helper's lines
+    /// wake it (`Core::wake`), and the time the host waits for (a page settling) is a
+    /// deadline of the loop; ended, the loop has nothing to wake for. The helper is a fake
+    /// one (a shell script that answers as `notes-vault-web` does, a page loading 300 ms),
+    /// started by the host of Linux as the app starts it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_request_of_the_web_runs_to_its_end_in_the_loop() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+        let (d, mut app) = app("loop-web", &[("A.md", "a\n")], 80, 24);
+        let program = |name: &str, script: &str| {
+            let path = d.0.join(name);
+            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let log = d.0.join("helper.log");
+        let helper = program(
+            "notes-vault-web",
+            &format!(
+                r#"while IFS= read -r line; do
+  case "$line" in
+    *'"load"'*) sleep 0.3; echo '{{"loaded":{{"url":"https://example.org/x"}}}}' ;;
+    *'"eval"'*) echo '{{"value":{{"json":"{{\"title\":\"T\",\"url\":\"https://example.org/x\",\"markdown\":\"Hi.\"}}"}}}}' ;;
+  esac
+done
+echo ended >> '{}'"#,
+                log.display()
+            ),
+        );
+        let driver = program("ladybird-driver", "");
+        app.core.stored.web_ladybird = driver.display().to_string();
+        let (page, took, turns) = in_the_loop(&mut app, helper, "https://example.org/x");
+        assert_eq!(page.unwrap().markdown, "Hi.");
+        // (300 ms loading, 800 ms settling, and no more: a turn for each thing that came)
+        assert!(
+            took >= notes_web::SETTLING && took < Duration::from_secs(5),
+            "{took:?}"
+        );
+        assert!(turns <= 10, "{turns} turns");
+        // nothing runs: what is left is a limit asked for while it ran (the script's), and
+        // the turn at it asks for no other; the helper ended
+        let now = Instant::now();
+        app.tick(now);
+        let left = app.wake_at.map(|t| t.saturating_duration_since(now));
+        assert!(
+            left.is_none_or(|left| left <= notes_web::EXTRACTING),
+            "{left:?}"
+        );
+        if let Some(at) = app.wake_at {
+            app.tick(at);
+            assert!(app.wake_at.is_none(), "{:?}", app.wake_at);
+        }
+        let ended = Instant::now();
+        while !fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("ended")
+        {
+            assert!(ended.elapsed() < Duration::from_secs(5), "the helper ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The frames the loop draws (as `event_loop` does: one where something changed) from
+    /// what wakes it alone, nothing typed, until one holds `text` — within 10 s.
+    fn frames_until(app: &mut App, rx: &Receiver<Ev>, text: &str) -> Vec<String> {
+        let (from, mut frames) = (Instant::now(), vec![]);
+        loop {
+            if app.dirty {
+                app.dirty = false;
+                frames.push(screen(app));
+                if frames.last().is_some_and(|f| f.contains(text)) {
+                    return frames;
+                }
+            }
+            assert!(
+                from.elapsed() < std::time::Duration::from_secs(10),
+                "no frame shows {text:?}; the last one:\n{}",
+                frames.last().map_or("(none)", String::as_str)
+            );
+            turn(app, rx).unwrap();
+        }
+    }
+
+    /// What the agent comes to on its own is drawn without a key: the model's answer, its
+    /// question before it opens a page of the web, and — once that is answered — the page's
+    /// tool line and the answer after it. (The model is a stub on this machine, the web a
+    /// stub host.)
+    #[test]
+    fn what_the_agent_comes_to_is_drawn_without_a_key() {
+        use notes_agent::stub::{Reply, Stub, Web, openai};
+        let (_d, mut app) = app("loop-agent", &[("A.md", "a\n")], 90, 30);
+        let (tx, rx) = loop_queue(&mut app);
+        // (wakes for nothing as well: they draw nothing)
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if tx.send(Ev::Wake).is_err() {
+                    break;
+                }
+            }
+        });
+        let url = "https://example.org/page";
+        app.core.web = Some(Box::new(Web::new(vec![Web::page(
+            url,
+            "A page",
+            "Its text.",
+        )])));
+        app.run(Command::AgentWeb(Some(true)));
+        let stub = Stub::start(vec![
+            Reply::stream(
+                openai::open() + &openai::text("Hello back.") + &openai::close("stop", 40, 6),
+            ),
+            Reply::stream(
+                openai::open()
+                    + &openai::call(0, "call_1", "web_fetch", &serde_json::json!({ "url": url }))
+                    + &openai::close("tool_calls", 50, 5),
+            ),
+            Reply::stream(
+                openai::open() + &openai::text("Read it.") + &openai::close("stop", 40, 6),
+            ),
+        ]);
+        notes_agent::agent_mut(&mut app.core).unwrap().configure(
+            notes_agent::Endpoint {
+                base_url: format!("{}/v1", stub.url),
+                model: "stub-model".into(),
+                ..notes_agent::Endpoint::default()
+            },
+            "sk-test".into(),
+        );
+        app.run(Command::Show {
+            tab: Tab::Agent,
+            new_tab: false,
+        });
+        typ(&mut app, "iHello<Enter>");
+        frames_until(&mut app, &rx, "Hello back.");
+        typ(&mut app, "iRead the page<Enter>");
+        frames_until(&mut app, &rx, "Open the web page");
+        typ(&mut app, "y<Down><Down><Enter>");
+        let frames = frames_until(&mut app, &rx, "Read it.");
+        assert!(
+            frames.last().unwrap().contains("▸ web_fetch"),
+            "{}",
+            frames.last().unwrap()
         );
     }
 }

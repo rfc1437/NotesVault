@@ -116,7 +116,39 @@ impl Engine {
     /// Whether this can be searched with: it has a name, and its address is one of the web
     /// with a place for the query — after its host (`fixed_host`).
     pub fn usable(&self) -> bool {
-        !self.name.trim().is_empty() && self.url.contains("{}") && self.fixed_host()
+        self.why_not().is_none()
+    }
+
+    /// Why this cannot be searched with, where it cannot: the first rule it breaks, as the
+    /// user is told it (each a short sentence of its own, the rule first).
+    pub fn why_not(&self) -> Option<&'static str> {
+        let url = self.url.trim();
+        let rest = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"));
+        // (the name of the host: what stands between `://` and the path, without a user part
+        // before it and a port after it; an address of IPv6 in its brackets)
+        let host = rest.map(|rest| {
+            let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+            let name = authority.rsplit('@').next().unwrap_or(authority);
+            match name.find(']') {
+                Some(end) if name.starts_with('[') => &name[..=end],
+                _ => name.split(':').next().unwrap_or(name),
+            }
+        });
+        if self.name.trim().is_empty() {
+            Some(ENGINE_NO_NAME)
+        } else if rest.is_none() {
+            Some(ENGINE_NO_SCHEME)
+        } else if host.is_some_and(str::is_empty) {
+            Some(ENGINE_NO_HOST)
+        } else if !url.contains("{}") {
+            Some(ENGINE_NO_QUERY)
+        } else if !self.fixed_host() {
+            Some(ENGINE_QUERY_IN_HOST)
+        } else {
+            None
+        }
     }
 
     /// Whether the query goes into the path or the query of its address alone: its scheme
@@ -182,6 +214,18 @@ impl crate::settings::Settings {
 /// have it: what the user changes of that becomes their own list. With it, the name of the
 /// default engine (`Settings::web_engine`), `chosen` before: the new name where that is the
 /// one put in place of.
+/// Why an engine is not taken into the list (`Engine::why_not`, `with_engine`).
+pub const ENGINE_NO_NAME: &str = "The engine needs a name.";
+pub const ENGINE_NO_SCHEME: &str = "The address must start with https:// or http://.";
+pub const ENGINE_NO_HOST: &str = "The address has no host.";
+pub const ENGINE_NO_QUERY: &str = "The address needs {} where the query goes.";
+pub const ENGINE_QUERY_IN_HOST: &str = "{} must come after the host.";
+pub const ENGINE_TAKEN: &str = "Another engine has that name.";
+
+/// What an engine is, as the place where one is added says it: what to type first, then
+/// what holds for one on the user's own computer or network.
+pub const ENGINES_HINT: &str = "A name, and the address of its results with {} where the query goes. An engine on your computer or network (a SearXNG) is searched with there; nothing else there is opened.";
+
 pub fn with_engine(
     list: &[Engine],
     chosen: &str,
@@ -197,17 +241,15 @@ pub fn with_engine(
         name: engine.name.trim().to_string(),
         url: engine.url.trim().to_string(),
     };
-    if !engine.usable() {
-        return Err(
-            "An engine needs a name, and an address that starts with http:// or https:// and has {} where the query goes, after the host.",
-        );
+    if let Some(why) = engine.why_not() {
+        return Err(why);
     }
     let taken = list
         .iter()
         .enumerate()
         .any(|(i, e)| Some(i) != at && e.name.eq_ignore_ascii_case(&engine.name));
     if taken {
-        return Err("Another engine of the list has that name.");
+        return Err(ENGINE_TAKEN);
     }
     // (the default one keeps being the default under its new name)
     let mut chosen = chosen.to_string();
@@ -867,22 +909,47 @@ mod tests {
         assert_eq!(chosen, "Brave");
         assert_eq!(
             with_engine(&added, "", None, own.clone()),
-            Err("Another engine of the list has that name.")
+            Err(ENGINE_TAKEN)
         );
         // (its own name stays its own when it is edited)
         assert!(with_engine(&added, "", Some(ENGINES.len()), own.clone()).is_ok());
-        for broken in [
-            ("", "https://a.example/?q={}"),
-            ("A", "https://a.example/"),
-            ("A", "file:///{}"),
-            ("A", "http://{}/search"),
-            ("A", "http://a.example:{}/"),
+        // (a host with a port, a user part, or of IPv6 is a host)
+        for url in [
+            "http://192.168.1.5:8080/search?q={}",
+            "http://[::1]:8888/?q={}",
+            "https://user@a.example/?q={}",
         ] {
             let engine = Engine {
-                name: broken.0.into(),
-                url: broken.1.into(),
+                name: "A".into(),
+                url: url.into(),
             };
-            assert!(with_engine(&added, "", None, engine).is_err(), "{broken:?}");
+            assert_eq!(engine.why_not(), None, "{url}");
+        }
+        // (each refused with the first rule it breaks)
+        for (name, url, why) in [
+            ("", "https://a.example/?q={}", ENGINE_NO_NAME),
+            (" ", "nothing", ENGINE_NO_NAME),
+            ("A", "a.example/?q={}", ENGINE_NO_SCHEME),
+            ("A", "file:///{}", ENGINE_NO_SCHEME),
+            ("A", "https:///?q={}", ENGINE_NO_HOST),
+            ("A", "https://:8080/search?q={}", ENGINE_NO_HOST),
+            ("A", "https://user@:8080/?q={}", ENGINE_NO_HOST),
+            ("A", "https://:{}/", ENGINE_NO_HOST),
+            ("A", "https://a.example/", ENGINE_NO_QUERY),
+            ("A", "http://{}/search", ENGINE_QUERY_IN_HOST),
+            ("A", "http://a.example:{}/", ENGINE_QUERY_IN_HOST),
+            ("A", "https://{}", ENGINE_QUERY_IN_HOST),
+        ] {
+            let engine = Engine {
+                name: name.into(),
+                url: url.into(),
+            };
+            assert_eq!(engine.why_not(), Some(why), "{name:?} {url:?}");
+            assert_eq!(
+                with_engine(&added, "", None, engine),
+                Err(why),
+                "{name:?} {url:?}"
+            );
         }
         let fewer = without_engine(&added, 0);
         assert_eq!(fewer.len(), ENGINES.len());

@@ -1826,12 +1826,37 @@ fn dialog(
 }
 
 /// A picker: the line typed into, a rule, the entries that match (the one selected kept in
-/// sight), each with what stands beside it (its key, its folder) at the right end.
+/// sight), each with what stands beside it (its key, its folder, a setting's value) at the
+/// right end. Where that is cut for the selected one, it stands under the list: whole, where
+/// half of the picker's rows hold it, else as much as they do, ending in `…`.
 fn picker(f: &mut Frame, app: &App, area: Rect, p: &pick::Picker) {
     let th = app.theme;
     let items = pick::items(app, p);
     let rows = app.picker_rows();
-    let h = items.len().clamp(1, rows) as u16 + 4;
+    // (as wide as the list is in the box `dialog` makes)
+    let w = area.width.saturating_sub(4).min(76).saturating_sub(4) as usize;
+    let most = (rows / 2).max(1);
+    let whole: Vec<String> = items
+        .get(p.sel.min(items.len().saturating_sub(1)))
+        .filter(|it| it.hint.width() > w / 2)
+        .map(|it| {
+            let mut all = wrap_rows(&it.hint, w);
+            if all.len() > most {
+                all.truncate(most);
+                // (the last row in sight says that more is left out)
+                if let Some(last) = all.last_mut() {
+                    *last = cut(&format!("{last} …"), w);
+                }
+            }
+            all
+        })
+        .unwrap_or_default();
+    let below = if whole.is_empty() {
+        0
+    } else {
+        whole.len() as u16 + 1
+    };
+    let h = items.len().clamp(1, rows) as u16 + 4 + below;
     let keys = format!(
         "Enter {} · Ctrl-t {} · Esc {}",
         tr("take"),
@@ -1867,12 +1892,32 @@ fn picker(f: &mut Frame, app: &App, area: Rect, p: &pick::Picker) {
         },
     );
     let list = inset(inner, 2);
+    let list = Rect {
+        height: list.height.saturating_sub(below),
+        ..list
+    };
     if items.is_empty() {
         f.render_widget(
             Line::styled(tr("No matches."), th.dim()),
             Rect { height: 1, ..list },
         );
         return;
+    }
+    if below > 0 && list.height > 0 {
+        let under = Rect {
+            y: list.y + list.height,
+            height: below,
+            ..list
+        };
+        row(
+            f,
+            under,
+            0,
+            Line::styled("─".repeat(under.width as usize), th.dim()),
+        );
+        for (k, text) in whole.into_iter().enumerate() {
+            row(f, under, k + 1, Line::styled(text, th.dim()));
+        }
     }
     let sel = p.sel.min(items.len() - 1);
     let n = list.height as usize;
@@ -1905,7 +1950,7 @@ fn picker(f: &mut Frame, app: &App, area: Rect, p: &pick::Picker) {
 fn prompt(f: &mut Frame, app: &App, area: Rect, p: &pick::Prompt) {
     let th = app.theme;
     let keys = format!("Enter {} · Esc {}", tr("done"), tr("cancel"));
-    let inner = dialog(f, app, area, (64, 5), p.title(app), &keys, th.dim());
+    let inner = dialog(f, app, area, PROMPT_SIZE, p.title(app), &keys, th.dim());
     let line = Rect { height: 1, ..inner };
     // (a password is typed unseen: a dot for each letter)
     let dots = p.ask.masked().then(|| pick::Field {
@@ -1920,14 +1965,57 @@ fn prompt(f: &mut Frame, app: &App, area: Rect, p: &pick::Prompt) {
         dots.as_ref().unwrap_or(&p.field),
         true,
     );
-    let under = match &p.error {
-        Some(e) => Line::styled(e.clone(), th.error()),
-        None => Line::styled(p.hint(app), th.dim()),
+    // what it says under the line, as much as there is room for, scrolled (PgUp PgDn)
+    let (text, rows, room) = prompt_said(app, p);
+    let style = if p.error.is_some() {
+        th.error()
+    } else {
+        th.dim()
     };
-    f.render_widget(
-        Paragraph::new(under).wrap(ratatui::widgets::Wrap { trim: true }),
-        inset(inner, 1),
-    );
+    let at = app.prompt_scroll(&text, rows.len(), room);
+    let under = inset(inner, 1);
+    for (k, text) in rows.iter().skip(at).take(room).enumerate() {
+        row(f, under, k, Line::styled(text.clone(), style));
+    }
+    // (where there is more than the room: the scroll bar the pages have)
+    if rows.len() > room {
+        // (as many places as the text can be scrolled to: one more than rows out of sight)
+        let mut st = ScrollbarState::new(rows.len() - room + 1)
+            .viewport_content_length(room)
+            .position(at);
+        let bar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .symbols(ratatui::symbols::scrollbar::VERTICAL)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some(" "))
+            .style(th.dim());
+        f.render_stateful_widget(
+            bar,
+            Rect {
+                height: room as u16,
+                ..under
+            },
+            &mut st,
+        );
+    }
+}
+
+/// The box of a prompt: as wide and as high as it is whatever it says (the line typed into,
+/// and two rows under it).
+const PROMPT_SIZE: (u16, u16) = (64, 5);
+
+/// What a prompt says under its line — why the answer was not taken, else what to type —,
+/// in the rows of its box on the screen as it is (a column kept for the scroll bar), and
+/// how many of them are in sight at once.
+pub(crate) fn prompt_said(app: &App, p: &pick::Prompt) -> (String, Vec<String>, usize) {
+    let text = p.error.clone().unwrap_or_else(|| p.hint(app));
+    let (w, h) = app.size;
+    // (as `dialog` makes the box, and the row of the line typed into)
+    let width = w.saturating_sub(4).min(PROMPT_SIZE.0).saturating_sub(4);
+    let height = PROMPT_SIZE.1.min(h.saturating_sub(2)).max(3);
+    let room = height.saturating_sub(3).max(1) as usize;
+    let rows = wrap_rows(&text, width.saturating_sub(1).max(1) as usize);
+    (text, rows, room)
 }
 
 /// The question before a file or folder goes to the trash, in the window's words.

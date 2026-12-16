@@ -30,6 +30,8 @@ notes-script.workspace = true
 notes-agent.workspace = true
 # git for the vault, on a thread of its own
 notes-git.workspace = true
+# the agent's browser on Linux: Ladybird, through the helper `notes-vault-web` beside the app
+notes-web.workspace = true
 crossterm.workspace = true
 serde_json.workspace = true
 ratatui.workspace = true

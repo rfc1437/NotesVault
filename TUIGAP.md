@@ -250,15 +250,25 @@ whether that is a limit of a terminal or something not built yet.
 - **Supported — a message while it answers.** `i` on the tab writes a message also while a
   turn runs: it waits, shown under the session, and is sent when the answer before it is
   there.
-- **Not supported yet — the web's settings.** **Agent: Toggle web access** is in the palette
-  of both, and says why where there is no browser to give the agent (on Linux: Ladybird
-  was not found; in a terminal on Windows or macOS: web access needs the window). The
-  window's settings page of the agent has **Web access**, **Search engine** and the list
-  of engines (add, edit, remove, reset), and on Linux **Ladybird for the web tools** (where
-  its driver is; empty: looked for by itself) with a line saying where it was found or why
-  not; the terminal's settings list has none of them yet (WEBSCRAPEPLAN step 5), nor, on
-  Linux, a browser for the agent at all (LINUXWEBVIEWPLAN step 2). The engines and where
-  Ladybird is are shared settings: what the window sets holds in the terminal.
+- **Supported — the web.** On Linux the terminal gives the agent the browser the window
+  gives it (Ladybird, through `notes-vault-web`, started unseen for each request): its
+  questions before a search or a page are the window's — the whole address, allowed for
+  the session at most — and a request goes on while nothing is typed. **Agent: Toggle web
+  access** is in the palette of both, and says why where there is no browser to give the
+  agent (Ladybird or the helper not found; in a terminal on Windows or macOS: web access
+  needs the window). The settings list has the window's rows of the agent's page: **Agent:
+  Web access**, **Agent: Ladybird for the web tools** (Linux; where it was found or why
+  not), **Agent: Search engine** (a picker of the engines) and **Agent: Search engines** (a
+  picker: each engine to edit or remove, one to add, **Reset** to the app's own list). They
+  are shared settings: what the one sets holds in the other.
+- **Different — the web.** The list of engines is edited in a picker and two prompts (the
+  name, then the address), where the window has fields under the list. A value too long
+  for its row in the settings list stands under the list while it is selected: whole where
+  half of the list's rows hold it, else ending in `…`. What a prompt says under its line
+  (what to type, why an answer was refused) is scrolled with PgUp PgDn where it is longer
+  than the box, which shows a scroll bar then.
+  Pictures of a page, once the agent takes them (WEBSCRAPEPLAN step 4), are not shown in
+  the terminal.
 - **Different.** The agent is not a view of the right sidebar, which is too narrow to read
   a conversation in: it is a tab. A message is typed on one line, in a prompt, not in a
   field of several lines under the session; `@` and `/` are typed out, not completed. The

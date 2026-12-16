@@ -20,6 +20,7 @@ mod term;
 mod tests;
 mod theme;
 mod views;
+mod web;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

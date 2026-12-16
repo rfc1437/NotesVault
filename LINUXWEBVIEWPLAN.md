@@ -334,9 +334,38 @@ Each: implement, tests of what changed, clippy gate, one commit on `main`.
         helper: they find it among the folders above them (`ladybird::setup_with`).
 2. **Terminal**: `notes-vault-tui` installs the same host, pumped from its loop; its
    settings row. The gap in TUIGAP.md shrinks to "no pictures shown".
+   **Done**, with WEBSCRAPEPLAN step 5. `term::begin` calls `notes_web::install` after the
+   agent's setup; the loop needed nothing new: the helper's reader thread wakes it through
+   `Core::wake`, and `Core::tick` asks for the next turn (`Effect::WakeAfter`) while a
+   request runs. After a request one wake is left at most (the limit of the step that was
+   running when the answer came, e.g. the script's 5 s), which asks for no other. The
+   settings rows (`notes-tui/src/web.rs`): **Agent: Web access**, **Agent: Ladybird for the
+   web tools** (Linux), **Agent: Search engine** (a picker), **Agent: Search engines** (a
+   picker: edit or remove each, add, reset; name and address in two prompts, through
+   `with_engine`/`without_engine`; each refusal is a short sentence of its own, the rule
+   broken first, shared with the window: `ENGINE_NO_NAME` … `ENGINE_TAKEN`). The picker
+   shows the value of the selected entry under its list where the row cuts it (the reason
+   there is no browser, where Ladybird was found; the agent's key state had the same cut):
+   in up to half of its rows, ending in `…` where that is not enough. A prompt's text keeps
+   its box (64×5) and is scrolled with PgUp PgDn, with a scroll bar where there is more; of
+   the engines' texts only their hint is longer than its two rows, its first sentence (what
+   to type) in sight. The agent's tab is drawn again when the agent changed what it shows
+   (`agent::seen`, compared in `App::tick`): a question, a tool's result, the model's answer
+   as it comes — none of it was drawn before a key, a plain answer included. The asking view needed nothing: code
+   blocks wrap, the whole address is shown, `Always allow` is not offered. Tests: the rows,
+   a web question on the agent's tab, a request through the loop against a fake helper, and
+   (ignored) example.com through the real Ladybird in the loop: 1.3 s, 3 turns.
 2a. **Obscura as a second browser** (§9): the second driver in the helper, found and chosen
    by `notes-web`, the settings line. Tests against a fake `obscura` program; the real one
    in ignored tests.
+2b. **Rules per search engine in the extractor** (decided 2026-12-16): the extractor gets a
+   place for logic of a single engine, chosen by the engine a search ran on (or the host
+   of the page): what of a results page is a result, and what is left out. One small
+   module per engine beside the common walk, so that an engine is added or changed without
+   touching the others; a page of no known engine goes through the common walk as today.
+   First use: DuckDuckGo's ad results (links to `duckduckgo.com/y.js?…`) are dropped.
+   Tests: a fixture of a results page per engine that has rules; the real engines in
+   ignored tests, on Ladybird and on Obscura.
 3. **Docs**: `agent.md` (Linux needs Ladybird or Obscura; the limit of §4.4, and that
    Obscura keeps private addresses out by itself), `web-viewer.md` (Linux
    unchanged, one line why), README, TUIGAP.md, PRIVACY.md (Ladybird is started unseen on

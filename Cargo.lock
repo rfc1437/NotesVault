@@ -4556,6 +4556,7 @@ dependencies = [
  "notes-core",
  "notes-git",
  "notes-script",
+ "notes-web",
  "ratatui",
  "serde_json",
  "signal-hook",

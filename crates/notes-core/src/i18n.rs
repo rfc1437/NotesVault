@@ -120,6 +120,10 @@ static DE: &[(&str, &str)] = &[
         "A name and an e-mail address are both needed, without <, > or line breaks.",
         "Name und E-Mail-Adresse werden beide gebraucht, ohne <, > oder Zeilenumbrüche.",
     ),
+    (
+        "A name, and the address of its results with {} where the query goes. An engine on your computer or network (a SearXNG) is searched with there; nothing else there is opened.",
+        "Ein Name und die Adresse ihrer Ergebnisse mit {} dort, wo die Suchanfrage steht. Mit einer Suchmaschine auf deinem Computer oder in deinem Netz (ein SearXNG) wird dort gesucht; sonst wird dort nichts geöffnet.",
+    ),
     ("A new file, and empty.", "Eine neue, leere Datei."),
     (
         "A new session of the agent, which asks before every change.",
@@ -225,6 +229,10 @@ static DE: &[(&str, &str)] = &[
         "Agent: Insert last answer into note",
         "Agent: Letzte Antwort in Notiz einfügen",
     ),
+    (
+        "Agent: Ladybird for the web tools",
+        "Agent: Ladybird für die Webwerkzeuge",
+    ),
     ("Agent: List models", "Agent: Modelle auflisten"),
     ("Agent: Model", "Agent: Modell"),
     ("Agent: New session", "Agent: Neue Sitzung"),
@@ -238,6 +246,8 @@ static DE: &[(&str, &str)] = &[
         "Agent: Save session as note",
         "Agent: Sitzung als Notiz speichern",
     ),
+    ("Agent: Search engine", "Agent: Suchmaschine"),
+    ("Agent: Search engines", "Agent: Suchmaschinen"),
     ("Agent: Send message", "Agent: Nachricht senden"),
     ("Agent: Sessions", "Agent: Sitzungen"),
     ("Agent: Settings", "Agent: Einstellungen"),
@@ -254,6 +264,7 @@ static DE: &[(&str, &str)] = &[
     ("Agent: Test connection", "Agent: Verbindung testen"),
     ("Agent: Toggle agent", "Agent: Agent ein-/ausblenden"),
     ("Agent: Toggle web access", "Agent: Webzugang ein/aus"),
+    ("Agent: Web access", "Agent: Webzugang"),
     (
         "Agent: kilobytes a tool gives at once",
         "Agent: Kilobyte, die ein Werkzeug auf einmal liefert",
@@ -307,16 +318,12 @@ static DE: &[(&str, &str)] = &[
         "Eine frühere Version hat diese Stände unter einem Namen abgelegt, den mehrere Dateien haben können. Wähle die Datei, die wiederhergestellt werden soll.",
     ),
     (
-        "An engine needs a name, and an address that starts with http:// or https:// and has {} where the query goes, after the host.",
-        "Eine Suchmaschine braucht einen Namen und eine Adresse, die mit http:// oder https:// beginnt und {} nach dem Host dort hat, wo die Suchanfrage steht.",
-    ),
-    (
         "Another commit or branch was checked out right after it",
         "Direkt danach wurde ein anderer Commit oder Branch ausgecheckt",
     ),
     (
-        "Another engine of the list has that name.",
-        "Eine andere Suchmaschine der Liste hat diesen Namen.",
+        "Another engine has that name.",
+        "Eine andere Suchmaschine hat diesen Namen.",
     ),
     (
         "Another git program is working on this repository (its index is locked). Try again when it is done.",
@@ -682,10 +689,6 @@ static DE: &[(&str, &str)] = &[
     (
         "Down a line, an entry",
         "Eine Zeile, einen Eintrag nach unten",
-    ),
-    (
-        "Each has a name, and the address of its results with {} where the query goes. An engine you add on this computer or your network (a SearXNG) is searched with there; nothing else there is opened.",
-        "Jede hat einen Namen und die Adresse ihrer Ergebnisse mit {} dort, wo die Suchanfrage steht. Mit einer Suchmaschine, die du auf diesem Computer oder in deinem Netz hinzufügst (ein SearXNG), wird dort gesucht; sonst wird dort nichts geöffnet.",
     ),
     ("Edit", "Bearbeiten"),
     ("Edit / reading view", "Bearbeiten / Leseansicht"),
@@ -2081,6 +2084,15 @@ static DE: &[(&str, &str)] = &[
         "The SSH key of “{}” is not known to this computer, or is another than before ({}). Connect once in a terminal (“ssh -T {}”) and answer what it asks; then try again.",
         "Der SSH-Schlüssel von „{}“ ist diesem Rechner nicht bekannt oder ein anderer als bisher ({}). Verbinde dich einmal in einem Terminal („ssh -T {}“) und beantworte die Rückfrage; versuche es dann erneut.",
     ),
+    ("The address has no host.", "Die Adresse hat keinen Host."),
+    (
+        "The address must start with https:// or http://.",
+        "Die Adresse muss mit https:// oder http:// beginnen.",
+    ),
+    (
+        "The address needs {} where the query goes.",
+        "Die Adresse braucht {} dort, wo die Suchanfrage steht.",
+    ),
     (
         "The address of the remote cannot be read (it is no text git and the app agree on): set it anew with “Git: Set remote…”.",
         "Die Adresse des Remotes lässt sich nicht lesen (kein Text, auf den sich Git und die App einigen): Setze sie mit „Git: Remote setzen …“ neu.",
@@ -2200,6 +2212,10 @@ static DE: &[(&str, &str)] = &[
     (
         "The endpoint is busy: asking again in {} s.",
         "Der Endpunkt ist ausgelastet: neue Anfrage in {} s.",
+    ),
+    (
+        "The engine needs a name.",
+        "Die Suchmaschine braucht einen Namen.",
     ),
     (
         "The file could not be read.",
@@ -3180,6 +3196,10 @@ static DE: &[(&str, &str)] = &[
     (
         "{} more rows are not shown here.",
         "{} weitere Datenzeilen werden hier nicht angezeigt.",
+    ),
+    (
+        "{} must come after the host.",
+        "{} muss nach dem Host stehen.",
     ),
     ("{} new commits on {}", "{} neue Commits auf {}"),
     (

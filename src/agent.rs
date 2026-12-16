@@ -1039,7 +1039,7 @@ impl App {
                 });
             });
             ui.label(RichText::new(tr("Search engines")).size(14.5));
-            ui.add(egui::Label::new(RichText::new(tr("Each has a name, and the address of its results with {} where the query goes. An engine you add on this computer or your network (a SearXNG) is searched with there; nothing else there is opened.")).size(12.0).color(p.muted)).wrap());
+            ui.add(egui::Label::new(RichText::new(tr(notes_core::web::ENGINES_HINT)).size(12.0).color(p.muted)).wrap());
             let typed = &mut self.agent_ui.engine;
             // (the list as the settings hold it: empty is the app's own)
             let listed = &stored.web_engines;

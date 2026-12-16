@@ -170,6 +170,10 @@ pub enum PKind {
     AgentModels,
     /// the models opencode is set up with on this machine: one to take over
     AgentImport,
+    /// the engine the agent searches with, where it names none
+    WebEngine,
+    /// the agent's search engines: one to edit or remove, one to add, the app's own again
+    WebEngines,
 }
 
 impl PKind {
@@ -195,6 +199,8 @@ impl PKind {
             PKind::AgentSessions => "Sessions",
             PKind::AgentModels => "List models",
             PKind::AgentImport => "Import from opencode",
+            PKind::WebEngine => "Search engine",
+            PKind::WebEngines => "Search engines",
         }
     }
 
@@ -218,6 +224,10 @@ impl PKind {
             PKind::ScriptPick(_) | PKind::AgentAnswer | PKind::AgentPick => "Choose an answer…",
             PKind::AgentSessions => "Go on with a session…",
             PKind::AgentModels | PKind::AgentImport => "Choose a model…",
+            PKind::WebEngine => {
+                "What the agent and the web viewer search with, where no other engine is named."
+            }
+            PKind::WebEngines => notes_core::web::ENGINES_HINT,
         }
     }
 }
@@ -231,6 +241,9 @@ pub enum PrefText {
     Limit(notes_core::content::Limit),
     /// how often the remote is checked by itself (`Settings::git_fetch_minutes`)
     FetchMinutes,
+    /// where Ladybird is, for the agent's web tools (`Settings::web_ladybird`)
+    #[cfg(target_os = "linux")]
+    Ladybird,
 }
 
 impl PrefText {
@@ -241,6 +254,8 @@ impl PrefText {
             PrefText::SnapshotDays => "Keep for (days)",
             PrefText::Limit(l) => l.name(),
             PrefText::FetchMinutes => "Git: Minutes between checks",
+            #[cfg(target_os = "linux")]
+            PrefText::Ladybird => crate::web::LADYBIRD,
         }
     }
 
@@ -252,6 +267,8 @@ impl PrefText {
             PrefText::SnapshotDays => c.snap_days.to_string(),
             PrefText::Limit(l) => app.core.stored.limits.get(l).to_string(),
             PrefText::FetchMinutes => app.core.stored.git_fetch_minutes.to_string(),
+            #[cfg(target_os = "linux")]
+            PrefText::Ladybird => app.core.stored.web_ladybird.clone(),
         }
     }
 
@@ -275,6 +292,8 @@ impl PrefText {
             PrefText::FetchMinutes => {
                 Pref::GitFetchMinutes(num(1, notes_core::settings::FETCH_MINUTES_MAX)?)
             }
+            #[cfg(target_os = "linux")]
+            PrefText::Ladybird => Pref::WebLadybird(text.to_string()),
         })
     }
 
@@ -289,6 +308,8 @@ impl PrefText {
             PrefText::FetchMinutes => {
                 "The remote is checked this often while it is checked in the background (1 to 1440). After a check that failed, the next one waits longer, up to an hour."
             }
+            #[cfg(target_os = "linux")]
+            PrefText::Ladybird => crate::web::LADYBIRD_HINT,
         }
     }
 }
@@ -369,6 +390,13 @@ pub enum Ask {
         host: String,
         user: String,
     },
+    /// a search engine of the agent: its name, then (with it) the address of its results;
+    /// one added (none), or the one at this place of the list
+    EngineName(Option<usize>),
+    EngineUrl {
+        at: Option<usize>,
+        name: String,
+    },
 }
 
 impl Ask {
@@ -424,6 +452,7 @@ impl Prompt {
             Ask::GitUser(_) | Ask::GitSecret { .. } => "Git: Sign in…",
             Ask::VaultFolder(_, which) => which.name(),
             Ask::VaultUser { .. } | Ask::VaultSecret { .. } => "Git: Sign in for this vault…",
+            Ask::EngineName(_) | Ask::EngineUrl { .. } => "Search engines",
         }
     }
 
@@ -505,6 +534,8 @@ impl Prompt {
                     .replace("{}", host),
                 tr(notes_core::git::sign_in_hint(host))
             ),
+            Ask::EngineName(_) => tr("Name").to_string(),
+            Ask::EngineUrl { name, .. } => format!("{name} · {}", tr(PKind::WebEngines.hint())),
         }
     }
 }
@@ -652,13 +683,18 @@ pub fn items(app: &App, p: &Picker) -> Vec<Item> {
     if let Some(found) = crate::agent::items(app, &p.kind, q) {
         return found;
     }
+    if let Some(found) = crate::web::items(app, &p.kind, q) {
+        return found;
+    }
     match &p.kind {
-        // (the agent's: listed above)
+        // (the agent's and the web's: listed above)
         PKind::AgentAnswer
         | PKind::AgentPick
         | PKind::AgentSessions
         | PKind::AgentModels
-        | PKind::AgentImport => vec![],
+        | PKind::AgentImport
+        | PKind::WebEngine
+        | PKind::WebEngines => vec![],
         // (each script of the vault is a command of its own)
         PKind::Commands => command::rank(
             commands()
@@ -1092,6 +1128,8 @@ pub fn can_open(app: &App, kind: &PKind) -> bool {
                         | PKind::Commands
                         | PKind::Settings
                         | PKind::Language
+                        | PKind::WebEngine
+                        | PKind::WebEngines
                         | PKind::ManageVaults
                         | PKind::VaultPrefs(_)
                 )

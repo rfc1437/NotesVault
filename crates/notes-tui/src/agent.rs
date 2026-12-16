@@ -143,6 +143,8 @@ pub fn settings(app: &App) -> Vec<(&'static str, String, Act)> {
         ("Agent: Reasoning effort", effort_name(e.effort).to_string(), act(AgentAct::Effort)),
         ("Agent: Test connection", tested, act(AgentAct::Test)),
     ];
+    // (the web, as the window's page of the agent has it, before what is always allowed)
+    v.extend(crate::web::settings(app));
     for kind in agent.allowed.always() {
         v.push((
             "Agent: Take back what is always allowed",
@@ -290,6 +292,22 @@ pub fn items(app: &App, kind: &PKind, q: &str) -> Option<Vec<Item>> {
             .filter(|i| fuzzy(q, &i.name).is_some())
             .collect(),
     )
+}
+
+/// What is shown of the agent anywhere — its tab (`page_key`), the answers to what it asks,
+/// its settings (the models listed, a test of the connection, where the key is) — as far as
+/// it changes off the user's keys: what its threads bring is drawn once this is another
+/// (`App::tick`).
+pub type Seen = Option<(String, Models, Tested, Option<KeyState>)>;
+
+pub fn seen(app: &App) -> Seen {
+    let agent = notes_agent::agent(&app.core)?;
+    Some((
+        page_key(app),
+        agent.models.clone(),
+        agent.tested.clone(),
+        agent.key_state.clone(),
+    ))
 }
 
 /// What the page of the agent's tab is made from: another one whenever what it shows changed.

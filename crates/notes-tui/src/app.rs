@@ -336,6 +336,9 @@ pub struct App {
     pub quit: bool,
     /// something changed that is shown: draw again
     pub dirty: bool,
+    /// how far what a prompt says under its line is scrolled, and the text it is (another
+    /// text is shown from its start)
+    prompt_scrolled: (String, usize),
     /// the whole screen is to be drawn anew (`Act::Redraw`)
     pub repaint: bool,
     /// when the core wants to look again (`Effect::WakeAfter`)
@@ -425,6 +428,7 @@ impl App {
             left_unsaved: None,
             quit: false,
             dirty: true,
+            prompt_scrolled: (String::new(), 0),
             repaint: false,
             wake_at: None,
             editors: HashMap::new(),
@@ -1261,6 +1265,7 @@ impl App {
             self.last_focus = Some(was);
         }
         self.revealed(shown);
+        self.prompt_gone();
     }
 
     /// A key while a quit is held back (`quit_ask`): one of the question's (`Ctx::QuitAsk`)
@@ -1455,6 +1460,7 @@ impl App {
             self.last_focus = Some(was);
         }
         self.revealed(shown);
+        self.prompt_gone();
     }
 
     /// The terminal has another size (or is the app's again after a stop, `Term::suspend`).
@@ -1873,6 +1879,7 @@ impl App {
                 None => self.note(tr("This vault has no remote to sign in at (only https:// remotes are signed in at).").to_string()),
             },
             Act::Agent(act) => self.agent_act(act),
+            Act::Web(act) => self.web_act(act),
             Act::CollapseAll => self.collapse_all(),
             Act::Reveal => self.reveal(),
             a => match self.focus {
@@ -2617,6 +2624,9 @@ impl App {
         let Some(Overlay::Picker(p)) = &mut self.overlay else {
             return;
         };
+        // (the entry taken is the one drawn selected: within the entries there are now, as
+        // the drawing keeps it — fewer of them after a change of a list that stays open)
+        p.sel = p.sel.min(items.len().saturating_sub(1));
         if list_move(&mut p.sel, items.len(), &a, h) {
             return;
         }
@@ -2631,8 +2641,21 @@ impl App {
                 let reopen = match (&again.kind, &it.act) {
                     (
                         PKind::Settings | PKind::ManageVaults,
-                        Act::Cmd(Command::SetPref(_) | Command::ForgetVault(_)),
+                        Act::Cmd(
+                            Command::SetPref(_) | Command::ForgetVault(_) | Command::AgentWeb(_),
+                        ),
                     ) => Some(again),
+                    // (an engine taken off the list, the app's own list again: the list stays)
+                    (PKind::WebEngines, Act::Web(crate::web::WebAct::Engines(..))) => Some(again),
+                    // (the engine chosen: back to the settings, at its entry)
+                    (PKind::WebEngine, _) => Some(Picker {
+                        kind: PKind::Settings,
+                        field: Field::default(),
+                        sel: pick::settings(self)
+                            .iter()
+                            .position(|(n, ..)| *n == crate::web::ENGINE)
+                            .unwrap_or(0),
+                    }),
                     (PKind::VaultPrefs(_), Act::Cmd(Command::VaultSignOut { .. })) => Some(again),
                     // (a setting of the agent that is turned over, a session deleted)
                     (
@@ -2662,7 +2685,8 @@ impl App {
                 } else {
                     it.act
                 });
-                if let Some(p) = reopen.filter(|_| self.overlay.is_none()) {
+                if let Some(mut p) = reopen.filter(|_| self.overlay.is_none()) {
+                    p.sel = p.sel.min(pick::items(self, &p).len().saturating_sub(1));
                     self.overlay = Some(Overlay::Picker(p));
                 }
             }
@@ -2688,14 +2712,44 @@ impl App {
         }));
     }
 
+    /// Where what a prompt says under its line (`text`, in `rows` with `room` in sight)
+    /// starts: as it was scrolled, where it is that text still; else at its start.
+    pub(crate) fn prompt_scroll(&self, text: &str, rows: usize, room: usize) -> usize {
+        let (was, at) = &self.prompt_scrolled;
+        if was == text {
+            (*at).min(rows.saturating_sub(room))
+        } else {
+            0
+        }
+    }
+
+    /// Where what a prompt said was scrolled is the open prompt's: with none open (it was
+    /// answered, given up or replaced) the next starts at its top, the same one again too.
+    fn prompt_gone(&mut self) {
+        if !matches!(self.overlay, Some(Overlay::Prompt(_))) && self.prompt_scrolled.1 != 0 {
+            self.prompt_scrolled = (String::new(), 0);
+        }
+    }
+
     /// Keys of a prompt: the answer given (one the core does not take keeps the prompt open,
-    /// saying why), or none.
+    /// saying why), what it says under its line scrolled, or none.
     fn prompt_act(&mut self, a: Act) {
         let Some(Overlay::Prompt(p)) = &self.overlay else {
             return;
         };
         let p = p.clone();
         match a {
+            Act::PageDown | Act::PageUp => {
+                let (text, rows, room) = draw::prompt_said(self, &p);
+                let at = self.prompt_scroll(&text, rows.len(), room);
+                let at = if a == Act::PageDown {
+                    (at + room).min(rows.len().saturating_sub(room))
+                } else {
+                    at.saturating_sub(room)
+                };
+                self.prompt_scrolled = (text, at);
+                self.dirty = true;
+            }
             Act::Escape => {
                 self.overlay = None;
                 // (a clone that waits for this sign-in is given up with it: a sign-in
@@ -2804,6 +2858,20 @@ impl App {
                         }
                         done
                     }
+                    Ask::EngineName(at) => match self.engine_named(*at, &text) {
+                        Ok(next) => {
+                            then = Some(next);
+                            Ok(vec![])
+                        }
+                        Err(why) => Err(why),
+                    },
+                    Ask::EngineUrl { at, name } => match self.engine_typed(*at, &name.clone(), &text) {
+                        Ok((fx, next)) => {
+                            then = Some(next);
+                            Ok(fx)
+                        }
+                        Err(why) => Err(why),
+                    },
                     Ask::Pref(pt) => match pt.pref(&text) {
                         Ok(pref) => {
                             let sel = pick::settings(self).iter().position(|(n, ..)| *n == pt.name()).unwrap_or(0);
@@ -3126,6 +3194,7 @@ impl App {
         }
         let was = self.shown_from();
         let git = self.core.git.as_ref().map(|git| git.rev());
+        let agent = crate::agent::seen(self);
         // what is shown was made on another day (or second) than it is now: it is made
         // again, without a key and without a change of the vault
         if self.clock_seen().is_some_and(|s| s.due()) {
@@ -3286,6 +3355,11 @@ impl App {
         if self.core.git.as_ref().map(|git| git.rev()) != git {
             self.dirty = true;
         }
+        // and what the agent came to meanwhile (its threads woke the loop): a question, a
+        // tool's result, the model's answer as it comes, what its settings asked for
+        if crate::agent::seen(self) != agent {
+            self.dirty = true;
+        }
         if self
             .msg
             .as_ref()
@@ -3294,6 +3368,7 @@ impl App {
             self.msg = None;
             self.dirty = true;
         }
+        self.prompt_gone();
     }
 
     /// What the content shown is made from: the state of the vault, and of the canvases held
